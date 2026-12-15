@@ -1,6 +1,6 @@
 """Registered metadata only: real sources, bounded SQL and one read snapshot."""
 
-from app.modules.portfolio.tests.commands import inventory_command
+from app.modules.portfolio.tests.commands import archive_party, create_party, inventory_command
 
 import sqlite3
 from dataclasses import replace
@@ -160,8 +160,8 @@ def test_archived_records_are_opt_in_and_nonowners_are_excluded(context, searchi
         (OwnershipInput("local_operator"),),
         "2026-01-02",
     )
-    portfolio.archive_party(party.id, confirmed=True)
-    portfolio.create_party(PartyCreateCommand("individual", "Unrelated identity"))
+    archive_party(portfolio, party.id, confirmed=True)
+    create_party(portfolio, PartyCreateCommand("individual", "Unrelated identity"))
     assert searching.search("Historical", group="owners")["groups"]["owners"]["matchingTotal"] == 0
     assert (
         searching.search("Historical", group="owners", include_archived=True)["groups"]["owners"][
@@ -228,7 +228,7 @@ def test_membership_clock_boundary_invalidates_owner_search_cursor(context, sear
     _, portfolio, _, _, _, _ = context
     owner, property = owner_property(portfolio, "Owner A")
     owner_property(portfolio, "Owner B")
-    successor = portfolio.create_party(PartyCreateCommand("individual", "Owner C"))
+    successor = create_party(portfolio, PartyCreateCommand("individual", "Owner C"))
     inventory_command(
         portfolio,
         "replace_ownerships",

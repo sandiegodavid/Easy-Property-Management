@@ -7,6 +7,7 @@ from dataclasses import replace
 import pytest
 
 from app.bootstrap.communication_context import SQLiteCommunicationContextOperations
+from app.modules.portfolio.tests.commands import create_party
 from app.bootstrap.operator_recovery import OperatorRecoveryReferences, RecoverySourcePorts
 from app.modules.communications.application.service import (
     CommunicationCommand,
@@ -41,7 +42,7 @@ def directory(tmp_path):
 @pytest.fixture
 def commands(directory):
     workspace, portfolio, _, support, _ = directory
-    party = portfolio.create_party(PartyCreateCommand("individual", "Reporter"))
+    party = create_party(portfolio, PartyCreateCommand("individual", "Reporter"))
     contexts = SQLiteCommunicationContextOperations(
         SQLiteTaskTransactionOperations(), SQLiteIntakeSourceReader()
     )

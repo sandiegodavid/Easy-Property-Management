@@ -150,11 +150,6 @@ def validate_operator_coverage_data(connection):
         raise MigrationSchemaError("Retained Operator coverage data is invalid.") from error
 
 
-def validate_operator_schema(connection):
-    validate_operator_structure(connection)
-    validate_operator_data(connection)
-
-
 def portable_json(value):
     parsed = json.loads(value)
     if not isinstance(parsed, dict) or canonical(parsed) != value:

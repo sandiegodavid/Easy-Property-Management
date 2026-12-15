@@ -137,16 +137,6 @@ COLLECTION_DEPENDENCIES = MappingProxyType(
         for collection in Collection
     }
 )
-SECTION_DEPENDENCIES = MappingProxyType(
-    {
-        **{
-            collection.value: frozenset(SOURCE_REGISTRY[source].owner for source in sources)
-            for collection, sources in COLLECTION_DEPENDENCIES.items()
-        },
-        "inventory": frozenset({"portfolio"}),
-        "money": frozenset({"finance"}),
-    }
-)
 GROUP_PARENTS = MappingProxyType(
     {
         "issue_follow_up": SourceKind.ISSUE,
@@ -311,10 +301,3 @@ def _validate_item_amounts(item):
             raise ValueError("Deposit attention amounts require USD currency.")
     elif item.outstanding_minor is not None or item.currency is not None:
         raise ValueError("Only financial attention carries outstanding money.")
-
-
-def home_ready(adapters):
-    """Missing core projections cannot advertise Home capability."""
-    return set(adapters) == set(SourceKind) and all(
-        callable(getattr(adapter, "attention", None)) for adapter in adapters.values()
-    )

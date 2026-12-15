@@ -103,18 +103,6 @@ class SQLiteFileLinkReader:
             ).mappings()
         ]
 
-    def links_for_entity(self, connection, entity_type: str, entity_id: str) -> list[FileLink]:
-        return [
-            FileLink(**dict(row))
-            for row in connection.execute(
-                select(FileLinkModel.__table__)
-                .where(
-                    FileLinkModel.entity_type == entity_type, FileLinkModel.entity_id == entity_id
-                )
-                .order_by(FileLinkModel.created_at, FileLinkModel.id)
-            ).mappings()
-        ]
-
     def links_with_files_for_ids(
         self, connection, link_ids: Sequence[str]
     ) -> dict[str, FileLinkWithFile]:

@@ -154,13 +154,6 @@ def validate_communication_data(
     _validate_data(connection, context)
 
 
-def validate_communication_schema(
-    connection, context: CommunicationContextOperations | None = None
-) -> None:
-    validate_communication_structure(connection)
-    validate_communication_data(connection, context)
-
-
 def _validate_data(connection, context: CommunicationContextOperations | None) -> None:
     if connection.execute(text("PRAGMA foreign_key_check")).first() is not None:
         raise MigrationSchemaError("COM-001 has invalid foreign-key references.")

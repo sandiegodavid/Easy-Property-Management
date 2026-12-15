@@ -162,24 +162,6 @@
 .information-review-issues {
   margin-top: 1rem;
 }
-.information-review-issues-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
-  margin-bottom: 0.75rem;
-}
-.information-review-issues-header > h4 {
-  margin: 0;
-  font-size: 1.1rem;
-}
-.information-review-issues-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 1rem;
-  font-size: var(--type-small);
-}
 .information-review-issue-list {
   list-style: none;
   margin: 0.75rem 0 0;
@@ -485,7 +467,6 @@
 .property-lease-badges .record-pill {
   background: var(--surface);
 }
-.property-spaces-intro,
 .property-space-header {
   display: flex;
   align-items: center;
@@ -545,15 +526,13 @@
   margin: 0;
   font-size: 1.125rem;
 }
-.property-space-title-row,
-.property-space-status-label {
+.property-space-title-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem 0.875rem;
 }
-.property-space-title-row button,
-.property-space-status-label .property-space-primary {
+.property-space-title-row button {
   padding: 0.375rem 0.625rem;
   font-size: var(--type-small);
   white-space: nowrap;
@@ -626,11 +605,6 @@
   font-size: var(--type-small);
   font-weight: 400;
 }
-.property-space-date {
-  display: block;
-  margin-top: 0.375rem;
-  font-size: var(--type-small);
-}
 .property-space-note {
   display: block;
   color: var(--muted);
@@ -667,18 +641,6 @@
   margin-block: 0.5rem 0.875rem;
   padding-left: 1.25rem;
   line-height: 1.6;
-}
-.property-space-actions .workflow-actions {
-  padding: 0.75rem;
-  margin-top: 0.5rem;
-  background: var(--row);
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-}
-.property-space-actions nav {
-  display: grid;
-  gap: 0.625rem;
-  padding-top: 0.75rem;
 }
 .property-space-card .workflow-actions-inline {
   display: flex;
@@ -724,8 +686,7 @@
 .property-space-scheduled article > p:first-child {
   margin-top: 0;
 }
-.property-space-card > details,
-.property-space-actions {
+.property-space-card > details {
   border-top: 1px solid var(--border);
   padding-block-start: 0.75rem;
   margin-block-start: 0.75rem;
@@ -849,13 +810,6 @@ a.home-item-card:hover {
   color: var(--text);
   overflow-wrap: anywhere;
 }
-.home-item-action {
-  flex-shrink: 0;
-  color: var(--accent);
-  font-size: var(--type-small);
-  font-weight: 600;
-  white-space: nowrap;
-}
 .home-urgent-callout {
   margin: 0.75rem 0 0.5rem;
   padding: 0.5rem 0.75rem;
@@ -884,18 +838,6 @@ a.home-item-card:hover {
   margin: 0 0 0.5rem;
   color: var(--ink-muted);
   font-size: var(--type-small);
-}
-.home-reason-badges {
-  list-style: none;
-  margin: 0 0 0.625rem;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.375rem;
-}
-.home-reason-badges .record-pill {
-  background: var(--surface);
 }
 .home-heading-actions {
   display: flex;
@@ -929,14 +871,6 @@ a.home-item-card:hover {
 .home-filters-active {
   border-color: var(--accent);
   color: var(--accent);
-}
-.home-filter-control {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-}
-.home-filter-control small {
-  max-width: 22ch;
 }
 .home-filter-explanation {
   flex-basis: 100%;
@@ -1917,7 +1851,6 @@ summary {
   margin-block-start: 0.75rem;
 }
 .money-record-list,
-.money-reporting-properties,
 .money-reporting-totals {
   --money-card-gap: 1rem;
   display: grid;
@@ -1929,7 +1862,6 @@ summary {
   margin-block: 1.25rem;
 }
 .money-record-list > *,
-.money-reporting-properties > *,
 .money-reporting-totals > * {
   min-inline-size: 0;
   margin-block: 0;
@@ -2093,10 +2025,6 @@ summary {
   display: grid;
   gap: 1rem;
 }
-.property-details {
-  display: grid;
-  gap: 1.25rem;
-}
 .property-details-panel {
   min-width: 0;
   padding: 1.25rem;
@@ -2113,12 +2041,6 @@ summary {
   align-items: center;
   gap: 0.75rem;
   margin-bottom: 1rem;
-}
-.property-details .workflow-actions-inline {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  padding: 0;
 }
 .property-setup-actions[data-status="active"] button:last-child {
   background: transparent;
@@ -3316,15 +3238,6 @@ a.directory-coverage-card:focus-visible {
   gap: 1rem;
   margin-block-start: 0.75rem;
 }
-.conversation-card-body {
-  margin: 0.25rem 0 0;
-  font-size: var(--type-small);
-  color: var(--ink-muted);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
 .conversation-status-recorded {
   border-color: var(--accent);
 }
@@ -3851,18 +3764,10 @@ a.directory-coverage-card:focus-visible {
   font-variant-numeric: tabular-nums;
   color: var(--text);
 }
-.home-metric-action {
-  font-size: var(--type-small);
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
-}
 .reporting-contribution {
   font-size: 1.5rem;
   color: var(--accent);
   font-variant-numeric: tabular-nums;
-}
-.reporting-totals-panel .workflow-facts > div {
-  background: var(--row);
 }
 .work-journal-timeline {
   list-style: none;
@@ -4486,10 +4391,6 @@ a.directory-coverage-card:focus-visible {
   gap: 0.5rem;
   font-weight: 600;
 }
-.tenant-directory-browse {
-  justify-self: start;
-  margin: 0;
-}
 .tenant-directory-search input {
   width: 100%;
   max-width: none;
@@ -4870,14 +4771,6 @@ a.directory-coverage-card:focus-visible {
 .person-edit-command .command-form-actions {
   margin-top: 1.5rem;
 }
-.person-edit-command .command-success,
-.ownership-command .command-success {
-  padding: 0.75rem 1rem;
-  border-inline-start: 3px solid var(--accent);
-  border-radius: 0.375rem;
-  background: var(--accent-soft);
-  color: var(--text);
-}
 .person-detail-heading {
   display: flex;
   align-items: center;
@@ -5009,9 +4902,7 @@ a.directory-coverage-card:focus-visible {
   border-radius: var(--radius);
   padding: 0.125rem 0.5rem;
 }
-.person-archived-contacts,
-.person-detail-history,
-.person-record-details {
+.person-archived-contacts {
   padding-top: 1rem;
   margin-top: 1rem;
   border-top: 1px solid var(--border);
@@ -5208,38 +5099,8 @@ details.rent-period-group[open] > summary {
 .property-edit-command .command-editor form > fieldset {
   display: block;
 }
-.property-edit-groups {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: 1.5rem;
-}
-.property-edit-group {
-  min-width: 0;
-  margin: 0;
-  padding: 1rem 0 0;
-  border: 0;
-  border-top: 1px solid var(--border);
-  border-radius: 0;
-}
-.property-edit-group:last-child {
-  grid-column: 1 / -1;
-}
-.property-edit-group:nth-child(2) {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.5rem 1rem;
-}
-.property-edit-group:nth-child(2) > .workflow-field:nth-of-type(-n + 2),
 .property-edit-hint {
   grid-column: 1 / -1;
-}
-.property-edit-command .property-edit-group .workflow-field {
-  margin-block: 0.5rem;
-}
-.property-edit-command .property-edit-group textarea {
-  width: 100%;
-  max-width: none;
 }
 .property-edit-sections .tidy-form-section {
   display: grid;
@@ -5323,18 +5184,6 @@ details.rent-period-group[open] > summary {
   background: transparent;
   color: var(--muted);
   font-size: var(--type-small);
-}
-.property-create-advanced {
-  margin-block: 1rem 0;
-}
-.property-create-advanced > summary {
-  color: var(--muted);
-}
-@media (max-width: 767px) {
-  .property-edit-groups,
-  .property-edit-group:nth-child(2) {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 .space-archive-notice h3 {
   margin-top: 0;
@@ -5858,8 +5707,7 @@ form[aria-label="Home filters"] select {
   text-align: end;
   font-variant-numeric: tabular-nums;
 }
-.money-reporting-totals,
-.money-reporting-properties {
+.money-reporting-totals {
   align-items: start;
 }
 .money-reporting-totals {
@@ -5867,15 +5715,6 @@ form[aria-label="Home filters"] select {
 }
 .money-reporting .record-detail-panel h4 {
   margin-top: 0;
-}
-.reporting-sources {
-  margin-block: 1.25rem;
-}
-.reporting-sources nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem 1.25rem;
-  padding-block: 1rem;
 }
 .reporting-disclaimer {
   max-width: 84ch;
@@ -6069,10 +5908,6 @@ details.issue-detail-section > summary {
   border-top: 1px solid var(--border);
   padding-top: 1rem;
   margin-top: 1rem;
-}
-.issue-detail-note {
-  color: var(--muted);
-  font-size: 0.9rem;
 }
 .saved-item {
   max-width: 70rem;
@@ -6350,8 +6185,7 @@ details.issue-detail-section > summary {
   gap: 0.75rem;
   margin-block: 0.5rem 1.25rem;
 }
-.task-view-pills,
-.task-deadline-chips {
+.task-view-pills {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -6397,13 +6231,6 @@ details.issue-detail-section > summary {
   border-top: 1px solid var(--border);
 }
 
-.task-card-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  margin-top: 0.5rem;
-}
 .task-exact-time-details {
   margin-top: 0.5rem;
 }

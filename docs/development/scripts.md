@@ -100,37 +100,6 @@ bash application/scripts/epm-pilot0-add-operator.sh
 bash application/scripts/epm-pilot0-add-operator.sh --help
 ```
 
-### Google Cloud ongoing-release wizards
-
-From the repository root on the Mac, run
-`bash application/scripts/epm-release-mac.sh`. It builds/checksums the release and
-uploads it plus a standalone VM wizard through IAP, then prints the exact VM command.
-On the VM choose `install`, then `deploy` A, then `deploy` B after acceptance.
-The VM wizard also supports `inspect`, `resume` and explicit `rollback`.
-For incompatible demo schemas, opt into fresh-demo archives on the Mac, then use
-`install` once followed by `reset-demo` A and B. `resume-reset` and `rollback-reset`
-retain old data/configuration and use explicit checkpoints and enrollment.
-The bundled [release_demo.py](../../application/scripts/release_demo.py) helper manages descriptors, private
-checkpoints and stopped configuration switching; invoke it through the wizards.
-
-Sources: [Mac](../../application/scripts/epm-release-mac.sh), [VM](../../application/scripts/epm-release-vm.sh).
-Use the [hosting operations handbook](../hosting/operations/README.md)
-for prerequisites, saved selections, safeguards and recovery limitations. Both scripts
-accept `--help`. Do not run them through a pipe or run the VM wizard as root.
-
-### VM installed-release cleanup wizard
-
-[epm-release-cleanup-vm.sh](../../application/scripts/epm-release-cleanup-vm.sh) and its standard-library-only
-[release_cleanup.py](../../application/scripts/release_cleanup.py) helper remove one explicitly confirmed,
-unreferenced installed release at a time. Keep both files together on the VM and
-run the Bash script as the administrator login user. Current service commands,
-running processes, standard systemd/cron/EPM configuration references, checkpoint
-owners/references and explicitly retained rollback releases are protected.
-Checkpoint retirement is a separate manual decision; this wizard has no override
-for those protections. It does not delete workspace data, backups or uploaded
-artifacts. See the [hosting operations runbooks](../hosting/operations/README.md)
-for upload and invocation commands, limits and validation.
-
 ### `stage_schema_resources.py`
 
 [Source](../../application/scripts/stage_schema_resources.py). Stages a matching release's `alembic.ini` and
@@ -250,21 +219,6 @@ npm run test:web
 
 Prefer focused suites during development. Separate component, hosted, recovery and
 demo configurations are not included. See [web configuration](../../application/playwright.config.ts).
-
-### `create_web_test_command_list.sh`
-
-[Source](../../application/scripts/create_web_test_command_list.sh). Writes a sorted command per web spec,
-then component, recovery and demo test commands. Commands are chained with `&&`
-and line continuations; the generated list does not include hosted tests.
-
-```bash
-bash scripts/create_web_test_command_list.sh /absolute/path/to/new-command-list.txt
-bash scripts/create_web_test_command_list.sh --help
-```
-
-The output parent must exist and the file must not exist. This only writes the
-list; it does not run tests. Run copied commands from `application/`. Hosted
-acceptance is separately available through `npm run test:hosted`.
 
 ### `web_smoke_server.py`
 

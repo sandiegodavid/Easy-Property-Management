@@ -429,9 +429,3 @@ class LocalBrowserBridge:
             "raw_path": path.encode("ascii"),
         }
         await self._forward_proxied(proxied_scope, receive, send)
-
-
-def read_json_if_exists(path) -> dict | None:
-    if not path.is_file():
-        return None
-    return json.loads(path.read_text(encoding="utf-8"))

@@ -837,7 +837,12 @@ class FileStoreTests(unittest.TestCase):
             self.assertEqual(reader.active_link_count(connection, "expense", "expense-1"), 1)
             self.assertTrue(reader.has_active_available_link(connection, "expense", "expense-1"))
             self.assertEqual(
-                [link.id for link in reader.links_for_entity(connection, "expense", "expense-1")],
+                [
+                    entry.id
+                    for entry in reader.links_for_entities(connection, "expense", ["expense-1"])[
+                        "expense-1"
+                    ]
+                ],
                 [first_link_id, self.files.get(second.id).links[0]["id"]],
             )
             self.assertEqual(

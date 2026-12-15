@@ -39,7 +39,8 @@ from app.modules.maintenance.domain.audit_policy import MAINTENANCE_ACTIVITY_POL
 from app.modules.maintenance.infrastructure.receipt_reader import SQLiteIssueCommandReceiptReader
 from app.modules.maintenance.infrastructure.schema_validation import (
     COMMAND_RECEIPT_TRIGGERS,
-    validate_maintenance_schema,
+    validate_maintenance_data,
+    validate_maintenance_structure,
 )
 from app.modules.maintenance.infrastructure.sqlalchemy_models import MaintenanceCommandReceiptModel
 from app.modules.maintenance.infrastructure.unit_of_work import SQLiteMaintenanceTransaction
@@ -181,7 +182,8 @@ def test_combined_issue_edit_rejects_unrelated_reporter_and_missing_correction_e
             )
         with pytest.raises(MigrationSchemaError):
             with engine.connect() as connection:
-                validate_maintenance_schema(connection)
+                validate_maintenance_structure(connection)
+                validate_maintenance_data(connection)
     finally:
         engine.dispose()
 
@@ -722,7 +724,8 @@ def test_schema_and_retained_evidence_tampering_rejected(context, tamper):
                     COMMAND_RECEIPT_TRIGGERS["maintenance_command_receipts_no_update"]
                 )
             with pytest.raises(MigrationSchemaError):
-                validate_maintenance_schema(connection)
+                validate_maintenance_structure(connection)
+                validate_maintenance_data(connection)
         assert issue["revision"] == 1
     finally:
         engine.dispose()
@@ -767,7 +770,8 @@ def test_encrypted_restore_retains_original_receipts_and_source_reader(context):
             assert result["id"] == issue["operationId"]
             assert result["result_issue_id"] == issue["id"]
             assert json.loads(result["response_payload"]) == issue
-            validate_maintenance_schema(connection)
+            validate_maintenance_structure(connection)
+            validate_maintenance_data(connection)
     finally:
         engine.dispose()
 
@@ -949,7 +953,8 @@ def test_journal_correction_evidence_history_survives_encrypted_restore(context)
             assert (
                 root / "files" / "managed" / sha256(b"Initial observed condition").hexdigest()
             ).read_bytes() == b"Initial observed condition"
-            validate_maintenance_schema(connection)
+            validate_maintenance_structure(connection)
+            validate_maintenance_data(connection)
     finally:
         engine.dispose()
 

@@ -1,0 +1,266 @@
+================================================================================
+WAVE 2 DISCOVERY REPORT — FRONTEND AND CSS (READ-ONLY)
+================================================================================
+Date: 2026-12-14
+Plan: docs/active/UNUSED_CODE_CLEANUP_PLAN.md
+Baseline: branch hosted_mvp_2 @ HEAD cfb0e0084612b3002033c1681b18a47876fff641
+Wave 0 Manifest SHA-256: 1ccf845f0875bd707c77486da1a179ddc8ce584c432c93dab396a9e59c765395
+Scope: Operator (apps/web/index.html), Admin (apps/web/admin/index.html), Central (apps/web/central/index.html), all of apps/web/src/, packages/ui/src/, packages/contracts/src/, scripts/workflow-contracts.mjs -> generated workflow-dispatch.ts -> workflows.ts, all 5 tracked CSS stylesheets, and apps/web/src/assets/brand/.
+All paths below are relative to application/.
+
+--------------------------------------------------------------------------------
+1. EXECUTIVE SUMMARY & KEY CORRECTIONS TO WAVE 0
+--------------------------------------------------------------------------------
+- Wave 0 False Positive Corrected:
+  * `packages/contracts/src/client.ts` (and its `openapi-fetch` dependency in `packages/contracts/package.json`) is LIVE (NOT unreachable). Wave 0's TS graph missed bare `"@epm/contracts"` package-exports resolution (`"exports": { ".": "./src/client.ts" }`). It is imported by 40+ production files in `apps/web/src/` and by generated `packages/contracts/src/generated/workflow-dispatch.ts:2`. Classified `KEEP_DYNAMIC` (retained).
+- Generated Workflow Dispatch Chain Verified 100% Live:
+  * `scripts/workflow-contracts.mjs` (194 workflowDefinitions) -> `packages/contracts/src/generated/workflow-dispatch.ts` (`dispatchWorkflow`) -> `packages/contracts/src/workflows.ts` (`dispatchWorkflow`, `RequestSchema`, `Workflow`, `workflows`, `record`, `scalar`, `fieldSchema`, `validateRequest`).
+  * Every export in `packages/contracts/src/workflows.ts` has live production callers in `apps/web/src/workflows/`.
+  * All 194 `formKey` definitions are reachable from `apps/web/src/` (174 literally referenced; the remaining 20 `provider.*` keys are dynamically constructed in `apps/web/src/workflows/providers.tsx:890,1002,1084-1091`). Zero dead workflow helpers or dispatch cases.
+- 22 Wave 0 Unused Export Candidates Triaged:
+  * 2 completely dead functions (`SAFE_DELETE`): `HomePropertyName` (`shared/home-property-filter.tsx:104-109`) and `IncludeAssessedLateFeesSection` (`workflows/late-fees.tsx:3524-3558`).
+  * 12 internally-used symbols with redundant `export` (`SAFE_DELETE` — remove `export` keyword only; keep symbol).
+  * 8 internally-used types referenced by exported signatures/interfaces (`KEEP_DYNAMIC`).
+- New Discoveries Beyond Wave 0:
+  * `packages/ui/src/`: 2 completely unused exported components (`InlineNotice`, `HistoryLink` -> `SAFE_DELETE`), 2 internally-used components with redundant `export` (`AttentionSection`, `EmptyState` -> `SAFE_DELETE` unexport), and 4 `TEST_ONLY_PROD` component groups (`directory.tsx`, `forms.tsx`, `CalendarSection`/`CalendarItem`, `Toast`/`DraftStatus`/`DraftState`) only used by `component-tests/`.
+  * `apps/web/src/style.css`: 25 unreferenced class selectors across 41 selector lines (~170 LOC -> `SAFE_DELETE`) after excluding 8 dynamically constructed classes (`KEEP_DYNAMIC`).
+  * `packages/ui/src/tokens.css`: `--space-1` (line 24) confirmed 0 references (`SAFE_DELETE`).
+  * `packages/ui/src/components.css`: cascading dead CSS rules tied to `InlineNotice` (`CASCADING_DELETE`) and `TEST_ONLY_PROD` `@epm/ui` components (`CASCADING_DELETE`).
+  * `apps/web/src/assets/brand/`: 4 superseded pre-Stedana PNG logos (`LEGACY_ARTIFACT`) and 2 unused Stedana tenant PNG logos (`HOLD`).
+  * 2 redundant `.gitkeep` files in non-empty `apps/web/src/{app,shared}/` directories (`SAFE_DELETE`).
+- Backend API Caller Edges for Wave 3:
+  * ZERO backend API routes lose a caller from any Wave 2 candidate.
+
+Counts by Tag:
+- SAFE_DELETE: 10 grouped IDs (W2-001 through W2-007, W2-014 through W2-016) — ~224 LOC removed + 14 redundant `export` keywords + 2 `.gitkeep` files
+- CASCADING_DELETE: 2 grouped IDs (W2-012, W2-013) — ~67 LOC (conditional on W2-003 and W2-008..W2-011)
+- TEST_ONLY_PROD: 4 IDs (W2-008 through W2-011) — ~326 LOC (conditional on explicit test-loss approval in Wave 6)
+- LEGACY_ARTIFACT: 1 grouped ID (W2-017) — 4 binary PNG files
+- HOLD: 1 grouped ID (W2-018) — 2 binary PNG files
+- KEEP_DYNAMIC: 5 grouped items (documented in Section 3)
+
+--------------------------------------------------------------------------------
+2. ACTIONABLE CANDIDATES
+--------------------------------------------------------------------------------
+
+### A. Dead Production Components & Exports (`SAFE_DELETE`)
+
+- W2-001 | SAFE_DELETE
+  * File: apps/web/src/shared/home-property-filter.tsx:104-109
+  * Symbol: export function HomePropertyName
+  * Live callers: 0 (`useSelectedProperty` remains used by `HomePropertyFilter` at line 122)
+  * Proposed-dead callers: none
+  * Dependencies / caller IDs: none
+  * Dynamic-use checks: full grep across application/ -> 0 refs
+  * Expected impact: none; pure dead component
+  * Est. LOC removed: 6
+  * Approval status: Pending
+  * Validation: npm run lint && npm run format:check && npm run typecheck && npm run build
+  * Rollback unit: Slice 2 / home-property-filter.tsx
+
+- W2-002 | SAFE_DELETE
+  * File: apps/web/src/workflows/late-fees.tsx:3524-3558
+  * Symbol: export function IncludeAssessedLateFeesSection
+  * Live callers: 0 (`<CombinedReceiptForm>` remains called by apps/web/src/workflows/money-command.tsx:1648)
+  * Proposed-dead callers: none
+  * Dependencies / caller IDs: none
+  * Dynamic-use checks: full grep across application/ -> 0 refs
+  * Expected impact: none; pure dead wrapper component
+  * Est. LOC removed: 35
+  * Approval status: Pending
+  * Validation: npm run lint && npm run format:check && npm run typecheck && npm run build + apps/web/tests/late-fees.spec.ts
+  * Rollback unit: Slice 2 / late-fees.tsx
+
+- W2-003 | SAFE_DELETE
+  * File: packages/ui/src/presentation.tsx:3-11
+  * Symbol: export function InlineNotice
+  * Live callers: 0 (prod, ui internal, tests)
+  * Proposed-dead callers: none
+  * Dependencies / caller IDs: unblocks W2-012 (cascading CSS .ui-info, .ui-success, .ui-notice.ui-info, .ui-notice.ui-success)
+  * Dynamic-use checks: re-exported via packages/ui/src/index.ts:3; full repo grep -> 0 refs
+  * Expected impact: none
+  * Est. LOC removed: 9
+  * Approval status: Pending
+  * Validation: npm run lint && npm run format:check && npm run typecheck && npm run build && npm run build:admin && npm run build:central + npm run test:components
+  * Rollback unit: Slice 2 / packages/ui/src/presentation.tsx
+
+- W2-004 | SAFE_DELETE
+  * File: packages/ui/src/presentation.tsx:127-129
+  * Symbol: export function HistoryLink
+  * Live callers: 0 (prod, ui internal, tests)
+  * Proposed-dead callers: none
+  * Dependencies / caller IDs: none
+  * Dynamic-use checks: re-exported via packages/ui/src/index.ts:3; full repo grep -> 0 refs
+  * Expected impact: none
+  * Est. LOC removed: 3
+  * Approval status: Pending
+  * Validation: same as W2-003
+  * Rollback unit: Slice 2 / packages/ui/src/presentation.tsx
+
+- W2-005 | SAFE_DELETE (remove redundant `export` keyword only; symbols remain live internally)
+  * Files & Symbols (12 Wave 0 candidates in apps/web/src/):
+    1. apps/web/src/app/hosted-recovery.tsx:32 — RecoveryProtectionState
+    2. apps/web/src/app/hosted-recovery.tsx:34 — RecoveryPointSummary
+    3. apps/web/src/app/hosted-recovery.tsx:49 — OperatorRecoveryStatusPayload
+    4. apps/web/src/app/hosted-recovery.tsx:78 — RestorePreviewPayload
+    5. apps/web/src/app/hosted-recovery.tsx:94 — RestoreOperationDetail
+    6. apps/web/src/app/hosted-settings.tsx:40 — HostedSettingsPayload
+    7. apps/web/src/app/hosted-settings.tsx:89 — isMaintenanceInProgressRevision
+    8. apps/web/src/shared/coverage.tsx:73 — addMonthsToIsoDate
+    9. apps/web/src/shared/leasing-status.ts:16 — leaseStatusLabels
+    10. apps/web/src/shared/mutations.ts:71 — isModuleDegradedRejection
+    11. apps/web/src/workflows/deposit-context.tsx:545 — InterestCreditReview
+    12. apps/web/src/workflows/tenant-create.ts:13 — isDuplicateTenantName
+  * Live callers: internal only (0 external callers across apps/web/src/, packages/, or any test suite)
+  * Est. LOC removed: 0 (keyword-only edit across 12 lines)
+  * Approval status: Pending
+  * Validation: npm run lint && npm run format:check && npm run typecheck && npm run build
+  * Rollback unit: Slice 1 / unexport internal-only symbols in apps/web/src/
+
+- W2-006 | SAFE_DELETE (remove redundant `export` keyword only; symbols remain live internally)
+  * Files & Symbols (2 symbols in packages/ui/src/):
+    1. packages/ui/src/attention.tsx:14 — AttentionSection
+    2. packages/ui/src/presentation.tsx:12 — EmptyState
+  * Live callers: internal only
+  * Est. LOC removed: 0 (keyword-only edit)
+  * Approval status: Pending
+  * Validation: same as W2-003
+  * Rollback unit: Slice 1 / unexport internal-only symbols in packages/ui/src/
+
+- W2-007 | SAFE_DELETE
+  * Files:
+    1. apps/web/src/app/.gitkeep (directory contains 18 tracked files)
+    2. apps/web/src/shared/.gitkeep (directory contains 20+ tracked files)
+  * Live callers: 0
+  * Est. LOC removed: 0 (2 empty files)
+  * Approval status: Pending
+  * Validation: npm run build
+  * Rollback unit: Slice 5 / redundant .gitkeep cleanup
+
+### B. Test-Only Production UI Components (`TEST_ONLY_PROD`)
+
+- W2-008 | TEST_ONLY_PROD [FLAG: TEST_LOSS]
+  * File: packages/ui/src/directory.tsx:1-124 (+ export * from "./directory"; at packages/ui/src/index.ts:5)
+  * Symbols: DirectoryPage, TableColumn, DataTable
+  * Live callers: 0 in apps/web/src/
+  * Proposed-dead callers: apps/web/component-tests/fixture.tsx (tested by apps/web/component-tests/components.spec.ts)
+  * Dependencies / caller IDs: unblocks part of W2-013 (.ui-directory, .ui-table-scroll, .ui-table*, .ui-numeric)
+  * Est. LOC removed: 125
+  * Approval status: Pending (requires explicit supported-surface + test-loss decision)
+  * Validation: npm run typecheck && npm run build && npm run test:components + Playwright test-ID diff
+  * Rollback unit: Slice 4 / @epm/ui directory components + fixture tests
+
+- W2-009 | TEST_ONLY_PROD [FLAG: TEST_LOSS]
+  * File: packages/ui/src/forms.tsx:1-146 (+ export * from "./forms"; at packages/ui/src/index.ts:4)
+  * Symbols: TextField, ErrorSummary, ConfirmDialog
+  * Live callers: 0 in apps/web/src/
+  * Proposed-dead callers: apps/web/component-tests/fixture.tsx (tested by apps/web/component-tests/components.spec.ts)
+  * Dependencies / caller IDs: unblocks part of W2-013 (.ui-field*)
+  * Est. LOC removed: 147
+  * Approval status: Pending (requires explicit supported-surface + test-loss decision)
+  * Validation: same as W2-008
+  * Rollback unit: Slice 4 / @epm/ui form components + fixture tests
+
+- W2-010 | TEST_ONLY_PROD [FLAG: TEST_LOSS]
+  * File: packages/ui/src/attention.tsx:70-72,89-110
+  * Symbols: CalendarItem, CalendarSection
+  * Live callers: 0 in apps/web/src/ (AttentionQueue, AttentionSection, AttentionItem remain LIVE)
+  * Proposed-dead callers: apps/web/component-tests/attention-fixture.tsx (tested by apps/web/component-tests/attention.spec.ts)
+  * Est. LOC removed: 25
+  * Approval status: Pending (requires explicit supported-surface + test-loss decision)
+  * Validation: same as W2-008
+  * Rollback unit: Slice 4 / @epm/ui CalendarSection + fixture tests
+
+- W2-011 | TEST_ONLY_PROD [FLAG: TEST_LOSS]
+  * File: packages/ui/src/presentation.tsx:31-37,104-125
+  * Symbols: Toast, DraftState, DraftStatus
+  * Live callers: 0 in apps/web/src/ (AsyncRegion, AsyncState, EmptyState remain LIVE)
+  * Proposed-dead callers: apps/web/component-tests/fixture.tsx (tested by apps/web/component-tests/components.spec.ts)
+  * Dependencies / caller IDs: unblocks .ui-toast in W2-013
+  * Est. LOC removed: 29
+  * Approval status: Pending (requires explicit supported-surface + test-loss decision)
+  * Validation: same as W2-008
+  * Rollback unit: Slice 4 / @epm/ui Toast & DraftStatus + fixture tests
+
+### C. CSS Cleanup (`SAFE_DELETE` & `CASCADING_DELETE`)
+
+- W2-012 | CASCADING_DELETE
+  * File: packages/ui/src/components.css:145-148,156-161
+  * Selectors: .ui-notice.ui-info, .ui-notice.ui-success, .ui-info, .ui-success
+  * Live callers: 0 in apps/web/src/ and tests
+  * Proposed-dead callers: W2-003 (InlineNotice via `ui-notice ui-${tone}`)
+  * Dependencies / caller IDs: removable ONLY if W2-003 is approved and removed
+  * Est. LOC removed: 10
+  * Approval status: Pending (depends on W2-003)
+  * Validation: npm run build && npm run test:components + light/dark visual check
+  * Rollback unit: Slice 2 / packages/ui/src/components.css (grouped with W2-003)
+
+- W2-013 | CASCADING_DELETE
+  * File: packages/ui/src/components.css (L14, L153-155, L165-185, L206-238)
+  * Selectors: .ui-directory (W2-008), .ui-field* (W2-009), .ui-toast (W2-011), .ui-table* / .ui-numeric (W2-008), .ui-notice.ui-danger & .ui-danger (W2-003 + W2-009)
+  * Dependencies / caller IDs: each sub-block removable ONLY if its owning component ID is approved
+  * Est. LOC removed: 57 (full group)
+  * Approval status: Pending (conditional on W2-008, W2-009, W2-011, W2-003)
+  * Validation: npm run build && npm run test:components
+  * Rollback unit: Slice 4 / packages/ui/src/components.css
+
+- W2-014 | SAFE_DELETE
+  * File: packages/ui/src/tokens.css:24
+  * Symbol: --space-1: 0.25rem;
+  * Live callers: 0 across all 5 stylesheets and all TS/TSX/JS/HTML files
+  * Est. LOC removed: 1
+  * Approval status: Pending
+  * Validation: npm run build && npm run build:admin && npm run build:central
+  * Rollback unit: Slice 2 / packages/ui/src/tokens.css
+
+- W2-015 | SAFE_DELETE
+  * File: apps/web/src/style.css (standalone dead rule blocks — 19 unreferenced classes, 31 rule blocks):
+    L165-182 (.information-review-issues-header, .information-review-issues-actions),
+    L629-633 (.property-space-date), L671-682 (.property-space-actions .workflow-actions / nav),
+    L852-858 (.home-item-action), L888-899 (.home-reason-badges), L933-940 (.home-filter-control),
+    L2096-2099 & L2117-2122 (.property-details), L3319-3327 (.conversation-card-body),
+    L3854-3858 (.home-metric-action), L3864-3866 (.reporting-totals-panel .workflow-facts > div),
+    L4489-4492 (.tenant-directory-browse), L4873-4880 (.person-edit-command/.ownership-command .command-success),
+    L5211-5243 & L5334-5337 (.property-edit-groups / .property-edit-group),
+    L5327-5332 (.property-create-advanced), L5871-5879 (.reporting-sources),
+    L6073-6076 (.issue-detail-note), L6400-6406 (.task-card-actions)
+  * Live callers: 0 (static and dynamic template checks)
+  * Est. LOC removed: ~158
+  * Approval status: Pending
+  * Validation: npm run format:check && npm run build + focused UI Playwright specs (light/dark, mobile/desktop)
+  * Rollback unit: Slice 2 / apps/web/src/style.css standalone dead rules
+
+- W2-016 | SAFE_DELETE (remove dead selector lines only from shared selector lists; keep live sibling selectors)
+  * File: apps/web/src/style.css:
+    L488 (.property-spaces-intro), L549 & L556 (.property-space-status-label),
+    L728 (.property-space-actions), L1920 & L1932 & L5862 (.money-reporting-properties),
+    L5013-5014 (.person-detail-history, .person-record-details),
+    L5233 (.property-edit-group:nth-child(2) > .workflow-field:nth-of-type(-n + 2)),
+    L6354 (.task-deadline-chips)
+  * Live callers: 0 for listed selectors; live sibling selectors preserved
+  * Est. LOC removed: 12
+  * Approval status: Pending
+  * Validation: same as W2-015
+  * Rollback unit: Slice 2 / apps/web/src/style.css shared-list dead selectors
+
+### D. Unused Brand Assets (`LEGACY_ARTIFACT`)
+
+- W2-017 | LEGACY_ARTIFACT
+  * Files: apps/web/src/assets/brand/logo-4-{dark,light}.png, logo-text-4-{dark,light}.png
+  * Live callers: 0 across entire repo (superseded by stedana-logo-* and stedana-owner-logo-*)
+  * Est. LOC removed: 0 (4 binary PNG files)
+  * Approval status: Pending (requires individual retirement approval)
+  * Validation: npm run build && npm run build:admin && npm run build:central
+  * Rollback unit: Slice 5 / superseded pre-Stedana logo assets
+
+--------------------------------------------------------------------------------
+3. RETAINED / HELD ITEMS (`HOLD` & `KEEP_DYNAMIC`)
+--------------------------------------------------------------------------------
+- W2-018 | HOLD: apps/web/src/assets/brand/stedana-tenant-logo-{dark,light}.png (0 current refs, but part of current Stedana brand set and potentially reserved for future tenant portal).
+- KEEP_DYNAMIC: packages/contracts/src/client.ts & openapi-fetch (live package entry via package.json exports).
+- KEEP_DYNAMIC: scripts/workflow-contracts.mjs, packages/contracts/src/workflows.ts, packages/contracts/src/generated/workflow-dispatch.ts (100% live; 20 provider.* keys dynamically constructed).
+- KEEP_DYNAMIC: 8 exported TS types referenced in exported module signatures (admin-api.ts: Freshness, Section, ActionState, IntegrityFindingView, DegradedModuleReportView, ReadinessGate; hosted-step-up.ts: StepUpGrantPayload; inspection-review.tsx: InspectionReadiness).
+- KEEP_DYNAMIC: apps/web/src/app/workspace-scope.ts:16 (readRetry — live internally + unit tested).
+- KEEP_DYNAMIC: 8 dynamically constructed CSS classes in apps/web/src/style.css (conversation-status-{recorded,draft,superseded}, issue-priority-{urgent,high}, lease-status-executed, provider-preference-{preferred,avoid}).
+- Clean stylesheets with 0 dead rules: apps/web/src/admin/style.css, apps/web/src/central/style.css.
+================================================================================

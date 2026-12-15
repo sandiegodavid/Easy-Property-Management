@@ -85,14 +85,6 @@ def validate_party_structure(connection):
         raise MigrationSchemaError("Party command history is incompatible.") from error
 
 
-def validate_party_schema(connection):
-    validate_party_structure(connection)
-    try:
-        validate_party_data(connection)
-    except (ValueError, KeyError, TypeError, PartyValidationError) as error:
-        raise MigrationSchemaError("Party command history is incompatible.") from error
-
-
 def _uuid(value):
     if str(UUID(value)) != value:
         raise ValueError("Identity is not a canonical UUID.")
@@ -110,6 +102,13 @@ def _utc(value):
 
 
 def validate_party_data(connection):
+    try:
+        _validate_party_data(connection)
+    except (ValueError, KeyError, TypeError, PartyValidationError) as error:
+        raise MigrationSchemaError("Party command history is incompatible.") from error
+
+
+def _validate_party_data(connection):
     parties = {
         row["id"]: Party(**row)
         for row in connection.execute(select(PartyModel.__table__)).mappings()

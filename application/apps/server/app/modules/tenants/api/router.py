@@ -255,15 +255,6 @@ def _register_directory(router, service, ready):
         return _invoke(lambda: service.list(archive_state=archiveState, search=search))
 
     @router.get(
-        "/operations/by-key/{key}",
-        operation_id="get_tenant_operation_by_key",
-        response_model=TenantMutationResponse | ProfileMutationResponse,
-    )
-    def recover_key(key: UUID):
-        ready()
-        return _invoke(lambda: service.recover(key=str(key)))
-
-    @router.get(
         "/operations/{operation_id}",
         operation_id="get_tenant_operation",
         response_model=TenantMutationResponse | ProfileMutationResponse,

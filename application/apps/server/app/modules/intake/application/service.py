@@ -32,7 +32,6 @@ from app.modules.intake.domain.models import (
     IntakeRevisionConflictError,
     bounded,
     canonical_json,
-    failure_code,
     fingerprint,
     source_revision,
     utc_now,
@@ -571,80 +570,6 @@ class IntakeService:
 
         def operation(tx):
             return self.attention_operations.transition_attention(tx.file_connection(), transition)
-
-        return self.unit_of_work.write(operation)
-
-    def set_integrity(
-        self, source_id: str, *, available: bool, reason: str, idempotency_key: str
-    ) -> dict[str, object]:
-        """Synchronous FILE-001 consequence: evidence failures never masquerade as attention decisions."""
-        uuid(source_id, "sourceId")
-        uuid(idempotency_key, "idempotencyKey")
-        code = failure_code(reason)
-
-        def operation(tx):
-            source = tx.source(source_id)
-            if source is None:
-                raise IntakeNotFoundError("Intake source was not found.")
-            target = "ready" if available else "failed"
-            request_payload = {"integrity": source_id, "target": target, "reason": code}
-            request = fingerprint(request_payload)
-            prior = tx.operation(idempotency_key)
-            if prior:
-                if prior["request_fingerprint"] != request:
-                    raise IntakeConflictError(
-                        "Idempotency key was reused with different input.",
-                        "intake_idempotency_conflict",
-                    )
-                return self._view(tx, source_id)
-            if source["technical_status"] == "superseded":
-                raise IntakeConflictError(
-                    "Superseded source cannot change integrity.", "intake_lifecycle_conflict"
-                )
-            if source["technical_status"] == target:
-                raise IntakeConflictError(
-                    "Technical status is unchanged.", "intake_lifecycle_conflict"
-                )
-            now = utc_now()
-            correlation_id = str(uuid4())
-            tx.update_source(
-                source_id,
-                {
-                    "technical_status": target,
-                    "failure_code": None if available else code,
-                    "updated_at": now,
-                    "source_revision": source["source_revision"] + 1,
-                },
-            )
-            tx.insert_operation(
-                {
-                    "id": str(uuid4()),
-                    "operation_type": "integrity_restored" if available else "integrity_failed",
-                    "idempotency_key": idempotency_key,
-                    "request_fingerprint": request,
-                    "request_payload_json": canonical_json(request_payload),
-                    "source_id": source_id,
-                    "result_revision_id": source["current_revision_id"],
-                    "result_json": None,
-                    "outcome": "succeeded",
-                    "error_code": None,
-                    "correlation_id": correlation_id,
-                    "actor_kind": "system",
-                    "actor_reference": None,
-                    "created_at": now,
-                }
-            )
-            tx.record(
-                entity_type="intake_source",
-                entity_id=source_id,
-                action="integrity_restored" if available else "integrity_failed",
-                before={"technicalStatus": source["technical_status"]},
-                after={"technicalStatus": target, "failureCode": None if available else code},
-                reason="intake_integrity_transition",
-                correlation_id=correlation_id,
-                actor_kind="system",
-            )
-            return self._view(tx, source_id)
 
         return self.unit_of_work.write(operation)
 

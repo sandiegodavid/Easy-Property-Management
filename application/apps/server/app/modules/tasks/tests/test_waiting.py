@@ -37,7 +37,10 @@ from app.modules.tasks.application.waiting import (
 from app.modules.tasks.application.waiting_service import TaskWaitingService
 from app.modules.tasks.domain.models import waiting_facts
 from app.modules.tasks.infrastructure.context_reader import SQLiteTaskContextReader
-from app.modules.tasks.infrastructure.schema_validation import validate_task_schema
+from app.modules.tasks.infrastructure.schema_validation import (
+    validate_task_all_data,
+    validate_task_structure,
+)
 from app.modules.tasks.infrastructure.unit_of_work import SQLiteTaskUnitOfWork
 from app.modules.workspace.application.backup_service import BackupService, BackupError
 from app.modules.workspace.infrastructure.encrypted_archive import (
@@ -180,7 +183,8 @@ class WaitingTests(TestCase):
         cleared = self.waiting.mutate(self.command("clear"))
         self.assertFalse(cleared["isWaiting"])
         with self.uow.engine.connect() as connection:
-            validate_task_schema(connection)
+            validate_task_structure(connection)
+            validate_task_all_data(connection)
 
     def test_receipt_or_audit_failure_rolls_back(self):
         from app.modules.tasks.infrastructure.unit_of_work import _SQLiteTaskTransaction
@@ -686,7 +690,8 @@ class WaitingTests(TestCase):
         self.assertEqual(task.status, "completed")
         self.assertIsNone(task.waiting_for_kind)
         with self.uow.engine.connect() as connection:
-            validate_task_schema(connection)
+            validate_task_structure(connection)
+            validate_task_all_data(connection)
 
     def test_schema_rejects_waiting_pairs_terminal_waiting_and_bad_timestamps(self):
         self.waiting.mutate(self.command())
@@ -704,7 +709,8 @@ class WaitingTests(TestCase):
                 (self.task.id,),
             )
         with self.uow.engine.connect() as connection, self.assertRaises(MigrationSchemaError):
-            validate_task_schema(connection)
+            validate_task_structure(connection)
+            validate_task_all_data(connection)
 
     def test_runtime_stop_failed_refresh_and_restart_guard_direct_callers(self):
         with TestClient(create_app(self.workspace.config.config_path)) as client:
@@ -730,19 +736,6 @@ class WaitingTests(TestCase):
             runtime.start()
             result = service.mutate(self.command())
             self.assertTrue(result["isWaiting"])
-
-    def test_waiting_stays_in_summary_obligation_and_reminder_buckets(self):
-        self.tasks.add_reminder(self.task.id, self.now.isoformat())
-        result = self.waiting.mutate(
-            self.command(follow_up_at=(self.now + timedelta(days=7)).isoformat(), timezone="UTC")
-        )
-        summary = self.tasks.summary()
-        self.assertEqual(summary["overdueTotal"], 1)
-        self.assertEqual(summary["dueRemindersTotal"], 1)
-        self.assertEqual(summary["overdue"][0]["revision"], result["revision"])
-        self.assertTrue(summary["overdue"][0]["isWaiting"])
-        self.assertEqual(summary["dueReminders"][0]["taskRevision"], result["revision"])
-        self.assertEqual(summary["dueReminders"][0]["taskFollowUpState"], "scheduled")
 
     def test_populated_page_query_budget_and_plan(self):
         for index in range(101):
@@ -801,7 +794,8 @@ class WaitingTests(TestCase):
     def test_retained_tampering_and_append_only_receipts(self):
         self.waiting.mutate(self.command())
         with self.uow.engine.connect() as connection:
-            validate_task_schema(connection)
+            validate_task_structure(connection)
+            validate_task_all_data(connection)
         with sqlite3.connect(self.workspace.paths.database) as connection:
             with self.assertRaises(sqlite3.IntegrityError):
                 connection.execute("DELETE FROM task_waiting_operations")
@@ -809,7 +803,8 @@ class WaitingTests(TestCase):
                 "UPDATE tasks SET waiting_for_label='Fabricated' WHERE id=?", (self.task.id,)
             )
         with self.uow.engine.connect() as connection, self.assertRaises(MigrationSchemaError):
-            validate_task_schema(connection)
+            validate_task_structure(connection)
+            validate_task_all_data(connection)
 
     @staticmethod
     def delete_receipt_with_valid_schema(database, operation_id):
@@ -828,7 +823,8 @@ class WaitingTests(TestCase):
             command = self.command()
             original = self.waiting.mutate(command)
         with self.uow.engine.connect() as connection:
-            validate_task_schema(connection)
+            validate_task_structure(connection)
+            validate_task_all_data(connection)
         self.delete_receipt_with_valid_schema(
             self.workspace.paths.database, original["operationId"]
         )
@@ -836,7 +832,8 @@ class WaitingTests(TestCase):
             self.uow.engine.connect() as connection,
             self.assertRaisesRegex(MigrationSchemaError, "Retained Task waiting data"),
         ):
-            validate_task_schema(connection)
+            validate_task_structure(connection)
+            validate_task_all_data(connection)
         with self.assertRaises(WorkspaceError):
             self.workspace.open(integrity_check=True)
         with self.assertRaises(WaitingNotFound):
@@ -865,7 +862,8 @@ class WaitingTests(TestCase):
             for _name, sql in triggers:
                 connection.execute(sql)
         with self.uow.engine.connect() as connection, self.assertRaises(MigrationSchemaError):
-            validate_task_schema(connection)
+            validate_task_structure(connection)
+            validate_task_all_data(connection)
 
     def test_encrypted_restore_rejects_missing_mutation_and_noop_receipts(self):
         command = self.command()
@@ -961,4 +959,5 @@ class WaitingTests(TestCase):
         )
         self.assertEqual(replay.operation(command.idempotency_key), original)
         with restored_uow.engine.connect() as connection:
-            validate_task_schema(connection)
+            validate_task_structure(connection)
+            validate_task_all_data(connection)

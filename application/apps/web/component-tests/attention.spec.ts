@@ -20,12 +20,6 @@ test("attention and calendar disclosures preserve input and dates in both themes
   await expect(waiting.getByLabel("Follow-up note")).toHaveValue("Call tomorrow");
   await summary.click({ position: { x: 5, y: 5 } });
   await expect(summary).toHaveAttribute("aria-expanded", "false");
-  await expect(page.getByRole("button", { name: /All-day visit/ })).toContainText(
-    "2026-10-13 · All day",
-  );
-  await expect(page.getByRole("button", { name: /Timed visit/ })).toContainText(
-    "2026-10-13T17:00:00Z · America/Los_Angeles",
-  );
   const ids = await page
     .locator("button[aria-controls]")
     .evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-controls")));

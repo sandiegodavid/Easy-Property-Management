@@ -225,21 +225,6 @@ class _Transaction:
             .first()
         )
 
-    def accounts(self, **filters):
-        query = select(SecurityDepositAccountModel.__table__)
-        for name, value in filters.items():
-            if value is not None:
-                query = query.where(getattr(SecurityDepositAccountModel, name) == value)
-        return [
-            dict(row)
-            for row in self.connection.execute(
-                query.order_by(
-                    SecurityDepositAccountModel.created_at.desc(),
-                    SecurityDepositAccountModel.id.desc(),
-                )
-            ).mappings()
-        ]
-
     def _queue_facts(
         self, *, drafts_only=False, account_ids=None, after_id=None, review_limit=None, **filters
     ):

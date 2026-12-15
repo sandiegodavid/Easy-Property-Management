@@ -29,7 +29,10 @@ from app.modules.parties.infrastructure.unit_of_work import (
     SQLitePartyOperations,
     SQLitePartyReadOperations,
 )
-from app.modules.parties.infrastructure.schema_validation import validate_party_schema
+from app.modules.parties.infrastructure.schema_validation import (
+    validate_party_data,
+    validate_party_structure,
+)
 from app.modules.parties.tests.test_identity_commands import identities as identities, create
 from app.modules.tenants.application.service import (
     TenantService,
@@ -429,7 +432,8 @@ def test_current_contact_rewrite_is_rejected_by_retained_validation(identities):
             {"id": result["id"]},
         )
     with identity.unit_of_work.engine.connect() as connection, pytest.raises(MigrationSchemaError):
-        validate_party_schema(connection)
+        validate_party_structure(connection)
+        validate_party_data(connection)
 
 
 def test_contact_receipt_recovery_is_one_select(identities):
@@ -641,7 +645,8 @@ def test_contact_retained_history_rejects_tampered_owner_evidence(identities):
         )
         connection.execute(text(trigger))
     with identity.unit_of_work.engine.connect() as connection, pytest.raises(MigrationSchemaError):
-        validate_party_schema(connection)
+        validate_party_structure(connection)
+        validate_party_data(connection)
 
 
 def test_encrypted_backup_preserves_contacts_resolutions_and_receipts(identities, tmp_path):
@@ -719,6 +724,7 @@ def test_encrypted_backup_preserves_contacts_resolutions_and_receipts(identities
                 {"id": result["operationId"]},
             ).scalar_one()
             assert json.loads(stored) == result
-            validate_party_schema(connection)
+            validate_party_structure(connection)
+            validate_party_data(connection)
     finally:
         engine.dispose()

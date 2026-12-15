@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.modules.portfolio.tests.commands import inventory_command
+from app.modules.portfolio.tests.commands import create_party, inventory_command
 
 import tempfile
 import unittest
@@ -71,7 +71,7 @@ class OwnerConcernTests(unittest.TestCase):
             time_zone_resolver=BundledAddressTimeZoneResolver(),
             now=lambda: self.now,
         )
-        self.owner = self.portfolio.create_party(PartyCreateCommand("individual", "Morgan Owner"))
+        self.owner = create_party(self.portfolio, PartyCreateCommand("individual", "Morgan Owner"))
         self.property = inventory_command(
             self.portfolio,
             "create_property",

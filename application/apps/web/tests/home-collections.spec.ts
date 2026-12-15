@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import type { components } from "@epm/contracts/generated";
+import type { Attention } from "../src/shared/home-transport";
 type Schema = components["schemas"];
 test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:18744" } });
 
@@ -92,23 +93,34 @@ test("View all keeps preview capture and exact total, bounds pages and preserves
   request,
 }) => {
   const { property } = await seed(request, 55);
+  // The initial Home snapshot can render before the dedicated attention read.
+  const attention = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      url.pathname === "/api/operator/home/attention" &&
+      url.searchParams.get("propertyId") === property.id
+    );
+  });
   await page.goto(
-    `/home?propertyId=${property.id}&horizonDays=30&fromOn=2026-09-01&throughOn=2026-09-30`,
+    `/home?propertyId=${property.id}&horizonDays=7&fromOn=2026-09-01&throughOn=2026-09-30`,
   );
   const preview = page.getByRole("region", { name: "Needs action", exact: true });
-  await expect(preview.getByRole("heading")).toHaveCount(0);
-  await expect(preview).not.toContainText("recorded items");
-  const capture = await preview.locator(".home-capture time").getAttribute("datetime");
-  const response = page.waitForResponse(
-    (result) =>
-      new URL(result.url()).pathname === "/api/operator/home/items" &&
-      new URL(result.url()).searchParams.get("limit") === "50",
-  );
   const viewAll = preview.getByRole("link", {
     name: "View all Needs action (55 items)",
     exact: true,
   });
   await expect(viewAll).not.toHaveAttribute("href", /cursor=/);
+  await expect(viewAll).toHaveAttribute("href", new RegExp(`propertyId=${property.id}`));
+  await expect(preview.getByRole("heading", { name: "Needs review" })).toBeVisible();
+  await expect(preview).not.toContainText("recorded items");
+  const { needsAction } = (await (await attention).json()) as Attention;
+  const capture = needsAction.capture.asOf;
+  await expect(preview.locator(".home-capture time")).toHaveAttribute("datetime", capture);
+  const response = page.waitForResponse(
+    (result) =>
+      new URL(result.url()).pathname === "/api/operator/home/items" &&
+      new URL(result.url()).searchParams.get("limit") === "50",
+  );
   await viewAll.click();
   const body = (await (await response).json()) as Schema["CollectionResponse"];
   expect(body.asOf).toBe(capture);
@@ -136,10 +148,9 @@ test("View all keeps preview capture and exact total, bounds pages and preserves
   await page.reload();
   await expect(page.getByRole("navigation", { name: "Collection pages" })).toContainText("Page 2");
   const secondPage = page.getByRole("region", { name: "Needs action", exact: true });
-  await expect(secondPage.getByRole("button", { name: /Collection Task/ })).toHaveCount(5);
-  const secondRow = secondPage.getByRole("button", { name: /Collection Task/ }).first();
+  await expect(secondPage.getByRole("link", { name: /Collection Task/ })).toHaveCount(5);
+  const secondRow = secondPage.getByRole("link", { name: /Collection Task/ }).first();
   await secondRow.click();
-  await secondPage.getByRole("link", { name: "View", exact: true }).click();
   await page
     .locator(".workspace-toolbar")
     .getByRole("link", {
@@ -148,16 +159,10 @@ test("View all keeps preview capture and exact total, bounds pages and preserves
     })
     .click();
   await expect(page.getByRole("navigation", { name: "Collection pages" })).toContainText("Page 2");
-  await expect(secondPage.getByRole("button", { name: /Collection Task/ })).toHaveCount(5);
+  await expect(secondPage.getByRole("link", { name: /Collection Task/ })).toHaveCount(5);
   await page.getByRole("link", { name: "← Previous", exact: true }).click();
   const action = page.getByRole("region", { name: "Needs action", exact: true });
-  const row = action.getByRole("button").nth(20);
-  await row.click();
-  await expect(action.getByRole("button", { name: "Collapse details", exact: true })).toHaveCount(
-    0,
-  );
-  const source = action.getByRole("link", { name: "View", exact: true });
-  await expect(source).toHaveCount(1);
+  const source = action.getByRole("link", { name: /Collection Task/ }).nth(20);
   await source.scrollIntoViewIfNeeded();
   const returnUrl = page.url(),
     scroll = await page.evaluate(() => scrollY);
@@ -186,10 +191,35 @@ test("View all keeps preview capture and exact total, bounds pages and preserves
   await expect(page.getByRole("link", { name: "Next →" })).toHaveCount(0);
   await page.getByRole("link", { name: "← Back to Home", exact: true }).click();
   await expect(page).toHaveURL(
-    new RegExp(
-      `propertyId=${property.id}.*horizonDays=30.*fromOn=2026-09-01.*throughOn=2026-09-30`,
-    ),
+    new RegExp(`propertyId=${property.id}.*horizonDays=7.*fromOn=2026-09-01.*throughOn=2026-09-30`),
   );
+});
+
+test("View all preserves the selected property and 30-day horizon on round trip", async ({
+  page,
+  request,
+}) => {
+  const { property } = await seed(request, 1);
+  await page.goto(`/home?propertyId=${property.id}&horizonDays=30`);
+  const link = page.getByRole("link", { name: "View all Needs action (1 item)", exact: true });
+  await expect(link).toBeVisible();
+  const response = page.waitForResponse((result) => {
+    const url = new URL(result.url());
+    return (
+      url.pathname === "/api/operator/home/items" &&
+      url.searchParams.get("collection") === "needs_action" &&
+      url.searchParams.get("limit") === "50"
+    );
+  });
+  await link.click();
+  const result = await response;
+  expect(result.ok()).toBe(true);
+  const params = new URL(result.url()).searchParams;
+  expect(params.get("propertyId")).toBe(property.id);
+  expect(params.get("horizonDays")).toBe("30");
+  await expect(page.getByRole("link", { name: /Collection Task 0/ })).toBeVisible();
+  await page.getByRole("link", { name: "← Back to Home", exact: true }).click();
+  await expect(page).toHaveURL(/horizonDays=30/);
 });
 
 test("one-row pages have no gaps and filter changes discard incompatible continuations", async ({
@@ -358,9 +388,8 @@ test("hidden destinations remain reachable from collection source links with a p
       .getByRole("link", { name: "Maintenance", exact: true }),
   ).toHaveCount(0);
   const action = page.getByRole("region", { name: "Needs action", exact: true });
-  await action.getByRole("button", { name: new RegExp(issue.summary) }).click();
   const returnUrl = page.url();
-  await action.getByRole("link", { name: "Review issue", exact: true }).click();
+  await action.getByRole("link", { name: new RegExp(issue.summary) }).click();
   await expect(page.getByRole("heading", { name: issue.summary, exact: true })).toBeVisible();
   await page
     .locator(".workspace-toolbar")

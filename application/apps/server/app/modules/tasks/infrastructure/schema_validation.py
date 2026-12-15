@@ -155,11 +155,6 @@ def validate_task_all_data(connection):
     validate_mutations(connection, _uuid, _utc)
 
 
-def validate_task_schema(connection):
-    validate_task_structure(connection)
-    validate_task_all_data(connection)
-
-
 def validate_creation_data(connection):
     from app.modules.tasks.application.creation import (
         TaskCreationOperation,

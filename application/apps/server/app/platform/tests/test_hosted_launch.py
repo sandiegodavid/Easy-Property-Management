@@ -24,7 +24,7 @@ from app.platform.hosted_artifacts import ArtifactInvalid, ArtifactUnavailable
 from app.platform.hosted_schema import initialize_store
 from app.platform.hosted_writer_lock import HostedWriterLock
 from app.platform.locking import WorkspaceOperationInProgressError
-from app.platform.schema_resources import HostedStore, SchemaResourcesUnavailable
+from app.platform.schema_resources import HostedStore
 from app.modules.workspace.application.service import WorkspaceService
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
 
@@ -170,9 +170,20 @@ def test_admin_missing_store_is_never_created_and_bound_schema_is_read_only(valu
     finally:
         engine.dispose()
     before = target.read_bytes()
-    with pytest.raises(SchemaResourcesUnavailable):
+    recovery = target.with_name("admin-recovery.sqlite")
+    with pytest.raises(FileNotFoundError) as missing:
+        startup.validate_startup(binding, APPLICATION)
+    assert missing.value.filename == str(recovery)
+    assert not recovery.exists()
+    assert target.read_bytes() == before
+
+    initialize_store(HostedStore.ADMIN_RECOVERY, recovery, application_directory=APPLICATION)
+    recovery_before = recovery.read_bytes()
+    # Structural validation alone must never grant access.
+    with pytest.raises(ArtifactUnavailable):
         startup.validate_startup(binding, APPLICATION)
     assert target.read_bytes() == before
+    assert recovery.read_bytes() == recovery_before
 
 
 @contextmanager

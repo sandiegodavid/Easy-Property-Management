@@ -5,7 +5,7 @@ from app.modules.owner_accounting.tests.commands import owner_command
 from app.modules.finance.tests.commands import rent_command
 
 
-from app.modules.portfolio.tests.commands import inventory_command
+from app.modules.portfolio.tests.commands import create_party, inventory_command
 
 import json
 import tempfile
@@ -68,7 +68,8 @@ from app.modules.owner_accounting.infrastructure.file_link_facts import (
     SQLiteOwnerRentReportFileLinkFacts,
 )
 from app.modules.owner_accounting.infrastructure.schema_validation import (
-    validate_owner_accounting_schema,
+    validate_owner_accounting_data,
+    validate_owner_accounting_structure,
 )
 from app.modules.owner_accounting.infrastructure.unit_of_work import SQLiteOwnerRentReportUnitOfWork
 from app.modules.parties.application.service import PartyCreateCommand, SharedPartyFactory
@@ -488,7 +489,7 @@ class OwnerRentReportSQLiteIntegrationTests(unittest.TestCase):
             SQLitePortfolioUnitOfWork(database, recorder, party_operations=parties),
             time_zone_resolver=BundledAddressTimeZoneResolver(),
         )
-        owner = portfolio.create_party(PartyCreateCommand("individual", "Client owner"))
+        owner = create_party(portfolio, PartyCreateCommand("individual", "Client owner"))
         self.owner_id = owner.id
         property_record = inventory_command(
             portfolio,
@@ -804,7 +805,8 @@ class OwnerRentReportSQLiteIntegrationTests(unittest.TestCase):
                 ).scalar_one(),
                 2,
             )
-            validate_owner_accounting_schema(connection)
+            validate_owner_accounting_structure(connection)
+            validate_owner_accounting_data(connection)
 
     def test_verified_replacement_requires_exact_receipt_lineage(self):
         expectation = self._expectation()
@@ -951,7 +953,8 @@ class OwnerRentReportSQLiteIntegrationTests(unittest.TestCase):
             )
         with self.service.unit_of_work.engine.connect() as connection:
             with self.assertRaisesRegex(Exception, "allocation audit history"):
-                validate_owner_accounting_schema(connection)
+                validate_owner_accounting_structure(connection)
+                validate_owner_accounting_data(connection)
 
     def test_finance_creation_rolls_back_when_owner_operation_cannot_be_recorded(self):
         expectation = self._expectation()
@@ -1178,7 +1181,8 @@ class OwnerRentReportSQLiteIntegrationTests(unittest.TestCase):
             self.service.unit_of_work.engine.connect() as connection,
             self.assertRaises(MigrationSchemaError),
         ):
-            validate_owner_accounting_schema(connection)
+            validate_owner_accounting_structure(connection)
+            validate_owner_accounting_data(connection)
 
 
 class _OneTxUow:

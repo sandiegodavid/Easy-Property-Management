@@ -68,7 +68,7 @@ export function isStorageQuotaRejection(status: number, code: string): boolean {
   );
 }
 
-export function isModuleDegradedRejection(status: number, code: string): boolean {
+function isModuleDegradedRejection(status: number, code: string): boolean {
   return status === 503 && code === "module_degraded";
 }
 

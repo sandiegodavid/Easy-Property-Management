@@ -615,23 +615,6 @@ def _register_directory(service, runtime, leases, ready, invoke) -> None:
         ready()
         return invoke(lambda: service.get_command_operation(operation_id=str(operation_id)))
 
-    @leases.get(
-        "/{lease_id}/operations/by-key",
-        response_model=LeaseOperationReceipt,
-        operation_id="getLeaseCommandOperationByKey",
-    )
-    def get_operation_by_key(
-        lease_id: UUID,
-        idempotency_key: str = Query(alias="idempotencyKey", min_length=1, max_length=200),
-    ):
-        ready()
-        return invoke(
-            lambda: service.get_command_operation(
-                lease_id=str(lease_id),
-                idempotency_key=idempotency_key,
-            )
-        )
-
 
 def _register_details(service, leases, ready, invoke) -> None:
     @leases.get("/{lease_id}", response_model=LeaseResponse, operation_id="getLease")

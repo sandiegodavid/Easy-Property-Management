@@ -20,7 +20,6 @@ LATE_FEE_FORMULA_KINDS = frozenset(
     {"fixed_flat", "percentage_once", "daily_flat", "fixed_plus_daily_flat"}
 )
 LATE_FEE_ROUNDING_MODES = frozenset({"half_up", "floor"})
-LATE_FEE_POLICY_STATUSES = frozenset({"active", "superseded", "voided"})
 
 MAX_MINOR_AMOUNT = 9_999_999_999
 

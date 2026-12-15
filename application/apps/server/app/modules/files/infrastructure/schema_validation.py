@@ -8,14 +8,8 @@ from typing import Mapping
 
 from app.modules.files.application.errors import normalize_filename, normalize_media_type
 from app.modules.files.application.ports import FileLink
-from app.modules.files.infrastructure.command_validation import validate_file_commands
 from app.platform.migration_errors import MigrationSchemaError
 from sqlalchemy import inspect, text
-
-
-def validate_file_schema(connection) -> None:
-    validate_file_commands(connection)
-    validate_file_structure(connection)
 
 
 def validate_file_structure(connection) -> None:

@@ -67,13 +67,6 @@ class OutstandingInput(BaseModel):
     propertyIds: list[UUID] = Field(default_factory=list, max_length=100)
 
 
-class PropertyPeriodInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    fromOn: date
-    throughOn: date
-    sourceRevision: str | None = Field(default=None, max_length=4096, pattern=r"^[0-9a-f]{64}$")
-
-
 class FiltersResponse(Contract):
     from_on: date
     through_on: date
@@ -263,35 +256,12 @@ def build_router(reader: MoneySummaryReader, runtime):
             raise api_problem(error.status_code, error.code, str(error)) from error
 
     @router.get(
-        "/api/money/summary", response_model=SummaryResponse, operation_id="getMoneySummary"
-    )
-    def summary(query: Annotated[PeriodInput, Query()]):
-        return invoke(lambda: reader.summary(query.command()))
-
-    @router.get(
         "/api/money/properties",
         response_model=PropertyPageResponse,
         operation_id="getPropertyMoneyPage",
     )
     def properties(query: Annotated[PageInput, Query()]):
         return invoke(lambda: reader.properties(query.command()))
-
-    @router.get(
-        "/api/properties/{property_id}/money-summary",
-        response_model=SummaryResponse,
-        operation_id="getPropertyMoneySummary",
-    )
-    def property_summary(property_id: UUID, query: Annotated[PropertyPeriodInput, Query()]):
-        return invoke(
-            lambda: reader.summary(
-                MoneyQuery(
-                    query.fromOn.isoformat(),
-                    query.throughOn.isoformat(),
-                    property_ids=(str(property_id),),
-                    source_revision=query.sourceRevision,
-                )
-            )
-        )
 
     @router.get(
         "/api/money/sources", response_model=SourcePageResponse, operation_id="getMoneySources"

@@ -177,11 +177,6 @@ def _validate_table_triggers(connection, table_name: str, expected: dict[str, st
         raise MigrationSchemaError(message)
 
 
-def validate_maintenance_schema(connection) -> None:
-    validate_maintenance_structure(connection)
-    validate_maintenance_data(connection)
-
-
 def validate_maintenance_data(connection) -> None:
     from .command_validation import validate_command_receipts
 

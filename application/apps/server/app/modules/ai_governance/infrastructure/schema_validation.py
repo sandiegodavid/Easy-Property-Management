@@ -55,11 +55,6 @@ def _unpack_validation_options(args, kwargs):
     return resolved
 
 
-def validate_ai_governance_schema(connection, *args, **kwargs) -> None:
-    validate_ai_governance_structure(connection)
-    validate_ai_governance_data(connection, *args, **kwargs)
-
-
 def validate_ai_governance_structure(connection) -> None:
     """Tier 1 DDL-only structural check for AI governance tables."""
     tables = {

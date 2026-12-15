@@ -57,7 +57,6 @@ ADJUSTMENT_CATEGORIES = frozenset(
         "other",
     }
 )
-REVERSAL_KINDS = frozenset({"operator_void", "nsf_returned"})
 SAFE_MASKED_REFERENCE_PATTERN = r"^(?:[A-Za-z][A-Za-z ]{0,59} )?[•*]{2,}(?:[ -]?[0-9]{1,4})?$"
 _SAFE_MASKED_REFERENCE = re.compile(SAFE_MASKED_REFERENCE_PATTERN)
 
@@ -391,9 +390,6 @@ class RentReceipt:
         if self.payment_batch_id is None:
             data.pop("paymentBatchId", None)
         return data
-
-
-PREPAID_CHECK_STATES = frozenset({"scheduled", "deposited", "returned", "voided", "replaced"})
 
 
 @dataclass(frozen=True)

@@ -653,15 +653,6 @@ def _register_provider_collection_routes(router, provider_service, ready, invoke
         )
 
     @router.get(
-        "/operations/by-key/{key}",
-        operation_id="get_provider_operation_by_key",
-        response_model=ProviderOperationResponse,
-    )
-    def recover_key(key: UUID):
-        ready()
-        return invoke(lambda: provider_service.recover(key=str(key)))
-
-    @router.get(
         "/operations/{operation_id}",
         operation_id="get_provider_operation",
         response_model=ProviderOperationResponse,
@@ -888,15 +879,6 @@ def _register_category_collection_routes(router, provider_service, ready, invoke
                 expected_revision=data.expectedRevision,
             )
         )
-
-    @router.get(
-        "/operations/by-key/{key}",
-        operation_id="get_provider_category_operation_by_key",
-        response_model=CategoryMutationResponse,
-    )
-    def recover_key(key: UUID):
-        ready()
-        return invoke(lambda: provider_service.recover_category(key=str(key)))
 
     @router.get(
         "/operations/{operation_id}",

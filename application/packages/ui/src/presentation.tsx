@@ -1,15 +1,6 @@
 import { useId, type ReactNode } from "react";
 
-export function InlineNotice({
-  children,
-  tone = "info",
-}: {
-  children: ReactNode;
-  tone?: "info" | "success" | "warning" | "danger";
-}) {
-  return <div className={`ui-notice ui-${tone}`}>{children}</div>;
-}
-export function EmptyState({
+function EmptyState({
   title,
   children,
   action,
@@ -25,13 +16,6 @@ export function EmptyState({
       </p>
       {children}
       {action}
-    </div>
-  );
-}
-export function Toast({ message }: { message: string }) {
-  return (
-    <div className="ui-toast" role="status" aria-atomic="true">
-      {message}
     </div>
   );
 }
@@ -99,31 +83,4 @@ export function AsyncRegion({
       {footer && <footer className="ui-region-footer">{footer}</footer>}
     </section>
   );
-}
-
-export type DraftState =
-  | { kind: "dirty" | "saving" | "failed" | "conflicted" }
-  | { kind: "saved"; acknowledgedAt: string };
-export function DraftStatus({ state }: { state: DraftState }) {
-  const labels = {
-    dirty: "Unsaved changes",
-    saving: "Saving…",
-    failed: "Save failed",
-    conflicted: "Conflicting changes — review required",
-  };
-  return (
-    <p role="status">
-      {state.kind === "saved" ? (
-        <>
-          Draft saved <time dateTime={state.acknowledgedAt}>{state.acknowledgedAt}</time>
-        </>
-      ) : (
-        labels[state.kind]
-      )}
-    </p>
-  );
-}
-
-export function HistoryLink({ href, label = "View history" }: { href: string; label?: string }) {
-  return <a href={href}>{label}</a>;
 }

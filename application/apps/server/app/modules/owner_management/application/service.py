@@ -339,14 +339,6 @@ class OwnerConcernService:
 
         return self.unit_of_work.write(operation)
 
-    def command_operation(self, operation_id: str) -> dict[str, object]:
-        self._identifier(operation_id)
-        return self.unit_of_work.read(
-            lambda tx: snapshot_view(
-                loads(_required(tx.command_operation(operation_id))["result_json"])
-            )
-        )
-
     def command_operation_by_key(self, key: str) -> dict[str, object]:
         self._identifier(key)
         return self.unit_of_work.read(

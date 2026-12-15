@@ -17,8 +17,17 @@ export default defineConfig({
   },
   build: {
     sourcemap: false,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "react-runtime",
+              test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+            },
+            { name: "workflow-definitions", test: /[\\/]generated[\\/]workflows\.json$/ },
+          ],
+        },
         hashCharacters: "hex",
         entryFileNames: "assets/[name]-[hash].js",
         chunkFileNames: "assets/[name]-[hash].js",

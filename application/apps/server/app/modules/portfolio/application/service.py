@@ -290,25 +290,6 @@ class PortfolioService:
         self.time_zone_resolver = time_zone_resolver
         self._clock = now or (lambda: datetime.now(UTC))
 
-    def create_party(self, command: PartyCreateCommand) -> Party:
-        now, correlation_id = _now(), str(uuid4())
-        party = self.party_factory.create(command, now)
-
-        def write(transaction: PortfolioTransaction) -> Party:
-            transaction.insert_party(party)
-            transaction.record_change(
-                entity_type="party",
-                entity_id=party.id,
-                action="created",
-                before=None,
-                after=party.to_dict(),
-                reason="party_created",
-                correlation_id=correlation_id,
-            )
-            return party
-
-        return self.unit_of_work.write(write)
-
     def create_property(
         self,
         command: PropertyCreateCommand,
@@ -449,64 +430,6 @@ class PortfolioService:
                     transaction, property, spaces, periods, as_of
                 )
             return result
-
-        return self.unit_of_work.read(read)
-
-    def list_properties(self, **inputs: Unpack[ListPropertiesInputs]) -> list[dict[str, object]]:
-        validate_keywords(ListPropertiesInputs, inputs)
-        status = inputs.get("status", None)
-        ownership_context_filter = inputs.get("ownership_context_filter", None)
-        occupancy_filter = inputs.get("occupancy_filter", None)
-        availability_filter = inputs.get("availability_filter", None)
-        needs_attention = inputs.get("needs_attention", None)
-        as_of = inputs.get("as_of", None)
-        _validate_property_filters(
-            status, ownership_context_filter, occupancy_filter, availability_filter
-        )
-        as_of = as_of or self._instant()
-
-        def read(transaction: PortfolioTransaction) -> list[dict[str, object]]:
-            raw = transaction.property_views(status=status)
-            all_spaces = [space for _, _, _, spaces in raw for space in spaces]
-            period_map, availability_map = transaction.space_statuses(
-                [space.id for space in all_spaces]
-            )
-            records = [
-                self._with_statuses(
-                    self._property_view(property, ownerships, parties, spaces, as_of=as_of),
-                    spaces,
-                    period_map,
-                    availability_map,
-                    as_of=as_of,
-                )
-                for property, ownerships, parties, spaces in raw
-            ]
-            filtered = []
-            for record in records:
-                active_spaces = record["spaces"] if record["status"] == "active" else []
-                active_spaces = [space for space in active_spaces if space["status"] == "active"]
-                if (
-                    ownership_context_filter is not None
-                    and record["ownershipContext"] != ownership_context_filter
-                ):
-                    continue
-                if occupancy_filter is not None and not any(
-                    space["currentOccupancy"]["occupancyStatus"] == occupancy_filter
-                    for space in active_spaces
-                ):
-                    continue
-                if availability_filter is not None and not any(
-                    space["availability"]["availabilityStatus"] == availability_filter
-                    for space in active_spaces
-                ):
-                    continue
-                if (
-                    needs_attention is not None
-                    and bool(record["statusSummary"]["needsAttentionCount"]) != needs_attention
-                ):
-                    continue
-                filtered.append(record)
-            return filtered
 
         return self.unit_of_work.read(read)
 
@@ -1200,62 +1123,6 @@ class PortfolioService:
             as_of,
             correlation_id,
         )
-
-    def archive_party(self, party_id: str, *, confirmed: bool) -> Party:
-        if confirmed is not True:
-            raise PortfolioError("Archiving a party requires explicit confirmation.")
-        correlation_id, now = str(uuid4()), _now()
-
-        def write(transaction: PortfolioTransaction) -> Party:
-            current = transaction.get_party(party_id)
-            if current is None:
-                raise KeyError
-            if current.archived_at is not None:
-                return current
-            if transaction.open_ownerships_for_party(party_id):
-                raise PortfolioError(
-                    "A party with a current or scheduled property ownership cannot be archived."
-                )
-            if conflicts := transaction.party_role_conflicts(party_id):
-                raise PortfolioConflictError(conflicts[0])
-            updated = replace(current, updated_at=now, archived_at=now)
-            transaction.replace_party(updated)
-            transaction.record_change(
-                entity_type="party",
-                entity_id=party_id,
-                action="status_changed",
-                before=current.to_dict(),
-                after=updated.to_dict(),
-                reason="party_archived",
-                correlation_id=correlation_id,
-            )
-            return updated
-
-        return self._not_found_from_key_error(write, label="Party")
-
-    def restore_party(self, party_id: str) -> Party:
-        correlation_id, now = str(uuid4()), _now()
-
-        def write(transaction: PortfolioTransaction) -> Party:
-            current = transaction.get_party(party_id)
-            if current is None:
-                raise KeyError
-            if current.archived_at is None:
-                return current
-            updated = replace(current, updated_at=now, archived_at=None)
-            transaction.replace_party(updated)
-            transaction.record_change(
-                entity_type="party",
-                entity_id=party_id,
-                action="status_changed",
-                before=current.to_dict(),
-                after=updated.to_dict(),
-                reason="party_restored",
-                correlation_id=correlation_id,
-            )
-            return updated
-
-        return self._not_found_from_key_error(write, label="Party")
 
     def replace_ownerships(
         self,
@@ -3086,10 +2953,6 @@ class PropertyFilters(TypedDict, total=False):
     occupancy_filter: str | None
     availability_filter: str | None
     needs_attention: bool | None
-
-
-class ListPropertiesInputs(PropertyFilters, total=False):
-    as_of: datetime | None
 
 
 class PagePropertiesInputs(PropertyFilters, total=False):

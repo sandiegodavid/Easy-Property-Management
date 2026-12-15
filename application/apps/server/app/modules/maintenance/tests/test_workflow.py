@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from app.modules.finance.tests.commands import expense_command
 
-from app.modules.portfolio.tests.commands import inventory_command
+from app.modules.portfolio.tests.commands import archive_party, inventory_command
 
 import json
 import tempfile
@@ -392,7 +392,7 @@ class MaintenanceWorkflowTests(unittest.TestCase):
             (OwnershipInput("local_operator"),),
             local_today.isoformat(),
         )
-        self.portfolio.archive_party(owner_id, confirmed=True)
+        archive_party(self.portfolio, owner_id, confirmed=True)
         reported = self._local_midday(local_today - timedelta(days=1))
         archived = self.service.create_issue(
             IssueCreate(
@@ -473,7 +473,7 @@ class MaintenanceWorkflowTests(unittest.TestCase):
             (OwnershipInput("local_operator"),),
             local_today.isoformat(),
         )
-        self.portfolio.archive_party(owner_id, confirmed=True)
+        archive_party(self.portfolio, owner_id, confirmed=True)
         self.service.correct_reporter(
             issue["id"],
             ReporterCorrection(
@@ -1991,7 +1991,7 @@ class MaintenanceWorkflowTests(unittest.TestCase):
             expected_revision=self.issue_revision(withdrawn["id"], kind="quote"),
             idempotency_key=str(uuid4()),
         )
-        self.portfolio.archive_party(provider, confirmed=True)
+        archive_party(self.portfolio, provider, confirmed=True)
         comparison = self.service.quote_comparison(issue["id"])["quotes"]
         self.assertEqual(
             [valid["id"], expired["id"], withdrawn["id"]], [item["id"] for item in comparison]

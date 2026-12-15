@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
@@ -18,7 +18,6 @@ from app.modules.files.application.errors import (
     PublicationCleanupIncomplete,
 )
 from app.modules.files.application.service import FileService
-from app.modules.files.application.verification import FileStorageVerificationService
 from app.modules.workspace.application.runtime import WorkspaceRuntime
 
 
@@ -93,33 +92,6 @@ class FileIntegrityAttentionResponse(BaseModel):
     outstanding: list[CleanupAttentionResponse]
 
 
-class StorageStateCounts(BaseModel):
-    available: StrictInt = Field(ge=0)
-    missing: StrictInt = Field(ge=0)
-    quarantined: StrictInt = Field(ge=0)
-
-
-class StorageReconciliationCounts(BaseModel):
-    referenced: StrictInt = Field(ge=0)
-    orphaned: StrictInt = Field(ge=0)
-    missing: StrictInt = Field(ge=0)
-    unverifiable: StrictInt = Field(ge=0)
-
-
-class OutstandingCleanupCount(BaseModel):
-    outstanding: StrictInt = Field(ge=0)
-
-
-class StorageVerificationResponse(BaseModel):
-    complete: StrictBool
-    scanComplete: StrictBool
-    continuation: str | None
-    files: StrictInt = Field(ge=0)
-    states: StorageStateCounts
-    reconciliation: dict[Literal["local", "s3"], StorageReconciliationCounts]
-    cleanupAttention: OutstandingCleanupCount
-
-
 def _file_http_error(error: FileError) -> HTTPException:
     status_by_code = {
         "file_not_found": 404,
@@ -147,7 +119,6 @@ def _file_http_error(error: FileError) -> HTTPException:
 def build_router(
     service: FileService,
     runtime: WorkspaceRuntime,
-    verification: FileStorageVerificationService | None = None,
 ) -> APIRouter:
     router = APIRouter(tags=["files"], responses={409: {"model": FileConflictResponse}})
 
@@ -163,7 +134,7 @@ def build_router(
     _register_recovery(router, service, require_ready)
     _register_metadata(router, service, require_ready)
     _register_content(router, service, require_ready)
-    _register_lifecycle(router, service, require_ready, verification)
+    _register_lifecycle(router, service, require_ready)
     return router
 
 
@@ -305,27 +276,7 @@ def _register_content(router, service, require_ready):
             raise _file_http_error(error) from error
 
 
-def _register_lifecycle(router, service, require_ready, verification):
-    @router.post(
-        "/api/files/verify",
-        response_model=StorageVerificationResponse,
-        operation_id="verifyFileStorage",
-    )
-    def verify_storage(continuation: str | None = Query(default=None)) -> dict[str, object]:
-        require_ready(write=True)
-        if verification is None:
-            raise HTTPException(
-                status_code=503,
-                detail={
-                    "code": "file_provider_unavailable",
-                    "message": "Storage verification is unavailable.",
-                },
-            )
-        try:
-            return verification.verify(continuation=continuation)
-        except FileError as error:
-            raise _file_http_error(error) from error
-
+def _register_lifecycle(router, service, require_ready):
     @router.post(
         "/api/file-links/{link_id}/archive",
         operation_id="archiveFileLink",

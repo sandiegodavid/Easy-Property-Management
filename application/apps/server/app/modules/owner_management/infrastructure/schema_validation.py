@@ -136,11 +136,6 @@ def validate_owner_concern_data(connection):
     validate_commands(connection)
 
 
-def validate_owner_concern_schema(connection):
-    validate_owner_concern_structure(connection)
-    validate_owner_concern_data(connection)
-
-
 def _default(value):
     return None if value is None else str(value).strip("()'\" ")
 

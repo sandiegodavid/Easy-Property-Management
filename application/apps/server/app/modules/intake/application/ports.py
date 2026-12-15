@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (
-    TYPE_CHECKING,
     Any,
     Callable,
     Collection,
@@ -19,7 +18,6 @@ from typing import (
 
 from app.modules.intake.domain.models import (
     AttentionTransition,
-    IntakeAdmissionContext,
     IntakeError,
     bounded,
     uuid,
@@ -68,10 +66,6 @@ class IntakeEvidenceDetailRequest:
                 raise IntakeError(f"{name} is invalid.")
 
 
-if TYPE_CHECKING:
-    from app.modules.intake.application.service import IntakeAdmissionCommand
-
-
 class IntakeSourceReader(Protocol):
     """Consumer-neutral, transaction-aware facts about retained sources."""
 
@@ -83,10 +77,6 @@ class IntakeSourceReader(Protocol):
     def revision_projection(
         self, connection: Any, source_id: str, revision_id: str
     ) -> Mapping[str, object] | None: ...
-
-
-class IntakeEvidenceDetailPort(Protocol):
-    def evidence_detail(self, request: IntakeEvidenceDetailRequest) -> Mapping[str, object]: ...
 
 
 class IntakeAttachmentBatch(Protocol):
@@ -159,14 +149,6 @@ class IntakeTransaction(Protocol):
         self, **filters: Unpack[ListProjectionsInputs]
     ) -> tuple[list[dict[str, object]], tuple[str, str] | None]: ...
     def record(self, **inputs: Unpack[AuditEntry]) -> None: ...
-
-
-class IntakeAdmissionPort(Protocol):
-    """Internal-only admission boundary for authenticated transports."""
-
-    def admit(
-        self, command: IntakeAdmissionCommand, context: IntakeAdmissionContext
-    ) -> dict[str, object]: ...
 
 
 class IntakeUnitOfWork(Protocol):

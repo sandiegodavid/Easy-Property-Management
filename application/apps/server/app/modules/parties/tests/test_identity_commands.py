@@ -34,7 +34,10 @@ from app.platform.config import LocalConfig
 from app.platform.migration_errors import MigrationSchemaError
 from app.platform.product_migrations import validate_latest_schema
 from app.platform.sqlite_engine import create_sqlite_engine
-from app.modules.parties.infrastructure.schema_validation import validate_party_schema
+from app.modules.parties.infrastructure.schema_validation import (
+    validate_party_data,
+    validate_party_structure,
+)
 
 
 @pytest.fixture
@@ -390,7 +393,8 @@ def test_retained_tampering_and_append_only_constraints(identities):
     with pytest.raises(MigrationSchemaError):
         validate_latest_schema(workspace.paths.database)
     with service.unit_of_work.engine.connect() as connection, pytest.raises(MigrationSchemaError):
-        validate_party_schema(connection)
+        validate_party_structure(connection)
+        validate_party_data(connection)
     with pytest.raises(IntegrityError, match="immutable"):
         with service.unit_of_work.engine.begin() as connection:
             connection.execute(

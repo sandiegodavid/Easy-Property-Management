@@ -165,10 +165,14 @@ test("property overview shares review cards, puts them first and identifies suit
     section.getByRole("heading", { name: "Information review", exact: true }),
   ).toHaveCount(0);
   const overviewSections = page.locator(".property-workspace-content > .context-section");
-  await expect(overviewSections).toHaveCount(4);
-  expect(await overviewSections.evaluateAll((sections) => sections.map((item) => item.id))).toEqual(
-    ["coverage", "relationships", "tasks", "concerns"],
-  );
+  await expect
+    .poll(() => overviewSections.evaluateAll((sections) => sections.map((item) => item.id)))
+    .toEqual(["coverage", "relationships", "tasks", "maintenance", "concerns"]);
+  await expect(
+    page.getByRole("region", { name: "Maintenance section", exact: true }).getByRole("link", {
+      name: "Record maintenance review",
+    }),
+  ).toHaveAttribute("href", `/coverage/property/${item.id}/maintenance`);
   const cards = section.getByRole("listitem");
   await expect(cards).toHaveCount(3);
   await expect(cards.first()).toContainText("Missing required information");
@@ -178,12 +182,12 @@ test("property overview shares review cards, puts them first and identifies suit
   }
   await expect(cards.filter({ hasText: "Not applicable" })).toHaveCount(0);
   await expect(section).not.toContainText(/coverage/i);
-  for (const hidden of ["Suites", "Leases", "Money", "Maintenance", "Communications"]) {
+  for (const hidden of ["Suites", "Leases", "Money", "Communications"]) {
     await expect(page.getByRole("region", { name: hidden, exact: true })).toHaveCount(0);
   }
-  await expect(page.getByRole("region", { name: "Owners", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Owners section", exact: true })).toBeVisible();
   const ownerDates = page
-    .getByRole("region", { name: "Owners", exact: true })
+    .getByRole("region", { name: "Owners section", exact: true })
     .locator(".context-row-facts")
     .first();
   await expect(ownerDates.getByText("From", { exact: true })).toBeVisible();
@@ -603,19 +607,31 @@ test("applying a money period preserves the property scroll position while loadi
 test.describe("page capture time", () => {
   test.use({ timezoneId: "America/Los_Angeles" });
 
-  test("directories and overviews show one local capture in the top right", async ({
+  test("directories and overviews omit the page capture after loading", async ({
     page,
     request,
   }) => {
     const item = await property(request, "Local capture property");
     const owner = item.ownerships[0].partyId;
-    for (const path of [
-      "/properties",
-      "/owners",
-      "/leasing",
-      `/properties/${item.id}/overview`,
-      `/owners/${owner}/overview`,
-    ]) {
+    for (const [path, loaded] of [
+      ["/properties", page.getByText(/^\d+ matching propert/)],
+      ["/owners", page.getByText(/^\d+ matching owner/)],
+      ["/leasing", page.getByText(/^\d+ matching lease/)],
+      [`/properties/${item.id}/overview`, page.locator("#relationships")],
+      [`/owners/${owner}/overview`, page.locator("#tasks")],
+    ] as const) {
+      await page.goto(path);
+      await expect(loaded, path).toBeVisible();
+      await expect(page.locator("#workspace-content .page-as-of"), path).toHaveCount(0);
+    }
+  });
+
+  test("unfinished forms and information review show one local capture in the top right", async ({
+    page,
+    request,
+  }) => {
+    const item = await property(request, "Review capture property");
+    for (const path of ["/settings/recovery", `/coverage/property/${item.id}/maintenance`]) {
       await page.goto(path);
       const capture = page.locator("#workspace-content .page-as-of");
       await expect(capture).toHaveCount(1);
@@ -1175,15 +1191,26 @@ test("real directories recognize properties and owners, preserve filters and swi
   expect(owner).toBeTruthy();
   await property(request, "Éclair Slice49 B", [owner!]);
   await property(request, "Second owner Slice49");
-  const reads: string[] = [];
+  const reads: URLSearchParams[] = [];
   page.on("request", (item) => {
-    if (item.url().includes("/api/operator/properties?")) reads.push(item.url());
+    const url = new URL(item.url());
+    if (url.pathname === "/api/operator/properties") reads.push(url.searchParams);
   });
   await page.goto("/properties?q=Éclair%20Slice49&ownershipContext=managed_for_owner");
   await expect(page.getByText("2 matching properties", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Éclair Slice49 A", exact: true })).toBeVisible();
-  expect(reads).toHaveLength(1);
-  expect(reads[0]).toContain("limit=50");
+  // The property picker and filtered directory each load one page, in either order.
+  await expect(page.getByRole("combobox", { name: "Property", exact: true })).toHaveAttribute(
+    "aria-busy",
+    "false",
+  );
+  expect(reads.map((query) => Object.fromEntries(query))).toEqual(
+    expect.arrayContaining([
+      { q: "", status: "active", limit: "20" },
+      { q: "Éclair Slice49", status: "active", limit: "50", ownershipContext: "managed_for_owner" },
+    ]),
+  );
+  expect(reads).toHaveLength(2);
   await page.getByRole("link", { name: "Éclair Slice49 A", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Éclair Slice49 A", exact: true })).toBeVisible();
   const relationships = page.getByRole("group", { name: "Include owners", exact: true });

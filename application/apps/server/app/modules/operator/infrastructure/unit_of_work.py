@@ -433,19 +433,6 @@ class SQLiteOperatorTransaction:
         )
         return total, rows
 
-    def expired_recovery(self, now, limit):
-        t = OperatorRecoveryModel.__table__
-        return (
-            self.connection.execute(
-                select(t)
-                .where(t.c.status.in_(("active", "reconciled")), t.c.expires_at <= now)
-                .order_by(t.c.expires_at, t.c.id)
-                .limit(limit)
-            )
-            .mappings()
-            .all()
-        )
-
     def validate_recovery(self, value):
         return self.references.validate(self.connection, value)
 

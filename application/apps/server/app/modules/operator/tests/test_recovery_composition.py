@@ -13,6 +13,7 @@ from app.platform.testing_client import LocalApiClient as TestClient
 from sqlalchemy import event, text
 
 from app.bootstrap.communication_context import SQLiteCommunicationContextOperations
+from app.modules.portfolio.tests.commands import create_party
 from app.bootstrap.operator_recovery import OperatorRecoveryReferences, RecoverySourcePorts
 from app.bootstrap.operator_recovery_composition import compose_recovery_bindings
 from app.modules.audit.infrastructure.read_marker import SQLiteAuditReadMarker
@@ -366,7 +367,7 @@ def test_waiting_receipts_recover_without_reclassification(ready, action):
 @pytest.mark.parametrize("action", ["create", "patch", "draft.record", "correct"])
 def test_communication_receipts_return_original_domain_result(ready, action):
     context, support, _, _, _, communications = ready
-    party = context.portfolio.create_party(PartyCreateCommand("individual", "Reporter"))
+    party = create_party(context.portfolio, PartyCreateCommand("individual", "Reporter"))
     command = CommunicationCommand(
         "inbound",
         "phone",
@@ -826,13 +827,6 @@ def test_api_forms_schema_and_server_fingerprint_without_source_dispatch(ready):
         {"title": "Existing"}, expected_revision=0, idempotency_key=str(uuid4())
     )
     with TestClient(app) as client:
-        catalog = client.get("/api/operator/recovery-forms")
-        assert catalog.status_code == status.HTTP_200_OK
-        assert {item["formKey"] for item in catalog.json()} == set(registered_schemas())
-        assert (
-            app.openapi()["paths"]["/api/operator/recovery-forms"]["get"]["operationId"]
-            == "listOperatorRecoveryForms"
-        )
         saved = client.put(
             "/api/operator/recovery/" + str(uuid4()),
             json={
@@ -986,7 +980,7 @@ def test_restart_and_encrypted_restore_keep_attempt_and_original_receipt(ready, 
     )
     command = TaskMutationCommand(task["id"], "edit", 1, key, changes=(("title", "Edited"),))
     original = mutations.mutate(command)
-    party = context.portfolio.create_party(PartyCreateCommand("individual", "Reporter"))
+    party = create_party(context.portfolio, PartyCreateCommand("individual", "Reporter"))
     reported = datetime.now(UTC).isoformat()
     communication_attempt, communication_key = prepare(
         support,

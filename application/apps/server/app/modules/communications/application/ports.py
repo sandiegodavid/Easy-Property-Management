@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, TypedDict, TypeVar, Unpack
 
@@ -42,18 +42,6 @@ class CommunicationAuditInputs(TypedDict):
     after: dict[str, Any] | None
     reason: str
     correlation_id: str
-
-
-class CommunicationLinkReader(Protocol):
-    """Bounded, transaction-aware summaries for generic linked entities."""
-
-    def summaries_for_entities(
-        self,
-        connection: Any,
-        entity_type: str,
-        entity_ids: Collection[str],
-        limit_per_entity: int = 10,
-    ) -> Mapping[str, list[Mapping[str, object]]]: ...
 
 
 class CommunicationContextOperations(Protocol):

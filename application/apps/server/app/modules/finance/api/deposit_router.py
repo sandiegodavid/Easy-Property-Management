@@ -1264,21 +1264,6 @@ def _register_transfers(service, router, ready, invoke) -> None:
             )
         )
 
-    @router.post(
-        "/api/security-deposits/{account_id}/sync-agreed-amount",
-        response_model=DepositMutationResponse,
-        operation_id="syncSecurityDepositAgreedAmount",
-    )
-    def sync_agreed_amount(account_id: UUID, data: CommandInput):
-        ready(True)
-        return invoke(
-            lambda: service.sync_agreed_amount(
-                str(account_id),
-                expected_revision=data.expectedRevision,
-                idempotency_key=str(data.idempotencyKey),
-            )
-        )
-
     @router.get(
         "/api/security-deposits/{account_id}/transfers",
         response_model=list[TransferResponse],

@@ -499,7 +499,9 @@ class InspectionWorkflowTests(unittest.TestCase):
                 self.assertEqual(observation["status"], "finalized")
 
                 start = len(statements)
-                comparison_context = reader.comparison_context(connection, comparison["id"])
+                comparison_context = reader.comparison_contexts(connection, [comparison["id"]])[
+                    comparison["id"]
+                ]
                 self.assertEqual(len(statements) - start, 1)
                 self.assertEqual(comparison_context["comparison_state"], "unchanged")
                 self.assertEqual(
@@ -507,7 +509,7 @@ class InspectionWorkflowTests(unittest.TestCase):
                     ("finalized", "finalized"),
                 )
 
-                self.assertIsNone(reader.comparison_context(connection, "missing"))
+                self.assertEqual(reader.comparison_contexts(connection, ["missing"]), {})
                 self.assertIsNone(reader.observation_context(connection, "missing"))
                 self.assertEqual(
                     reader.finalized_report_kinds(connection, self.lease["id"]),

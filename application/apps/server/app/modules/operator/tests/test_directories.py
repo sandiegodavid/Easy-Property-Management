@@ -1,6 +1,6 @@
 """Bounded OPS property composition through actual source tables and APIs."""
 
-from app.modules.portfolio.tests.commands import inventory_command
+from app.modules.portfolio.tests.commands import create_party, inventory_command
 
 from datetime import UTC, datetime
 from unittest.mock import patch
@@ -212,7 +212,7 @@ def test_unicode_cursor_pages_have_no_gaps_and_matching_totals(directory):
 def test_membership_filters_apply_before_limit_and_count(directory):
     _, portfolio, directories, _, _ = directory
     property_record(portfolio, "First")
-    owner = portfolio.create_party(PartyCreateCommand("individual", "Émily Owner"))
+    owner = create_party(portfolio, PartyCreateCommand("individual", "Émily Owner"))
     match = property_record(portfolio, "Last", [OwnershipInput("client_owner", owner.id)])
     page = directories.properties(
         text="ÉMILY", limit=1, ownership_context="managed_for_owner", needs_attention=True
@@ -233,7 +233,7 @@ def test_membership_filters_apply_before_limit_and_count(directory):
 def test_child_previews_are_bounded_but_counts_are_complete(directory):
     _, portfolio, directories, _, _ = directory
     owners = [
-        portfolio.create_party(PartyCreateCommand("individual", f"Owner {index}"))
+        create_party(portfolio, PartyCreateCommand("individual", f"Owner {index}"))
         for index in range(8)
     ]
     item = property_record(
@@ -251,7 +251,7 @@ def test_child_previews_are_bounded_but_counts_are_complete(directory):
 def test_owner_counts_include_operator_and_client_owners(directory):
     _, portfolio, directories, _, _ = directory
     owners = [
-        portfolio.create_party(PartyCreateCommand("individual", f"Owner {index}"))
+        create_party(portfolio, PartyCreateCommand("individual", f"Owner {index}"))
         for index in range(4)
     ]
     property_record(portfolio, "Sole operator")
@@ -413,7 +413,7 @@ def test_tenant_search_uses_effective_occupancy_and_participant_intervals(direct
     lease_status, starts, move_out, participant_end, expected = scenario
     workspace, portfolio, directories, _, _ = directory
     item = property_record(portfolio)
-    party = portfolio.create_party(PartyCreateCommand("individual", "Éclair Tenant"))
+    party = create_party(portfolio, PartyCreateCommand("individual", "Éclair Tenant"))
     space = portfolio.unit_of_work.spaces(item.id)[0]
     lease_id, stamp = str(uuid4()), datetime(2026, 10, 7, 19, tzinfo=UTC).isoformat()
     # Raw source facts vary independently for the search adapter's eligibility proof.

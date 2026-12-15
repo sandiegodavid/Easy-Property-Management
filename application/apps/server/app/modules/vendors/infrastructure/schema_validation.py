@@ -348,13 +348,6 @@ def validate_vendor_all_data(connection) -> None:
     validate_vendor_data(connection)
 
 
-def validate_vendor_schema(connection) -> None:
-    validate_vendor_structure(connection)
-    from app.modules.vendors.infrastructure.command_validation import validate_commands
-
-    validate_commands(connection)
-
-
 def _normalise(value: str) -> str:
     return "".join(value.lower().split())
 

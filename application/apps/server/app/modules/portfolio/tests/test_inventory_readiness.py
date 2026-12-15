@@ -373,18 +373,7 @@ def test_api_required_contracts_conflict_and_original_response_recovery(fixture)
         )
         assert client.post("/api/properties", json=payload).json() == original.json()
         by_id = client.get(f"/api/portfolio/inventory-operations/{original.json()['operationId']}")
-        by_key = client.get(
-            f"/api/properties/{property_id}/inventory-operations/by-key",
-            params={"idempotencyKey": "api-create"},
-        )
-        assert by_id.status_code == 200 and by_id.json() == by_key.json()
-        assert (
-            client.get(
-                "/api/portfolio/inventory-operations/by-key",
-                params={"idempotencyKey": "api-create"},
-            ).json()
-            == by_id.json()
-        )
+        assert by_id.status_code == 200
         assert by_id.json()["result"] == original.json()
         schema = client.get("/openapi.json").json()
         assert (

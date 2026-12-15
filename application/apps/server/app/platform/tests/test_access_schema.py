@@ -343,11 +343,14 @@ def test_usage_and_draft_constraints(connection):
         record_id=FIRST,
         session_hash="a" * 64,
         lease_token_hash="e" * 64,
+        restore_generation=1,
         access_epoch=1,
         expires_at=2000,
         renewed_at=1000,
     )
     insert(connection, "draft_leases", lease)
+    with pytest.raises(IntegrityError):
+        connection.exec_driver_sql("UPDATE draft_leases SET restore_generation=0")
     connection.exec_driver_sql("DELETE FROM access_sessions")
     assert connection.exec_driver_sql("SELECT count(*) FROM draft_leases").scalar_one() == 1
     with pytest.raises(IntegrityError):

@@ -299,9 +299,9 @@ class LateFeeReceiptsAndReportingSlice4Tests(unittest.TestCase):
         from_on = (self.first_eligible - timedelta(days=5)).isoformat()
         through_on = (self.first_eligible + timedelta(days=5)).isoformat()
         with TestClient(create_app(self.config)) as client:
-            summary = client.get(f"/api/money/summary?fromOn={from_on}&throughOn={through_on}")
+            summary = client.get(f"/api/money/properties?fromOn={from_on}&throughOn={through_on}")
             self.assertEqual(summary.status_code, 200, summary.text)
-            op = summary.json()["operating"]
+            op = summary.json()["summary"]["operating"]
             expected_rent_str = f"{rent_amt // 100}.{rent_amt % 100:02d}"
             self.assertEqual(op["rentReceived"], expected_rent_str)
             self.assertEqual(op["operatingRemainder"], expected_rent_str)

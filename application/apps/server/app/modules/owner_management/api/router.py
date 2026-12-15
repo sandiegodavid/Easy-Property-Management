@@ -427,15 +427,6 @@ def _register_collection_routes(router, service, ready, writable) -> None:
         return _concern_invoke(lambda: service.command_operation_by_key(str(key)))
 
     @router.get(
-        "/operations/{operation_id}",
-        operation_id="get_owner_concern_operation",
-        response_model=ConcernMutationResponse,
-        dependencies=[Depends(ready)],
-    )
-    def operation_by_id(operation_id: UUID):
-        return _concern_invoke(lambda: service.command_operation(str(operation_id)))
-
-    @router.get(
         "/conversation-origins/{communication_id}",
         operation_id="list_owner_concern_conversation_origins",
         response_model=list[ConcernConversationOrigin],

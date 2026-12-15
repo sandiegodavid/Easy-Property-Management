@@ -1,0 +1,94 @@
+================================================================================
+WAVE 3 DISCOVERY REPORT — COMPOSITION AND ROUTES (READ-ONLY)
+================================================================================
+Date: 2026-12-14
+Plan: docs/active/UNUSED_CODE_CLEANUP_PLAN.md
+Baseline: branch hosted_mvp_2 @ HEAD cfb0e0084612b3002033c1681b18a47876fff641
+Wave 0 Reference: docs/pending_code_review_comments/UNUSED_CODE_2026-12-14_W0_AUTOMATED_SWEEP_COMMENTS.txt
+Modules Audited: maintenance, vendors, owner_management, tasks, communications, ai_governance, operator (under application/apps/server/app/modules/).
+
+Summary Counts:
+- SAFE_DELETE: 8 IDs (W3-001–W3-008) — ~48 LOC
+- CASCADING_DELETE: 0 IDs
+- LEGACY_ARTIFACT: 0 IDs
+- TEST_ONLY_PROD: 8 IDs (W3-009–W3-016) — ~66 LOC
+- KEEP_DYNAMIC: 5 groups (W3-KD-001–W3-KD-005)
+- HOLD: 7 uncalled HTTP routes (W3-HOLD-001–W3-HOLD-007, all flagged API_RETIREMENT; 159 of 166 OpenAPI routes verified live)
+
+--------------------------------------------------------------------------------
+1. ACTIONABLE CANDIDATES
+--------------------------------------------------------------------------------
+
+### A. SAFE_DELETE (8 IDs, ~48 LOC)
+
+- W3-001 | SAFE_DELETE | application/apps/server/app/modules/ai_governance/domain/models.py:38-41
+  Symbol: AiCredentialConsistencyError (superseded by durable external-operation receipts). 0 callers repo-wide. Est. LOC: 4.
+  Validation: ruff check/format, check_module_complexity.py, pytest apps/server/app/modules/ai_governance/tests/. Rollback: Slice 3.
+
+- W3-002 | SAFE_DELETE | application/apps/server/app/modules/communications/application/ports.py:47-56
+  Symbol: CommunicationLinkReader (unused non-runtime-checkable Protocol; concrete SQLiteCommunicationLinkReader untouched). 0 callers. Est. LOC: 10.
+  Validation: ruff check/format, check_module_complexity.py, pytest apps/server/app/modules/communications/tests/ apps/server/app/modules/maintenance/tests/. Rollback: Slice 3.
+
+- W3-003 | SAFE_DELETE | application/apps/server/app/modules/owner_management/application/ports.py:55-56
+  Symbol: PropertyArchiveConcernGuard (unused Protocol; portfolio/application/ports.py:75 owns the active guard). 0 callers. Est. LOC: 2.
+  Validation: ruff check/format, check_module_complexity.py, pytest apps/server/app/modules/owner_management/tests/. Rollback: Slice 3.
+
+- W3-004 | SAFE_DELETE | application/apps/server/app/modules/owner_management/infrastructure/schema_validation.py:139-141
+  Symbol: validate_owner_concern_schema (0 prod or test callers; product_migrations.py calls Tier 1/Tier 2 separately). Est. LOC: 3.
+  Validation: ruff check/format, check_module_complexity.py, pytest apps/server/app/modules/owner_management/tests/. Rollback: Slice 3.
+
+- W3-005 | SAFE_DELETE | application/apps/server/app/modules/vendors/application/ports.py:162-164
+  Symbol: require_party_operations (unused identity pass-through function). 0 callers. Est. LOC: 3.
+  Validation: ruff check/format, check_module_complexity.py, pytest apps/server/app/modules/vendors/tests/. Rollback: Slice 3.
+
+- W3-006 | SAFE_DELETE | application/apps/server/app/modules/operator/application/home_registry.py:140-149
+  Symbol: SECTION_DEPENDENCIES (0 prod or test callers; COLLECTION_DEPENDENCIES at L130 remains live). Est. LOC: 10.
+  Validation: ruff check/format, check_module_complexity.py, pytest apps/server/app/modules/operator/tests/test_home_contracts.py. Rollback: Slice 1.
+
+- W3-007 | SAFE_DELETE | application/apps/server/app/modules/operator/application/ports.py:83-95
+  Symbol: RecoveryReferences (unused Protocol; concrete OperatorRecoveryReferences untouched). 0 callers. Est. LOC: 13.
+  Validation: ruff check/format, check_module_complexity.py, pytest apps/server/app/modules/operator/tests/. Rollback: Slice 3.
+
+- W3-008 | SAFE_DELETE | application/apps/server/app/modules/maintenance/application/work_journal_service.py:279-281
+  Symbol: WorkJournalService._entry_view (unused private method). 0 callers. Est. LOC: 3.
+  Validation: ruff check/format, check_module_complexity.py, pytest apps/server/app/modules/maintenance/tests/. Rollback: Slice 1.
+
+### B. TEST_ONLY_PROD (8 IDs, ~66 LOC — Require Approval for Obsolete Behavior / Test Migration)
+
+- W3-009 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/modules/operator/application/home_registry.py:316-320 (5 LOC)
+  Symbol: home_ready. Only caller: operator/tests/test_home_contracts.py:32,184-192.
+- W3-010 | TEST_ONLY_PROD [FLAG: TEST_LOSS / TEST_MIGRATION] | application/apps/server/app/modules/tasks/application/service.py:351-389 (39 LOC)
+  Symbol: TaskService.set_reminder_status (legacy pre-command-readiness mutator bypassing task_mutation_operations; prod routes use TaskMutationService). Only caller: tasks/tests/test_tasks.py:66-68,159.
+- W3-011 | TEST_ONLY_PROD [FLAG: TEST_MIGRATION] | application/apps/server/app/modules/ai_governance/infrastructure/schema_validation.py:58-60 (3 LOC)
+  Symbol: validate_ai_governance_schema (Tier 1+2 wrapper). Only callers: ai_governance/tests/{test_command_readiness,test_governance}.py.
+- W3-012 | TEST_ONLY_PROD [FLAG: TEST_MIGRATION] | application/apps/server/app/modules/communications/infrastructure/schema_validation.py:157-161 (5 LOC)
+  Symbol: validate_communication_schema (Tier 1+2 wrapper). Only caller: communications/tests/test_communications.py.
+- W3-013 | TEST_ONLY_PROD [FLAG: TEST_MIGRATION] | application/apps/server/app/modules/maintenance/infrastructure/schema_validation.py:180-182 (3 LOC)
+  Symbol: validate_maintenance_schema (Tier 1+2 wrapper). Only caller: maintenance/tests/test_command_readiness.py.
+- W3-014 | TEST_ONLY_PROD [FLAG: TEST_MIGRATION] | application/apps/server/app/modules/operator/infrastructure/schema_validation.py:153-155 (3 LOC)
+  Symbol: validate_operator_schema (Tier 1+2 wrapper). Only caller: operator/tests/test_operator.py.
+- W3-015 | TEST_ONLY_PROD [FLAG: TEST_MIGRATION] | application/apps/server/app/modules/tasks/infrastructure/schema_validation.py:158-160 (3 LOC)
+  Symbol: validate_task_schema (Tier 1+2 wrapper). Only caller: tasks/tests/test_waiting.py.
+- W3-016 | TEST_ONLY_PROD [FLAG: TEST_MIGRATION] | application/apps/server/app/modules/vendors/infrastructure/schema_validation.py:351-355 (5 LOC)
+  Symbol: validate_vendor_schema (legacy Tier 1 + commands wrapper). Only caller: vendors/tests/test_vendors.py.
+
+--------------------------------------------------------------------------------
+2. RETAINED / HELD ITEMS (`KEEP_DYNAMIC` & `HOLD`)
+--------------------------------------------------------------------------------
+
+### KEEP_DYNAMIC (5 Groups)
+- W3-KD-001: AiApprovalEvidenceValidator (ai_governance/application/ports.py:69-79) — intentional Free Pilot AI registry extension contract.
+- W3-KD-002: AiSourceValidator (ai_governance/application/ports.py:82-107) — intentional Free Pilot AI registry extension contract.
+- W3-KD-003: AiSourceProjection (ai_governance/application/ports.py:110-115) — intentional Free Pilot AI registry extension contract.
+- W3-KD-004: AiReviewOperations (ai_governance/application/ports.py:118-123) & AiGovernanceTransaction.review_operations (unit_of_work.py:495-496) — intentional Free Pilot AI registry extension contract.
+- W3-KD-005: ProviderService.{add,update,archive,restore}_{service,area,work_history,reference} (vendors/application/service.py:982-1090, 16 methods) — dynamically dispatched via getattr in vendors/api/router.py:975-984.
+
+### HOLD — Uncalled HTTP Routes (7 of 166 OpenAPI Routes; All Flagged API_RETIREMENT)
+- W3-HOLD-001 | HOLD [API_RETIREMENT] | GET /api/operator/operations/{key} (operator/api/router.py:349-355) — 0 FE/ops/test callers.
+- W3-HOLD-002 | HOLD [API_RETIREMENT, TEST_LOSS] | GET /api/operator/recovery-forms (operator/api/router.py:252-265) — 0 FE/ops callers; 4 server tests.
+- W3-HOLD-003 | HOLD [API_RETIREMENT, TEST_LOSS] | POST /api/operator/recovery/expire (operator/api/router.py:343-347; local-only, 403 in hosted) — 0 FE/ops callers; 1 server test.
+- W3-HOLD-004 | HOLD [API_RETIREMENT, TEST_LOSS] | GET /api/owner-concerns/operations/{operation_id} (owner_management/api/router.py:429-436) — 0 FE/ops callers (FE uses by-key); 3 server tests.
+- W3-HOLD-005 | HOLD [API_RETIREMENT, TEST_LOSS] | GET /api/provider-categories/operations/by-key/{key} (vendors/api/router.py:892-899) — 0 FE/ops callers (FE uses by-id); 2 server tests.
+- W3-HOLD-006 | HOLD [API_RETIREMENT, TEST_LOSS] | GET /api/providers/operations/by-key/{key} (vendors/api/router.py:655-662) — 0 FE/ops callers (FE uses by-id); 3 server tests.
+- W3-HOLD-007 | HOLD [API_RETIREMENT, TEST_LOSS] | GET /api/tasks/summary (tasks/api/router.py:172-175) — 0 FE/ops callers (superseded by Operator Home); 1 server test. Retiring would cascade to TaskService.summary (service.py:391-405).
+================================================================================

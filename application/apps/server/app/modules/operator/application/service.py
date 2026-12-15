@@ -512,42 +512,6 @@ class OperatorService:
 
         return self._write_recovery(record_id, write)
 
-    def expire_recovery(self, *, limit=100):
-        self.ready(True)
-        if type(limit) is not int or not 1 <= limit <= 100:
-            raise OperatorError("Expiry batch must contain 1–100 records.")
-        instant = self.instant()
-
-        def write(tx):
-            rows = tx.expired_recovery(instant.isoformat(), limit)
-            for current in rows:
-                value = {**current, "status": "expired", "revision": current["revision"] + 1}
-                tx.save_recovery(value)
-                request = {
-                    "kind": "recovery_expire",
-                    "id": value["id"],
-                    "expectedRevision": current["revision"],
-                }
-                record_operation(
-                    tx,
-                    str(uuid4()),
-                    request,
-                    "operator_recovery",
-                    value["id"],
-                    "expired",
-                    current["revision"],
-                    recovery_view(value, instant, "expired"),
-                    recovery_metadata(current),
-                    instant,
-                )
-            return {
-                "expiredCount": len(rows),
-                "asOf": instant.isoformat(),
-                "mayHaveMore": len(rows) == limit,
-            }
-
-        return self.unit_of_work.write(write)
-
     def _recovery_transition(self, record_id, action, expected_revision, idempotency_key):
         self.ready(True)
         identifier(record_id)
@@ -593,18 +557,6 @@ class OperatorService:
             )
 
         return self._write_recovery(record_id, write)
-
-    def operation(self, key):
-        self.ready()
-        identifier(key)
-
-        def read(tx):
-            value = tx.operation(key)
-            if value is None:
-                raise OperatorNotFound("Operator operation was not found.")
-            return json.loads(value["result_json"])
-
-        return self.unit_of_work.read(read)
 
 
 def preference_view(value):

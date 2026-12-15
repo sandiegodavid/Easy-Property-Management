@@ -198,15 +198,13 @@ test("agenda rows retain appointment time and reach the owning issue details", a
   const recorded = (await appointment.json()) as Schema["AppointmentCommandResponse"];
   await page.goto(`/home?propertyId=${property.id}&${period}`);
   const agenda = page.getByRole("region", { name: "Calendar and appointments", exact: true });
-  const row = agenda.getByRole("button", { name: new RegExp(issue.summary) });
-  await expect(row).toContainText("America/Los_Angeles");
-  await row.click();
-  const source = agenda.getByRole("link", { name: "View", exact: true });
-  await expect(source).toHaveAttribute(
+  const row = agenda.getByRole("link", { name: new RegExp(issue.summary) });
+  await expect(row).toHaveAttribute(
     "href",
     `/maintenance?record=issue&id=${issue.id}#appointment-${recorded.id}`,
   );
-  await source.click();
+  await expect(row.locator('[title*="America/Los_Angeles"]')).toBeAttached();
+  await row.click();
   await expect(page.getByRole("heading", { name: issue.summary, exact: true })).toBeVisible();
 });
 
@@ -275,7 +273,7 @@ test("slow initial reads show bounded skeletons, delayed feedback and cancellabl
     await expect(action).toContainText("Loading Needs action");
     await expect(action.getByRole("heading", { level: 4 })).toHaveCount(0);
     await expect(page.locator(".home-skeleton")).toHaveCount(7);
-    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("button", { name: /^Filters/ }).click();
     await page.getByLabel("Money period from", { exact: true }).fill("2026-09-01");
     await page.clock.runFor(2100);
     await expect(action).toContainText("Still loading Needs action (2 seconds)");
@@ -331,7 +329,7 @@ test("refresh retains the original capture and form input on failure, and remove
   try {
     await ready(page);
     await expect(page.getByText("No immediate actions in recorded information.")).toBeVisible();
-    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("button", { name: /^Filters/ }).click();
     await page.getByLabel("Money period from", { exact: true }).fill("2026-09-01");
     refreshing = true;
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -378,7 +376,7 @@ test("new attention remains announced with its exact total until the operator sh
   await expect(action.getByRole("link", { name: /^View all Needs action/ })).toContainText(
     `(${before.live.needsAction.matchingTotal} items)`,
   );
-  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.getByRole("button", { name: /^Filters/ }).click();
   await page.getByLabel("Money period from", { exact: true }).fill("2026-08-01");
   await expect(page.getByText("New items need attention", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "Show updated list" }).click();
@@ -389,7 +387,7 @@ test("new attention remains announced with its exact total until the operator sh
   await expect(page.getByLabel("Money period from", { exact: true })).toHaveValue("2026-08-01");
 });
 
-test("live attention refreshes at a declared transition, coalesces focus checks and retains an expanded row", async ({
+test("live attention refreshes at a declared transition, coalesces focus checks and retains the visible row", async ({
   page,
   request,
 }) => {
@@ -408,11 +406,10 @@ test("live attention refreshes at a declared transition, coalesces focus checks 
   try {
     await page.goto(`/home?${period}`);
     const action = page.getByRole("region", { name: "Needs action", exact: true });
-    const row = action.getByRole("button", {
+    const row = action.getByRole("link", {
       name: new RegExp(data.live.needsAction.items[0].title),
     });
-    await row.click();
-    await expect(row).toHaveAttribute("aria-expanded", "true");
+    await expect(row).toBeVisible();
     await page.clock.runFor(1100);
     await expect.poll(() => liveReads).toBe(2);
     // Several focus events during the same in-flight freshness check must not
@@ -424,7 +421,7 @@ test("live attention refreshes at a declared transition, coalesces focus checks 
     });
     await page.waitForTimeout(50);
     expect(liveReads).toBe(3);
-    await expect(row).toHaveAttribute("aria-expanded", "true");
+    await expect(row).toBeVisible();
   } finally {
     pending.release();
   }

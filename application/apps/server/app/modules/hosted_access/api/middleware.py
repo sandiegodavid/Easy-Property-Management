@@ -84,9 +84,7 @@ BUSINESS_ROOTS = frozenset(
 FORBIDDEN_PREFIXES = (
     "/api/workspace",
     "/api/ai",
-    "/api/operator/recovery/expire",
     "/api/files/storage",
-    "/api/files/verify",
     "/api/files/integrity",
     "/api/files/integrity-attention",
     "/api/files/reconciliation",

@@ -4,13 +4,11 @@ from dataclasses import dataclass
 from typing import Literal, TypedDict
 
 from app.modules.leases.application.command_specs import (
-    LEASE_COMMAND_SPECS,
     lease_receipt_marker,
 )
 from app.platform.command_history import canonical_json, fingerprint
 
 __all__ = [
-    "COMMAND_ACTIONS",
     "LeaseCommandAction",
     "LeaseCommandIdentity",
     "LeaseCommandReceipt",
@@ -44,7 +42,6 @@ LeaseCommandAction = Literal[
     "transition_termination_case",
     "complete_termination_case",
 ]
-COMMAND_ACTIONS = frozenset(LEASE_COMMAND_SPECS)
 TIMELINE_ACTIONS = frozenset(
     {
         "execute",

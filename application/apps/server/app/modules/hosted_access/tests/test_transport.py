@@ -96,7 +96,6 @@ def transport(deployment_values):
     [
         "/api/workspace",
         "/api/ai/settings",
-        "/api/files/verify",
         "/api/files/integrity-attention",
         "/api/new-domain",
         "/openapi.json",

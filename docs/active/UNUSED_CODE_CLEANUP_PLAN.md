@@ -1,8 +1,8 @@
 # Full Codebase Unused-Code Review & Cleanup Plan
 
-- **Status** — Discovery scope approved. Phase A has not started. No deletions approved.
-- **Updated** — 2026-12-13
-- **Planning reference** — `hosted_mvp_2` at `47efdb10adf4a962a88a447824fa8b66a585130c`. Pin the actual discovery tree at Wave 0.
+- **Status** — Phase A (Waves 0–6) and Phase B (Slices 1–5 for approved scope) complete. Retained and held findings documented separately.
+- **Updated** — 2026-12-14
+- **Discovery baseline** — `hosted_mvp_2` at `cfb0e0084612b3002033c1681b18a47876fff641` (clean worktree; 1,778 tracked files; manifest SHA-256 `1ccf845f0875bd707c77486da1a179ddc8ce584c432c93dab396a9e59c765395`). Planning reference was `47efdb10adf4a962a88a447824fa8b66a585130c`.
 - **Owning index** — [Active designs and remaining work](README.md)
 - **Review** — [Findings](../pending_code_review_comments/UNUSED_CODE_CLEANUP_PLAN_REVIEW_COMMENTS.txt) and [response](../pending_code_review_comments/UNUSED_CODE_CLEANUP_PLAN_REVIEW_RESPONSE.txt)
 
@@ -149,3 +149,6 @@ After any UI interaction review or live browser pass, save the full results matr
 - **API endpoints** require runtime evidence and explicit retirement approval.
 - **CSS** includes every tracked stylesheet and dynamic state verification.
 - **2026-12-13** — Plan review incorporated. Discovery, removal approvals and implementation validation remain pending.
+- **2026-12-14** — Phase A (Waves 0–6) read-only discovery complete at `hosted_mvp_2` HEAD `cfb0e0084612b3002033c1681b18a47876fff641` (0 baseline lint/tsc/collection failures; 4,243 pytest + 686 Playwright tests collected). Saved Wave 0–6 reports and [Master Summary](../pending_code_review_comments/UNUSED_CODE_2026-12-14_MASTER_SUMMARY.txt). Stopped at Phase A approval checkpoint before any Phase B deletions.
+- **2026-12-14** — Phase B (Slices 1–5) complete for approved scope (Tier 1 `SAFE_DELETE` + safe cascades, L1–L4 including `scripts/create_web_test_command_list.sh`, and T1–T4). Exact collection deltas verified: pytest `4,243 -> 4,150` (−93 approved `hosted-demo` tests), Playwright `686 -> 685` (−1 approved `@epm/ui` component test). Ruff, `check_module_complexity.py` (`{}`), `npm run check`, `npm run contracts:check`, all 3 Vite builds, focused Playwright component tests (6/6), and focused backend suites passed. Saved [Phase B review response](../pending_code_review_comments/UNUSED_CODE_2026-12-14_MASTER_SUMMARY_REVIEW_RESPONSE.txt) and [Retained & Held Findings](../pending_code_review_comments/UNUSED_CODE_2026-12-14_RETAINED_FINDINGS.txt) (covering T5, T6, 19 held HTTP routes, `W4-H01`, `W2-018`, and all `KEEP_DYNAMIC` groups).
+- **2026-12-14 (Follow-up Slice 6)** — Retired all 17 approved held OpenAPI routes (`W3-HOLD-001..007`, `W4-H02..H11`) plus `W4-H01` (`IntakeService.set_integrity`), along with orphaned service/UoW/DTO cascades and orphaned tests; regenerated OpenAPI & TypeScript contracts (`npm run contracts:generate`). Verified `ruff check`, `ruff format --check`, `check_module_complexity.py` (`{}`), `npm run check`, `npm run contracts:check`, `npm run build`, and focused backend tests. Updated [Phase B review response](../pending_code_review_comments/UNUSED_CODE_2026-12-14_MASTER_SUMMARY_REVIEW_RESPONSE.txt) and [Retained & Held Findings](../pending_code_review_comments/UNUSED_CODE_2026-12-14_RETAINED_FINDINGS.txt) (2 hidden Wave 5 routes and `W2-018` remain on hold).

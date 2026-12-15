@@ -9,7 +9,6 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-CAPABILITIES = frozenset({"records.read", "records.write", "files.read", "files.write"})
 DEMO_DURATION = timedelta(days=14)
 SESSION_DURATION = timedelta(hours=8)
 MAX_FILE_BYTES = 50 * 1024 * 1024

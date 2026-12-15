@@ -8,8 +8,7 @@
   "workspaces": [
     "apps/web",
     "packages/contracts",
-    "packages/ui",
-    "packages/test-support"
+    "packages/ui"
   ],
   "scripts": {
     "lint": "eslint . --max-warnings 0",

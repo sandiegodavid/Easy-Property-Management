@@ -46,7 +46,6 @@ ACTIVE_CONFIG = Path("/etc/epm/host-services.json")
 TUNNEL = Path("/run/epm-projections/tunnel/config.json")
 MANIFEST = "fbd748d8c3ffbbb230337f27672b8479bb841ce2dc8ff4f5772144816c9ea7f8"
 IMAGE = "sha256:" + MANIFEST
-APP = "/opt/epm/venv/share/epm"
 CENTRAL = 65532
 SNI = "shared.h03.internal"
 PILOT0_REGISTRY = Path("/etc/epm/pilot0-operators/registry.json")
@@ -265,26 +264,6 @@ def hide_email_send(config, shared, origin):
         for route in routes
         for item in route.get("handle", [])
     )
-
-
-def accept_cloudflare_forwarding(config):
-    # This listener is reachable only by the tunnel UID. Caddy joins repeated
-    # header fields with commas. Neither field can contain a list or whitespace.
-    forwarded = "{http.request.header.X-Forwarded-For}"
-    connecting = "{http.request.header.Cf-Connecting-Ip}"
-    for route in config["apps"]["http"]["servers"]["gateway"]["routes"]:
-        upstreams = [item for item in route["handle"] if item["handler"] == "reverse_proxy"]
-        if not upstreams:
-            continue
-        (matcher,) = route["match"]
-        assert set(matcher["host"]) <= {"admin.epmdemo.xyz", "login.epmdemo.xyz"}
-        matcher["not"].remove({"header": {"X-Forwarded-For": ["*"]}})
-        matcher["expression"] += (
-            f' && {forwarded}.matches("^[0-9A-Fa-f:.]+$") && {forwarded} == {connecting}'
-        )
-        for upstream in upstreams:
-            removed = upstream["headers"]["request"]["delete"]
-            assert "X-Forwarded-For" in removed and "Cf-Connecting-Ip" in removed
 
 
 def activate(runtime):

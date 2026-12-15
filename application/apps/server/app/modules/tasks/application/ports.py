@@ -17,43 +17,6 @@ from app.modules.tasks.application.waiting import FollowUpQuery, WaitingOperatio
 Result = TypeVar("Result")
 
 
-@dataclass(frozen=True)
-class DueReminderSummary:
-    id: str
-    task_id: str
-    remind_at_utc: str
-    status: str
-    acknowledged_at_utc: str | None
-    dismissed_at_utc: str | None
-    created_at_utc: str
-    task_title: str
-    task_due_at_utc: str | None
-    task_due_timezone: str | None
-    task_is_all_day: bool
-    related_label: str | None
-    task_revision: int
-    task_waiting_for_kind: str | None
-    task_waiting_for_label: str | None
-    task_follow_up_at_utc: str | None
-    task_follow_up_timezone: str | None
-    task_follow_up_state: str | None
-    task_follow_up_due_today: bool
-    task_follow_up_actionable: bool
-    task_deadline_state: str
-
-
-@dataclass(frozen=True)
-class TaskSummary:
-    overdue_total: int
-    overdue: list[Task]
-    today_total: int
-    today: list[Task]
-    next7days_total: int
-    next7days: list[Task]
-    due_reminders_total: int
-    due_reminders: list[DueReminderSummary]
-
-
 class CancelTaskOptions(TypedDict):
     committed_at: str
     reason: str
@@ -184,7 +147,6 @@ class TaskUnitOfWork(Protocol):
     def reminder_queue(
         self, **options: Unpack[ReminderQueueOptions]
     ) -> dict[str, object] | None: ...
-    def summary(self, *, now: datetime, limit: int) -> TaskSummary: ...
 
 
 class FollowUpReadTransaction(Protocol):

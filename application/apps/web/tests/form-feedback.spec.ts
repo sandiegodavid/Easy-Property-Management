@@ -44,16 +44,9 @@ test("issue validation summarizes missing fields in operator language and brings
       .getByRole("combobox", { name: "Priority", exact: true })
       .locator('option[value="normal"]'),
   ).toHaveText("Normal");
-  await expect(
-    editor
-      .getByRole("combobox", { name: "Reporter role (required)", exact: true })
-      .locator('option[value="manager"]'),
-  ).toHaveText("Manager");
-  await expect(
-    editor
-      .getByRole("combobox", { name: "Reported by (required)", exact: true })
-      .locator('option[value="local_operator"]'),
-  ).toHaveText("You");
+  const reporter = editor.getByRole("combobox", { name: "Reported by (required)", exact: true });
+  await expect(reporter).toHaveValue("manager");
+  await expect(reporter.locator("option:checked")).toHaveText("You (Manager)");
   await editor.locator('button[type="submit"]').click();
   const alert = editor.getByRole("alert");
   await expect(alert).toContainText("property");

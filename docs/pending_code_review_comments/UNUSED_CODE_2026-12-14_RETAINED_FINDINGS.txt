@@ -1,0 +1,136 @@
+================================================================================
+UNUSED-CODE CLEANUP — RETAINED & HELD FINDINGS RECORD
+================================================================================
+Date: 2026-12-14
+Plan: docs/active/UNUSED_CODE_CLEANUP_PLAN.md
+Master Summary: docs/pending_code_review_comments/UNUSED_CODE_2026-12-14_MASTER_SUMMARY.txt
+Baseline: branch hosted_mvp_2 @ HEAD cfb0e0084612b3002033c1681b18a47876fff641
+
+This document records every finding from Phase A (Waves 0–6) that was intentionally
+RETAINED or HELD during Phase B execution, together with its evidence, owners,
+test callers, and future decision criteria.
+
+--------------------------------------------------------------------------------
+1. RETAINED TEST-ONLY PRODUCTION CODE (DECLINED / DEFERRED FOR PHASE B)
+--------------------------------------------------------------------------------
+
+### Unit T5 — Hosted & Platform Test-Only Modules & Helpers (Wave 5, 14 IDs, ~1,331 LOC, 157 pytest tests preserved)
+(Note: Zero-ref subsets W5-008 `SendEmailLink` and W5-009 `PrivateIdentityPort`/`RateAdmissionPort` WERE removed in Slice 1; the remaining test-exercised code below is retained.)
+
+- W5-010 | TEST_ONLY_PROD | application/apps/server/app/modules/host_agent/infrastructure/auth_endpoints.py:1-105
+  Symbols: SharedAuthSelection, AuthManifestOwner, NativeAuthEndpointOwner, AuthEndpoints (105 LOC).
+  Test caller: host_agent/tests/test_gateway.py:471-508 (1 test).
+  Reason retained: Preserved pending explicit decision on retiring early manifest-resolution adapter & test.
+
+- W5-011 | TEST_ONLY_PROD | application/apps/server/app/modules/host_agent/infrastructure/scoped_iam.py:1-56
+  Symbols: Project, Segment, BootstrapGrants (56 LOC).
+  Test caller: host_agent/tests/test_host_services.py:12,46-85 (4 collected tests).
+  Reason retained: Preserved GCP IAM bootstrap scope contract & tests.
+
+- W5-012 | TEST_ONLY_PROD | application/apps/server/app/modules/hosted_access/application/identity_api.py:1-85
+  Symbols: StartLogin, CompleteHandoff, CurrentSession, SessionDevice, SessionDevices, AdminSession (81 LOC after W5-008).
+  Test caller: hosted_access/tests/test_identity_proof.py:9-15 (1 test).
+  Reason retained: Preserved H03.1 browser contract DTOs & negative authority-boundary test.
+
+- W5-013 | TEST_ONLY_PROD | application/apps/server/app/modules/hosted_access/application/identity_ports.py:1-31
+  Symbol: VerifiedEmailLink (32 LOC after W5-009).
+  Test caller: hosted_access/tests/test_identity_contracts.py:25 (1 test).
+  Reason retained: Preserved email-link provenance contract & test.
+
+- W5-014 | TEST_ONLY_PROD | application/apps/server/app/modules/hosted_access/infrastructure/schema_store.py:1-82
+  Symbols: DisabledAccessMetadata, DisabledAccessBinding, bind_disabled_access (82 LOC).
+  Test callers: hosted_access/tests/{test_handoff.py,test_identity_persistence.py} (3 dedicated tests + 23 fixture usages).
+  Reason retained: Preserved H03.2 disabled-binding persistence helper & tests.
+
+- W5-015 | TEST_ONLY_PROD | application/apps/server/app/platform/hosted_contracts/compatibility.py:1-146
+  Symbols: SchemaStore, SchemaRevision, QualificationEvidence, CompatibilityManifest, ComponentAssignment, RuntimeCompatibility, CompatibilityUnavailable, require_compatible (146 LOC).
+  Test caller: platform/tests/test_hosted_ports.py:21-30,295-348 (18 collected tests).
+  Reason retained: Preserved pre-dispatch compatibility manifest contract & tests.
+
+- W5-016 | TEST_ONLY_PROD | application/apps/server/app/bootstrap/hosted_ui_contracts.py:1-438
+  Symbols: ActionRule, RULES, validate_fixture_json, fixture models (438 LOC).
+  Test caller: platform/tests/test_hosted_ui_contracts.py (84 collected tests).
+  Reason retained: Preserved H01.6 UI fixture-contract validator & entire 84-test suite.
+
+- W5-017 | TEST_ONLY_PROD | application/apps/server/app/modules/hosted_access/infrastructure/identity_cleanup.py:1-165
+  Symbols: MAX_CANDIDATES, CleanupScope, CleanupResult, ADMIN_RULES, SOURCE_RULES, cleanup_identity (165 LOC).
+  Test caller: hosted_access/tests/test_identity_persistence.py:16,201-313 (3 tests).
+  Reason retained: Preserved pending architectural decision on wiring into a scheduled identity expiry cleanup job.
+
+- W5-018 | TEST_ONLY_PROD | application/apps/server/app/modules/hosted_access/application/identity_evidence.py:236-246
+  Symbol: require_current_grant (11 LOC).
+  Test caller: hosted_access/tests/test_identity_contracts.py:23,319-334.
+  Reason retained: Preserved H03 grant-currency invariant helper & test assertions.
+
+- W5-019 | TEST_ONLY_PROD | application/apps/server/app/modules/hosted_access/application/identity_setup.py:163-166
+  Symbol: require_immutable_realm (4 LOC).
+  Test caller: hosted_access/tests/test_identity_contracts.py:14,540.
+  Reason retained: Preserved realm-immutability invariant helper & test assertion.
+
+- W5-020 | TEST_ONLY_PROD | application/apps/server/app/modules/hosted_access/application/identity_states.py:388-588
+  Symbols: RenewalAdmission, check_continuation_context, check_source_binding_emission, check_managed_login_policy (165 LOC).
+  Test caller: hosted_access/tests/test_identity_states.py (40 collected tests).
+  Reason retained: Preserved H03 state-invariant validators & 40-test suite.
+
+- W5-021 | TEST_ONLY_PROD | application/apps/server/app/modules/hosted_access/infrastructure/draft_leases.py:159-167
+  Symbol: HostedRecoveryAuthority (9 LOC).
+  Test caller: hosted_access/tests/test_draft_leases.py:10,28 (1 test).
+  Reason retained: Preserved recovery actor guard wrapper & test.
+
+- W5-022 | TEST_ONLY_PROD | application/apps/server/app/modules/hosted_access/infrastructure/handoff_channel.py:291-311
+  Symbol: BoundCentralRelay (21 LOC).
+  Test caller: hosted_access/tests/test_handoff.py:355,420 (1 test).
+  Reason retained: Preserved bounded Unix relay test harness & test.
+
+- W5-023 | TEST_ONLY_PROD | application/apps/server/app/modules/host_agent/application/contracts.py:131-148
+  Symbol: HostPort (18 LOC).
+  Test caller: platform/tests/test_hosted_ports.py:46,52,231 (dynamic getattr check).
+  Reason retained: Preserved cross-owner hosted port contract verification.
+
+### Unit T6 — Operational GCP Helpers (Wave 1, 3 IDs, ~137 LOC, 4 pytest tests preserved)
+
+- W1-021 | TEST_ONLY_PROD | application/deploy/hosted-mvp/gcp/capacity_profile.py:149-173
+  Symbol: validate_document (25 LOC). Test caller: scripts/tests/test_hosted_capacity_measurement.py (2 tests).
+  Reason retained: Preserved H04 capacity-artifact schema/tamper validator.
+
+- W1-022 | TEST_ONLY_PROD | application/deploy/hosted-mvp/gcp/cloud_plan.py:152-220
+  Symbol: kms_plan (69 LOC). Test caller: scripts/tests/test_h05_recovery_qualification.py (1 test); documented in docs/hosting/operations/host-provisioning-and-packaging.md:42.
+  Reason retained: Documented operational Cloud KMS provisioning command generator.
+
+- W1-023 | TEST_ONLY_PROD | application/deploy/hosted-mvp/gcp/operator_backup_runner.py:355-397
+  Symbol: systemd_units (43 LOC). Test caller: scripts/tests/test_operator_backup_runner.py:124 (1 test).
+  Reason retained: Canonical Pilot 0 interim/nightly backup systemd unit specification.
+
+--------------------------------------------------------------------------------
+2. HELD ITEMS (`HOLD` — REQUIRE EXPLICIT FUTURE DECISION BEFORE ANY REMOVAL)
+--------------------------------------------------------------------------------
+
+### A. Uncalled HTTP Endpoints (2 Remaining Routes in Wave 5 — Flagged API_RETIREMENT)
+(Note: The 17 Wave 3 + Wave 4 OpenAPI routes `W3-HOLD-001..007` and `W4-H02..H11` were explicitly approved for retirement on 2026-12-14 and deleted along with their orphaned cascades, orphaned tests, and regenerated OpenAPI/TS contracts — see `UNUSED_CODE_2026-12-14_MASTER_SUMMARY_REVIEW_RESPONSE.txt`.)
+
+Wave 5 (2 hidden `include_in_schema=False` routes):
+- W5-H01 | GET /api/hosted/recovery/points | hosted_access/api/operator_recovery.py:302-323 (0 FE/ops callers; UI reads points from /status; 1 server test)
+- W5-H02 | GET /api/admin/recovery/points | hosted_admin/api/recovery_router.py:188-203 (0 FE/ops/test callers; allowlisted in host_agent/application/auth_routes.py:58)
+
+### B. Held Non-Route Items (1 Remaining ID)
+(Note: `W4-H01` `IntakeService.set_integrity` was explicitly approved for retirement on 2026-12-14 and deleted — `SQLiteIntakeIntegrityConsequences` is the live FILE-001 integrity consequence hook.)
+
+- W2-018 | application/apps/web/src/assets/brand/stedana-tenant-logo-{dark,light}.png (2 binary PNGs)
+  Status: HOLD. Zero current references, but part of current Stedana brand set and potentially reserved for future tenant portal.
+
+--------------------------------------------------------------------------------
+3. VERIFIED LIVE / PROTECTED ITEMS (`KEEP_DYNAMIC`)
+--------------------------------------------------------------------------------
+- Wave 1 (8 groups): packages/contracts/src/client.ts & openapi-fetch (Wave 0 false positive; imported by 50+ FE files via package exports "."); deploy/hosted-mvp/gateway/{qualify_containment,qualify_egress,qualify_services,qualify_tunnel,service_fixture}.py; all 6 active database migration trees + database/hosted_ddl.py + alembic.ini; scripts/managed_form_server.py; scripts/verify_installation.py; all 23 active scripts; all 20 npm scripts & declared Python/Node dependencies; demo/ & deploy/{feedback,invite-request}/.
+- Wave 2 (6 groups): packages/contracts/src/client.ts & openapi-fetch; scripts/workflow-contracts.mjs -> workflow-dispatch.ts -> workflows.ts (all 194 form keys live, incl. 20 dynamically constructed provider.* keys); 8 exported TS types referenced in exported module signatures (admin-api.ts x6, hosted-step-up.ts x1, inspection-review.tsx x1); apps/web/src/app/workspace-scope.ts:16 (readRetry); 8 dynamically constructed CSS classes in apps/web/src/style.css; clean admin/style.css & central/style.css.
+- Wave 3 (5 groups): Free Pilot AI registry extension contracts (AiApprovalEvidenceValidator, AiSourceValidator, AiSourceProjection, AiReviewOperations, AiGovernanceTransaction.review_operations); 16 dynamically dispatched ProviderService child methods (getattr in vendors/api/router.py:975-984).
+- Wave 4 (2 reserved seams + dynamic hooks): Portal LateFeeReadPort / SQLiteLateFeeReadAdapter (W4-K01); PAY-001 contracts & late-fee adapter (W4-K02); deposit `_Transaction.credit` (dynamically invoked via `getattr(tx, kind)(record_id)` in `deposit_service.py:605`); dynamic *.validate_retained, record_cleanup_{resolved,incomplete}, SQLitePortfolioAttentionReader.calendars, SQLiteOwnerContextReader.relationships, IntakeActivityPolicy.redact_*, Pydantic serializers/validators, and demo/seed.py late-fee routes.
+- Wave 5 (10 groups): app/hosted_candidates/* (pinned by platform/hosted_artifacts.py & deploy/hosted-mvp/probe.py); app/__main__.py; bootstrap/pilot0_backup.py; host_agent/infrastructure/{identity_egress,shared_identity_probe}.py; hosted_access/infrastructure/firebase_http_worker.py; hosted_admin/infrastructure/quota_actor.py; platform/{diagnose_workspace,remediate_workspace}.py; platform/hosted_proofs/*; platform/schema_resources.py live migration resolvers.
+- Wave 6 (5 groups): deploy/hosted-mvp/local-test/test_controls.py (LocalTestController); all 8 Playwright configs; all 21 component-tests/* fixtures & JS/TS/Python test helper modules; hosted_access/tests/conftest.py; all 15 tests/__init__.py package markers.
+
+--------------------------------------------------------------------------------
+4. PRE-EXISTING ADJACENT ISSUE OBSERVED DURING PHASE B VALIDATION (RESOLVED 2026-12-14)
+--------------------------------------------------------------------------------
+- scripts/tests/test_h04_handoff_qualification.py (previously 8 setup errors):
+  Fixed `deploy/hosted-mvp/gcp/qualify_h04_handoff.py:619` to pass `access=BusinessAccess(sessions=None, central=None, lock=None, leases=None)` to `ManagedBusiness(...)`. Verified 8 passed in 4.76s.
+================================================================================

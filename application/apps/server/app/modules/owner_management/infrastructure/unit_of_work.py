@@ -57,16 +57,12 @@ class _Tx:
         )
         return Concern(**dict(row)) if row else None
 
-    def command_operation(self, operation_id):
-        return self._command_operation(OwnerConcernCommandOperationModel.id == operation_id)
-
     def command_operation_by_key(self, key):
-        return self._command_operation(OwnerConcernCommandOperationModel.idempotency_key == key)
-
-    def _command_operation(self, predicate):
         row = (
             self.connection.execute(
-                select(OwnerConcernCommandOperationModel.__table__).where(predicate)
+                select(OwnerConcernCommandOperationModel.__table__).where(
+                    OwnerConcernCommandOperationModel.idempotency_key == key
+                )
             )
             .mappings()
             .first()

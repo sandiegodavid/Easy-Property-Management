@@ -46,9 +46,10 @@ from app.modules.vendors.application.service import (
     ServiceCommand,
     WorkHistoryCommand,
 )
+from app.modules.vendors.infrastructure.command_validation import validate_commands
 from app.modules.vendors.infrastructure.schema_validation import (
     validate_vendor_data,
-    validate_vendor_schema,
+    validate_vendor_structure,
 )
 from app.modules.vendors.infrastructure.context_reader import (
     MAX_PROVIDER_CONTEXTS,
@@ -1072,7 +1073,8 @@ class ProviderTests(unittest.TestCase):
                 )
             with engine.connect() as connection:
                 with self.assertRaises(MigrationSchemaError):
-                    validate_vendor_schema(connection)
+                    validate_vendor_structure(connection)
+                    validate_commands(connection)
         finally:
             engine.dispose()
 
@@ -1086,7 +1088,8 @@ class ProviderTests(unittest.TestCase):
                 )
             with engine.connect() as connection:
                 with self.assertRaises(MigrationSchemaError):
-                    validate_vendor_schema(connection)
+                    validate_vendor_structure(connection)
+                    validate_commands(connection)
         finally:
             engine.dispose()
 

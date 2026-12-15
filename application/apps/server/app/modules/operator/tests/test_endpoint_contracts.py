@@ -274,11 +274,6 @@ def test_slice27_owner_concern_mutation_contracts(contract_app, operation_id):
     ("path", "operation_id", "parameter"),
     [
         (
-            "/api/owner-concerns/operations/{operation_id}",
-            "get_owner_concern_operation",
-            "operation_id",
-        ),
-        (
             "/api/owner-concerns/operations/by-key/{key}",
             "get_owner_concern_operation_by_key",
             "key",
@@ -547,9 +542,7 @@ def test_cleanup_identity_supports_local_digest_without_provider_locator():
         "getOwnerRentReportOperation",
         "getIntakeCommandReceiptByKey",
         "get_provider_operation",
-        "get_provider_operation_by_key",
         "get_provider_category_operation",
-        "get_provider_category_operation_by_key",
     ],
 )
 def test_recovery_is_a_typed_read_only_original_result(contract_app, operation_id):
@@ -571,7 +564,6 @@ def test_recovery_is_a_typed_read_only_original_result(contract_app, operation_i
         "archive_provider",
         "restore_provider",
         "get_provider_operation",
-        "get_provider_operation_by_key",
     ],
 )
 def test_provider_original_results_have_required_revision_and_no_live_enrichments(
@@ -629,8 +621,4 @@ def test_category_assignment_commands_have_explicit_concurrency_and_original_res
         assert {"category", "revision", "operationId"} <= set(result["required"])
         assert "revision" in resolve(schema, result["properties"]["category"])["required"]
         assert "409" in operation["responses"]
-    for operation_id in (
-        "get_provider_category_operation",
-        "get_provider_category_operation_by_key",
-    ):
-        assert "requestBody" not in catalog[operation_id]
+    assert "requestBody" not in catalog["get_provider_category_operation"]

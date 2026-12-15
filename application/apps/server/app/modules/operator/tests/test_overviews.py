@@ -1,6 +1,6 @@
 """Actual source tables prove owner membership and independent bounded sections."""
 
-from app.modules.portfolio.tests.commands import inventory_command
+from app.modules.portfolio.tests.commands import archive_party, create_party, inventory_command
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -82,7 +82,7 @@ def context(tmp_path):
 
 
 def owner_property(portfolio, name="Owner", property_name="Home"):
-    party = portfolio.create_party(PartyCreateCommand("individual", name))
+    party = create_party(portfolio, PartyCreateCommand("individual", name))
     property = fixtures.property_record(
         portfolio, property_name, [OwnershipInput("client_owner", party.id)]
     )
@@ -95,7 +95,7 @@ def test_owner_directory_unicode_paging_and_address_membership(context):
         owner_property(portfolio, name)[0].id
         for name in ("Éclair A", "Éclair B", "Straße", "STRASSE")
     ]
-    portfolio.create_party(PartyCreateCommand("individual", "Not an owner"))
+    create_party(portfolio, PartyCreateCommand("individual", "Not an owner"))
     fixtures.property_record(portfolio, "Local-only home")
     cursor, seen = None, []
     while True:
@@ -121,7 +121,7 @@ def test_former_archived_owner_remains_accessible_with_relationship_intervals(co
         (OwnershipInput("local_operator"),),
         "2026-01-02",
     )
-    portfolio.archive_party(party.id, confirmed=True)
+    archive_party(portfolio, party.id, confirmed=True)
     assert directories.owners()["matchingTotal"] == 0
     page = directories.owners(
         relationship_scope="former", archive_state="archived", property_state="all"
@@ -402,7 +402,7 @@ def test_continuation_requires_subject_section_period_and_fresh_sources(context)
 def test_owner_membership_uses_property_local_end_exclusive_dates(context):
     _, portfolio, directories, _, _, _ = context
     former, property = owner_property(portfolio, "First owner")
-    upcoming = portfolio.create_party(PartyCreateCommand("individual", "Next owner"))
+    upcoming = create_party(portfolio, PartyCreateCommand("individual", "Next owner"))
     inventory_command(
         portfolio,
         "replace_ownerships",

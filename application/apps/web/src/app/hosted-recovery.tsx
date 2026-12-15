@@ -29,9 +29,9 @@ function buildStepUpUrl(challengeId: string): string {
   return `/auth/start?${params.toString()}`;
 }
 
-export type RecoveryProtectionState = string;
+type RecoveryProtectionState = string;
 
-export type RecoveryPointSummary = {
+type RecoveryPointSummary = {
   resource_id: string;
   revision?: number;
   state?: string;
@@ -46,7 +46,7 @@ export type RecoveryPointSummary = {
   } | null;
 };
 
-export type OperatorRecoveryStatusPayload = {
+type OperatorRecoveryStatusPayload = {
   mode: "normal" | "recovery";
   state: "unavailable" | "choose_point" | "confirm" | "running" | "outcome_unknown" | "completed";
   availability_reason?: string | null;
@@ -75,7 +75,7 @@ export type OperatorRecoveryStatusPayload = {
   };
 };
 
-export type RestorePreviewPayload = {
+type RestorePreviewPayload = {
   previewId: string;
   pointId: string;
   workspaceId: string;
@@ -91,7 +91,7 @@ export type RestorePreviewPayload = {
   stepUpExpiresAt: number;
 };
 
-export type RestoreOperationDetail = {
+type RestoreOperationDetail = {
   operationId: string;
   pointId: string;
   previewId: string;

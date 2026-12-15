@@ -983,23 +983,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/files/verify": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Verify Storage */
-        post: operations["verifyFileStorage"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/files/{file_id}": {
         parameters: {
             query?: never;
@@ -1895,23 +1878,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/leases/{lease_id}/operations/by-key": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Operation By Key */
-        get: operations["getLeaseCommandOperationByKey"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/leases/{lease_id}/participants": {
         parameters: {
             query?: never;
@@ -2785,23 +2751,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/money/summary": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Summary */
-        get: operations["getMoneySummary"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/operator/bootstrap": {
         parameters: {
             query?: never;
@@ -2973,23 +2922,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/operator/operations/{key}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Operation */
-        get: operations["getOperatorOperation"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/operator/owners": {
         parameters: {
             query?: never;
@@ -3087,40 +3019,6 @@ export interface paths {
         get: operations["listOperatorRecovery"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/operator/recovery-forms": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Recovery Forms */
-        get: operations["listOperatorRecoveryForms"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/operator/recovery/expire": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Expire */
-        post: operations["expireOperatorRecovery"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3291,23 +3189,6 @@ export interface paths {
         };
         /** Operation By Key */
         get: operations["get_owner_concern_operation_by_key"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/owner-concerns/operations/{operation_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Operation By Id */
-        get: operations["get_owner_concern_operation"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3626,23 +3507,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/parties/operations/by-key/{key}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Operation By Key */
-        get: operations["getPartyOperationByKey"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/parties/operations/{operation_id}": {
         parameters: {
             query?: never;
@@ -3791,23 +3655,6 @@ export interface paths {
         put?: never;
         /** Restore Party */
         post: operations["restoreParty"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/portfolio/inventory-operations/by-key": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Inventory Operation By Global Key */
-        get: operations["getPortfolioInventoryOperationByGlobalKey"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4021,40 +3868,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/properties/{property_id}/inventory-operations/by-key": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Inventory Operation By Key */
-        get: operations["getPortfolioInventoryOperationByKey"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/properties/{property_id}/money-summary": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Property Summary */
-        get: operations["getPropertyMoneySummary"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/properties/{property_id}/ownerships": {
         parameters: {
             query?: never;
@@ -4118,23 +3931,6 @@ export interface paths {
         put?: never;
         /** Create */
         post: operations["create_provider_category"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/provider-categories/operations/by-key/{key}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Recover Key */
-        get: operations["get_provider_category_operation_by_key"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4238,23 +4034,6 @@ export interface paths {
         put?: never;
         /** Designate */
         post: operations["designate_party_as_provider"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/providers/operations/by-key/{key}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Recover Key */
-        get: operations["get_provider_operation_by_key"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5321,23 +5100,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/security-deposits/{account_id}/sync-agreed-amount": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Sync Agreed Amount */
-        post: operations["syncSecurityDepositAgreedAmount"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/security-deposits/{account_id}/transfers": {
         parameters: {
             query?: never;
@@ -5563,23 +5325,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/spaces/{space_id}/status-operations/{idempotency_key}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Status Operation By Key */
-        get: operations["getPortfolioStatusOperationByKey"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/tasks": {
         parameters: {
             query?: never;
@@ -5658,23 +5403,6 @@ export interface paths {
         };
         /** Mutation Receipt */
         get: operations["getTaskMutationOperation"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/tasks/summary": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Summary */
-        get: operations["getTaskSummary"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5936,23 +5664,6 @@ export interface paths {
         put?: never;
         /** Designate */
         post: operations["designate_party_as_tenant"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/tenants/operations/by-key/{key}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Recover Key */
-        get: operations["get_tenant_operation_by_key"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -11728,69 +11439,6 @@ export interface components {
             /** Version */
             version: number;
         };
-        /** DueReminderResponse */
-        DueReminderResponse: {
-            /** Acknowledgedatutc */
-            acknowledgedAtUtc: string | null;
-            /**
-             * Createdatutc
-             * Format: date-time
-             */
-            createdAtUtc: string;
-            /** Dismissedatutc */
-            dismissedAtUtc: string | null;
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Relatedlabel */
-            relatedLabel: string | null;
-            /**
-             * Remindatutc
-             * Format: date-time
-             */
-            remindAtUtc: string;
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "pending" | "acknowledged" | "dismissed" | "sent";
-            /**
-             * Taskdeadlinestate
-             * @enum {string}
-             */
-            taskDeadlineState: "none" | "overdue" | "today" | "upcoming" | "inactive";
-            /** Taskdueatutc */
-            taskDueAtUtc: string | null;
-            /** Taskduetimezone */
-            taskDueTimezone: string | null;
-            /** Taskfollowupactionable */
-            taskFollowUpActionable: boolean;
-            /** Taskfollowupat */
-            taskFollowUpAt: string | null;
-            /** Taskfollowupduetoday */
-            taskFollowUpDueToday: boolean;
-            /** Taskfollowupstate */
-            taskFollowUpState: ("scheduled" | "due" | "overdue" | "unscheduled") | null;
-            /** Taskfollowuptimezone */
-            taskFollowUpTimezone: string | null;
-            /**
-             * Taskid
-             * Format: uuid
-             */
-            taskId: string;
-            /** Taskisallday */
-            taskIsAllDay: boolean;
-            /** Taskrevision */
-            taskRevision: number;
-            /** Tasktitle */
-            taskTitle: string;
-            /** Taskwaitingforkind */
-            taskWaitingForKind: string | null;
-            /** Taskwaitingforlabel */
-            taskWaitingForLabel: string | null;
-        };
         /** DuplicateCandidateResponse */
         DuplicateCandidateResponse: {
             /**
@@ -13031,18 +12679,6 @@ export interface components {
             /** Reason */
             reason: string;
         };
-        /** ExpiryResponse */
-        ExpiryResponse: {
-            /**
-             * Asof
-             * Format: date-time
-             */
-            asOf: string;
-            /** Expiredcount */
-            expiredCount: number;
-            /** Mayhavemore */
-            mayHaveMore: boolean;
-        };
         /** ExternalAbandonedResult */
         ExternalAbandonedResult: {
             /**
@@ -14228,7 +13864,7 @@ export interface components {
             /** Summary */
             summary: string;
             /** Tasks */
-            tasks: components["schemas"]["app__modules__maintenance__api__router__TaskSummaryResponse"][];
+            tasks: components["schemas"]["TaskSummaryResponse"][];
             /**
              * Updatedat
              * Format: date-time
@@ -14426,7 +14062,7 @@ export interface components {
             /** Summary */
             summary: string;
             /** Tasks */
-            tasks: components["schemas"]["app__modules__maintenance__api__router__TaskSummaryResponse"][];
+            tasks: components["schemas"]["TaskSummaryResponse"][];
             /**
              * Updatedat
              * Format: date-time
@@ -17417,11 +17053,6 @@ export interface components {
             /** Count */
             count: number;
         };
-        /** OutstandingCleanupCount */
-        OutstandingCleanupCount: {
-            /** Outstanding */
-            outstanding: number;
-        };
         /** OutstandingTotalsResponse */
         OutstandingTotalsResponse: {
             /**
@@ -19908,30 +19539,6 @@ export interface components {
             kind: "api_operation" | "setup_guidance";
             /** Label */
             label: string;
-        };
-        /** RecoveryFormDescriptor */
-        RecoveryFormDescriptor: {
-            /**
-             * Fingerprintmode
-             * @enum {string}
-             */
-            fingerprintMode: "source_owned" | "caller_provided";
-            /**
-             * Formkey
-             * @enum {string}
-             */
-            formKey: "coverage.review" | "task.create" | "maintenance.issue.create" | "communication.record" | "portfolio.property.create" | "portfolio.property.patch" | "portfolio.property.archive" | "portfolio.property.restore" | "portfolio.ownerships.replace" | "portfolio.space.create" | "portfolio.space.patch" | "portfolio.space.archive" | "portfolio.space.restore" | "file.upload" | "file.link.archive" | "party.create" | "party.patch" | "party.archive" | "party.restore" | "party.contact.add" | "party.contact.update" | "party.contact.archive" | "party.contact.restore" | "tenant.create" | "tenant.designate" | "tenant.profile.patch" | "tenant.archive" | "tenant.restore" | "provider.create" | "provider.designate" | "provider.profile.patch" | "provider.archive" | "provider.restore" | "provider.category.create" | "provider.category.patch" | "provider.category.archive" | "provider.category.restore" | "provider.category_assignment.assign" | "provider.category_assignment.archive" | "provider.category_assignment.restore" | "provider.service.add" | "provider.service.update" | "provider.service.archive" | "provider.service.restore" | "provider.area.add" | "provider.area.update" | "provider.area.archive" | "provider.area.restore" | "provider.work_history.add" | "provider.work_history.update" | "provider.work_history.archive" | "provider.work_history.restore" | "provider.reference.add" | "provider.reference.update" | "provider.reference.archive" | "provider.reference.restore" | "provider.reputation_link.add" | "provider.reputation_link.update" | "provider.reputation_link.archive" | "provider.reputation_link.restore" | "owner_concern.create" | "owner_concern.patch" | "owner_concern.in_progress" | "owner_concern.open" | "owner_concern.resolved" | "owner_concern.dismissed" | "owner_concern.follow_up" | "ai.settings.update" | "ai.connection.create" | "ai.connection.update" | "ai.connection.disclosure" | "ai.action_limit.update" | "ai.draft.edit" | "ai.draft.approve" | "ai.draft.dismiss" | "ai.connection.credential.set" | "ai.connection.credential.delete" | "ai.connection.probe" | "inspection.report.create" | "inspection.report.patch" | "inspection.report.areas.replace" | "inspection.report.acknowledge" | "inspection.report.finalize" | "inspection.report.correct" | "inspection.evidence.attach" | "inspection.comparison.review" | "inspection.template.create" | "inspection.template.patch" | "intake.source.admit" | "intake.source.import" | "intake.source.correct" | "intake.source.supersede" | "intake.source.dismiss" | "intake.source.reopen" | "finance.expense.create" | "finance.expense.patch" | "finance.expense.void" | "finance.expense_refund.create" | "finance.expense_refund.void" | "finance.expense_category.create" | "finance.expense_category.patch" | "finance.expense_category.archive" | "finance.expense_category.restore" | "finance.deposit_account.create" | "finance.deposit_receipt.create" | "finance.deposit_receipt.create_for_lease" | "finance.deposit_receipt.void" | "finance.deposit_settlement.create" | "finance.deposit_settlement.create_for_lease" | "finance.deposit_settlement.patch" | "finance.deposit_settlement.approve" | "finance.deposit_settlement.complete" | "finance.deposit_settlement.void" | "finance.deposit_deduction.create" | "finance.deposit_deduction.update" | "finance.deposit_deduction.delete" | "finance.deposit_credit.create" | "finance.deposit_credit.update" | "finance.deposit_credit.delete" | "finance.deposit_deduction_source.add" | "finance.deposit_deduction_source.delete" | "finance.deposit_refund.create" | "finance.deposit_refund.void" | "owner_rent_report.create" | "owner_rent_report.patch" | "owner_rent_report.verify" | "owner_rent_report.reject" | "task.edit" | "task.delete" | "task.start" | "task.complete" | "task.cancel" | "task.reopen" | "task.reminder.add" | "task.reminder.acknowledge" | "task.reminder.dismiss" | "task.waiting.set" | "task.waiting.clear" | "task.waiting.reschedule" | "communication.create" | "communication.patch" | "communication.draft.record" | "communication.correct" | "maintenance.issue.patch" | "maintenance.reporter.correct" | "maintenance.issue.start" | "maintenance.issue.return_to_open" | "maintenance.issue.resolve" | "maintenance.issue.cancel" | "maintenance.issue.reopen" | "maintenance.appointment.create" | "maintenance.appointment.update" | "maintenance.appointment.finish" | "maintenance.cost.create" | "maintenance.cost.void" | "maintenance.expense.link" | "maintenance.expense.archive" | "maintenance.quote.create" | "maintenance.quote.withdraw" | "maintenance.quote.decline" | "maintenance.assignment.create" | "maintenance.assignment.end" | "maintenance.follow_up.create" | "maintenance.journal.record" | "portfolio.occupancy.change" | "portfolio.occupancy.cancel" | "portfolio.occupancy.replace" | "portfolio.occupancy.correct" | "portfolio.occupancy.reschedule" | "portfolio.availability.change" | "portfolio.space.classify" | "lease.create" | "lease.patch" | "lease.term.replace" | "lease.operating_note.record" | "lease.participant.add" | "lease.participant.update" | "lease.participant.remove" | "lease.execute" | "lease.end" | "lease.early_move_out" | "lease.correct_move_out" | "lease.terminate" | "lease.void" | "lease.correct_start_date" | "lease.renewal.add" | "lease.renewal.update" | "lease.renewal.decide" | "lease.termination.create" | "lease.termination.proposal.add" | "lease.termination.proposal.accept" | "lease.termination.transition" | "lease.termination.complete" | "finance.rent_expectation.synchronize" | "finance.rent_expectation.void" | "finance.rent_expectation.timeliness_review" | "finance.rent_adjustment.create" | "finance.rent_adjustment.void" | "finance.rent_receipt.return_nsf" | "finance.rent_credit.apply" | "finance.rent_receipt.create" | "finance.rent_receipt.void" | "finance.prepaid_check.create" | "finance.prepaid_check.deposit" | "finance.prepaid_check.return" | "finance.prepaid_check.void" | "finance.prepaid_check.replace" | "finance.late_fee_policy.create" | "finance.late_fee_policy.void" | "finance.late_fee_assessment.create" | "finance.late_fee_assessment.waive" | "finance.late_fee_assessment.void" | "finance.late_fee_lease_waiver.create" | "finance.late_fee_lease_waiver.revoke" | "finance.late_fee_receipt.create" | "finance.late_fee_receipt.void" | "finance.combined_receipt.create";
-            /** Payloadschema */
-            payloadSchema: {
-                [key: string]: unknown;
-            };
-            /**
-             * Schemaversion
-             * @constant
-             */
-            schemaVersion: 1;
-            /** Sourcekind */
-            sourceKind: string | null;
         };
         /** RecoveryInput */
         RecoveryInput: {
@@ -22915,43 +22522,6 @@ export interface components {
             /** Idempotencykey */
             idempotencyKey: string;
         };
-        /** StorageReconciliationCounts */
-        StorageReconciliationCounts: {
-            /** Missing */
-            missing: number;
-            /** Orphaned */
-            orphaned: number;
-            /** Referenced */
-            referenced: number;
-            /** Unverifiable */
-            unverifiable: number;
-        };
-        /** StorageStateCounts */
-        StorageStateCounts: {
-            /** Available */
-            available: number;
-            /** Missing */
-            missing: number;
-            /** Quarantined */
-            quarantined: number;
-        };
-        /** StorageVerificationResponse */
-        StorageVerificationResponse: {
-            cleanupAttention: components["schemas"]["OutstandingCleanupCount"];
-            /** Complete */
-            complete: boolean;
-            /** Continuation */
-            continuation: string | null;
-            /** Files */
-            files: number;
-            /** Reconciliation */
-            reconciliation: {
-                [key: string]: components["schemas"]["StorageReconciliationCounts"];
-            };
-            /** Scancomplete */
-            scanComplete: boolean;
-            states: components["schemas"]["StorageStateCounts"];
-        };
         /** SummaryResponse */
         SummaryResponse: {
             /**
@@ -23595,6 +23165,41 @@ export interface components {
             relatedEntityType: string;
             /** Revision */
             revision: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "in_progress" | "completed" | "cancelled";
+            /** Title */
+            title: string;
+        };
+        /** TaskSummaryResponse */
+        TaskSummaryResponse: {
+            /** Deletedatutc */
+            deletedAtUtc?: string | null;
+            /** Dueatutc */
+            dueAtUtc: string | null;
+            /** Duetimezone */
+            dueTimezone: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Isallday */
+            isAllDay: boolean;
+            /**
+             * Priority
+             * @enum {string}
+             */
+            priority: "low" | "normal" | "high" | "urgent";
+            /**
+             * Relatedentityid
+             * Format: uuid
+             */
+            relatedEntityId: string;
+            /** Relatedentitytype */
+            relatedEntityType: string;
             /**
              * Status
              * @enum {string}
@@ -26667,41 +26272,6 @@ export interface components {
             /** Selectionreason */
             selectionReason: string | null;
         };
-        /** TaskSummaryResponse */
-        app__modules__maintenance__api__router__TaskSummaryResponse: {
-            /** Deletedatutc */
-            deletedAtUtc?: string | null;
-            /** Dueatutc */
-            dueAtUtc: string | null;
-            /** Duetimezone */
-            dueTimezone: string | null;
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Isallday */
-            isAllDay: boolean;
-            /**
-             * Priority
-             * @enum {string}
-             */
-            priority: "low" | "normal" | "high" | "urgent";
-            /**
-             * Relatedentityid
-             * Format: uuid
-             */
-            relatedEntityId: string;
-            /** Relatedentitytype */
-            relatedEntityType: string;
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "open" | "in_progress" | "completed" | "cancelled";
-            /** Title */
-            title: string;
-        };
         /** ReviewInput */
         app__modules__operator__api__coverage_router__ReviewInput: {
             /**
@@ -27056,30 +26626,6 @@ export interface components {
              * Format: uuid
              */
             idempotencyKey: string;
-        };
-        /** TaskSummaryResponse */
-        app__modules__tasks__api__router__TaskSummaryResponse: {
-            /**
-             * Asof
-             * Format: date-time
-             */
-            asOf: string;
-            /** Duereminders */
-            dueReminders: components["schemas"]["DueReminderResponse"][];
-            /** Duereminderstotal */
-            dueRemindersTotal: number;
-            /** Next7Days */
-            next7days: components["schemas"]["TaskResponse"][];
-            /** Next7Daystotal */
-            next7daysTotal: number;
-            /** Overdue */
-            overdue: components["schemas"]["TaskResponse"][];
-            /** Overduetotal */
-            overdueTotal: number;
-            /** Today */
-            today: components["schemas"]["TaskResponse"][];
-            /** Todaytotal */
-            todayTotal: number;
         };
         /** ConflictResponse */
         app__modules__tenants__api__router__ConflictResponse: {
@@ -30696,55 +30242,6 @@ export interface operations {
             };
         };
     };
-    verifyFileStorage: {
-        parameters: {
-            query?: {
-                continuation?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["StorageVerificationResponse"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FileConflictResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     getFileMetadata: {
         parameters: {
             query?: never;
@@ -33895,57 +33392,6 @@ export interface operations {
             };
         };
     };
-    getLeaseCommandOperationByKey: {
-        parameters: {
-            query: {
-                idempotencyKey: string;
-            };
-            header?: never;
-            path: {
-                lease_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LeaseOperationReceipt"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LeaseConflictResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     leaseAddParticipant: {
         parameters: {
             query?: never;
@@ -36925,51 +36371,6 @@ export interface operations {
             };
         };
     };
-    getMoneySummary: {
-        parameters: {
-            query: {
-                fromOn: string;
-                throughOn: string;
-                ownerId?: string | null;
-                propertyState?: "active" | "archived" | "all";
-                propertyIds?: string[];
-                sourceRevision?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SummaryResponse"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     getOperatorBootstrap: {
         parameters: {
             query?: never;
@@ -37544,46 +36945,6 @@ export interface operations {
             };
         };
     };
-    getOperatorOperation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                key: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PreferenceResponse"] | components["schemas"]["RecoveryResponse"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     getOperatorOwners: {
         parameters: {
             query?: {
@@ -37865,75 +37226,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RecoveryPage"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    listOperatorRecoveryForms: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RecoveryFormDescriptor"][];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
-                };
-            };
-        };
-    };
-    expireOperatorRecovery: {
-        parameters: {
-            query?: {
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExpiryResponse"];
                 };
             };
             /** @description Local transport rejected. */
@@ -38472,55 +37764,6 @@ export interface operations {
             header?: never;
             path: {
                 key: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConcernMutationResponse"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConcernConflictResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_owner_concern_operation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                operation_id: string;
             };
             cookie?: never;
         };
@@ -39688,46 +38931,6 @@ export interface operations {
             };
         };
     };
-    getPartyOperationByKey: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                key: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PartyMutationResponse"] | components["schemas"]["ContactMutationResponse"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     getPartyOperation: {
         parameters: {
             query?: never;
@@ -40212,46 +39415,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PartyConflictResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    getPortfolioInventoryOperationByGlobalKey: {
-        parameters: {
-            query: {
-                idempotencyKey: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InventoryOperationReceipt"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Validation Error */
@@ -41003,92 +40166,6 @@ export interface operations {
             };
         };
     };
-    getPortfolioInventoryOperationByKey: {
-        parameters: {
-            query: {
-                idempotencyKey: string;
-            };
-            header?: never;
-            path: {
-                property_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InventoryOperationReceipt"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    getPropertyMoneySummary: {
-        parameters: {
-            query: {
-                fromOn: string;
-                throughOn: string;
-                sourceRevision?: string | null;
-            };
-            header?: never;
-            path: {
-                property_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SummaryResponse"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     replacePortfolioOwnerships: {
         parameters: {
             query?: never;
@@ -41327,46 +40404,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderConflictResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_provider_category_operation_by_key: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                key: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["app__modules__vendors__api__router__CategoryMutationResponse"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Validation Error */
@@ -41720,46 +40757,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderConflictResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_provider_operation_by_key: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                key: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProviderMutationResponse"] | (components["schemas"]["ServiceMutationResponse"] | components["schemas"]["AreaMutationResponse"] | components["schemas"]["WorkMutationResponse"] | components["schemas"]["ReferenceMutationResponse"] | components["schemas"]["ReputationMutationResponse"] | components["schemas"]["AssignmentMutationResponse"]);
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45358,59 +44355,6 @@ export interface operations {
             };
         };
     };
-    syncSecurityDepositAgreedAmount: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                account_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CommandInput"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DepositMutationResponse"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DepositConflictResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     listSecurityDepositTransfers: {
         parameters: {
             query?: never;
@@ -46088,47 +45032,6 @@ export interface operations {
             };
         };
     };
-    getPortfolioStatusOperationByKey: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                space_id: string;
-                idempotency_key: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ManualStatusOperationReceipt"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     listTasks: {
         parameters: {
             query?: {
@@ -46410,55 +45313,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskMutationResponse"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TaskConflictResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    getTaskSummary: {
-        parameters: {
-            query?: {
-                limitPerBucket?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["app__modules__tasks__api__router__TaskSummaryResponse"];
                 };
             };
             /** @description Local transport rejected. */
@@ -47463,46 +46317,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["app__modules__tenants__api__router__ConflictResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_tenant_operation_by_key: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                key: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TenantMutationResponse"] | components["schemas"]["ProfileMutationResponse"];
-                };
-            };
-            /** @description Local transport rejected. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Validation Error */

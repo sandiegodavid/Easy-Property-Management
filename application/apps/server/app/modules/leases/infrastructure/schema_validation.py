@@ -413,11 +413,6 @@ def validate_lease_data(connection, source_operations: SourceTimelineOperationRe
     validate_lease_commands(connection, source_operations)
 
 
-def validate_lease_schema(connection, source_operations: SourceTimelineOperationReader) -> None:
-    validate_lease_structure(connection)
-    validate_lease_data(connection, source_operations)
-
-
 def _normalise(value: str) -> str:
     """Normalize SQL syntax while preserving the case of quoted literals."""
     parts = value.split("'")

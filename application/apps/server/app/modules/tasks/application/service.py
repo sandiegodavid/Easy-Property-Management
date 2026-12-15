@@ -11,7 +11,7 @@ from typing import TypedDict, Unpack
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from app.modules.tasks.application.ports import DueReminderSummary, TaskTransaction, TaskUnitOfWork
+from app.modules.tasks.application.ports import TaskTransaction, TaskUnitOfWork
 from app.modules.tasks.domain.models import (
     ACTIVE_TASK_STATUSES,
     Task,
@@ -348,63 +348,6 @@ class TaskService:
         except ValueError as error:
             raise TaskConflictError(str(error)) from error
 
-    def set_reminder_status(self, task_id: str, reminder_id: str, status: str) -> TaskReminder:
-        if status not in {"acknowledged", "dismissed"}:
-            raise TaskError("Reminder status is invalid.")
-        now = self._now()
-        correlation_id = str(uuid4())
-
-        def transition_in_transaction(transaction: TaskTransaction) -> TaskReminder:
-            reminder = transaction.get_reminder(task_id, reminder_id)
-            if reminder is None:
-                raise KeyError("Reminder was not found.")
-            if reminder.status != "pending":
-                raise ValueError("Reminder is no longer pending.")
-            updated = TaskReminder(
-                reminder.id,
-                reminder.task_id,
-                reminder.remind_at_utc,
-                status,
-                now if status == "acknowledged" else None,
-                now if status == "dismissed" else None,
-                reminder.created_at_utc,
-            )
-            transaction.replace_reminder(updated)
-            transaction.record_change(
-                entity_type="task_reminder",
-                entity_id=updated.id,
-                action="status_changed",
-                before=reminder.to_dict(),
-                after=updated.to_dict(),
-                reason="reminder_updated",
-                correlation_id=correlation_id,
-            )
-            return updated
-
-        try:
-            return self.unit_of_work.write(transition_in_transaction)
-        except KeyError as error:
-            raise TaskNotFoundError(str(error)) from error
-        except ValueError as error:
-            raise TaskConflictError(str(error)) from error
-
-    def summary(self, *, limit_per_bucket: int = 20) -> dict[str, object]:
-        if type(limit_per_bucket) is not int or not 1 <= limit_per_bucket <= 100:
-            raise TaskError("limitPerBucket must be between 1 and 100.")
-        now = self._instant()
-        summary = self.unit_of_work.summary(now=now, limit=limit_per_bucket)
-        return {
-            "asOf": now.isoformat(),
-            "overdue": [self.view(task, now) for task in summary.overdue],
-            "overdueTotal": summary.overdue_total,
-            "today": [self.view(task, now) for task in summary.today],
-            "todayTotal": summary.today_total,
-            "next7days": [self.view(task, now) for task in summary.next7days],
-            "next7daysTotal": summary.next7days_total,
-            "dueReminders": [_due_reminder_dict(reminder) for reminder in summary.due_reminders],
-            "dueRemindersTotal": summary.due_reminders_total,
-        }
-
     def view(self, task: Task, now: datetime | None = None):
         return {**task.to_dict(), **waiting_facts(task, now or self._instant())}
 
@@ -471,32 +414,6 @@ def new_task(
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
-
-
-def _due_reminder_dict(reminder: DueReminderSummary) -> dict[str, object]:
-    return {
-        "id": reminder.id,
-        "taskId": reminder.task_id,
-        "remindAtUtc": reminder.remind_at_utc,
-        "status": reminder.status,
-        "acknowledgedAtUtc": reminder.acknowledged_at_utc,
-        "dismissedAtUtc": reminder.dismissed_at_utc,
-        "createdAtUtc": reminder.created_at_utc,
-        "taskTitle": reminder.task_title,
-        "taskDueAtUtc": reminder.task_due_at_utc,
-        "taskDueTimezone": reminder.task_due_timezone,
-        "taskIsAllDay": reminder.task_is_all_day,
-        "relatedLabel": reminder.related_label,
-        "taskRevision": reminder.task_revision,
-        "taskWaitingForKind": reminder.task_waiting_for_kind,
-        "taskWaitingForLabel": reminder.task_waiting_for_label,
-        "taskFollowUpAt": reminder.task_follow_up_at_utc,
-        "taskFollowUpTimezone": reminder.task_follow_up_timezone,
-        "taskFollowUpState": reminder.task_follow_up_state,
-        "taskFollowUpDueToday": reminder.task_follow_up_due_today,
-        "taskFollowUpActionable": reminder.task_follow_up_actionable,
-        "taskDeadlineState": reminder.task_deadline_state,
-    }
 
 
 def _query_values(value: str | None, allowed: set[str], label: str) -> tuple[str, ...] | None:

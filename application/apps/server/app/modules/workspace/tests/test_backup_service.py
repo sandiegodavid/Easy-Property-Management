@@ -15,7 +15,6 @@ from uuid import uuid4
 
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
-from app.modules.files.application.ports import FileLink
 from app.modules.files.application.service import FileService
 from app.modules.files.infrastructure.content_store import FilesystemContentStore, S3ContentStore
 from app.modules.files.infrastructure.file_link_reader import SQLiteFileLinkReader
@@ -52,17 +51,6 @@ from app.platform.config import LocalConfig
 from app.platform.locking import WorkspaceOperationLock
 from app.platform.product_migrations import current_revision
 from app.platform.secrets import BackupSecretStore, SecretStoreError
-
-
-class _BackupFileValidator:
-    entity_types = frozenset({"backup_test"})
-    allows_generic_upload = True
-
-    def validate_create(self, connection, link: FileLink) -> None:
-        return None
-
-    def validate_archive(self, connection, link: FileLink) -> None:
-        return None
 
 
 def _test_file_service(workspace, store=None, recorder=None) -> FileService:
@@ -149,31 +137,6 @@ class BackupServiceTests(unittest.TestCase):
             lambda database: AuditRecorder(SQLiteAuditRepository(database)),
             self.secrets,
         )
-
-    def intake_source_id(self) -> str:
-        service = IntakeService(
-            SQLiteIntakeUnitOfWork(
-                self.workspace.paths.database,
-                AuditRecorder(SQLiteAuditRepository(self.workspace.paths.database)),
-                SQLiteFileLinkReader(),
-            ),
-            attention_operations=SQLiteIntakeAttentionOperations(
-                AuditRecorder(SQLiteAuditRepository(self.workspace.paths.database)),
-                SQLiteIntakeSourceReader(),
-            ),
-        )
-        return service.admit(
-            IntakeAdmissionCommand(
-                EvidenceEnvelope(
-                    "operator_note",
-                    "internal",
-                    "Backup fixture evidence.",
-                    "2026-01-01T00:00:00+00:00",
-                ),
-                "manual",
-                str(uuid4()),
-            )
-        )["sourceId"]
 
     def intake_file(self, files: FileService, source: Path, name: str):
         intake = IntakeService(

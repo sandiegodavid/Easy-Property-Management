@@ -1,0 +1,112 @@
+================================================================================
+WAVE 5 DISCOVERY REPORT — PLATFORM AND HOSTED SERVICES (READ-ONLY)
+================================================================================
+Date: 2026-12-14
+Plan: docs/active/UNUSED_CODE_CLEANUP_PLAN.md
+Baseline: branch hosted_mvp_2 @ HEAD cfb0e0084612b3002033c1681b18a47876fff641
+Wave 0 Reference: docs/pending_code_review_comments/UNUSED_CODE_2026-12-14_W0_AUTOMATED_SWEEP_COMMENTS.txt
+Scope: application/apps/server/app/{__main__.py,bootstrap/,platform/,hosted_candidates/} and app/modules/{hosted_access,host_agent,hosted_admin,hosted_recovery,workspace,audit}/.
+
+Summary Counts:
+- SAFE_DELETE: 8 IDs (W5-001–W5-004, W5-006–W5-009; W5-008 & W5-009 are subsets of W5-012 & W5-013) — ~103 LOC (~63 LOC deduplicated against W5-012/W5-013)
+- CASCADING_DELETE: 1 ID (W5-005) — ~10 LOC
+- TEST_ONLY_PROD: 14 IDs (W5-010–W5-023) — ~1,371 LOC (~1,331 LOC deduplicated with W5-008/W5-009)
+- LEGACY_ARTIFACT: 0 IDs
+- HOLD: 2 IDs (W5-H01, W5-H02 — two recovery /points GET endpoints with zero live callers) — ~38 LOC
+- KEEP_DYNAMIC: 10 groups (W5-K01–W5-K10)
+
+--------------------------------------------------------------------------------
+1. ACTIONABLE CANDIDATES
+--------------------------------------------------------------------------------
+
+### A. SAFE_DELETE & CASCADING_DELETE
+
+- W5-001 | SAFE_DELETE | application/apps/server/app/modules/audit/domain/models.py:19
+  Symbol: OPERATOR_ACTOR_KINDS. 0 callers repo-wide. Est. LOC: 1.
+  Validation: ruff check/format, check_module_complexity.py, pytest apps/server/app/modules/audit/tests/. Rollback: Slice 1.
+
+- W5-002 | SAFE_DELETE | application/apps/server/app/modules/hosted_access/application/configuration.py:12
+  Symbol: CAPABILITIES. 0 callers repo-wide. Est. LOC: 1.
+  Validation: ruff check/format, check_module_complexity.py, pytest apps/server/app/modules/hosted_access/tests/. Rollback: Slice 1.
+
+- W5-003 | SAFE_DELETE | application/apps/server/app/modules/hosted_access/application/central_login.py:49-60,63-64,79-83,98-107
+  Symbols: CentralSourcePort, ClaimReadinessPort, SourceClaimPort, ContinuationSourcePort (unused Protocol declarations; UnavailableClaimReadiness/ClaimSourceReceipt/UnavailableSourceClaim remain LIVE). Est. LOC: 31.
+  Validation: ruff check/format, check_module_complexity.py, pytest apps/server/app/modules/hosted_access/tests/. Rollback: Slice 3.
+
+- W5-004 | SAFE_DELETE | application/apps/server/app/modules/hosted_access/application/draft_leases.py:34-58
+  Symbol: HostedDraftLeaseService (superseded by ManagedDraftLeases in infrastructure/managed_draft_leases.py). 0 callers. Unblocks W5-005. Est. LOC: 25.
+  Validation: ruff check/format, check_module_complexity.py, pytest apps/server/app/modules/hosted_access/tests/test_draft_leases.py. Rollback: Slice 3.
+
+- W5-005 | CASCADING_DELETE | application/apps/server/app/modules/hosted_access/application/draft_leases.py:22-31
+  Symbol: DraftLeaseStore (referenced only by W5-004; EditRequest and LeaseClaimConditions remain LIVE). Removable ONLY if W5-004 is approved. Est. LOC: 10 (+ ~6 unused imports).
+  Validation: same as W5-004. Rollback: Slice 3 (atomic with W5-004).
+
+- W5-006 | SAFE_DELETE | application/apps/server/app/platform/command_recovery.py:32-33
+  Symbol: RelatedCommandRecoveryReader (unused Protocol subclass). 0 callers. Est. LOC: 2.
+  Validation: ruff check/format, pytest apps/server/app/platform/tests/test_command_history.py. Rollback: Slice 1.
+
+- W5-007 | SAFE_DELETE | application/apps/server/app/platform/schema_resources.py:119-121
+  Symbol: reject_schema_scaffold (0 callers across application/ and docs/; protected schema path resolvers remain untouched). Est. LOC: 3.
+  Validation: ruff check/format, pytest apps/server/app/platform/tests/test_schema_resources.py apps/server/app/platform/tests/test_hosted_artifacts.py. Rollback: Slice 1.
+
+- W5-008 | SAFE_DELETE (subset of W5-012) | application/apps/server/app/modules/hosted_access/application/identity_api.py:24-27
+  Symbol: SendEmailLink. 0 callers (even in tests). Est. LOC: 4 (0 incremental if W5-012 approved).
+  Validation: pytest apps/server/app/modules/hosted_access/tests/test_identity_proof.py. Rollback: Slice 1.
+
+- W5-009 | SAFE_DELETE (subset of W5-013) | application/apps/server/app/modules/hosted_access/application/identity_ports.py:33-68
+  Symbols: PrivateIdentityPort, RateAdmissionPort. 0 callers (even in tests). Est. LOC: 36 (0 incremental if W5-013 approved).
+  Validation: pytest apps/server/app/modules/hosted_access/tests/test_identity_contracts.py. Rollback: Slice 1.
+
+### B. TEST_ONLY_PROD (14 IDs — Require Individual Obsolete-Behavior & Test-Loss Approval)
+
+- W5-010 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/modules/host_agent/infrastructure/auth_endpoints.py:1-105 (105 LOC)
+  Entire file (superseded by RegisteredSources in service_runtime.py). Only caller: host_agent/tests/test_gateway.py:471-508.
+- W5-011 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/modules/host_agent/infrastructure/scoped_iam.py:1-56 (56 LOC)
+  Entire file (unused GCP IAM policy-candidate DTO). Only caller: host_agent/tests/test_host_services.py:12,46-85.
+- W5-012 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/modules/hosted_access/application/identity_api.py:1-85 (85 LOC; subsumes W5-008)
+  Entire file (H03.1 contract DTOs not wired to H04/H06 routes). Only caller: hosted_access/tests/test_identity_proof.py:9-15.
+- W5-013 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/modules/hosted_access/application/identity_ports.py:1-68 (68 LOC; subsumes W5-009)
+  Entire file (H03.1 placeholder ports). Only caller: hosted_access/tests/test_identity_contracts.py:25.
+- W5-014 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/modules/hosted_access/infrastructure/schema_store.py:1-82 (82 LOC)
+  Entire file (H03.2 disabled-binding helper; note host_agent and hosted_admin schema_store.py remain LIVE). Only callers: test_handoff.py:28, test_identity_persistence.py:17.
+- W5-015 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/platform/hosted_contracts/compatibility.py:1-146 (146 LOC)
+  Entire file (un-wired Pilot 0 compatibility contract). Only caller: platform/tests/test_hosted_ports.py:21-30.
+- W5-016 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/bootstrap/hosted_ui_contracts.py:1-438 (438 LOC)
+  Entire file (H01.6 fixture composition validator; not imported by API/bootstrap runtime). Only caller: platform/tests/test_hosted_ui_contracts.py:13.
+- W5-017 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/modules/hosted_access/infrastructure/identity_cleanup.py:1-165 (165 LOC)
+  Entire file (un-wired SQLite identity expiry cleanup helper; owner decision: wire into scheduled job vs retire). Only caller: hosted_access/tests/test_identity_persistence.py:16,229-313.
+- W5-018 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/modules/hosted_access/application/identity_evidence.py:236-246 (11 LOC)
+  Symbol: require_current_grant. Only caller: test_identity_contracts.py:23,319,329,334.
+- W5-019 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/modules/hosted_access/application/identity_setup.py:163-166 (4 LOC)
+  Symbol: require_immutable_realm. Only caller: test_identity_contracts.py:14,540.
+- W5-020 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/modules/hosted_access/application/identity_states.py:388-509,511-536,539-546,581-588 (165 LOC)
+  Symbols: RenewalAdmission, check_continuation_context, check_source_binding_emission, check_managed_login_policy (check_continuation_pairing remains LIVE). Only caller: test_identity_states.py.
+- W5-021 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/modules/hosted_access/infrastructure/draft_leases.py:159-167 (9 LOC)
+  Symbol: HostedRecoveryAuthority (SQLiteDraftLeaseStore & conflict remain LIVE). Only caller: test_draft_leases.py:10,28.
+- W5-022 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/modules/hosted_access/infrastructure/handoff_channel.py:291-311 (21 LOC)
+  Symbol: BoundCentralRelay (CentralHandoffClient remains LIVE). Only caller: test_handoff.py:355,420.
+- W5-023 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/apps/server/app/modules/host_agent/application/contracts.py:131-148 (18 LOC)
+  Symbol: HostPort (reclassified from Wave 0 zero-ref due to dynamic getattr in platform/tests/test_hosted_ports.py:46,52,231).
+
+--------------------------------------------------------------------------------
+2. RETAINED / HELD ITEMS (`HOLD` & `KEEP_DYNAMIC`)
+--------------------------------------------------------------------------------
+
+### HOLD (Uncalled Runtime Routes — Mandatory HOLD per Plan Section 2)
+- W5-H01 | HOLD [FLAG: API_RETIREMENT, TEST_LOSS] | application/apps/server/app/modules/hosted_access/api/operator_recovery.py:302-323 (~22 LOC)
+  Endpoint: GET /api/hosted/recovery/points (include_in_schema=False). Zero live frontend/ops callers (hosted-recovery.tsx reads points from /status). Test caller: hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:257.
+- W5-H02 | HOLD [FLAG: API_RETIREMENT] | application/apps/server/app/modules/hosted_admin/api/recovery_router.py:188-203 (~16 LOC)
+  Endpoint: GET /api/admin/recovery/points (include_in_schema=False; allowlisted in host_agent/application/auth_routes.py:58). Zero live frontend/ops/test callers (AdminRecovery.tsx reads points from /status).
+
+### KEEP_DYNAMIC (10 Groups)
+- W5-K01: app/hosted_candidates/* (pinned by platform/hosted_artifacts.py & deploy/hosted-mvp/probe.py).
+- W5-K02: app/__main__.py (primary CLI entry point).
+- W5-K03: app/bootstrap/pilot0_backup.py (subprocess entry via operator_backup_runner.py:336).
+- W5-K04: host_agent/infrastructure/identity_egress.py (subprocess entry via run_identity.py:564 & qualify_shared_identity.py:461).
+- W5-K05: host_agent/infrastructure/shared_identity_probe.py (subprocess entry via shared_identity_registration.py:151 & run_identity.py:602).
+- W5-K06: hosted_access/infrastructure/firebase_http_worker.py (subprocess entry via firebase_rest.py:178).
+- W5-K07: hosted_admin/infrastructure/quota_actor.py (copied as actor.py by project_quota_qualification.py:134).
+- W5-K08: platform/diagnose_workspace.py & platform/remediate_workspace.py (operational CLI tools).
+- W5-K09: platform/hosted_proofs/{__main__,cli,models}.py (CLI entry + models).
+- W5-K10: platform/schema_resources.py live migration resolvers (protected greenfield resources).
+================================================================================

@@ -133,11 +133,6 @@ def validate_intake_structure(connection) -> None:
         raise MigrationSchemaError("INGEST-001 operation triggers are incompatible.")
 
 
-def validate_intake_schema(connection) -> None:
-    validate_intake_structure(connection)
-    validate_intake_data(connection)
-
-
 def validate_intake_data(connection) -> None:
     if connection.execute(text("PRAGMA foreign_key_check")).first() is not None:
         raise MigrationSchemaError("INGEST-001 has invalid foreign keys.")

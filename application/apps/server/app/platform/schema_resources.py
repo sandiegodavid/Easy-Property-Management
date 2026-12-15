@@ -8,7 +8,6 @@ baseline, validation and initializer; discovering these resources grants no read
 from configparser import Error as ConfigurationError
 from enum import StrEnum
 from pathlib import Path
-from typing import NoReturn
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -114,8 +113,3 @@ def _configuration(store, application_directory, expected_state):
     ):
         raise SchemaResourcesUnavailable(store)
     return config
-
-
-def reject_schema_scaffold(store: HostedStore) -> NoReturn:
-    """Scaffold env.py calls this before offline output, connection use or stamping."""
-    raise SchemaResourcesUnavailable(store)

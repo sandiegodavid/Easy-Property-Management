@@ -41,11 +41,6 @@ class SQLiteInspectionContextReader:
             result.setdefault(lid, set()).add(kind)
         return result
 
-    def comparison_context(
-        self, connection: Any, comparison_id: str
-    ) -> Mapping[str, object] | None:
-        return self.comparison_contexts(connection, [comparison_id]).get(comparison_id)
-
     def comparison_contexts(self, connection: Any, comparison_ids: list[str]):
         if not comparison_ids:
             return {}

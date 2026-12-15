@@ -46,7 +46,8 @@ from app.modules.communications.infrastructure.receipt_reader import (
 from app.modules.communications.infrastructure.link_reader import SQLiteCommunicationLinkReader
 from app.modules.communications.infrastructure.schema_validation import (
     OPERATION_TRIGGERS,
-    validate_communication_schema,
+    validate_communication_data,
+    validate_communication_structure,
 )
 from app.platform.migration_errors import MigrationSchemaError
 from app.modules.communications.infrastructure.unit_of_work import SQLiteCommunicationUnitOfWork
@@ -112,7 +113,8 @@ class CommunicationWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(created["occurredAtUtc"], corrected["occurredAtUtc"])
         with self.service.unit_of_work.engine.connect() as connection:
-            validate_communication_schema(connection)
+            validate_communication_structure(connection)
+            validate_communication_data(connection)
 
     def command(
         self,
@@ -147,7 +149,8 @@ class CommunicationWorkflowTests(unittest.TestCase):
         with self.assertRaises(CommunicationConflictError):
             self.service.record(draft["id"], None, str(uuid4()), 3)
         with create_sqlite_engine(self.database).connect() as connection:
-            validate_communication_schema(connection)
+            validate_communication_structure(connection)
+            validate_communication_data(connection)
 
     def test_draft_cannot_create_a_follow_up(self):
         command = replace(self.command(), follow_up=FollowUpInput("Call back"))
@@ -215,7 +218,8 @@ class CommunicationWorkflowTests(unittest.TestCase):
         self.service.correct(direct["id"], self.command(record=True), "Direct fix", str(uuid4()), 1)
         self.assertEqual(direct, self.service.create(self.command(record=True), direct_key, 0))
         with create_sqlite_engine(self.database).connect() as connection:
-            validate_communication_schema(connection)
+            validate_communication_structure(connection)
+            validate_communication_data(connection)
 
     def test_changed_key_precedes_stale_and_lifecycle_for_every_command(self) -> None:
         key = str(uuid4())
@@ -275,13 +279,15 @@ class CommunicationWorkflowTests(unittest.TestCase):
                 audit_count,
                 connection.execute(text("SELECT count(*) FROM audit_events")).scalar_one(),
             )
-            validate_communication_schema(connection)
+            validate_communication_structure(connection)
+            validate_communication_data(connection)
         self.service.record(draft["id"], None, str(uuid4()), 1)
         for command, key, result in receipts:
             self.assertEqual(result, self.service.patch(draft["id"], command, key, 1))
             self.assertEqual(result, self.service.receipt(result["operationId"]))
         with engine.connect() as connection:
-            validate_communication_schema(connection)
+            validate_communication_structure(connection)
+            validate_communication_data(connection)
 
     def test_application_metadata_is_required_and_strict(self) -> None:
         with self.assertRaises(TypeError):
@@ -335,7 +341,8 @@ class CommunicationWorkflowTests(unittest.TestCase):
         self.assertEqual(6, self.service.get(draft["id"])["revision"])
         self.assertEqual(1, corrected["revision"])
         with create_sqlite_engine(self.database).connect() as connection:
-            validate_communication_schema(connection)
+            validate_communication_structure(connection)
+            validate_communication_data(connection)
 
     def test_replay_and_receipt_lookup_use_one_select_without_detail_queries(self) -> None:
         key = str(uuid4())
@@ -497,10 +504,12 @@ class CommunicationWorkflowTests(unittest.TestCase):
                         text(OPERATION_TRIGGERS["communication_operations_no_update"])
                     )
                     with self.assertRaises(MigrationSchemaError):
-                        validate_communication_schema(connection)
+                        validate_communication_structure(connection)
+                        validate_communication_data(connection)
                     raise Rollback()
         with engine.connect() as connection:
-            validate_communication_schema(connection)
+            validate_communication_structure(connection)
+            validate_communication_data(connection)
         for sql in (
             "UPDATE communication_operations SET response_json = '{}' WHERE id = :id",
             "DELETE FROM communication_operations WHERE id = :id",
@@ -1075,7 +1084,8 @@ class CommunicationWorkflowTests(unittest.TestCase):
         )
         self.assertEqual("America/New_York", updated["links"][0]["propertyTimezoneSnapshot"])
         with engine.connect() as connection:
-            validate_communication_schema(
+            validate_communication_structure(connection)
+            validate_communication_data(
                 connection,
                 SQLiteCommunicationContextOperations(
                     SQLiteTaskTransactionOperations(),

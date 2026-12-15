@@ -68,19 +68,6 @@ class SQLiteLeaseContextReader:
             ).mappings()
         ]
 
-    def has_accepted_termination_case(self, connection: Any, lease_id: str) -> bool:
-        return (
-            connection.execute(
-                select(LeaseTerminationCaseModel.id)
-                .where(
-                    LeaseTerminationCaseModel.lease_id == lease_id,
-                    LeaseTerminationCaseModel.status == "accepted",
-                )
-                .limit(1)
-            ).first()
-            is not None
-        )
-
     def allows_deposit_carryover(self, connection, prior_id: str, successor_id: str) -> bool:
         operations = LeaseCommandOperationModel
         participant = LeaseParticipantModel

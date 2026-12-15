@@ -33,7 +33,10 @@ from app.modules.portfolio.application.service import (
     SpaceClassificationCommand,
 )
 from app.modules.portfolio.infrastructure.receipt_triggers import STATUS_OPERATION_TRIGGERS
-from app.modules.portfolio.infrastructure.schema_validation import validate_portfolio_schema
+from app.modules.portfolio.infrastructure.schema_validation import (
+    validate_portfolio_data,
+    validate_portfolio_structure,
+)
 from app.modules.portfolio.infrastructure.time_zone import BundledAddressTimeZoneResolver
 from app.modules.portfolio.infrastructure.unit_of_work import (
     SQLitePortfolioLeaseOperations,
@@ -66,7 +69,8 @@ class CommandReadinessTests(unittest.TestCase):
         engine = create_sqlite_engine(self.workspace.paths.database)
         try:
             with engine.connect() as connection:
-                validate_portfolio_schema(connection)
+                validate_portfolio_structure(connection)
+                validate_portfolio_data(connection)
         finally:
             engine.dispose()
 
@@ -101,10 +105,7 @@ class CommandReadinessTests(unittest.TestCase):
                 self.assertEqual(replay.json(), original.json())
                 operation_id = original.json()["operationId"]
                 by_id = client.get(f"/api/portfolio/status-operations/{operation_id}")
-                by_key = client.get(f"/api/spaces/{space_id}/status-operations/original")
                 self.assertEqual(by_id.status_code, 200)
-                self.assertEqual(by_key.status_code, 200)
-                self.assertEqual(by_id.json(), by_key.json())
                 self.assertEqual(by_id.json()["result"], original.json())
                 self.assertEqual(by_id.json()["revision"], 1)
                 self.assertEqual(len(self.audit.history()), audit_count)
@@ -112,12 +113,6 @@ class CommandReadinessTests(unittest.TestCase):
                 self.assertEqual(current["revision"], 2)
                 self.assertEqual(current["availability"]["availabilityStatus"], "not_available")
                 self.assertIsNone(current["operationId"])
-                self.assertEqual(
-                    client.get(
-                        "/api/spaces/00000000-0000-4000-8000-000000000000/status-operations/original"
-                    ).status_code,
-                    404,
-                )
                 self.assertEqual(
                     client.get(
                         "/api/portfolio/status-operations/00000000-0000-4000-8000-000000000000"
@@ -169,10 +164,6 @@ class CommandReadinessTests(unittest.TestCase):
                 self.assertEqual(detail["currentStatus"], before)
                 self.assertEqual(client.get(f"/api/spaces/{space_id}/status").json(), before)
                 self.assertEqual(self.audit.history(), events)
-                self.assertEqual(
-                    client.get(f"/api/spaces/{space_id}/status-operations/combined").status_code,
-                    404,
-                )
 
     def test_receipt_lookup_reads_one_retained_row_without_status_hydration(self):
         original = self._availability(self._space())
@@ -486,7 +477,8 @@ class LeaseReceiptCompatibilityTests(unittest.TestCase):
                     )
         engine = create_sqlite_engine(self.workspace.paths.database)
         with engine.connect() as connection:
-            validate_portfolio_schema(connection)
+            validate_portfolio_structure(connection)
+            validate_portfolio_data(connection)
 
     def test_pending_lease_attachment_cannot_alter_other_fields_and_is_one_time(self):
         engine = create_sqlite_engine(self.workspace.paths.database)

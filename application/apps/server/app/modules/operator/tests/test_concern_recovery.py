@@ -198,9 +198,6 @@ def test_all_forms_original_results_and_tasks(ready):
     assert followed["followUpTask"]["relatedEntityId"] == source
     assert followed["followUpTask"]["title"] == "Historical follow-up"
     assert client.get(f"/api/owner-concerns/operations/by-key/{key}").json() == original
-    assert (
-        client.get(f"/api/owner-concerns/operations/{original['operationId']}").json() == original
-    )
     assert ops.recovery(record)["receipt"]["result"]["revision"] == 1
     validate_latest_schema(fixture.workspace.paths.database)
 

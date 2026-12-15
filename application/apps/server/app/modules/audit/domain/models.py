@@ -16,7 +16,6 @@ ActorKind = Literal["local_operator", "hosted_operator", "system", "connector", 
 ACTOR_KINDS = frozenset(
     {"local_operator", "hosted_operator", "system", "connector", "ai_assistant"}
 )
-OPERATOR_ACTOR_KINDS = frozenset({"local_operator", "hosted_operator"})
 _SENSITIVE_FIELD = re.compile(
     r"(?:access|refresh|client)?_?(?:token|secret)|password|passphrase|api_?key|account_?number|credentials?",
     re.I,

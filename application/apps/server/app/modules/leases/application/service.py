@@ -1417,12 +1417,6 @@ class LeaseService:
             for record in self.unit_of_work.termination_case_views(lease_id)
         ]
 
-    def get_termination_case(self, case_id: str) -> dict[str, object]:
-        record = self.unit_of_work.termination_case_view(case_id)
-        if record is None:
-            raise LeaseNotFoundError("Termination case was not found.")
-        return _termination_view(*record)
-
     def add_termination_proposal(
         self,
         case_id: str,

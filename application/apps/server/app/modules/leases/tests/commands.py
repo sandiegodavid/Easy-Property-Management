@@ -6,6 +6,14 @@ from app.modules.leases.application.commands import TIMELINE_ACTIONS
 from app.modules.leases.application.service import LeaseNotFoundError, LeaseService
 
 
+def termination_case(service: LeaseService, case_id: str) -> dict[str, object]:
+    record = service.unit_of_work.termination_case_view(case_id)
+    assert record is not None
+    return next(
+        item for item in service.list_termination_cases(record[0].lease_id) if item["id"] == case_id
+    )
+
+
 def lease_command(service: LeaseService, action: str, *args, **kwargs):
     """Opt in at each fixture call site to a fresh current revision and command key.
 
@@ -24,7 +32,7 @@ def lease_command(service: LeaseService, action: str, *args, **kwargs):
         revision = receipt["expectedLeaseRevision"]
     else:
         lease_id = (
-            service.get_termination_case(args[0])["leaseId"]
+            termination_case(service, args[0])["leaseId"]
             if action
             in {
                 "add_termination_proposal",

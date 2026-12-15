@@ -10,7 +10,7 @@ function normalizedName(value: string) {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-export function isDuplicateTenantName(candidate: string, entered: string) {
+function isDuplicateTenantName(candidate: string, entered: string) {
   const existing = normalizedName(candidate);
   const target = normalizedName(entered);
   if (!existing || !target) return false;

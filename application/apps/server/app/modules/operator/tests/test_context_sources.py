@@ -1,6 +1,6 @@
 """Filled source graphs prove metadata privacy and composed Finance semantics."""
 
-from app.modules.portfolio.tests.commands import inventory_command
+from app.modules.portfolio.tests.commands import create_party, inventory_command
 
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -95,7 +95,7 @@ def populated():
     database = fixture.db
     recorder = AuditRecorder(SQLiteAuditRepository(database))
     captured = datetime(2026, 10, 6, 12, tzinfo=UTC)
-    party = fixture.portfolio.create_party(PartyCreateCommand("individual", "Client owner"))
+    party = create_party(fixture.portfolio, PartyCreateCommand("individual", "Client owner"))
     inventory_command(
         fixture.portfolio,
         "replace_ownerships",

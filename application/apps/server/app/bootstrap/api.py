@@ -908,9 +908,7 @@ def create_app(  # noqa: C901, PLR0915
         },
     )
     app.include_router(build_audit_router(runtime, audit_repository, policies))
-    _include_guarded_router(
-        app, build_files_router(files, runtime, file_verification), runtime, "files"
-    )
+    _include_guarded_router(app, build_files_router(files, runtime), runtime, "files")
     _include_guarded_router(
         app,
         build_tasks_router(

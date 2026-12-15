@@ -15,7 +15,7 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 WIZARD = SCRIPTS / "epm-pilot0-rollout.sh"
-MAC_WIZARD = SCRIPTS / "epm-release-mac.sh"
+CLEANUP_WIZARD = SCRIPTS / "epm-pilot0-release-cleanup.sh"
 
 SAMPLE_OP_HEX = "a" * 64
 SAMPLE_ADMIN_HEX = "b" * 64
@@ -88,8 +88,8 @@ def test_syntax_help_and_noninteractive_guard() -> None:
 
 def test_wizard_library_matches_existing_wizards() -> None:
     pilot0_lib = WIZARD.read_text(encoding="utf-8").split("# STAGES:")[0]
-    mac_lib = MAC_WIZARD.read_text(encoding="utf-8").split("# STAGES:")[0]
-    assert pilot0_lib == mac_lib
+    cleanup_lib = CLEANUP_WIZARD.read_text(encoding="utf-8").split("# STAGES:")[0]
+    assert pilot0_lib == cleanup_lib
 
 
 @pytest.mark.parametrize(

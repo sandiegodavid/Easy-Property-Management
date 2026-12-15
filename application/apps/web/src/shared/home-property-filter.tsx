@@ -101,13 +101,6 @@ function useSelectedProperty(propertyId?: string) {
   });
 }
 
-export function HomePropertyName({ propertyId }: { propertyId?: string }) {
-  const property = useSelectedProperty(propertyId);
-  if (!propertyId) return <>All properties</>;
-  if (property.error) return <>Selected property (name unavailable)</>;
-  return <>{property.data?.displayName ?? "Loading property…"}</>;
-}
-
 export function HomePropertyFilter({
   propertyId,
   horizonDays,

@@ -581,8 +581,6 @@ def test_delete_tombstone_hides_task_and_preserves_original_receipts(creation):
     with pytest.raises(TaskNotFoundError):
         service.get(task["id"])
     assert service.list() == [] and service.page()[0] == []
-    assert service.summary()["dueRemindersTotal"] == 0
-    assert service.summary()["todayTotal"] == 0
     assert submit(service, key, dueAtUtc="2026-10-08T12:00:00+00:00", dueTimezone="UTC") == task
     assert mutation_service(service).mutate(edit) == updated
     assert mutation_service(service).mutate(command) == deleted

@@ -186,11 +186,6 @@ def validate_owner_accounting_data(connection):
             raise MigrationSchemaError(message)
 
 
-def validate_owner_accounting_schema(connection):
-    validate_owner_accounting_structure(connection)
-    validate_owner_accounting_data(connection)
-
-
 def _normalise(value):
     return " ".join(str(value).replace('"', "").replace("`", "").lower().split())
 

@@ -399,7 +399,7 @@ class IntakeTests(TestCase):
         self.assertNotEqual(second["revision"], replay["revision"])
         self.assertEqual(2, len(replay["revisions"]))
 
-    def test_correction_replay_is_unchanged_after_later_attention_integrity_and_duplicate_changes(
+    def test_correction_replay_is_unchanged_after_later_attention_and_duplicate_changes(
         self,
     ) -> None:
         source = self.service.admit(self.command())
@@ -424,12 +424,6 @@ class IntakeTests(TestCase):
             expected_revision=first["revision"],
             expected_source_revision=first["sourceRevision"],
             expected_status="unprocessed",
-        )
-        self.service.set_integrity(
-            source["sourceId"],
-            available=False,
-            reason="attachment_content_unavailable",
-            idempotency_key=str(uuid4()),
         )
         self.service.admit(self.command(body="Corrected evidence."))
 

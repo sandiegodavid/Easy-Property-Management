@@ -4,7 +4,7 @@ from app.modules.finance.tests.commands import deposit_command, expense_command,
 from app.modules.owner_accounting.tests.commands import owner_command
 from app.platform.sqlite_engine import create_sqlite_engine
 
-from app.modules.portfolio.tests.commands import inventory_command
+from app.modules.portfolio.tests.commands import create_party, inventory_command
 
 import json
 import unittest
@@ -931,7 +931,7 @@ class MoneySummaryTests(unittest.TestCase):
     def test_owner_report_adoption_does_not_create_a_second_money_source(self):
         recorder = AuditRecorder(SQLiteAuditRepository(self.db))
         parties = SQLitePartyOperations(self.db)
-        owner = self.portfolio.create_party(PartyCreateCommand("individual", "Client owner"))
+        owner = create_party(self.portfolio, PartyCreateCommand("individual", "Client owner"))
         property_record = inventory_command(
             self.portfolio,
             "create_property",
@@ -1165,7 +1165,7 @@ class MoneySummaryTests(unittest.TestCase):
 
     def test_owner_money_sources_follow_current_ownership_and_invalidate_at_local_midnight(self):
         self.record_sources(False)
-        owner = self.portfolio.create_party(PartyCreateCommand("individual", "Reporting owner"))
+        owner = create_party(self.portfolio, PartyCreateCommand("individual", "Reporting owner"))
         inventory_command(
             self.portfolio,
             "replace_ownerships",
@@ -1310,43 +1310,35 @@ class MoneySummaryTests(unittest.TestCase):
             # All representations capture the same instant, not merely similar totals.
             client.app.state.money_summary_reader.now = self.reader.now
             params = {"fromOn": "2026-01-01", "throughOn": "2026-01-31"}
-            summary = client.get("/api/money/summary", params=params)
             page = client.get("/api/money/properties", params={**params, "pageSize": 1})
-            self.assertEqual(summary.status_code, 200, summary.text)
             self.assertEqual(page.status_code, 200, page.text)
-            self.assertEqual(page.json()["summary"], summary.json())
             self.assertEqual(page.json()["matchingTotal"], 2)
             self.assertEqual(len(page.json()["items"]), 1)
             self.assertIsNotNone(page.json()["nextCursor"])
-            self.assertEqual(summary.json()["operating"]["rentReceived"], "1200.00")
+            self.assertEqual(page.json()["summary"]["operating"]["rentReceived"], "1200.00")
             for property_id in (self.property_id, empty.id):
-                scoped = client.get(f"/api/properties/{property_id}/money-summary", params=params)
                 general = client.get(
-                    "/api/money/summary", params={**params, "propertyIds": property_id}
+                    "/api/money/properties", params={**params, "propertyIds": property_id}
                 )
-                self.assertEqual(scoped.status_code, 200, scoped.text)
                 self.assertEqual(general.status_code, 200, general.text)
-                self.assertEqual(scoped.json(), general.json())
-                self.assertEqual(scoped.json()["scope"]["propertyCount"], 1)
-            for path in ("/api/money/summary", f"/api/properties/{self.property_id}/money-summary"):
-                stale = client.get(path, params={**params, "sourceRevision": "0" * 64})
-                self.assertEqual(stale.status_code, 409, stale.text)
-                self.assertEqual(stale.json()["detail"]["code"], "money_view_changed")
+                self.assertEqual(general.json()["summary"]["scope"]["propertyCount"], 1)
+            stale = client.get(
+                "/api/money/properties", params={**params, "sourceRevision": "0" * 64}
+            )
+            self.assertEqual(stale.status_code, 409, stale.text)
+            self.assertEqual(stale.json()["detail"]["code"], "money_view_changed")
 
     def test_api_contract_and_unknown_filters(self):
         with TestClient(create_app(self.workspace.config.config_path)) as client:
             params = {"fromOn": "2026-01-01", "throughOn": "2026-01-31"}
-            response = client.get("/api/money/summary", params=params)
+            response = client.get("/api/money/properties", params=params)
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.json()["operating"]["rentReceived"], "0.00")
-            self.assertEqual(response.json()["periodBasis"], "property_local_business_date")
-            for path in (
-                "/api/money/properties",
-                "/api/money/deposit-accounts",
-                f"/api/properties/{self.property_id}/money-summary",
-            ):
-                response = client.get(path, params=params)
-                self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["summary"]["operating"]["rentReceived"], "0.00")
+            self.assertEqual(
+                response.json()["summary"]["periodBasis"], "property_local_business_date"
+            )
+            response = client.get("/api/money/deposit-accounts", params=params)
+            self.assertEqual(response.status_code, 200, response.text)
             response = client.get(
                 "/api/money/sources", params={**params, "metric": "operatingRemainder"}
             )
@@ -1354,13 +1346,13 @@ class MoneySummaryTests(unittest.TestCase):
             self.assertEqual(response.json()["total"], "0.00")
             self.assertEqual(
                 client.get(
-                    "/api/money/summary", params={**params, "unexpected": "yes"}
+                    "/api/money/properties", params={**params, "unexpected": "yes"}
                 ).status_code,
                 422,
             )
             self.assertEqual(
                 client.get(
-                    "/api/money/summary", params={**params, "propertyIds": "bad"}
+                    "/api/money/properties", params={**params, "propertyIds": "bad"}
                 ).status_code,
                 422,
             )
@@ -1370,18 +1362,17 @@ class MoneySummaryTests(unittest.TestCase):
                 ).status_code,
                 413,
             )
-            self.assertEqual(
-                client.get(f"/api/properties/{uuid4()}/money-summary", params=params).status_code,
-                404,
-            )
             schema = client.get("/openapi.json").json()
             self.assertEqual(
-                schema["paths"]["/api/money/summary"]["get"]["operationId"], "getMoneySummary"
+                schema["paths"]["/api/money/properties"]["get"]["operationId"],
+                "getPropertyMoneyPage",
             )
-            revision = client.get("/api/money/summary", params=params).json()["sourceRevision"]
+            revision = client.get("/api/money/properties", params=params).json()["summary"][
+                "sourceRevision"
+            ]
             client.app.state.workspace_runtime.refresh()
             response = client.get(
-                "/api/money/summary", params={**params, "sourceRevision": revision}
+                "/api/money/properties", params={**params, "sourceRevision": revision}
             )
             self.assertEqual(response.status_code, 409)
             self.assertEqual(response.json()["detail"]["code"], "money_view_changed")

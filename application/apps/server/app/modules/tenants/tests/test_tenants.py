@@ -13,6 +13,7 @@ from alembic import command as alembic_command
 from app.platform.testing_client import LocalApiClient as TestClient
 
 from app.bootstrap.api import create_app
+from app.modules.portfolio.tests.commands import archive_party, create_party, restore_party
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
 from app.modules.leases.infrastructure.unit_of_work import SQLiteLeaseParticipationGuard
@@ -40,7 +41,10 @@ from app.modules.tenants.application.service import (
     TenantProfilePatchCommand,
     TenantService,
 )
-from app.modules.tenants.infrastructure.schema_validation import validate_tenant_schema
+from app.modules.tenants.infrastructure.schema_validation import (
+    validate_tenant_data,
+    validate_tenant_structure,
+)
 from app.modules.tenants.infrastructure.unit_of_work import (
     SQLiteTenantContactReferenceGuard,
     SQLiteTenantUnitOfWork,
@@ -129,17 +133,17 @@ class TenantTests(unittest.TestCase):
             ),
             time_zone_resolver=BundledAddressTimeZoneResolver(),
         )
-        party = portfolio.create_party(PartyCreateCommand("individual", "Existing Person"))
+        party = create_party(portfolio, PartyCreateCommand("individual", "Existing Person"))
         tenant = self.tenant_command("designate", party.id, notes="Contact after work")
         self.tenant_command("archive", party.id, confirmed=True)
         archived = self.tenants.get(party.id)
         self.assertIsNone(archived["archivedAt"])
         self.assertIsNotNone(archived["profile"]["archivedAt"])
         self.assertEqual(tenant["id"], party.id)
-        portfolio.archive_party(party.id, confirmed=True)
+        archive_party(portfolio, party.id, confirmed=True)
         with self.assertRaises(TenantConflictError):
             self.tenant_command("restore", party.id)
-        portfolio.restore_party(party.id)
+        restore_party(portfolio, party.id)
         args = dict(expected_revision=archived["revision"], idempotency_key=str(uuid4()))
         self.assertEqual(
             self.tenants.restore(party.id, **args), self.tenants.restore(party.id, **args)
@@ -372,7 +376,8 @@ class TenantTests(unittest.TestCase):
                 )
             with engine.connect() as connection:
                 with self.assertRaises(MigrationSchemaError):
-                    validate_tenant_schema(connection)
+                    validate_tenant_structure(connection)
+                    validate_tenant_data(connection)
         finally:
             engine.dispose()
 
@@ -461,14 +466,17 @@ class TenantTests(unittest.TestCase):
                 TenantProfilePatchCommand(**values)
 
     def test_party_contact_api_supports_non_tenant_parties_and_extensions(self) -> None:
-        owner = PortfolioService(
-            SQLitePortfolioUnitOfWork(
-                self.workspace.paths.database,
-                AuditRecorder(self.audit),
-                party_operations=SQLitePartyOperations(self.workspace.paths.database),
+        owner = create_party(
+            PortfolioService(
+                SQLitePortfolioUnitOfWork(
+                    self.workspace.paths.database,
+                    AuditRecorder(self.audit),
+                    party_operations=SQLitePartyOperations(self.workspace.paths.database),
+                ),
+                time_zone_resolver=BundledAddressTimeZoneResolver(),
             ),
-            time_zone_resolver=BundledAddressTimeZoneResolver(),
-        ).create_party(PartyCreateCommand("organization", "Owner LLC"))
+            PartyCreateCommand("organization", "Owner LLC"),
+        )
         config = Path(self.temp.name) / "party-api.json"
         config.write_text(
             json.dumps({"localWorkspacePath": str(self.workspace.paths.root)}), encoding="utf-8"
@@ -502,14 +510,17 @@ class TenantTests(unittest.TestCase):
             )
 
     def test_party_search_finds_active_owner_by_contact_and_excludes_archived_party(self) -> None:
-        owner = PortfolioService(
-            SQLitePortfolioUnitOfWork(
-                self.workspace.paths.database,
-                AuditRecorder(self.audit),
-                party_operations=SQLitePartyOperations(self.workspace.paths.database),
+        owner = create_party(
+            PortfolioService(
+                SQLitePortfolioUnitOfWork(
+                    self.workspace.paths.database,
+                    AuditRecorder(self.audit),
+                    party_operations=SQLitePartyOperations(self.workspace.paths.database),
+                ),
+                time_zone_resolver=BundledAddressTimeZoneResolver(),
             ),
-            time_zone_resolver=BundledAddressTimeZoneResolver(),
-        ).create_party(PartyCreateCommand("organization", "Searchable Owner"))
+            PartyCreateCommand("organization", "Searchable Owner"),
+        )
         contact_service = PartyContactService(
             SQLitePartyUnitOfWork(self.workspace.paths.database, AuditRecorder(self.audit))
         )
@@ -686,14 +697,17 @@ class TenantTests(unittest.TestCase):
         self.assertNotIn("portfolio.infrastructure.sqlalchemy_models", lease_adapter.read_text())
 
     def test_contact_archive_rejects_unknown_and_unused_reference_resolutions(self) -> None:
-        owner = PortfolioService(
-            SQLitePortfolioUnitOfWork(
-                self.workspace.paths.database,
-                AuditRecorder(self.audit),
-                party_operations=SQLitePartyOperations(self.workspace.paths.database),
+        owner = create_party(
+            PortfolioService(
+                SQLitePortfolioUnitOfWork(
+                    self.workspace.paths.database,
+                    AuditRecorder(self.audit),
+                    party_operations=SQLitePartyOperations(self.workspace.paths.database),
+                ),
+                time_zone_resolver=BundledAddressTimeZoneResolver(),
             ),
-            time_zone_resolver=BundledAddressTimeZoneResolver(),
-        ).create_party(PartyCreateCommand("organization", "Resolution Owner"))
+            PartyCreateCommand("organization", "Resolution Owner"),
+        )
         contact = PartyContactService(
             SQLitePartyUnitOfWork(self.workspace.paths.database, AuditRecorder(self.audit))
         ).add(

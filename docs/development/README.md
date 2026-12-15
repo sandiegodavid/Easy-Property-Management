@@ -4,6 +4,7 @@
 
 | Task | Authoritative guide |
 | --- | --- |
+| Run backend (`pytest`), Playwright, lint, typecheck, and contract checks | [Running tests runbook](running-tests.md) |
 | Look up build, installation, contract-generation or fixture scripts | [Application script reference](scripts.md) |
 | Generate, verify, run or resume a synthetic workspace | [Demo workspace](demo-workspace.md) |
 | Run read-only browser acceptance against that demo | [Demo browser tests](demo-browser-tests.md) |

@@ -1,0 +1,112 @@
+================================================================================
+WAVE 1 DISCOVERY REPORT — INFRASTRUCTURE AND TOOLING (READ-ONLY)
+================================================================================
+Date: 2026-12-14
+Plan: docs/active/UNUSED_CODE_CLEANUP_PLAN.md
+Baseline: branch hosted_mvp_2 @ HEAD cfb0e0084612b3002033c1681b18a47876fff641
+Wave 0 Reference: docs/pending_code_review_comments/UNUSED_CODE_2026-12-14_W0_AUTOMATED_SWEEP_COMMENTS.txt
+Scope: deploy/, scripts/, database/, demo/, packages/, apps/web/src/features/, configs, and manifests (pyproject.toml, package.json, workspace package.json files), plus repo-level caller checks across manual/, docs/, Dockerfiles, systemd units, and tests.
+
+--------------------------------------------------------------------------------
+1. ACTIONABLE CANDIDATES
+--------------------------------------------------------------------------------
+
+### A. SAFE_DELETE (9 IDs, ~34 LOC)
+
+- W1-001 | SAFE_DELETE | application/deploy/hosted-mvp/gcp/qualify_h04_handoff.py:122
+  Symbol: HTTP_SERVICE_UNAVAILABLE = 503
+  Callers: 0 repo-wide (only definition). Est. LOC: 1.
+  Validation: ruff check/format + pytest scripts/tests/test_h04_handoff_qualification.py. Rollback: Slice 1.
+
+- W1-002 | SAFE_DELETE | application/deploy/hosted-mvp/gcp/qualify_h04_handoff.py:125
+  Symbol: PROFILE_ID = "00000000-0000-4000-8000-000000000903"
+  Callers: 0 repo-wide. Est. LOC: 1.
+  Validation: same as W1-001. Rollback: Slice 1.
+
+- W1-003 | SAFE_DELETE | application/deploy/hosted-mvp/gcp/run_identity.py:49
+  Symbol: APP = "/opt/epm/venv/share/epm"
+  Callers: 0 repo-wide. Est. LOC: 1.
+  Validation: ruff check/format + pytest scripts/tests/test_hosted_gcp.py. Rollback: Slice 1.
+
+- W1-004 | SAFE_DELETE | application/deploy/hosted-mvp/gcp/run_identity.py:270-288
+  Symbol: accept_cloudflare_forwarding(config)
+  Callers: 0 repo-wide (not called by activate() or any script/test/systemd unit). Est. LOC: 19.
+  Validation: ruff check/format + pytest scripts/tests/test_hosted_gcp.py. Rollback: Slice 1.
+
+- W1-005 | SAFE_DELETE | application/deploy/hosted-mvp/local-test/common.py:434-437
+  Symbol: read_json_if_exists(path)
+  Callers: 0 repo-wide. Est. LOC: 4.
+  Validation: ruff check/format + pytest scripts/tests/test_local_docker_fault_controls.py. Rollback: Slice 1.
+
+- W1-006 | SAFE_DELETE | application/database/postgres-migrations/.gitkeep:1
+  Artifact: Empty postgres-migrations/ placeholder (only historical mention in docs/archive/). Not referenced by schema_resources.py or hosted_artifacts.py. Est. LOC: 1.
+  Validation: pytest apps/server/app/platform/tests/test_schema_resources.py apps/server/app/platform/tests/test_hosted_artifacts.py. Rollback: Slice 5.
+
+- W1-007 | SAFE_DELETE | application/packages/test-support/.gitkeep:1 + application/package.json:12
+  Artifact: Empty packages/test-support/ workspace entry ("packages/test-support"). No package.json or source files exist in packages/test-support/. Est. LOC: 2.
+  Validation: Regenerate package-lock.json, npm ci in clean checkout, npm run check. Rollback: Slice 5.
+
+- W1-008 | SAFE_DELETE | application/apps/web/src/features/.gitkeep:1
+  Artifact: Empty apps/web/src/features/ placeholder (only historical archive mention). Zero TS/Vite/ESLint refs. Est. LOC: 1.
+  Validation: npm run check && npm run build. Rollback: Slice 5.
+
+- W1-009 | SAFE_DELETE | application/.gitkeep, application/database/sqlite-migrations/.gitkeep, application/packages/contracts/.gitkeep, application/packages/ui/.gitkeep
+  Artifact: 4 redundant .gitkeep files in already-populated Wave 1 directories. Est. LOC: 4.
+  Validation: npm run check && pytest scripts/tests/test_hosted_packaging.py. Rollback: Slice 5.
+
+### B. LEGACY_ARTIFACT & CASCADING_DELETE (Require Individual Retirement Approval)
+
+#### Dependency Group 1: Superseded Two-Workspace `hosted-demo` Release & Cleanup Stack
+Authority / Replacement: docs/DECISIONS.md:26 supersedes the October 2026 two-workspace hosted-demo stack in favor of HOSTED_MVP_DESIGN.md (Pilot 0 Docker + ext4 prjquota + managed identity), replaced by epm-pilot0-*.sh and pilot0_release_cleanup.py.
+Cross-test dependency: application/scripts/tests/test_pilot0_rollout_wizard.py:18,89-92 reads epm-release-mac.sh for shared wizard header parity; if W1-010 is retired, update that test atomically to compare against epm-pilot0-release-cleanup.sh.
+Active doc refs to update on retirement: docs/development/scripts.md:104-126.
+Associated test loss (requires explicit approval): 93 pytest tests (test_release_wizards.py: 51, test_release_demo.py: 22, test_release_cleanup.py: 20).
+
+- W1-010 | LEGACY_ARTIFACT | application/scripts/epm-release-mac.sh:1-351 (351 LOC)
+  Live refs: test_pilot0_rollout_wizard.py:18,91 (update on retire); docs/development/scripts.md:106,116.
+  Calls/bundles: W1-011, W1-012 (plus live stage_schema_resources.py, verify_installation.py).
+- W1-011 | CASCADING_DELETE | application/scripts/epm-release-vm.sh:1-829 (829 LOC)
+  Depends on: W1-010, W1-016, W1-018. Calls W1-012, W1-015.
+- W1-012 | CASCADING_DELETE | application/scripts/release_demo.py:1-510 (510 LOC)
+  Depends on: W1-010, W1-011, W1-017.
+- W1-013 | LEGACY_ARTIFACT | application/scripts/epm-release-cleanup-vm.sh:1-241 (241 LOC)
+  Superseded by epm-pilot0-release-cleanup.sh. Calls W1-014.
+- W1-014 | CASCADING_DELETE | application/scripts/release_cleanup.py:1-187 (187 LOC)
+  Depends on: W1-013, W1-018. Superseded by pilot0_release_cleanup.py.
+- W1-015 | LEGACY_ARTIFACT | application/deploy/hosted-demo/epm-hosted@.service:1-40 (40 LOC)
+  Depends on retired serve-hosted CLI (bootstrap/hosted_access.py fails closed).
+- W1-016 | CASCADING_DELETE [FLAG: TEST_LOSS=51] | application/scripts/tests/test_release_wizards.py:1-454 (454 LOC)
+  Removable only with W1-010 & W1-011.
+- W1-017 | CASCADING_DELETE [FLAG: TEST_LOSS=22] | application/scripts/tests/test_release_demo.py:1-401 (401 LOC)
+  Removable only with W1-012.
+- W1-018 | CASCADING_DELETE [FLAG: TEST_LOSS=20] | application/scripts/tests/test_release_cleanup.py:1-169 (169 LOC)
+  Removable only with W1-011, W1-013, W1-014.
+
+#### Standalone Legacy Artifacts
+
+- W1-019 | LEGACY_ARTIFACT | application/scripts/pilot0_recovery_form_upgrade.py:1-133 (133 LOC)
+  One-off Pilot 0 DB upgrade script (adds 'lease.correct_start_date' to operator_recovery_records CHECK constraint). 0 code/script/test/runbook callers. Confirm no un-upgraded Pilot 0 DBs remain before approval.
+- W1-020 | LEGACY_ARTIFACT | application/scripts/web-test-commands.txt:1-42 (42 LOC)
+  Stale Oct 25 checked-in output of create_web_test_command_list.sh (lists only 38 of 44 specs; omits late-fees.spec.ts, lease-ending.spec.ts, test:managed-form). 0 code/script/doc refs.
+
+### C. TEST_ONLY_PROD (3 IDs, ~137 LOC — All 3 Recommended to RETAIN)
+
+- W1-021 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/deploy/hosted-mvp/gcp/capacity_profile.py:149-173 (25 LOC)
+  Symbol: validate_document. Called by scripts/tests/test_hosted_capacity_measurement.py. Recommendation: RETAIN.
+- W1-022 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/deploy/hosted-mvp/gcp/cloud_plan.py:152-220 (69 LOC)
+  Symbol: kms_plan. Called by scripts/tests/test_h05_recovery_qualification.py; documented in docs/hosting/operations/host-provisioning-and-packaging.md:42. Recommendation: RETAIN.
+- W1-023 | TEST_ONLY_PROD [FLAG: TEST_LOSS] | application/deploy/hosted-mvp/gcp/operator_backup_runner.py:355-397 (43 LOC)
+  Symbol: systemd_units. Called by scripts/tests/test_operator_backup_runner.py:124. Recommendation: RETAIN as canonical Pilot 0 backup systemd unit spec.
+
+--------------------------------------------------------------------------------
+2. RETAINED / HELD ITEMS (`HOLD` & `KEEP_DYNAMIC`)
+--------------------------------------------------------------------------------
+- HOLD: application/scripts/create_web_test_command_list.sh:1-57 (57 LOC) — Documented manual dev utility in docs/development/scripts.md:254-262; 0 code/CI callers. Hold for owner decision (keep vs retire alongside W1-020).
+- KEEP_DYNAMIC: packages/contracts/src/client.ts & openapi-fetch (Wave 0 false positive corrected; imported by 50+ frontend modules via package exports ".").
+- KEEP_DYNAMIC: deploy/hosted-mvp/gateway/{qualify_containment.py,qualify_egress.py,qualify_services.py,qualify_tunnel.py,service_fixture.py} (documented Lima qualification drivers + imports from qualify_stream.py and qualify_services.py).
+- KEEP_DYNAMIC: All 6 active database migration trees + database/hosted_ddl.py + alembic.ini (protected greenfield schema resources).
+- KEEP_DYNAMIC: scripts/managed_form_server.py (executed by playwright.managed-form.config.ts:15).
+- KEEP_DYNAMIC: scripts/verify_installation.py (required packaging control).
+- KEEP_DYNAMIC: All other 23 tracked scripts in application/scripts/, all 20 npm scripts, all declared Python/Node dependencies, demo/, and deploy/{feedback,invite-request}/.
+- Local untracked residue (NOT repo deletions): application/database/{admin-sqlite-migrations,hosted-access-sqlite-migrations}/ (0 tracked files at HEAD).
+================================================================================

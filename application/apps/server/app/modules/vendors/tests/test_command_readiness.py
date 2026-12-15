@@ -465,10 +465,6 @@ def test_http_contract_and_original_recovery(provider_services, tmp_path):
             and stale.json()["detail"]["current"] == changed.json()["profile"]
         )
         assert client.get(f"/api/providers/operations/{first['operationId']}").json() == first
-        assert (
-            client.get(f"/api/providers/operations/by-key/{payload['idempotencyKey']}").json()
-            == first
-        )
 
 
 def test_encrypted_restore_preserves_original_receipts_and_correlations(

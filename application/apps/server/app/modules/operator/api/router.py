@@ -13,14 +13,12 @@ from app.modules.operator.domain.models import (
     DESTINATIONS,
     CUSTOMIZABLE,
 )
-from app.modules.operator.application.command_forms import source_owns_fingerprint
 from app.platform.api_errors import domain_problem
 from app.modules.operator.api.directory_router import register_directory
 from app.modules.operator.api.overview_router import register_overviews
 from app.modules.operator.api.search_router import register_search
 from app.modules.operator.api.coverage_router import register_coverage
 from app.modules.operator.application.recovery_schemas import registered_schemas
-from app.modules.operator.application.command_forms import COMMAND_SCHEMAS, command_source_kind
 from app.modules.operator.api.home_router import register_home
 
 FormKey = Literal[tuple(registered_schemas())]
@@ -191,14 +189,6 @@ class RecoveryReceipt(Contract):
         return self
 
 
-class RecoveryFormDescriptor(Contract):
-    formKey: FormKey
-    schemaVersion: Literal[1]
-    sourceKind: str | None
-    fingerprintMode: Literal["source_owned", "caller_provided"]
-    payloadSchema: dict[str, Any]
-
-
 class RecoveryResponse(RecoveryMetadata):
     payload: dict[str, Any]
     attemptKey: UUID | None
@@ -215,12 +205,6 @@ class RecoveryPage(Contract):
     nextCursor: str | None
     asOf: AwareDatetime
     sourceRevision: str
-
-
-class ExpiryResponse(Contract):
-    expiredCount: StrictInt
-    asOf: AwareDatetime
-    mayHaveMore: StrictBool
 
 
 def invoke(operation):
@@ -248,25 +232,6 @@ def build_router(service, *optional_services, **options):
     coverage_dependencies = resolved.get("coverage_dependencies", ())
     router = APIRouter(prefix="/api/operator", tags=["operator"])
     recovery = APIRouter(dependencies=list(recovery_dependencies))
-
-    @recovery.get(
-        "/recovery-forms",
-        response_model=list[RecoveryFormDescriptor],
-        operation_id="listOperatorRecoveryForms",
-    )
-    def recovery_forms():
-        return [
-            {
-                "formKey": key,
-                "schemaVersion": 1,
-                "sourceKind": command_source_kind(key) if key in COMMAND_SCHEMAS else None,
-                "fingerprintMode": "source_owned"
-                if source_owns_fingerprint(key)
-                else "caller_provided",
-                "payloadSchema": schema.model_json_schema(),
-            }
-            for key, schema in registered_schemas().items()
-        ]
 
     if directories is not None:
         register_directory(router, directories, invoke)
@@ -339,20 +304,6 @@ def _register_recovery_collection_routes(router, service):
         limit: int = Query(50, ge=1, le=100), cursor: str | None = Query(None, max_length=4096)
     ):
         return invoke(lambda: service.recovery_page(limit=limit, cursor=cursor))
-
-    @router.post(
-        "/recovery/expire", response_model=ExpiryResponse, operation_id="expireOperatorRecovery"
-    )
-    def expire(limit: int = Query(100, ge=1, le=100)):
-        return invoke(lambda: service.expire_recovery(limit=limit))
-
-    @router.get(
-        "/operations/{key}",
-        response_model=PreferenceResponse | RecoveryResponse,
-        operation_id="getOperatorOperation",
-    )
-    def operation(key: UUID):
-        return invoke(lambda: service.operation(str(key)))
 
 
 def _register_recovery_item_routes(router, service):

@@ -1,0 +1,66 @@
+================================================================================
+WAVE 6 DISCOVERY & RECONCILIATION REPORT — TESTS AND SUPPORT (READ-ONLY)
+================================================================================
+Date: 2026-12-14
+Plan: docs/active/UNUSED_CODE_CLEANUP_PLAN.md
+Baseline: branch hosted_mvp_2 @ HEAD cfb0e0084612b3002033c1681b18a47876fff641
+Wave 0 Reference: docs/pending_code_review_comments/UNUSED_CODE_2026-12-14_W0_AUTOMATED_SWEEP_COMMENTS.txt
+Scope (paths relative to application/):
+- Server tests (apps/server/app/**/tests/), scripts/tests/, demo/test_demo.py, frontend test dirs (apps/web/{tests,tests-hosted,tests-demo,hosted-status-tests,component-tests}/), fixture HTML/TSX/JSON files, test helpers, mocks, conftest.py, and all 8 Playwright configs.
+- Complete test reconciliation across ALL test-impacting candidates from Waves 1–5.
+
+--------------------------------------------------------------------------------
+1. COLLECTION COVERAGE & TEST SUPPORT AUDIT
+--------------------------------------------------------------------------------
+- Pytest collection: 223/223 tracked pytest test files collected (4,243 tests across apps/server/app, scripts/tests, demo). 0 uncollected pytest test files.
+  * deploy/hosted-mvp/local-test/test_controls.py is NOT a test file (LocalTestController fault-injection module -> KEEP_DYNAMIC).
+- Playwright collection: 72/72 tracked .spec.ts files collected across all 8 Playwright configs (686 tests total). 0 uncollected Playwright spec files.
+- Fixtures & test helpers: 0 orphan fixture files and 0 unused exported helper symbols across all 21 component-tests/* fixtures, apps/web/tests/helpers/workflow-contracts.ts, apps/web/tests-hosted/smoke-checks.ts, operator/tests/fixtures/home_contracts.json, and all 9 Python test helper modules.
+- Redundant .gitkeep files in test directories: packages/test-support/.gitkeep is already tracked under W1-007.
+- Dead test helpers inside test_*.py files: 2 confirmed SAFE_DELETE candidates (W6-001, W6-002, ~34 LOC, 0 tests affected).
+
+--------------------------------------------------------------------------------
+2. ACTIONABLE TEST / SUPPORT CANDIDATES (`SAFE_DELETE`)
+--------------------------------------------------------------------------------
+
+- W6-001 | SAFE_DELETE | apps/server/app/modules/workspace/tests/test_backup_service.py:57-65 (+ freed FileLink import L18)
+  Symbol: class _BackupFileValidator (0 callers; _test_file_service uses IntakeSourceFileLinkValidator). Est. LOC: 10. 0 tests affected.
+  Validation: ruff check/format + pytest apps/server/app/modules/workspace/tests/test_backup_service.py. Rollback: Slice 1.
+
+- W6-002 | SAFE_DELETE | apps/server/app/modules/workspace/tests/test_backup_service.py:153-176
+  Symbol: BackupServiceTests.intake_source_id (0 callers; superseded by BackupServiceTests.intake_file at L178). Est. LOC: 24. 0 tests affected.
+  Validation: same as W6-001. Rollback: Slice 1.
+
+--------------------------------------------------------------------------------
+3. COMPLETE TEST RECONCILIATION MATRIX (WAVES 1–5)
+--------------------------------------------------------------------------------
+- SAFE_DELETE across Waves 1–6: 0 tests lost, 0 tests migrated.
+- Wave 1 LEGACY_ARTIFACT Group 1 (W1-010..W1-018): 93 pytest tests lost (test_release_wizards.py: 51, test_release_demo.py: 23, test_release_cleanup.py: 19), 1 pytest test migrated (test_pilot0_rollout_wizard.py::test_wizard_library_matches_existing_wizards).
+- Wave 1 TEST_ONLY_PROD (W1-021..W1-023, all rec. RETAIN): 4 pytest tests lost if retired (test_hosted_capacity_measurement.py: 2, test_h05_recovery_qualification.py: 1, test_operator_backup_runner.py: 1).
+- Wave 2 TEST_ONLY_PROD (W2-008..W2-011): 1 Playwright test lost (components.spec.ts:97), 5 Playwright tests migrated (components.spec.ts: 4, attention.spec.ts: 1).
+- Wave 3 TEST_ONLY_PROD (W3-009..W3-016): 0 pytest tests lost, 50 pytest tests migrated (W3-009: 1, W3-010: 2, W3-011..016 schema wrappers: 47).
+- Wave 4 TEST_ONLY_PROD (W4-022..W4-036): 0 pytest tests lost, 80+ direct / 150+ fixture-transitive pytest tests migrated (W4-022..024,026,027 schema wrappers: 21; W4-025: stub-only 0; W4-028: 1; W4-029: 1; W4-030 create_party: 29 direct / 100+ via fixtures; W4-031: 5; W4-032: 11; W4-033: 1; W4-034: 6+; W4-035: 1; W4-036: 2).
+- Wave 5 TEST_ONLY_PROD (W5-010..W5-023): 157 pytest tests lost, 26 pytest tests migrated:
+  * W5-010 (auth_endpoints.py): 1 lost
+  * W5-011 (scoped_iam.py): 4 lost
+  * W5-012 (identity_api.py): 1 lost
+  * W5-013 (identity_ports.py): 0 lost, 1 migrated
+  * W5-014 (hosted_access/schema_store.py): 3 lost, 23 migrated
+  * W5-015 (hosted_contracts/compatibility.py): 18 lost
+  * W5-016 (bootstrap/hosted_ui_contracts.py): 84 lost (entire test_hosted_ui_contracts.py)
+  * W5-017 (identity_cleanup.py): 3 lost
+  * W5-018 (require_current_grant): 0 lost, 1 migrated
+  * W5-019 (require_immutable_realm): 0 lost, 1 migrated
+  * W5-020 (identity_states.py 4 symbols): 40 lost
+  * W5-021 (HostedRecoveryAuthority): 1 lost
+  * W5-022 (BoundCentralRelay): 1 lost
+  * W5-023 (HostPort): 1 lost
+- HOLD API Routes & Unwired Hooks (W3-HOLD-001..007, W4-H01..H11, W5-H01..H02): 5 pytest tests lost, 18+ pytest tests migrated (all remain HELD pending explicit API-retirement decisions).
+
+--------------------------------------------------------------------------------
+4. RETAINED / HELD ITEMS (`KEEP_DYNAMIC` & `HOLD`)
+--------------------------------------------------------------------------------
+- KEEP_DYNAMIC: deploy/hosted-mvp/local-test/test_controls.py (LocalTestController fault-injection module).
+- KEEP_DYNAMIC: All 8 Playwright configs, all 21 component-tests/* fixtures, workflow-contracts.ts, smoke-checks.ts, home_contracts.json, all 9 Python test helper modules, hosted_access/tests/conftest.py, and all 15 tests/__init__.py package markers.
+- HOLD: None new in Wave 6 beyond inherited Wave 1–5 HOLD items.
+================================================================================

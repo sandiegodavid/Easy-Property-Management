@@ -294,15 +294,6 @@ def _register_directory(router, identity, party_view, ready):
         )
 
     @router.get(
-        "/operations/by-key/{key}",
-        response_model=PartyMutationResponse | ContactMutationResponse,
-        operation_id="getPartyOperationByKey",
-    )
-    def operation_by_key(key: UUID):
-        ready()
-        return _invoke(lambda: identity.recovery(key=str(key)))
-
-    @router.get(
         "/operations/{operation_id}",
         response_model=PartyMutationResponse | ContactMutationResponse,
         operation_id="getPartyOperation",

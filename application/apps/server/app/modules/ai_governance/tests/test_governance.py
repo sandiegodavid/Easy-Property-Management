@@ -36,7 +36,10 @@ from app.modules.ai_governance.domain.models import (
     RedactionRule,
     qualified_model_identity,
 )
-from app.modules.ai_governance.infrastructure.schema_validation import validate_ai_governance_schema
+from app.modules.ai_governance.infrastructure.schema_validation import (
+    validate_ai_governance_data,
+    validate_ai_governance_structure,
+)
 from app.modules.ai_governance.infrastructure.unit_of_work import SQLiteAiGovernanceUnitOfWork
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
@@ -494,7 +497,8 @@ class AiGovernanceTests(TestCase):
             )
         with create_sqlite_engine(self.database).connect() as connection:
             with self.assertRaises(MigrationSchemaError):
-                validate_ai_governance_schema(
+                validate_ai_governance_structure(connection)
+                validate_ai_governance_data(
                     connection,
                     self.actions,
                     self.profiles,
@@ -523,7 +527,8 @@ class AiGovernanceTests(TestCase):
             )
         with create_sqlite_engine(self.database).connect() as connection:
             with self.assertRaises(MigrationSchemaError):
-                validate_ai_governance_schema(
+                validate_ai_governance_structure(connection)
+                validate_ai_governance_data(
                     connection,
                     self.actions,
                     self.profiles,
@@ -852,7 +857,8 @@ class AiGovernanceTests(TestCase):
         # Restore validates retained source evidence, not a mutable current
         # revision.  The original run remains historical evidence.
         with create_sqlite_engine(self.database).connect() as connection:
-            validate_ai_governance_schema(
+            validate_ai_governance_structure(connection)
+            validate_ai_governance_data(
                 connection,
                 self.actions,
                 self.profiles,
@@ -898,7 +904,8 @@ class AiGovernanceTests(TestCase):
         blocked = self.generation.run(**arguments, idempotency_key=str(uuid4()))
         self.assertEqual("ai_source_stale", blocked["errorCode"])
         with create_sqlite_engine(self.database).connect() as connection:
-            validate_ai_governance_schema(
+            validate_ai_governance_structure(connection)
+            validate_ai_governance_data(
                 connection,
                 self.actions,
                 self.profiles,
@@ -926,7 +933,8 @@ class AiGovernanceTests(TestCase):
                 draft["id"], version=1, payload={"summary": "later"}, idempotency_key=str(uuid4())
             )
         with create_sqlite_engine(self.database).connect() as connection:
-            validate_ai_governance_schema(
+            validate_ai_governance_structure(connection)
+            validate_ai_governance_data(
                 connection,
                 self.actions,
                 self.profiles,
@@ -1294,7 +1302,8 @@ class AiGovernanceTests(TestCase):
             connection.exec_driver_sql("UPDATE ai_command_operations SET created_at='not-a-time'")
         with create_sqlite_engine(self.database).connect() as connection:
             with self.assertRaises(MigrationSchemaError):
-                validate_ai_governance_schema(
+                validate_ai_governance_structure(connection)
+                validate_ai_governance_data(
                     connection,
                     self.actions,
                     self.profiles,
@@ -1307,7 +1316,8 @@ class AiGovernanceTests(TestCase):
             connection.exec_driver_sql("DROP TRIGGER ai_command_operations_no_delete")
         with create_sqlite_engine(self.database).connect() as connection:
             with self.assertRaises(MigrationSchemaError):
-                validate_ai_governance_schema(
+                validate_ai_governance_structure(connection)
+                validate_ai_governance_data(
                     connection,
                     self.actions,
                     self.profiles,
@@ -1355,7 +1365,8 @@ class AiGovernanceTests(TestCase):
         self.assertEqual("failed", row["status"])
         self.assertIsNone(row["started_at"])
         with create_sqlite_engine(self.database).connect() as connection:
-            validate_ai_governance_schema(
+            validate_ai_governance_structure(connection)
+            validate_ai_governance_data(
                 connection,
                 self.actions,
                 self.profiles,
@@ -1380,7 +1391,8 @@ class AiGovernanceTests(TestCase):
         self.assertEqual("superseded", predecessor["status"])
         self.assertEqual("proposed", replacement["draft"]["status"])
         with create_sqlite_engine(self.database).connect() as connection:
-            validate_ai_governance_schema(
+            validate_ai_governance_structure(connection)
+            validate_ai_governance_data(
                 connection,
                 self.actions,
                 self.profiles,
@@ -1406,7 +1418,8 @@ class AiGovernanceTests(TestCase):
         )
         self.assertEqual("approved", approved["status"])
         with create_sqlite_engine(self.database).connect() as connection:
-            validate_ai_governance_schema(
+            validate_ai_governance_structure(connection)
+            validate_ai_governance_data(
                 connection,
                 self.actions,
                 self.profiles,

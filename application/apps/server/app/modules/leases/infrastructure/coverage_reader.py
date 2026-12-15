@@ -156,9 +156,6 @@ class SQLiteLeaseCoverageReader:
             .cte("coverage_lease_locations")
         )
 
-    def relevant_context(self, connection, space_id, on):
-        return self.relevant_contexts(connection, {space_id: on}).get(space_id)
-
     def relevant_contexts(self, connection, dates):
         bounded_subjects(dates)
         if not dates:

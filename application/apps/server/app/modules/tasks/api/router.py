@@ -169,11 +169,6 @@ def _register_directory(service, waiting, router, ready, invoke) -> None:
             "asOf": now.isoformat(),
         }
 
-    @router.get("/summary", response_model=TaskSummaryResponse, operation_id="getTaskSummary")
-    def summary(limitPerBucket: int = Query(20, ge=1, le=100)):
-        ready()
-        return invoke(lambda: service.summary(limit_per_bucket=limitPerBucket))
-
     @router.get("/follow-ups", response_model=FollowUpPageResponse, operation_id="getTaskFollowUps")
     def follow_ups(
         filters=Depends(_follow_up_filters),
@@ -467,42 +462,6 @@ class TaskResponse(Contract):
     followUpActionable: bool
     taskDeadlineState: Literal["none", "overdue", "today", "upcoming", "inactive"]
     asOf: AwareDatetime
-
-
-class DueReminderResponse(Contract):
-    id: UUID
-    taskId: UUID
-    remindAtUtc: AwareDatetime
-    status: Literal["pending", "acknowledged", "dismissed", "sent"]
-    acknowledgedAtUtc: AwareDatetime | None
-    dismissedAtUtc: AwareDatetime | None
-    createdAtUtc: AwareDatetime
-    taskTitle: str
-    taskDueAtUtc: AwareDatetime | None
-    taskDueTimezone: str | None
-    taskIsAllDay: bool
-    relatedLabel: str | None
-    taskRevision: StrictInt = Field(ge=0)
-    taskWaitingForKind: str | None
-    taskWaitingForLabel: str | None
-    taskFollowUpAt: AwareDatetime | None
-    taskFollowUpTimezone: str | None
-    taskFollowUpState: Literal["scheduled", "due", "overdue", "unscheduled"] | None
-    taskFollowUpDueToday: bool
-    taskFollowUpActionable: bool
-    taskDeadlineState: Literal["none", "overdue", "today", "upcoming", "inactive"]
-
-
-class TaskSummaryResponse(Contract):
-    asOf: AwareDatetime
-    overdue: list[TaskResponse]
-    overdueTotal: int
-    today: list[TaskResponse]
-    todayTotal: int
-    next7days: list[TaskResponse]
-    next7daysTotal: int
-    dueReminders: list[DueReminderResponse]
-    dueRemindersTotal: int
 
 
 class TaskPageResponse(Contract):

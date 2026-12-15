@@ -4254,14 +4254,6 @@ def test_fin013_deposit_workflow_real_world_gaps_end_to_end():
             )
             assert comp.status_code == 200, comp.text
             assert comp.json()["status"] == "completed"
-            rev = comp.json()["depositAccountRevision"]
-
-            # --- Slice 4: Sync agreed amount (no-op when unchanged) ---
-            synced = client.post(
-                f"/api/security-deposits/{account_id}/sync-agreed-amount",
-                json={"expectedRevision": rev, "idempotencyKey": str(uuid4())},
-            )
-            assert synced.status_code == 200, synced.text
 
         with fixture.finance.unit_of_work.engine.connect() as connection:
             validate_finance_commands(connection)

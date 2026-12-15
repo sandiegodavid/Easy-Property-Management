@@ -6,7 +6,7 @@ test("unfinished-form guard returns keyboard focus to the attempted navigation a
 }) => {
   await page.clock.install();
   await page.goto("/tasks?workflow=task.create");
-  await page.getByLabel("Title (required)", { exact: true }).fill("Keep my input and focus");
+  await page.getByLabel("Title", { exact: true }).fill("Keep my input and focus");
   const back = page.locator(".parent-back-link");
   await back.click();
   const guard = page.getByRole("region", { name: "Unfinished form", exact: true });
@@ -14,9 +14,7 @@ test("unfinished-form guard returns keyboard focus to the attempted navigation a
   await guard.getByRole("button", { name: "Keep editing", exact: true }).click();
   await expect(guard).toHaveCount(0);
   await expect(back).toBeFocused();
-  await expect(page.getByLabel("Title (required)", { exact: true })).toHaveValue(
-    "Keep my input and focus",
-  );
+  await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Keep my input and focus");
   await page.keyboard.press("Enter");
   await expect(guard).toBeVisible();
 });
@@ -30,9 +28,11 @@ test("cancelling inline draft-discard confirmation restores focus and retains th
       entry.request().method() === "PUT" &&
       new URL(entry.url()).pathname.startsWith("/api/operator/recovery/"),
   );
-  await page.getByLabel("Title (required)", { exact: true }).fill("Cancel this discard");
+  await page.getByLabel("Title", { exact: true }).fill("Cancel this discard");
   const draft = (await (await response).json()) as components["schemas"]["RecoveryResponse"];
-  await expect(page.getByRole("button", { name: "Saved", exact: true })).toBeDisabled();
+  await expect(
+    page.getByRole("group", { name: "Form actions", exact: true }).getByRole("status"),
+  ).toContainText("Unfinished form saved");
   await page.goto("/settings/recovery");
   const row = page
     .locator(".recovery-form-card")
@@ -49,7 +49,5 @@ test("cancelling inline draft-discard confirmation restores focus and retains th
   await expect(row).toBeVisible();
   expect(prompts).toBe(1);
   await row.getByRole("link", { name: "Continue editing: Create task", exact: true }).click();
-  await expect(page.getByLabel("Title (required)", { exact: true })).toHaveValue(
-    "Cancel this discard",
-  );
+  await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Cancel this discard");
 });

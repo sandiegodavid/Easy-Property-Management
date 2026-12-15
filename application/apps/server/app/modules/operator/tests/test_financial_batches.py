@@ -510,15 +510,6 @@ def test_api_discovery_and_new_source_kinds_need_no_workspace():
     )
 
 
-def test_new_forms_are_discovered_at_the_http_boundary():
-    app = FastAPI()
-    register_api_error_handlers(app)
-    app.include_router(build_router(None))
-    with TestClient(app) as client:
-        forms = client.get("/api/operator/recovery-forms").json()
-    assert set(FINANCIAL_SCHEMAS) <= {item["formKey"] for item in forms}
-
-
 @pytest.mark.parametrize(
     "method",
     [

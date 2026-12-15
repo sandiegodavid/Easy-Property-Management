@@ -37,7 +37,7 @@ type UsageBreakdown = {
   measurementVersion: string;
 };
 
-export type HostedSettingsPayload = {
+type HostedSettingsPayload = {
   surface: string;
   delivery_owner?: string;
   usage: {
@@ -86,9 +86,7 @@ function formatWindowBoundary(value: number | string | null | undefined): string
   return null;
 }
 
-export function isMaintenanceInProgressRevision(
-  sourceRevision: string | null | undefined,
-): boolean {
+function isMaintenanceInProgressRevision(sourceRevision: string | null | undefined): boolean {
   return (
     typeof sourceRevision === "string" && sourceRevision.startsWith("maintenance:in_progress:")
   );

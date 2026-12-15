@@ -522,12 +522,6 @@ def test_api_required_metadata_conflicts_and_read_only_recovery(provider_service
             client.get(f"/api/provider-categories/operations/{original['operationId']}").json()
             == original
         )
-        assert (
-            client.get(
-                f"/api/provider-categories/operations/by-key/{request['idempotencyKey']}"
-            ).json()
-            == original
-        )
         p = create(service)["party"]["id"]
         body = {"categoryId": cid, "expectedRevision": 1, "idempotencyKey": str(uuid4())}
         assert client.post(f"/api/providers/{p}/category-assignments", json=body).status_code == 422

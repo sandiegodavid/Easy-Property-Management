@@ -542,7 +542,7 @@ export function DepositCreditFields({
     </div>
   );
 }
-export function InterestCreditReview({
+function InterestCreditReview({
   values,
   locked,
   onChange,

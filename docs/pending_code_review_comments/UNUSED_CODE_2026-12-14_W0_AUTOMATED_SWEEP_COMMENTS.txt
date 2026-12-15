@@ -1,0 +1,125 @@
+================================================================================
+UNUSED-CODE DISCOVERY — WAVE 0 AUTOMATED SWEEP & BASELINE
+================================================================================
+Date: 2026-12-14
+Plan: docs/active/UNUSED_CODE_CLEANUP_PLAN.md
+Phase: Phase A (Read-only discovery — no deletions approved or performed)
+
+1. BASELINE SNAPSHOT
+--------------------------------------------------------------------------------
+- Git branch: hosted_mvp_2
+- Full HEAD SHA: cfb0e0084612b3002033c1681b18a47876fff641
+- Worktree status: Clean (no staged, unstaged, or untracked source modifications)
+- Tracked files (`git ls-files`): 1,778
+- Sorted tracked-file manifest SHA-256 (`git ls-files | LC_ALL=C sort | shasum -a 256`):
+  1ccf845f0875bd707c77486da1a179ddc8ce584c432c93dab396a9e59c765395
+- Ignored / generated local outputs (recorded separately; NOT deletion candidates):
+  - .DS_Store, .agents/, .pytest_cache/, .ruff_cache/
+  - application/.venv/, application/.pytest_cache/, application/.ruff_cache/
+  - application/apps/server/app/__pycache__/ (and per-module __pycache__/)
+  - application/apps/server/app/{admin_build,central_build,web_build}/
+  - application/node_modules/, application/apps/web/dist*/
+- Tool versions:
+  - Python: 3.14.8 (application/.venv/bin/python)
+  - Ruff: 0.16.10 (application/.venv/bin/ruff)
+  - Pytest: 8.4.2 (application/.venv/bin/pytest)
+  - Node.js: v26.9.0
+  - npm: 11.19.1
+  - TypeScript (tsc): 5.9.3 (application/node_modules/.bin/tsc)
+  - Playwright: 1.64.0 (application/node_modules/.bin/playwright)
+
+2. AUTOMATED SWEEP SUMMARY (0.1 – 0.9)
+--------------------------------------------------------------------------------
+- 0.1 Python unused diagnostics:
+  Command: cd application && .venv/bin/ruff check --no-cache --select F401,F841,F811 apps/server scripts demo deploy database
+  Result: 0 findings ("All checks passed!")
+  AST control-flow sweep (after-terminal statements, `if False:`): 0 findings across 1,071 tracked Python files (824 prod, 247 test).
+
+- 0.2 Python import & symbol graph (scratch analyzer outside repo):
+  - Tracked Python files scanned: 1,071 (824 prod, 247 test)
+  - Unimported prod files (no prod import, no non-Python/string ref): 6
+    * database/host-inventory-migrations/versions/host_inventory_0001_initial.py (Alembic convention-loaded -> KEEP_DYNAMIC)
+    * deploy/hosted-mvp/gateway/qualify_containment.py (Wave 1 verify)
+    * deploy/hosted-mvp/gateway/qualify_egress.py (Wave 1 verify)
+    * deploy/hosted-mvp/gateway/qualify_services.py (Wave 1 verify)
+    * deploy/hosted-mvp/gateway/qualify_tunnel.py (Wave 1 verify)
+    * deploy/hosted-mvp/gateway/service_fixture.py (Wave 1 verify)
+  - Test-only prod files (imported only by tests): 6
+    * apps/server/app/modules/host_agent/infrastructure/auth_endpoints.py
+    * apps/server/app/modules/host_agent/infrastructure/scoped_iam.py
+    * apps/server/app/modules/hosted_access/application/identity_api.py
+    * apps/server/app/modules/hosted_access/application/identity_ports.py
+    * apps/server/app/modules/hosted_access/infrastructure/schema_store.py
+    * apps/server/app/platform/hosted_contracts/compatibility.py
+  - Zero-external-ref top-level prod symbols (defs/classes/UPPER_CONST): 40 candidates (triaged in Waves 1, 3, 4, 5)
+  - Test-only top-level prod symbols: 47 candidates (triaged in Waves 1, 3, 4, 5, 6)
+
+- 0.3 Route matrix (AST decorator + add_api_route scan):
+  - Total route registrations detected in AST: 480 (including 17 `add_api_route` registrations)
+  - `hosted_access/api/managed_business.py` OpenAPI consumer confirmed live.
+  - Full runtime profile reconciliation (local, hosted demo, managed Operator, Admin, Central, host services) deferred to Waves 3 & 5.
+
+- 0.4 TypeScript unused diagnostics:
+  Command: cd application && ./node_modules/.bin/tsc --noEmit --noUnusedLocals --noUnusedParameters -p tsconfig.json
+  Result: 0 findings (exit 0). Tracked tsconfigs: application/tsconfig.base.json, application/tsconfig.json.
+
+- 0.5 Frontend TypeScript compiler API graph (calibrated with @epm/* workspace resolution):
+  - Tracked handwritten TS/TSX/JS/MJS files (excluding generated/): 277
+  - Roots (HTML entries, Vite/Playwright/ESLint configs, scripts, specs): 104
+  - Unreachable files: 1 -> packages/contracts/src/client.ts (Wave 1/2 verify)
+  - Unused export candidates in reachable non-root files: 22 (Wave 2 verify)
+
+- 0.6 CSS inventory (all 5 tracked stylesheets):
+  - apps/web/src/style.css: 6,666 lines, 4 var defs, 647 class tokens
+  - packages/ui/src/components.css: 244 lines, 0 var defs, 29 class tokens
+  - apps/web/src/admin/style.css: 176 lines, 0 var defs, 17 class tokens
+  - packages/ui/src/tokens.css: 58 lines, 30 var defs, 0 class tokens
+  - apps/web/src/central/style.css: 20 lines, 0 var defs, 3 class tokens
+  - Unreferenced CSS custom property candidate: 1 -> `--space-1` in packages/ui/src/tokens.css (Wave 2 verify)
+  - Deep selector / override / state cascade audit deferred to Wave 2.
+
+- 0.7 Dependencies inventory:
+  - Python (`application/pyproject.toml`):
+    * runtime: alembic, cryptography, fastapi, python-multipart, keyring, pydantic, SQLAlchemy, uvicorn[standard]
+    * optional [s3]: boto3 (confirmed dynamically referenced in apps/server/app/bootstrap/api.py)
+    * optional [dev]: fastapi==0.143.0, pydantic==2.14.0, httpx2, pytest
+    * dependency-groups.dev: ruff
+  - Node (`application/package.json`, `apps/web/package.json`, `packages/*/package.json`):
+    * All root devDependencies and apps/web dependencies mapped to imports/configs; `openapi-fetch` in `packages/contracts/package.json` is imported ONLY by unreachable `packages/contracts/src/client.ts` (Wave 1/2 verify).
+
+- 0.8 Artifacts inventory (tracked counts):
+  - application/scripts: 29 files
+  - application/demo: 7 files
+  - application/deploy: 52 files
+  - application/database: 6 files
+  - application/packages: 23 files (including generated contracts)
+
+- 0.9 Test roots (zero collection errors):
+  - Pytest (`apps/server/app`, `scripts/tests`, `demo`): 4,243 tests collected in 9.13s (exit 0)
+  - Playwright (8 tracked configs, 0 errors):
+    * playwright.components.config.ts: 54 tests in 14 files
+    * playwright.config.ts: 536 tests in 44 files
+    * playwright.demo.config.ts: 60 tests in 8 files
+    * playwright.hosted-status.config.ts: 4 tests in 1 file
+    * playwright.hosted.config.ts: 18 tests in 2 files
+    * playwright.managed-form.config.ts: 1 test in 1 file
+    * playwright.recovery.config.ts: 8 tests in 1 file
+    * playwright.smoke.config.ts: 5 tests in 1 file
+    * Total Playwright collected: 686 tests across 72 spec entries
+
+3. REQUIRED PACKAGING & POSITIVE CONTROLS
+--------------------------------------------------------------------------------
+- hosted_artifacts.py (`apps/server/app/platform/hosted_artifacts.py`): PRESENT & LIVE (PASS)
+- deploy/hosted-mvp/probe.py: PRESENT & LIVE (PASS)
+- scripts/verify_installation.py: PRESENT & LIVE (PASS)
+- boto3 conditional import in `apps/server/app/bootstrap/api.py`: CONFIRMED (PASS)
+- managed_business.py OpenAPI admission consumer: CONFIRMED (PASS)
+- add_api_route hosted-only route registrations: 17 detected, none flagged removable (PASS)
+- No required hosted candidate member or convention-loaded migration was classified removable.
+
+4. COVERAGE GAPS & HANDOFF TO WAVES 1–6
+--------------------------------------------------------------------------------
+- Scratch outputs stored outside repo in conversation scratch directory:
+  w0_py_results.json, w0_ts_css_results.json, w0_pytest_collect.txt, w0_playwright_list.txt.
+- Method-level unused helpers, dead branches inside large functions, CSS selector/cascade dead rules, dynamic string references, and runtime route consumer reconciliation require manual + targeted inspection in Waves 1–6.
+================================================================================

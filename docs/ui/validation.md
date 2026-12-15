@@ -8,7 +8,7 @@ TASK-001 completion on October 12, 2026 passed twelve focused Task browser cases
 
 ## Current Playwright coverage inventory
 
-Inventory captured **October 22, 2026**, using test discovery for all four configurations below. Counts include parameterized cases, not just handwritten `test()` declarations. **Discovery is not execution:** these totals do not establish a current full-suite pass. The delivery evidence elsewhere on this page retains its original validation dates.
+Inventory captured **December 14, 2026**, using test discovery for all eight configurations below. Counts include parameterized cases, not just handwritten `test()` declarations. **Discovery is not execution:** these totals do not establish a current full-suite pass. The delivery evidence elsewhere on this page retains its original validation dates.
 
 There is no configured Playwright line/branch or CSS coverage measurement, so no code-coverage percentage is available. Test counts also do not measure the percentage of backend API operations exercised.
 
@@ -16,32 +16,36 @@ There is no configured Playwright line/branch or CSS coverage measurement, so no
 
 | Group | Tests | Spec files | Execution boundary |
 | --- | ---: | ---: | --- |
-| [Packaged application](../../application/playwright.config.ts) | 373 | 38 | Compiled wheel assets with real backend routes and disposable ready/unavailable workspaces; selected scenarios intercept responses to exercise faults or synthetic contracts. |
-| [Shared components](../../application/playwright.components.config.ts) | 8 | 3 | Vite-backed component harness covering disclosures, async states, confirmation/focus, narrow layouts, reduced motion and Lease date presentation. Excludes the recovery spec. |
-| [Recovery integration](../../application/playwright.recovery.config.ts) | 6 | 1 | Recovery harness through Vite with a real disposable backend; autosave, two-tab conflicts, interrupted/cancelled requests, original-key replay and source changes. |
-| [Seeded demo](../../application/playwright.demo.config.ts) | 56 | 8 | Separately started synthetic demo server at port 8001; existing known records, read-only navigation/presentation by default. Not included in `test:web`. |
-| **Total** | **443** | **50** | All configurations currently use Chromium. |
+| [Packaged application](../../application/playwright.config.ts) | 536 | 44 | Compiled wheel assets with real backend routes and disposable ready/unavailable workspaces; selected scenarios intercept responses to exercise faults or synthetic contracts. |
+| [Shared components](../../application/playwright.components.config.ts) | 53 | 14 | Vite-backed component harness covering disclosures, async states, confirmation/focus, narrow layouts, reduced motion, time display and Lease date presentation. Excludes the recovery spec. |
+| [Recovery integration](../../application/playwright.recovery.config.ts) | 8 | 1 | Recovery harness through Vite with a real disposable backend; autosave, two-tab conflicts, interrupted/cancelled requests, original-key replay and source changes. |
+| [Seeded demo](../../application/playwright.demo.config.ts) | 60 | 8 | Separately started synthetic demo server at port 8001; existing known records, read-only navigation/presentation by default. Not included in `test:web`. |
+| [Hosted mode](../../application/playwright.hosted.config.ts) | 18 | 2 | Hosted origin (`https://demo.epm.test`) with `hosted_browser_server.py`; read-only operator and hosted workflow checks. |
+| [Hosted unavailable status](../../application/playwright.hosted-status.config.ts) | 4 | 1 | Hosted status/unavailable page checks (`hosted_status_smoke_server.py`) across themes and viewports. |
+| [Managed form](../../application/playwright.managed-form.config.ts) | 1 | 1 | Multi-tab/takeover managed-form harness (`managed_form_server.py`). |
+| [Hosted smoke](../../application/playwright.smoke.config.ts) | 5 | 1 | Mutating post-deployment canary workflow suite (`operator-smoke.spec.ts`) targeting `EPM_SMOKE_BASE_URL` (default `http://localhost:18802`). |
+| **Total** | **685** | **72** | All configurations currently use Chromium. |
 
 The component and recovery configurations select disjoint spec files; their totals do not double-count `recovery.spec.ts`. Some component cases execute controller/date logic rather than a complete browser workflow. The seeded-demo suites are documented separately in their [README](../development/demo-browser-tests.md).
 
 ### Packaged application workflow coverage
 
-The following groups partition the 373 discovered cases by spec file. A case can exercise several modules; these are navigation aids, not exhaustive feature-coverage percentages.
+The following groups partition the 536 discovered cases across 44 spec files. A case can exercise several modules; these are navigation aids, not exhaustive feature-coverage percentages.
 
 | Area | Cases | Specs and principal checks |
 | --- | ---: | --- |
-| Home | 46 | Nine `home*.spec.ts` files: local times, layout/disclosure, tabs, filters, live refresh, cancellation/stale responses, independent failure, bounded collections, source drill-down/return, exact totals and a local latency gate. |
-| Property/Owner context and Portfolio status | 43 | `context-reads`, `portfolio-status`, `ownership-shares`: directories/overviews, ownership/contact selection, percentages, occupancy/leasing status, schedules/corrections, query bounds, viewport and current-source recovery. |
+| Home | 51 | Nine `home*.spec.ts` files: local times, layout/disclosure, tabs, filters, live refresh, cancellation/stale responses, independent failure, bounded collections, source drill-down/return, exact totals and a local latency gate. |
+| Property/Owner context and Portfolio status | 80 | `context-reads`, `portfolio-status`, `ownership-shares`, `property-states`, `property-time-zones`, `timezone-review`: directories/overviews, ownership/contact selection, percentages, occupancy/leasing status, property states, time zones, schedules/corrections, query bounds, viewport and current-source recovery. |
 | Shared identity and Provider workflows | 23 | `workflows`: Party contacts/primary selection, Tenant preferences, Provider creation/designation, services/areas/references/reputation, categories, archived history and interrupted/stale command results. Also includes shared Property workflow cases. |
 | Tenant directory and IDs | 5 | `tenant-directory`, `tenant-ids`: search/browse, bounded continuation, archived/error/empty states, masked identity details and recovery. |
-| Provider categories and IDs | 5 | `provider-categories`, `provider-ids`: category administration/effective assignments, lost-response recovery and explicit reveal of optional full Provider ID numbers. |
-| Leasing and Inspections | 30 | `leasing-inspections`: drafts, terms, participants, execution, renewal, end/termination/void, independent Lease/Space revisions, documents, checklists, evidence, acknowledgment/finalization and original-result recovery. |
-| Money | 50 | `money`: reporting/scope/drill-down, expected and received rent, allocations/payment methods, expenses/categories/refunds, deposits/settlements, prepaid checks, owner reports, evidence and duplicate/stale/interrupted submissions. |
-| Maintenance, Tasks and Communications | 61 | `work`, `schedule-pickers`: issue/reporter edits, appointments, editable zoned schedule/deadline pickers, optional appointment ends, daylight-saving conversion, quotes/assignments, journal corrections, cost/Expense boundaries, Tasks/reminders/waiting/follow-ups, manual communications, owner concerns, lifecycle recovery, bounds and unavailable evidence. |
+| Provider categories and IDs | 7 | `provider-categories`, `provider-ids`: category administration/effective assignments, lost-response recovery and explicit reveal of optional full Provider ID numbers. |
+| Leasing and Inspections | 64 | `leasing-inspections`, `lease-ending`: drafts, terms, participants, execution, renewal, end/termination/void, independent Lease/Space revisions, documents, checklists, evidence, acknowledgment/finalization and original-result recovery. |
+| Money | 99 | `money`, `late-fees`: reporting/scope/drill-down, expected and received rent, late-fee policy/receipts, allocations/payment methods, expenses/categories/refunds, deposits/settlements, prepaid checks, owner reports, evidence and duplicate/stale/interrupted submissions. |
+| Maintenance, Tasks and Communications | 81 | `work`, `schedule-pickers`: issue/reporter edits, appointments, editable zoned schedule/deadline pickers, optional appointment ends, daylight-saving conversion, quotes/assignments, journal corrections, cost/Expense boundaries, Tasks/reminders/waiting/follow-ups, manual communications, owner concerns, lifecycle recovery, bounds and unavailable evidence. |
 | Intake | 8 | `intake`: admission/import, ordered attachment roles, saved-byte checks, correction/dismissal/reopening/supersession, fail-closed evidence disclosure, bounded lists and explicit communication links. |
 | AI Governance | 4 | `ai-governance`: settings/capability gates, governed input/draft review, bounded status pages, cloud disclosure, write-only credentials and uncertain external effects. Synthetic scenarios do not qualify production inference. |
 | Search and information review | 16 | `search-coverage`: bounded grouped metadata search, archived context, source-specific next steps, non-applicability/missing information, source revision conflicts, saved forms and review receipt recovery. |
-| Cross-cutting delivery and interaction | 82 | `acceptance`, `delivery`, `detail-interactions`, `dynamic-filters`, `form-feedback`, `form-focus`, `navigation-coverage`, `page-tabs`, `parent-navigation`, `saved-results`, `shell`, `workspace-gate`, `recovery-page`, `restart-restore`: transport/readiness gates, packaged deep links, appearance/navigation, keyboard interaction, saved-result presentation, conflict handling and process restart/encrypted restore. |
+| Cross-cutting delivery and interaction | 98 | `acceptance`, `delivery`, `detail-interactions`, `dynamic-filters`, `form-feedback`, `form-focus`, `navigation-coverage`, `page-tabs`, `parent-navigation`, `recovery-page`, `restart-restore`, `saved-results`, `shell`, `unfinished-forms`, `workspace-gate`: transport/readiness gates, packaged deep links, appearance/navigation, keyboard interaction, saved-result presentation, unfinished forms, conflict handling and process restart/encrypted restore. |
 
 For lease late fees, run `npm run test:web -- apps/web/tests/late-fees.spec.ts`
 from `application/`. Verify versioned policy setup, preview refresh, combined and
@@ -53,7 +57,7 @@ the daily charge and preserve their exact amount and bounds. The
 
 ### Seeded-demo coverage
 
-These **56 additional cases** are separate from the 373 packaged-application tests. They inspect the demo portfolio without submitting normal business mutations; create-workflow tests primarily check entry/navigation, not a successful create lifecycle.
+These **60 additional cases** are separate from the 536 packaged-application tests. They inspect the demo portfolio without submitting normal business mutations; create-workflow tests primarily check entry/navigation, not a successful create lifecycle.
 
 | Demo spec | Cases | Principal checks |
 | --- | ---: | --- |
@@ -61,8 +65,8 @@ These **56 additional cases** are separate from the 373 packaged-application tes
 | `properties.spec.ts` | 8 | Listing/search, status filters, review attention, ownership/rental-unit disclosure, empty state and open/return/create entry. |
 | `owners.spec.ts` | 6 | Names, related-property counts/previews, archive/relationship scope and return navigation. |
 | `tenants.spec.ts` | 6 | Search, full-roster browse, empty state and open/return. |
-| `leasing.spec.ts` | 7 | Lease list/status, terms/participants, commercial labels, Money navigation and draft entry. |
-| `money.spec.ts` | 8 | Views/filters, expected/paid rent, scoped records, expenses, funded deposits and empty checks. |
+| `leasing.spec.ts` | 8 | Lease list/status, terms/participants, commercial labels, Money navigation and draft entry. |
+| `money.spec.ts` | 11 | Views/filters, expected/paid rent, scoped records, expenses, funded deposits and empty checks. |
 | `maintenance.spec.ts` | 7 | Issue facts/filters, quotes/detail, owner-concern empty state and report entry. |
 | `providers.spec.ts` | 7 | Name/category filters, service/area/preference facts, empty state, detail/return and catalog navigation. |
 
@@ -73,7 +77,7 @@ These **56 additional cases** are separate from the 373 packaged-application tes
 - **Visual regression:** 17 spec files capture screenshots, but none uses `toHaveScreenshot` baseline comparisons. Screenshots support inspection; they do not automatically detect pixel regressions.
 - **Failure/recovery:** substantial workflow coverage exists, but browser scenarios do not replace owning-domain transaction, schema, concurrency and backup tests. One restart/restore spec does not prove every module's portability.
 - **External effects:** mocked/synthetic AI and injected failures verify UI contracts, not real provider transports, credentials, availability or model quality. The demo is not an external integration test.
-- **Run freshness:** no full Playwright suite was executed for this inventory. Discovery found no `test.skip()`/`test.fixme()` calls in the inspected specs; this alone does not prove every execution path runs or passes.
+- **Run freshness:** no full Playwright suite was executed for this inventory. Discovery alone does not prove every execution path runs or passes.
 
 ### Discovery and focused execution
 
@@ -84,6 +88,10 @@ npx playwright test --list
 npx playwright test --config playwright.components.config.ts --list
 npx playwright test --config playwright.recovery.config.ts --list
 npx playwright test --config playwright.demo.config.ts --list
+npx playwright test --config playwright.hosted.config.ts --list
+npx playwright test --config playwright.hosted-status.config.ts --list
+npx playwright test --config playwright.managed-form.config.ts --list
+npx playwright test --config playwright.smoke.config.ts --list
 ```
 
 For actual runs, use the owning configuration and focused selection:
@@ -93,6 +101,8 @@ npm run test:web -- apps/web/tests/workflows.spec.ts --grep '<affected scenario>
 npm run test:components -- --grep '<affected component>'
 npm run test:recovery -- --grep '<affected recovery scenario>'
 npm run test:demo -- properties
+npm run test:hosted -- --grep '<affected scenario>'
+npm run test:managed-form
 ```
 
 Demo execution requires its already-running synthetic server; discovery does not. Packaged tests require a current build/wheel asset match. `test:web` without selection runs each ordinary spec with a fresh disposable server/workspace via its wrapper; invoking all specs directly through Playwright does not provide that per-suite isolation. Run focused tests by default, as required by repository guidance. Do not run mutating acceptance suites against the demo or an operator workspace.

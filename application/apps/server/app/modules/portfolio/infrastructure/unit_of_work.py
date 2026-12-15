@@ -66,12 +66,17 @@ class SQLitePortfolioPartyRoleActivityGuard:
 
     def conflict(self, connection, party_id: str) -> str | None:
         rows = connection.execute(
-            select(PropertyOwnershipModel.ends_on, PropertyModel.time_zone)
+            select(
+                PropertyOwnershipModel.starts_on,
+                PropertyOwnershipModel.ends_on,
+                PropertyModel.time_zone,
+            )
             .join(PropertyModel, PropertyModel.id == PropertyOwnershipModel.property_id)
             .where(PropertyOwnershipModel.party_id == party_id)
         ).all()
         has_open = any(
-            ends_on is None or ends_on > _zone_today(time_zone) for ends_on, time_zone in rows
+            ends_on is None or ends_on > max(starts_on, _zone_today(time_zone))
+            for starts_on, ends_on, time_zone in rows
         )
         return (
             "A current or scheduled property ownership prevents party archival."
@@ -205,61 +210,6 @@ class SQLitePortfolioUnitOfWork:
             raise RuntimeError("PartyTransactionOperations is required to list parties.")
         with self.engine.connect() as connection:
             return self.party_operations.list_parties(connection, include_archived=not active_only)
-
-    def parties_for_ownerships(self, ownerships: list[PropertyOwnership]) -> dict[str, Party]:
-        party_ids = {item.party_id for item in ownerships if item.party_id is not None}
-        if not party_ids:
-            return {}
-        if self.party_operations is None:
-            raise RuntimeError("PartyTransactionOperations is required to load parties.")
-        with self.engine.connect() as connection:
-            return self.party_operations.parties_by_ids(connection, party_ids)
-
-    def property_views(
-        self, *, status: str | None = None
-    ) -> list[tuple[Property, list[PropertyOwnership], dict[str, Party], list[Space]]]:
-        with Session(self.engine) as session:
-            query = select(PropertyModel).order_by(
-                func.lower(PropertyModel.display_name), PropertyModel.id
-            )
-            if status is not None:
-                query = query.where(PropertyModel.status == status)
-            properties = [_property(row) for row in session.execute(query).scalars()]
-            property_ids = [item.id for item in properties]
-            if not property_ids:
-                return []
-            ownerships = [
-                _ownership(row)
-                for row in session.execute(
-                    select(PropertyOwnershipModel)
-                    .where(PropertyOwnershipModel.property_id.in_(property_ids))
-                    .order_by(*_OWNERSHIP_ORDER)
-                ).scalars()
-            ]
-            spaces = [
-                _space(row)
-                for row in session.execute(
-                    select(SpaceModel)
-                    .where(SpaceModel.property_id.in_(property_ids))
-                    .order_by(*_SPACE_ORDER)
-                ).scalars()
-            ]
-            party_ids = {item.party_id for item in ownerships if item.party_id is not None}
-            parties = (
-                {}
-                if not party_ids
-                else self.party_operations.parties_by_ids(session.connection(), party_ids)
-            )
-            by_property: dict[str, list[PropertyOwnership]] = defaultdict(list)
-            for ownership in ownerships:
-                by_property[ownership.property_id].append(ownership)
-            spaces_by_property: dict[str, list[Space]] = defaultdict(list)
-            for space in spaces:
-                spaces_by_property[space.property_id].append(space)
-            return [
-                (item, by_property[item.id], parties, spaces_by_property[item.id])
-                for item in properties
-            ]
 
     def space_statuses(
         self, space_ids: list[str]
@@ -527,15 +477,6 @@ class _SQLitePortfolioTransaction:
         )
         return None if row is None else dict(row)
 
-    def property_views(
-        self, *, status: str | None = None
-    ) -> list[tuple[Property, list[PropertyOwnership], dict[str, Party], list[Space]]]:
-        query = select(PropertyModel).order_by(PropertyModel.display_name, PropertyModel.id)
-        if status is not None:
-            query = query.where(PropertyModel.status == status)
-        properties = [Property(**dict(row)) for row in self.connection.execute(query).mappings()]
-        return self._hydrate_property_views(properties)
-
     def _hydrate_property_views(
         self, properties: list[Property]
     ) -> list[tuple[Property, list[PropertyOwnership], dict[str, Party], list[Space]]]:
@@ -794,57 +735,6 @@ class _SQLitePortfolioTransaction:
         )
         return [PropertyOwnership(**dict(row)) for row in rows]
 
-    def open_ownerships_for_party(
-        self, party_id: str, today: str | None = None
-    ) -> list[PropertyOwnership]:
-        if today is not None:
-            rows = (
-                self.connection.execute(
-                    PropertyOwnershipModel.__table__.select().where(
-                        PropertyOwnershipModel.party_id == party_id,
-                        (
-                            PropertyOwnershipModel.ends_on.is_(None)
-                            | (
-                                (PropertyOwnershipModel.ends_on > today)
-                                & (
-                                    PropertyOwnershipModel.ends_on
-                                    > PropertyOwnershipModel.starts_on
-                                )
-                            )
-                        ),
-                    )
-                )
-                .mappings()
-                .all()
-            )
-            return [PropertyOwnership(**dict(row)) for row in rows]
-        rows = (
-            self.connection.execute(
-                select(
-                    PropertyOwnershipModel.__table__,
-                    PropertyModel.time_zone.label("_property_time_zone"),
-                )
-                .join(PropertyModel, PropertyModel.id == PropertyOwnershipModel.property_id)
-                .where(PropertyOwnershipModel.party_id == party_id)
-            )
-            .mappings()
-            .all()
-        )
-        result = []
-        for row in rows:
-            data = dict(row)
-            tz = data.pop("_property_time_zone")
-            if data["ends_on"] is None or data["ends_on"] > max(data["starts_on"], _zone_today(tz)):
-                result.append(PropertyOwnership(**data))
-        return result
-
-    def party_role_conflicts(self, party_id: str) -> list[str]:
-        return [
-            message
-            for guard in self.role_guards
-            if (message := guard.conflict(self.connection, party_id))
-        ]
-
     def property_archive_conflicts(self, property_id: str) -> list[str]:
         return [
             message
@@ -862,11 +752,6 @@ class _SQLitePortfolioTransaction:
             raise RuntimeError("Shared party operations are required for owner contacts.")
         for contact in contacts:
             self.party_operations.insert_method(self.connection, contact)
-
-    def replace_party(self, party: Party) -> None:
-        if self.party_operations is None:
-            raise RuntimeError("PartyTransactionOperations is required to update parties.")
-        self.party_operations.replace_party(self.connection, party)
 
     def signed_leases(self, space_ids: list[str]) -> dict[str, list[str]]:
         if self.rental_archive_guard is None or not space_ids:

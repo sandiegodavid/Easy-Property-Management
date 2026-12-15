@@ -15,7 +15,7 @@ from app.platform.testing_client import LocalApiClient as TestClient
 from sqlalchemy import event
 
 from app.bootstrap.api import create_app
-from app.modules.leases.application.commands import COMMAND_ACTIONS
+from app.modules.leases.application.command_specs import LEASE_COMMAND_SPECS
 from app.modules.leases.application.ports import LeaseConflictError
 from app.modules.leases.application.service import (
     LeaseError,
@@ -29,7 +29,7 @@ from app.modules.leases.application.service import (
     TerminationCaseCommand,
     TerminationProposalCommand,
 )
-from app.modules.leases.tests.commands import lease_command
+from app.modules.leases.tests.commands import lease_command, termination_case
 from app.modules.portfolio.application.service import OwnershipInput, PropertyCreateCommand
 from app.modules.portfolio.infrastructure.context_reader import SQLitePortfolioContextReader
 from app.bootstrap.operator_command_forms import compose_command_forms
@@ -936,7 +936,7 @@ def test_negotiation_commands_and_completion_replay_original_results(fixture):
     assert replay == result
     assert result["revision"] == before_space + 1
     assert result["leaseRevision"] == accepted["leaseRevision"] + 1
-    current_case = fixture.service.get_termination_case(case["id"])
+    current_case = termination_case(fixture.service, case["id"])
     assert current_case["leaseRevision"] == result["leaseRevision"]
     assert fixture.service.list_termination_cases(fixture.lease["id"]) == [current_case]
     for original in (case, review, proposal, accepted, result):
@@ -1053,7 +1053,7 @@ def test_lease_options_reject_missing_and_unrecognized_fields_before_write(fixtu
 
 
 def test_public_contracts_require_concurrency_and_reject_boolean_revisions(fixture):
-    for action in COMMAND_ACTIONS - {"ended", "terminated", "early_move_out"} | {
+    for action in frozenset(LEASE_COMMAND_SPECS) - {"ended", "terminated", "early_move_out"} | {
         "end",
         "terminate",
         "record_early_move_out",
@@ -1110,13 +1110,6 @@ def test_http_create_receipt_recovery_and_stale_conflict_are_typed(fixture):
         first = result.json()
         assert first["leaseRevision"] == 1
         assert client.post("/api/leases", json=payload).json() == first
-        endpoint = f"/api/leases/{first['id']}/operations/by-key"
-        assert (
-            client.get(endpoint, params={"idempotencyKey": payload["idempotencyKey"]}).json()[
-                "response"
-            ]
-            == first
-        )
         assert (
             client.get(f"/api/leases/operations/{first['operationId']}").json()["response"] == first
         )
@@ -1136,10 +1129,6 @@ def test_http_create_receipt_recovery_and_stale_conflict_are_typed(fixture):
         assert (
             paths["/api/leases/operations/{operation_id}"]["get"]["operationId"]
             == "getLeaseCommandOperation"
-        )
-        assert (
-            paths["/api/leases/{lease_id}/operations/by-key"]["get"]["operationId"]
-            == "getLeaseCommandOperationByKey"
         )
 
 

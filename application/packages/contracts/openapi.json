@@ -15415,218 +15415,6 @@
         "title": "DraftSummaryResponse",
         "type": "object"
       },
-      "DueReminderResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "acknowledgedAtUtc": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Acknowledgedatutc"
-          },
-          "createdAtUtc": {
-            "format": "date-time",
-            "title": "Createdatutc",
-            "type": "string"
-          },
-          "dismissedAtUtc": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Dismissedatutc"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "relatedLabel": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Relatedlabel"
-          },
-          "remindAtUtc": {
-            "format": "date-time",
-            "title": "Remindatutc",
-            "type": "string"
-          },
-          "status": {
-            "enum": [
-              "pending",
-              "acknowledged",
-              "dismissed",
-              "sent"
-            ],
-            "title": "Status",
-            "type": "string"
-          },
-          "taskDeadlineState": {
-            "enum": [
-              "none",
-              "overdue",
-              "today",
-              "upcoming",
-              "inactive"
-            ],
-            "title": "Taskdeadlinestate",
-            "type": "string"
-          },
-          "taskDueAtUtc": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Taskdueatutc"
-          },
-          "taskDueTimezone": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Taskduetimezone"
-          },
-          "taskFollowUpActionable": {
-            "title": "Taskfollowupactionable",
-            "type": "boolean"
-          },
-          "taskFollowUpAt": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Taskfollowupat"
-          },
-          "taskFollowUpDueToday": {
-            "title": "Taskfollowupduetoday",
-            "type": "boolean"
-          },
-          "taskFollowUpState": {
-            "anyOf": [
-              {
-                "enum": [
-                  "scheduled",
-                  "due",
-                  "overdue",
-                  "unscheduled"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Taskfollowupstate"
-          },
-          "taskFollowUpTimezone": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Taskfollowuptimezone"
-          },
-          "taskId": {
-            "format": "uuid",
-            "title": "Taskid",
-            "type": "string"
-          },
-          "taskIsAllDay": {
-            "title": "Taskisallday",
-            "type": "boolean"
-          },
-          "taskRevision": {
-            "minimum": 0.0,
-            "title": "Taskrevision",
-            "type": "integer"
-          },
-          "taskTitle": {
-            "title": "Tasktitle",
-            "type": "string"
-          },
-          "taskWaitingForKind": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Taskwaitingforkind"
-          },
-          "taskWaitingForLabel": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Taskwaitingforlabel"
-          }
-        },
-        "required": [
-          "id",
-          "taskId",
-          "remindAtUtc",
-          "status",
-          "acknowledgedAtUtc",
-          "dismissedAtUtc",
-          "createdAtUtc",
-          "taskTitle",
-          "taskDueAtUtc",
-          "taskDueTimezone",
-          "taskIsAllDay",
-          "relatedLabel",
-          "taskRevision",
-          "taskWaitingForKind",
-          "taskWaitingForLabel",
-          "taskFollowUpAt",
-          "taskFollowUpTimezone",
-          "taskFollowUpState",
-          "taskFollowUpDueToday",
-          "taskFollowUpActionable",
-          "taskDeadlineState"
-        ],
-        "title": "DueReminderResponse",
-        "type": "object"
-      },
       "DuplicateCandidateResponse": {
         "additionalProperties": false,
         "properties": {
@@ -18840,31 +18628,6 @@
           "reason"
         ],
         "title": "ExpenseVoidInput",
-        "type": "object"
-      },
-      "ExpiryResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "asOf": {
-            "format": "date-time",
-            "title": "Asof",
-            "type": "string"
-          },
-          "expiredCount": {
-            "title": "Expiredcount",
-            "type": "integer"
-          },
-          "mayHaveMore": {
-            "title": "Mayhavemore",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "expiredCount",
-          "asOf",
-          "mayHaveMore"
-        ],
-        "title": "ExpiryResponse",
         "type": "object"
       },
       "ExternalAbandonedResult": {
@@ -22318,7 +22081,7 @@
           },
           "tasks": {
             "items": {
-              "$ref": "#/components/schemas/app__modules__maintenance__api__router__TaskSummaryResponse"
+              "$ref": "#/components/schemas/TaskSummaryResponse"
             },
             "title": "Tasks",
             "type": "array"
@@ -22948,7 +22711,7 @@
           },
           "tasks": {
             "items": {
-              "$ref": "#/components/schemas/app__modules__maintenance__api__router__TaskSummaryResponse"
+              "$ref": "#/components/schemas/TaskSummaryResponse"
             },
             "title": "Tasks",
             "type": "array"
@@ -31660,20 +31423,6 @@
         "title": "OutstandingAmountResponse",
         "type": "object"
       },
-      "OutstandingCleanupCount": {
-        "properties": {
-          "outstanding": {
-            "minimum": 0.0,
-            "title": "Outstanding",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "outstanding"
-        ],
-        "title": "OutstandingCleanupCount",
-        "type": "object"
-      },
       "OutstandingTotalsResponse": {
         "additionalProperties": false,
         "properties": {
@@ -39495,272 +39244,6 @@
           "label"
         ],
         "title": "RecoveryAction",
-        "type": "object"
-      },
-      "RecoveryFormDescriptor": {
-        "additionalProperties": false,
-        "properties": {
-          "fingerprintMode": {
-            "enum": [
-              "source_owned",
-              "caller_provided"
-            ],
-            "title": "Fingerprintmode",
-            "type": "string"
-          },
-          "formKey": {
-            "enum": [
-              "coverage.review",
-              "task.create",
-              "maintenance.issue.create",
-              "communication.record",
-              "portfolio.property.create",
-              "portfolio.property.patch",
-              "portfolio.property.archive",
-              "portfolio.property.restore",
-              "portfolio.ownerships.replace",
-              "portfolio.space.create",
-              "portfolio.space.patch",
-              "portfolio.space.archive",
-              "portfolio.space.restore",
-              "file.upload",
-              "file.link.archive",
-              "party.create",
-              "party.patch",
-              "party.archive",
-              "party.restore",
-              "party.contact.add",
-              "party.contact.update",
-              "party.contact.archive",
-              "party.contact.restore",
-              "tenant.create",
-              "tenant.designate",
-              "tenant.profile.patch",
-              "tenant.archive",
-              "tenant.restore",
-              "provider.create",
-              "provider.designate",
-              "provider.profile.patch",
-              "provider.archive",
-              "provider.restore",
-              "provider.category.create",
-              "provider.category.patch",
-              "provider.category.archive",
-              "provider.category.restore",
-              "provider.category_assignment.assign",
-              "provider.category_assignment.archive",
-              "provider.category_assignment.restore",
-              "provider.service.add",
-              "provider.service.update",
-              "provider.service.archive",
-              "provider.service.restore",
-              "provider.area.add",
-              "provider.area.update",
-              "provider.area.archive",
-              "provider.area.restore",
-              "provider.work_history.add",
-              "provider.work_history.update",
-              "provider.work_history.archive",
-              "provider.work_history.restore",
-              "provider.reference.add",
-              "provider.reference.update",
-              "provider.reference.archive",
-              "provider.reference.restore",
-              "provider.reputation_link.add",
-              "provider.reputation_link.update",
-              "provider.reputation_link.archive",
-              "provider.reputation_link.restore",
-              "owner_concern.create",
-              "owner_concern.patch",
-              "owner_concern.in_progress",
-              "owner_concern.open",
-              "owner_concern.resolved",
-              "owner_concern.dismissed",
-              "owner_concern.follow_up",
-              "ai.settings.update",
-              "ai.connection.create",
-              "ai.connection.update",
-              "ai.connection.disclosure",
-              "ai.action_limit.update",
-              "ai.draft.edit",
-              "ai.draft.approve",
-              "ai.draft.dismiss",
-              "ai.connection.credential.set",
-              "ai.connection.credential.delete",
-              "ai.connection.probe",
-              "inspection.report.create",
-              "inspection.report.patch",
-              "inspection.report.areas.replace",
-              "inspection.report.acknowledge",
-              "inspection.report.finalize",
-              "inspection.report.correct",
-              "inspection.evidence.attach",
-              "inspection.comparison.review",
-              "inspection.template.create",
-              "inspection.template.patch",
-              "intake.source.admit",
-              "intake.source.import",
-              "intake.source.correct",
-              "intake.source.supersede",
-              "intake.source.dismiss",
-              "intake.source.reopen",
-              "finance.expense.create",
-              "finance.expense.patch",
-              "finance.expense.void",
-              "finance.expense_refund.create",
-              "finance.expense_refund.void",
-              "finance.expense_category.create",
-              "finance.expense_category.patch",
-              "finance.expense_category.archive",
-              "finance.expense_category.restore",
-              "finance.deposit_account.create",
-              "finance.deposit_receipt.create",
-              "finance.deposit_receipt.create_for_lease",
-              "finance.deposit_receipt.void",
-              "finance.deposit_settlement.create",
-              "finance.deposit_settlement.create_for_lease",
-              "finance.deposit_settlement.patch",
-              "finance.deposit_settlement.approve",
-              "finance.deposit_settlement.complete",
-              "finance.deposit_settlement.void",
-              "finance.deposit_deduction.create",
-              "finance.deposit_deduction.update",
-              "finance.deposit_deduction.delete",
-              "finance.deposit_credit.create",
-              "finance.deposit_credit.update",
-              "finance.deposit_credit.delete",
-              "finance.deposit_deduction_source.add",
-              "finance.deposit_deduction_source.delete",
-              "finance.deposit_refund.create",
-              "finance.deposit_refund.void",
-              "owner_rent_report.create",
-              "owner_rent_report.patch",
-              "owner_rent_report.verify",
-              "owner_rent_report.reject",
-              "task.edit",
-              "task.delete",
-              "task.start",
-              "task.complete",
-              "task.cancel",
-              "task.reopen",
-              "task.reminder.add",
-              "task.reminder.acknowledge",
-              "task.reminder.dismiss",
-              "task.waiting.set",
-              "task.waiting.clear",
-              "task.waiting.reschedule",
-              "communication.create",
-              "communication.patch",
-              "communication.draft.record",
-              "communication.correct",
-              "maintenance.issue.patch",
-              "maintenance.reporter.correct",
-              "maintenance.issue.start",
-              "maintenance.issue.return_to_open",
-              "maintenance.issue.resolve",
-              "maintenance.issue.cancel",
-              "maintenance.issue.reopen",
-              "maintenance.appointment.create",
-              "maintenance.appointment.update",
-              "maintenance.appointment.finish",
-              "maintenance.cost.create",
-              "maintenance.cost.void",
-              "maintenance.expense.link",
-              "maintenance.expense.archive",
-              "maintenance.quote.create",
-              "maintenance.quote.withdraw",
-              "maintenance.quote.decline",
-              "maintenance.assignment.create",
-              "maintenance.assignment.end",
-              "maintenance.follow_up.create",
-              "maintenance.journal.record",
-              "portfolio.occupancy.change",
-              "portfolio.occupancy.cancel",
-              "portfolio.occupancy.replace",
-              "portfolio.occupancy.correct",
-              "portfolio.occupancy.reschedule",
-              "portfolio.availability.change",
-              "portfolio.space.classify",
-              "lease.create",
-              "lease.patch",
-              "lease.term.replace",
-              "lease.operating_note.record",
-              "lease.participant.add",
-              "lease.participant.update",
-              "lease.participant.remove",
-              "lease.execute",
-              "lease.end",
-              "lease.early_move_out",
-              "lease.correct_move_out",
-              "lease.terminate",
-              "lease.void",
-              "lease.correct_start_date",
-              "lease.renewal.add",
-              "lease.renewal.update",
-              "lease.renewal.decide",
-              "lease.termination.create",
-              "lease.termination.proposal.add",
-              "lease.termination.proposal.accept",
-              "lease.termination.transition",
-              "lease.termination.complete",
-              "finance.rent_expectation.synchronize",
-              "finance.rent_expectation.void",
-              "finance.rent_expectation.timeliness_review",
-              "finance.rent_adjustment.create",
-              "finance.rent_adjustment.void",
-              "finance.rent_receipt.return_nsf",
-              "finance.rent_credit.apply",
-              "finance.rent_receipt.create",
-              "finance.rent_receipt.void",
-              "finance.prepaid_check.create",
-              "finance.prepaid_check.deposit",
-              "finance.prepaid_check.return",
-              "finance.prepaid_check.void",
-              "finance.prepaid_check.replace",
-              "finance.late_fee_policy.create",
-              "finance.late_fee_policy.void",
-              "finance.late_fee_assessment.create",
-              "finance.late_fee_assessment.waive",
-              "finance.late_fee_assessment.void",
-              "finance.late_fee_lease_waiver.create",
-              "finance.late_fee_lease_waiver.revoke",
-              "finance.late_fee_receipt.create",
-              "finance.late_fee_receipt.void",
-              "finance.combined_receipt.create"
-            ],
-            "title": "Formkey",
-            "type": "string"
-          },
-          "payloadSchema": {
-            "additionalProperties": true,
-            "title": "Payloadschema",
-            "type": "object"
-          },
-          "schemaVersion": {
-            "const": 1,
-            "title": "Schemaversion",
-            "type": "integer"
-          },
-          "sourceKind": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sourcekind"
-          }
-        },
-        "required": [
-          "formKey",
-          "schemaVersion",
-          "sourceKind",
-          "fingerprintMode",
-          "payloadSchema"
-        ],
-        "title": "RecoveryFormDescriptor",
         "type": "object"
       },
       "RecoveryInput": {
@@ -48835,122 +48318,6 @@
         "title": "StatusMutationRequest",
         "type": "object"
       },
-      "StorageReconciliationCounts": {
-        "properties": {
-          "missing": {
-            "minimum": 0.0,
-            "title": "Missing",
-            "type": "integer"
-          },
-          "orphaned": {
-            "minimum": 0.0,
-            "title": "Orphaned",
-            "type": "integer"
-          },
-          "referenced": {
-            "minimum": 0.0,
-            "title": "Referenced",
-            "type": "integer"
-          },
-          "unverifiable": {
-            "minimum": 0.0,
-            "title": "Unverifiable",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "referenced",
-          "orphaned",
-          "missing",
-          "unverifiable"
-        ],
-        "title": "StorageReconciliationCounts",
-        "type": "object"
-      },
-      "StorageStateCounts": {
-        "properties": {
-          "available": {
-            "minimum": 0.0,
-            "title": "Available",
-            "type": "integer"
-          },
-          "missing": {
-            "minimum": 0.0,
-            "title": "Missing",
-            "type": "integer"
-          },
-          "quarantined": {
-            "minimum": 0.0,
-            "title": "Quarantined",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "available",
-          "missing",
-          "quarantined"
-        ],
-        "title": "StorageStateCounts",
-        "type": "object"
-      },
-      "StorageVerificationResponse": {
-        "properties": {
-          "cleanupAttention": {
-            "$ref": "#/components/schemas/OutstandingCleanupCount"
-          },
-          "complete": {
-            "title": "Complete",
-            "type": "boolean"
-          },
-          "continuation": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Continuation"
-          },
-          "files": {
-            "minimum": 0.0,
-            "title": "Files",
-            "type": "integer"
-          },
-          "reconciliation": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/StorageReconciliationCounts"
-            },
-            "propertyNames": {
-              "enum": [
-                "local",
-                "s3"
-              ]
-            },
-            "title": "Reconciliation",
-            "type": "object"
-          },
-          "scanComplete": {
-            "title": "Scancomplete",
-            "type": "boolean"
-          },
-          "states": {
-            "$ref": "#/components/schemas/StorageStateCounts"
-          }
-        },
-        "required": [
-          "complete",
-          "scanComplete",
-          "continuation",
-          "files",
-          "states",
-          "reconciliation",
-          "cleanupAttention"
-        ],
-        "title": "StorageVerificationResponse",
-        "type": "object"
-      },
       "SummaryResponse": {
         "additionalProperties": false,
         "properties": {
@@ -51004,6 +50371,101 @@
           "relatedEntityId"
         ],
         "title": "TaskSummaryCommandResponse",
+        "type": "object"
+      },
+      "TaskSummaryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "deletedAtUtc": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deletedatutc"
+          },
+          "dueAtUtc": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dueatutc"
+          },
+          "dueTimezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duetimezone"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "isAllDay": {
+            "title": "Isallday",
+            "type": "boolean"
+          },
+          "priority": {
+            "enum": [
+              "low",
+              "normal",
+              "high",
+              "urgent"
+            ],
+            "title": "Priority",
+            "type": "string"
+          },
+          "relatedEntityId": {
+            "format": "uuid",
+            "title": "Relatedentityid",
+            "type": "string"
+          },
+          "relatedEntityType": {
+            "title": "Relatedentitytype",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "in_progress",
+              "completed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "status",
+          "priority",
+          "dueAtUtc",
+          "dueTimezone",
+          "isAllDay",
+          "relatedEntityType",
+          "relatedEntityId"
+        ],
+        "title": "TaskSummaryResponse",
         "type": "object"
       },
       "TemplateCommandResponse": {
@@ -59953,101 +59415,6 @@
         "title": "AssignmentResponse",
         "type": "object"
       },
-      "app__modules__maintenance__api__router__TaskSummaryResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "deletedAtUtc": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Deletedatutc"
-          },
-          "dueAtUtc": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Dueatutc"
-          },
-          "dueTimezone": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Duetimezone"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "isAllDay": {
-            "title": "Isallday",
-            "type": "boolean"
-          },
-          "priority": {
-            "enum": [
-              "low",
-              "normal",
-              "high",
-              "urgent"
-            ],
-            "title": "Priority",
-            "type": "string"
-          },
-          "relatedEntityId": {
-            "format": "uuid",
-            "title": "Relatedentityid",
-            "type": "string"
-          },
-          "relatedEntityType": {
-            "title": "Relatedentitytype",
-            "type": "string"
-          },
-          "status": {
-            "enum": [
-              "open",
-              "in_progress",
-              "completed",
-              "cancelled"
-            ],
-            "title": "Status",
-            "type": "string"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "title",
-          "status",
-          "priority",
-          "dueAtUtc",
-          "dueTimezone",
-          "isAllDay",
-          "relatedEntityType",
-          "relatedEntityId"
-        ],
-        "title": "TaskSummaryResponse",
-        "type": "object"
-      },
       "app__modules__operator__api__coverage_router__ReviewInput": {
         "additionalProperties": false,
         "properties": {
@@ -61049,73 +60416,6 @@
           "idempotencyKey"
         ],
         "title": "FollowUpRequest",
-        "type": "object"
-      },
-      "app__modules__tasks__api__router__TaskSummaryResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "asOf": {
-            "format": "date-time",
-            "title": "Asof",
-            "type": "string"
-          },
-          "dueReminders": {
-            "items": {
-              "$ref": "#/components/schemas/DueReminderResponse"
-            },
-            "title": "Duereminders",
-            "type": "array"
-          },
-          "dueRemindersTotal": {
-            "title": "Duereminderstotal",
-            "type": "integer"
-          },
-          "next7days": {
-            "items": {
-              "$ref": "#/components/schemas/TaskResponse"
-            },
-            "title": "Next7Days",
-            "type": "array"
-          },
-          "next7daysTotal": {
-            "title": "Next7Daystotal",
-            "type": "integer"
-          },
-          "overdue": {
-            "items": {
-              "$ref": "#/components/schemas/TaskResponse"
-            },
-            "title": "Overdue",
-            "type": "array"
-          },
-          "overdueTotal": {
-            "title": "Overduetotal",
-            "type": "integer"
-          },
-          "today": {
-            "items": {
-              "$ref": "#/components/schemas/TaskResponse"
-            },
-            "title": "Today",
-            "type": "array"
-          },
-          "todayTotal": {
-            "title": "Todaytotal",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "asOf",
-          "overdue",
-          "overdueTotal",
-          "today",
-          "todayTotal",
-          "next7days",
-          "next7daysTotal",
-          "dueReminders",
-          "dueRemindersTotal"
-        ],
-        "title": "TaskSummaryResponse",
         "type": "object"
       },
       "app__modules__tenants__api__router__ConflictResponse": {
@@ -66862,75 +66162,6 @@
         ]
       }
     },
-    "/api/files/verify": {
-      "post": {
-        "operationId": "verifyFileStorage",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "continuation",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Continuation"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StorageVerificationResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FileConflictResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Verify Storage",
-        "tags": [
-          "files"
-        ]
-      }
-    },
     "/api/files/{file_id}": {
       "get": {
         "operationId": "getFileMetadata",
@@ -71714,80 +70945,6 @@
           }
         },
         "summary": "Operating Note",
-        "tags": [
-          "leases"
-        ]
-      }
-    },
-    "/api/leases/{lease_id}/operations/by-key": {
-      "get": {
-        "operationId": "getLeaseCommandOperationByKey",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "lease_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Lease Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "idempotencyKey",
-            "required": true,
-            "schema": {
-              "maxLength": 200,
-              "minLength": 1,
-              "title": "Idempotencykey",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeaseOperationReceipt"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LeaseConflictResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Get Operation By Key",
         "tags": [
           "leases"
         ]
@@ -76666,133 +75823,6 @@
         ]
       }
     },
-    "/api/money/summary": {
-      "get": {
-        "operationId": "getMoneySummary",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "fromOn",
-            "required": true,
-            "schema": {
-              "format": "date",
-              "title": "Fromon",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "throughOn",
-            "required": true,
-            "schema": {
-              "format": "date",
-              "title": "Throughon",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "ownerId",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Ownerid"
-            }
-          },
-          {
-            "in": "query",
-            "name": "propertyState",
-            "required": false,
-            "schema": {
-              "default": "all",
-              "enum": [
-                "active",
-                "archived",
-                "all"
-              ],
-              "title": "Propertystate",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "propertyIds",
-            "required": false,
-            "schema": {
-              "items": {
-                "format": "uuid",
-                "type": "string"
-              },
-              "maxItems": 100,
-              "title": "Propertyids",
-              "type": "array"
-            }
-          },
-          {
-            "in": "query",
-            "name": "sourceRevision",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "maxLength": 4096,
-                  "pattern": "^[0-9a-f]{64}$",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Sourcerevision"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SummaryResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Summary",
-        "tags": [
-          "money"
-        ]
-      }
-    },
     "/api/operator/bootstrap": {
       "get": {
         "operationId": "getOperatorBootstrap",
@@ -77760,67 +76790,6 @@
         ]
       }
     },
-    "/api/operator/operations/{key}": {
-      "get": {
-        "operationId": "getOperatorOperation",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Key",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/PreferenceResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/RecoveryResponse"
-                    }
-                  ],
-                  "title": "Response Getoperatoroperation"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Operation",
-        "tags": [
-          "operator"
-        ]
-      }
-    },
     "/api/operator/owners": {
       "get": {
         "operationId": "getOperatorOwners",
@@ -78666,96 +77635,6 @@
           }
         },
         "summary": "Recovery Records",
-        "tags": [
-          "operator"
-        ]
-      }
-    },
-    "/api/operator/recovery-forms": {
-      "get": {
-        "operationId": "listOperatorRecoveryForms",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/RecoveryFormDescriptor"
-                  },
-                  "title": "Response Listoperatorrecoveryforms",
-                  "type": "array"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          }
-        },
-        "summary": "Recovery Forms",
-        "tags": [
-          "operator"
-        ]
-      }
-    },
-    "/api/operator/recovery/expire": {
-      "post": {
-        "operationId": "expireOperatorRecovery",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 100,
-              "maximum": 100,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ExpiryResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Expire",
         "tags": [
           "operator"
         ]
@@ -79850,69 +78729,6 @@
           }
         },
         "summary": "Operation By Key",
-        "tags": [
-          "owner concerns"
-        ]
-      }
-    },
-    "/api/owner-concerns/operations/{operation_id}": {
-      "get": {
-        "operationId": "get_owner_concern_operation",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "operation_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Operation Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConcernMutationResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConcernConflictResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Operation By Id",
         "tags": [
           "owner concerns"
         ]
@@ -81695,67 +80511,6 @@
         ]
       }
     },
-    "/api/parties/operations/by-key/{key}": {
-      "get": {
-        "operationId": "getPartyOperationByKey",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Key",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/PartyMutationResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ContactMutationResponse"
-                    }
-                  ],
-                  "title": "Response Getpartyoperationbykey"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Operation By Key",
-        "tags": [
-          "parties"
-        ]
-      }
-    },
     "/api/parties/operations/{operation_id}": {
       "get": {
         "operationId": "getPartyOperation",
@@ -82504,60 +81259,6 @@
         "summary": "Restore Party",
         "tags": [
           "parties"
-        ]
-      }
-    },
-    "/api/portfolio/inventory-operations/by-key": {
-      "get": {
-        "operationId": "getPortfolioInventoryOperationByGlobalKey",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "idempotencyKey",
-            "required": true,
-            "schema": {
-              "maxLength": 200,
-              "minLength": 1,
-              "title": "Idempotencykey",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InventoryOperationReceipt"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Get Inventory Operation By Global Key",
-        "tags": [
-          "portfolio"
         ]
       }
     },
@@ -83826,161 +82527,6 @@
         ]
       }
     },
-    "/api/properties/{property_id}/inventory-operations/by-key": {
-      "get": {
-        "operationId": "getPortfolioInventoryOperationByKey",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "property_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Property Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "idempotencyKey",
-            "required": true,
-            "schema": {
-              "maxLength": 200,
-              "minLength": 1,
-              "title": "Idempotencykey",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InventoryOperationReceipt"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Get Inventory Operation By Key",
-        "tags": [
-          "portfolio"
-        ]
-      }
-    },
-    "/api/properties/{property_id}/money-summary": {
-      "get": {
-        "operationId": "getPropertyMoneySummary",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "property_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Property Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "fromOn",
-            "required": true,
-            "schema": {
-              "format": "date",
-              "title": "Fromon",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "throughOn",
-            "required": true,
-            "schema": {
-              "format": "date",
-              "title": "Throughon",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "sourceRevision",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "maxLength": 4096,
-                  "pattern": "^[0-9a-f]{64}$",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Sourcerevision"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SummaryResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Property Summary",
-        "tags": [
-          "money"
-        ]
-      }
-    },
     "/api/properties/{property_id}/ownerships": {
       "put": {
         "operationId": "replacePortfolioOwnerships",
@@ -84333,59 +82879,6 @@
           }
         },
         "summary": "Create",
-        "tags": [
-          "provider-categories"
-        ]
-      }
-    },
-    "/api/provider-categories/operations/by-key/{key}": {
-      "get": {
-        "operationId": "get_provider_category_operation_by_key",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Key",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/app__modules__vendors__api__router__CategoryMutationResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Recover Key",
         "tags": [
           "provider-categories"
         ]
@@ -85018,97 +83511,6 @@
           }
         },
         "summary": "Designate",
-        "tags": [
-          "providers"
-        ]
-      }
-    },
-    "/api/providers/operations/by-key/{key}": {
-      "get": {
-        "operationId": "get_provider_operation_by_key",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Key",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/ProviderMutationResponse"
-                    },
-                    {
-                      "discriminator": {
-                        "mapping": {
-                          "area": "#/components/schemas/AreaMutationResponse",
-                          "assignment": "#/components/schemas/AssignmentMutationResponse",
-                          "reference": "#/components/schemas/ReferenceMutationResponse",
-                          "reputation": "#/components/schemas/ReputationMutationResponse",
-                          "service": "#/components/schemas/ServiceMutationResponse",
-                          "work": "#/components/schemas/WorkMutationResponse"
-                        },
-                        "propertyName": "kind"
-                      },
-                      "oneOf": [
-                        {
-                          "$ref": "#/components/schemas/ServiceMutationResponse"
-                        },
-                        {
-                          "$ref": "#/components/schemas/AreaMutationResponse"
-                        },
-                        {
-                          "$ref": "#/components/schemas/WorkMutationResponse"
-                        },
-                        {
-                          "$ref": "#/components/schemas/ReferenceMutationResponse"
-                        },
-                        {
-                          "$ref": "#/components/schemas/ReputationMutationResponse"
-                        },
-                        {
-                          "$ref": "#/components/schemas/AssignmentMutationResponse"
-                        }
-                      ]
-                    }
-                  ],
-                  "title": "Response Get Provider Operation By Key"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Recover Key",
         "tags": [
           "providers"
         ]
@@ -90783,79 +89185,6 @@
         ]
       }
     },
-    "/api/security-deposits/{account_id}/sync-agreed-amount": {
-      "post": {
-        "operationId": "syncSecurityDepositAgreedAmount",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "account_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Account Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CommandInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DepositMutationResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DepositConflictResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Sync Agreed Amount",
-        "tags": [
-          "security deposits"
-        ]
-      }
-    },
     "/api/security-deposits/{account_id}/transfers": {
       "get": {
         "operationId": "listSecurityDepositTransfers",
@@ -91831,68 +90160,6 @@
         ]
       }
     },
-    "/api/spaces/{space_id}/status-operations/{idempotency_key}": {
-      "get": {
-        "operationId": "getPortfolioStatusOperationByKey",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "space_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Space Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "idempotency_key",
-            "required": true,
-            "schema": {
-              "title": "Idempotency Key",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ManualStatusOperationReceipt"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Get Status Operation By Key",
-        "tags": [
-          "portfolio"
-        ]
-      }
-    },
     "/api/tasks": {
       "get": {
         "operationId": "listTasks",
@@ -92533,71 +90800,6 @@
           }
         },
         "summary": "Mutation Receipt",
-        "tags": [
-          "tasks"
-        ]
-      }
-    },
-    "/api/tasks/summary": {
-      "get": {
-        "operationId": "getTaskSummary",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "limitPerBucket",
-            "required": false,
-            "schema": {
-              "default": 20,
-              "maximum": 100,
-              "minimum": 1,
-              "title": "Limitperbucket",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/app__modules__tasks__api__router__TaskSummaryResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskConflictResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Summary",
         "tags": [
           "tasks"
         ]
@@ -94027,67 +92229,6 @@
           }
         },
         "summary": "Designate",
-        "tags": [
-          "tenants"
-        ]
-      }
-    },
-    "/api/tenants/operations/by-key/{key}": {
-      "get": {
-        "operationId": "get_tenant_operation_by_key",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Key",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TenantMutationResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ProfileMutationResponse"
-                    }
-                  ],
-                  "title": "Response Get Tenant Operation By Key"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Recover Key",
         "tags": [
           "tenants"
         ]

@@ -7,7 +7,7 @@ import tempfile
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -32,7 +32,10 @@ from app.modules.operator.domain.models import (
     DESTINATIONS,
     canonical,
 )
-from app.modules.operator.infrastructure.schema_validation import validate_operator_schema
+from app.modules.operator.infrastructure.schema_validation import (
+    validate_operator_data,
+    validate_operator_structure,
+)
 from app.modules.operator.infrastructure.unit_of_work import SQLiteOperatorUnitOfWork
 from app.modules.workspace.application.service import WorkspaceError, WorkspaceService
 from app.platform.config import LocalConfig
@@ -262,27 +265,11 @@ def test_unknown_outcomes_do_not_expire_or_discard(foundation):
     with pytest.raises(OperatorConflict):
         service.discard_recovery(value["id"], expected_revision=2, idempotency_key=str(uuid4()))
     service.now = lambda: datetime(2026, 12, 7, tzinfo=UTC)
-    assert service.expire_recovery()["expiredCount"] == 0
     assert service.recovery(value["id"])["reuseState"] == "outcome_unknown"
     reconciled = service.reconcile_recovery(
         value["id"], expected_revision=2, idempotency_key=str(uuid4())
     )
     assert reconciled["receipt"]["attemptKey"] == attempted["attemptKey"]
-    assert service.expire_recovery()["expiredCount"] == 1
-    validate_latest_schema(workspace.paths.database)
-
-
-def test_expiry_is_explicit_and_bounded(foundation):
-    workspace, uow, service = foundation
-    first = save(service)
-    second = save(service)
-    service.now = lambda: datetime(2026, 10, 7, 19, tzinfo=UTC) + timedelta(days=30)
-    assert service.recovery(first["id"])["reuseState"] == "expired"
-    assert service.recovery_page()["matchingTotal"] == 2
-    assert service.expire_recovery(limit=1)["expiredCount"] == 1
-    assert service.recovery_page()["matchingTotal"] == 1
-    service.expire_recovery()
-    assert service.recovery(second["id"])["status"] == "expired"
     validate_latest_schema(workspace.paths.database)
 
 
@@ -313,7 +300,8 @@ def test_tampered_payload_rejected(foundation):
             },
         )
     with uow.engine.connect() as connection, pytest.raises(MigrationSchemaError):
-        validate_operator_schema(connection)
+        validate_operator_structure(connection)
+        validate_operator_data(connection)
 
 
 def reconciled_recovery(service):
@@ -903,7 +891,10 @@ def test_encrypted_backup_restore_preserves_records_and_replay(foundation):
             ),
             now=service.now,
         )
-        assert restored_service.operation(preference_key) == original_preference
+        assert (
+            restored_uow.read(lambda tx: json.loads(tx.operation(preference_key)["result_json"]))
+            == original_preference
+        )
         assert restored_service.recovery(record["id"])["payload"] == record["payload"]
         assert restored_service.recovery(checked["id"])["receipt"] == checked["receipt"]
         assert restored_service.recovery_page()["matchingTotal"] == 1
@@ -972,4 +963,5 @@ def test_no_op_append_only_trigger_is_rejected(foundation):
             )
         )
     with uow.engine.connect() as connection, pytest.raises(MigrationSchemaError):
-        validate_operator_schema(connection)
+        validate_operator_structure(connection)
+        validate_operator_data(connection)

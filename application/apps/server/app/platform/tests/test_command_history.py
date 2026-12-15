@@ -61,7 +61,7 @@ from app.modules.portfolio.infrastructure.unit_of_work import (
     SQLitePortfolioLeaseOperations,
     SQLitePortfolioUnitOfWork,
 )
-from app.modules.portfolio.tests.commands import inventory_command
+from app.modules.portfolio.tests.commands import create_party, inventory_command
 from app.modules.tenants.application.service import (
     TenantCreateCommand,
     TenantService,
@@ -735,7 +735,7 @@ def test_owner_accounting_pilot_survives_validate_latest_schema(tmp_path) -> Non
         SQLitePortfolioUnitOfWork(db, recorder, party_operations=parties),
         time_zone_resolver=BundledAddressTimeZoneResolver(),
     )
-    owner = portfolio.create_party(PartyCreateCommand("individual", "Pilot Owner"))
+    owner = create_party(portfolio, PartyCreateCommand("individual", "Pilot Owner"))
     prop = inventory_command(
         portfolio,
         "create_property",

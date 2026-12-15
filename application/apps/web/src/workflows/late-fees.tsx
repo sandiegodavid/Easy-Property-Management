@@ -3521,42 +3521,6 @@ export function CombinedReceiptForm({
   );
 }
 
-export function IncludeAssessedLateFeesSection({
-  leaseId,
-  initialReceivedOn,
-  initialExpectationId,
-  onCommitted,
-}: {
-  leaseId: string;
-  initialReceivedOn?: string;
-  initialExpectationId?: string;
-  onCommitted: () => void;
-}) {
-  const [includeFees, setIncludeFees] = useState(false);
-
-  return (
-    <section className="record-detail-panel" aria-label="Include assessed late fees">
-      <label>
-        <input
-          type="checkbox"
-          checked={includeFees}
-          onChange={(e) => setIncludeFees(e.target.checked)}
-        />{" "}
-        Include assessed late fees with this payment
-      </label>
-      {includeFees && (
-        <CombinedReceiptForm
-          leaseId={leaseId}
-          initialReceivedOn={initialReceivedOn}
-          initialExpectationId={initialExpectationId}
-          onCancel={() => setIncludeFees(false)}
-          onCommitted={onCommitted}
-        />
-      )}
-    </section>
-  );
-}
-
 export function LateFeeReceiptActions({
   receipt,
   canVerify,

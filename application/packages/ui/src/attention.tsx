@@ -11,7 +11,7 @@ export interface AttentionItem {
   renderDetails: (visible: boolean) => ReactNode;
 }
 
-export function AttentionSection({
+function AttentionSection({
   title,
   items,
   total,
@@ -67,10 +67,6 @@ export function AttentionSection({
   );
 }
 
-export interface CalendarItem extends AttentionItem {
-  when: { kind: "all_day"; date: string } | { kind: "timed"; instant: string; timeZone: string };
-}
-
 export function AttentionQueue({
   kind,
   ...props
@@ -84,27 +80,4 @@ export function AttentionQueue({
     information_review: "Information review",
   };
   return <AttentionSection {...props} title={titles[kind]} />;
-}
-
-export function CalendarSection({
-  items,
-  total,
-  asOf,
-}: {
-  items: readonly CalendarItem[];
-  total: number;
-  asOf: string;
-}) {
-  return (
-    <AttentionSection
-      title="Calendar and appointments"
-      asOf={asOf}
-      total={total}
-      emptyMessage="No recorded calendar items in this source response."
-      items={items.map((item) => ({
-        ...item,
-        summary: `${item.when.kind === "all_day" ? `${item.when.date} · All day` : `${item.when.instant} · ${item.when.timeZone}`} · ${item.summary}`,
-      }))}
-    />
-  );
 }

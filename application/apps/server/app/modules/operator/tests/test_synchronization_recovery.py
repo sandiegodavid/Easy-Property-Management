@@ -112,8 +112,6 @@ def test_generated_and_empty_results_recover_original_receipt_and_survive_backup
         )
         revision = 1
     with client_for(support) as client:
-        forms = client.get("/api/operator/recovery-forms").json()
-        assert any(item["formKey"] == FORM for item in forms)
         record_id, key, request, attempt = save_and_prepare(client, lease_id, command, revision)
         assert attempt.status_code == 200, attempt.text
         assert (

@@ -26,7 +26,7 @@ from app.modules.files.infrastructure.sqlite_repository import SQLiteFileUnitOfW
 from app.modules.inspections.infrastructure.context_reader import SQLiteInspectionContextReader
 from app.modules.leases.application.file_links import LeaseFileLinkValidator
 from app.modules.leases.application.ports import LeaseConflictError
-from app.modules.leases.tests.commands import lease_command
+from app.modules.leases.tests.commands import lease_command, termination_case
 from app.modules.leases.application.service import (
     LeaseCreateCommand,
     LeaseError,
@@ -39,7 +39,11 @@ from app.modules.leases.application.service import (
     TerminationProposalCommand,
 )
 from app.modules.leases.infrastructure.context_reader import SQLiteLeaseContextReader
-from app.modules.leases.infrastructure.schema_validation import _normalise, validate_lease_schema
+from app.modules.leases.infrastructure.schema_validation import (
+    _normalise,
+    validate_lease_data,
+    validate_lease_structure,
+)
 from app.modules.leases.infrastructure.unit_of_work import (
     SQLiteLeaseParticipationGuard,
     SQLiteLeaseUnitOfWork,
@@ -466,7 +470,7 @@ class LeaseTerminationTests(unittest.TestCase):
                 accepted_on=today,
                 confirmed=True,
             )
-        self.assertEqual(self.service.get_termination_case(case["id"])["status"], "proposed")
+        self.assertEqual(termination_case(self.service, case["id"])["status"], "proposed")
 
     def _new_draft(self, *, starts_on: date | None = None) -> dict[str, object]:
         start = starts_on or date.today()
@@ -1071,7 +1075,7 @@ class LeaseTerminationTests(unittest.TestCase):
         first = lease_command(service, "add_termination_proposal", case["id"], terms)
         proposed = lease_command(service, "add_termination_proposal", case["id"], terms)
         proposal_id = next(p["id"] for p in proposed["proposals"] if p["status"] == "open")
-        unchanged = service.get_termination_case(case["id"])
+        unchanged = termination_case(service, case["id"])
         request = self._timeline_kwargs()
         with patch(
             "app.modules.leases.application.service._property_today",
@@ -1086,7 +1090,7 @@ class LeaseTerminationTests(unittest.TestCase):
                     confirmed=True,
                     expected_revision=request["expected_revision"] + 1,
                 )
-            self.assertEqual(service.get_termination_case(case["id"]), unchanged)
+            self.assertEqual(termination_case(service, case["id"]), unchanged)
             ended = lease_command(
                 service, "end", lease_id, actual_move_out_on=end_on, confirmed=True, **request
             )
@@ -1096,7 +1100,7 @@ class LeaseTerminationTests(unittest.TestCase):
                     service, "end", lease_id, actual_move_out_on=end_on, confirmed=True, **request
                 ),
             )
-        closed = service.get_termination_case(case["id"])
+        closed = termination_case(service, case["id"])
         self.assertEqual(closed["status"], "withdrawn")
         proposals = {p["id"]: p for p in closed["proposals"]}
         self.assertEqual(proposals[first["proposals"][0]["id"]]["status"], "countered")
@@ -1128,9 +1132,10 @@ class LeaseTerminationTests(unittest.TestCase):
                 self.assertRaisesRegex(LeaseConflictError, "executed lease"),
             ):
                 lease_command(service, action, case["id"], *args, **kwargs)
-        self.assertEqual(service.get_termination_case(case["id"]), closed)
+        self.assertEqual(termination_case(service, case["id"]), closed)
         with service.unit_of_work.engine.connect() as connection:
-            validate_lease_schema(connection, service.unit_of_work.portfolio_operations)
+            validate_lease_structure(connection)
+            validate_lease_data(connection, service.unit_of_work.portfolio_operations)
 
     def test_finance_ignores_stale_accepted_terms_on_a_normally_ended_lease(self):
         service = self.service
@@ -1430,7 +1435,7 @@ class LeaseTerminationTests(unittest.TestCase):
             TerminationProposalCommand(end, end),
         )
         lease_command(self.service, "void", lease_id, confirmed=True, **self._timeline_kwargs())
-        closed = self.service.get_termination_case(pending["id"])
+        closed = termination_case(self.service, pending["id"])
         self.assertEqual(closed["status"], "withdrawn")
         self.assertEqual(closed["proposals"][0]["status"], "withdrawn")
         validate_latest_schema(self.workspace.paths.database)
@@ -2060,7 +2065,8 @@ class LeaseTerminationTests(unittest.TestCase):
                 ),
                 self.assertRaises(MigrationSchemaError),
             ):
-                validate_lease_schema(connection, self.service.unit_of_work.portfolio_operations)
+                validate_lease_structure(connection)
+                validate_lease_data(connection, self.service.unit_of_work.portfolio_operations)
 
     def test_ordinary_end_rejects_early_move_out(self) -> None:
         tomorrow = date.today() + timedelta(days=1)
@@ -2274,7 +2280,7 @@ class LeaseTerminationTests(unittest.TestCase):
             )
         )
         lease = restored.get(self.lease["id"])
-        restored_case = restored.get_termination_case(case["id"])
+        restored_case = termination_case(restored, case["id"])
         with self.service.unit_of_work.engine.connect() as connection:
             original_receipts = [
                 dict(row)
@@ -2365,7 +2371,7 @@ class LeaseTerminationTests(unittest.TestCase):
             entity_id=case["id"],
             purpose="relocation_support",
         )
-        refreshed = self.service.get_termination_case(case["id"])
+        refreshed = termination_case(self.service, case["id"])
         self.assertEqual(refreshed["files"][0]["originalName"], "relocation-letter.pdf")
 
     def test_lease_api_maps_malformed_missing_conflict_and_rule_errors(self) -> None:
@@ -2874,7 +2880,9 @@ class LeaseTerminationTests(unittest.TestCase):
 
         reader = SQLiteLeaseCoverageReader()
         with self.service.unit_of_work.engine.connect() as conn:
-            ctx = reader.relevant_context(conn, self.space_id, today.isoformat())
+            ctx = reader.relevant_contexts(conn, {self.space_id: today.isoformat()}).get(
+                self.space_id
+            )
             self.assertIsNotNone(ctx)
             self.assertEqual(ctx["lease_id"], original_id)
             self.assertFalse(ctx["ambiguous"])

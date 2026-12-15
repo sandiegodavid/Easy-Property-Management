@@ -516,44 +516,6 @@ class FileService:
                 raise FileError(str(error)) from error
             raise
 
-    def add_in_transaction(
-        self,
-        connection: Any,
-        source: Path,
-        original_name: str,
-        media_type: str | None,
-        **inputs: Unpack[AddInTransactionInputs],
-    ) -> tuple[StoredFile, FileAttachmentBatch]:
-        """Prepare an owning-workflow attachment on its caller's transaction."""
-        validate_keywords(AddInTransactionInputs, inputs)
-        entity_type = inputs["entity_type"]
-        entity_id = inputs["entity_id"]
-        purpose = inputs["purpose"]
-        correlation_id = inputs["correlation_id"]
-        batch = inputs.get("batch", None)
-        owning_workflow = inputs.get("owning_workflow", True)
-        current = batch or self.attachment_batch(connection)
-        try:
-            return current.add(
-                source,
-                original_name,
-                media_type,
-                entity_type=entity_type,
-                entity_id=entity_id,
-                purpose=purpose,
-                correlation_id=correlation_id,
-                owning_workflow=owning_workflow,
-            ), current
-        except Exception as error:
-            if batch is None:
-                try:
-                    current.rollback(error)
-                except PublicationCleanupIncomplete:
-                    # The structured error keeps the business/database failure
-                    # as its cause instead of silently replacing it.
-                    raise
-            raise
-
     def link_existing_file(
         self, file_id: str, **inputs: Unpack[LinkExistingFileInputs]
     ) -> FileLink:
@@ -833,10 +795,6 @@ class ReceiptInputs(TypedDict):
 
 class AddInputs(LinkTarget, total=False):
     correlation_id: str | None
-
-
-class AddInTransactionInputs(AttachmentInputs, total=False):
-    batch: FileAttachmentBatch | None
 
 
 class LinkExistingFileInputs(AddInputs, total=False):

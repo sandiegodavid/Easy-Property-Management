@@ -109,11 +109,6 @@ def validate_tenant_data(connection) -> None:
     validate_commands(connection)
 
 
-def validate_tenant_schema(connection) -> None:
-    validate_tenant_structure(connection)
-    validate_tenant_data(connection)
-
-
 def _normalise_sql(value: str) -> str:
     return "".join(value.lower().split()).replace('"', "").replace("`", "")
 

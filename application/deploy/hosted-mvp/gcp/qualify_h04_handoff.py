@@ -74,7 +74,11 @@ from app.modules.host_agent.infrastructure.manual_provision import (
 )
 from app.modules.host_agent.infrastructure.private_storage import PrivateStorage
 from app.modules.host_agent.infrastructure.quota_targets import QuotaTargets
-from app.modules.hosted_access.api.managed_business import ManagedBusiness, ManagedBusinessInputs
+from app.modules.hosted_access.api.managed_business import (
+    BusinessAccess,
+    ManagedBusiness,
+    ManagedBusinessInputs,
+)
 from app.modules.hosted_access.api.operator_settings import (
     OperatorSettingsInputs,
     operator_settings_router,
@@ -119,10 +123,8 @@ EXPECTED_V2_ADMIN_ROUTES = 11
 EXPECTED_OPERATOR_COUNT = 2
 SHA256_HEX_LEN = 64
 HTTP_OK = 200
-HTTP_SERVICE_UNAVAILABLE = 503
 DEPLOYMENT_ID = "00000000-0000-4000-8000-000000000901"
 RELEASE_ID = "00000000-0000-4000-8000-000000000902"
-PROFILE_ID = "00000000-0000-4000-8000-000000000903"
 ADMIN_PRINCIPAL_ID = "00000000-0000-4000-8000-000000000904"
 ADMIN_SESSION_ID = "00000000-0000-4000-8000-000000000905"
 ENDPOINT_ID_SHARED = "00000000-0000-4000-8000-000000000906"
@@ -620,12 +622,9 @@ def _verify_operator_settings_and_closed_business(
     try:
         managed = ManagedBusiness(
             app=app,
-            sessions=None,
-            central=None,
-            lock=None,
+            access=BusinessAccess(sessions=None, central=None, lock=None, leases=None),
             inputs=ManagedBusinessInputs(readiness=lambda: False, storage=None, files=True),
             database=None,
-            leases=None,
             namespaces={},
         )
         closed_capabilities = managed.capabilities()

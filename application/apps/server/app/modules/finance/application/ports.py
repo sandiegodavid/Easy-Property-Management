@@ -135,30 +135,6 @@ class PartyFinanceOperations(Protocol):
     def exists(self, connection: Any, party_id: str) -> bool: ...
 
 
-class ExpenseContextReader(Protocol):
-    """Minimal FIN-002 facts that another aggregate may read transactionally."""
-
-    def expense_context(self, connection: Any, expense_id: str) -> dict[str, object] | None: ...
-    def expense_contexts(
-        self, connection: Any, expense_ids: list[str]
-    ) -> dict[str, dict[str, object]]: ...
-
-
-class ReceiptTransactionOperations(Protocol):
-    """Neutral FIN-001 operations on a caller-owned transaction."""
-
-    def transaction(self, connection: Any): ...
-    def command_transaction(self, connection: Any) -> FinanceCommandTransaction: ...
-    def record_receipt(
-        self, connection: Any, command: Any, **options: Unpack[ReceiptWrite]
-    ) -> "RecordedReceipt": ...
-    def receipt_contexts(
-        self, connection: Any, receipt_ids: list[str]
-    ) -> dict[str, RentReceipt]: ...
-    def receipt_lifecycle_predicate(self, lifecycle: str, receipt_id: Any) -> Any: ...
-    def replacement_receipt(self, connection: Any, receipt_id: str) -> RentReceipt | None: ...
-
-
 @dataclass(frozen=True)
 class RecordedReceipt:
     """Result of a caller-owned FIN-001 record attempt.

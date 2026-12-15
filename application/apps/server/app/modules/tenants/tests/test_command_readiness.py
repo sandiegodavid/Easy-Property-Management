@@ -410,10 +410,6 @@ def test_api_required_contract_conflict_and_recovery(tenant_services, tmp_path):
         assert client.post("/api/tenants", json=payload).json() == original
         assert client.get(f"/api/tenants/operations/{original['operationId']}").json() == original
         assert (
-            client.get(f"/api/tenants/operations/by-key/{payload['idempotencyKey']}").json()
-            == original
-        )
-        assert (
             client.patch(
                 f"/api/tenants/{original['id']}", json={"notes": "no metadata"}
             ).status_code

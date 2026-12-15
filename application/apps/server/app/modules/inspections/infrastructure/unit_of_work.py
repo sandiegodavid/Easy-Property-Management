@@ -582,11 +582,6 @@ class _Transaction:
         )
         return json.loads(snapshot)["reportPair"] if snapshot else None
 
-    def termination_accepted(self, lease_id):
-        if self._lease_context_reader is None:
-            raise RuntimeError("Lease context reader is not configured.")
-        return self._lease_context_reader.has_accepted_termination_case(self.connection, lease_id)
-
     def template(self, item_id):
         return _domain(
             self.connection, ConditionChecklistTemplateModel, ConditionChecklistTemplate, item_id

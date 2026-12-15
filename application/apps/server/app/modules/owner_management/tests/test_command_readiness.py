@@ -162,7 +162,6 @@ def test_original_results_survive_later_concern_and_task_state(context):
         (command.idempotency_key, patch_key, lifecycle_key, followup_key),
         strict=True,
     ):
-        assert service.command_operation(original["operationId"]) == original
         assert service.command_operation_by_key(key) == original
     context.workspace.open()
 
@@ -199,9 +198,7 @@ def test_direct_revision_validation_is_fail_closed(context, action, invalid):
     assert database_snapshot(context) == before
 
 
-@pytest.mark.parametrize(
-    "action", ["create", "patch", "transition", "follow_up", "operation", "key"]
-)
+@pytest.mark.parametrize("action", ["create", "patch", "transition", "follow_up", "key"])
 def test_malformed_uuid_validation(context, action):
     item = create_concern(context)
     before = database_snapshot(context)
@@ -224,8 +221,6 @@ def test_malformed_uuid_validation(context, action):
             context.service.follow_up(
                 item["id"], FollowUpInput("Invalid"), "not-a-uuid", expected_revision=1
             )
-        elif action == "operation":
-            context.service.command_operation("not-a-uuid")
         else:
             context.service.command_operation_by_key("not-a-uuid")
     assert database_snapshot(context) == before
@@ -398,7 +393,7 @@ def test_all_lifecycle_results_replay_after_reopen(context):
             )
             == original
         )
-        assert context.service.command_operation(original["operationId"]) == original
+        assert context.service.command_operation_by_key(key) == original
     context.workspace.open()
 
 
@@ -527,8 +522,7 @@ def test_same_key_concurrency_commits_one_result_and_task(context, action):
     context.workspace.open()
 
 
-@pytest.mark.parametrize("lookup", ["id", "key"])
-def test_recovery_is_one_indexed_read(context, lookup):
+def test_recovery_is_one_indexed_read(context):
     command = context._command(idempotency_key=str(uuid4()))
     item = context.service.create(command, expected_revision=0)
     reads = []
@@ -540,10 +534,7 @@ def test_recovery_is_one_indexed_read(context, lookup):
     engine = context.service.unit_of_work.engine
     event.listen(engine, "before_cursor_execute", capture)
     try:
-        if lookup == "id":
-            assert context.service.command_operation(item["operationId"]) == item
-        else:
-            assert context.service.command_operation_by_key(command.idempotency_key) == item
+        assert context.service.command_operation_by_key(command.idempotency_key) == item
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     assert len(reads) == 1
@@ -555,7 +546,8 @@ def test_recovery_is_one_indexed_read(context, lookup):
 
 
 def test_receipts_are_append_only(context):
-    item = create_concern(context)
+    command = context._command(idempotency_key=str(uuid4()))
+    item = context.service.create(command, expected_revision=0)
     for sql in (
         "UPDATE owner_concern_command_operations SET id=id",
         "DELETE FROM owner_concern_command_operations",
@@ -564,7 +556,7 @@ def test_receipts_are_append_only(context):
         with context.service.unit_of_work.engine.begin() as connection:
             with pytest.raises(IntegrityError):
                 connection.exec_driver_sql(sql)
-    assert context.service.command_operation(item["operationId"]) == item
+    assert context.service.command_operation_by_key(command.idempotency_key) == item
 
 
 @pytest.mark.parametrize(
@@ -606,16 +598,16 @@ def test_workspace_rejects_schema_and_receipt_tampering(context, tamper):
 @pytest.mark.parametrize("legacy", [False, True])
 def test_encrypted_backup_restores_original_results_and_evidence(context, tmp_path, legacy):
     created = create_concern(context, follow_up=FollowUpInput("Portable"))
-    patched = context.service.patch(
+    context.service.patch(
         created["id"],
         {"summary": "Portable edit"},
         expected_revision=1,
         idempotency_key=str(uuid4()),
     )
-    followed = context.service.follow_up(
+    context.service.follow_up(
         created["id"], FollowUpInput("Portable second task"), str(uuid4()), expected_revision=2
     )
-    terminal = context.service.transition(
+    context.service.transition(
         created["id"],
         "dismissed",
         confirmed=True,
@@ -688,7 +680,7 @@ def test_encrypted_backup_restores_original_results_and_evidence(context, tmp_pa
                 {"id": vacancy["id"]},
             ).scalar_one()
             assert retained == (None if legacy else "unknown")
-        assert context.service.command_operation(vacancy["operationId"]) == vacancy
+        assert context.service.command_operation_by_key(vacancy_command.idempotency_key) == vacancy
         assert vacancy["observedOccupancyStatus"] == "unknown"
         assert context.service.create(vacancy_command, expected_revision=0) == vacancy
         tip = origin
@@ -735,9 +727,8 @@ def test_encrypted_backup_restores_original_results_and_evidence(context, tmp_pa
         now=lambda: context.now,
     )
     assert service.create(vacancy_command, expected_revision=0) == vacancy
+    assert service.command_operation_by_key(vacancy_command.idempotency_key) == vacancy
     assert service.get(vacancy["id"])["originatingCommunicationId"] == origin
-    for original in (created, patched, followed, terminal, replacement):
-        assert service.command_operation(original["operationId"]) == original
     with patch.object(context, "service", service):
         assert database_snapshot(context, source_audits_only=True) == before
     assert service.get(created["id"])["linkedCommunicationCount"] == 1
@@ -799,7 +790,6 @@ def test_real_api_success_required_metadata_and_original_recovery(context, tmp_p
         assert client.post(base, json=payload).json() == first
         assert client.patch(path, json=patch_payload).json() == changed.json()
         assert client.post(f"{path}/follow-ups", json=follow_payload).json() == followed.json()
-        assert client.get(f"{base}/operations/{first['operationId']}").json() == first
         assert client.get(f"{base}/operations/by-key/{payload['idempotencyKey']}").json() == first
         stale = client.patch(path, json=patch_payload | {"idempotencyKey": str(uuid4())})
         assert stale.status_code == 409, stale.text
@@ -913,9 +903,6 @@ def test_composed_communication_links_and_correction_preserve_concern_revision(c
             == correction
         )
         assert client.get(concern_path).json()["revision"] == 3
-        assert (
-            client.get(f"/api/owner-concerns/operations/{concern['operationId']}").json() == concern
-        )
     context.workspace.open()
 
 

@@ -615,17 +615,18 @@ class DepositCarryOverValidationTests(unittest.TestCase):
 
         with TestClient(create_app(self.config)) as client:
             period = {"fromOn": yesterday, "throughOn": date.today().isoformat()}
-            summary = client.get("/api/money/summary", params=period)
+            page = client.get("/api/money/properties", params=period)
             sources = client.get(
                 "/api/money/sources", params={**period, "metric": "recordedDepositObligation"}
             )
             held = client.get("/api/money/deposit-accounts", params={**period, "view": "held"})
-            self.assertEqual(summary.status_code, 200, summary.text)
+            self.assertEqual(page.status_code, 200, page.text)
             self.assertEqual(sources.status_code, 200, sources.text)
             self.assertEqual(held.status_code, 200, held.text)
-            self.assertEqual(summary.json()["depositObligations"]["netRecordedObligation"], amount)
-            self.assertEqual(summary.json()["depositActivity"]["depositReceipts"], amount)
-            self.assertEqual(summary.json()["depositActivity"]["depositRefunds"], "0.00")
+            summary = page.json()["summary"]
+            self.assertEqual(summary["depositObligations"]["netRecordedObligation"], amount)
+            self.assertEqual(summary["depositActivity"]["depositReceipts"], amount)
+            self.assertEqual(summary["depositActivity"]["depositRefunds"], "0.00")
 
             self.assertEqual(sources.json()["total"], amount)
             self.assertEqual(

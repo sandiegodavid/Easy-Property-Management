@@ -137,11 +137,19 @@ def test_operator_integrity_guards_are_scoped(tmp_path, monkeypatch):
     with TestClient(
         create_app(config), base_url="http://127.0.0.1:8000", headers=_client_headers()
     ) as client:
-        for path in ("/api/operator/recovery", "/api/operator/recovery-forms"):
-            response = client.get(path)
-            assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
-            assert response.json()["detail"]["module"] == "operator_recovery"
-        recovery_write = client.post("/api/operator/recovery/expire")
+        response = client.get("/api/operator/recovery")
+        assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert response.json()["detail"]["module"] == "operator_recovery"
+        recovery_write = client.put(
+            f"/api/operator/recovery/{uuid4()}",
+            json={
+                "formKey": "property.create",
+                "schemaVersion": 1,
+                "payload": {},
+                "expectedRevision": 0,
+                "idempotencyKey": str(uuid4()),
+            },
+        )
         assert recovery_write.status_code == HTTPStatus.SERVICE_UNAVAILABLE
         property_result = client.post(
             "/api/properties",

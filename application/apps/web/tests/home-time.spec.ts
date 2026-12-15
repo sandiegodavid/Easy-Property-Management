@@ -17,12 +17,13 @@ for (const [instant, local] of [
       await route.fulfill({ json: data });
     });
     await page.goto("/home");
-    const summary = page.getByRole("region", { name: "Home summary", exact: true });
-    await expect(summary.locator("time")).toHaveCount(0);
+    const heading = page.locator(".home-heading");
+    await expect(heading).toBeVisible();
+    await expect(heading).not.toContainText(instant);
     const money = page.getByRole("region", { name: "Money snapshot", exact: true });
     await expect(money).toContainText(`As of ${local} · America/Los_Angeles`);
     await expect(money.locator(".home-capture time")).toHaveAttribute("datetime", instant);
     await expect(money).not.toContainText("Checked at");
-    await expect(summary).not.toContainText(instant);
+    await expect(money).not.toContainText(instant);
   });
 }

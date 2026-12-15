@@ -13,6 +13,7 @@ import unittest
 
 from app.modules.parties.application.service import ContactMethodCommand
 from app.modules.portfolio.application.service import PartyCreateCommand, PortfolioService
+from app.modules.portfolio.tests.commands import create_party
 from app.modules.portfolio.infrastructure.time_zone import BundledAddressTimeZoneResolver
 from app.modules.portfolio.infrastructure.unit_of_work import SQLitePortfolioUnitOfWork
 from app.modules.audit.application.recorder import AuditRecorder
@@ -88,7 +89,7 @@ class TenantValidationRoundtripTests(unittest.TestCase):
             ),
             time_zone_resolver=BundledAddressTimeZoneResolver(),
         )
-        party = portfolio.create_party(PartyCreateCommand("individual", "Designate Me"))
+        party = create_party(portfolio, PartyCreateCommand("individual", "Designate Me"))
         self.tenant_command("designate", party.id, notes="Designated in round-trip")
         self.validate()
 

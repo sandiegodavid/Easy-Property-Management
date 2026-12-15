@@ -11,7 +11,7 @@ test("provider search debounces typing, retains focus and clears an old page", a
     });
   });
   await page.goto("/providers");
-  await page.getByRole("button", { name: "Next Providers", exact: true }).click();
+  await page.getByRole("button", { name: "Next providers", exact: true }).click();
   await expect(page).toHaveURL(/cursor=next-page/);
   const input = page.getByLabel("Search providers", { exact: true });
   await input.focus();
@@ -36,28 +36,58 @@ test("dynamic dropdowns preserve pending text and browser Back restores the filt
     });
   });
   await page.goto("/providers?q=Earlier&archiveState=archived");
-  await page.getByRole("button", { name: "Next Providers", exact: true }).click();
+  await page.getByRole("button", { name: "Next providers", exact: true }).click();
   await expect(page).toHaveURL(/cursor=next-page/);
   await page.getByLabel("Search providers", { exact: true }).fill("Latest");
-  await page.getByText("More filters", { exact: true }).click();
+  await page.getByText(/^More filters \(\d+\)$/).click();
   await page.getByRole("combobox", { name: "Show providers", exact: true }).selectOption("all");
   await expect(page).toHaveURL(/q=Latest&archiveState=all/);
   await page.getByLabel("Has references", { exact: true }).check();
   await expect(page).toHaveURL(/hasReference=true/);
   await page.goBack();
   await expect(page.getByLabel("Search providers", { exact: true })).toHaveValue("Earlier");
-  await page.getByText("More filters", { exact: true }).click();
+  await page.getByText(/^More filters \(\d+\)$/).click();
   await expect(page.getByRole("combobox", { name: "Show providers", exact: true })).toHaveValue(
     "archived",
   );
   await expect(page.getByLabel("Has references", { exact: true })).not.toBeChecked();
   await page.goForward();
   await expect(page.getByLabel("Search providers", { exact: true })).toHaveValue("Latest");
-  await page.getByText("More filters", { exact: true }).click();
+  await page.getByText(/^More filters \(\d+\)$/).click();
   await expect(page.getByRole("combobox", { name: "Show providers", exact: true })).toHaveValue(
     "all",
   );
   await expect(page.getByLabel("Has references", { exact: true })).toBeChecked();
+});
+
+test("Maintenance filters replace history and browser Forward restores all controls", async ({
+  page,
+}) => {
+  await page.goto("/settings");
+  await page
+    .getByRole("navigation", { name: "Primary navigation" })
+    .getByRole("link", { name: "Maintenance", exact: true })
+    .click();
+  const statuses = page.getByRole("group", { name: "Issue status", exact: true });
+  const resolved = statuses.getByRole("checkbox", { name: "Resolved", exact: true });
+  await expect(resolved).toBeChecked();
+  const length = await page.evaluate(() => history.length);
+  for (const name of ["Open", "In progress", "Cancelled"]) {
+    const status = statuses.getByRole("checkbox", { name, exact: true });
+    await expect(status).toBeChecked();
+    await status.click();
+    await expect(status).not.toBeChecked();
+  }
+  await expect.poll(() => new URL(page.url()).searchParams.get("status")).toBe("resolved");
+  expect(await page.evaluate(() => history.length)).toBe(length);
+  const filtered = page.url();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/settings$/);
+  await page.goForward();
+  await expect(page).toHaveURL(filtered);
+  await expect(statuses.getByRole("checkbox", { checked: true })).toHaveCount(1);
+  await expect(resolved).toBeChecked();
+  await expect(resolved).toBeDisabled();
 });
 
 for (const directory of [
@@ -69,7 +99,6 @@ for (const directory of [
     option: "archived",
   },
   { menu: "Owners", search: "Search owners", select: "Status", key: "state", option: "archived" },
-  { menu: "Maintenance", search: null, select: "Status", key: "status", option: "resolved" },
 ]) {
   test(`${directory.menu} filters replace history and browser Forward restores all controls`, async ({
     page,
@@ -149,6 +178,7 @@ test("Intake date pickers use browser time and send zoned instants", async ({ pa
   });
   await page.goto("/conversations?intake=true");
   await expect(page.getByText(/^\d+ retained sources? on this page\.$/)).toBeVisible();
+  await page.getByText("More filters", { exact: true }).click();
   const from = page.getByLabel("Received from", { exact: true });
   await expect(from).toHaveAttribute("type", "datetime-local");
   await expect(from).toHaveAccessibleDescription("Your time zone: America/Los_Angeles");

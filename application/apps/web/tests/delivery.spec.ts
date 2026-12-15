@@ -13,7 +13,7 @@ test("an external link opens the public SPA and its same-origin bootstrap", asyn
   );
   await page.getByRole("link", { name: "Open local app" }).click();
   expect((await navigation).status()).toBe(200);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Easy Property Management");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Stedana");
   await expect(
     page.getByRole("status").filter({ hasText: "Local workspace connected." }),
   ).toBeVisible();
@@ -37,7 +37,7 @@ test("wheel assets mount React on direct and deep links using the generated clie
       await expect(page).toHaveURL(/\/tenants$/);
       await expect(page.getByRole("heading", { name: "Tenants", exact: true })).toBeVisible();
     }
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Easy Property Management");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Stedana");
     await expect(
       page.getByRole("status").filter({ hasText: "Local workspace connected." }),
     ).toBeVisible();
@@ -67,16 +67,16 @@ test("API and asset failures never become HTML; compiled assets have immutable c
   const head = await request.head("/properties", { headers: { Accept: "text/html" } });
   expect(head.status()).toBe(200);
   expect(await head.body()).toHaveLength(0);
-  for (const path of [
-    "/assets/missing.js",
-    "/assets/index.js.map",
-    "/api/missing",
-    "/intake/review",
-  ]) {
+  for (const path of ["/assets/missing.js", "/assets/index.js.map", "/api/missing"]) {
     const response = await request.get(path, { headers: { Accept: "text/html" } });
     expect(response.status()).toBe(404);
     expect(response.headers()["content-type"]).not.toContain("text/html");
   }
+  const missingPage = await page.goto("/intake/review");
+  expect(missingPage?.status()).toBe(404);
+  await expect(page.getByRole("heading", { name: "Page unavailable" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Return Home" })).toHaveAttribute("href", "/home");
+  await expect(page.locator("script[src]")).toHaveCount(0);
   for (const path of ["/openapi.json", "/docs", "/redoc", "/health"]) {
     expect((await request.get(path)).status()).toBe(200);
   }

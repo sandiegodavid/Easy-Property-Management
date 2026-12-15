@@ -13,7 +13,7 @@ export function availabilityText(status: string, date?: string | null): string {
   return leasingStatusLabels[status] ?? "Availability unavailable";
 }
 
-export const leaseStatusLabels: Record<string, string> = {
+const leaseStatusLabels: Record<string, string> = {
   draft: "Draft",
   executed: "Signed",
   ended: "Ended",

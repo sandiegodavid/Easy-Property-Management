@@ -35,12 +35,6 @@ class AiValidationError(AiGovernanceError):
     code = "ai_validation"
 
 
-class AiCredentialConsistencyError(AiGovernanceError):
-    """Credential-store compensation failed after a failed durable audit."""
-
-    code = "ai_credential_repair_required"
-
-
 @dataclass(frozen=True)
 class RedactionRule:
     mode: str

@@ -355,6 +355,7 @@ test("cross-zone agenda uses operator local time and retains source time-zone co
 }) => {
   const homes = [await property(request), await property(request, true)];
   const starts = new Date(Date.now() + 3600000).toISOString();
+  const rows = [];
   for (const home of homes) {
     const issue = await post<Schema["IssueCommandResponse"]>(request, "/api/maintenance-issues", {
       propertyId: home.id,
@@ -367,29 +368,37 @@ test("cross-zone agenda uses operator local time and retains source time-zone co
       expectedRevision: 0,
       idempotencyKey: crypto.randomUUID(),
     });
-    await post(request, `/api/maintenance-issues/${issue.id}/appointments`, {
-      startsAtUtc: starts,
-      endsAtUtc: new Date(Date.now() + 7200000).toISOString(),
-      purpose: "Cross-zone inspection",
-      expectedRevision: issue.revision,
-      idempotencyKey: crypto.randomUUID(),
+    const appointment = await post<Schema["AppointmentCommandResponse"]>(
+      request,
+      `/api/maintenance-issues/${issue.id}/appointments`,
+      {
+        startsAtUtc: starts,
+        endsAtUtc: new Date(Date.now() + 7200000).toISOString(),
+        purpose: "Cross-zone inspection",
+        expectedRevision: issue.revision,
+        idempotencyKey: crypto.randomUUID(),
+      },
+    );
+    rows.push({
+      home,
+      href: `/maintenance?record=issue&id=${issue.id}#appointment-${appointment.id}`,
     });
   }
   await page.goto("/home/collections/appointments");
   const agenda = page.getByRole("region", { name: "Calendar and appointments", exact: true });
-  for (const home of homes) {
-    const row = agenda.getByRole("button", { name: new RegExp(`Cross-zone ${home.id}`) });
-    const local = await page.evaluate(
-      (instant) =>
-        new Intl.DateTimeFormat(undefined, {
-          dateStyle: "medium",
-          timeStyle: "short",
-        }).format(new Date(instant)),
-      starts,
-    );
-    await expect(row).toContainText(local);
-    await expect(row).toContainText(home.timeZone);
-    await row.click();
+  const local = await page.evaluate(
+    (instant) =>
+      new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(new Date(instant)),
+    starts,
+  );
+  for (const { home, href } of rows) {
+    const row = agenda.getByRole("link", { name: new RegExp(`Cross-zone ${home.id}`) });
+    await expect(row).toHaveAttribute("href", href);
+    const time = row.getByText(local, { exact: true });
+    await expect(time).toBeVisible();
+    await expect(time).toHaveAttribute("title", new RegExp(` · ${home.timeZone}$`));
   }
-  await expect(agenda.getByRole("link", { name: "View", exact: true })).toHaveCount(2);
 });

@@ -13,7 +13,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.modules.ai_governance.application.service import AiAdapterRegistry
 from app.modules.ai_governance.domain.models import AiConflictError, AiValidationError
-from app.modules.ai_governance.infrastructure.schema_validation import validate_ai_governance_schema
+from app.modules.ai_governance.infrastructure.schema_validation import (
+    validate_ai_governance_data,
+    validate_ai_governance_structure,
+)
 from app.modules.ai_governance.tests.test_governance import (
     _SyntheticApprovalEvidence,
     _SyntheticSource,
@@ -48,7 +51,8 @@ def generate(fixture):
 
 def validate(fixture):
     with fixture.unit_of_work.engine.connect() as connection:
-        validate_ai_governance_schema(
+        validate_ai_governance_structure(connection)
+        validate_ai_governance_data(
             connection,
             fixture.actions,
             fixture.profiles,

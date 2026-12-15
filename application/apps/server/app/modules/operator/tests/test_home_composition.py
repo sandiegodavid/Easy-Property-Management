@@ -11,6 +11,7 @@ from sqlalchemy import event, update, text, select
 from sqlalchemy.exc import DBAPIError
 
 from app.bootstrap.operator_home import compose_home_sources
+from app.modules.portfolio.tests.commands import create_party
 from app.modules.audit.infrastructure.read_marker import SQLiteAuditReadMarker
 from app.modules.maintenance.tests import test_attention_reader as maintenance
 from app.modules.tasks.tests import test_attention_reader as tasks
@@ -147,7 +148,7 @@ def test_all_source_streams_and_sections_respect_query_budgets(record_property):
         identity = RuntimeIdentity("ready", *fixture.identity, True)
         uow = SQLiteHomeUnitOfWork(fixture.db, sources, SQLiteAuditReadMarker())
         service = HomeCompositionService(uow, runtime=lambda: identity, now=lambda: NOW)
-        owner = fixture.portfolio.create_party(PartyCreateCommand("individual", "Owner"))
+        owner = create_party(fixture.portfolio, PartyCreateCommand("individual", "Owner"))
         maintenance.seed(
             uow.engine,
             [maintenance.issue(i, property_id=fixture.property_id) for i in (1, 2)],

@@ -99,9 +99,6 @@ class FileLinkReader(Protocol):
     def active_available_links(
         self, connection: Any, entity_type: str, entity_id: str
     ) -> list[FileLink]: ...
-    def links_for_entity(
-        self, connection: Any, entity_type: str, entity_id: str
-    ) -> list[FileLink]: ...
     def links_with_files_for_ids(
         self, connection: Any, link_ids: Sequence[str]
     ) -> dict[str, FileLinkWithFile]: ...

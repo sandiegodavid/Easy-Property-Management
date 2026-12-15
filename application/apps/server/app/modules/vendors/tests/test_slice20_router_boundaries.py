@@ -45,10 +45,16 @@ def test_every_route_has_unique_explicit_operation_id_and_uuid_paths(routers):
     operation_ids = [operation["operationId"] for operation in operations]
     assert {
         "get_provider_operation",
-        "get_provider_operation_by_key",
+        "get_provider_category_operation",
         "get_tenant_operation",
-        "get_tenant_operation_by_key",
     } <= set(operation_ids)
+    assert set(operation_ids).isdisjoint(
+        {
+            "get_provider_operation_by_key",
+            "get_provider_category_operation_by_key",
+            "get_tenant_operation_by_key",
+        }
+    )
     assert all(operation_ids)
     assert len(set(operation_ids)) == len(operation_ids)
     for operation in operations:

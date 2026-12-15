@@ -127,11 +127,6 @@ def validate_inspection_data(connection) -> None:
     validate_inspection_commands(connection)
 
 
-def validate_inspection_schema(connection) -> None:
-    validate_inspection_structure(connection)
-    validate_inspection_data(connection)
-
-
 def validate_inspection_commands(connection):
     table = InspectionCommandOperationModel.__table__
     triggers = dict(

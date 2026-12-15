@@ -2653,61 +2653,6 @@ class DepositService:
             effective=lambda: True,
         )
 
-    def sync_agreed_amount(
-        self,
-        account_id: str,
-        *,
-        expected_revision: int,
-        idempotency_key: str,
-    ):
-        instant = self.now()
-        effective = True
-
-        def operation(tx, command_context):
-            nonlocal effective
-            old = _required(tx.account(account_id), "Security-deposit account was not found.")
-            latest = _required(
-                tx.latest_lease_context(old["lease_id"]), "Lease context was not found."
-            )
-            if (
-                old["lease_term_id"] == latest["leaseTermId"]
-                and old["agreed_amount_minor"] == latest["agreedSecurityDepositMinor"]
-            ):
-                effective = False
-                return self._account_view(tx, old, instant=instant)
-            new = {
-                **old,
-                "lease_term_id": latest["leaseTermId"],
-                "agreed_amount_minor": latest["agreedSecurityDepositMinor"],
-                "updated_at": _stamp(instant),
-            }
-            tx.replace("account", new)
-            self._audit(
-                tx,
-                _DepositChange(
-                    entity_type="security_deposit_account",
-                    entity_id=account_id,
-                    action="agreed_amount_synced",
-                    before=_account_view(old),
-                    after=_account_view(new),
-                ),
-                command_context.correlation_id,
-            )
-            return self._account_view(tx, new, instant=instant)
-
-        return self._command_write(
-            operation,
-            action="sync_agreed_amount",
-            target_id=account_id,
-            kind="account",
-            payload={},
-            expected_revision=expected_revision,
-            idempotency_key=idempotency_key,
-            instant=instant,
-            scope_id=None,
-            effective=lambda: effective,
-        )
-
     def record_settlement_notice(self, settlement_id: str, **options: Unpack[SettlementNotice]):
         validate_keywords(SettlementNotice, options)
         forwarding_address = options.get("forwarding_address", None)

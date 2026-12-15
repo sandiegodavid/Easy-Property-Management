@@ -58,9 +58,6 @@ class _Transaction:
     def space_time_zone(self, space_id):
         return "America/Los_Angeles"
 
-    def termination_accepted(self, lease_id):
-        return False
-
     def report(self, item_id):
         return self.reports_by_id.get(item_id)
 

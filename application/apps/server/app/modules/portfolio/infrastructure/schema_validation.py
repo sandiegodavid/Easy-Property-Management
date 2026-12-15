@@ -142,11 +142,6 @@ def validate_portfolio_data(connection) -> None:
     validate_inventory_commands(connection)
 
 
-def validate_portfolio_schema(connection) -> None:
-    validate_portfolio_structure(connection)
-    validate_portfolio_data(connection)
-
-
 def _validate_retained_history(connection, inspector) -> None:
     receipt_triggers = {
         name: _normalise_sql(sql)

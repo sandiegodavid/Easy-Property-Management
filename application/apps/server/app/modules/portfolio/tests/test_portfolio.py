@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from app.modules.portfolio.tests.commands import inventory_command
+from app.modules.parties.application.errors import PartyConflictError
+from app.modules.portfolio.tests.commands import archive_party, create_party, inventory_command
 
 import json
 import sqlite3
@@ -34,7 +35,8 @@ from app.modules.portfolio.application.service import (
 from app.modules.portfolio.infrastructure.context_reader import SQLitePortfolioContextReader
 from app.modules.portfolio.infrastructure.schema_validation import (
     _normalise_sql,
-    validate_portfolio_schema,
+    validate_portfolio_data,
+    validate_portfolio_structure,
 )
 from app.modules.portfolio.infrastructure.time_zone import BundledAddressTimeZoneResolver
 from app.modules.parties.infrastructure.unit_of_work import SQLitePartyOperations
@@ -96,7 +98,7 @@ class PortfolioTests(unittest.TestCase):
         return self._status_mutation(self.service.classify_space, space_id, command)
 
     def _party(self):
-        return self.service.create_party(PartyCreateCommand("individual", "Morgan Owner"))
+        return create_party(self.service, PartyCreateCommand("individual", "Morgan Owner"))
 
     def _property(self, ownerships):
         return inventory_command(
@@ -129,7 +131,9 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(
             [
                 record["id"]
-                for record in self.service.list_properties(ownership_context_filter="mixed")
+                for record in self.service.page_properties(ownership_context_filter="mixed")[
+                    "items"
+                ]
             ],
             [mixed.id],
         )
@@ -434,7 +438,7 @@ class PortfolioTests(unittest.TestCase):
         ):
             with self.assertRaises(sqlite3.DatabaseError):
                 self._property([OwnershipInput("local_operator")])
-        self.assertEqual(self.service.list_properties(), [])
+        self.assertEqual(self.service.page_properties()["items"], [])
 
     def test_typed_api_creates_and_filters_a_managed_property(self) -> None:
         config = self.temp.name + "/config.local.json"
@@ -538,8 +542,8 @@ class PortfolioTests(unittest.TestCase):
     def test_party_archiving_requires_no_active_ownership(self) -> None:
         owner = self._party()
         property = self._property([OwnershipInput("client_owner", owner.id)])
-        with self.assertRaises(PortfolioError):
-            self.service.archive_party(owner.id, confirmed=True)
+        with self.assertRaises(PartyConflictError):
+            archive_party(self.service, owner.id, confirmed=True)
         inventory_command(
             self.service,
             "replace_ownerships",
@@ -547,7 +551,7 @@ class PortfolioTests(unittest.TestCase):
             (OwnershipInput("local_operator"),),
             date.today().isoformat(),
         )
-        self.assertIsNotNone(self.service.archive_party(owner.id, confirmed=True).archived_at)
+        self.assertIsNotNone(archive_party(self.service, owner.id, confirmed=True).archived_at)
 
     def test_party_with_future_ownership_cannot_be_archived_and_out_of_order_schedule_is_rejected(
         self,
@@ -561,8 +565,8 @@ class PortfolioTests(unittest.TestCase):
             (OwnershipInput("client_owner", future_owner.id),),
             "2030-01-01",
         )
-        with self.assertRaises(PortfolioError):
-            self.service.archive_party(future_owner.id, confirmed=True)
+        with self.assertRaises(PartyConflictError):
+            archive_party(self.service, future_owner.id, confirmed=True)
         current_owner = self._party()
         property = self._property([OwnershipInput("client_owner", current_owner.id)])
         replacement = self._party()
@@ -573,8 +577,8 @@ class PortfolioTests(unittest.TestCase):
             (OwnershipInput("client_owner", replacement.id),),
             "2030-01-01",
         )
-        with self.assertRaises(PortfolioError):
-            self.service.archive_party(current_owner.id, confirmed=True)
+        with self.assertRaises(PartyConflictError):
+            archive_party(self.service, current_owner.id, confirmed=True)
         with self.assertRaises(PortfolioError):
             inventory_command(
                 self.service,
@@ -619,8 +623,8 @@ class PortfolioTests(unittest.TestCase):
                 (OwnershipInput("client_owner", second_owner.id),),
                 "2030-01-01",
             )
-        with self.assertRaises(PortfolioError):
-            self.service.archive_party(first_owner.id, confirmed=True)
+        with self.assertRaises(PartyConflictError):
+            archive_party(self.service, first_owner.id, confirmed=True)
 
     def test_retime_and_cancel_keep_neighboring_ownership_intervals_and_replay(self):
         property = self._property([OwnershipInput("local_operator")])
@@ -668,9 +672,9 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(
             next(row.starts_on for row in retained if row.party_id == last.id), "2030-03-01"
         )
-        self.assertIsNotNone(self.service.archive_party(first.id, confirmed=True).archived_at)
-        with self.assertRaises(PortfolioError):
-            self.service.archive_party(last.id, confirmed=True)
+        self.assertIsNotNone(archive_party(self.service, first.id, confirmed=True).archived_at)
+        with self.assertRaises(PartyConflictError):
+            archive_party(self.service, last.id, confirmed=True)
 
     def test_schema_validation_rejects_changed_partial_index_predicate(self) -> None:
         with sqlite3.connect(self.workspace.paths.database) as connection:
@@ -682,7 +686,8 @@ class PortfolioTests(unittest.TestCase):
         engine = create_sqlite_engine(self.workspace.paths.database)
         with engine.connect() as connection:
             with self.assertRaises(MigrationSchemaError):
-                validate_portfolio_schema(connection)
+                validate_portfolio_structure(connection)
+                validate_portfolio_data(connection)
 
     def test_schema_validation_rejects_index_on_the_wrong_table(self) -> None:
         with sqlite3.connect(self.workspace.paths.database) as connection:
@@ -693,7 +698,8 @@ class PortfolioTests(unittest.TestCase):
         engine = create_sqlite_engine(self.workspace.paths.database)
         with engine.connect() as connection:
             with self.assertRaises(MigrationSchemaError):
-                validate_portfolio_schema(connection)
+                validate_portfolio_structure(connection)
+                validate_portfolio_data(connection)
 
     def test_schema_validation_rejects_missing_spaces_foreign_key(self) -> None:
         with sqlite3.connect(self.workspace.paths.database) as connection:
@@ -721,7 +727,8 @@ class PortfolioTests(unittest.TestCase):
         engine = create_sqlite_engine(self.workspace.paths.database)
         with engine.connect() as connection:
             with self.assertRaises(MigrationSchemaError):
-                validate_portfolio_schema(connection)
+                validate_portfolio_structure(connection)
+                validate_portfolio_data(connection)
 
     def test_sql_normalization_preserves_constraint_grouping(self) -> None:
         expected = "(owner_kind = 'local_operator' AND party_id IS NULL) OR (owner_kind = 'client_owner' AND party_id IS NOT NULL)"
@@ -1025,7 +1032,8 @@ class PortfolioTests(unittest.TestCase):
         detail = self.service.get_property(property.id)
         self.assertEqual(detail["statusSummary"]["availableLaterCount"], 1)
         self.assertEqual(
-            self.service.list_properties(availability_filter="available_on")[0]["id"], property.id
+            self.service.page_properties(availability_filter="available_on")["items"][0]["id"],
+            property.id,
         )
 
     def test_availability_becomes_available_now_on_its_date(self) -> None:
@@ -1182,7 +1190,7 @@ class PortfolioTests(unittest.TestCase):
                     ),
                 ),
             )
-        self.assertEqual(self.service.list_properties(), [])
+        self.assertEqual(self.service.page_properties()["items"], [])
 
     def test_normal_occupancy_change_rejects_same_day_overwrite(self) -> None:
         property = self._property([OwnershipInput("local_operator")])
@@ -1277,7 +1285,9 @@ class PortfolioTests(unittest.TestCase):
         space_id = self.service.get_property(office.id)["spaces"][0]["id"]
         self._change_availability(space_id, AvailabilityCommand("available_now"))
         inventory_command(self.service, "archive_space", space_id, confirmed=True)
-        self.assertEqual(self.service.list_properties(availability_filter="available_now"), [])
+        self.assertEqual(
+            self.service.page_properties(availability_filter="available_now")["items"], []
+        )
 
     def test_needs_attention_query_accepts_true_and_false(self) -> None:
         config = Path(self.temp.name) / "attention-api-config.json"
@@ -1482,7 +1492,7 @@ class PortfolioTests(unittest.TestCase):
             try:
                 with patch.object(
                     self.service,
-                    "list_properties",
+                    "page_properties",
                     side_effect=AssertionError("unbounded hydration"),
                 ):
                     result = self.service.portfolio_status_summary()
@@ -1740,7 +1750,7 @@ class PortfolioTests(unittest.TestCase):
     def test_initial_ownership_start_date_can_be_extended_earlier_without_prior_history(
         self,
     ) -> None:
-        owner = self.service.create_party(PartyCreateCommand("individual", "Sam Rivera"))
+        owner = create_party(self.service, PartyCreateCommand("individual", "Sam Rivera"))
         property = self._property([OwnershipInput("client_owner", party_id=owner.id)])
         earlier = (date.today() - timedelta(days=30)).isoformat()
         updated = inventory_command(

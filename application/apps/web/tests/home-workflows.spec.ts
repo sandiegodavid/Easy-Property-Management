@@ -51,16 +51,14 @@ async function issue(request: APIRequestContext) {
   });
   return { home, issue };
 }
-async function expanded(
+async function collectionRow(
   page: Page,
   propertyId: string,
   title: string,
   collection = "needs_action",
 ) {
   await page.goto(`/home/collections/${collection}?propertyId=${propertyId}`);
-  const row = page.getByRole("button", { name: new RegExp(title) });
-  await row.click();
-  return page.getByRole("region", { name: "Source workflow and grouped actions", exact: true });
+  return page.getByRole("link", { name: new RegExp(title) });
 }
 async function action(page: Page, title: string) {
   await page.getByRole("button", { name: title, exact: true }).click();
@@ -231,15 +229,17 @@ test("Home appointment opens its owning issue and records attendance without res
       purpose: "Home appointment inspection",
     },
   );
-  const panel = await expanded(page, f.home.id, f.issue.summary, "appointments");
-  await expect(panel.getByRole("link", { name: "View", exact: true })).toHaveAttribute(
-    "href",
-    new RegExp(`#appointment-${appointment.id}$`),
-  );
-  await panel.getByRole("link", { name: "View", exact: true }).click();
-  await page.getByRole("button", { name: "Record outcome", exact: true }).click();
+  const row = await collectionRow(page, f.home.id, f.issue.summary, "appointments");
+  await expect(row).toHaveAttribute("href", new RegExp(`#appointment-${appointment.id}$`));
+  await row.click();
+  await page
+    .getByRole("region", { name: "Appointments", exact: true })
+    .getByRole("link", { name: "Complete", exact: true })
+    .click();
   await page.getByLabel("I confirm this lifecycle change").check();
-  await page.getByLabel("Reason", { exact: true }).fill("Attended; repair remains outstanding");
+  await page
+    .getByLabel("Visit outcome note (optional)", { exact: true })
+    .fill("Attended; repair remains outstanding");
   await save(page, "Finish appointment");
   const current = await get<Schema["IssueResponse"]>(
     request,
@@ -372,14 +372,14 @@ test("a failed current-source read offers no lifecycle commands and keeps Home r
   request,
 }) => {
   const f = await issue(request);
-  const panel = await expanded(page, f.home.id, f.issue.summary);
+  const row = await collectionRow(page, f.home.id, f.issue.summary);
   await page.route(`**/api/maintenance-issues/${f.issue.id}`, (route) =>
     route.fulfill({
       status: 503,
       json: { detail: { code: "maintenance_unavailable", message: "Current issue unavailable" } },
     }),
   );
-  await panel.getByRole("link", { name: "Review issue", exact: true }).click();
+  await row.click();
   await expect(page.getByRole("alert")).toContainText("Current issue unavailable");
   await expect(page.getByText("Actions", { exact: true })).toHaveCount(0);
   await page
@@ -389,7 +389,7 @@ test("a failed current-source read offers no lifecycle commands and keeps Home r
       exact: true,
     })
     .click();
-  await expect(page.getByRole("button", { name: new RegExp(f.issue.summary) })).toBeVisible();
+  await expect(page.getByRole("link", { name: new RegExp(f.issue.summary) })).toBeVisible();
 });
 
 test("Home snapshot opens the correct adjusted rent period and matches Finance balances", async ({

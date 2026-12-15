@@ -275,7 +275,3 @@ class WorkJournalService:
             }
 
         return self.unit_of_work.read(operation)
-
-    def _entry_view(self, tx, entry_id: str):
-        row = tx.work_journal(entry_id)
-        return _view(row, corrected_ids=tx.work_journal_corrected_ids([entry_id]))

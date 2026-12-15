@@ -29,7 +29,6 @@ from app.modules.operator.application.home_contracts import (
 from app.modules.operator.application.home_registry import (
     COLLECTION_DEPENDENCIES,
     SOURCE_REGISTRY,
-    home_ready,
 )
 from app.modules.operator.application.home_ports import HomeSources
 from app.platform.attention_reads import (
@@ -181,15 +180,6 @@ def test_request_normalization_bounds_and_utc():
 
 
 def test_source_registry_dependencies_and_readiness_fail_closed():
-    assert not home_ready({})
-    assert not home_ready(dict.fromkeys(SourceKind))
-
-    class Adapter:
-        def attention(self, connection, window):
-            return AttentionPage(0, ())
-
-    assert not home_ready({kind: object() for kind in SourceKind})
-    assert home_ready({kind: Adapter() for kind in SourceKind})
     assert COLLECTION_DEPENDENCIES[Collection.APPOINTMENTS] == {SourceKind.APPOINTMENT}
     assert COLLECTION_DEPENDENCIES[Collection.INFORMATION_REVIEW] == {SourceKind.COVERAGE}
     assert COLLECTION_DEPENDENCIES[Collection.NEEDS_ACTION] == set(SourceKind) - {

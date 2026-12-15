@@ -3,7 +3,6 @@
 from collections.abc import Callable, Collection, Mapping
 from typing import Any, NotRequired, Protocol, TypedDict, TypeVar, Unpack
 
-from app.modules.parties.application.ports import PartyTransactionOperations
 from app.modules.parties.domain.models import Party, PartyContactMethod
 from app.modules.vendors.domain.models import (
     ProviderCategory,
@@ -157,8 +156,3 @@ class ProviderUnitOfWork(Protocol):
 
 class ProviderRoleActivityGuard(Protocol):
     def conflict(self, connection: Any, party_id: str) -> str | None: ...
-
-
-def require_party_operations(value: PartyTransactionOperations) -> PartyTransactionOperations:
-    """Keeps composition type errors close to the boundary."""
-    return value

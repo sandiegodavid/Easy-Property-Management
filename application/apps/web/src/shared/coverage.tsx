@@ -70,7 +70,7 @@ function addDaysToIsoDate(baseDate: string, days: number): string {
   return date.toISOString().slice(0, 10);
 }
 
-export function addMonthsToIsoDate(baseDate: string, months: number): string {
+function addMonthsToIsoDate(baseDate: string, months: number): string {
   const [year, month, day] = baseDate.split("-").map(Number);
   const targetMonthIndex = month - 1 + months;
   const targetYear = year + Math.floor(targetMonthIndex / 12);

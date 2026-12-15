@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { useState } from "react";
-import { AttentionQueue, CalendarSection, type AttentionItem, type CalendarItem } from "@epm/ui";
+import { AttentionQueue, type AttentionItem } from "@epm/ui";
 import "../src/style.css";
 
 const asOf = "2026-10-12T12:00:00Z";
@@ -16,20 +16,6 @@ const item: AttentionItem = {
     </label>
   ),
 };
-const appointments: CalendarItem[] = [
-  {
-    ...item,
-    sourceKey: "appointment:all-day",
-    title: "All-day visit",
-    when: { kind: "all_day", date: "2026-10-13" },
-  },
-  {
-    ...item,
-    sourceKey: "appointment:timed",
-    title: "Timed visit",
-    when: { kind: "timed", instant: "2026-10-13T17:00:00Z", timeZone: "America/Los_Angeles" },
-  },
-];
 function Fixture() {
   const [dark, setDark] = useState(false);
   return (
@@ -52,7 +38,6 @@ function Fixture() {
           emptyMessage="No source items"
         />
       ))}
-      <CalendarSection items={appointments} total={2} asOf={asOf} />
     </main>
   );
 }

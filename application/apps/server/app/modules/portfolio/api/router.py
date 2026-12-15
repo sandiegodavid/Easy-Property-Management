@@ -725,17 +725,6 @@ def _register_spaces(router, service, require_ready):
 
 def _register_operations(router, service, require_ready):
     @router.get(
-        "/api/portfolio/inventory-operations/by-key",
-        response_model=InventoryOperationReceipt,
-        operation_id="getPortfolioInventoryOperationByGlobalKey",
-    )
-    def get_inventory_operation_by_global_key(
-        idempotencyKey: str = Query(min_length=1, max_length=200),
-    ):
-        require_ready()
-        return _invoke(lambda: service.get_inventory_operation(idempotency_key=idempotencyKey))
-
-    @router.get(
         "/api/portfolio/inventory-operations/{operation_id}",
         response_model=InventoryOperationReceipt,
         operation_id="getPortfolioInventoryOperation",
@@ -743,21 +732,6 @@ def _register_operations(router, service, require_ready):
     def get_inventory_operation(operation_id: UUID):
         require_ready()
         return _invoke(lambda: service.get_inventory_operation(operation_id=str(operation_id)))
-
-    @router.get(
-        "/api/properties/{property_id}/inventory-operations/by-key",
-        response_model=InventoryOperationReceipt,
-        operation_id="getPortfolioInventoryOperationByKey",
-    )
-    def get_inventory_operation_by_key(
-        property_id: UUID, idempotencyKey: str = Query(min_length=1, max_length=200)
-    ):
-        require_ready()
-        return _invoke(
-            lambda: service.get_inventory_operation(
-                property_id=str(property_id), idempotency_key=idempotencyKey
-            )
-        )
 
     @router.get(
         "/api/spaces/{space_id}/status",
@@ -776,19 +750,6 @@ def _register_operations(router, service, require_ready):
     def get_status_operation(operation_id: UUID):
         require_ready()
         return _invoke(lambda: service.get_status_operation(operation_id=str(operation_id)))
-
-    @router.get(
-        "/api/spaces/{space_id}/status-operations/{idempotency_key}",
-        response_model=ManualStatusOperationReceipt,
-        operation_id="getPortfolioStatusOperationByKey",
-    )
-    def get_status_operation_by_key(space_id: UUID, idempotency_key: str):
-        require_ready()
-        return _invoke(
-            lambda: service.get_status_operation(
-                space_id=str(space_id), idempotency_key=idempotency_key
-            )
-        )
 
 
 def _register_occupancy(router, service, require_ready):

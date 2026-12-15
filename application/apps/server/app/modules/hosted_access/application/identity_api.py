@@ -21,12 +21,6 @@ class StartLogin(Contract):
     continuation_id: CanonicalId | None = None
 
 
-class SendEmailLink(Contract):
-    version: Literal[1] = 1
-    attempt_id: CanonicalId
-    email: EmailAddress
-
-
 class CompleteHandoff(Contract):
     """POST body only. Browser challenge comes from the observed host-only cookie."""
 

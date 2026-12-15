@@ -1,6 +1,6 @@
 """Bounded coverage compositions use the same facts, snapshot and review policy."""
 
-from app.modules.portfolio.tests.commands import inventory_command
+from app.modules.portfolio.tests.commands import archive_party, create_party, inventory_command
 
 import sqlite3
 from dataclasses import replace
@@ -47,7 +47,7 @@ def context(tmp_path):
 
 def test_directory_previews_count_full_scope_and_match_standalone(context):
     _, portfolio, directories, _, overviews, _, coverage = context
-    owner = portfolio.create_party(PartyCreateCommand("individual", "Owner"))
+    owner = create_party(portfolio, PartyCreateCommand("individual", "Owner"))
     property_record = fixtures.fixtures.property_record(
         portfolio, "Office", [OwnershipInput("client_owner", owner.id)], office=True
     )
@@ -110,9 +110,6 @@ def test_batch_paths_never_call_single_fact_or_review_readers(context):
     sources = support.unit_of_work.sources.coverage
     with (
         patch.object(sources.portfolio, "location", side_effect=AssertionError("single location")),
-        patch.object(
-            sources.leases, "relevant_context", side_effect=AssertionError("single lease")
-        ),
         patch.object(sources.finance, "facts", side_effect=AssertionError("single finance")),
         patch.object(
             sources.maintenance,
@@ -231,7 +228,7 @@ def test_former_owner_and_empty_current_scope_are_not_unavailable(context):
         (OwnershipInput("local_operator"),),
         "2026-01-02",
     )
-    portfolio.archive_party(owner.id, confirmed=True)
+    archive_party(portfolio, owner.id, confirmed=True)
     page = directories.owners(
         relationship_scope="former", archive_state="archived", property_state="all"
     )
