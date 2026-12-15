@@ -14,7 +14,7 @@ All host daemons run under dedicated unprivileged OS identities with dropped cap
 | `epm-tunnel.service` | `cloudflared` `2026.10.7`; receives exact 3-field Tunnel JSON via `LoadCredential` at `/run/credentials/epm-tunnel.service/tunnel.json`; exact routing + deny catch-all. |
 | `epm-backup-proxy.service` | Dedicated user `epm-backup-proxy` (`uid=940`); receives R2 creds via `LoadCredential=r2.json:/etc/epm/secrets/r2.json`; listens on `/run/epm-backup-proxy/backup-proxy.sock`; resolves caller R2 prefix strictly via kernel `SO_PEERCRED` UID → `/srv/epm/data/host/backup-proxy/inventory.sqlite`. Zero dependency on Admin or ingress. |
 | `epm-host-guardian.service` | Live `HostAgent` supervision (`--registry /srv/epm/data/host/stops --config /etc/epm/host-services.json`); verifies containers against `inventory.sqlite`, Caddy `Gateway`, and `ext4 prjquota`; stops containers on drift/uncertainty. |
-| `epm-h03-identity.service` | Runs the shared `epm-pilot0-admin:<release>` container (`admin.epmdemo.xyz` + `login.epmdemo.xyz`; see [README.md](README.md) for current digest), projects `v3` Admin/Central/Operator routes, and relays UID-authenticated Admin source-inspection reads. |
+| `epm-h03-identity.service` | Runs the shared `epm-pilot0-admin:<release>` container (`admin.stedana.com` + `login.stedana.com`; see [README.md](README.md) for current digest), projects `v3` Admin/Central/Operator routes, and relays UID-authenticated Admin source-inspection reads. |
 | `epm-ingress-projection.service` | Prerequisite unit that regenerates protected Caddy/Tunnel/egress projections atomically (`ProjectionPublisher`, root `0640`, fsynced) after network setup. |
 | `google-cloud-ops-agent.service` | Ships host metrics and redacted structured JSON logs to GCP Cloud Monitoring & Cloud Logging. |
 
@@ -104,9 +104,9 @@ Run after any deployment or gateway refresh (note: use `GET`, not `HEAD`/`-I`, b
 
 ```bash
 for URL in \
-  https://admin.epmdemo.xyz/auth/start \
-  https://login.epmdemo.xyz/auth/status \
-  https://admin.epmdemo.xyz/api/admin/session; do
+  https://admin.stedana.com/auth/start \
+  https://login.stedana.com/auth/status \
+  https://admin.stedana.com/api/admin/session; do
   echo "=== $URL ==="
   curl -sS -D - -o /dev/null "$URL" | grep -iE \
     '^(strict-transport-security|permissions-policy|x-content-type-options|content-security-policy|cache-control|referrer-policy):'
@@ -127,8 +127,8 @@ origin for the form POST. The `strict-origin` referrer policy sends only the ori
 on the cross-origin transfer.
 
 Routine public edge posture checks:
-- `GET https://admin.epmdemo.xyz/` → `200`
-- `GET https://login.epmdemo.xyz/__/auth/handler` → `200`
-- `GET https://admin.epmdemo.xyz/api/admin/session` (anonymous) → `401`
-- `POST https://login.epmdemo.xyz/auth/email-link` (Pilot 0 email send omitted) → `403`
+- `GET https://admin.stedana.com/` → `200`
+- `GET https://login.stedana.com/__/auth/handler` → `200`
+- `GET https://admin.stedana.com/api/admin/session` (anonymous) → `401`
+- `POST https://login.stedana.com/auth/email-link` (Pilot 0 email send omitted) → `403`
 - Unregistered / retired operator hostnames → `403`

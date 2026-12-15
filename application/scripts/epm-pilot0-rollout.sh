@@ -191,7 +191,7 @@ DEFAULT_PROJECT="project-47b72bb7-ba90-42c9-910"
 DEFAULT_ZONE="us-west1-b"
 DEFAULT_INSTANCE="epm-h02-host"
 DEFAULT_CANARY_SLUG="demo-a"
-DEFAULT_DOMAIN="epmdemo.xyz"
+DEFAULT_DOMAIN="stedana.com"
 
 AGENT_BUNDLE_DIR="/private/tmp/epm-agent-bundle"
 BUILD_DIR=""

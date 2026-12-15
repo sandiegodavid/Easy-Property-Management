@@ -513,7 +513,7 @@ def mint_local_step_up_grant(
         request_hash=resolved_hash,
         nonce_hash=digest(resolved_challenge),
         managed=ManagedObservation(
-            managed_session_id=str(row["managed_session_id"]),
+            managed_session_id=str(uuid4()),
             revision=1,
             issuer=ctx.binding.issuer,
             subject=ctx.binding.subject,

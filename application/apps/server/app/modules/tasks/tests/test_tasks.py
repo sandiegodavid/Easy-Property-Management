@@ -19,6 +19,7 @@ from app.modules.tasks.application.service import TaskError, TaskService
 from app.modules.tasks.application.mutations import TaskMutationCommand, TaskMutationService
 from app.modules.tasks.application.waiting import WaitingError
 from app.modules.tasks.domain.models import Task, TaskReminder, dismiss
+from app.modules.tasks.infrastructure.schema_validation import validate_task_all_data
 from app.modules.tasks.infrastructure.transaction_operations import SQLiteTaskTransactionOperations
 from app.modules.tasks.infrastructure.unit_of_work import SQLiteTaskUnitOfWork
 from app.modules.workspace.application.service import WorkspaceService
@@ -644,3 +645,5 @@ class TaskTests(unittest.TestCase):
             )
         )
         self.assertIsNotNone(deleted["task"]["deletedAtUtc"])
+        with self.tasks.unit_of_work.engine.connect() as connection:
+            validate_task_all_data(connection)

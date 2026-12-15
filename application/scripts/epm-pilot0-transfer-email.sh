@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Interactive wizard for transferring an existing Pilot 0 Operator workspace on
-# epm-h02-host (epmdemo.xyz) from one Gmail (e.g. an onboarding/import Gmail)
+# epm-h02-host (stedana.com) from one Gmail (e.g. an onboarding/import Gmail)
 # to the real user's Gmail, preserving all business data and workspace IDs.
 #
 # Everything above the "STAGES" marker is the shared wizard library.
@@ -128,7 +128,7 @@ TOTAL_STAGES=6
 DEFAULT_PROJECT="project-47b72bb7-ba90-42c9-910"
 DEFAULT_ZONE="us-west1-b"
 DEFAULT_INSTANCE="epm-h02-host"
-DEFAULT_BASE_DOMAIN="epmdemo.xyz"
+DEFAULT_BASE_DOMAIN="stedana.com"
 
 die() { printf '\nStopped: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "Required command missing: $1"; }
@@ -432,7 +432,7 @@ main() {
     cat <<'USAGE'
 Usage: bash application/scripts/epm-pilot0-transfer-email.sh
 Interactive wizard for transferring an existing Pilot 0 Operator workspace on
-epm-h02-host (epmdemo.xyz) to a new Google email while preserving business data.
+epm-h02-host (stedana.com) to a new Google email while preserving business data.
 USAGE
     return
   fi

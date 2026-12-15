@@ -488,8 +488,12 @@ def ordinary_related_command_state(connection, binding, source_id, payload):
     state = binding.related_state(connection, kind, payload[field])
     if state is None or state["source_id"] != source_id or state.get("terminal_at") is not None:
         return "source_unavailable"
-    allowed = {"appointment": "scheduled", "reminder": "pending", "occupancy": "valid"}
-    if kind in allowed and state["status"] != allowed[kind]:
+    allowed = {
+        "appointment": {"scheduled"},
+        "reminder": {"pending", "acknowledged"} if binding.action == "dismiss" else {"pending"},
+        "occupancy": {"valid"},
+    }
+    if kind in allowed and state["status"] not in allowed[kind]:
         return "source_unavailable"
     if kind == "occupancy" and state["source_kind"] != "manual":
         return "source_unavailable"

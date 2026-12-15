@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import text
 
 APPLICATION_DIR = Path(__file__).resolve().parents[2]
@@ -18,8 +19,14 @@ LOCAL_TEST_DIR = APPLICATION_DIR / "deploy/hosted-mvp/local-test"
 if str(LOCAL_TEST_DIR) not in sys.path:
     sys.path.insert(0, str(LOCAL_TEST_DIR))
 
-from app.modules.hosted_access.application.identity_evidence import IdentityBinding  # noqa: E402
-from app.modules.hosted_access.infrastructure.handoff_signing import IdentitySigner  # noqa: E402
+from app.modules.hosted_access.application.identity_evidence import (  # noqa: E402
+    IdentityBinding,
+    RecentAuthGrant,
+)
+from app.modules.hosted_access.infrastructure.handoff_signing import (  # noqa: E402
+    IdentitySigner,
+    verify_evidence,
+)
 from app.modules.hosted_access.infrastructure.maintenance_notice import (  # noqa: E402
     is_maintenance_in_progress,
     read_maintenance_notice,
@@ -433,9 +440,8 @@ def test_local_recovery_service_capture_overrides_and_step_up(tmp_path: Path):
             issuer=common.REALM_ALIAS,
             subject=common.OPERATOR_SUBJECT,
         )
-        central_signer = IdentitySigner(
-            local_recovery.LOCAL_CENTRAL_KEY_ID, Ed25519PrivateKey.generate()
-        )
+        central_key = Ed25519PrivateKey.generate()
+        central_signer = IdentitySigner(local_recovery.LOCAL_CENTRAL_KEY_ID, central_key)
         ctx = local_recovery.StepUpContext(
             access_engine=acc_engine,
             rec_engine=rec_engine,
@@ -455,9 +461,18 @@ def test_local_recovery_service_capture_overrides_and_step_up(tmp_path: Path):
         # Step-up grant signing resolving request_hash from main.source_recent_challenges
         stored_challenge_id = str(uuid4())
         with immediate_transaction(acc_engine) as conn:
-            sid = conn.execute(
-                text("SELECT session_id FROM access_sessions WHERE revoked_at IS NULL LIMIT 1")
-            ).scalar_one()
+            session_row = (
+                conn.execute(
+                    text(
+                        "SELECT session_id, managed_session_id FROM access_sessions "
+                        "WHERE revoked_at IS NULL LIMIT 1"
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            sid = str(session_row["session_id"])
+            existing_managed_sid = str(session_row["managed_session_id"])
             conn.execute(
                 text(
                     "INSERT INTO main.source_recent_challenges "
@@ -466,7 +481,7 @@ def test_local_recovery_service_capture_overrides_and_step_up(tmp_path: Path):
                 ),
                 {
                     "cid": stored_challenge_id,
-                    "sid": str(sid),
+                    "sid": sid,
                     "rhash": "b" * 64,
                     "now": now,
                     "exp": now + 300_000,
@@ -480,6 +495,16 @@ def test_local_recovery_service_capture_overrides_and_step_up(tmp_path: Path):
         )
         assert len(grant_from_db) >= MIN_GRANT_LEN
         assert resolved_from_db == stored_challenge_id
+        verified = verify_evidence(
+            SecretStr(grant_from_db),
+            RecentAuthGrant,
+            lambda *_args: central_key.public_key(),
+            now=local_recovery.now_ms(),
+        )
+        assert verified.operation_id == stored_challenge_id
+        assert verified.session_id == sid
+        assert verified.request_hash == "b" * 64
+        assert verified.managed.managed_session_id != existing_managed_sid
     finally:
         rec_engine.dispose()
         acc_engine.dispose()

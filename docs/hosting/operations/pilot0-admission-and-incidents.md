@@ -1,7 +1,7 @@
 # Pilot 0 Admission, Capacity Review, Incident Triage & Retirement
 
 **Owner:** `DC Technology` (`dctech92130@gmail.com`)  
-**Scope:** Manual Operator admission, capacity checks, safe retry/seed failure handling, alert triage, runtime repair, audited break-glass, and 7-day workspace retirement on `epm-h02-host` (`epmdemo.xyz`).  
+**Scope:** Manual Operator admission, capacity checks, safe retry/seed failure handling, alert triage, runtime repair, audited break-glass, and 7-day workspace retirement on `epm-h02-host` (`stedana.com`).  
 **Worksheet:** [PILOT_0_COST_AND_OPS_WORKSHEET.md](../qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md)
 
 ---
@@ -46,7 +46,7 @@ Record start time, actor, and elapsed Admin minutes in [PILOT_0_COST_AND_OPS_WOR
 <summary><strong>Manual admission steps (Steps 1–4)</strong> — expand to run step by step without the wizard</summary>
 
 ### Step 1 — Create Assignment in Admin-lite
-1. Sign in to `https://admin.epmdemo.xyz/` with Google + TOTP MFA.
+1. Sign in to `https://admin.stedana.com/` with Google + TOTP MFA.
 2. Create the operator assignment with exact email, canonical `workspace_slug`, pinned Free 50 MB allowance, and the latest registered qualified Operator release shown in Admin-lite (see [README.md](README.md#live-pilot-0-host-inventory--constants) for the distinction between the running image and the qualified admission catalog). Choose **Empty workspace (default)** for real operators or **Synthetic sample portfolio** for demos (pinned seed `synthetic-demo-v1:e7e28d2fb84d7c9ec8a7309061b7d191b51d08e783f3d50bc837e9ec6f34e8c5`).
 3. Confirm the operator appears in Admin-lite as **Pending**.
 
@@ -280,10 +280,10 @@ export WORKSPACE_SLUG="<workspace_slug>"
 
    If the row is absent or not `healthy`, do not treat the local `RUN_ONCE: True` snapshot as proof that Admin received the report. Check for `Best-effort protection summary relay unavailable` or `backup_proxy_unavailable` in the Operator logs; the relay warning means Admin's projection may be stale.
 
-3. **Check public HTTPS ingress.** Expect `HTTP/2 303` and a `location` beginning `https://login.epmdemo.xyz/auth/start`:
+3. **Check public HTTPS ingress.** Expect `HTTP/2 303` and a `location` beginning `https://login.stedana.com/auth/start`:
 
    ```bash
-   curl -sS -D - -o /dev/null "https://$WORKSPACE_SLUG.epmdemo.xyz/auth/start" | grep -i -E 'HTTP/|location:'
+   curl -sS -D - -o /dev/null "https://$WORKSPACE_SLUG.stedana.com/auth/start" | grep -i -E 'HTTP/|location:'
    ```
 
 A `502` is a failed ingress check. Inspect the newest gateway error and Operator logs:
@@ -324,7 +324,7 @@ For example, Caddy's `connect: connection refused` to the Operator address on po
    sudo /opt/epm/host-agent/bin/python -B /opt/epm/pilot0/launch_operator.py "$OPERATOR_ID"
    sudo systemctl restart epm-h03-identity.service && sleep 20
    ```
-4. Have the operator open a fresh tab to `https://$WORKSPACE_SLUG.epmdemo.xyz/`, complete **Continue with Google**, and confirm Admin-lite reports **Active** and **Healthy** (or **Unchanged**).
+4. Have the operator open a fresh tab to `https://$WORKSPACE_SLUG.stedana.com/`, complete **Continue with Google**, and confirm Admin-lite reports **Active** and **Healthy** (or **Unchanged**).
 
 </details>
 

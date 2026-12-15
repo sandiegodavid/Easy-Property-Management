@@ -134,7 +134,7 @@ def test_selected_inputs_pin_confirmed_realm_callbacks_and_no_provider_acceptanc
     value = setup()
     assert value.realm.project_id == "project-47b72bb7-ba90-42c9-910"
     assert value.realm.tenant_id is None
-    assert value.origins.central == "https://login.epmdemo.xyz"
+    assert value.origins.central == "https://login.stedana.com"
     assert (value.deployment_sends_per_day, value.provider_sends_per_day) == (90, 100)
     assert value.configuration_state == "verified"
     assert value.provider_config_sha256 is not None
@@ -176,14 +176,14 @@ def test_provider_input_denials(changes):
 @pytest.mark.parametrize(
     "changes",
     [
-        {"central": "https://login.epmdemo.xyz/"},
-        {"admin": "https://login.epmdemo.xyz"},
-        {"central": "http://login.epmdemo.xyz"},
-        {"central": "https://*.epmdemo.xyz"},
-        {"central": "https://LOGIN.epmdemo.xyz"},
-        {"central": "https://login.epmdemo.xyz:443"},
+        {"central": "https://login.stedana.com/"},
+        {"admin": "https://login.stedana.com"},
+        {"central": "http://login.stedana.com"},
+        {"central": "https://*.stedana.com"},
+        {"central": "https://LOGIN.stedana.com"},
+        {"central": "https://login.stedana.com:443"},
         {"google_callback": "https://evil.invalid/__/auth/handler"},
-        {"email_callback": "https://login.epmdemo.xyz/auth/complete?token=secret"},
+        {"email_callback": "https://login.stedana.com/auth/complete?token=secret"},
     ],
 )
 def test_exact_origin_and_callback_denials(changes):

@@ -321,6 +321,7 @@ export class RecoveryController {
   }
   private async requireLease() {
     if (!hostedMode()) return;
+    if (this.leaseRequest) await this.leaseRequest;
     if (!this.leaseToken && !this.snapshot.record && this.snapshot.editAuthority !== "required")
       await this.claimEditing();
     if (!this.leaseToken || Date.now() >= this.leaseExpires) {
@@ -389,6 +390,7 @@ export class RecoveryController {
       void this.scope.client.cancelQueries({ queryKey, exact: true });
       this.scope.client.setQueryData(queryKey, record);
     }
+    void this.scope.client.invalidateQueries({ queryKey: this.scope.key("recovery-list") });
     this.publish({ record });
   }
   edit(payload: Record<string, unknown>, delay = 500) {

@@ -219,7 +219,7 @@ Startup validation is split into two tiers (see [Module-Scoped Integrity & Suppo
 
 1. **Preserve state and diagnose first:**
    - Capture or verify a fresh off-host backup before making changes (`/opt/epm/pilot0/operator_backup_runner.py --slug <slug> --force` for Operators).
-   - For Tier 2 degraded modules on hosted, open **Admin → Operator Detail → Workspace integrity & remediation** (`admin.epmdemo.xyz`) and click **Inspect integrity** to view non-PII findings, `findingDigest`, `backupReady`, and allowlisted suggested actions (requiring fresh TOTP MFA `<= 15 min` and written operator consent per H06 D10 before applying).
+   - For Tier 2 degraded modules on hosted, open **Admin → Operator Detail → Workspace integrity & remediation** (`admin.stedana.com`) and click **Inspect integrity** to view non-PII findings, `findingDigest`, `backupReady`, and allowlisted suggested actions (requiring fresh TOTP MFA `<= 15 min` and written operator consent per H06 D10 before applying).
    - Inspect container logs to get the exact `MigrationSchemaError` / `ProductSchemaError`, and run the read-only diagnostic CLI against the workspace (or a **copied** snapshot) to pinpoint the failing check or row IDs without mutating the store:
      ```bash
      /opt/epm/venv/bin/python -B -m app.platform.diagnose_workspace /path/to/property-management.sqlite

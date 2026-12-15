@@ -156,7 +156,7 @@ initialize_store(HostedStore.ADMIN,path,application_directory=root)
 engine=create_sqlite_engine(path)
 with immediate_transaction(engine) as conn:
     conn.execute(
-        text("INSERT INTO control_meta VALUES (1,:id,'epmdemo.xyz',:url,1,1)"),
+        text("INSERT INTO control_meta VALUES (1,:id,'stedana.com',:url,1,1)"),
         {"id": sys.argv[1], "url": sys.argv[2]},
     )
 engine.dispose()
@@ -279,8 +279,8 @@ def activate(runtime):
         tunnel_cfg = tunnel_config(snapshot, runtime.inputs.tunnel, shared=shared.manifest)
     assert tunnel_cfg["ingress"][-1] == {"service": "http_status:403"}
     assert {row["hostname"] for row in tunnel_cfg["ingress"][:-1]} == {
-        "admin.epmdemo.xyz",
-        "login.epmdemo.xyz",
+        "admin.stedana.com",
+        "login.stedana.com",
     }
     for op in pilot0_operators():
         gw = f"10.248.{op['slot']}.1"

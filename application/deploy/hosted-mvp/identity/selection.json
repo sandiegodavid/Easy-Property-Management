@@ -11,10 +11,10 @@
     "audience": "project-47b72bb7-ba90-42c9-910"
   },
   "origins": {
-    "central": "https://login.epmdemo.xyz",
-    "admin": "https://admin.epmdemo.xyz",
-    "google_callback": "https://login.epmdemo.xyz/__/auth/handler",
-    "email_callback": "https://login.epmdemo.xyz/auth/email/continue"
+    "central": "https://login.stedana.com",
+    "admin": "https://admin.stedana.com",
+    "google_callback": "https://login.stedana.com/__/auth/handler",
+    "email_callback": "https://login.stedana.com/auth/email/continue"
   },
   "firebase_web": {
     "version": "13.3.0",
@@ -25,7 +25,7 @@
     "sha256": "1cb353371ad14c3233a2ddf86c85b665341123b6c5df73b3cb84e7def45397dc"
   },
   "provider_config_ref": "identity-provider-epmdemo-v1",
-  "provider_config_sha256": "5d93ef82356ea1670aacec0e7f51f35b43912e2cee57ba2f10271f962220debe",
+  "provider_config_sha256": "13ea57f0457094c6a0fe8439bfd1eaf592d2536795e24f1ecff0e4df51682531",
   "central_signing_key_ref": "identity-central-ed25519-v1",
   "source_signing_key_registry_ref": "identity-source-ed25519-registry-v1",
   "rate_key_ref": "identity-rate-hmac-v1",

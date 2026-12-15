@@ -205,9 +205,12 @@ def _validate_reminder_mutation_audit(connection, context, events, validators):
             raise ValueError("Invalid reminder creation.")
     else:
         previous = _reminder(loads(event["before_snapshot"]))
+        allowed_previous = (
+            {"pending", "acknowledged"} if command.action == "dismiss" else {"pending"}
+        )
         if (
             previous.id != command.reminder_id
-            or previous.status != "pending"
+            or previous.status not in allowed_previous
             or event["action"] != "status_changed"
         ):
             raise ValueError("Invalid reminder transition.")

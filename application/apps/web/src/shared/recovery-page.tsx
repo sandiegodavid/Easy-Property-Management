@@ -26,6 +26,16 @@ function resumeUrl(record: components["schemas"]["RecoveryMetadata"]): string {
     : `${workflowUrl(record.formKey, record.sourceId ?? undefined)}&resume=${record.id}`;
 }
 
+export async function fetchRecoveryPage(signal?: AbortSignal, cursor?: string) {
+  const result = await api.GET("/api/operator/recovery", {
+    signal,
+    params: { query: { limit: 50, cursor } },
+  });
+  if (!result.data)
+    throw new Error(normalizeApiError(result.response.status, result.error).message);
+  return result.data;
+}
+
 // Bounded metadata only. Feature editors load their own allowlisted payloads.
 export function RecoveryPage() {
   const { scope } = useWorkspace();
@@ -35,15 +45,7 @@ export function RecoveryPage() {
   const [pending, setPending] = useState(false);
   const records = useQuery({
     queryKey: scope.key("recovery-list", cursor),
-    queryFn: async ({ signal }) => {
-      const result = await api.GET("/api/operator/recovery", {
-        signal,
-        params: { query: { limit: 50, cursor } },
-      });
-      if (!result.data)
-        throw new Error(normalizeApiError(result.response.status, result.error).message);
-      return result.data;
-    },
+    queryFn: ({ signal }) => fetchRecoveryPage(signal, cursor),
   });
   async function changeRecord(record: components["schemas"]["RecoveryMetadata"], discard = false) {
     const { id } = record;

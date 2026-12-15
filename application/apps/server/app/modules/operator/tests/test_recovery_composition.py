@@ -1169,3 +1169,68 @@ def complete_maintenance_payload(action, payload, *, appointment, cost):
             occurredAtUtc=datetime.now(UTC).isoformat(),
             summary="Progress",
         )
+
+
+def test_acknowledged_task_reminder_allows_dismiss_recovery_and_rejects_acknowledge(ready):
+    context, support, tasks, mutations, _, _ = ready
+    task = tasks.create({"title": "Acknowledged reminder recovery"})
+    reminder = tasks.add_reminder(task.id, "2026-12-15T12:00:00+00:00")
+    acked = mutations.mutate(
+        TaskMutationCommand(
+            task.id, "acknowledge", 1, str(uuid4()), reminder_id=reminder.id, confirmed=True
+        )
+    )
+    revision = acked["task"]["revision"]
+
+    with pytest.raises(OperatorConflict):
+        support.save_recovery(
+            str(uuid4()),
+            form_key="task.reminder.acknowledge",
+            schema_version=1,
+            payload={"reminderId": reminder.id, "confirmed": True},
+            expected_revision=0,
+            idempotency_key=str(uuid4()),
+            source_kind="task",
+            source_id=task.id,
+            base_source_revision=str(revision),
+        )
+
+    saved = support.save_recovery(
+        str(uuid4()),
+        form_key="task.reminder.dismiss",
+        schema_version=1,
+        payload={"reminderId": reminder.id, "confirmed": True},
+        expected_revision=0,
+        idempotency_key=str(uuid4()),
+        source_kind="task",
+        source_id=task.id,
+        base_source_revision=str(revision),
+    )
+    assert saved["reuseState"] == "available"
+
+    dismissed = mutations.mutate(
+        TaskMutationCommand(
+            task.id,
+            "dismiss",
+            revision,
+            str(uuid4()),
+            reminder_id=reminder.id,
+            confirmed=True,
+        )
+    )
+    assert dismissed["reminder"]["status"] == "dismissed"
+
+    with pytest.raises(OperatorConflict):
+        support.save_recovery(
+            str(uuid4()),
+            form_key="task.reminder.dismiss",
+            schema_version=1,
+            payload={"reminderId": reminder.id, "confirmed": True},
+            expected_revision=0,
+            idempotency_key=str(uuid4()),
+            source_kind="task",
+            source_id=task.id,
+            base_source_revision=str(dismissed["task"]["revision"]),
+        )
+
+    validate_latest_schema(context.workspace.paths.database)

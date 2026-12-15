@@ -1,6 +1,6 @@
 # Hosted MVP Operations & Deployment Handbook
 
-This directory is the runbook for provisioning, deploying, monitoring and recovering the Pilot 0 environment (`epm-h02-host` / `epmdemo.xyz`).
+This directory is the runbook for provisioning, deploying, monitoring and recovering the Pilot 0 environment (`epm-h02-host` / `stedana.com`).
 
 ## Handbook Index
 
@@ -35,7 +35,7 @@ export OWNER_NAME="DC Technology"
 | **VM & OS** | `epm-h02-host` (ID `6955052781247608210`), `e2-standard-2` (2 vCPU / 8 GiB RAM), `us-west1-b`, Ubuntu 24.04 AMD64 (`7.0.0-1017-gcp`), Docker `29.9.3`, Python `3.14.10` (`/opt/epm/python/bin/python3`), Caddy `2.11.9`, `cloudflared` `2026.10.7`, Ops Agent `2.73.0~ubuntu24.04` |
 | **Disks & Data Mount** | 20 GiB boot + 50 GiB `epm-h02-host-data` (`epm-h02-data`, auto-delete `false`), mounted at `/srv/epm/data` (`ext4`, `rw,prjquota,nodev,nosuid,noexec`, UUID `8d2fd2e0-274b-4535-90d5-da78aa6bd9b6`) |
 | **Network & SSH** | VPC `epm-h02-network` / subnet `epm-h02-subnet` (`10.80.0.0/24`); IAP-only TCP/22 (`35.235.240.0/20`) — always pass `--tunnel-through-iap` |
-| **Domain & Cloudflare Tunnel** | `epmdemo.xyz` (`admin.epmdemo.xyz`, `login.epmdemo.xyz`, `<slug>.epmdemo.xyz`); Tunnel `epm-h02-qualification` (`d87e220e-e2a9-48c5-a67b-318255777bce`), `*.epmdemo.xyz` CNAME → `d87e220e-e2a9-48c5-a67b-318255777bce.cfargotunnel.com` |
+| **Domain & Cloudflare Tunnel** | `stedana.com` (`admin.stedana.com`, `login.stedana.com`, `<slug>.stedana.com`); Tunnel `epm-h02-qualification` (`d87e220e-e2a9-48c5-a67b-318255777bce`), `*.stedana.com` CNAME → `d87e220e-e2a9-48c5-a67b-318255777bce.cfargotunnel.com` |
 | **Deployment & Host IDs** | Host ID `5a245678-b983-49d3-ab57-818b6c6bdc67` · Deployment ID `b77f7c7e-c89c-4d44-b337-e8d4f13ee46f` · Realm alias `identity-epmdemo-v1` |
 | **Cloud KMS** | Keyring `epm-h05-recovery` (`us-west1`), keys `operator-workspace-kek` and `admin-control-kek` (90-day rotation) |
 | **Cloudflare R2 & Secrets** | Bucket `epm-hosted-recovery` (WNAM, account `af47b25f59f829ac1fea7ceee6b2a6e3`), token `epm-h05-backup-proxy`, GCP Secret `epm-h05-r2-credentials`; Tunnel secret `epm-tunnel-d87e220e-e2a9-48c5-a67b-318255777bce` |

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Interactive wizard for adding a Pilot 0 Operator on epm-h02-host (epmdemo.xyz),
+# Interactive wizard for adding a Pilot 0 Operator on epm-h02-host (stedana.com),
 # following docs/hosting/operations/pilot0-admission-and-incidents.md.
 #
 # Everything above the "STAGES" marker is the shared wizard library.
@@ -126,7 +126,7 @@ TOTAL_STAGES=8
 DEFAULT_PROJECT="project-47b72bb7-ba90-42c9-910"
 DEFAULT_ZONE="us-west1-b"
 DEFAULT_INSTANCE="epm-h02-host"
-DEFAULT_BASE_DOMAIN="epmdemo.xyz"
+DEFAULT_BASE_DOMAIN="stedana.com"
 DEFAULT_DEPLOYMENT_ID="b77f7c7e-c89c-4d44-b337-e8d4f13ee46f"
 DEFAULT_KMS_KEY="projects/project-47b72bb7-ba90-42c9-910/locations/us-west1/keyRings/epm-h05-recovery/cryptoKeys/operator-workspace-kek"
 DEMO_DATASET_SHA256="e7e28d2fb84d7c9ec8a7309061b7d191b51d08e783f3d50bc837e9ec6f34e8c5"
@@ -628,7 +628,7 @@ main() {
   if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
     cat <<'USAGE'
 Usage: bash application/scripts/epm-pilot0-add-operator.sh
-Interactive wizard for adding a Pilot 0 Operator on epm-h02-host (epmdemo.xyz),
+Interactive wizard for adding a Pilot 0 Operator on epm-h02-host (stedana.com),
 following docs/hosting/operations/pilot0-admission-and-incidents.md.
 USAGE
     return

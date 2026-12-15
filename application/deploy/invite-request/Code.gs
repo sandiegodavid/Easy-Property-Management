@@ -46,7 +46,7 @@ function createInviteRequestForm() {
   form
     .addTextItem()
     .setTitle("Preferred workspace slug (optional)")
-    .setHelpText("Becomes https://<slug>.epmdemo.xyz if available.")
+    .setHelpText("Becomes https://<slug>.stedana.com if available.")
     .setValidation(slugValidation)
     .setRequired(false);
 

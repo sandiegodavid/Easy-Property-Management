@@ -85,7 +85,7 @@ gcloud beta monitoring channels create \
 gcloud monitoring uptime create epm-pilot0-host-heartbeat \
   --project="$PROJECT_ID" \
   --resource-type=uptime-url \
-  --resource-labels="host=epmdemo.xyz,project_id=$PROJECT_ID" \
+  --resource-labels="host=stedana.com,project_id=$PROJECT_ID" \
   --protocol=https --path=/ --period=5 --timeout=10
 
 # 3. $250/mo before-credit Billing Budget (live ID: 7b2ec8a9-1f99-4e31-a74b-040623e8d33a)

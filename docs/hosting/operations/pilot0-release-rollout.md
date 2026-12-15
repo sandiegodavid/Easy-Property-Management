@@ -158,7 +158,7 @@ canary browser session. Protect its Playwright state file with mode `0600`,
 keep it outside the repo, and delete it when checks finish.
 
 ```bash
-EPM_SMOKE_BASE_URL=https://demo-a.epmdemo.xyz \
+EPM_SMOKE_BASE_URL=https://demo-a.stedana.com \
 EPM_SMOKE_STORAGE_STATE=/private/path/to/canary-state.json \
 npm run test:smoke
 ```

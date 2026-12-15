@@ -27,7 +27,7 @@ import {
   contextPath,
 } from "./destinations";
 import { PreferencesProvider, PreferenceSettings, usePreferences } from "./preferences";
-import { RecoveryPage } from "../shared/recovery-page";
+import { fetchRecoveryPage, RecoveryPage } from "../shared/recovery-page";
 import { Directory, ContextOverview, ContextNavigator } from "../shared/context-reads";
 import { PortfolioCommand, PortfolioRecord, PropertyCreateButton } from "../workflows/portfolio";
 import {
@@ -566,10 +566,8 @@ function Layout() {
     enabled: scope.canWrite,
     retry: false,
     staleTime: 30_000,
-    queryFn: async ({ signal }) => {
-      const response = await api.GET("/api/operator/recovery", { signal });
-      return response.data?.items?.length ?? 0;
-    },
+    queryFn: ({ signal }) => fetchRecoveryPage(signal, undefined),
+    select: (data) => data.matchingTotal,
   });
   const unfinishedCount = recoverySummary.data ?? 0;
   return (
@@ -643,7 +641,10 @@ function Layout() {
           <Link to="/settings/recovery">
             Unfinished forms
             {unfinishedCount > 0 && (
-              <span className="record-pill" aria-label={`${unfinishedCount} unfinished forms`}>
+              <span
+                className="record-pill"
+                aria-label={`${unfinishedCount} unfinished ${unfinishedCount === 1 ? "form" : "forms"}`}
+              >
                 {unfinishedCount}
               </span>
             )}

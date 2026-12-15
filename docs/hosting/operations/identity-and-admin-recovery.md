@@ -1,6 +1,6 @@
 # Managed Identity Operations & Admin Account/Control Recovery
 
-This guide covers managed identity operations (`admin.epmdemo.xyz`, `login.epmdemo.xyz`), Google OAuth allowlist & mail-quota management, provider outage handling, offline Admin principal recovery (`admin_bootstrap`), and Admin control-plane recovery.
+This guide covers managed identity operations (`admin.stedana.com`, `login.stedana.com`), Google OAuth allowlist & mail-quota management, provider outage handling, offline Admin principal recovery (`admin_bootstrap`), and Admin control-plane recovery.
 
 ---
 
@@ -13,7 +13,7 @@ This guide covers managed identity operations (`admin.epmdemo.xyz`, `login.epmde
 
 ### Email-Link Quota & Re-Pinning `selection.json`
 - **Confirmed provider allowance:** `100 sends/day` (`provider_sends_per_day: 100`); tracked application ceiling: `90 sends / rolling 24h` (`deployment_sends_per_day: 90`); resend cooldown `60s`; per-destination `5/hour`; per-network `20/hour`.
-- In Pilot 0, Operator sign-in uses **Continue with Google** (the email-link send route is omitted on `login.epmdemo.xyz`).
+- In Pilot 0, Operator sign-in uses **Continue with Google** (the email-link send route is omitted on `login.stedana.com`).
 - [Operator sign-in](../design/mvp/operator-sign-in.md) defaults
   `operator_email_link_enabled` to `false` in the protected shared identity
   deployment JSON. Enabling it for a later deployment requires qualified provider
@@ -104,6 +104,6 @@ A configured socket/path or an empty catalog cannot establish protection. Follow
 the [maintenance gate](backup-restore-and-maintenance.md#phase-2--enter-maintenance-drain--capture-pre-update-points).
 
 When `admin.sqlite` is missing or corrupted on boot:
-1. `shared_identity_entry.py` automatically falls back to `create_admin_recovery_app()` on `admin.epmdemo.xyz` (authenticating strictly against `/run/epm/admin-recovery-authority.json` + Google + TOTP MFA + live Firebase revocation) and returns `503 {"code":"admin_recovery_mode_active"}` on `login.epmdemo.xyz`.
-2. Sign in to `https://admin.epmdemo.xyz/`, open **Control recovery**, click **Reconstruct catalog** if `admin-recovery.sqlite` was also rebuilt, select a verified control point, click **Preview control restore**, complete bootstrap MFA step-up, click **Confirm control restore**, verify the restored registry, and click **Accept control restore**.
+1. `shared_identity_entry.py` automatically falls back to `create_admin_recovery_app()` on `admin.stedana.com` (authenticating strictly against `/run/epm/admin-recovery-authority.json` + Google + TOTP MFA + live Firebase revocation) and returns `503 {"code":"admin_recovery_mode_active"}` on `login.stedana.com`.
+2. Sign in to `https://admin.stedana.com/`, open **Control recovery**, click **Reconstruct catalog** if `admin-recovery.sqlite` was also rebuilt, select a verified control point, click **Preview control restore**, complete bootstrap MFA step-up, click **Confirm control restore**, verify the restored registry, and click **Accept control restore**.
 3. For whole-host replacement where the entire host was lost, see [backup-restore-and-maintenance.md](backup-restore-and-maintenance.md#4-whole-host-control-loss-reconstruction-cli).

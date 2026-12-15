@@ -302,7 +302,7 @@ def observability_plan(
     target: Target,
     *,
     notification_email: str,
-    heartbeat_host: str = "epmdemo.xyz",
+    heartbeat_host: str = "stedana.com",
     billing: tuple[str, str] | None = None,
     monthly_budget_usd: int = 250,
 ) -> dict[str, object]:
