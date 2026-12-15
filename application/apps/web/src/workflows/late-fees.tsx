@@ -276,6 +276,7 @@ function invalidateLateFeeBalances(
     "outstanding-late-fees",
     "outstanding-report-totals",
     "open-fee-payment-targets",
+    "late-fee-assessment-detail",
   ]) {
     void queryClient.invalidateQueries({ queryKey: scope.key(view) });
   }
@@ -2253,7 +2254,6 @@ function AssessedLateFeeRow<T extends AssessmentSummary & Partial<AssessmentList
   const detailQuery = useQuery({
     ...detailOptions,
     enabled: expanded,
-    refetchOnMount: !defaultExpanded,
   });
 
   const detail: AssessmentDetail | undefined = detailQuery.data;

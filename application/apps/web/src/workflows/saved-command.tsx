@@ -1326,7 +1326,11 @@ export function SavedCommand({
           >
             Add reminder
           </Link>
-          <Link className="button-link" to="/tasks?workflow=task.create">
+          <Link
+            className="button-link"
+            to="/tasks?workflow=task.create"
+            state={{ resetCommand: scalar(record(result.data).id, target) || "new" }}
+          >
             Create another task
           </Link>
         </div>
@@ -1339,7 +1343,11 @@ export function SavedCommand({
           >
             Add service
           </Link>
-          <Link className="button-link" to="/providers?workflow=provider.create">
+          <Link
+            className="button-link"
+            to="/providers?workflow=provider.create"
+            state={{ resetCommand: scalar(record(record(result.data).party).id, target) || "new" }}
+          >
             Add another provider
           </Link>
         </div>

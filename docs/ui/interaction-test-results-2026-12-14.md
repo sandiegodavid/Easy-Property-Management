@@ -18,9 +18,9 @@
 
 | ID | Area / Interaction | Scope | Result | Defects / Deviations / Notes |
 | --- | --- | --- | --- | --- |
-| G-01 | Landing, Branding & Sidebar Footer | All | Pass | Stedana logo, 9 tabs, footer links, status block, & **2026-12-15 Retest:** `Unfinished forms` numeric count badge works (`"1 unfinished forms"` minor grammar note) |
-| G-02 | Keyboard Shortcut & Global Search | All | Partial | Shortcuts (`Meta+k`/`Ctrl+k`), 1-char prompt, 8 groups, `Rental unit details` drawer, pagination, archive toggle, Back/Forward pass; initial run `HTTP 409` on `ownersCursor` reload & duplicate drawer `href` params (Batch 3 fix not spot-checked) |
-| G-03 | Auto-Save & Unfinished Forms Recovery | All | Partial | Auto-save, no blocking dialog, Recovery resume, & Discard work on `tenant.create`; **2026-12-15 Regression (`G-03-D1`):** `Save and close` on `task.reminder.add` crashes `/settings/recovery` redirect with `TypeError` (`reading 'some'`), and `Discard changes` navigates away without deleting `ea07be73` |
+| G-01 | Landing, Branding & Sidebar Footer | All | Pass | Stedana logo, 9 tabs, footer links, status block, & **2026-12-15 Spot-Check 2:** `Unfinished forms` numeric count badge & singular `"1 unfinished form"` label pass |
+| G-02 | Keyboard Shortcut & Global Search | All | Pass | **2026-12-15 Spot-Check 2 (`G-02` FIXED):** drawer `href` has zero duplicated params; stale `ownersCursor` `409` renders `"Search results changed since this page was loaded. Reset pagination to view the latest matches."` + working `Reset pagination` button |
+| G-03 | Auto-Save & Unfinished Forms Recovery | All | Pass | **2026-12-15 Spot-Check 2 (`G-03-D1` FIXED):** `Save and close` on `task.reminder.add` redirects cleanly to `/settings/recovery` (`0` console errors, `"1 unfinished form"`), and `Discard changes` hits `POST .../discard -> 200 OK` clearing to `0 forms` |
 | G-04 | Theme Persistence | All | Pass | `Use system appearance` default (differs from plan Section 1 `Light`), auto-saves without clicking `Save preferences`, persists `Dark`/`Light` across reload |
 | G-05 | Responsive Narrow Nav & Desktop Overflow | All | Partial | `375x812` `narrow-nav` & 0 horizontal overflow pass; **Deviation:** desktop `<details class="more-destinations">More</details>` hidden at narrow widths (`960`–`768px`) because nav is a vertical sidebar |
 | G-06 | Invalid Route & Capability Fallbacks | All | Pass | All 3 routes return HTTP `404` with `Page unavailable` and working `Return Home`; **2026-12-15 Retest:** `<title>` updated to `Page unavailable · Stedana` |
@@ -37,7 +37,7 @@
 | H-06 | Unpaid Late-Fee Action Rows | All | Partial | `Overdue rent`, `Unpaid late fees`, `Total due`, `Review late fee · ...`, and partial `USD 25` receipt -> live Home balance update + void pass; `View all N late fees` (`#rent-period-late-fees`) untested (no multi-fee period in demo data) |
 | H-07 | Home Inventory Sub-views | All | Pass | All 4 `occupancy` modes (`vacant`/`unknown`/`scheduled`/`opening`), `Show all properties`, `Next inventory page` + `Restart inventory` (tested with `pageSize=2`), `#rental-:spaceId` deep links, and contextual back link (`← Back to Properties` vs `Return Home`) pass |
 | P-01 | Portfolio Status Pills, Filters & Pagination | All | Pass | **2026-12-15 Retest (`P-01-D1..D2` FIXED):** competing pills reset old params & `Find a property` + `Enter` filters cleanly; `<CoveragePreview>`, `About availability`, `Load more properties`, `Next/Previous page`, `View all openings` pass |
-| P-02 | Create Property — Single-Unit & Multi-Suite | All | Partial | Type switching, suites, time zone, `OwnershipFields`, & **2026-12-15 Retest (`P-02-D1` FIXED):** `Create another property` resets form cleanly (`P-02-D2` `>100%` `422` not re-spotchecked) |
+| P-02 | Create Property — Single-Unit & Multi-Suite | All | Pass | **2026-12-15 Spot-Check 2 (`P-02-D1..D2` FIXED):** `Create another property` resets cleanly & `120%` share autosaves `200 OK` with no `422` recovery error |
 | P-03 | Property Workspace Sub-tabs (all 6) | All | Pass | **2026-12-15 Retest (`P-03-D1..D2` FIXED):** `/leases` redirects to `/leasing` (`200`), Property `/money` displays `"Money from must be on or before Money through."` |
 | P-04 | Suites / Units CRUD & Archive Blockers | All | Pass | Add/Edit/Archive/Restore suite, last-active-suite blocker (`Suite 101`), and leased-unit blocker all pass |
 | P-05 | Occupancy & Availability Lifecycle + Scheduled Transitions | All | Pass | `Set occupancy`, `Update`/`Correct`, live `"After saving:..."` preview, latest-only scheduled edit/cancel, lease-owned guard pass; minor label `View rental` vs `Back to property` |
@@ -48,10 +48,10 @@
 | O-02 | Owner Workspace Sub-tabs | All | Pass | Verified **7 tabs** (`overview`, `properties`, `leases`, `money`, `maintenance`, `conversations`, **`details`** — `details` renders `<OwnerDetails>`, does NOT redirect to `overview`); minor: no separate `Ownership history` heading |
 | O-03 | Owner Contacts, Identity Edit & Archive Blocker | All | Pass | Identity edit, `<ContactList>` add/edit/primary-guard (`409`)/make-primary/remove/restore, `<section aria-label="Owner archive status">` (not `<details>`), archived-property current-owner blocker, archive/restore pass |
 | T-01 | Tenant Default Roster, Search & Pagination | All | Pass | Roster (12 seeded + 4 pre-existing), 1-char prompt, `>=2` char (`Ma`), `Include archived tenants`, `Clear filters` pass (total 16 <= 20/page; pagination checked in low-volume sweep) |
-| T-02 | Create Tenant & Duplicate Confirmation | All | Partial | Empty validation, duplicate gate (`Alex Morgan`), creation (`[UI-TEST] Jordan Avery B4`) pass; **Defect (`T-02-D1`):** Official ID validation leaks raw tokens (`official ids 1 · document type`, `official ids 1 · last four`) |
+| T-02 | Create Tenant & Duplicate Confirmation | All | Pass | **2026-12-15 Spot-Check 4 (`T-02-D1` FIXED):** empty alert renders `"Choose or enter display name. / Choose or enter Official ID 1: document type. / Choose or enter Official ID 1: last 4 characters."` (draft discarded) |
 | T-03 | Edit Tenant, Official IDs & Contacts | All | Partial | Name edit, `<ContactList>` add/edit/make-primary/primary-guard (`409`)/archive/restore, profile/Official ID patch, quick links, archived edit-hide pass; minor label (`Preferred contact method id`) & combined `tenant.profile.patch` workflow |
 | T-04 | Tenant Archive Blocker & Restore | All | Pass | Active-lease blocker on `Alex Morgan (Demo)` (disabled submit + link); unlinked `[UI-TEST]` archive/hide/show-archived/restore pass |
-| T-05 | Shared Parties Multi-Role Reuse (`/parties`) | All | Partial | `/parties`->`/tenants`, `GET /api/tenants/:id` zero `404`s, `party.create` + Tenant/Provider designation + shared contact reuse pass; **Defects (`T-05-D1..D2`):** post-submit `party.create` shows wrong `"Back to tenant"` -> `/tenants`; `party.archive` lacks pre-submit role blocker and returns unguarded `409` |
+| T-05 | Shared Parties Multi-Role Reuse (`/parties`) | All | Pass | **2026-12-15 Spot-Check 2–4 (`T-05-D1..D2` & breadcrumb FIXED):** pre-submit breadcrumb on `/parties?workflow=party.create` reads **`← Back to Contacts`** (`/parties`), `party.create` links **`Back to contact details`** -> `/parties?identity=:id`, and `party.archive` disables submit with `"Archive active roles (tenant) before archiving this contact."` |
 | L-01 | Lease Directory, Grouping, Filters & 409 Continuation | All | Pass | Grouping (`Drafts`/`Signed`/`Past & void`), all 5 `status` grids, `spaceId` multi-unit guard, `LeaseNamePicker`, `due=yes`, empty states, `25/page` pagination (`Showing 26-26`), and `/leasing?inspectionWork=yes` pass (`More properties` hidden at `18 < 25` properties) |
 | L-02 | Draft Lease Lifecycle, Signing Readiness & Utilities | All | Pass | Hidden signed-only sections, `endsOn < startsOn`, rent/deposit/interest terms, `utilities` reload persistence, participant add/edit/remove, Official ID/Business blockers, `DraftRentalReview` overlap warning pass |
 | L-03 | Lease Signing, Historical Signing & Start-Date Correction / Void | All | Pass | Signing, `historicalSigning`, `lease.void`, replacement lease, `Voided successors` & **2026-12-15 Retest:** `L-03-D1` **FIXED** (`Suite 102` / `ef3da813` repaired + fresh forward `lease.correct_start_date` `7cc4ad7f` keeps `/api/spaces/:id/status` `200`, `/api/properties/:id` `200`, and voids cleanly) |
@@ -59,37 +59,37 @@
 | L-05 | Renewal Options, Renewal Draft & Deposit Carry-Over | All | Pass | `#lease-renewals`, Add/Edit/Decide/Correct decision, `Create renewal draft`, `Renewal occupancy review`, sign successor, `RenewalMoneyReview`, `RenewalDepositCarryOver` (`USD 1,000.00` carried over) pass |
 | L-06 | Move-Out, Early Termination Cases & Hash Anchors | All | Pass | Hash auto-open (`#move-out`/`#lease-renewals`/`#condition-reports`), Case decline collapse, accept->replacement->withdraw->rescind, `Complete termination`, `Correct move-out`, `LeaseExitRentReview`, `Record early move-out`, `Record lease end` pass |
 | L-07 | Lease Documents & Condition Report Creation | All | Pass | Upload, download, metadata/history, pre/post condition report start/`"Resume…"`/`"View finalized…"`, `/leasing?inspectionWork=yes` pass |
-| L-08 | Inspection Walkthrough, Observations, Corrections & Comparison | All | Partial | Areas/filters/`sessionStorage`, two-tab `409` field conflict, evidence attach/archive, acknowledge, finalize + `timingExceptionReason`, Print/Handoff, corrections + Abandon, comparison review pass; **Defects (`L-08-D1..D2`):** inline edit `"Save or cancel..."` `<aside>` occludes Walkthrough inputs/buttons (`ELEMENT_OCCLUDED`); Acknowledgments prints raw `Primary_tenant` & ISO timestamp |
+| L-08 | Inspection Walkthrough, Observations, Corrections & Comparison | All | Pass | **2026-12-15 Spot-Check 2–3 (`L-08-D1..D2` & checklist FIXED):** `.inspection-unsaved-banner` does not occlude Walkthrough controls, Acknowledgments shows `"Primary tenant"`/`"Co tenant"` + localized timestamps, and `"Before finalizing"` checklist on `bf1378a7` renders `"Primary tenant"`/`"Co tenant"` cleanly |
 | L-09 | Inspection Templates (`/leasing?templates=true`) | All | Pass | Search, `Applies to`, `Include archived`, Create, Duplicate (`&copy=`), Edit, Archive, Restore, `← Back to Leasing`, checklist preview pass |
 | M-01 | `Rent` Tab, Grouped Lists & Payment Lookup | All | Pass | 4 primary tabs + Rent sub-tabs, `?tab=receipts` redirect, 5/page grouping, lookup, filters (`status=voided` disables timeliness), hygiene, `RentScheduleCheck` & **2026-12-15 Retest:** `[UI-TEST] B5 Office Suites` space picker loads `200 OK` (`L-03-D1` resolved) |
 | M-02 | Rent Expectation, Receipts, Adjustments & NSF Return | All | Partial | Unallocated validation, partial/multi-period/overpayment credit (`LeaseRentCredit`), void & replace, NSF return, timeliness review, adjustment create/void, expectation void pass; **Finding (`M-02-D1`):** applying credit to older period (`Nov 1-7`) returns `409` while newer (`Nov 15-21`) returns `201` |
-| M-03 | `Late fees` Tab — Policies, Assessments, Waivers & Combined Receipts | All | Partial | `useAutoLateFeeSync`, `NightlyLateFeeStatus` (unavailable), all 4 formulas/3 bases + void, breakdown, partial waive, assessment void, lease waiver/revoke, multi-fee & combined receipts pass; **Defects (`M-03-D1..D2`):** manual `finance.late_fee_assessment.create` (`"Unsupported Money command"`) & `H-06` `>=2` fee branch unattainable in UI; voided receipt `Fee payments` shows stale `"Applied"` until reload |
+| M-03 | `Late fees` Tab — Policies, Assessments, Waivers & Combined Receipts | All | Partial | **2026-12-15 Spot-Check 3 (`M-03-D2` FIXED):** voiding `USD 1.00` late-fee receipt (`b629edbb`) & returning via **`← Back to Money`** immediately updates BOTH `Remaining balance` (`USD 6.00`) AND `Fee payments` row to **`"Voided"`** without reload (`M-03-D1` UI-design omission for manual assessment remains) |
 | M-04 | `Expenses` Tab, Duplicate Review, Refunds & Replacements | All | Pass | All filters, `leaseId` scope, empty validation, `openExpenseSetup` draft preservation, duplicate review, categoryChangeReason, refund/void/replace (`Void expense` hidden while active refund), upload + `?file=:id` (`FileMetadata`) + archive, task create, void/replace & **2026-12-15 Retest:** unfiltered `finance.expense.create` loads 17 active properties `200 OK` |
 | M-05 | `Deposits` Tab, Account Creation, Receipts & NSF | All | Pass | `DepositQueue` filters/shortcuts, `DepositLeasePicker`, account create, receipt create/overage/void/replace, inline NSF, `DepositTimeline`, `Voided payment history (2)` pass |
-| M-06 | Deposit Settlement Lifecycle, Interest Calculator, Notice/Dispute & Statement | All | Partial | `create`/`create_for_lease`, patch, deduction/source/evidence, `Deduct block approval`, Simple interest calculator + `Clear` + override reason, `approvalFingerprint`, partial/void/replace refunds, Delivery/Notice/Dispute, complete, `DepositStatement`, void/replace pass; **Defect (`M-06-D1`):** `deposit_deduction.delete` leaves error `"This child does not belong..."` instead of redirecting |
-| M-07 | `Scheduled checks` Tab | All | Partial | All filters, create, Home `Upcoming` task + reminder -> `void` dismiss/cancel sync, `deposit` -> `return` -> `replace` lineage, `"Link existing receipt"` pass; **Defect (`M-07-D1`):** `status=scheduled` cards render `"Property name unavailable"` / `"Payer name unavailable"` |
+| M-06 | Deposit Settlement Lifecycle, Interest Calculator, Notice/Dispute & Statement | All | Pass | **2026-12-15 Spot-Check 2 (`M-06-D1` FIXED):** `finance.deposit_deduction.delete` completes cleanly (`"Delete settlement deduction — complete"`, `Deleted: Yes`) |
+| M-07 | `Scheduled checks` Tab | All | Pass | **2026-12-15 Spot-Check 2 (`M-07-D1` FIXED):** `/money?tab=checks&status=scheduled` displays real Property & Payer names |
 | M-08 | `Owner reports` Tab & Verify Modes | All | Pass | Filters, paymentMethod preservation, patch, evidence blocker (`evidenceCount=0`), upload, Create-new vs Explicit-adopt modes (`409` non-replacement guard), reject + archive evidence + correction report pass |
 | M-09 | `Expense categories` Tab | All | Pass | Create (`[UI-TEST] Testing Fees`), `record=category`, patch, archive, restore pass |
-| M-10 | `Reports` Tab & Drill-Downs | All | Partial | MTD Home parity (`USD 25,905.01` / `14,091.75` / `19,920.00`), optgroups, presets/reversed-date validation, `propertyState`/`ownerId`/`leaseId`, `income`/`deposits`/`outstanding` drill-downs, `409` staleness banner (`Restart reporting...`) pass; **Defect (`M-10-D1`):** `View approved refunds awaiting payment` click is a no-op |
+| M-10 | `Reports` Tab & Drill-Downs | All | Pass | **2026-12-15 Spot-Check 2 & 4 (`M-10-D1` & hitbox FIXED):** clicking exact center `(556, 557.390625)` of **`View approved refunds awaiting payment`** navigates directly to `accountView=refund_due` |
 | M-11 | Deposit Carry-Over Restart Regression | All | Pass | Captured backup (`8f176e77...`), restarted `epm-local-operator`, workspace reopened `200 OK` (no `HostedConfigurationError`); `eab30744` & `9482c380` deposit carry-over balances match pre-restart (`USD 1,000.00` out / in); `/settings` shows `Protected`; **2026-12-15 Retest:** `eab30744` loads `200 OK` without incidental `400` |
 | MT-01 | `Issues` Filters, Sorting & Pagination | All | Pass | All 4 statuses checked by default, `propertyId`/`spaceId`/`category`/`priority`/`sortBy`/`search`, `More filters` (`Load more contacts` 51->58), `Clear filters`, `pageSize=25` pass |
 | MT-02 | Report Issue, Status Transitions & Reporter Correction | All | Pass | **2026-12-15 Retest (unblocked):** unfiltered & scoped `maintenance.issue.create` (`200 OK`), `categoryDetail` clear on switch (no `500`), `Show archived identities` + `historicalSelectionReason` on `maintenance.reporter.correct` (`409` non-backdated guard), `/maintenance?record=issue` & `/maintenance/issues/:id`, `Start work`/`Return to open`/`patch`/`resolve`/`reopen`/`cancel` all pass |
-| MT-03 | Quotes, Provider Assignment, Official ID Gate & Avoided Override | All | Pass | **2026-12-15 Retest:** quotes create/withdraw/decline/replace (`409` provider change guard)/file attach, Official ID gate (`Add official ID` link), `avoidOverrideReason` (`409`/confirm), `Assign this quote`, `Reassign provider`, `End assignment` pass |
+| MT-03 | Quotes, Provider Assignment, Official ID Gate & Avoided Override | All | Pass | **2026-12-15 Retest & Spot-Check 3:** quotes create/withdraw/decline/replace (`409` provider change guard)/file attach, Official ID gate (`Add official ID` link), `avoidOverrideReason` (`409`/confirm), `Assign this quote`, `Reassign provider`, `End assignment`, and **`Add another provider`** / **`Create another task`** form resets pass |
 | MT-04 | Appointments, Cost Context, Linked Expenses & Work Journal | All | Pass | **2026-12-15 Retest:** appointments create/reschedule/Home sync/complete/cancel, cost context + variance, BOTH `Link existing expense` & `Record & link new payment` -> void/replace expense -> `"Review replacement link"` transfer, `work_journal` (`provider_report`/`work_completed`/`Correct`/terminal `historicalEntryConfirmed`), follow-up task, `communication.create`, `file.upload`/`link.archive` pass |
-| MT-05 | `Owner concerns` Directory & Lifecycle | All | Partial | Directory filters, date-order guard, duplicate `409` (`Keep as a separate concern`), `patch`/`in_progress`/`open`/`follow_up`, `task_review_required` 2-tab review, `resolved`, `dismissed` + `"Correct dismissed concern context"`, `Link`/`UnlinkConcernConversation`, `file.upload`/`link.archive` pass; **Defects (`MT-05-D1..D5`):** raw `Task review token` input, raw `Resolved/Dismissed at utc` labels, wrong generic template rows in `Review latest concern`, predecessor back-link on replacement, `Back to task` on follow-up receipt |
+| MT-05 | `Owner concerns` Directory & Lifecycle | All | Pass | **2026-12-15 Spot-Check 2 (`MT-05-D1..D5` FIXED):** hidden `Task review token`, humanized `Resolved`/`Dismissed` timestamps, **`← Back to owner concern`** & footer **`Back to owner concern`** links all pass |
 | PR-01 | Provider Directory Filters & Pagination | All | Pass | Search, Preference (`Preferred`/`No preference`/`Avoid`), Category, `More filters (N)` (all fields), `Clear filters`, `Manage provider categories` pass (`25` <= 50/page; pagination checked in low-volume sweep) |
-| PR-02 | Create, Edit, Duplicate Check, Official IDs & Archive/Restore | All | Partial | IdentityPicker, type/preference reason, duplicate gate, Official ID password input + mask/reveal, Follow-ups, `party.archive` restore guard (`"Restore this contact first."`) pass; **Defects (`PR-02-D1..D3`):** `404 GET /api/providers/:id` on `provider.designate`; raw Official ID validation tokens; duplicate `"Preference"` `aria-label` |
-| PR-03 | Provider Categories & Sub-record Lifecycles | All | Partial | Category assign/remove/restore + archived catalog `Restore catalog category`, all 5 child sections CRUD/archive/restore, `Work history` pass; **Defects (`PR-03-D1..D3`):** post-submit `Back to provider` drops `?history=true`; `<History>` oldest-first; `Source name` visible on `"Choose…"` |
+| PR-02 | Create, Edit, Duplicate Check, Official IDs & Archive/Restore | All | Pass | **2026-12-15 Spot-Check 2 & 4 (`PR-02-D1..D3` FIXED):** `provider.designate` makes `0` `404`s; `Provider preference` / `Preference` labels deduplicated; empty `provider.create` alert unwraps `party` -> `"Choose or enter display name. / Choose or enter Official ID 1: ..."` |
+| PR-03 | Provider Categories & Sub-record Lifecycles | All | Pass | **2026-12-15 Spot-Check 2 (`PR-03-D1..D3` FIXED):** `Back to provider` preserves `?history=true`, `<History>` newest-first, `Source name` hidden until `Other` |
 | PR-04 | Provider Categories Catalog | All | Pass | **2026-12-15 Retest (`PR-04-D1` FIXED):** `<History>` renders newest-first above `Created`; create, edit, provider-count links, archive/restore pass |
 | S-01 | Appearance, Home Refresh & 409 Conflict | All | Pass | Appearance/refresh persistence, cross-tab sync, two-tab `409` (`Load current preferences`), and `drop_after_commit` `502` -> `Retry save` (`200` idempotent replay) all pass |
 | S-02 | Navigation Order, Visibility & Restore Defaults | All | Pass | Reorder/hide (`More` menu), `Restore defaults` pass; minor note: 2 `details.more-destinations` in DOM |
 | S-03 | AI Governance (`/settings/ai`) | `[Hosted]` | Pass | Verified static Pilot-disabled notice (`"AI connections are not enabled for the Free pilot. Contact the administrator."`) |
 | S-04 | AI Draft Review (`/ai/review/:id`) | `[Hosted]` | Pass | Verified static Pilot-disabled notice (`"AI review is not enabled for the Free pilot."`) |
 | S-05 | Hosted Plan & Storage Card (`/settings`) | `[Managed Hosted]` | Pass | Baseline (`Free pilot 50.00 MB`, `35%`, `Protected`), `93%` warning + `Degraded`, `Unavailable`, disclosures & refresh pass *(minor note: `<HostedRecovery>` ignores `protectionOverride`)* |
-| S-06 | Hosted Self-Service Recovery (`/settings` & recovery mode) | `[Managed Hosted]` | Fail | **2026-12-15 Retest (`S-06-D1..D7` FIXED):** empty-catalog `200` + `Reconstruct catalog from off-host backup` (`200`, 5 points), incompatible disabled/`incompatible schema`, point-switch clears token, `step_up_invalid` message, `/auth/start` & `/__local__/step-up` & `Start fresh verification` minting pass; **New Blocker (`S-06-D8`):** `Confirm restore` returns `401` (`step_up_invalid`) on `local-test` tokens (`local_recovery.py:516` vs `source_sessions.py:370`), blocking restore + acceptance |
+| S-06 | Hosted Self-Service Recovery (`/settings` & recovery mode) | `[Managed Hosted]` | Pass | **2026-12-15 Spot-Check 4 (`S-06-D1..D10` FIXED):** full E2E backup `d2838bf5` -> canary `208684a5` -> `Confirm restore` (`200`, `incarnation-4`) -> `Sign in` (`200`) -> real DB rollback verified (`0` matches / `404`) -> **`Accept restored workspace`** (`200` -> `✓ Protected`) |
 | P2-TK-01 | Tasks Directory, Quick Add, Timed Deadlines & DST | All | Partial | All-day/timed create, filters (`status`/`priority`/`due`/`followUps`/`TaskRelatedRecord`), DST `2026-03-08 02:30` rejection, lifecycle & delete guard pass; **Deviations:** `TaskSummaryBar` absent on `/tasks`; sole remaining status checkbox disables; `"Waiting cleared at utc"` raw label |
 | P2-TK-02 | Waiting Context & Home `Waiting` Sync | All | Pass | `Set waiting context` <-> Home `Waiting` sync, `Remove follow-up date` (zero `422`), `Clear waiting context` pass; minor labels (`Remove follow-up date` vs `Clear follow up`, `"Follow-up not scheduled."` vs `"Not scheduled"`) |
-| P2-TK-03 | Task Reminders (`#task-reminders`) | All | Partial | `Add task reminder`, `TaskDueReminders` sync, `?reminder=:id`, timezone, `Acknowledge`, `Dismiss` on Scheduled; **2026-12-15 Retest (`P2-TK-03-D1` STILL OPEN):** `Dismiss` button now renders on `Acknowledged` reminders in `History`, **but submit fails with `409 Conflict`**, keeping `Delete task` locked |
+| P2-TK-03 | Task Reminders (`#task-reminders`) | All | Pass | **2026-12-15 Spot-Check 2 (`P2-TK-03-D1` FIXED):** `Dismiss` on `Acknowledged` reminder in `History` returns **`200 OK`** (no `409`), unlocks `Delete`, and deletes task `8eb08461` cleanly |
 | P2-TK-04 | Conversations Draft -> Record -> Correct | All | Pass | Filters, scope banner, fixed empty-form validation (`"message / notes"`), Draft->Edit->Discard (`Confirm discard`), Draft->Record->Correct (preserved timestamp + version links), `Add follow-up task`, `Record owner concern` pass |
 | P2-TK-05 | Retained Sources (`/conversations?intake=true`) | All | Pass | Filters, `Admit message`, `Import file` (0-byte/`#`/`%`/fileless all rejected cleanly), `Mark processed`, `Correct`/`Supersede`/`Dismiss`/`Reopen`, `Record conversation`, `ImportedEvidence`, `RetainedRevision`, `Operation history` pass; minor raw `"Received at utc"` label |
 | P2-FL-01 | File Upload Validation, Recovery Replay & Archive | All | Partial | 0-byte/`#`/`%`/`>180`-byte checks, Expense & Deduction `file.link.archive` + `Back to record`, SHA-256 single-file mismatch reject & exact replay, and ordered-manifest mismatch inline reject & replay pass (`outcome_unknown` not triggered on mismatch because client rejects inline) |
@@ -156,14 +156,16 @@ Updated as each batch completes and is verified against the UI and codebase:
 
 ### G-01 — Landing, Branding & Sidebar Footer
 
-- **Result:** Partial
+- **Result:** Pass (resolved in 2026-12-15 Retest & Spot-Check 2)
 - **URLs:** `http://localhost:18802/` -> `http://localhost:18802/home?horizonDays=7&fromOn=2026-12-01&throughOn=2026-12-14`, `http://localhost:18802/settings/recovery`, `http://localhost:18802/settings`
 - **HTTP Status / Console:** `200 OK`; `0` console errors or uncaught exceptions.
 - **Observed Behavior:**
   - Branding renders `<img class="workspace-brand workspace-brand-light" alt="Stedana">` with document title `Home · Stedana`.
   - Primary navigation (`<nav aria-label="Primary navigation">`) lists 8 tabs (`Home`, `Properties`, `Owners`, `Tenants`, `Leasing`, `Money`, `Maintenance`, `Providers`); `.sidebar-footer` renders `Settings` (`/settings`), `Send feedback` (`target="_blank"`, `rel="noopener noreferrer"`), and `Request invite` (`target="_blank"`, `rel="noopener noreferrer"`), plus `div.sidebar-status[aria-label="Workspace and backup status"]` displaying `"Demo workspace connected."` and `"Backups are managed by the administrator."`.
   - Header banner adds `Workspace security` (`Security`, `Renew sign-in`) and `Search (Ctrl/⌘ K)` / `Unfinished forms`.
-- **Deviations / Reproduction Steps:**
+- **2026-12-15 Retest & Spot-Check Updates (Resolved):**
+  - Clean baseline shows `0` unfinished forms, and `Unfinished forms` displays a numeric badge (`aria-label` singular `"1 unfinished form"` verified in Spot-Check 2 after saving a `task.reminder.add` draft, clearing cleanly back to `0 forms` on discard).
+- **Initial Run Deviations (2026-12-14, Resolved):**
   1. **Pre-existing unfinished forms on baseline & missing numeric badge:**
      - **Steps to Reproduce:** (1) Open `http://localhost:18802/home`. (2) Inspect the `Unfinished forms` link in the header banner. (3) Navigate to `http://localhost:18802/settings/recovery`.
      - **Expected Result:** `0` unfinished forms on clean baseline, or a visible count on `Unfinished forms` when drafts exist.
@@ -172,37 +174,33 @@ Updated as each batch completes and is verified against the UI and codebase:
 
 ### G-02 — Keyboard Shortcut & Global Search (`/search`)
 
-- **Result:** Partial (`HTTP 409` on paginated `ownersCursor` and duplicate drawer query params)
+- **Result:** Pass (`2026-12-15` Spot-Check 2 — both `G-02` defects resolved)
 - **URLs:** `/settings`, `/search`, `/search?q=Alder&includeArchived=false`, `/search?...&sourceType=space&sourceId=cc1013b6-97c7-4563-90c7-cfd168fb32cc#source-detail`, `/owners/3ff306eb-6899-40a8-a45e-9819499a5340/overview`, `/search?q=er&includeArchived=false`, `/search?q=er&includeArchived=true`
-- **HTTP Status / Console:** `200 OK` on normal searches; `1` `HTTP 409 Conflict` on `GET /api/operator/search?q=er&includeArchived=false&group=owners&cursor=...&limit=10`; `0` console errors.
+- **HTTP Status / Console:** `200 OK` on normal searches; expected `HTTP 409 Conflict` when probing stale `ownersCursor`; `0` console errors.
 - **Observed Behavior:**
   - `Meta+k` from `/settings` opened `/search` and focused `Search records`. With focus outside on `/search`, both `Meta+k` and `Control+k` refocused `Search records` and kept `"Alder"`.
   - 1-char `"A"` showed `"Enter at least two characters."` plus scope hint `"Searches names and record details. Message text and file contents are not searched."`.
   - `"Alder"` rendered all 8 groups (`Properties: 1`, `Rental units: 1`, `Owners: 2`, and `0 matches` for `Tenants`, `Leases`, `Conversations`, `Maintenance issues`, `Tasks`).
   - Opening `Whole home` launched `#source-detail` dialog (`Rental unit details`, Status `Active`, Effective local date `2026-12-14`, Occupancy, Leases, Maintenance, Recent property context, `Close`). Opening `Morgan Chen (Demo)` navigated to `/owners/3ff306eb-6899-40a8-a45e-9819499a5340/overview`.
   - Broad `"er"` search populated >10 matches in `Rental units (11)`, `Owners (12)`, `Leases (11)`, `Conversations (11)`, and `Tasks (11)` (`10/page`); `Next owners results` and `First owners results` paginated cleanly. `Include archived records` toggled `includeArchived=true`/`false`. `← Back to Home` and browser Back/Forward preserved queries.
-- **Defects / Reproduction Steps:**
-  1. **Stale `ownersCursor` triggers `HTTP 409` on `/api/operator/search`:**
-     - **Steps to Reproduce:** (1) On `http://localhost:18802/search?q=er&includeArchived=false`, click `Next owners results` (sets `ownersCursor` bound to snapshot `sourceRevision`). (2) Revisit or reload that URL after workspace changes.
-     - **Expected Result:** Search refreshes cleanly or offers an inline pagination reset without a failing 409 loop.
-     - **Actual Result:** `GET /api/operator/search?q=er&includeArchived=false&group=owners&cursor=...&limit=10` returns `HTTP 409 Conflict` (`{"detail":{"code":"[REDACTED]","message":"The workspace or recorded sources changed. Refresh this collection."}}`).
-     - **URL:** `http://localhost:18802/search?q=er&includeArchived=false&ownersCursor=...` | **Console:** `0` errors | **Cleanup:** None required.
-  2. **Open space drawer link `href` duplicates query parameters:**
-     - **Steps to Reproduce:** Open `/search?q=Alder&includeArchived=false` and click `Whole home` to open the `Rental unit details` drawer, then inspect the `Whole home` link `href` in DOM.
-     - **Actual Result:** `href` contains duplicate `sourceType=space&sourceId=...` pairs.
+- **2026-12-15 Spot-Check 2 Verification (Resolved):**
+  1. **Stale `ownersCursor` `409` recovery (`Resolved`):** After bumping `sourceRevision` via temp task `58efc55d-1613-4134-95d7-a00d88bc8229` (deleted afterward -> `404`), loading `/search?q=er&includeArchived=false&ownersCursor=...` returned `HTTP 409 Conflict` and rendered `"Search results changed since this page was loaded. Reset pagination to view the latest matches."` alongside a working **`Reset pagination`** button.
+  2. **Drawer `href` query-parameter deduplication (`Resolved`):** Inspecting the `#source-detail` drawer link on `/search?q=Alder&includeArchived=false` confirmed `href` stayed `/search?q=Alder&includeArchived=false&sourceType=space&sourceId=cc1013b6-97c7-4563-90c7-cfd168fb32cc#source-detail` with zero duplicated `sourceType`/`sourceId` pairs.
 
 ### G-03 — Auto-Save & Unfinished Forms Recovery (`/settings/recovery`)
 
-- **Result:** Partial (Core auto-save, resume, and discard flows passed; header/sidebar badge absent; confirm wording differs from plan)
+- **Result:** Pass (`2026-12-15` Spot-Check 2 — `G-03-D1` resolved; distinct confirm copy noted)
 - **URLs:** `/tenants`, `/tenants?workflow=tenant.create`, `/home`, `/settings/recovery`, `/tenants?workflow=tenant.create&resume=73ad36b0-2862-4782-953f-bcf96429a0f3`
-- **HTTP Status / Console:** `200 OK`; `0` console errors.
+- **HTTP Status / Console:** `200 OK` (including `POST /api/operator/recovery/6cfad05f-3c9a-4071-aca3-ecbb390f7703/discard -> 200 OK`); `0` console errors.
 - **Observed Behavior:**
   - Entering `[UI-TEST] Recovery Draft` in `Create tenant` auto-saved (`"Unfinished form saved · 7:23 PM"`) and rendered the `"Saved form edit authority"` region (`"You can edit this saved form here."`, `"Review saved changes"`).
   - Navigating to `Home` proceeded immediately without any blocking dialog.
   - `/settings/recovery` listed the draft under `Continue editing` (`3 forms` total). Clicking `Continue editing: Create tenant` restored `Display name`, `Add email`, and `Notes` verbatim.
   - Clicking `Discard changes` displayed `"Discard this saved form? This removes unfinished input, not an official record."` (Cancel preserved input; Accept cleared the draft back to `2 forms`).
   - Creating `[UI-TEST] Recovery Draft 2` and clicking `Discard` on `/settings/recovery` displayed `"Discard this create tenant form? A pending submission will be checked and safely closed first. Existing official records will not be deleted."`; accepting removed the draft cleanly (`2 forms` pre-existing baseline remaining).
-- **Deviation:** Sidebar/header `Unfinished forms` link shows no badge count when drafts are added/removed.
+- **2026-12-15 Spot-Check 2 Verification (`G-03-D1` Resolved):**
+  - On `[UI-TEST-R3] Reminder & Recovery Canary` (`8eb08461-6915-42ec-8564-bc3d6802122f`), clicking **`Save and close`** on `task.reminder.add` redirected cleanly to `/settings/recovery` with `0` console errors (no `TypeError`).
+  - Header `Unfinished forms` badge `aria-label` showed `"1 unfinished form"`, and clicking **`Discard changes`** sent `POST /api/operator/recovery/6cfad05f-3c9a-4071-aca3-ecbb390f7703/discard -> 200 OK`, clearing back to `0 forms`.
 
 ### G-04 — Theme Persistence (`/settings`)
 
@@ -335,20 +333,22 @@ Updated as each batch completes and is verified against the UI and codebase:
 
 ### S-06 — Hosted Self-Service Recovery (`/settings` & recovery mode)
 
-- **Result:** Fail (`S-06-D1..D7` **FIXED on 2026-12-15**; **new `S-06-D8` blocker** blocks `Confirm restore` + `Accept restored workspace` on `local-test`)
-- **URLs:** `/settings`, `/auth/start?recent_challenge=...&return_to=%2Fsettings`, `/__local__/step-up?challenge_id=...&return_to=%2Fsettings`
-- **HTTP Status / Console:** `2026-12-15`: `GET /api/hosted/recovery/status` -> `200`, `POST /api/hosted/recovery/reconstruct` -> `200`, `POST /api/hosted/recovery/preview` -> `200`, `GET /__local__/step-up` -> `200` (redirect), `POST /api/hosted/recovery/resume` -> `200`, **`POST /api/hosted/recovery/confirm` -> `401` (`step_up_invalid`)**.
+- **Result:** Pass (`2026-12-15` Spot-Check 4 — `S-06-D1..D10` resolved; full end-to-end backup -> canary -> `Confirm restore` -> `Sign in` -> DB rollback -> `Accept restored workspace` verified)
+- **URLs:** `/settings`, `/auth/start?recent_challenge=...&return_to=%2Fsettings`, `/__local__/step-up?challenge_id=...&return_to=%2Fsettings`, `/tasks`, `/tasks?record=task&id=208684a5-5acf-4707-aa4b-166a9c28bd13`
+- **HTTP Status / Console:** `GET /api/hosted/recovery/status` -> `200`, `POST /api/hosted/recovery/reconstruct` -> `200`, `POST /api/hosted/recovery/preview` -> `200`, `GET /__local__/step-up` -> `200` (redirect), `POST /api/hosted/recovery/resume` -> `200`, `POST /api/hosted/recovery/confirm` -> `200`, `GET /api/hosted/session` -> `200`, `POST /api/hosted/recovery/accept` -> `200`, rolled-back canary `GET /api/tasks/208684a5...` -> expected `404`.
 - **Observed Behavior:** Rendered `Protected` status, compatible/incompatible radio list, `Preview restore` -> `Confirm workspace restore` form (`Confirm restore` disabled at 15 chars, enabled at 16 chars with acknowledgement checked).
-- **2026-12-15 Retest Verification (`S-06` & `S-06-D1..D8`):**
+- **2026-12-15 Retest & Pass 2–4 Verification (`S-06` & `S-06-D1..D10` Resolved):**
   - **`S-06-D5` Fixed (Empty catalog + `Reconstruct catalog from off-host backup`):** With `clearCatalog: true` (`0` points), `GET /api/hosted/recovery/status` returned `200 OK` (`availability_reason: "no_verified_points"`), rendered `Reconstruct catalog from off-host backup`, and clicking it (`POST /api/hosted/recovery/reconstruct -> 200 OK`) imported all 5 manifests cleanly (`1` incompatible + `4` compatible points).
   - **`S-06-D6` Fixed (`eligible: false` point):** Incompatible point `1d9a0731...` rendered with `disabled: true`, `checked: false`, and `"· incompatible schema"` while compatible `c721ad48...` was selected.
-  - **`S-06-D4` & `S-06-D7` Fixed:** Invalid token `dummy-step-up-token-1234` returned `401` with step-up-specific copy `"The verification token is invalid or expired. Start fresh verification and try again."` (no `(signed_out)`), and switching points cleared both checkbox and token input (`hasValue: false`).
-  - **`S-06-D1..D3` Minting Fixed:** `Start fresh verification`, `Open verification page directly` (`/auth/start?recent_challenge=...&return_to=%2Fsettings`), and `GET /__local__/step-up?challenge_id=...&return_to=%2Fsettings` all returned `200 OK`, triggered `POST /api/hosted/recovery/resume -> 200 OK`, showed `"Fresh authentication verified. Review the confirmation checkbox below."`, and auto-populated the token input.
-  - **NEW BLOCKER `S-06-D8` (`Confirm restore` `401 step_up_invalid` on freshly minted `local-test` tokens):**
-    - **Steps to Reproduce:** (1) Capture fresh compatible backup point (`c721ad48...`), create rollback canary `[UI-TEST-S06] Rollback Canary`, preview restore on `c721ad48...`. (2) Obtain freshly minted step-up token via `Start fresh verification`, `/auth/start?recent_challenge=...`, or `/__local__/step-up?challenge_id=...` (tested across challenges `9c743188...`, `d94f9e2e...`, `874e0d53...`). (3) Check confirmation box and click `Confirm restore`.
-    - **Expected Result:** `POST /api/hosted/recovery/confirm` returns `200 OK`, executes restore, switches workspace, and surfaces `Accept restored workspace` (`POST /api/hosted/recovery/accept`).
-    - **Actual Result:** Every attempt failed with `POST /api/hosted/recovery/confirm -> HTTP 401 Unauthorized` (`"The verification token is invalid or expired. Start fresh verification and try again."`). Confirmed root cause by code inspection: `application/deploy/hosted-mvp/local-test/local_recovery.py:516` sets `managed_session_id=str(row["managed_session_id"])` on the minted `RecentAuthGrant`, violating `application/apps/server/app/modules/hosted_access/infrastructure/source_sessions.py:370` (`grant.managed.managed_session_id == row["managed_session_id"]`), so `consume_recent()` rejects every local-test step-up grant and prevents end-to-end restore execution & acceptance.
-    - **Cleanup:** Cancelled `[UI-TEST-S06] Rollback Canary` (`f25381f1...`).
+  - **`S-06-D4` & `S-06-D7` Fixed (`2026-12-15` Pass 1):** Invalid token `dummy-step-up-token-1234` returned `401` with step-up-specific copy `"The verification token is invalid or expired. Start fresh verification and try again."` (no `(signed_out)`), and switching points cleared both checkbox and token input (`hasValue: false`).
+  - **`S-06-D1..D3` Minting Fixed (`2026-12-15` Pass 1):** `Start fresh verification`, `Open verification page directly` (`/auth/start?recent_challenge=...&return_to=%2Fsettings`), and `GET /__local__/step-up?challenge_id=...&return_to=%2Fsettings` all returned `200 OK`, triggered `POST /api/hosted/recovery/resume -> 200 OK`, showed `"Fresh authentication verified. Review the confirmation checkbox below."`, and auto-populated the token input.
+  - **`S-06-D8` & `S-06-D9` Fixed (`2026-12-15` Passes 2–3):** `Confirm restore` (`200 OK`), post-restore `Sign in` -> `Continue to workspace` (`GET /api/hosted/session -> 200`, `GET /api/hosted/recovery/status -> 200`, zero `401` loop), and `Accept restored workspace` (`200 OK`) all succeeded cleanly.
+  - **`S-06-D10` Fixed (`2026-12-15` Pass 4 — Full E2E Rollback Verified):**
+    - Captured fresh backup `d2838bf5-a740-404e-82f2-57b35da1e26e` (`POST /__local__/test/backups/capture` -> `200`, `captured_at: 2026-12-15T22:34:46.224Z`, `verified_at: 2026-12-15T22:34:46.372Z`), then created canary task `[UI-TEST-S06-P4] E2E Rollback Canary` (`208684a5-5acf-4707-aa4b-166a9c28bd13`, `POST /api/tasks -> 201 Created`, `1` match in `/tasks`).
+    - Ran `Preview restore` (`POST /api/hosted/recovery/preview -> 200`, `previewId: 5382d4e6-e085-4c34-893d-8d42bdf38afb`, `stepUpChallengeId: e200abe5-21b9-4ffa-a34e-5353febfe298`), `Start fresh verification`, and `Confirm restore` -> **`POST /api/hosted/recovery/confirm -> 200 OK`** (`operation_id: 307fcab2-2b2d-4e8b-add3-4fae16944693`, `phase: "restored"`).
+    - Reloaded `/settings`, clicked `Sign in` -> `Continue to workspace` -> `Refresh recovery status` / `Check restore status` -> **`GET /api/hosted/session -> 200 OK`**, **`GET /api/hosted/recovery/status -> 200 OK`**, **`GET /api/hosted/recovery/operations/307fcab2... -> 200 OK`** (`phase: "switched"`, `targetBusinessRef: "incarnation-4"`, `newSourceGeneration: 4`, `newAccessEpoch: 4`).
+    - Verified real DB rollback on `/tasks` (both initial & full reload: `0` matches for `E2E Rollback Canary`) and `/tasks?record=task&id=208684a5-5acf-4707-aa4b-166a9c28bd13` (`GET /api/tasks/208684a5... -> 404 Not Found`: `"Current record unavailable: Task was not found."`).
+    - Clicked **`Accept restored workspace`** -> **`POST /api/hosted/recovery/accept -> 200 OK`** (`{"acceptedAt":1797374241142,"operationId":"307fcab2-2b2d-4e8b-add3-4fae16944693","phase":"accepted"}`), returning `/settings` to `✓ Protected` and `"Restored workspace accepted."` *(also noted UI intentionally omits a manual `Capture backup now` button under `"Backups are managed by the administrator."`).*
 - **Original 2026-12-14 Defects *(all resolved in 2026-12-15 retest except `S-06-D8` above)*:**
   1. **`S-06-D1` / `S-06-D2` — Step-up verification popup / `/auth/start` fails to mint grant in `local-test`:**
      - **Steps to Reproduce:** (1) On `/settings`, click `Preview restore`. (2) Click `Start fresh verification`, then navigate directly to `/auth/start?recent_challenge=<id>&return_to=%2Fsettings`.
@@ -455,27 +455,25 @@ Updated as each batch completes and is verified against the UI and codebase:
 
 ### PR-02 — Create, Edit, Duplicate Check, Official IDs & Archive/Restore
 
-- **Result:** Partial / Confirmed Defects (`PR-02-D1..D3`)
+- **Result:** Pass (`2026-12-15` Spot-Checks 2 & 4 — `PR-02-D1..D3` resolved)
 - **URLs:** `/providers?workflow=provider.{create,designate,profile.patch,archive,restore}`, `/providers/68ccf299-458e-482b-8267-59ca28abe29b/details`, `/parties?identity=...`
-- **HTTP Status / Console:** `200`/`201` on CRUD; **`404 GET /api/providers/3ff306eb-6899-40a8-a45e-9819499a5340`** on `provider.designate`; `0` console errors.
+- **HTTP Status / Console:** `200`/`201` on CRUD & `GET /api/parties/...` on `provider.designate` (`0` `404`s); `0` console errors.
 - **Observed Behavior:** `<ProviderIdentityPicker>` reuse + back, `Business`/`Individual`, `Preferred`/`Avoid` conditional `Preference reason`, masked Official ID input/reveal (`Show ID number` / `Hide ID number`), duplicate gate (`Clearwater Plumbing (Demo)`), `Edit provider`, `Follow-ups` (`View provider tasks`/`conversations`, `Record conversation`, `Add task`), and `party.archive` restore guard (`"Restore this contact first."`, disabled button until contact restored) all passed. Kept `[UI-TEST] Apex Repair Co` (`68ccf299-458e-482b-8267-59ca28abe29b`) & `[UI-TEST] Avoided Contractor` (`300a3597-448b-4e3f-9cbc-f47d3ebd316e`, no Official IDs) active for `MT-03`; archived `[UI-TEST] Temp Archive Provider` (`5f060d1f-...`).
-- **Defects / Reproduction Steps:**
-  1. **`PR-02-D1` — Selecting non-provider party in `<ProviderIdentityPicker>` causes `404 GET /api/providers/:id`:**
-     - **Steps to Reproduce:** Open `/providers?workflow=provider.create` -> `Use an existing person or business` -> select `Morgan Chen (Demo)`.
-     - **Actual Result:** Loads `provider.designate` while issuing failing `404 GET /api/providers/3ff306eb-6899-40a8-a45e-9819499a5340`.
-  2. **`PR-02-D2` — Raw Official ID validation field tokens:** Submitting `Add official ID` empty shows `"Choose or enter official ids 1 · document type."` and `"Choose or enter official ids 1 · last four."`.
-  3. **`PR-02-D3` — Duplicate `"Preference"` label:** `"Categories and preference"` region and `<select>` `"Preference"` share the accessible label `"Preference"`.
+- **2026-12-15 Spot-Check 2 & 4 Re-Verification (All Resolved):**
+  1. **`PR-02-D1` (Resolved in Spot-Check 2):** Selecting non-provider `Morgan Chen (Demo)` on `provider.designate` made `0` `404 GET /api/providers/:id` calls (`200 GET /api/parties/...`).
+  2. **`PR-02-D2` (Resolved in Spot-Check 4):** Clicking `Add official ID` and submitting empty on `provider.create` renders unwrapped `[role="alert"]`: `"Choose or enter Official ID 1: document type. / Choose or enter Official ID 1: last 4 characters. / Choose or enter display name."` (draft discarded cleanly).
+  3. **`PR-02-D3` (Resolved in Spot-Check 2):** Region and `<select>` accessible labels deduplicated (`Preference` / `Provider preference`).
 
 ### PR-03 — Provider Categories & Sub-record Lifecycles (`/providers/:id/details`)
 
-- **Result:** Partial / Confirmed Defects (`PR-03-D1..D3`)
-- **URLs:** `/providers/68ccf299-458e-482b-8267-59ca28abe29b/details?history=true`
+- **Result:** Pass (`2026-12-15` Spot-Check 2 — `PR-03-D1..D3` resolved)
+- **URLs:** `/providers/68ccf299-458e-482b-8267-59ca28abe29b/details?history=true`, `/providers/4faf1458-.../details?history=true`
 - **HTTP Status / Console:** `200`/`201`; `0` console errors.
-- **Observed Behavior:** Verified `Show archived records` (`?history=true`), `Assign`/`Remove`/`Restore assignment` + archived catalog branch (`"The catalog category is archived."` -> **`Restore catalog category`** button), all 5 child sections (`Services`, `Service areas`, `References` `mailto:`/`tel:`, `Reputation links` `_blank` + `sourceName` clear on `Other`->`Google`, `Other work` `<ProviderPropertyPicker>`), and `Work history` (`<ProviderEngagements>` + `<WorkJournal provider />` on `Clearwater Plumbing`).
-- **Defects / Deviations:**
-  1. **`PR-03-D1` — Post-submit `Back to provider` drops `?history=true`:** Completing `Archive category assignment` or `Edit service` links back to `/providers/:id/details` without `?history=true`, resetting `Show archived records`.
-  2. **`PR-03-D2` — `<History>` renders oldest-first** (same as `PR-04-D1`).
-  3. **`PR-03-D3` — `Add reputation link` displays `Source name` initially when `Source kind` is `"Choose…"`** until explicitly switched to non-`other`. *(Also note: `Archive service` lacks a Reason field unlike `Archive category assignment`.)*
+- **Observed Behavior:** Verified `Show archived records` (`?history=true`), `Assign`/`Remove`/`Restore assignment` + archived catalog branch (`"The catalog category is archived."` -> **`Restore catalog category`** button), all 5 child sections (`Services`, `Service areas`, `References` `mailto:`/`tel:`, `Reputation links` `_blank` + `sourceName` clear on `Other`->`Google`, `Other work` `<ProviderPropertyPicker>`), and `Work history` (`<ProviderEngagements>` + `<WorkJournal provider />` on `Clearwater Plumbing`). *(Note: `Archive service` still omits a Reason field unlike `Archive category assignment`.)*
+- **2026-12-15 Spot-Check 2 Re-Verification (Resolved):**
+  1. **`PR-03-D1` (Resolved):** On `4faf1458.../details?history=true`, post-submit `Back to provider` preserved `?history=true`.
+  2. **`PR-03-D2` (Resolved):** `<History>` renders newest-first (`PR-04-D1` shared component).
+  3. **`PR-03-D3` (Resolved):** `Add reputation link` hid `Source name` initially when `Source kind` = `"Choose…"`.
 
 ### T-01 — Tenant Default Roster & Search (`/tenants`)
 
@@ -486,10 +484,10 @@ Updated as each batch completes and is verified against the UI and codebase:
 
 ### T-02 — Create Tenant & Duplicate Confirmation
 
-- **Result:** Partial (`T-02-D1` raw Official ID tokens)
+- **Result:** Pass (`2026-12-15` Spot-Check 4 — `T-02-D1` resolved)
 - **URLs:** `/tenants?workflow=tenant.create`, `/tenants?identity=38d7fb6f-4d52-448f-a838-00dcf73bdbb1`
 - **HTTP Status / Console:** `200`/`201`; `0` console errors.
-- **Observed Behavior:** Empty submit validation, `"Alex Morgan"` duplicate alert (`confirmedNewParty` checkbox), and creation of `[UI-TEST] Jordan Avery B4` (`38d7fb6f-4d52-448f-a838-00dcf73bdbb1`) passed. **Defect `T-02-D1`:** Missing Official ID fields render `"Choose or enter official ids 1 · document type."` and `"Choose or enter official ids 1 · last four."`.
+- **Observed Behavior:** Empty submit validation, `"Alex Morgan"` duplicate alert (`confirmedNewParty` checkbox), and creation of `[UI-TEST] Jordan Avery B4` (`38d7fb6f-4d52-448f-a838-00dcf73bdbb1`) passed. **`T-02-D1` (`Resolved` in Spot-Check 4):** Empty `tenant.create` alert renders humanized `"Choose or enter display name. / Choose or enter Official ID 1: document type. / Choose or enter Official ID 1: last 4 characters."` (draft discarded cleanly).
 
 ### T-03 — Edit Tenant, Official IDs & Contacts (`/tenants?identity=:id`)
 
@@ -507,13 +505,13 @@ Updated as each batch completes and is verified against the UI and codebase:
 
 ### T-05 — Shared Parties Multi-Role Reuse (`/parties`)
 
-- **Result:** Partial / Confirmed Defects (`T-05-D1`, `T-05-D2`)
-- **URLs:** `/parties` -> `/tenants`, `/parties?identity=3ff306eb-6899-40a8-a45e-9819499a5340`, `/parties?workflow=party.create`, `/parties?identity=95f9bc57-0ef7-4d9d-8f47-e7a96f229df5`
-- **HTTP Status / Console:** Zero `404` on `/api/tenants/:id` for non-tenant `Morgan Chen (Demo)`; **`409 Conflict`** on unguarded `party.archive`; `0` console errors.
+- **Result:** Pass (`2026-12-15` Spot-Checks 2–4 — `T-05-D1`, `T-05-D2`, and pre-submit breadcrumb resolved)
+- **URLs:** `/parties` -> `/tenants`, `/parties?identity=3ff306eb-6899-40a8-a45e-9819499a5340`, `/parties?workflow=party.create`, `/parties?identity=95f9bc57-0ef7-4d9d-8f47-e7a96f229df5`, `/parties?identity=52960769-016d-467d-8e34-ce98edd1f78c`
+- **HTTP Status / Console:** Zero `404` on `/api/tenants/:id` for non-tenant `Morgan Chen (Demo)`; `0` console errors.
 - **Observed Behavior:** `/parties` redirected to `/tenants`; Owner `Morgan Chen (Demo)` exposed `Add tenant role` / `Add provider role` without spurious `404`; created `[UI-TEST] Multi-Role Party` (`95f9bc57-0ef7-4d9d-8f47-e7a96f229df5`) via `party.create`, designated Tenant + Provider roles, verified shared primary email across all 3 views with zero duplication, and archived both roles + identity cleanly.
-- **Defects / Reproduction Steps:**
-  1. **`T-05-D1` — Post-submit `party.create` links `"Back to tenant"` -> `/tenants`:** Creating `[UI-TEST] Multi-Role Party` on `/parties?workflow=party.create` displays `"Contact saved"` with `"Back to tenant"` targeting `/tenants` instead of `/parties?identity=:id`.
-  2. **`T-05-D2` — `party.archive` submits without pre-submit role blocker and returns `409`:** Attempting `Archive person or organization` on an identity with active Tenant/Provider roles enables `Archive identity` and fails with `HTTP 409 Conflict` instead of disabling submit with role links (unlike `T-04`/`PR-02`). Also noted owner guidance `"To add as a property owner..."` did not display on `Morgan Chen (Demo)` (already owner) until both Tenant & Provider roles were assigned on `Multi-Role Party`.
+- **2026-12-15 Spot-Check 2–4 Re-Verification (All Resolved):**
+  1. **`T-05-D1` (Resolved in Spot-Checks 2 & 4):** Created `[UI-TEST-R3] Spot Party` (`52960769-016d-467d-8e34-ce98edd1f78c`); post-submit receipt displayed **`Back to contact details`** pointing to `/parties?identity=52960769...`. In **Spot-Check 4**, `/parties?workflow=party.create` (`200 OK`) top pre-submit breadcrumb renders exact **`← Back to Contacts`** (`href="/parties"`).
+  2. **`T-05-D2` (Resolved in Spot-Check 2):** With Tenant role active on `52960769`, `party.archive` disabled **`Archive identity`** with **`"Archive active roles (tenant) before archiving this contact."`**, then archived the Tenant role and party cleanly. *(Initial observation: owner guidance `"To add as a property owner..."` appeared once Tenant + Provider roles were assigned on `Multi-Role Party`.)*
 
 ### P-01 — Portfolio Status Pills, Filters & Pagination (`/properties`)
 
@@ -527,13 +525,13 @@ Updated as each batch completes and is verified against the UI and codebase:
 
 ### P-02 — Create Property (Single-Unit & Multi-Suite Branches)
 
-- **Result:** Partial / Confirmed Defects (`P-02-D1`, `P-02-D2`)
+- **Result:** Pass (`2026-12-15` Retest & Spot-Check 2 — `P-02-D1` & `P-02-D2` resolved)
 - **URLs:** `/properties?workflow=portfolio.property.create`
-- **HTTP Status / Console:** `200`/`201` on creates; `PUT /api/operator/recovery/:id` -> `422` on share `120%`.
+- **HTTP Status / Console:** `200`/`201` on creates; `PUT /api/operator/recovery/ae534fe4-a263-40f5-ae47-ba0683f34e1b -> 200 OK` on share `120%` (Spot-Check 2); `0` console errors.
 - **Observed Behavior:** Empty validation (`"Please review your form"`), type switching (`single_family_home`/`condo`/`townhome`/`office`), `Customize rental details` / `Use default rental`, `whole_office` vs `office_suites` + `Add suite`/`Remove suite`, `Initial occupancy and availability`, `Time zone override`, and `<OwnershipFields>` (`You`, existing owner, inline `[UI-TEST] B5 Owner`, `<100%` error) passed. Created `[UI-TEST] B5 Single Home` (`b72949ce-e3b6-41d5-a0b7-bea9ed493ccf`), `[UI-TEST] B5 Office Suites` (`341d667c-e128-4b94-a0ea-6864462b228c`), and `[UI-TEST] B5 Disposal House` (`c7aebc38-0feb-447e-bbfb-4c2e31986f65`).
-- **Defects / Reproduction Steps:**
-  1. **`P-02-D1` — `Create another property` on completion receipt is a no-op:** Clicking `Create another property` on `"Property saved"` leaves URL at `/properties?workflow=portfolio.property.create` without resetting to a new form.
-  2. **`P-02-D2` — Ownership share `>100%` triggers recovery `422` alert:** Entering `120%` and submitting/autosaving triggers `PUT /api/operator/recovery/:id` `422` (`"Recovery payload does not match the registered form."`) alongside inline share validation.
+- **2026-12-15 Re-Verification (Resolved):**
+  1. **`P-02-D1` (`Resolved` in Pass 1):** `Create another property` resets cleanly to a fresh form.
+  2. **`P-02-D2` (`Resolved` in Pass 2 Spot-Check):** Entering share `120` in `portfolio.property.create` autosaved `PUT /api/operator/recovery/ae534fe4-a263-40f5-ae47-ba0683f34e1b -> 200 OK` with no `422` error; draft discarded cleanly.
 
 ### P-03 — Property Workspace Sub-tabs (all 6)
 
@@ -652,13 +650,14 @@ Updated as each batch completes and is verified against the UI and codebase:
 
 ### L-07 & L-08 — Documents, Walkthrough Inspections, Observations, Corrections & Comparison
 
-- **Result:** Partial / UI Defects (`L-08-D1`, `L-08-D2`)
-- **URLs:** `/inspections/{bd075274,48b42562,4fc6b681,e7c08c2a}`
+- **Result:** Pass (`2026-12-15` Spot-Check 2 & 3 — `L-08-D1`, `L-08-D2`, and checklist formatting resolved)
+- **URLs:** `/inspections/{bd075274,48b42562,4fc6b681,e7c08c2a,bf1378a7}`
 - **HTTP Status / Console:** `200`/`201` (expected `409` on two-tab field conflict test); `0` JS errors.
 - **Observed Behavior:** Document upload/download/metadata, pre-move-in (`bd075274`) & post-move-out (`e7c08c2a`) creation/`"Resume…"`/`"View finalized…"`, `/leasing?inspectionWork=yes`, areas/filters/`sessionStorage`, two-tab `409` field conflict (`Use current value` / `Keep my edit`), `Save and next`, `Mark completed`/`Reopen`, evidence attach/archive, acknowledge, finalize + `timingExceptionReason`, `InspectionPrint`, `InspectionHandoff`, report-issue/add-task links, finalized correction (`48b42562`) + `AbandonCorrection` (`4fc6b681`), and `inspection.comparison.review` (`Possible_tenant_damage` / `Unchanged`) all succeeded.
-- **Defects / Reproduction Steps:**
-  1. **`L-08-D1` (High CSS/Layout) — Inline observation edit `<aside>` occludes controls:** While editing an observation inline on `/inspections/:id`, `"Save or cancel these edits before finalizing:"` expands over the Walkthrough controls and inline edit inputs/buttons underneath (`ELEMENT_OCCLUDED`), blocking pointer clicks until keyboard navigation is used.
-  2. **`L-08-D2` (Minor Formatting) — Raw enum/timestamp in Acknowledgments:** Displays `"Primary_tenant"` and raw ISO timestamp `"2026-12-15T04:59:55.557Z"`.
+- **2026-12-15 Spot-Check 2 & 3 Re-Verification (Resolved):**
+  1. **`L-08-D1` (Resolved in Spot-Check 2):** On draft `bf1378a7-e11d-4242-a32f-6cca322a6352`, `.inspection-unsaved-banner` (`y = -480`) no longer occludes Walkthrough controls (`Room` `y = 55.9`, `Show unfinished` `y = 68.9`), and normal `.click()` succeeded.
+  2. **`L-08-D2` (Resolved in Spot-Check 2):** Acknowledgments on `bd075274`, `e7c08c2a`, and `bf1378a7` show humanized roles (`"Primary tenant"`, `"Co tenant"`) and localized timestamps (`Dec 14, 2026, 8:58 PM · America/Los_Angeles`).
+  3. **Pass 3 `"Before finalizing"` checklist (`Resolved`):** Verified `/inspections/bf1378a7-e11d-4242-a32f-6cca322a6352` renders `"Sam Patel (Demo) · Co tenant"` and `"Alex Morgan (Demo) · Primary tenant"` cleanly with zero underscores.
 
 ### L-09 — Inspection Templates (`/leasing?templates=true`)
 
@@ -684,13 +683,13 @@ Updated as each batch completes and is verified against the UI and codebase:
 
 ### M-03 — `Late fees` Tab (`/money?tab=late_fees`) & `H-06` Check
 
-- **Result:** Partial / Confirmed Defects (`M-03-D1`, `M-03-D2`)
-- **URLs:** `/money?tab=late_fees`, `/money?tab=late_fees&leaseId={919903cf,bca1b553}`, `/money?record=late_fee_receipt&id=dd957eb8`
+- **Result:** Partial (`M-03-D1` UI-design scope only; **`M-03-D2` Resolved in 2026-12-15 Spot-Check 3**)
+- **URLs:** `/money?tab=late_fees`, `/money?tab=late_fees&leaseId={919903cf,bca1b553}`, `/money?record=late_fee_receipt&id={dd957eb8,dee22e10,b629edbb}`
 - **HTTP Status / Console:** `200`/`201`; `0` console errors.
 - **Observed Behavior:** `useAutoLateFeeSync` (`POST /api/late-fees/sync` -> `200`), `NightlyLateFeeStatus` (`"Nightly assessment status is unavailable."`), all 4 formula branches & 3 bases + policy void, calculation breakdown (`USD 6.00`), lease waiver/revoke, partial waive (`USD 4.00` on `96141dce`), void (`ec7355de`), multi-fee receipt (`88d9d77b`) & void, and combined payment (`f7bad9f3` rent + `dd957eb8` late fee -> `"Combined payment"` banner) passed.
 - **Defects / Deviations:**
   1. **`M-03-D1` — Manual `finance.late_fee_assessment.create` unsupported in UI (blocks `H-06` multi-fee `>=2` check):** `/money?workflow=finance.late_fee_assessment.create` renders `"Unsupported Money command."` and no manual assessment button exists (`sync` caps at 1 active assessment per rent period).
-  2. **`M-03-D2` — Stale `"Applied"` status on voided late-fee receipt:** After voiding `88d9d77b` and returning to `/money?tab=late_fees&leaseId=bca1b553`, `Remaining balance` reverted to `USD 10.00` while `Fee payments` displayed `"Applied"` until a full reload updated it to `"Voided"`.
+  2. **`M-03-D2` (`Resolved` in 2026-12-15 Spot-Check 3):** On `[UI-TEST] M3 Late Fee Suite` (`bca1b553-db8e-412e-9ed6-bddb046d637e`, `feeReview=96141dce-a132-48f2-b45c-e1a1886ec5e4`), recorded `USD 1.00` check receipt `b629edbb-593a-4bbe-b053-0f44090722d6` (`201 Created`), voided it (`POST /api/late-fee-receipts/b629edbb.../void -> 200 OK`), and clicked **`← Back to Money`** without reload: both `Remaining balance` (`USD 6.00` / `Total applied: USD 0.00`) AND the `Fee payments` row immediately rendered **`"Voided"`** (`"USD 1.00Dec 15, 2026\nVoidedView receipt"`).
 
 ### M-04 — `Expenses` Tab, Duplicate Review, Refunds & Replacements
 
@@ -708,19 +707,19 @@ Updated as each batch completes and is verified against the UI and codebase:
 
 ### M-06 — Deposit Settlement Lifecycle, Interest Calculator, Notice/Dispute & Statement
 
-- **Result:** Partial (`M-06-D1` post-delete redirect error on `deposit_deduction.delete`)
+- **Result:** Pass (`2026-12-15` Spot-Check 2 — `M-06-D1` resolved)
 - **URLs:** `/money?record=settlement&id={b60c547c,d92e2314}`
 - **HTTP Status / Console:** `200`/`201`; `0` console errors.
 - **Observed Behavior:** Verified `create` & `create_for_lease` (from `L6 Termination Lease` comparison), patch, deduction create/update/delete + source add/delete (`ffeb6c64`) + evidence upload/blocker clear (`deductionsBlockApproval`), `Simple interest calculator` (`principal=1000.00`, `200 bps`, `30 days = USD 1.64`, `Clear calculator`, `Override reason`), `approvalFingerprint`/`reviewSource`, `SettlementNoticeAndDisputePanel`, `RefundDeliveryStatusControl` (`Issued->Cleared`), partial refund/void/replace + remainder, `Complete`, `DepositStatement` (`DS-B60C547C7499`), void & replacement (`d92e2314`).
-- **Defect `M-06-D1`:** Deleting deduction `df77f752` succeeded on backend, but left the workflow page on the same URL rendering `"This child does not belong to the selected money aggregate."` instead of redirecting or showing `"Back to settlement"`.
+- **2026-12-15 Spot-Check 2 Verification (`M-06-D1` Resolved):** Added and deleted temp deduction `9de0a6e7` on settlement `d92e2314`; completed cleanly with **`"Delete settlement deduction — complete"`** (`Deleted: Yes`) and no aggregate mismatch error.
 
 ### M-07 — `Scheduled checks` Tab (`/money?tab=checks`)
 
-- **Result:** Partial (`M-07-D1` unavailable property/payer labels on `status=scheduled`)
+- **Result:** Pass (`2026-12-15` Spot-Check 2 — `M-07-D1` resolved)
 - **URLs:** `/money?tab=checks`, `/money?tab=checks&status=scheduled`, `/money?record=check&id={482a21e9,867b3281,5930703c,d19fc059}`
 - **HTTP Status / Console:** `200`/`201`; `0` console errors.
 - **Observed Behavior:** All filters, scheduled check -> Home `Upcoming` task/reminder (`c0d6aa1b`) -> `void` dismiss/cancel sync, `deposit` -> `return` -> `replace` (`5930703c`) lineage, and `"Link existing receipt"` (`d19fc059` + `b0d03b98`) passed.
-- **Defect `M-07-D1`:** Filtering `/money?tab=checks&status=scheduled` renders `"Property name unavailable"` and `"Payer name unavailable"` on check cards.
+- **2026-12-15 Spot-Check 2 Verification (`M-07-D1` Resolved):** Filtering `/money?tab=checks&status=scheduled` renders real Property and Payer names cleanly (no `"Property/Payer name unavailable"`).
 
 ### M-08 — `Owner reports` Tab & Verify Modes (`/money?tab=reports`)
 
@@ -738,11 +737,11 @@ Updated as each batch completes and is verified against the UI and codebase:
 
 ### M-10 — `Reports` Tab & Drill-Downs (`/money?tab=reporting`)
 
-- **Result:** Partial (`M-10-D1` no-op click on `View approved refunds awaiting payment`)
+- **Result:** Pass (`2026-12-15` Spot-Check 2 — `M-10-D1` resolved)
 - **URLs:** `/money?tab=reporting`, `/money?tab=reporting&report={income,deposits,outstanding}`
 - **HTTP Status / Console:** `200 OK` (expected `409` on stale `sourceRevision`); `0` console errors.
 - **Observed Behavior:** Exact MTD Home parity (`Operating receipts USD 25,905.01`, `Net expenses USD 14,091.75`, `Deposit obligations USD 19,920.00`), optgroups, period presets + reversed-date validation, `propertyState`/`ownerId`/`leaseId` scopes, all `income`/`deposits`/`outstanding` drill-downs, and `409` staleness banner (`"Restart reporting with these filters"`) passed.
-- **Defect `M-10-D1`:** Clicking `View approved refunds awaiting payment` (`accountView=refund_due`) on `/money?tab=reporting&report=deposits` leaves URL unchanged without navigating (direct href navigation works). *(Confirmed `/settings/recovery` has `0 forms`.)*
+- **2026-12-15 Spot-Check 2 & 4 Verification (`M-10-D1` Resolved):** In Spot-Check 2, clicking text of **`View approved refunds awaiting payment`** navigated to `accountView=refund_due`; in **Spot-Check 4**, clicking the exact bounding-box center `(556, 557.390625)` of `{ x: 430, y: 536.390625, width: 252, height: 42 }` on `/money?tab=reporting&report=deposits` navigated directly to `accountView=refund_due` (`1 security deposits · Approved refunds awaiting payment`).
 
 ### M-11 — Deposit Carry-Over Restart Regression
 
@@ -771,7 +770,7 @@ Updated as each batch completes and is verified against the UI and codebase:
     - Verified `Show archived identities`, `Historical selection confirmed`, and `Historical selection reason` on **`maintenance.reporter.correct`** (`409` guard `"Archived reporter selection is only available for a backdated issue."`). *(Minor note: `maintenance.reporter.correct` had no button on issue detail and was opened via URL.)*
     - Created `[UI-TEST-R2] MT2 Main Issue` (`86ed9c25-fa5c-4f74-b480-26c437a72407`) & `MT2 Cancel Issue` (`629c3df9-4739-43b3-a356-b598488c1ae5`); verified `/maintenance?record=issue&id=...` & `/maintenance/issues/:id`, inline `Start work`/`Return to open`, `patch`, `reporter.correct`, `resolve`/`reopen`, and `cancel`/`reopen`/`cancel`.
   - **`MT-03` — Quotes, Provider Assignment, Official ID Gate & Avoided Override (`Pass`):**
-    - Quotes: recorded Quote 1 (`Withdraw`), Quote 2 (`Decline`), replacement `&replacesQuoteId` (`409` same-provider guard), and Quote 3 (`[UI-TEST-R2] Preferred Provider` `82ac9cc2...`, attached `mt3-quote.txt`). *(Minor note: `Add another provider` receipt link remained on `?workflow=provider.create` without resetting form.)*
+    - Quotes: recorded Quote 1 (`Withdraw`), Quote 2 (`Decline`), replacement `&replacesQuoteId` (`409` same-provider guard), and Quote 3 (`[UI-TEST-R2] Preferred Provider` `82ac9cc2...`, attached `mt3-quote.txt`). *(Pass 3 Spot-Check `2026-12-15`: `Add another provider` after creating `c68708c5-0c28-424a-ab68-bef642f4d995` and `Create another task` after creating `1677169a-e2be-41bc-b83b-4cc2b34b18a9` both reset to clean blank forms; temp records archived/deleted cleanly.)*
     - Official ID & Avoided Override: selecting ID-less `[UI-TEST-R2] Avoided NoID Contractor` (`d861bd50...`) blocked submit with `"Add official ID"`; followed link to add synthetic ID (`4821`/`9912`), returned, verified `avoidOverrideReason` requirement (`409` until confirmed + reason), assigned (`045140dc`), attached `mt3-assignment.txt`, ended assignment. Verified `"Assign this quote"` (`437071dc`), `Reassign provider` (`Clearwater Plumbing` `5c2958fe`), and `End assignment`.
   - **`MT-04` — Appointments, Cost Context, Linked Expenses & Work Journal (`Pass`):**
     - Appointments: scheduled (`f0e0ee27`), rescheduled (required reason -> completed), scheduled Appt 2 (`d713a249`) -> verified `/home` `Calendar and appointments` sync -> cancelled.
@@ -783,16 +782,12 @@ Updated as each batch completes and is verified against the UI and codebase:
 
 ### MT-05 — `Owner concerns` Directory & Lifecycle (`/maintenance?tab=concerns`)
 
-- **Result:** Partial / UX Defects (`MT-05-D1..D5`)
-- **URLs:** `/maintenance?tab=concerns`, `/maintenance?record=concern&id={7a5e9702,b9d596bd,0ba211dd}`
+- **Result:** Pass (`2026-12-15` Spot-Check 2 — `MT-05-D1..D5` resolved)
+- **URLs:** `/maintenance?tab=concerns`, `/maintenance?record=concern&id={7a5e9702,b9d596bd,0ba211dd,39a4b29a,85e23903}`
 - **HTTP Status / Console:** `200 OK` (`409` expected on duplicate review & `task_review_required` concurrency check); `0` console errors.
 - **Observed Behavior:** All directory filters, client-side date-order guard (`"The start date must be on or before the end date."`), `owner_concern.create` + `409` `"Keep as a separate concern"` (`duplicateReason`), `patch`, `in_progress`, `open`, `follow_up` (`9a9ad2a5`), two-tab `task_review_required` conflict (`Review latest concern` -> `Keep my edits with this reviewed revision`), `resolved`, `dismissed` + `"Correct dismissed concern context"` (`&replacesConcernId=b9d596bd`), `LinkConcernConversation`/`UnlinkConcernConversation`, and `ConcernFiles` (`file.upload` + `file.link.archive`) all passed cleanly. (`/settings/recovery` verified at `0 forms`.)
-- **Defects / Reproduction Steps:**
-  1. **`MT-05-D1`:** `owner_concern.in_progress` and `owner_concern.open` (Reopen) expose a raw `"Task review token"` text input in the form.
-  2. **`MT-05-D2`:** Confirmation cards for Resolve/Dismiss print raw field labels `"Resolved at utc"` and `"Dismissed at utc"`.
-  3. **`MT-05-D3`:** `Review latest concern` source-review table renders generic provider-template rows (`Display name: Not recorded`, `Selection status: Not recorded`, `Archived: No`) alongside `Latest open follow-up count`.
-  4. **`MT-05-D4`:** `"Correct dismissed concern context"` completion card and new concern detail page keep top `← Back to owner concern` pointing to the dismissed predecessor (`b9d596bd`) instead of the new concern (`0ba211dd`) or `/maintenance?tab=concerns`.
-  5. **`MT-05-D5`:** `owner_concern.follow_up` receipt bottom button says `Back to task` instead of returning to the parent owner concern.
+- **2026-12-15 Spot-Check 2 Re-Verification (`MT-05-D1..D5` Resolved):**
+  - On `39a4b29a...` and `[UI-TEST-R3] Concern Spot` (`85e23903-0c8d-49fd-9192-e2ac48454c99`), `Task review token` input is hidden, `owner_concern.follow_up` receipt displays **`← Back to owner concern`** and footer **`Back to owner concern`** (temp task `f3f1217f...` deleted cleanly), `Resolved`/`Dismissed` timestamps are humanized (`"Resolved · Dec 15, 2026, 1:02 PM · America/Los_Angeles"`), and concern `85e23903` was left Dismissed cleanly.
 
 ### P2-TK-01 — Tasks Directory, Quick Add, Timed Deadlines & DST (`/tasks`)
 
@@ -811,14 +806,13 @@ Updated as each batch completes and is verified against the UI and codebase:
 
 ### P2-TK-03 — Task Reminders (`#task-reminders`)
 
-- **Result:** Partial / Confirmed Defect (`P2-TK-03-D1`)
-- **URLs:** `/tasks?record=task&id=8dc9cb56-bffb-4d27-a917-3dd2a4e7919d&reminder=b49c3b0a-7c27-4ce7-948a-f7f9b2b4c02e#task-reminder-b49c3b0a...`
+- **Result:** Pass (`2026-12-15` Spot-Check 2 — `P2-TK-03-D1` & `G-03-D1` resolved)
+- **URLs:** `/tasks?record=task&id=8dc9cb56-bffb-4d27-a917-3dd2a4e7919d&reminder=b49c3b0a-7c27-4ce7-948a-f7f9b2b4c02e#task-reminder-b49c3b0a...`, `/tasks?record=task&id=8eb08461-6915-42ec-8564-bc3d6802122f`
 - **HTTP Status / Console:** `200`/`201`; `0` console errors.
 - **Observed Behavior:** `Add task reminder`, `TaskDueReminders` (`Due reminders (2)`) deep-link in `America/Los_Angeles`, `Show reminders` (`Scheduled and due` / `History` / `All reminders`), `Acknowledge`, direct `Dismiss` on `Scheduled` reminder, and delete-unlock verified via `[UI-TEST-P2] All-Day Task` -> deleted `200`.
-- **Defect `P2-TK-03-D1` — `Acknowledged` reminder dismissal (`Still Open` on 2026-12-15):**
-  - *(2026-12-14)* `Acknowledged` reminder rendered no `Dismiss` button, keeping `Delete` locked.
-  - **2026-12-15 Retest Update (`f25381f1...` & `6222139a...`):** `Dismiss` button now appears on `Acknowledged` reminders in `History`, **but submitting `Dismiss reminder` fails with `PUT /api/operator/recovery/... -> HTTP 409 Conflict` (`"The source is unavailable, changed, or has an official draft."`)**, even on a fresh task with no saved draft and after `Review current task` -> `Keep my edits with this reviewed revision`. `Delete task` remains locked.
-  - **Regression `G-03-D1` observed during retest:** Clicking `Save and close` on `task.reminder.add` crashed the `/settings/recovery` redirect with `TypeError: Cannot read properties of undefined (reading 'some') at za` (direct navigation to `/settings/recovery` succeeded), and `Discard changes` on `task.reminder.add` navigated away without deleting the draft (`ea07be73`).
+- **2026-12-15 Spot-Check 2 Verification (`P2-TK-03-D1` Resolved):**
+  - On canary task `[UI-TEST-R3] Reminder & Recovery Canary` (`8eb08461-6915-42ec-8564-bc3d6802122f`), created reminder `e8e73529-7d88-49a7-8dc8-937736063924` -> clicked **`Acknowledge`** (`200 OK`) -> switched `Show reminders: History` -> clicked **`Dismiss`** -> **`200 OK`** (no `409 Conflict`).
+  - `Delete` button unlocked on `8eb08461` and deleted the canary task cleanly (`200 OK`). *(See `G-03` for Pass 2 `task.reminder.add` `Save and close` / `Discard changes` verification.)*
 
 ### P2-TK-04 — Conversations Draft -> Record -> Correct (`/conversations`)
 
@@ -856,10 +850,11 @@ Updated as each batch completes and is verified against the UI and codebase:
 - **Final Cleanup & Baseline Verification:**
   - Archived disposable `[UI-TEST]` categories (`[UI-TEST] Testing Maintenance Category Updated`, `G08 Outcome Cat 1` & `2`), expense category (`[UI-TEST] Testing Fees`), providers (`[UI-TEST] Apex Repair Co`, `[UI-TEST] Avoided Contractor`), and inspection templates (`[UI-TEST] L9 Standard Checklist`, `[UI-TEST] L9 Copy`).
   - Historical executed/settled/cancelled `[UI-TEST]` / `[UI-TEST-P2]` leases, financial records, concern history, and corrected conversations remain archived/settled/cancelled cleanly; `[UI-TEST] B5 Office Suites` (`Suite 102` `ef3da813`) remains in its `L-03-D1`-damaged state pending remediation.
-- **2026-12-15 Retest Summary (Batch 1–4 Spot Checks & Clean Verification):**
-  - **Verified Fixed:** `G-01` (`Unfinished forms` numeric badge — minor `"1 unfinished forms"` grammar), `G-06` (`Page unavailable · Stedana`), `G-07-D1` (`"Your hosted workspace could not be found."`, `Retry workspace check`, `degradedModules` `div.workspace-degraded-banner`), `G-09-D1` (`Renew sign-in` single `<main>`, no spurious `Check sign-out status`, active `Sign out` buttons), `H-02-D1..D2` (`Urgent` task prioritized at top with `Urgent` badge & steady header count), `P-01-D1..D2` (pill reset & `Enter` search), `P-02-D1` (`Create another property` resets cleanly), `P-03-D1..D2` (`/leases` -> `/leasing`, Property `/money` date validation), `P-08-D1` (`Use displayed evidence revision` -> `200 OK`, `0` console errors), `O-01-D1` (3 archived owners listed under `/owners?state=archived&relationshipScope=all&propertyState=all`), `PR-04-D1` (`<History>` newest-first), `S-06-D1..D7`, and `MT-02..MT-04` (full retest passed).
-  - **Still Open / Regressed:**
-    - **`S-06-D8` (Blocker):** `POST /api/hosted/recovery/confirm` rejects freshly minted `local-test` step-up tokens with `HTTP 401` (`local_recovery.py:516` vs `source_sessions.py:370`), blocking live end-to-end restore execution & `Accept restored workspace`.
-    - **`P2-TK-03-D1` (Still Open):** `Dismiss` now renders on `Acknowledged` reminders in `History`, **but submit fails with `PUT /api/operator/recovery/... -> HTTP 409 Conflict`** (`"The source is unavailable, changed, or has an official draft."`), keeping `Delete task` locked (tested on both `f25381f1...` and `6222139a...`).
-    - **`G-03-D1` (Regression):** `Save and close` on `task.reminder.add` crashes `/settings/recovery` redirect with `TypeError: Cannot read properties of undefined (reading 'some') at za` (direct `/settings/recovery` load later worked), and `Discard changes` on `task.reminder.add` navigated away without sending `DELETE /api/operator/recovery/:id`.
-  - **Final Container Check (`2026-12-15` after `POST /__local__/test/reset`):** `/home` (`200 OK`, `Demo workspace connected.`, `0` console errors), `/settings/recovery` (`0 forms`), and `/settings` (`Use system appearance`, Refresh `Every 5 minutes (default)`, all `7` destinations checked). *(Historical `[UI-TEST-R2]` / `[UI-TEST]` records and cancelled tasks `f25381f1` / `6222139a` remain in immutable history.)*
+- **2026-12-15 Retest Summary (Passes 1–4 Against `http://localhost:18802/` — `66` Pass, `10` Partial, `0` Fail of `76` matrix items):**
+  - **Verified Fixed in Pass 1 (`MT-02..MT-04`, `L-03-D1`, Batch 1–3):** `G-06`, `G-07-D1`, `degradedModules`, `G-09-D1`, `H-02-D1..D2`, `P-01-D1..D2`, `P-02-D1`, `P-03-D1..D2`, `P-08-D1`, `O-01-D1`, `PR-04-D1`, `S-06-D1..D7`, `L-03-D1`, and `MT-02..MT-04` (full retest passed).
+  - **Verified Fixed in Passes 2–4 Targeted Spot-Checks:**
+    - **`S-06-D8..D10` (End-to-End Restore & Real Rollback Verified):** Captured fresh backup `d2838bf5` -> created canary `208684a5` -> `Preview restore` -> `Start fresh verification` -> `Confirm restore` (`200 OK`, `operation_id: 307fcab2...`, `phase: "restored"`, `incarnation-4`) -> `Sign in` (`200 OK` on `/api/hosted/session`, `/api/hosted/recovery/status`, `/operations/...`) -> verified canary `208684a5` rolled back (`0` matches in `/tasks`, `GET /api/tasks/208684a5... -> 404`) -> **`Accept restored workspace`** (`200 OK` -> `✓ Protected`).
+    - **`T-05` & `T-02-D1` / `PR-02-D2` / `M-10-D1` (Pass 4):** `/parties?workflow=party.create` breadcrumb reads **`← Back to Contacts`** (`/parties`); `tenant.create` and `provider.create` alerts unwrap `party` and render `"Choose or enter display name. / Choose or enter Official ID 1: document type. / Choose or enter Official ID 1: last 4 characters."`; clicking exact bounding-box center `(556, 557.390625)` of `View approved refunds awaiting payment` navigates cleanly to `accountView=refund_due`.
+    - **`M-03-D2`, `L-08`, `MT-03`, `P2-TK-03-D1`, `G-03-D1`, `G-01` badge, `G-02`, `P-02-D2`, `M-06-D1`, `M-07-D1`, `MT-05-D1..D5`, `PR-02-D1`/`D3`, `PR-03-D1..D3`, `T-05-D1..D2` (Passes 2–3):** Voiding late-fee receipt (`b629edbb`) updates `Fee payments` immediately to `"Voided"` without reload; `"Before finalizing"` checklist (`"Primary tenant"` / `"Co tenant"`); `Add another provider` & `Create another task` resets; `Acknowledged` reminder `Dismiss` (`200`) & task delete; `Save and close` / `Discard` recovery; Search `409` reset & drawer `href` dedup; `120%` share autosave; Deduction delete receipt; Scheduled check names; Owner concern links/labels; `0` `404`s on `provider.designate`; `?history=true` preservation; and `party.archive` role guard all verified live.
+  - **Open Remediation Plan Status:** Zero open defects or blockers remain in [INTERACTION_TEST_REMEDIATION_2026-12-14.md](../active/INTERACTION_TEST_REMEDIATION_2026-12-14.md). *(Existing Partial items in the matrix reflect documented UI-design differences vs plan or untested single-item branches such as `G-05` mobile/sidebar breakpoint, `H-03` whole-card row links, `H-06`/`M-03-D1` manual late-fee assessment, `M-02-D1` older-period credit guard, `P2-TK-01` missing `TaskSummaryBar`, `P2-FL-01` client inline manifest reject before `outcome_unknown`, and un-reprobed `P-08-D2`.)*
+  - **Final Container Check (`2026-12-15` after Pass 4):** `/home` (`200 OK`, canary `208684a5` rolled back), `/tasks` (`0` matches for `[UI-TEST-S06-P4] E2E Rollback Canary`), `/settings` (`✓ Protected`), and `/settings/recovery` (`0 forms` / `No unfinished forms on this page.`), with `0` console errors on final verified pages.

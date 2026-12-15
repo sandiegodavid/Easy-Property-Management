@@ -6496,6 +6496,10 @@ details.issue-detail-section > summary {
   scroll-margin-block: 1rem;
 }
 
+.deposit-summary-links a {
+  display: inline-block;
+}
+
 @media (pointer: coarse) {
   .task-summary-bar .relationship-filter > label {
     min-block-size: 44px;

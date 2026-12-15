@@ -163,7 +163,7 @@ export function InspectionFinalizationSummary({
               return (
                 <li key={id}>
                   {person?.name ?? "Participant name unavailable"}
-                  {person?.role ? ` · ${label(person.role)}` : ""}
+                  {person?.role ? ` · ${label(person.role.replaceAll("_", " "))}` : ""}
                 </li>
               );
             })}

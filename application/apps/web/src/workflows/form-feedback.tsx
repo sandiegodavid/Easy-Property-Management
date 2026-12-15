@@ -48,6 +48,14 @@ export function fieldName(path: string): string {
     .join(" · ");
 }
 
+function formatMissingLabel(labelText: string): string {
+  const separatorIndex = labelText.lastIndexOf(" · ");
+  if (separatorIndex === -1) return labelText.toLowerCase();
+  const prefix = labelText.slice(0, separatorIndex);
+  const leaf = labelText.slice(separatorIndex + 3).toLowerCase();
+  return `${prefix}: ${leaf}`;
+}
+
 export function validateForm(schema: RequestSchema, value: unknown, name = "Your form"): void {
   const shape = fieldSchema(schema);
   if (shape.type === "array" && Array.isArray(value)) {
@@ -69,7 +77,12 @@ export function validateForm(schema: RequestSchema, value: unknown, name = "Your
   const values = record(value);
   const errors: string[] = [];
   for (const [key, child] of Object.entries(shape.properties ?? {})) {
-    const childName = name === "Your form" ? fieldName(key) : `${name} · ${fieldName(key)}`;
+    const unwrapWrapper = name === "Your form" && key === "party";
+    const childName = unwrapWrapper
+      ? "Your form"
+      : name === "Your form"
+        ? fieldName(key)
+        : `${name} · ${fieldName(key)}`;
     const childShape = fieldSchema(child);
     if (
       values[key] === undefined ||
@@ -83,8 +96,8 @@ export function validateForm(schema: RequestSchema, value: unknown, name = "Your
           childShape.type === "boolean"
             ? key === "confirmed" || key === "operatorConfirmed"
               ? "Check the confirmation box before continuing."
-              : `Check ${childName.toLowerCase()} before continuing.`
-            : `Choose or enter ${childName.toLowerCase()}.`,
+              : `Check ${formatMissingLabel(childName)} before continuing.`
+            : `Choose or enter ${formatMissingLabel(childName)}.`,
         );
       }
     } else {

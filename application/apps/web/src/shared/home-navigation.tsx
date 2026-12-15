@@ -185,7 +185,7 @@ function parentLabel(href: string) {
         properties: "Properties",
         owners: "Owners",
         tenants: "Tenants",
-        parties: "Tenants",
+        parties: "Contacts",
         leasing: "Leasing",
         money: "Money",
         maintenance: "Maintenance",

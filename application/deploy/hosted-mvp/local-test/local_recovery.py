@@ -348,6 +348,15 @@ def capture_local_backup(
     }
 
 
+def read_active_business_ref(rec_engine, default: str = "workspace") -> str:
+    """Return `recovery_meta.active_business_ref` or `default` if unavailable."""
+    with rec_engine.connect() as conn:
+        value = conn.execute(
+            text("SELECT active_business_ref FROM recovery_meta WHERE id = 1")
+        ).scalar_one_or_none()
+    return str(value) if value else default
+
+
 def read_catalog_summary(rec_engine) -> dict[str, Any]:
     with rec_engine.connect() as conn:
         rows = (
@@ -438,6 +447,25 @@ def apply_protection_override(reader, override: dict[str, Any] | None) -> Sectio
     )
 
 
+def resolve_local_binding(access_engine, base: IdentityBinding) -> IdentityBinding:
+    """Return `base` synced with the current `access_meta` epoch and resource generation."""
+    with access_engine.connect() as conn:
+        row = (
+            conn.execute(
+                text("SELECT access_epoch, resource_generation FROM main.access_meta WHERE id = 1")
+            )
+            .mappings()
+            .one_or_none()
+        )
+    if row is None:
+        return base
+    epoch = int(row["access_epoch"])
+    generation = int(row["resource_generation"])
+    if epoch == base.access_epoch and generation == base.resource_generation:
+        return base
+    return base.model_copy(update={"access_epoch": epoch, "resource_generation": generation})
+
+
 def mint_local_step_up_grant(
     ctx: StepUpContext,
     *,
@@ -502,8 +530,9 @@ def mint_local_step_up_grant(
         resolved_hash = resolved_hash or str(ch["request_hash"])
 
     now = now_ms()
+    current_binding = resolve_local_binding(ctx.access_engine, ctx.binding)
     grant = RecentAuthGrant(
-        binding=ctx.binding,
+        binding=current_binding,
         issuer_service="central_identity",
         key_id=LOCAL_CENTRAL_KEY_ID,
         issued_at=now,
@@ -515,8 +544,8 @@ def mint_local_step_up_grant(
         managed=ManagedObservation(
             managed_session_id=str(uuid4()),
             revision=1,
-            issuer=ctx.binding.issuer,
-            subject=ctx.binding.subject,
+            issuer=current_binding.issuer,
+            subject=current_binding.subject,
             method="google",
             purpose="operator",
             operator_id=OPERATOR_ID,

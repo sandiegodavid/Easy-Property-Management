@@ -721,7 +721,7 @@ export function MoneyReporting() {
                         >
                           View security deposits
                         </Link>
-                        <ul>
+                        <ul className="deposit-summary-links">
                           <li>
                             <Link
                               to={metricTarget("recordedDepositObligation", undefined, "held")}

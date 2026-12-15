@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+import json
 import os
 import sys
 from pathlib import Path
@@ -40,6 +42,7 @@ from app.platform.sqlite_engine import create_sqlite_engine, immediate_transacti
 
 import common  # noqa: E402
 import local_recovery  # noqa: E402
+import operator_server  # noqa: E402
 import test_controls  # noqa: E402
 
 HTTP_OK = 200
@@ -505,6 +508,146 @@ def test_local_recovery_service_capture_overrides_and_step_up(tmp_path: Path):
         assert verified.session_id == sid
         assert verified.request_hash == "b" * 64
         assert verified.managed.managed_session_id != existing_managed_sid
+    finally:
+        rec_engine.dispose()
+        acc_engine.dispose()
+
+
+def test_resolve_local_binding_tracks_post_restore_access_epoch(tmp_path: Path):
+    control, workspace, scratch, acc_engine, cookie_val, _now = _seed_local_recovery_fixture(
+        tmp_path
+    )
+    _service, rec_engine = local_recovery.build_local_recovery_service(
+        control_root=control,
+        workspace_root=workspace,
+        scratch_root=scratch,
+        access_engine=acc_engine,
+        application_dir=APPLICATION_DIR,
+    )
+    try:
+        binding = IdentityBinding(
+            deployment_id=common.DEPLOYMENT_ID,
+            scope=WorkspaceScope(operator_id=common.OPERATOR_ID, workspace_id=common.WORKSPACE_ID),
+            binding_id=common.BINDING_ID,
+            access_epoch=1,
+            resource_generation=1,
+            assignment_revision=1,
+            registered_origin_id="00000000-0000-4000-8000-000000009007",
+            target_origin=common.OPERATOR_ORIGIN,
+            issuer=common.REALM_ALIAS,
+            subject=common.OPERATOR_SUBJECT,
+        )
+        central_key = Ed25519PrivateKey.generate()
+        ctx = local_recovery.StepUpContext(
+            access_engine=acc_engine,
+            rec_engine=rec_engine,
+            binding=binding,
+            central_signer=IdentitySigner(local_recovery.LOCAL_CENTRAL_KEY_ID, central_key),
+        )
+        with immediate_transaction(acc_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE main.access_meta SET access_epoch = access_epoch + 1, "
+                    "revision = revision + 1 WHERE id = 1"
+                )
+            )
+        updated_binding = local_recovery.resolve_local_binding(acc_engine, binding)
+        assert updated_binding.access_epoch == TWO_POINTS
+        post_restore_grant, _ = local_recovery.mint_local_step_up_grant(
+            ctx,
+            cookie_val=cookie_val,
+            challenge_id=str(uuid4()),
+            request_hash="c" * 64,
+        )
+        verified_post_restore = verify_evidence(
+            SecretStr(post_restore_grant),
+            RecentAuthGrant,
+            lambda *_args: central_key.public_key(),
+            now=local_recovery.now_ms(),
+        )
+        assert verified_post_restore.binding.access_epoch == TWO_POINTS
+    finally:
+        rec_engine.dispose()
+        acc_engine.dispose()
+
+
+def test_reloadable_operator_app_switches_incarnation_on_restore(tmp_path: Path):
+    control, workspace, scratch, acc_engine, _cookie_val, _now = _seed_local_recovery_fixture(
+        tmp_path
+    )
+    _service, rec_engine = local_recovery.build_local_recovery_service(
+        control_root=control,
+        workspace_root=workspace,
+        scratch_root=scratch,
+        access_engine=acc_engine,
+        application_dir=APPLICATION_DIR,
+    )
+    ws_config = control / "workspace-config.json"
+    incarnation2 = tmp_path / "incarnation-2"
+    incarnation2.mkdir(parents=True, exist_ok=True)
+    events: list[str] = []
+
+    class _DummyResource:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def dispose(self) -> None:
+            events.append(f"dispose:{self.label}")
+
+        def close(self) -> None:
+            events.append(f"close:{self.label}")
+
+    def _build_app(active_dir: Path):
+        name = active_dir.name
+
+        @asynccontextmanager
+        async def _lifespan(_app: FastAPI):
+            events.append(f"startup:{name}")
+            yield
+            events.append(f"shutdown:{name}")
+
+        app = FastAPI(lifespan=_lifespan)
+
+        @app.get("/active")
+        def _active():
+            return {"active": name}
+
+        return app, _DummyResource(name), _DummyResource(name)
+
+    try:
+        reloadable = operator_server._ReloadableOperatorApp(
+            rec_engine=rec_engine,
+            data_dir=tmp_path,
+            ws_config=ws_config,
+            initial_ref=local_recovery.read_active_business_ref(rec_engine),
+            build_app=_build_app,
+        )
+        with TestClient(reloadable) as client:
+            assert client.get("/active").json() == {"active": "workspace"}
+            assert json.loads(ws_config.read_text())["localWorkspacePath"] == str(
+                workspace.resolve()
+            )
+            with immediate_transaction(rec_engine) as conn:
+                conn.execute(
+                    text(
+                        "UPDATE recovery_meta SET active_business_ref = 'incarnation-2', "
+                        "revision = revision + 1 WHERE id = 1"
+                    )
+                )
+            assert client.get("/active").json() == {"active": "incarnation-2"}
+            assert json.loads(ws_config.read_text())["localWorkspacePath"] == str(
+                incarnation2.resolve()
+            )
+        assert events == [
+            "startup:workspace",
+            "shutdown:workspace",
+            "dispose:workspace",
+            "close:workspace",
+            "startup:incarnation-2",
+            "shutdown:incarnation-2",
+            "dispose:incarnation-2",
+            "close:incarnation-2",
+        ]
     finally:
         rec_engine.dispose()
         acc_engine.dispose()

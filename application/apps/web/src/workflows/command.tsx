@@ -1305,7 +1305,7 @@ function CommandEditor({
                 ? `/tenants?identity=${sourceId}`
                 : definition.sourceKind === "party"
                   ? `/parties?identity=${sourceId}`
-                  : `/${definition.formKey.startsWith("provider.") ? "providers" : definition.formKey.startsWith("tenant.") || definition.formKey.startsWith("party.") ? "tenants" : definition.formKey.startsWith("lease.") || definition.formKey.startsWith("inspection.") ? "leasing" : "properties"}`));
+                  : `/${definition.formKey.startsWith("provider.") ? "providers" : definition.formKey.startsWith("tenant.") ? "tenants" : definition.formKey.startsWith("party.") ? "parties" : definition.formKey.startsWith("lease.") || definition.formKey.startsWith("inspection.") ? "leasing" : "properties"}`));
   const currentSourceAction =
     definition.sourceKind &&
     state.command !== "outcome_unknown" &&

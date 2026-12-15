@@ -7,6 +7,9 @@ skipping Caddy, Cloudflare Tunnel, Firebase, backup-proxy, egress-proxy, and hos
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
+from contextlib import AsyncExitStack
 from hashlib import sha256
 import json
 import logging
@@ -14,6 +17,7 @@ import os
 from pathlib import Path
 from secrets import token_urlsafe
 import socket
+from typing import Any
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -76,7 +80,9 @@ from local_recovery import (
     build_local_recovery_service,
     capture_local_backup,
     mint_local_step_up_grant,
+    read_active_business_ref,
     read_catalog_summary,
+    resolve_local_binding,
 )
 from test_controls import LocalTestController
 
@@ -276,6 +282,113 @@ def _read_physical_headroom(workspace: Path, control: Path, scratch: Path) -> Ph
     )
 
 
+def _write_workspace_config(config_path: Path, workspace_dir: Path) -> None:
+    if config_path.exists():
+        cfg = json.loads(config_path.read_text(encoding="utf-8"))
+    else:
+        cfg = {}
+    cfg["localWorkspacePath"] = str(workspace_dir)
+    for key, default_val in (
+        ("feedbackFormUrl", DEFAULT_FEEDBACK_FORM_URL),
+        ("inviteRequestUrl", DEFAULT_INVITE_REQUEST_URL),
+    ):
+        cfg.setdefault(key, default_val)
+    config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    os.chmod(config_path, 0o600)
+
+
+class _ReloadableOperatorApp:
+    """ASGI wrapper that swaps the Operator FastAPI app when a restore switches incarnations."""
+
+    def __init__(
+        self,
+        *,
+        rec_engine,
+        data_dir: Path,
+        ws_config: Path,
+        initial_ref: str,
+        build_app: Callable[[Path], tuple[Any, Any, socket.socket]],
+    ) -> None:
+        self._rec_engine = rec_engine
+        self._data_dir = data_dir.resolve()
+        self._ws_config = ws_config
+        self._build_app = build_app
+        self._reload_lock = asyncio.Lock()
+        self._lifespan_stack: AsyncExitStack | None = None
+        self._lifespan_active = False
+        self.current_ref = initial_ref
+        initial_dir = self._resolve_incarnation_dir(initial_ref)
+        _write_workspace_config(ws_config, initial_dir)
+        self.current_app, self._business_engine, self._listener = build_app(initial_dir)
+
+    @property
+    def state(self):
+        return self.current_app.state
+
+    def _resolve_incarnation_dir(self, ref: str) -> Path:
+        candidate = (self._data_dir / ref).resolve()
+        candidate.relative_to(self._data_dir)
+        return candidate
+
+    async def _close_current(self) -> None:
+        if self._lifespan_stack is not None:
+            stack = self._lifespan_stack
+            self._lifespan_stack = None
+            await stack.aclose()
+        if self._business_engine is not None:
+            self._business_engine.dispose()
+        if self._listener is not None:
+            self._listener.close()
+
+    async def _start_current_lifespan(self) -> None:
+        stack = AsyncExitStack()
+        await stack.enter_async_context(self.current_app.router.lifespan_context(self.current_app))
+        self._lifespan_stack = stack
+
+    async def _reload_if_switched(self) -> None:
+        active_ref = read_active_business_ref(self._rec_engine, default=self.current_ref)
+        if active_ref == self.current_ref:
+            return
+        async with self._reload_lock:
+            active_ref = read_active_business_ref(self._rec_engine, default=self.current_ref)
+            if active_ref == self.current_ref:
+                return
+            target_dir = self._resolve_incarnation_dir(active_ref)
+            await self._close_current()
+            _write_workspace_config(self._ws_config, target_dir)
+            self.current_app, self._business_engine, self._listener = self._build_app(target_dir)
+            self.current_ref = active_ref
+            if self._lifespan_active:
+                await self._start_current_lifespan()
+            logger.info(
+                "Reloaded local operator app for incarnation %s (%s)", active_ref, target_dir
+            )
+
+    async def _handle_lifespan(self, receive, send) -> None:
+        while True:
+            message = await receive()
+            if message["type"] == "lifespan.startup":
+                try:
+                    await self._start_current_lifespan()
+                    self._lifespan_active = True
+                except Exception as exc:
+                    await send({"type": "lifespan.startup.failed", "message": str(exc)})
+                    raise
+                await send({"type": "lifespan.startup.complete"})
+            elif message["type"] == "lifespan.shutdown":
+                self._lifespan_active = False
+                await self._close_current()
+                await send({"type": "lifespan.shutdown.complete"})
+                return
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "lifespan":
+            await self._handle_lifespan(receive, send)
+            return
+        await self._reload_if_switched()
+        await self.current_app(scope, receive, send)
+
+
 class _NoopCentralClient:
     """Stub central relay client when central-login container/Unix relay is skipped."""
 
@@ -299,19 +412,6 @@ def build_local_operator_app():
     _ensure_access_database(access_db_path)
 
     access_engine = create_sqlite_engine(access_db_path)
-    business_engine = create_sqlite_engine(WorkspacePaths(root=workspace_root).database)
-
-    usage_store = UsageAccountingStore(access_engine, business_engine, clock=now_ms)
-    try:
-        usage_store.refresh_usage_state()
-    except Exception:
-        logger.exception("Initial usage accounting refresh failed; continuing startup.")
-    storage_admission = FreeStorageAdmission(
-        usage_store,
-        physical_headroom=lambda: _read_physical_headroom(
-            workspace_root, control_root, scratch_root
-        ),
-    )
 
     binding = IdentityBinding(
         deployment_id=DEPLOYMENT_ID,
@@ -338,13 +438,6 @@ def build_local_operator_app():
         application_dir=APPLICATION_DIR,
     )
 
-    sock_path = socket_dir / f"{OPERATOR_ID}.sock"
-    if sock_path.exists():
-        sock_path.unlink()
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(str(sock_path))
-    os.chmod(sock_path, 0o600)
-
     writer_lock_path = control_root / "writer.lock"
     if not writer_lock_path.exists():
         writer_lock_path.write_bytes(b"")
@@ -365,7 +458,7 @@ def build_local_operator_app():
             rec_engine,
             payload,
             application_dir=APPLICATION_DIR,
-            active_ref=workspace_root.name,
+            active_ref=read_active_business_ref(rec_engine, default=workspace_root.name),
         ),
         catalog_summary=lambda: read_catalog_summary(rec_engine),
         mint_step_up=lambda cookie_val, challenge_id, request_hash: mint_local_step_up_grant(
@@ -385,44 +478,73 @@ def build_local_operator_app():
         except Exception:
             logger.exception("Initial local test backup capture failed; continuing startup.")
 
-    inner_app = create_app(
-        ws_config,
-        web_build_path=WEB_BUILD_DIR,
-        operator_identity_inputs=OperatorIdentityInputs(
-            engine=access_engine,
-            binding=lambda: binding,
-            signer=signer,
-            central_key=lambda _binding, issuer, kid: (
-                central_public
-                if issuer == "central_identity" and kid == LOCAL_CENTRAL_KEY_ID
-                else None
+    def _build_incarnation_app(active_workspace_dir: Path):
+        business_engine = create_sqlite_engine(WorkspacePaths(root=active_workspace_dir).database)
+        usage_store = UsageAccountingStore(access_engine, business_engine, clock=now_ms)
+        try:
+            usage_store.refresh_usage_state()
+        except Exception:
+            logger.exception("Initial usage accounting refresh failed; continuing startup.")
+        storage_admission = FreeStorageAdmission(
+            usage_store,
+            physical_headroom=lambda: _read_physical_headroom(
+                active_workspace_dir, control_root, scratch_root
             ),
-            central=_NoopCentralClient(),  # type: ignore[arg-type]
-            clock=now_ms,
-            listener=listener,
-            relay_uid=os.geteuid(),
-            source_origin=OPERATOR_ORIGIN,
-            central_origin=CENTRAL_ORIGIN,
-            support_contact=SUPPORT_CONTACT,
-            business=ManagedBusinessInputs(
-                readiness=lambda: True,
-                storage=storage_admission,
-                files=True,
-                maintenance_active=lambda: is_maintenance_in_progress(
-                    maintenance_path, clock=now_ms
+        )
+        sock_path = socket_dir / f"{OPERATOR_ID}.sock"
+        if sock_path.exists():
+            sock_path.unlink()
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(sock_path))
+        os.chmod(sock_path, 0o600)
+        app = create_app(
+            ws_config,
+            web_build_path=WEB_BUILD_DIR,
+            operator_identity_inputs=OperatorIdentityInputs(
+                engine=access_engine,
+                binding=lambda: resolve_local_binding(access_engine, binding),
+                signer=signer,
+                central_key=lambda _binding, issuer, kid: (
+                    central_public
+                    if issuer == "central_identity" and kid == LOCAL_CENTRAL_KEY_ID
+                    else None
                 ),
+                central=_NoopCentralClient(),  # type: ignore[arg-type]
+                clock=now_ms,
+                listener=listener,
+                relay_uid=os.geteuid(),
+                source_origin=OPERATOR_ORIGIN,
+                central_origin=CENTRAL_ORIGIN,
+                support_contact=SUPPORT_CONTACT,
+                business=ManagedBusinessInputs(
+                    readiness=lambda: True,
+                    storage=storage_admission,
+                    files=True,
+                    maintenance_active=lambda: is_maintenance_in_progress(
+                        maintenance_path, clock=now_ms
+                    ),
+                ),
+                writer_lock=HostedWriterLock(writer_lock_path),
+                usage_reader=lambda: apply_storage_override(
+                    usage_store.read_usage(), test_controls.storage_usage_override
+                ),
+                protection_reader=lambda: apply_protection_override(
+                    recovery_service.protection_section, test_controls.protection_override
+                ),
+                maintenance_reader=lambda: read_maintenance_notice(maintenance_path, clock=now_ms),
+                recovery_service=recovery_service,
+                recovery_mode=False,
             ),
-            writer_lock=HostedWriterLock(writer_lock_path),
-            usage_reader=lambda: apply_storage_override(
-                usage_store.read_usage(), test_controls.storage_usage_override
-            ),
-            protection_reader=lambda: apply_protection_override(
-                recovery_service.protection_section, test_controls.protection_override
-            ),
-            maintenance_reader=lambda: read_maintenance_notice(maintenance_path, clock=now_ms),
-            recovery_service=recovery_service,
-            recovery_mode=False,
-        ),
+        )
+        return app, business_engine, listener
+
+    initial_ref = read_active_business_ref(rec_engine, default=workspace_root.name)
+    inner_app = _ReloadableOperatorApp(
+        rec_engine=rec_engine,
+        data_dir=DATA_DIR,
+        ws_config=ws_config,
+        initial_ref=initial_ref,
+        build_app=_build_incarnation_app,
     )
 
     hooks = LocalSessionHooks(
