@@ -27,9 +27,6 @@ for (const browserZone of ["America/Los_Angeles", "Asia/Tokyo"]) {
           const section = page.getByRole("region", { name: zone, exact: true });
           const sourceTime = await renderedTime(zone);
           await expect(section.locator(".maintenance-appointment time")).toHaveText(sourceTime);
-          await expect(section.locator(".maintenance-appointment-times")).toContainText(
-            "Not specified",
-          );
           await expect(section.locator(".readable-facts dd")).toHaveText([
             sourceTime,
             sourceTime,

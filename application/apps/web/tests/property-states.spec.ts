@@ -49,7 +49,7 @@ test("returning to a browser tab retains property input throughout readiness rev
     document.dispatchEvent(new Event("visibilitychange", { bubbles: true })),
   );
   await expect(page.getByRole("button", { name: "Retry connection" })).toBeVisible();
-  await expect(name).toHaveCount(0);
+  await expect(name).toBeHidden();
 });
 
 test("property creation offers all states, recovers the selection and submits its abbreviation", async ({

@@ -78,6 +78,7 @@ test("lease end shows the last covered day while preserving the stored exclusive
   const heading = page
     .getByRole("region", { name: "Lease workspace", exact: true })
     .getByRole("heading", { level: 2 });
+  await expect(heading).toBeVisible();
   expect((await back.boundingBox())!.y).toBeLessThan((await heading.boundingBox())!.y);
   await expect(
     milestones

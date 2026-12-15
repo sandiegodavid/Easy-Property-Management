@@ -54,9 +54,7 @@ test("properties directory lists the seeded demo portfolio", async ({ page }) =>
     name: "Portfolio occupancy and availability",
     exact: true,
   });
-  await expect(
-    summary.getByText("14 active properties · 15 active rental units.", { exact: true }),
-  ).toBeVisible();
+  await expect(summary.getByText("14 active properties · 15 active rental units")).toBeVisible();
   const filters = statusFilters(page);
   await expect(filters.getByRole("link", { name: "Occupied: 9", exact: true })).toBeVisible();
   await expect(filters.getByRole("link", { name: "Vacant: 6", exact: true })).toBeVisible();

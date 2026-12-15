@@ -20,12 +20,16 @@ test("follow-up entry uses the property zone and rescheduling preserves instants
     idempotencyKey: crypto.randomUUID(),
   });
   await page.goto(`/tasks?workflow=task.waiting.set&target=${task.id}`);
-  const zone = page.getByLabel("Follow up timezone", { exact: true });
-  const time = page.getByLabel("Follow up at", { exact: true });
+  await page
+    .locator("summary")
+    .filter({ hasText: /^Time zone \(/ })
+    .click();
+  const zone = page.getByLabel("Follow-up time zone", { exact: true });
+  const time = page.getByLabel("Follow-up time (optional)", { exact: true });
   await expect(zone).toHaveValue("America/Los_Angeles");
   await expect(time).toHaveAttribute("type", "datetime-local");
-  await page.getByLabel("Waiting for kind").selectOption("organization");
-  await page.getByLabel("Waiting for label").fill("Contractor reply");
+  await page.getByLabel("Waiting for type").selectOption("organization");
+  await page.getByLabel("Who or what you’re waiting for").fill("Contractor reply");
   await time.fill("2027-05-01T10:30");
   await zone.selectOption("America/New_York");
   await expect(time).toHaveValue("2027-05-01T13:30");
@@ -43,11 +47,16 @@ test("follow-up entry uses the property zone and rescheduling preserves instants
   expect(Date.parse(submitted.followUpAt)).toBe(Date.parse("2027-05-01T17:30:00Z"));
   expect(submitted.followUpTimezone).toBe("America/Los_Angeles");
   await page.goto(`/tasks?workflow=task.waiting.reschedule&target=${task.id}`);
-  await expect(time).toHaveValue("2027-05-01T10:30");
+  await page
+    .locator("summary")
+    .filter({ hasText: /^Time zone \(/ })
+    .click();
+  const rescheduleTime = page.getByLabel("Follow-up time", { exact: true });
+  await expect(rescheduleTime).toHaveValue("2027-05-01T10:30");
   await expect(zone).toHaveValue("America/Los_Angeles");
   await zone.selectOption("America/New_York");
-  await expect(time).toHaveValue("2027-05-01T13:30");
-  await time.fill("2027-05-01T14:00");
+  await expect(rescheduleTime).toHaveValue("2027-05-01T13:30");
+  await rescheduleTime.fill("2027-05-01T14:00");
   const reschedule = page.waitForResponse(
     (r) =>
       r.request().method() === "POST" &&
@@ -76,12 +85,16 @@ test("a follow-up in a daylight-saving gap stays on screen and is not submitted"
     idempotencyKey: crypto.randomUUID(),
   });
   await page.goto(`/tasks?workflow=task.waiting.set&target=${task.id}`);
-  await expect(page.getByLabel("Follow up timezone", { exact: true })).toHaveValue(
+  await page
+    .locator("summary")
+    .filter({ hasText: /^Time zone \(/ })
+    .click();
+  await expect(page.getByLabel("Follow-up time zone", { exact: true })).toHaveValue(
     "America/Los_Angeles",
   );
-  await page.getByLabel("Waiting for label").fill("Plumber reply");
-  await page.getByLabel("Waiting for kind").selectOption("organization");
-  const time = page.getByLabel("Follow up at", { exact: true });
+  await page.getByLabel("Who or what you’re waiting for").fill("Plumber reply");
+  await page.getByLabel("Waiting for type").selectOption("organization");
+  const time = page.getByLabel("Follow-up time (optional)", { exact: true });
   await time.fill("2027-03-14T02:30");
   await expect(
     page.getByRole("alert").filter({ hasText: "This time does not exist" }),

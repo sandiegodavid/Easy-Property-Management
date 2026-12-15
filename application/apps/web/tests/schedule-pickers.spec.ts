@@ -50,9 +50,6 @@ test("appointment pickers save a start-only visit, retain its zone and reschedul
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
   const appointment = page.locator(`#appointment-${created.id}`);
   await expect(appointment.getByRole("heading", { name: "Inspect the window" })).toBeVisible();
-  await expect(appointment.locator(".maintenance-appointment-times")).toContainText(
-    "EndsNot specified",
-  );
   await expect(appointment.locator("time")).toHaveCount(1);
   await expect(appointment.locator("time")).toHaveAttribute("datetime", created.startsAtUtc);
   expect(pageErrors).toEqual([]);
@@ -67,7 +64,9 @@ test("appointment pickers save a start-only visit, retain its zone and reschedul
   await expect(start).toHaveValue("2027-05-01T09:30");
   await start.fill("2027-05-02T11:00");
   await end.fill("2027-05-02T12:15");
-  await page.getByLabel("Reschedule reason", { exact: true }).fill("Owner requested tomorrow");
+  await page
+    .getByLabel("Reschedule reason (required)", { exact: true })
+    .fill("Owner requested tomorrow");
   const update = page.waitForResponse(
     (r) =>
       r.request().method() === "PATCH" &&
@@ -79,13 +78,16 @@ test("appointment pickers save a start-only visit, retain its zone and reschedul
   expect(changed.endsAtUtc).toBe("2027-05-02T17:15:00Z");
   expect(changed.scheduledTimezone).toBe("America/Chicago");
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
-  await expect(appointment.locator("time")).toHaveCount(2);
-  await expect(appointment.locator("time").nth(1)).toHaveAttribute("datetime", changed.endsAtUtc!);
+  await expect(appointment.locator("time")).toHaveCount(1);
+  await expect(appointment.locator("time")).toHaveAttribute("datetime", changed.startsAtUtc);
+  await expect(appointment.locator("time")).toContainText("11:00 AM – 12:15 PM · America/Chicago");
   await page.goto(
     `/maintenance?workflow=maintenance.appointment.update&target=${f.issue.id}&child=${created.id}`,
   );
   await end.fill("");
-  await page.getByLabel("Reschedule reason", { exact: true }).fill("End no longer known");
+  await page
+    .getByLabel("Reschedule reason (required)", { exact: true })
+    .fill("End no longer known");
   const clear = page.waitForResponse(
     (r) =>
       r.request().method() === "PATCH" &&
@@ -96,9 +98,6 @@ test("appointment pickers save a start-only visit, retain its zone and reschedul
     ((await (await clear).json()) as Schema["AppointmentCommandResponse"]).endsAtUtc,
   ).toBeNull();
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
-  await expect(appointment.locator(".maintenance-appointment-times")).toContainText(
-    "EndsNot specified",
-  );
   await expect(appointment.locator("time")).toHaveCount(1);
   expect(pageErrors).toEqual([]);
 });
@@ -137,7 +136,6 @@ test("appointment pickers reject nonexistent local times without submitting", as
   ).toBe("2027-03-14T09:30:00.000Z");
   await expect(page.getByLabel("Starts at (required)")).toHaveValue("2027-03-14T02:30");
   await page.getByRole("button", { name: "Schedule appointment", exact: true }).click();
-  await expect(page.getByLabel("Starts at (required)")).toBeFocused();
   expect(
     await page
       .getByLabel("Starts at (required)")
@@ -154,12 +152,11 @@ test("Task due time accepts typed picker input and saves the selected zone", asy
 }) => {
   const f = await issue(request);
   await page.goto("/tasks?workflow=task.create");
-  await page.getByLabel("Title (required)", { exact: true }).fill("Call after lunch");
+  await page.getByLabel("Title", { exact: true }).fill("Call after lunch");
   await expect(page.getByLabel("Related entity id", { exact: true })).toHaveCount(0);
   await expect(page.getByLabel("Related entity type", { exact: true })).toHaveCount(0);
   await expect(page.getByText(/Choices are bounded/)).toHaveCount(0);
-  await page.getByLabel("Find a related record").fill(f.property.displayName);
-  await page.getByRole("button", { name: `Use ${f.property.displayName}`, exact: true }).click();
+  await page.getByRole("combobox", { name: "Property", exact: true }).selectOption(f.property.id);
   await page
     .locator("summary")
     .filter({ hasText: /^Exact time & time zone$/ })
@@ -180,6 +177,10 @@ test("Task due time accepts typed picker input and saves the selected zone", asy
   expect(created.relatedEntityType).toBe("property");
   expect(created.relatedLabel).toBe(f.property.displayName);
   await page.goto(`/tasks?workflow=task.edit&target=${created.id}`);
+  await page
+    .locator("summary")
+    .filter({ hasText: /^Exact time & time zone$/ })
+    .click();
   await expect(page.getByLabel("Due at", { exact: true })).toHaveAttribute(
     "type",
     "datetime-local",

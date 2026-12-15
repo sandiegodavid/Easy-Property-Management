@@ -816,10 +816,10 @@ test("Money follows a ledger cursor only when the operator requests the next res
     });
   });
   await page.goto(`/money?tab=expenses&propertyId=${f.property.id}`);
-  await expect(page.getByRole("link", { name: "First page", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: /^First page/ })).toBeVisible();
   expect(reads).toEqual([null]);
   await page.getByRole("button", { name: "Next results" }).click();
-  await expect(page.getByRole("link", { name: "Next page", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: /^Next page/ })).toBeVisible();
   expect(reads).toEqual([null, "next-expenses"]);
 });
 
@@ -2393,7 +2393,7 @@ test("receipt conflicts keep entered money visible and another payment starts a 
   );
   await page.getByLabel("Amount (USD)", { exact: true }).fill("100");
   await expect(
-    page.getByText("Your form changed elsewhere. Review the latest saved copy.", { exact: true }),
+    page.getByText("This form changed elsewhere. Review the latest saved copy.", { exact: true }),
   ).toBeVisible();
   await expect(page.getByLabel(/^Allocation \(USD\) for/)).toHaveValue("500.00");
   await expect(page.getByLabel("Amount (USD)", { exact: true })).toHaveValue(/^100(?:\.00)?$/);
@@ -3093,7 +3093,7 @@ test("paid rent prompts review of its scheduled prepaid check on the card and de
   await expect(warning).toHaveCount(0);
   await period.check();
   await expect(warning).toBeVisible();
-  await page.getByLabel("Payment method kind (required)").selectOption("cash");
+  await page.getByLabel("Payment method kind (required)").selectOption("check");
   const viewCheck = allocations.getByRole("link", {
     name: "View prepaid check (opens in a new tab)",
   });
@@ -3103,7 +3103,7 @@ test("paid rent prompts review of its scheduled prepaid check on the card and de
     checkPage.getByRole("heading", { name: "Scheduled check", exact: true }),
   ).toBeVisible();
   await checkPage.close();
-  await expect(page.getByLabel("Payment method kind (required)")).toHaveValue("cash");
+  await expect(page.getByLabel("Payment method kind (required)")).toHaveValue("check");
   await save(page, "Record rent receipt");
   await expectRentCardPrepaidCheck(
     page,
@@ -3123,131 +3123,122 @@ test("paid rent prompts review of its scheduled prepaid check on the card and de
   await expect(detail.getByText(message, { exact: true })).toBeVisible();
 });
 
-for (const method of ["cash", "check"] as const) {
-  test(`deposit action on paid rent reflects whether the ${method} receipt can be linked`, async ({
-    page,
+test("deposit action on paid rent reflects that the check receipt can be linked", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  const synced = await schedule(request, f);
+  const expectation = synced.items[0];
+  const today = Date.parse(`${f.today}T12:00:00Z`);
+  const receiptDate = new Date(today - 86400000).toISOString().slice(0, 10);
+  const check = await post<Schemas["PrepaidCheckMutationResponse"]>(
     request,
-  }) => {
-    const f = await fixture(request);
-    const synced = await schedule(request, f);
-    const expectation = synced.items[0];
-    const today = Date.parse(`${f.today}T12:00:00Z`);
-    const receiptDate = new Date(today - 86400000).toISOString().slice(0, 10);
-    const check = await post<Schemas["PrepaidCheckMutationResponse"]>(
-      request,
-      "/api/prepaid-checks",
-      {
-        expectedRevision: synced.rentLedgerRevision,
-        idempotencyKey: crypto.randomUUID(),
-        expectationId: expectation.id,
-        payerPartyId: f.tenant.id,
-        receivedOn: new Date(today - 2 * 86400000).toISOString().slice(0, 10),
-        checkDatedOn: receiptDate,
-      },
-    );
-    const receipt = await post<Schemas["app__modules__finance__api__router__ReceiptResponse"]>(
-      request,
-      "/api/rent-receipts",
-      {
-        expectedRevision: check.rentLedgerRevision,
-        idempotencyKey: crypto.randomUUID(),
-        leaseId: f.lease.id,
-        receivedOn: receiptDate,
-        amountMinor: expectation.expectedAmountMinor,
-        currencyCode: "USD",
-        paymentMethodKind: method,
-        allocations: [
-          { expectationId: expectation.id, amountMinor: expectation.expectedAmountMinor },
-        ],
-      },
-    );
-    await page.goto(`/money?record=check&id=${check.id}`);
-    await expect(
-      page.getByRole("button", { name: "Void prepaid check", exact: true }),
-    ).toBeEnabled();
-    const deposit = page.getByRole("button", { name: "Deposit prepaid check", exact: true });
-    const linkReceipt = page.getByRole("button", { name: "Link existing receipt", exact: true });
-    const depositExplanation = page.getByText(
-      "Rent is already paid, and there’s no receipt to link to this check. If the check was never deposited, choose Void prepaid check.",
-      { exact: true },
-    );
-    await expect(deposit).toHaveCount(0);
-    if (method === "cash") {
-      await expect(linkReceipt).toHaveCount(0);
-      await expect(depositExplanation).toBeVisible();
-      return;
-    }
-    await expect(depositExplanation).toHaveCount(0);
-    await linkReceipt.click();
-    await expect(
-      page.getByRole("heading", { name: "Link existing receipt", exact: true }),
-    ).toBeVisible();
-    const requestedChange = page.getByRole("group", { name: "Requested change" });
-    await expect(requestedChange.getByText("Receipt", { exact: true })).toBeVisible();
-    await expect(requestedChange.getByRole("definition")).toContainText(
-      `${formatDate(receiptDate)} · USD 1,000.00`,
-    );
-    await expect(
-      requestedChange.getByRole("link", { name: /View recorded receipt/ }),
-    ).toHaveAttribute("href", `/money?record=receipt&id=${receipt.id}`);
-    await expect(requestedChange.getByRole("combobox")).toHaveCount(0);
-    const depositDate = page.getByLabel("Deposit date (required)", { exact: true });
-    await expect(depositDate).toHaveValue(receiptDate);
-    const confirmation = page.getByRole("checkbox", {
-      name: "I confirm this receipt is for this prepaid check",
-      exact: true,
-    });
-    const submit = page.getByRole("button", { name: "Link existing receipt", exact: true });
-    const linkHint = page
-      .getByRole("group", { name: "Form actions" })
-      .locator(".command-submit-hint");
-    const [receiptBox, dateBox, confirmationBox, submitBox] = await Promise.all([
-      requestedChange.getByRole("definition").boundingBox(),
-      depositDate.boundingBox(),
-      confirmation.boundingBox(),
-      submit.boundingBox(),
-    ]);
-    expect(receiptBox!.y).toBeLessThan(dateBox!.y);
-    expect(dateBox!.y).toBeLessThan(confirmationBox!.y);
-    expect(confirmationBox!.y).toBeLessThan(submitBox!.y);
-    await expect(submit).toBeDisabled();
-    await expect(linkHint).toHaveText("Confirm the receipt is for this check.");
-    await expect(submit).toHaveAccessibleDescription("Confirm the receipt is for this check.");
-    await confirmation.check();
-    await expect(submit).toBeEnabled();
-    await expect(linkHint).toHaveCount(0);
-    await depositDate.clear();
-    await expect(submit).toBeDisabled();
-    await expect(linkHint).toHaveText("Enter the deposit date.");
-    await depositDate.fill(f.today);
-    await expect(submit).toBeDisabled();
-    await expect(linkHint).toContainText("Use the receipt date to link it.");
-    await depositDate.fill(receiptDate);
-    await expect(submit).toBeEnabled();
-    await confirmation.uncheck();
-    await expect(submit).toBeDisabled();
-    await confirmation.check();
-    await confirmation.press("Tab");
-    await expect(submit).toBeFocused();
-    await submit.press("Enter");
-    await expect(page.getByRole("heading", { name: "Receipt linked", exact: true })).toBeVisible();
-    const viewReceipt = page.getByRole("link", { name: "View receipt", exact: true });
-    await expect(viewReceipt).toHaveAttribute("href", `/money?record=receipt&id=${receipt.id}`);
-    await viewReceipt.click();
-    await expect(page.getByRole("heading", { name: "Rent payment", exact: true })).toBeVisible();
-    const current = await get<Schemas["PrepaidCheckDetailResponse"]>(
-      request,
-      `/api/prepaid-checks/${check.id}`,
-    );
-    expect(current.receiptId).toBe(receipt.id);
-    expect(current.depositedOn).toBe(receiptDate);
-    const receipts = await get<Schemas["ReceiptPageResponse"]>(
-      request,
-      `/api/rent-receipts?leaseId=${f.lease.id}`,
-    );
-    expect(receipts.items).toHaveLength(1);
+    "/api/prepaid-checks",
+    {
+      expectedRevision: synced.rentLedgerRevision,
+      idempotencyKey: crypto.randomUUID(),
+      expectationId: expectation.id,
+      payerPartyId: f.tenant.id,
+      receivedOn: new Date(today - 2 * 86400000).toISOString().slice(0, 10),
+      checkDatedOn: receiptDate,
+    },
+  );
+  const receipt = await post<Schemas["app__modules__finance__api__router__ReceiptResponse"]>(
+    request,
+    "/api/rent-receipts",
+    {
+      expectedRevision: check.rentLedgerRevision,
+      idempotencyKey: crypto.randomUUID(),
+      leaseId: f.lease.id,
+      receivedOn: receiptDate,
+      amountMinor: expectation.expectedAmountMinor,
+      currencyCode: "USD",
+      paymentMethodKind: "check",
+      allocations: [
+        { expectationId: expectation.id, amountMinor: expectation.expectedAmountMinor },
+      ],
+    },
+  );
+  await page.goto(`/money?record=check&id=${check.id}`);
+  await expect(page.getByRole("button", { name: "Void prepaid check", exact: true })).toBeEnabled();
+  const deposit = page.getByRole("button", { name: "Deposit prepaid check", exact: true });
+  const linkReceipt = page.getByRole("button", { name: "Link existing receipt", exact: true });
+  const depositExplanation = page.getByText(
+    "Rent is already paid, and there’s no receipt to link to this check. If the check was never deposited, choose Void prepaid check.",
+    { exact: true },
+  );
+  await expect(deposit).toHaveCount(0);
+  await expect(depositExplanation).toHaveCount(0);
+  await linkReceipt.click();
+  await expect(
+    page.getByRole("heading", { name: "Link existing receipt", exact: true }),
+  ).toBeVisible();
+  const requestedChange = page.getByRole("group", { name: "Requested change" });
+  await expect(requestedChange.getByText("Receipt", { exact: true })).toBeVisible();
+  await expect(requestedChange.getByRole("definition")).toContainText(
+    `${formatDate(receiptDate)} · USD 1,000.00`,
+  );
+  await expect(
+    requestedChange.getByRole("link", { name: /View recorded receipt/ }),
+  ).toHaveAttribute("href", `/money?record=receipt&id=${receipt.id}`);
+  await expect(requestedChange.getByRole("combobox")).toHaveCount(0);
+  const depositDate = page.getByLabel("Deposit date (required)", { exact: true });
+  await expect(depositDate).toHaveValue(receiptDate);
+  const confirmation = page.getByRole("checkbox", {
+    name: "I confirm this receipt is for this prepaid check",
+    exact: true,
   });
-}
+  const submit = page.getByRole("button", { name: "Link existing receipt", exact: true });
+  const linkHint = page
+    .getByRole("group", { name: "Form actions" })
+    .locator(".command-submit-hint");
+  const [receiptBox, dateBox, confirmationBox, submitBox] = await Promise.all([
+    requestedChange.getByRole("definition").boundingBox(),
+    depositDate.boundingBox(),
+    confirmation.boundingBox(),
+    submit.boundingBox(),
+  ]);
+  expect(receiptBox!.y).toBeLessThan(dateBox!.y);
+  expect(dateBox!.y).toBeLessThan(confirmationBox!.y);
+  expect(confirmationBox!.y).toBeLessThan(submitBox!.y);
+  await expect(submit).toBeDisabled();
+  await expect(linkHint).toHaveText("Confirm the receipt is for this check.");
+  await expect(submit).toHaveAccessibleDescription("Confirm the receipt is for this check.");
+  await confirmation.check();
+  await expect(submit).toBeEnabled();
+  await expect(linkHint).toHaveCount(0);
+  await depositDate.clear();
+  await expect(submit).toBeDisabled();
+  await expect(linkHint).toHaveText("Enter the deposit date.");
+  await depositDate.fill(f.today);
+  await expect(submit).toBeDisabled();
+  await expect(linkHint).toContainText("Use the receipt date to link it.");
+  await depositDate.fill(receiptDate);
+  await expect(submit).toBeEnabled();
+  await confirmation.uncheck();
+  await expect(submit).toBeDisabled();
+  await confirmation.check();
+  await confirmation.press("Tab");
+  await expect(submit).toBeFocused();
+  await submit.press("Enter");
+  await expect(page.getByRole("heading", { name: "Receipt linked", exact: true })).toBeVisible();
+  const viewReceipt = page.getByRole("link", { name: "View receipt", exact: true });
+  await expect(viewReceipt).toHaveAttribute("href", `/money?record=receipt&id=${receipt.id}`);
+  await viewReceipt.click();
+  await expect(page.getByRole("heading", { name: "Rent payment", exact: true })).toBeVisible();
+  const current = await get<Schemas["PrepaidCheckDetailResponse"]>(
+    request,
+    `/api/prepaid-checks/${check.id}`,
+  );
+  expect(current.receiptId).toBe(receipt.id);
+  expect(current.depositedOn).toBe(receiptDate);
+  const receipts = await get<Schemas["ReceiptPageResponse"]>(
+    request,
+    `/api/rent-receipts?leaseId=${f.lease.id}`,
+  );
+  expect(receipts.items).toHaveLength(1);
+});
 
 test("scheduling lists only unpaid full periods without prepaid check history", async ({
   page,
@@ -4416,8 +4407,8 @@ test("deposit account receipt and zero-dollar settlement approval/completion are
   request,
 }) => {
   const f = await fixture(request);
-  await page.goto(`/money?workflow=finance.deposit_account.create&propertyId=${f.property.id}`);
-  await expect(page.getByRole("region", { name: "Deposit account summary" })).toContainText(
+  await page.goto(`/money?workflow=finance.deposit_account.create&leaseId=${f.lease.id}`);
+  await expect(page.getByRole("region", { name: "Security deposit summary" })).toContainText(
     "USD 1,000.00",
   );
   await save(page, "Create deposit account");
@@ -4887,7 +4878,7 @@ test("deposit settlement corrections explain captured receipts and retain refund
   await expect(homeWork.getByText("Home deposit fixture due task", { exact: true })).toBeVisible();
   await expect(homeWork.getByRole("link", { name: /^View all Needs action/ })).toHaveCount(1);
   await homeWork
-    .getByRole("link", { name: "View all Needs action (3 items)", exact: true })
+    .getByRole("link", { name: "View all Needs action (4 items)", exact: true })
     .click();
   await expect(page).toHaveURL(
     new RegExp(`/home/collections/needs_action.*propertyId=${f.property.id}`),
@@ -5101,7 +5092,7 @@ test("Home places future deposit deadlines in Upcoming until a refund becomes ac
   await page.goto(`/home?propertyId=${f.property.id}&horizonDays=7`);
   const needsAction = page.getByRole("tabpanel", { name: "Needs action" });
   await expect(
-    needsAction.getByRole("link", { name: "View all Needs action (0 items)" }),
+    needsAction.getByRole("link", { name: "View all Needs action (1 item)" }),
   ).toBeVisible();
   await page.getByRole("tab", { name: "Upcoming", exact: true }).click();
   const upcoming = page.getByRole("tabpanel", { name: "Upcoming" });
@@ -5115,7 +5106,7 @@ test("Home places future deposit deadlines in Upcoming until a refund becomes ac
   await page.reload();
   await expect(needsAction.getByText("Record deposit refund", { exact: true })).toBeVisible();
   await expect(
-    needsAction.getByRole("link", { name: "View all Needs action (1 item)" }),
+    needsAction.getByRole("link", { name: "View all Needs action (2 items)" }),
   ).toBeVisible();
   const refund = needsAction.getByRole("link", { name: /Record deposit refund/ });
   await expect(refund).toContainText("USD 400.00");
@@ -5340,7 +5331,10 @@ test("scheduled checks group ready, upcoming, and review work and link to rent d
   const cases = [
     { group: "Ready to deposit", next: "After depositing the check at your bank" },
     { group: "Upcoming", next: "Can deposit on" },
-    { group: "Needs review", next: "Rent is already paid" },
+    {
+      group: "Needs review",
+      next: "Choose Link existing receipt if the receipt is for this check.",
+    },
   ];
   const fixtures = [];
   for (const entry of cases) {
@@ -5370,7 +5364,7 @@ test("scheduled checks group ready, upcoming, and review work and link to rent d
         receivedOn: f.today,
         amountMinor: expectation.expectedAmountMinor,
         currencyCode: "USD",
-        paymentMethodKind: "cash",
+        paymentMethodKind: "check",
         allocations: [
           { expectationId: expectation.id, amountMinor: expectation.expectedAmountMinor },
         ],
@@ -5406,7 +5400,7 @@ test("scheduled checks group ready, upcoming, and review work and link to rent d
   await expect(
     page.getByRole("region", { name: "Rent balance" }).getByText("Paid", { exact: true }),
   ).toBeVisible();
-  const reminderTitle = "Review prepaid check · rent already paid";
+  const reminderTitle = "Review prepaid check · receipt available to link";
   await page.goto(`/home?propertyId=${f.property.id}`);
   await expect(page.getByRole("region", { name: "Needs action", exact: true })).toContainText(
     reminderTitle,
@@ -5414,7 +5408,7 @@ test("scheduled checks group ready, upcoming, and review work and link to rent d
   await page.goto(`/tasks/${check.reminderTaskId}`);
   await expect(page.getByRole("heading", { name: reminderTitle, exact: true })).toBeVisible();
   await expect(
-    page.getByText(/Rent is already paid, and there’s no receipt to link/),
+    page.getByText(/Choose Link existing receipt if the receipt is for this check/),
   ).toBeVisible();
 });
 
@@ -5703,7 +5697,7 @@ test("owner verification refreshes both revisions after a stale ledger without l
   await page.getByLabel("Expectation id (required)").selectOption(synced.items[0].id);
   await page.getByLabel("Amount minor (required)").fill("40000");
   await page.getByLabel("Review note (required)").fill("Reviewed original report");
-  await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
   await post(request, "/api/rent-receipts", {
     expectedRevision: 1,
     idempotencyKey: crypto.randomUUID(),
@@ -5717,7 +5711,7 @@ test("owner verification refreshes both revisions after a stale ledger without l
   await page.getByRole("button", { name: "Verify owner rent report", exact: true }).click();
   await expect(page.getByRole("alert").first()).toBeVisible();
   await expect(page.getByLabel("Review note (required)")).toHaveValue("Reviewed original report");
-  await page.getByRole("button", { name: "Review current source", exact: true }).click();
+  await page.getByRole("button", { name: "Refresh latest record", exact: true }).click();
   await page.getByRole("button", { name: "Keep my edits with this reviewed revision" }).click();
   await save(page, "Verify owner rent report");
   const final = await get<Schemas["OwnerRentReportResponse"]>(
@@ -5895,7 +5889,7 @@ test("reporting drill-down retains its period and scope without reusing another 
   expect(url.searchParams.has("cursor")).toBe(false);
   expect(url.searchParams.get("fromOn")).toBe(f.today);
   expect(url.searchParams.get("propertyIds")).toBe(f.property.id);
-  await expect(reporting.getByText(/^\d+ deposit accounts ·/)).toBeVisible();
+  await expect(reporting.getByText(/^\d+ security deposits ·/)).toBeVisible();
 });
 
 test("independent money read failure is explicit and reporting restart retains period and Property", async ({

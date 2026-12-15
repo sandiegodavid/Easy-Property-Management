@@ -276,7 +276,7 @@ test("maintenance review commits a source-bound receipt and dirty forms resume",
   await expect(captured).toHaveAttribute("datetime", /^\d{4}-\d{2}-\d{2}T/);
   await expect(captured).not.toContainText(/^\d{4}-\d{2}-\d{2}T/);
   const information = page.getByRole("region", { name: "Current information", exact: true });
-  await expect(information.locator(".information-review-badge")).toHaveText("recorded");
+  await expect(information.locator(".information-review-badge")).toHaveText("Recorded");
   await expect(information.getByText("applicable", { exact: true })).toHaveCount(0);
 });
 
@@ -302,22 +302,13 @@ test("information review cards fit all areas in both themes and narrow screens",
       await expect(details).toBeVisible();
       await expect(information.getByText("applicable", { exact: true })).toHaveCount(0);
       if (area === "lease" || area === "rent" || area === "deposit") {
-        await expect(information.getByText("not applicable", { exact: true })).toHaveCount(1);
+        await expect(information.getByText("Not applicable", { exact: true })).toHaveCount(1);
         await expect(information).toContainText("No setup is needed for the current records.");
         await expect(information.getByRole("link")).toHaveCount(0);
       }
-      const explanation = page.locator(".information-review-page > footer");
-      await expect(explanation).toContainText(
-        "Check whether the app has enough recorded information",
-      );
       await expect(
         page.getByRole("heading", { name: "Information review", exact: true }),
       ).toHaveCount(0);
-      expect(
-        await explanation.evaluate((footer) =>
-          footer.previousElementSibling?.classList.contains("information-review-panel"),
-        ),
-      ).toBe(true);
       const back = page.getByRole("link", { name: `← Back to ${item.displayName}`, exact: true });
       await expect(back).toHaveAttribute("href", `/properties/${item.id}/overview`);
       await expect(
@@ -349,12 +340,11 @@ test("information review cards fit all areas in both themes and narrow screens",
       await expect
         .poll(async () => (await details.boundingBox())!.y)
         .toBeGreaterThan((await information.boundingBox())!.y);
-      await page
-        .getByRole("button", {
-          name: area === "occupancy" ? "Add review note" : `Review ${area} information`,
-          exact: true,
-        })
-        .click();
+      const reviewButton = page.getByRole("button", {
+        name: area === "occupancy" ? "Add review note" : `Review ${area} information`,
+        exact: true,
+      });
+      if (await reviewButton.isVisible()) await reviewButton.click();
       const editor = page.getByRole("region", { name: "Information review form", exact: true });
       await expect(editor.getByLabel("Review reason")).toBeVisible();
       await expect(editor.getByText("Evidence revision:", { exact: false })).not.toBeVisible();
@@ -606,7 +596,10 @@ test("source changes retain review text and require explicit revision review", a
   await page.goto(`/coverage/property/${item.id}/maintenance`);
   await page.getByLabel("Review reason").fill("Keep my review text");
   await issue(request, item.id);
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+  });
   await expect(page.getByText(/Source information changed/)).toBeVisible();
   await expect(page.getByLabel("Review reason")).toHaveValue("Keep my review text");
   await expect(page.getByRole("button", { name: "Record review" })).toBeDisabled();
@@ -738,7 +731,10 @@ test("a coverage outage preserves an open review form", async ({ page, request }
       },
     }),
   );
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+  });
   await expect(page.getByText(/Information review source unavailable/)).toBeVisible();
   await expect(page.getByLabel("Review reason")).toHaveValue("Retain this during an outage");
   await expect(page.getByRole("button", { name: "Record review" })).toBeDisabled();

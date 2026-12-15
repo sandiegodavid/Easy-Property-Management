@@ -239,24 +239,6 @@ Without `--directory`, a temporary fixture is cleaned on exit. With it, an exist
 Normally started by [web](../../application/playwright.config.ts) or [recovery](../../application/playwright.recovery.config.ts)
 Playwright configuration.
 
-### `hosted_browser_server.py`
-
-[Source](../../application/scripts/hosted_browser_server.py). Disposable loopback HTTPS harness with packaged
-assets, test TLS, synthetic RSA proofs, real app sessions/CSRF/enrollment and domain
-handlers. Configuration loading, remote keys, clocks and physical storage facts
-are test-controlled; this does not qualify real Cloudflare or Linux quotas.
-
-```bash
-npm run test:hosted
-# Manual harness, normally started by Playwright:
-node scripts/python.mjs scripts/hosted_browser_server.py --port 18748
-node scripts/python.mjs scripts/hosted_browser_server.py --port 18749 --read-only
-```
-
-`--read-only` removes write capabilities. Each process cleans its temporary fixture
-on exit. The test origin is `https://demo.epm.test`; [hosted configuration](../../application/playwright.hosted.config.ts)
-provides browser routing/TLS setup. The harness and `/__test__/` routes are test-only.
-
 ### `web_acceptance_restore.py`
 
 [Source](../../application/scripts/web_acceptance_restore.py). Backs up an existing browser fixture with the

@@ -68,7 +68,8 @@ test("money workspace shows its views and rent filters", async ({ page }) => {
 test("rent tab lists the seeded expectations", async ({ page }) => {
   await page.goto("/money");
   const records = page.getByRole("region", { name: "Rent records", exact: true });
-  await expect(records.getByRole("article")).toHaveCount(23);
+  await expect(records.getByRole("article")).toHaveCount(13);
+  await expect(records.getByRole("button", { name: "Next properties", exact: true })).toBeVisible();
   const first = records.getByRole("article").first();
   await expect(
     first.getByRole("heading", {
@@ -91,7 +92,7 @@ test("payment status filter separates paid, partial, and unpaid rent", async ({ 
   await expect(records.getByRole("article")).toHaveCount(1);
   await paymentStatus.selectOption({ label: "Unpaid" });
   await expect(page).toHaveURL(/status=unpaid/);
-  await expect(records.getByRole("article")).toHaveCount(10);
+  await expect(records.getByRole("article")).toHaveCount(9);
 });
 
 test("birch townhome shows its rent expectations including unpaid current month", async ({
@@ -115,17 +116,20 @@ test("birch townhome shows its rent expectations including unpaid current month"
   await page.getByLabel("Money from").fill(dueFrom);
   await page.getByLabel("Money through").fill(dueTo);
   await page.getByRole("link", { name: "View transactions", exact: true }).click();
-  await expect(page).toHaveURL(`/money?${new URLSearchParams({ propertyId, dueFrom, dueTo })}`);
-  await expect(page.getByRole("button", { name: "Clear filters", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(
+    `/money?${new URLSearchParams({
+      tab: "reporting",
+      propertyId,
+      fromOn: dueFrom,
+      throughOn: dueTo,
+      propertyState: "all",
+    })}`,
+  );
   const context = page.getByRole("region", { name: "Property context", exact: true });
   await expect(
     context.getByRole("link", { name: "Birch Townhome — Rent Follow-up", exact: true }),
   ).toBeVisible();
-  const records = page.getByRole("region", { name: "Rent records", exact: true });
-  const cards = records.getByRole("article");
-  await expect(cards).toHaveCount(3);
-  await expect(cards.getByText("Unpaid", { exact: true }).first()).toBeVisible();
-  await expect(records.getByText("USD 1,950.00", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("region", { name: "Money reporting", exact: true })).toBeVisible();
 });
 
 test("willow house prepayment is a paid future expectation", async ({ page }) => {
@@ -306,13 +310,20 @@ test("late fees tab lists paid and unpaid assessments and filters by payment sta
   await expect(queue).toContainText("Assessed USD 100.00");
   const birch = queue.getByRole("region", { name: "Birch Townhome — Rent Follow-up", exact: true });
   const office = queue.getByRole("region", { name: "Owner 2 Office", exact: true });
-  for (const group of [birch, office]) {
-    await group.getByText(/^Rent period /).click();
-    await group.getByText("Calculation breakdown", { exact: true }).click();
-    await expect(group.getByRole("list", { name: "Frozen calculation steps" })).toBeVisible();
-  }
+  await birch
+    .getByText(/^Rent period /)
+    .last()
+    .click();
+  await birch.getByText("Calculation breakdown", { exact: true }).last().click();
   const birchSteps = birch.getByRole("list", { name: "Frozen calculation steps" });
-  const officeSteps = office.getByRole("list", { name: "Frozen calculation steps" });
+  await expect(birchSteps).toBeVisible();
+  await office
+    .getByText(/^Rent period /)
+    .first()
+    .click();
+  await office.getByText("Calculation breakdown", { exact: true }).first().click();
+  const officeSteps = office.getByRole("list", { name: "Frozen calculation steps" }).first();
+  await expect(officeSteps).toBeVisible();
   await expect(
     birchSteps.getByRole("listitem").filter({ hasText: "Fee calculation" }).getByRole("definition"),
   ).toHaveText(["USD 50.00", "USD 10.00 per day", "8", "USD 130.00"]);
@@ -328,7 +339,7 @@ test("late fees tab lists paid and unpaid assessments and filters by payment sta
 
   await queue.getByLabel("Payment status").selectOption({ label: "Unpaid" });
   await expect(queue).toContainText("Assessed USD 160.00");
-  await expect(queue).not.toContainText("Assessed USD 100.00");
+  await expect(birch).not.toContainText("Rent period Nov 1, 2026 – Nov 30, 2026");
 
   await queue.getByLabel("Payment status").selectOption({ label: "Paid" });
   await expect(queue).toContainText("Assessed USD 100.00");
@@ -343,6 +354,7 @@ test("reporting tab shows late fees received from seeded payments", async ({ pag
   expect(dueDates.length).toBeGreaterThan(1);
   await page.goto("/money?tab=reporting");
   const reporting = page.getByRole("region", { name: "Money reporting", exact: true });
+  await reporting.getByRole("combobox", { name: "Period", exact: true }).selectOption("custom");
   await reporting.getByLabel("Reporting from (required)", { exact: true }).fill(dueDates[0]);
   await reporting
     .getByLabel("Reporting through (required)", { exact: true })

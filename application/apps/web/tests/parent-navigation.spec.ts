@@ -89,7 +89,11 @@ test("sidebar destinations have no parent link; secondary pages have a single to
   for (const [path, href, label] of [
     [`/properties/${f.property.id}/overview`, "/properties", "← Back to Properties"],
     [`/maintenance?record=issue&id=${f.issue.id}`, "/maintenance", "← Back to Maintenance"],
-    [`/money?record=expectation&id=${finance.expectation.id}`, "/money", "← Back to Money"],
+    [
+      `/money?record=expectation&id=${finance.expectation.id}`,
+      `/money?tab=rent&leaseId=${finance.lease.id}`,
+      "← Back to rent",
+    ],
     [`/money?record=receipt&id=${receipt.id}`, "/money", "← Back to Money"],
     [
       "/money?record=category&id=00000000-0000-4000-8000-000000000201",
@@ -108,7 +112,6 @@ test("sidebar destinations have no parent link; secondary pages have a single to
     ["/settings/navigation", "/settings", "← Back to Settings"],
     ["/settings/provider-categories", "/settings", "← Back to Settings"],
     ["/tasks?workflow=task.create", "/tasks", "← Back to Tasks"],
-    ["/conversations?intake=true", "/conversations", "← Back to Conversations"],
     ["/leasing?templates=true", "/leasing", "← Back to Leasing"],
   ]) {
     await page.goto(path);

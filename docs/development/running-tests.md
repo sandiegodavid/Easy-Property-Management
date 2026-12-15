@@ -60,7 +60,6 @@ npx playwright install chromium
 | Packaged app E2E | [playwright.config.ts](../../application/playwright.config.ts) | `npm run package:web && npm run test:web` | Rebuilds wheel assets first (`package:web` required when frontend or backend routes changed). Supports focused args: `npm run test:web -- apps/web/tests/<spec>.spec.ts --grep '<case>'`. |
 | Shared components | [playwright.components.config.ts](../../application/playwright.components.config.ts) | `npm run test:components` | Vite-backed component harness. |
 | Recovery integration | [playwright.recovery.config.ts](../../application/playwright.recovery.config.ts) | `npm run test:recovery` | Vite + disposable backend for autosave/conflict/recovery flows. |
-| Hosted mode | [playwright.hosted.config.ts](../../application/playwright.hosted.config.ts) | `npm run test:hosted` | Runs against `https://demo.epm.test` via `hosted_browser_server.py`. |
 | Hosted unavailable status | [playwright.hosted-status.config.ts](../../application/playwright.hosted-status.config.ts) | `npx playwright test --config playwright.hosted-status.config.ts` | Status/unavailable page checks via `hosted_status_smoke_server.py`. |
 | Managed form | [playwright.managed-form.config.ts](../../application/playwright.managed-form.config.ts) | `npm run test:managed-form` | Multi-tab/takeover form harness via `managed_form_server.py`. |
 
@@ -92,7 +91,7 @@ npm run test:smoke
 
 ### Discovery Only (All Playwright Suites)
 
-See [validation.md](../ui/validation.md#discovery-and-focused-execution) for `--list` commands and current test counts across all 8 configurations.
+See [validation.md](../ui/validation.md#discovery-and-focused-execution) for `--list` commands and current test counts across all 7 configurations.
 
 ---
 
@@ -108,7 +107,6 @@ npm run package:web
 npm run test:web
 npm run test:components
 npm run test:recovery
-npm run test:hosted
 npm run test:managed-form
 npx playwright test --config playwright.hosted-status.config.ts
 ```

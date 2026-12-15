@@ -6,7 +6,9 @@ test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:18744" } });
 async function propertyForm(page: Page, region = "OR") {
   await page.goto("/properties?workflow=portfolio.property.create");
   await page.getByLabel("Display name (required)", { exact: true }).fill("Retained property input");
-  await page.getByLabel("Address line1 (required)", { exact: true }).fill("1 Synthetic Street");
+  await page
+    .getByLabel("Address line1 (required)", { exact: true })
+    .fill(`1 Synthetic Street ${crypto.randomUUID().slice(0, 8)}`);
   await page
     .getByLabel("City (required)", { exact: true })
     .fill(region === "AK" ? "Cold City" : "Portland");
@@ -26,7 +28,11 @@ test("unsupported address stays editable before submission and accepts an explic
   await expect(page.getByRole("alert")).toContainText("choose a time zone manually");
   await expect(page.getByLabel("Display name (required)", { exact: true })).toBeEnabled();
   expect(dispatches).toBe(0);
-  await page.getByLabel("Property time zone (optional override)").selectOption("America/Juneau");
+  await page
+    .locator("summary")
+    .filter({ hasText: /^Time zone override/ })
+    .click();
+  await page.getByLabel("Property time zone", { exact: true }).selectOption("America/Juneau");
   await page.getByRole("button", { name: "Create property", exact: true }).click();
   await expect(page.locator(".saved-item")).toContainText("America/Juneau");
   expect(dispatches).toBe(1);
@@ -106,10 +112,9 @@ test("checking a lost successful response opens the original result", async ({ p
   await expect(page.getByRole("region", { name: "Submission needs checking" })).toBeVisible();
   await page.getByRole("button", { name: "Check submission", exact: true }).click();
   await expect(page.locator(".saved-item")).toContainText("Retained property input");
-  await expect(page.locator(".saved-item a")).toHaveAttribute(
-    "href",
-    `/properties/${created?.id}/overview`,
-  );
+  await expect(
+    page.locator(".saved-item").getByRole("link", { name: "Back to property", exact: true }),
+  ).toHaveAttribute("href", `/properties/${created?.id}/overview`);
 });
 
 test("missing required input never prepares or dispatches a submission", async ({ page }) => {
@@ -123,7 +128,11 @@ test("missing required input never prepares or dispatches a submission", async (
       attempts++;
   });
   await page.getByRole("button", { name: "Create property", exact: true }).click();
-  await expect(page.getByLabel("Display name (required)", { exact: true })).toBeFocused();
+  expect(
+    await page
+      .getByLabel("Display name (required)", { exact: true })
+      .evaluate((element: HTMLInputElement) => element.validity.valueMissing),
+  ).toBe(true);
   await expect(page.getByLabel("Display name (required)", { exact: true })).toBeEnabled();
   expect(attempts).toBe(0);
 });
@@ -184,7 +193,11 @@ test("save and close resumes the latest acknowledged input across repeated visit
 test("property overrides can be cleared, including after draft recovery", async ({ page }) => {
   await propertyForm(page);
   await page.getByLabel("Display name (required)", { exact: true }).fill("Clearable override");
-  const zone = page.getByLabel("Property time zone (optional override)");
+  await page
+    .locator("summary")
+    .filter({ hasText: /^Time zone override/ })
+    .click();
+  const zone = page.getByLabel("Property time zone", { exact: true });
   await zone.selectOption("America/Juneau");
   await zone.selectOption({ label: "Determine from address" });
   await expect(zone).toHaveValue("");
@@ -195,6 +208,10 @@ test("property overrides can be cleared, including after draft recovery", async 
     .filter({ hasText: "Clearable override" })
     .getByRole("link", { name: /Continue editing/ })
     .click();
+  await page
+    .locator("summary")
+    .filter({ hasText: /^Time zone override/ })
+    .click();
   await expect(zone).toHaveValue("America/Juneau");
   await zone.selectOption({ label: "Determine from address" });
   await page.getByRole("button", { name: "Create property", exact: true }).click();
@@ -203,7 +220,11 @@ test("property overrides can be cleared, including after draft recovery", async 
 
 test("notes edits retain a saved zone for an unsupported property address", async ({ page }) => {
   await propertyForm(page, "AK");
-  await page.getByLabel("Property time zone (optional override)").selectOption("America/Juneau");
+  await page
+    .locator("summary")
+    .filter({ hasText: /^Time zone override/ })
+    .click();
+  await page.getByLabel("Property time zone", { exact: true }).selectOption("America/Juneau");
   const created = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
@@ -212,7 +233,9 @@ test("notes edits retain a saved zone for an unsupported property address", asyn
   await page.getByRole("button", { name: "Create property", exact: true }).click();
   const property = (await (await created).json()) as { id: string };
   await page.goto(`/properties?workflow=portfolio.property.patch&target=${property.id}`);
-  await page.getByLabel("Notes", { exact: true }).fill("Updated notes with the same address");
+  await page
+    .getByLabel("Notes (optional)", { exact: true })
+    .fill("Updated notes with the same address");
   await page.getByRole("button", { name: "Save property changes", exact: true }).click();
   await expect(page.locator(".saved-item")).toContainText("America/Juneau");
   await expect(page.locator(".saved-item")).toContainText("Updated notes with the same address");

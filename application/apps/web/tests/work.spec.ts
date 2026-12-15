@@ -391,14 +391,19 @@ test("maintenance directory organizes issues, named property choices and seconda
     );
     expect(violations).toEqual([]);
   }
-  await workspace.getByRole("combobox", { name: "Status", exact: true }).selectOption("resolved");
+  const statuses = workspace.getByRole("group", { name: "Issue status", exact: true });
+  for (const label of ["Open", "In progress", "Cancelled"]) {
+    const box = statuses.getByRole("checkbox", { name: label, exact: true });
+    await box.click();
+    await expect(box).not.toBeChecked();
+  }
   await expect(
     workspace.getByText("No maintenance issues match these filters.", { exact: true }),
   ).toBeVisible();
   await workspace.getByRole("button", { name: "Clear filters", exact: true }).click();
   await expect(page).toHaveURL(/\/maintenance$/);
   await expect(workspace.getByRole("combobox", { name: "Property", exact: true })).toHaveValue("");
-  await expect(workspace.getByRole("combobox", { name: "Status", exact: true })).toHaveValue("");
+  await expect(statuses.getByRole("checkbox", { name: "Open", exact: true })).toBeChecked();
   await workspace
     .getByRole("combobox", { name: "Property", exact: true })
     .selectOption(f.property.id);
@@ -456,16 +461,14 @@ test("issue details prioritize description, named property and grouped actions",
     detail.getByRole("link", { name: f.property.displayName, exact: true }),
   ).toBeVisible();
   await expect(detail.locator(".issue-detail-description")).toHaveText("Water under sink");
-  await expect(detail.locator(".issue-detail-facts")).toContainText("You · manager");
+  await expect(detail.locator(".issue-detail-facts")).toContainText("You · Manager");
   await expect(detail.locator(".issue-detail-facts")).not.toContainText("Revision");
-  await expect(
-    detail
-      .getByRole("navigation", { name: "Issue actions", exact: true })
-      .getByRole("button", { name: "Start work", exact: true }),
-  ).toBeVisible();
+  await expect(detail.getByRole("button", { name: "Start work", exact: true })).toBeVisible();
   await expect(detail.getByText("Not recorded", { exact: true })).toHaveCount(0);
   await expect(
-    detail.locator("summary", { hasText: "Appointments · None recorded" }),
+    detail
+      .getByRole("region", { name: "Appointments", exact: true })
+      .getByRole("button", { name: "None recorded", exact: true }),
   ).toBeVisible();
   await expect(detail.getByText(f.issue.id, { exact: true })).toHaveCount(0);
   for (const theme of ["light", "dark"]) {
@@ -492,11 +495,9 @@ test("issue details prioritize description, named property and grouped actions",
     }
   }
   await expect(
-    detail.getByRole("combobox", { name: "More issue actions", exact: true }),
-  ).toContainText("Schedule appointment");
-  await expect(
-    detail.getByRole("combobox", { name: "More issue actions", exact: true }),
-  ).not.toContainText("Correct issue reporter");
+    detail.getByRole("link", { name: "Schedule appointment", exact: true }),
+  ).toBeVisible();
+  await expect(detail.getByText("Correct issue reporter", { exact: true })).toHaveCount(0);
   await detail
     .getByRole("navigation", { name: "Issue actions", exact: true })
     .getByRole("button", { name: "Edit issue", exact: true })
@@ -710,10 +711,10 @@ test("Edit issue saves reporter and details atomically and recovers its original
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
   await page.getByRole("button", { name: "Edit issue", exact: true }).click();
   const editor = page.getByRole("region", { name: "Edit maintenance issue", exact: true });
-  const reporter = editor.getByRole("group", { name: "Reporter", exact: true });
+  const reporter = editor.getByRole("region", { name: "Reporter", exact: true });
   await reporter
-    .getByRole("combobox", { name: /^(Role|Reporter role) \(required\)$/ })
-    .selectOption("staff");
+    .getByRole("combobox", { name: "Reported by (required)", exact: true })
+    .selectOption({ label: "You (Staff)" });
   const submit = editor.getByRole("button", { name: "Save issue changes", exact: true });
   await expect(submit).toBeDisabled();
   await editor
@@ -830,9 +831,7 @@ test("issue command pages use grouped responsive forms and contextual return lin
     ).toEqual([]);
   }
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
-  await page
-    .getByRole("combobox", { name: "More issue actions", exact: true })
-    .selectOption("maintenance.appointment.create");
+  await page.getByRole("link", { name: "Schedule appointment", exact: true }).click();
   await expect(page).toHaveURL(/workflow=maintenance.appointment.create/);
 });
 
@@ -858,12 +857,12 @@ test("issue edit keeps stale-revision recovery available without routine recover
     .locator('button[type="submit"]')
     .click();
   await expect(
-    page.getByRole("button", { name: "Review current source", exact: true }),
+    page.getByRole("button", { name: "Refresh latest record", exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Description", exact: true })).toHaveValue(
     "Retain this description",
   );
-  await page.getByRole("button", { name: "Review current source", exact: true }).click();
+  await page.getByRole("button", { name: "Refresh latest record", exact: true }).click();
   await page
     .getByRole("button", { name: "Keep my edits with this reviewed revision", exact: true })
     .click();
@@ -1344,9 +1343,6 @@ test("Issue creation records attribution and related Property, not physical veri
   await expect(
     page.getByLabel("Reported at (include time-zone offset) (required)", { exact: true }),
   ).toHaveCount(0);
-  await expect(page.getByRole("note", { name: "Reporting guidance" })).toContainText(
-    "The time is recorded automatically when you save a new issue.",
-  );
   await expect(page.getByText(/checked on the reported date/)).toHaveCount(0);
   await checkCreateLayout(page, testInfo, "maintenance-create");
   await save(page, "Report maintenance issue");
@@ -1592,7 +1588,7 @@ test("archived owner selection requires historical confirmation and preserves th
   await page
     .getByLabel("Reason (required)")
     .fill("Corrected attribution to the original owner report");
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByLabel("I confirm this action").check();
   await save(page, "Correct issue reporter");
   const detail = await get<Schemas["IssueResponse"]>(
     request,
@@ -1853,11 +1849,13 @@ test("Reported partial work and operator verification remain distinct from resol
   await page.getByLabel("Entry kind (required)").selectOption("work_completed");
   await page.getByLabel("Source kind (required)").selectOption("provider_report");
   await expect(page.getByLabel("When it happened (required)", { exact: true })).not.toHaveValue("");
-  await page.getByLabel("Summary (required)").fill("Seal replaced; pipe still leaks");
   await page
-    .getByRole("combobox", { name: "Outcome status", exact: true })
+    .getByLabel("Summary (required)", { exact: true })
+    .fill("Seal replaced; pipe still leaks");
+  await page
+    .getByRole("combobox", { name: "Outcome status (required)", exact: true })
     .selectOption("partially_completed");
-  await page.getByLabel("Outcome summary", { exact: true }).fill("Return visit needed");
+  await page.getByLabel("Outcome summary (required)", { exact: true }).fill("Return visit needed");
   await page.getByLabel("Follow up required", { exact: true }).check();
   await save(page, "Record work journal entry");
   const after = await get<Schemas["IssueResponse"]>(
@@ -1967,16 +1965,20 @@ test("Journal correction retains evidence and reconciles a lost completion respo
     .click();
   await expect(page.getByText("About this action", { exact: true })).toHaveCount(0);
   await expect(page.getByText(/The original entry stays in the journal history/)).toBeVisible();
-  await expect(page.getByLabel("Summary (required)")).toHaveValue("Initial completion observation");
+  await expect(page.getByLabel("Summary (required)", { exact: true })).toHaveValue(
+    "Initial completion observation",
+  );
   await expect(
     page.getByRole("button", { name: "Record work journal entry", exact: true }),
   ).toBeDisabled();
-  await page.getByLabel("Summary (required)").fill("Verified partial outcome on recheck");
   await page
-    .getByRole("combobox", { name: "Outcome status", exact: true })
+    .getByLabel("Summary (required)", { exact: true })
+    .fill("Verified partial outcome on recheck");
+  await page
+    .getByRole("combobox", { name: "Outcome status (required)", exact: true })
     .selectOption("partially_completed");
   await page
-    .getByRole("textbox", { name: "Outcome summary", exact: true })
+    .getByRole("textbox", { name: "Outcome summary (required)", exact: true })
     .fill("Small leak persists");
   await page.getByRole("checkbox", { name: "Follow up required", exact: true }).check();
   await page
@@ -2054,10 +2056,10 @@ test("Journal pages are bounded and terminal history requires explicit confirmat
   await expect(journal.getByRole("article")).toHaveCount(20);
   await openAction(page, "maintenance.journal.record", f.issue.id);
   await expect(page.getByText(/Confirm that this entry records past work/)).toBeVisible();
+  await expect(page.getByLabel("When it happened (required)", { exact: true })).not.toHaveValue("");
   await page
-    .getByLabel("Occurred at utc (required)")
-    .fill(new Date(Date.now() - 1000).toISOString());
-  await page.getByLabel("Summary (required)").fill("Historical note after resolution");
+    .getByLabel("Summary (required)", { exact: true })
+    .fill("Historical note after resolution");
   await expect(
     page.getByRole("button", { name: "Record work journal entry", exact: true }),
   ).toBeDisabled();
@@ -2710,7 +2712,18 @@ test("Owner concern resolution preserves claim context and independent follow-up
 
 test("Work directory failures remain unavailable while Task summary can succeed", async ({
   page,
+  request,
 }) => {
+  const created = await post<Schemas["TaskCreationResponse"]>(request, "/api/tasks", {
+    title: `Due reminder summary ${crypto.randomUUID()}`,
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  await post(request, `/api/tasks/${created.id}/reminders`, {
+    expectedRevision: created.revision,
+    idempotencyKey: crypto.randomUUID(),
+    remindAtUtc: new Date(Date.now() - 60000).toISOString(),
+  });
   await page.route("**/api/tasks?*", (route) =>
     route.fulfill({
       status: 503,
@@ -2748,7 +2761,7 @@ test("Lost lifecycle response reconciles original receipt without another transi
     await route.abort("failed");
   });
   await openAction(page, "maintenance.issue.resolve", f.issue.id);
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByLabel("I confirm this action").check();
   await page.getByLabel("Reason (required)").fill("Repair reviewed and accepted");
   await page.getByRole("button", { name: "Resolve issue", exact: true }).click();
   await expect(page.getByRole("button", { name: "Check submission" })).toBeVisible();
@@ -2925,7 +2938,7 @@ test("avoided Provider direct assignment and lost-response reassignment preserve
   await page.getByLabel("Provider (required)").selectOption(avoided.party.id);
   await expect(page.getByRole("region", { name: "Assign a provider marked Avoid" })).toBeVisible();
   await page
-    .getByRole("textbox", { name: "Why did you choose this provider?", exact: true })
+    .getByRole("textbox", { name: "Why did you choose this provider? (required)", exact: true })
     .fill("Emergency work with known Provider");
   await page.getByLabel("Assign this provider anyway", { exact: true }).check();
   await page
@@ -2942,7 +2955,7 @@ test("avoided Provider direct assignment and lost-response reassignment preserve
   await page.getByLabel("Provider (required)").selectOption(alternate.party.id);
   await expect(page.getByLabel("Assign this provider anyway", { exact: true })).toHaveCount(0);
   await page
-    .getByRole("textbox", { name: "Why did you choose this provider?", exact: true })
+    .getByRole("textbox", { name: "Why did you choose this provider? (required)", exact: true })
     .fill("Confirmed alternate scope");
   await page.getByLabel("End the current assignment", { exact: true }).check();
   await page
@@ -3612,7 +3625,9 @@ test("Appointment cancellation requires a reason and does not cancel its issue",
   await page.getByLabel("I confirm this lifecycle change").check();
   await page.getByRole("button", { name: "Finish appointment", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Cancellation requires a reason");
-  await page.getByLabel("Reason", { exact: true }).fill("Access unavailable");
+  await page
+    .getByLabel("Cancellation reason (required)", { exact: true })
+    .fill("Access unavailable");
   await save(page, "Finish appointment");
   const after = await get<Schemas["IssueResponse"]>(
     request,

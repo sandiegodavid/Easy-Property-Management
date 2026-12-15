@@ -31,7 +31,11 @@ test("new appointment and issue follow-up use the property zone instead of the b
     "May 1, 2027, 10:30 AM · America/Los_Angeles",
   );
   await page.goto(`/maintenance?workflow=maintenance.follow_up.create&target=${f.issue.id}`);
-  await expect(page.getByLabel("Due time zone", { exact: true })).toHaveValue(f.property.timeZone);
+  await page
+    .locator("summary")
+    .filter({ hasText: /^Exact time & time zone/ })
+    .click();
+  await expect(page.getByLabel("Time zone", { exact: true })).toHaveValue(f.property.timeZone);
   await page.getByLabel("Title (required)").fill("Check the visit");
   await page.getByLabel("Due at", { exact: true }).fill("2027-05-02T10:30");
   const followUp = page.waitForResponse(

@@ -15,8 +15,7 @@ npx playwright test --config playwright.components.config.ts \
   admin-identity.spec.ts central-identity.spec.ts managed-security.spec.ts \
   hosted-session.spec.ts hosted-recovery.spec.ts hosted-settings.spec.ts admin-lite.spec.ts
 npm run test:recovery
-# Optional hosted/smoke suites against a running target:
-# npm run test:hosted
+# Optional smoke suite against a running target:
 # npm run test:smoke
 
 # Core hosted Python proofs & contracts

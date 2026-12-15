@@ -42,7 +42,7 @@ for (const entry of [
   {
     workflow: "task.create",
     path: "/tasks",
-    field: "Title (required)",
+    field: "Title",
     title: "Task",
     back: "task",
     target: /\/tasks\?record=task&id=/,
@@ -337,7 +337,7 @@ test("standalone property creation and editing show saved data before returning 
     result.getByRole("heading", { name: "Property updated", exact: true }),
   ).toBeVisible();
   await result.getByRole("link", { name: "Back to property", exact: true }).click();
-  await expect(page).toHaveURL(`/properties/${property.id}/setup`);
+  await expect(page).toHaveURL(`/properties/${property.id}/overview`);
   expect((await request.get(`/api/properties/${property.id}`)).ok()).toBe(true);
 });
 

@@ -8,7 +8,7 @@ TASK-001 completion on October 12, 2026 passed twelve focused Task browser cases
 
 ## Current Playwright coverage inventory
 
-Inventory captured **December 14, 2026**, using test discovery for all eight configurations below. Counts include parameterized cases, not just handwritten `test()` declarations. **Discovery is not execution:** these totals do not establish a current full-suite pass. The delivery evidence elsewhere on this page retains its original validation dates.
+Inventory captured **December 14, 2026**, using test discovery for all seven configurations below. Counts include parameterized cases, not just handwritten `test()` declarations. **Discovery is not execution:** these totals do not establish a current full-suite pass. The delivery evidence elsewhere on this page retains its original validation dates.
 
 There is no configured Playwright line/branch or CSS coverage measurement, so no code-coverage percentage is available. Test counts also do not measure the percentage of backend API operations exercised.
 
@@ -20,11 +20,10 @@ There is no configured Playwright line/branch or CSS coverage measurement, so no
 | [Shared components](../../application/playwright.components.config.ts) | 53 | 14 | Vite-backed component harness covering disclosures, async states, confirmation/focus, narrow layouts, reduced motion, time display and Lease date presentation. Excludes the recovery spec. |
 | [Recovery integration](../../application/playwright.recovery.config.ts) | 8 | 1 | Recovery harness through Vite with a real disposable backend; autosave, two-tab conflicts, interrupted/cancelled requests, original-key replay and source changes. |
 | [Seeded demo](../../application/playwright.demo.config.ts) | 60 | 8 | Separately started synthetic demo server at port 8001; existing known records, read-only navigation/presentation by default. Not included in `test:web`. |
-| [Hosted mode](../../application/playwright.hosted.config.ts) | 18 | 2 | Hosted origin (`https://demo.epm.test`) with `hosted_browser_server.py`; read-only operator and hosted workflow checks. |
 | [Hosted unavailable status](../../application/playwright.hosted-status.config.ts) | 4 | 1 | Hosted status/unavailable page checks (`hosted_status_smoke_server.py`) across themes and viewports. |
 | [Managed form](../../application/playwright.managed-form.config.ts) | 1 | 1 | Multi-tab/takeover managed-form harness (`managed_form_server.py`). |
 | [Hosted smoke](../../application/playwright.smoke.config.ts) | 5 | 1 | Mutating post-deployment canary workflow suite (`operator-smoke.spec.ts`) targeting `EPM_SMOKE_BASE_URL` (default `http://localhost:18802`). |
-| **Total** | **685** | **72** | All configurations currently use Chromium. |
+| **Total** | **667** | **70** | All configurations currently use Chromium. |
 
 The component and recovery configurations select disjoint spec files; their totals do not double-count `recovery.spec.ts`. Some component cases execute controller/date logic rather than a complete browser workflow. The seeded-demo suites are documented separately in their [README](../development/demo-browser-tests.md).
 
@@ -88,7 +87,6 @@ npx playwright test --list
 npx playwright test --config playwright.components.config.ts --list
 npx playwright test --config playwright.recovery.config.ts --list
 npx playwright test --config playwright.demo.config.ts --list
-npx playwright test --config playwright.hosted.config.ts --list
 npx playwright test --config playwright.hosted-status.config.ts --list
 npx playwright test --config playwright.managed-form.config.ts --list
 npx playwright test --config playwright.smoke.config.ts --list
@@ -101,7 +99,6 @@ npm run test:web -- apps/web/tests/workflows.spec.ts --grep '<affected scenario>
 npm run test:components -- --grep '<affected component>'
 npm run test:recovery -- --grep '<affected recovery scenario>'
 npm run test:demo -- properties
-npm run test:hosted -- --grep '<affected scenario>'
 npm run test:managed-form
 ```
 

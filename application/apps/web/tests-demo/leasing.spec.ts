@@ -93,7 +93,7 @@ test("maple house lease shows terms and participants", async ({ page }) => {
   await expect(
     page
       .getByRole("navigation", { name: "Lease transactions", exact: true })
-      .getByRole("link", { name: "Deposits", exact: true }),
+      .getByRole("link", { name: "Review deposit settlement", exact: true }),
   ).toBeVisible();
 
   const participants = page.getByRole("region", { name: "Lease participants", exact: true });
@@ -103,8 +103,8 @@ test("maple house lease shows terms and participants", async ({ page }) => {
   await expect(
     participants.getByRole("link", { name: "Sam Patel (Demo)", exact: true }),
   ).toBeVisible();
-  await expect(participants.getByText("primary tenant", { exact: true })).toBeVisible();
-  await expect(participants.getByText("co tenant", { exact: true })).toBeVisible();
+  await expect(participants.getByText("Primary tenant", { exact: true })).toBeVisible();
+  await expect(participants.getByText("Co-tenant", { exact: true })).toBeVisible();
 });
 
 test("office lease cards read commercial", async ({ page }) => {
@@ -151,10 +151,9 @@ test("create lease draft opens the lease workflow", async ({ page }) => {
     page.getByRole("heading", { name: "Create lease draft", exact: true }),
   ).toBeVisible();
   await expect(page.getByLabel("Lease starts on (required)", { exact: true })).toBeVisible();
-  const tenants = page.getByRole("combobox", { name: "Tenant (required)", exact: true });
-  await expect(
-    tenants.getByRole("option", { name: "Alex Morgan (Demo)", exact: true }),
-  ).toHaveCount(1);
+  const tenantSearch = page.getByRole("searchbox", { name: "Find tenant by name", exact: true });
+  await tenantSearch.fill("Alex Morgan");
+  await expect(page.getByText("Alex Morgan (Demo)", { exact: false })).toBeVisible();
 });
 
 test("birch townhome lease detail shows its late-fee policy and paid assessment", async ({

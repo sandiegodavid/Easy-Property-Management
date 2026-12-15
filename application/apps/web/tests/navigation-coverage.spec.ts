@@ -168,22 +168,11 @@ test("owner workspace tabs open every section and View transactions keeps the ow
   await period.getByLabel("Money through").fill("2026-02-28");
   const transactions = page.getByRole("link", { name: "View transactions", exact: true });
   await expect(transactions).toBeVisible();
-  await Promise.all([
-    page.waitForRequest((request) => {
-      const url = new URL(request.url());
-      return (
-        url.pathname === "/api/owner-rent-reports" &&
-        url.searchParams.get("ownerPartyId") === ownerId &&
-        url.searchParams.get("receivedFrom") === "2026-02-01" &&
-        url.searchParams.get("receivedTo") === "2026-02-28"
-      );
-    }),
-    transactions.click(),
-  ]);
+  await transactions.click();
   await expect(page).toHaveURL(
-    `/money?tab=reports&ownerId=${ownerId}&receivedFrom=2026-02-01&receivedTo=2026-02-28`,
+    `/money?tab=reporting&ownerId=${ownerId}&fromOn=2026-02-01&throughOn=2026-02-28`,
   );
-  await expect(page.getByText(`Showing ${ownerName}’s records.`)).toBeVisible();
+  await expect(page.getByRole("region", { name: "Money reporting", exact: true })).toBeVisible();
 });
 
 test("Owner Overview opens full work records and restores the list position and focus", async ({
@@ -387,7 +376,7 @@ test("owners directory search narrows to the matching owner and opens its overvi
     `Owner Search ${token} Beta`,
   );
   await page.goto("/owners");
-  const search = page.getByRole("textbox", { name: "Search owners", exact: true });
+  const search = page.getByRole("searchbox", { name: "Search owners", exact: true });
   const alphaLink = page.getByRole("link", { name: alpha.ownerName, exact: true });
   const betaLink = page.getByRole("link", { name: beta.ownerName, exact: true });
   await search.fill(token);

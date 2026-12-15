@@ -1356,9 +1356,7 @@ test("Portfolio summary drill-down and combined status filters use source facts"
   await expect(
     page.locator(".directory-heading").getByRole("button", { name: "Create property" }),
   ).toBeVisible();
-  await expect(
-    page.getByText("Search results for “PORT003 filter”", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByText("Search results for “PORT003 filter”")).toBeVisible();
   await expect(page.getByText("Create a minimal property", { exact: false })).toHaveCount(0);
   const tabs = page.getByRole("navigation", { name: "Property status filters" });
   await expect(tabs.getByRole("link")).toHaveCount(8);

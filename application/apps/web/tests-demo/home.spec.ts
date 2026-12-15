@@ -80,7 +80,11 @@ test("filters button discloses the home filter form", async ({ page }) => {
   await expect(filters.getByLabel("Upcoming horizon")).toBeVisible();
   await expect(filters.getByLabel("Money period from")).toBeVisible();
   await expect(filters.getByLabel("Money period through")).toBeVisible();
-  await expect(filters.getByText("Money dates apply only to Recorded money.")).toBeVisible();
+  await expect(
+    filters.getByText(
+      "Money dates filter operating receipts and net expenses. Deposit obligations and work queues use current records.",
+    ),
+  ).toBeVisible();
   await expect(filters.getByRole("button", { name: "Clear filters", exact: true })).toBeVisible();
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -119,14 +123,14 @@ test("inventory summary links vacant and unknown occupancy", async ({ page }) =>
 
 test("recorded money shows metrics and the money period", async ({ page }) => {
   await page.goto("/home");
-  const money = homeRegion(page, "Recorded money");
-  await expect(money.getByText("Rent received", { exact: true })).toBeVisible();
-  await expect(money.getByText("Expenses paid", { exact: true })).toBeVisible();
+  const money = homeRegion(page, "Money snapshot");
+  await expect(money.getByText("Operating receipts", { exact: true })).toBeVisible();
+  await expect(money.getByText("Net expenses", { exact: true })).toBeVisible();
   await expect(money.getByText(/^Period: \w+ \d{1,2}, \d{4} – \w+ \d{1,2}, \d{4}$/)).toBeVisible();
-  const sources = money.getByRole("link", { name: /View Rent received sources/ });
+  const sources = money.getByRole("link", { name: /View Operating receipts sources/ });
   await expect(sources).toBeVisible();
   await expect(sources).toHaveAttribute(
     "href",
-    /\/money\?tab=reporting&metric=rentReceived&fromOn=[\d-]+&throughOn=[\d-]+/,
+    /\/money\?tab=reporting&fromOn=[\d-]+&throughOn=[\d-]+.*metric=operatingReceipts/,
   );
 });

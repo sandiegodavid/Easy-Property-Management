@@ -63,7 +63,7 @@ test("providers directory lists the seeded demo providers", async ({ page }) => 
   await expect(sec.getByRole("button", { name: "Add provider", exact: true })).toBeVisible();
 
   const dir = directory(page);
-  await expect(dir.getByText("20 providers", { exact: true })).toBeVisible();
+  await expect(dir.getByText("20 providers on this page", { exact: true })).toBeVisible();
   for (const name of PROVIDER_NAMES) {
     await expect(dir.getByRole("heading", { name, exact: true })).toBeVisible();
   }
@@ -76,7 +76,7 @@ test("provider search filters by name", async ({ page }) => {
   await page.goto("/providers");
   const dir = directory(page);
   await dir.getByRole("searchbox", { name: "Search providers", exact: true }).fill("Clearwater");
-  await expect(dir.getByText("1 provider", { exact: true })).toBeVisible();
+  await expect(dir.getByText("1 provider on this page", { exact: true })).toBeVisible();
   await expect(
     dir.getByRole("heading", { name: "Clearwater Plumbing (Demo)", exact: true }),
   ).toBeVisible();
@@ -92,7 +92,7 @@ test("category filter shows the plumbing providers", async ({ page }) => {
     .getByRole("combobox", { name: "Category", exact: true })
     .selectOption({ label: "Plumbing" });
   await expect(page).toHaveURL(/categoryId=[0-9a-f-]{36}/);
-  await expect(dir.getByText("3 providers", { exact: true })).toBeVisible();
+  await expect(dir.getByText("3 providers on this page", { exact: true })).toBeVisible();
   for (const name of [
     "Clearwater Plumbing (Demo)",
     "North Star Pipeworks (Demo)",
@@ -130,7 +130,7 @@ test("empty search shows the no-providers state", async ({ page }) => {
   ).toBeVisible();
 
   await dir.getByRole("button", { name: "Clear filters", exact: true }).click();
-  await expect(dir.getByText("20 providers", { exact: true })).toBeVisible();
+  await expect(dir.getByText("20 providers on this page", { exact: true })).toBeVisible();
 });
 
 test("opening a provider and returning to the directory", async ({ page }) => {
@@ -155,7 +155,9 @@ test("opening a provider and returning to the directory", async ({ page }) => {
   await expect(back).toHaveAttribute("href", "/providers");
   await back.click();
   await expect(page).toHaveURL(/\/providers$/);
-  await expect(directory(page).getByText("20 providers", { exact: true })).toBeVisible();
+  await expect(
+    directory(page).getByText("20 providers on this page", { exact: true }),
+  ).toBeVisible();
 });
 
 test("provider categories link opens the catalog", async ({ page }) => {

@@ -53,7 +53,7 @@ test("owners directory lists the seeded client owners", async ({ page }) => {
 
 test("owner search filters by name", async ({ page }) => {
   await page.goto("/owners");
-  const search = page.getByRole("textbox", { name: "Search owners", exact: true });
+  const search = page.getByRole("searchbox", { name: "Search owners", exact: true });
 
   await search.fill("Morgan");
   await expect(page.getByText("1 matching owner", { exact: true })).toBeVisible();
@@ -103,7 +103,7 @@ test("archived filter shows the empty directory state", async ({ page }) => {
 test("ownership status filter keeps current owners in All", async ({ page }) => {
   await page.goto("/owners");
   const status = page.getByRole("combobox", { name: "Ownership status", exact: true });
-  await expect(status.getByRole("option")).toHaveText(["Current", "Former", "All"]);
+  await expect(status.getByRole("option")).toHaveText(["Current", "Former", "Scheduled", "All"]);
   await status.selectOption("all");
   await expect(page).toHaveURL(/relationshipScope=all/);
   await expect(page.getByText("11 matching owners", { exact: true })).toBeVisible();
