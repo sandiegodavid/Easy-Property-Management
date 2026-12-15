@@ -159,3 +159,117 @@ not zero or healthy. Do not rewrite capture time on heartbeat. Admin outages do 
 workspace backup or restore; retry publishing the newest summary afterward. Index
 `(protection_state, observed_at, operator_id)` supports bounded monitoring.
 
+
+## H07.1 · Automatic provisioning
+
+Current greenfield baseline. Rows are retained. IDs refer to this deployment only. No plaintext tokens, credentials or provider responses.
+
+### `provisioning_jobs`
+
+PK provision operation. Immutable automatic intent through authorization_ref, nullable digest means empty. Deployment, operator/workspace and release FKs. One unfinished job per operator. Indexed by deployment/profile and state with due time or lease expiry. Only running jobs hold both lease fields. Fence and revision guard takeover.
+
+| Column | Type | Nullable |
+| --- | --- | --- |
+| `operation_id` | `ID` | No |
+| `deployment_id` | `ID` | No |
+| `profile` | `CODE` | No |
+| `operator_id` | `ID` | No |
+| `workspace_id` | `ID` | No |
+| `host_id` | `ID` | No |
+| `mode` | `CODE` | No |
+| `assignment_revision` | `REV` | No |
+| `access_epoch` | `REV` | No |
+| `release_id` | `ID` | No |
+| `seed_digest` | `HASH` | Yes |
+| `authorization_ref` | `REF` | No |
+| `stage` | `CODE` | No |
+| `state` | `CODE` | No |
+| `attempt` | `COUNT` | No |
+| `next_due_at` | `TIME` | Yes |
+| `lease_owner` | `REF` | Yes |
+| `lease_until` | `TIME` | Yes |
+| `fence` | `COUNT` | No |
+| `last_reason` | `CODE` | Yes |
+| `revision` | `REV` | No |
+
+### `provisioning_receipts`
+
+Append-only effect PK, unique operation/stage/target revision. Job FK supplies profile and deployment. Require matching running stage and fence. Evidence stays with its issuing authority.
+
+| Column | Type | Nullable |
+| --- | --- | --- |
+| `effect_id` | `ID` | No |
+| `operation_id` | `ID` | No |
+| `stage` | `CODE` | No |
+| `target_revision` | `REV` | No |
+| `fingerprint` | `HASH` | No |
+| `fence` | `REV` | No |
+| `evidence_ref` | `REF` | No |
+| `recorded_at` | `TIME` | No |
+
+### `invitation_outbox`
+
+[H07.6 development baseline](../hosting/design/mvp/h07-6-checkpoint.md). One row per generation. The immutable fields are invitation_id (PK and invitations FK), operation_id (provisioning_jobs FK), generation (unique with operation_id), registry_watermark, unique provider_key and nullable unique reissue_key (hash of operation, expected revision and request key).
+
+Mutable fields include revision, state, sealed_payload, reserved_at (rolling budget), checkpoint_ref, retry_at and unique provider_id. All except revision and state are nullable. Pending requires ciphertext. Sending, uncertain, accepted, delivered and bounced require a reservation and checkpoint. Accepted, delivered, bounced and suppressed forbid ciphertext. Failed is also supported. The outbox_owner trigger checks assignment ownership on insert. The outbox_suppress trigger clears ciphertext and suppresses the generation on invitation expiry, revocation or claim. The outbox_due index covers state, retry_at and invitation_id. The outbox_budget index covers reserved_at. Dispatch evidence lives in the separate recovery journal.
+
+| Column | Type | Nullable |
+| --- | --- | --- |
+| `invitation_id` | `ID` | No |
+| `operation_id` | `ID` | No |
+| `generation` | `REV` | No |
+| `registry_watermark` | `REV` | No |
+| `provider_key` | `HASH` | No |
+| `sealed_payload` | `TEXT` | Yes, except pending |
+| `state` | `CODE` | No |
+| `revision` | `REV` | No |
+| `reserved_at` | `TIME` | Yes |
+| `checkpoint_ref` | `REF` | Yes |
+| `provider_id` | `REF` | Yes |
+| `retry_at` | `TIME` | Yes |
+| `reissue_key` | `HASH` | Yes |
+| `claim_id` | `ID` | Yes |
+| `claim_hash` | `HASH` | Yes |
+| `claim_subject` | `TEXT` | Yes |
+| `claim_phase` | `CODE` | Yes |
+| `binding_receipt` | `REF` | Yes |
+| `activation_receipt` | `REF` | Yes |
+
+[H07.7](../hosting/design/mvp/h07-7-checkpoint.md) reserves a unique command ID, fingerprint, subject and phase together. The five `_once` update guards freeze the ID, hash, subject and both receipts once recorded. Phases are reserved, dispatching, unknown, bound, committed, active, attention, refused, expired and revoked. Bound, committed and active require a binding receipt. Only active requires and permits an activation receipt. Partial unique indexes `live_claim_claim_subject` and `live_claim_operation_id` exclude expired, revoked and refused generations. Attention retains both reservations.
+
+### H07.1 constraints and access paths
+
+- Jobs bind a pending provision operation, assignment revision, epoch, workspace and release on insert. Profile is `hosted` or `local_docker` throughout a store. Mode is `automatic`. No job means no automatic authority. States are pending (due time required), running (positive fence), waiting, needs_attention, succeeded and failed. Only the last two release the unique active slot. Revisions advance by one, fences never decrease and a new running owner needs a higher fence.
+- Stages are reserve, prepare, initialize, verify, protect, ready, protect_dispatch, send, claim and activate. Receipt insertion requires an unexpired running lease at the recorded time. The database checks ownership. The worker must separately verify external evidence.
+- `jobs_next_due_at` and `jobs_lease_until` use deployment, profile, state, timestamp and operation. `jobs_directory` uses deployment, state and operator. `jobs_operator` covers manual exclusions by operator and operation. `jobs_active` is partial and unique. Existing operation events retain operation/sequence order.
+- Outbox inserts require a successful job and matching invitation operator and epoch. States are pending, sending, accepted, uncertain, suppressed and failed. All three tables reject deletion and replacement. No implicit dispatch or job synthesis occurs.
+
+## H07.2 · Reviewed admission (development)
+
+### `admission_attempts`
+
+Retained operation PK, unique idempotency key and unique review reference. Deployment and principal FKs bind the reviewing Admin. The profile is hosted or local_docker. The attempts_actor index covers principal and creation time. Expiry is exactly 900,000 ms after creation. Only an open attempt can transition to committed or closed. Other fields are immutable and deletion and replacement are rejected.
+
+| Column | Type | Nullable |
+| --- | --- | --- |
+| `operation_id` | ID | No |
+| `idempotency_key` | ID | No |
+| `deployment_id` | ID | No |
+| `profile` | CODE | No |
+| `principal_id` | ID | No |
+| `review_ref` | ID | No |
+| `draft_hash` | HASH | No |
+| `decision_hashes` | JSON | No |
+| `created_at` | TIME | No |
+| `expires_at` | TIME | No |
+| `state` | CODE | No |
+
+### `capacity_refresh_requests`
+
+One request per deployment (PK and control metadata FK). The revision identifies the snapshot visible at request time, or zero if none exists. A newer complete publication measured at or after the request consumes it transactionally. This request conveys no measurement or admission authority.
+
+| Column | Type | Nullable |
+| --- | --- | --- |
+| `deployment_id` | ID | No |
+| `requested_at` | TIME | No |
+| `snapshot_revision` | COUNT | No |

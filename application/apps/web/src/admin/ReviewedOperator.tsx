@@ -1,0 +1,456 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  AdminApiError,
+  adminFetch,
+  formatTimestamp,
+  type AdminBootstrapResponse,
+  type AdminSession,
+} from "./admin-api";
+
+type Pair = { operationId: string; idempotencyKey: string };
+type Draft = {
+  displayName: string;
+  slug: string;
+  email: string;
+  supportContact: string;
+  initialData: "empty" | "synthetic";
+  releaseId: string;
+};
+type Review = Draft &
+  Pair & { reviewRef: string; release: string; workspaceUrl: string; backupSeconds: number };
+type Outcome = { operatorId?: string; state: string };
+const key = "admin.pendingAdmission";
+const endpoint = "/api/admin/operators";
+
+export function pendingAdmission(): Pair | null {
+  let stored;
+  try {
+    stored = sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+  if (!stored) return null;
+  const [operationId, idempotencyKey] = stored.split("/");
+  if (
+    !operationId ||
+    !idempotencyKey ||
+    ![operationId, idempotencyKey].every((id) => /^[0-9a-f-]{36}$/.test(id))
+  )
+    return null;
+  return { operationId, idempotencyKey };
+}
+
+async function check(pair: Pair, csrf: string | undefined, signal: AbortSignal) {
+  const start = Date.now();
+  try {
+    const result = await adminFetch<Outcome>(`/api/admin/operations/${pair.operationId}`);
+    if (result.operatorId) return result;
+  } catch (error) {
+    if (!(error instanceof AdminApiError && error.status === 404)) throw error;
+  }
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, 10000 - (Date.now() - start))));
+  signal.throwIfAborted();
+  return adminFetch<Outcome>(`${endpoint}/attempts/${pair.operationId}/resolve-or-close`, {
+    body: pair,
+    csrf,
+  });
+}
+
+type Props = {
+  bootstrap: AdminBootstrapResponse;
+  session: AdminSession;
+  reload: () => Promise<void>;
+  cancel: () => void;
+  open: (id: string) => void;
+};
+
+export function ReviewedOperator({ bootstrap, session, reload, cancel, open }: Props) {
+  const { provisioning: status, qualifiedOperatorReleases: releases } = bootstrap;
+  const local = status.environment === "local_docker";
+  const [draft, setDraft] = useState<Draft>({
+    displayName: "",
+    slug: "",
+    email: "",
+    supportContact: "",
+    initialData: "empty",
+    releaseId: releases[0]?.release_id ?? "",
+  });
+  const [review, setReview] = useState<Review | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+  const [pending, setPending] = useState(pendingAdmission);
+  const [retry, setRetry] = useState(0);
+  const [offline, setOffline] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [csrf, setCsrf] = useState(session.csrfToken);
+  const [renew, setRenew] = useState(false);
+  const title = useRef<HTMLHeadingElement>(null);
+  const onOpen = useRef(open);
+  useEffect(() => {
+    onOpen.current = open;
+  }, [open]);
+  useEffect(() => {
+    title.current?.focus();
+  }, [review, pending]);
+  useEffect(() => {
+    if (!pending) return;
+    const controller = new AbortController();
+    void check(pending, csrf, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        if (!result.operatorId && result.state !== "closed") throw new Error();
+        sessionStorage.removeItem(key);
+        if (result.operatorId) onOpen.current(result.operatorId);
+        else {
+          setPending(null);
+          setReview(null);
+          setError("No operator was created. Review the assignment again.");
+        }
+      })
+      .catch((reason: unknown) => {
+        if (!controller.signal.aborted) {
+          setOffline(true);
+          if (reason instanceof AdminApiError && [401, 403].includes(reason.status)) setRenew(true);
+        }
+      });
+    return () => controller.abort();
+  }, [pending, retry, csrf]);
+
+  function failure(reason: unknown) {
+    setError(reason instanceof Error ? reason.message : "Unable to check the assignment.");
+    if (reason instanceof AdminApiError) {
+      if ([401, 403].includes(reason.status)) setRenew(true);
+      if ([409, 422, 503].includes(reason.status)) {
+        setReview(null);
+        void reload();
+      }
+      const field = reason.code.includes("slug")
+        ? "slug"
+        : reason.code.includes("email") || reason.code === "ineligible"
+          ? "email"
+          : null;
+      if (field) requestAnimationFrame(() => document.getElementById(field)?.focus());
+    }
+  }
+
+  async function preview() {
+    setBusy(true);
+    setError("");
+    setConfirmed(false);
+    const body = {
+      ...draft,
+      displayName: draft.displayName.trim(),
+      slug: draft.slug.trim().toLowerCase(),
+      email: draft.email.trim(),
+      supportContact: draft.supportContact.trim(),
+      operationId: crypto.randomUUID(),
+      idempotencyKey: crypto.randomUUID(),
+    };
+    try {
+      setReview(await adminFetch<Review>(endpoint + "/preview", { csrf, body }));
+    } catch (reason) {
+      failure(reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function create(current: Review) {
+    if (busy) return;
+    const { operationId, idempotencyKey } = current;
+    const pair = { operationId, idempotencyKey };
+    try {
+      sessionStorage.setItem(key, operationId + "/" + idempotencyKey);
+    } catch {
+      setError("Allow tab storage to safely track this submission.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const result = await adminFetch<Outcome>(endpoint, {
+        csrf,
+        body: {
+          ...draft,
+          displayName: current.displayName,
+          slug: current.slug,
+          email: current.email,
+          supportContact: current.supportContact,
+          ...pair,
+          reviewRef: current.reviewRef,
+          automaticInvite: true,
+          localConfirmation: local && confirmed,
+        },
+      });
+      if (!result.operatorId) throw new Error();
+      sessionStorage.removeItem(key);
+      open(result.operatorId);
+    } catch (reason) {
+      if (
+        reason instanceof AdminApiError &&
+        ([401, 403, 409, 422].includes(reason.status) ||
+          reason.code === "setup_unavailable" ||
+          reason.code === "stale_capacity")
+      ) {
+        sessionStorage.removeItem(key);
+        failure(reason);
+      } else setPending(pair);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refresh() {
+    setBusy(true);
+    try {
+      await adminFetch("/api/admin/capacity/refresh", { csrf, body: {} });
+      await reload();
+      setError("Capacity check pending. Check again after the next host measurement.");
+    } catch (reason) {
+      failure(reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const sample = status.samples?.[draft.releaseId];
+  const fields = [
+    ["displayName", "Display name"],
+    ["email", "Invited email"],
+    ["slug", "Workspace slug"],
+    ["supportContact", "Support contact"],
+  ] as const;
+  const url = local
+    ? `http://${draft.slug}.localhost:18803`
+    : `https://${draft.slug}.${bootstrap.publicBaseDomain}`;
+  const environment = local ? "Local Docker" : "Hosted";
+  const heading = pending ? "Checking submission" : review ? "Review operator" : "Add operator";
+  return (
+    <section className="admin-panel">
+      <h2 tabIndex={-1} ref={title}>
+        {heading} · {environment}
+      </h2>
+      {local && (
+        <p>Test environment · No email leaves this machine · Backups stay on this device.</p>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {renew && (
+        <p>
+          <a href={location.pathname + "#renew-mfa"} target="_blank" rel="noreferrer">
+            Sign in again in another tab
+          </a>{" "}
+          <button
+            onClick={() =>
+              void adminFetch<AdminSession>("/api/admin/session")
+                .then((s) => {
+                  setCsrf(s.csrfToken);
+                  setOffline(false);
+                  setRetry((n) => n + 1);
+                  setRenew(false);
+                  setError("");
+                })
+                .catch(failure)
+            }
+          >
+            Resume review
+          </button>
+        </p>
+      )}
+      {pending ? (
+        <div role="status">
+          {offline ? (
+            <>
+              <p>Unable to confirm the result. Reconnect or sign in again.</p>
+              <button
+                onClick={() => {
+                  setOffline(false);
+                  setRetry(retry + 1);
+                }}
+              >
+                Resume check
+              </button>
+            </>
+          ) : (
+            <p>Checking the original operation. No second request will be sent.</p>
+          )}
+        </div>
+      ) : review ? (
+        <article className="card">
+          <h3>{review.displayName}</h3>
+          <p>
+            {review.email} · {review.workspaceUrl}
+          </p>
+          <p>Free pilot · 50 MB · Backup every {review.backupSeconds / 3600} hours</p>
+          <p>
+            {review.initialData === "empty"
+              ? "Empty workspace"
+              : "Sample portfolio · Demo · Excluded from adoption metrics"}{" "}
+            · {review.release}
+          </p>
+          <p>Support contact · {review.supportContact}</p>
+          <p>
+            Access stays off during setup. After verification, EPM will automatically send the
+            invitation{" "}
+            {local ? "to the private test inbox" : "by email to the eligible Google account"}.
+          </p>
+          {local && (
+            <label>
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(e) => setConfirmed(e.target.checked)}
+              />{" "}
+              Confirm this local test assignment
+            </label>
+          )}
+          <div className="action-row">
+            <button
+              disabled={busy || renew || (local && !confirmed)}
+              onClick={() => void create(review)}
+            >
+              Create and invite
+            </button>
+            <button
+              className="secondary"
+              disabled={busy}
+              onClick={() => {
+                setReview(null);
+                setError("");
+              }}
+            >
+              Back
+            </button>
+            <button className="secondary" disabled={busy} onClick={cancel}>
+              Cancel
+            </button>
+          </div>
+        </article>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void preview();
+          }}
+        >
+          <div className="summary-strip">
+            <p>Free pilot · 50 MB</p>
+            <p>
+              {status.capacityStatus === "insufficient"
+                ? "Insufficient capacity"
+                : status.capacityStatus === "insufficient_memory"
+                  ? "Insufficient memory"
+                  : status.capacityStatus === "unavailable"
+                    ? "Capacity check pending"
+                    : "Capacity available"}{" "}
+              · {formatTimestamp(bootstrap.capacity.observedAt)}{" "}
+              {bootstrap.capacity.ageSeconds !== undefined &&
+                `(${bootstrap.capacity.ageSeconds}s old at last check)`}
+            </p>
+            <p>
+              Eligibility ·{" "}
+              {local ? "Approved example.invalid addresses" : "Prequalified Google accounts only"}
+            </p>
+            <p>
+              Recovery · {local ? "Local only" : "Off-host"} · Delivery ·{" "}
+              {local ? "Private test inbox" : "Transactional email"} · Worker ·{" "}
+              {status.workerHealth}
+            </p>
+          </div>
+          {status.blockers.map((b) => (
+            <p key={b}>{b}</p>
+          ))}
+          {status.capacityStatus !== "within_candidate_envelope" && (
+            <button type="button" disabled={busy} onClick={() => void refresh()}>
+              Refresh capacity
+            </button>
+          )}
+          <fieldset disabled={busy}>
+            {fields.map(([field, label]) => (
+              <label key={field}>
+                {label}
+                <input
+                  id={field}
+                  required
+                  type={field === "email" || field === "supportContact" ? "email" : "text"}
+                  maxLength={field === "slug" ? 63 : field === "displayName" ? 120 : 254}
+                  pattern={
+                    field === "slug"
+                      ? "[a-z0-9](?:[a-z0-9\\-]*[a-z0-9])?"
+                      : field === "displayName"
+                        ? ".*\\S.*"
+                        : undefined
+                  }
+                  value={draft[field]}
+                  onChange={(e) => setDraft({ ...draft, [field]: e.target.value })}
+                />
+              </label>
+            ))}
+            {draft.slug && <p>{url}</p>}
+            <details>
+              <summary>
+                Advanced ·{" "}
+                {releases.find((r) => r.release_id === draft.releaseId)?.artifact_ref ??
+                  "Choose release"}
+              </summary>
+              <label>
+                Installed release
+                <select
+                  required
+                  value={draft.releaseId}
+                  onChange={(e) => setDraft({ ...draft, releaseId: e.target.value })}
+                >
+                  {releases.map((r) => (
+                    <option key={r.release_id} value={r.release_id}>
+                      {r.artifact_ref}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </details>
+            <label>
+              <input
+                type="radio"
+                name="data"
+                checked={draft.initialData === "empty"}
+                onChange={() => setDraft({ ...draft, initialData: "empty" })}
+              />{" "}
+              Empty workspace
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="data"
+                disabled={!sample}
+                checked={draft.initialData === "synthetic"}
+                onChange={() => setDraft({ ...draft, initialData: "synthetic" })}
+              />{" "}
+              Sample portfolio
+            </label>
+            <p>
+              {sample
+                ? `Demo · About ${(sample / 1000000).toFixed(2)} MB · Excluded from adoption metrics`
+                : "No verified sample bundle for this release."}
+            </p>
+          </fieldset>
+          <div className="action-row">
+            <button
+              disabled={
+                busy ||
+                renew ||
+                !csrf ||
+                status.blockers.length > 0 ||
+                !releases.some((r) => r.release_id === draft.releaseId) ||
+                (draft.initialData === "synthetic" && !sample)
+              }
+            >
+              Review assignment
+            </button>
+            <button className="secondary" type="button" disabled={busy} onClick={cancel}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}

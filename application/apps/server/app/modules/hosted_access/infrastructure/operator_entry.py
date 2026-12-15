@@ -521,9 +521,23 @@ def _live_binding(binding, engine):
     def current_binding():
         # Track post-restore access_epoch advancement when backed by a verified restore_binding receipt (#10).
         with engine.connect() as conn:
-            live_epoch = conn.execute(
-                text("SELECT access_epoch FROM access_meta WHERE id = 1")
-            ).scalar_one_or_none()
+            meta = conn.execute(
+                text(
+                    "SELECT access_epoch,subject,claim_assignment_revision FROM access_meta WHERE id=1"
+                )
+            ).first()
+            live_epoch = meta.access_epoch if meta else None
+            if (
+                meta
+                and meta.claim_assignment_revision
+                and meta.subject
+                and live_epoch == binding.access_epoch
+            ):
+                return binding.model_copy(
+                    update=dict(
+                        subject=meta.subject, assignment_revision=meta.claim_assignment_revision
+                    )
+                )
             if live_epoch is not None and int(live_epoch) > binding.access_epoch:
                 has_restore_receipt = conn.execute(
                     text(

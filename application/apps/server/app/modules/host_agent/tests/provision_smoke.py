@@ -1,0 +1,346 @@
+"""Opt-in Docker Desktop test. Uses only a random loopback port and disposable resources."""
+
+from hashlib import sha256
+import http.client
+from http import HTTPStatus
+import os
+from pathlib import Path
+import subprocess
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+
+import assignment_docker as docker
+from app.modules.host_agent.infrastructure.assignment_controller import Controller
+from app.modules.host_agent.infrastructure.assignment_workspace import Assignment
+from app.modules.host_agent.tests.test_assignment_host import Adapter, host_inventory
+from app.modules.hosted_admin.infrastructure.automation import Profile, InstalledRelease
+from app.modules.hosted_admin.infrastructure.provision_worker import Host, Worker
+from app.modules.hosted_admin.tests.test_admin_control import (
+    APPLICATION,
+    DEPLOYMENT_ID,
+    env as env,
+    _automatic,
+    _authorize,
+    _draft,
+)
+
+
+def run(*args):
+    return subprocess.check_output(["docker", *args], text=True, timeout=30).strip()
+
+
+class Probe:
+    """Reach the private socket from inside the Linux VM on Docker Desktop."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def request(self, method, path, headers, body=None):
+        self.body = body
+        self.route = path
+        self.host = headers["Host"]
+
+    def getresponse(self):
+        data = run(
+            "exec",
+            docker.GATEWAY,
+            "/opt/epm/venv/bin/python",
+            "-c",
+            """from app.modules.host_agent.infrastructure.docker_engine import UnixConnection
+import sys
+c=UnixConnection("/probe/gateway.sock")
+c.request("POST" if sys.argv[3] else "GET",sys.argv[2],body=sys.argv[3] or None,headers={"Host":sys.argv[1]})
+r=c.getresponse()
+print(r.status,r.read().decode()[:1024] or "-")""",
+            self.host,
+            self.route,
+            self.body or "",
+        )
+        status, self.result = data.split(" ", 1)
+        self.status = int(status)
+        return self
+
+    def read(self, n):
+        return self.result.encode()
+
+    def close(self):
+        pass
+
+
+def get(port, slug, origin=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request(
+            "GET",
+            "/api/operator/bootstrap",
+            headers={"Host": slug + ".localhost:18803"} | ({"Origin": origin} if origin else {}),
+        )
+        return conn.getresponse().status
+    finally:
+        conn.close()
+
+
+def cleanup(engine, a):
+    c = engine.inspect("epm-" + a.workspace_id)
+    if c and c["Config"]["Labels"].get("assignment") == a.digest:
+        run("rm", "-f", c["Id"])
+    net = engine.inspect_network(docker.network(a))
+    if net and net["Labels"] == docker.labels(a):
+        run("network", "rm", net["Id"])
+    for mount in docker.mounts(a):
+        v = engine._request("GET", "/volumes/" + mount["Source"], missing=True)
+        if v and v["Labels"] == docker.labels(a):
+            run("volume", "rm", mount["Source"])
+
+
+def admit(env, image):
+    admission = _automatic(env, Profile.LOCAL)
+    release = str(uuid4())
+    seed = (APPLICATION / "demo/dataset.json").read_bytes()
+    with env["engine"].begin() as db:
+        db.execute(
+            text("""INSERT INTO qualified_releases (release_id,component,artifact_kind,artifact_digest,
+            artifact_ref,compatibility_manifest_ref,compatibility_manifest_sha256,
+            business_schema_revision,access_schema_revision,recovery_schema_revision,
+            qualification_ref,state,qualified_at,revision)
+            SELECT :id,component,artifact_kind,:digest,:ref,compatibility_manifest_ref,
+            compatibility_manifest_sha256,business_schema_revision,access_schema_revision,
+            recovery_schema_revision,qualification_ref,state,qualified_at,revision
+            FROM qualified_releases WHERE state='qualified' LIMIT 1"""),
+            dict(id=release, digest=image[7:], ref="isolated-test"),
+        )
+    pin = InstalledRelease(
+        release_id=release,
+        digest=image[7:],
+        seed_digest=sha256(seed).hexdigest(),
+        seed_bytes=len(seed),
+    )
+    admission.qualification = admission.qualification.model_copy(
+        update=dict(route_slots=3, releases=(pin,))
+    )
+    for slug, mode in (("oak", "empty"), ("ash", "synthetic")):
+        draft = _draft(slug) | dict(initialData=mode, releaseId=release)
+        admission.create(_authorize(admission, draft))
+    return Host(admission.scope, DEPLOYMENT_ID)
+
+
+@pytest.mark.parametrize("env", ["epm.local"], indirect=True)
+def test_local_pair(env, tmp_path, monkeypatch):
+    from app.modules.hosted_admin.infrastructure.provision_worker import OWNED
+
+    image = run("image", "inspect", os.environ["EPM_LOCAL_IMAGE_ID"], "--format", "{{.Id}}")
+    host = admit(env, image)
+    engine = docker.LocalDocker(Path.home() / ".docker/run/docker.sock")
+    inventory, _ = host_inventory(tmp_path)
+    controller = Controller(env["engine"], inventory, engine, host, env["clock"])
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from local_protection import LocalProtection
+    from common import now_ms
+
+    controller.clock = now_ms
+    controller.recovery = LocalProtection(controller, tmp_path)
+    key = X25519PrivateKey.generate()
+    worker = Worker(
+        env["engine"],
+        host,
+        Adapter(controller),
+        now_ms,
+        sender_key=key.public_key(),
+    )
+    with env["engine"].connect() as db:
+        targets = [
+            Assignment.from_registry(row, "epm.local")
+            for row in db.execute(text(OWNED), host.params()).mappings()
+        ]
+    assert len(targets) == 2
+    monkeypatch.setattr(docker, "GATEWAY", "epm-h74-test-" + uuid4().hex[:8])
+    monkeypatch.setattr(docker, "UnixConnection", Probe)
+    root = tmp_path / "routes"
+    root.mkdir()
+    monkeypatch.setattr(docker, "ROOT", root)
+    fixture = tmp_path / "claim"
+    fixture.mkdir()
+    gateway = run(
+        "run",
+        "-d",
+        "--name",
+        docker.GATEWAY,
+        "--label",
+        "epm.gateway=" + DEPLOYMENT_ID,
+        "--read-only",
+        "--tmpfs",
+        "/probe:uid=65532,gid=65532",
+        "--tmpfs",
+        "/assigned-status:uid=65532,gid=65532",
+        "--tmpfs",
+        "/mail-channel:uid=65532,gid=65532",
+        "-v",
+        str(fixture) + ":/fixture",
+        "-v",
+        str(root) + ":/routes:ro",
+        "-p",
+        "127.0.0.1::8080",
+        image,
+        "/opt/epm/venv/bin/python",
+        "/opt/epm/local-test/held_gateway.py",
+    )
+    try:
+        port = int(run("port", gateway, "8080/tcp").split(":")[-1])
+        from threading import Event
+
+        interrupted = {}
+        for _ in range(10):
+            job = worker.claim()
+            assert job
+            if job.effect.stage == "initialize":
+                target = controller.authorize(job.effect)
+                # Drop the controller after creation, before network and route publication.
+                assert engine.start_assignment(target, True)
+                assert not (root / target.workspace_slug).exists()
+                name = "epm-" + target.workspace_id
+                interrupted[name] = engine.inspect(name)["Id"]
+                controller = Controller(
+                    env["engine"],
+                    inventory,
+                    docker.LocalDocker(Path.home() / ".docker/run/docker.sock"),
+                    host,
+                    now_ms,
+                )
+                controller.recovery = LocalProtection(controller, tmp_path)
+                worker.adapter = Adapter(controller)
+                assert worker.adapter.inspect(job.effect) is None
+            assert worker.publish(job, worker._run(job, Event()))
+        assert len(interrupted) == len(targets)
+        for name, identifier in interrupted.items():
+            assert engine.inspect(name)["Id"] == identifier
+        with env["engine"].connect() as db:
+            assert (
+                db.scalar(
+                    text(
+                        "SELECT count(*) FROM provisioning_jobs WHERE stage='ready' AND state='succeeded'"
+                    )
+                )
+                == 2
+            )
+            assert (
+                db.scalar(text("SELECT count(*) FROM invitation_outbox WHERE state='pending'")) == 2
+            )
+        import local_mail
+        from app.modules.hosted_recovery.infrastructure.r2_store import LocalDirectoryObjectStore
+
+        monkeypatch.setattr(local_mail, "UnixConnection", Probe)
+        inbox = tmp_path / "inbox"
+        inbox.mkdir()
+        sender = local_mail.Sender(
+            env["engine"],
+            local_mail.Inbox(inbox),
+            local_mail.LocalCheckpoint(env["engine"], tmp_path),
+            local_mail.Journal(LocalDirectoryObjectStore(tmp_path / "journal"), DEPLOYMENT_ID),
+            local_mail.Policy(key, now_ms, 2),
+        )
+        assert sender.once() and sender.once() and not sender.once()
+        assert len(list(inbox.iterdir())) == 2
+        for a in targets:
+            assert engine.observe(a, "verify", False)
+            assert get(port, a.workspace_slug) == HTTPStatus.FORBIDDEN
+            count = run(
+                "exec",
+                "epm-" + a.workspace_id,
+                "/opt/epm/venv/bin/python",
+                "-c",
+                """import sqlite3
+db=sqlite3.connect('file:/workspace/workspace/database/property-management.sqlite?mode=ro',uri=True)
+print(db.execute('select count(*) from properties').fetchone()[0])""",
+            )
+            assert (int(count) > 0) == bool(a.seed_digest)
+        verify_activated_pair(sender, targets, fixture, port, monkeypatch)
+        assert get(port, "unknown") == HTTPStatus.NOT_FOUND
+        assert get(port, "ash", "http://oak.localhost:18803") == HTTPStatus.FORBIDDEN
+    finally:
+        run("rm", "-f", gateway)
+        for a in targets:
+            cleanup(engine, a)
+
+
+def verify_activated_pair(sender, targets, fixture, port, monkeypatch):
+    import json
+    import sqlite3
+    import shutil
+    from contextlib import closing
+    import local_mail
+    from app.modules.hosted_admin.infrastructure.invitation_delivery import latest
+
+    with sender.engine.connect() as db, closing(sqlite3.connect(fixture / "admin.sqlite")) as copy:
+        db.connection.driver_connection.backup(copy)
+        rows = [latest(db, a.operation_id) for a in targets]
+    shutil.copytree(sender.provider.root, fixture / "inbox")
+    shutil.copytree(fixture.parent / "journal", fixture / "journal")
+    (fixture / "key").write_bytes(sender.key.private_bytes_raw())
+    monkeypatch.setattr(local_mail, "INBOX", fixture / "inbox")
+    run(
+        "exec",
+        "-d",
+        docker.GATEWAY,
+        "/opt/epm/venv/bin/python",
+        "-c",
+        """import local_mail as m, sys
+from pathlib import Path
+root=Path('/fixture')
+m.INBOX=root/'inbox'
+db=m.create_sqlite_engine(root/'admin.sqlite')
+journal=m.Journal(m.LocalDirectoryObjectStore(root/'journal'),sys.argv[1])
+key=m.X25519PrivateKey.from_private_bytes((root/'key').read_bytes())
+m.serve(m.Sender(db,m.Inbox(m.INBOX),None,journal,m.Policy(key,m.now_ms,2)))
+m.sleep(100)""",
+        DEPLOYMENT_ID,
+    )
+    run(
+        "exec",
+        docker.GATEWAY,
+        "/opt/epm/venv/bin/python",
+        "-c",
+        """from pathlib import Path
+from time import sleep
+for _ in range(100):
+ if Path('/mail-channel/open.sock').is_socket():break
+ sleep(.1)
+else: raise ValueError("Local sender did not start")""",
+    )
+    links = [local_mail.issue_link(row, sender.clock())["url"] for row in rows]
+    subprocess.run(
+        ["node", "--input-type=module", "-e", BROWSER, str(port)],
+        input=json.dumps(links),
+        text=True,
+        check=True,
+        timeout=75,
+        cwd=APPLICATION,
+    )
+    with closing(sqlite3.connect(fixture / "admin.sqlite")) as db:
+        assert (
+            db.execute("SELECT count(*) FROM operators WHERE setup_state='active'").fetchone()[0]
+            == 2
+        )
+
+
+BROWSER = r"""
+import {chromium} from 'playwright';
+import fs from 'node:fs';
+const browser=await chromium.launch({args:['--host-resolver-rules=MAP *.localhost:18803 127.0.0.1:'+process.argv[1]]});
+try{
+const page=await browser.newPage();
+page.setDefaultTimeout(15000);
+page.on('response',r=>{if(r.status()>=400) console.log(r.status(),r.request().method(),new URL(r.url()).pathname)});
+for (const url of JSON.parse(fs.readFileSync(0,'utf8'))){
+ await page.goto(url);
+ await page.getByText("Use a different test account").click();
+ await page.getByText("Switch account").click();
+ await page.waitForURL(u=>u.origin===new URL(url).origin && u.pathname==="/home");
+ const settings=await page.evaluate(async()=> (await fetch('/api/hosted/settings')).status);
+ if(settings!==200) throw Error('Settings returned '+settings);
+ const status=await page.evaluate(async()=> (await fetch('/api/operator/bootstrap')).status);
+ if(status!==200) throw Error('Bootstrap returned '+status);
+}
+}catch(error){console.error(error.name, error.message.split("\n")[0]);process.exitCode=1}finally{await browser.close()}
+"""

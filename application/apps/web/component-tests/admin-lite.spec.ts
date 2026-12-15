@@ -7,6 +7,7 @@ const POLICY_ID = "00000000-0000-4000-8000-000000000704";
 const INVITATION_ID = "00000000-0000-4000-8000-000000000705";
 
 const BOOTSTRAP = {
+  provisioning: { environment: "hosted", blockers: ["Verify host readiness."] },
   deploymentId: "00000000-0000-4000-8000-000000000700",
   publicBaseDomain: "epmdemo.xyz",
   loginOrigin: "https://login.epmdemo.xyz",
@@ -190,6 +191,8 @@ test("Admin-lite directory, add operator preservation on 409, and detail invitat
   await expect(page.getByText("Cedar Crest")).toBeVisible();
   await expect(page.getByText("1.25 MB / 50.00 MB")).toBeVisible();
 
+  await page.getByText("Automatic onboarding disabled", { exact: false }).click();
+  await expect(page.getByText("Verify host readiness.")).toBeVisible();
   // Add operator preserves input on 409 capacity conflict, then succeeds on retry.
   await page.getByRole("button", { name: "Add operator" }).click();
   await expect(page.getByText("Free pilot (50.00 MB logical storage allowance)")).toBeVisible();
@@ -294,4 +297,284 @@ test("H06.5 Admin-lite cohort overview handles empty cohort and mixed protection
   const overview = page.getByTestId("admin-cohort-overview");
   await expect(overview).toContainText("Cohort: —");
   await expect(overview).toContainText("0 protected, 0 degraded / unavailable");
+});
+
+test("Local Docker keeps the directory open and blocks unqualified creation", async ({ page }) => {
+  await page.route("**/api/admin/session", (route) =>
+    route.fulfill({ json: { expiresAt: Date.now() + 3600000, csrfToken: "test" } }),
+  );
+  await page.route("**/api/admin/bootstrap", (route) =>
+    route.fulfill({
+      json: {
+        ...BOOTSTRAP,
+        provisioning: { environment: "local_docker", blockers: ["Set up the Docker controller."] },
+      },
+    }),
+  );
+  await page.route("**/api/admin/operators?*", (route) =>
+    route.fulfill({
+      json: {
+        directory: { state: "ready", data: { items: [READY_OPERATOR], matching_total: 1 } },
+        nextCursor: null,
+        actions: [],
+      },
+    }),
+  );
+  await page.goto("/admin/index.html");
+  await expect(page.getByText("Local Docker", { exact: true })).toBeVisible();
+  await expect(page.getByText("Cedar Crest")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add operator" })).toBeDisabled();
+  await page.getByText("Automatic onboarding disabled", { exact: false }).click();
+  await expect(page.getByText("Set up the Docker controller.")).toBeVisible();
+});
+
+for (const local of [true, false]) {
+  test(`Reviewed admission opens Pending once · ${local ? "Local Docker" : "Hosted"}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route("**/api/admin/session", (route) =>
+      route.fulfill({ json: { expiresAt: Date.now() + 3600000, csrfToken: "csrf" } }),
+    );
+    await page.route("**/api/admin/bootstrap", (route) =>
+      route.fulfill({
+        json: {
+          ...BOOTSTRAP,
+          publicBaseDomain: "stedana.com",
+          provisioning: {
+            environment: local ? "local_docker" : "hosted",
+            automationMode: "review",
+            workerHealth: "verified",
+            blockers: [],
+            samples: {},
+          },
+        },
+      }),
+    );
+    await page.route("**/api/admin/operators?*", (route) =>
+      route.fulfill({
+        json: {
+          directory: { state: "ready", data: { items: [], matching_total: 0 } },
+          actions: [],
+        },
+      }),
+    );
+    const url = local ? "http://oak.localhost:18803" : "https://oak.stedana.com";
+    let op = "";
+    let creates = 0;
+    let renewal = false;
+    await page.route("**/api/admin/operators/preview", (route) => {
+      if (!local && !renewal) {
+        renewal = true;
+        return route.fulfill({
+          status: 403,
+          json: { code: "admin_recent_mfa_required", message: "Sign in again." },
+        });
+      }
+      const body = route.request().postDataJSON() as { operationId: string };
+      op = body.operationId;
+      return route.fulfill({
+        json: {
+          ...body,
+          release: "operator:v1",
+          workspaceUrl: url,
+          reviewRef: INVITATION_ID,
+          backupSeconds: 86400,
+        },
+      });
+    });
+    await page.route("**/api/admin/operators", (route) => {
+      creates++;
+      expect(route.request().postDataJSON()).toMatchObject({
+        operationId: op,
+        localConfirmation: local,
+        automaticInvite: true,
+        reviewRef: INVITATION_ID,
+      });
+      return local
+        ? route.abort()
+        : route.fulfill({ status: 201, json: { operatorId: OPERATOR_ID, state: "pending" } });
+    });
+    let checked = false;
+    let retried = false;
+    let ready = false;
+    await page.route("**/api/admin/operations/*/retry", (route) => {
+      expect(route.request().postDataJSON()).toMatchObject({
+        expectedRevision: 5,
+        reason: "Storage available",
+      });
+      retried = true;
+      return route.fulfill({ json: { queued: true } });
+    });
+    await page.route("**/api/admin/operations/*/reconcile", (route) => {
+      expect(route.request().postDataJSON()).toMatchObject({
+        expectedRevision: 3,
+        reason: "Verify storage",
+      });
+      checked = true;
+      return route.fulfill({ json: { queued: true } });
+    });
+    await page.route("**/api/admin/operations/*", (route) =>
+      route.fulfill({
+        json: {
+          operatorId: OPERATOR_ID,
+          state: "pending",
+          progress: {
+            delivery: ready
+              ? {
+                  operator: OPERATOR_ID,
+                  recipient: "oak@example.invalid",
+                  revision: 7,
+                  generation: 1,
+                  status: local ? "Delivery confirmed" : "Provider accepted",
+                  expires: Date.now() + 60000,
+                  inbox: local,
+                  reissue: true,
+                }
+              : undefined,
+            stage: ready ? "Ready for claim" : "Prepare storage",
+            state: ready
+              ? "succeeded"
+              : retried
+                ? "pending"
+                : checked
+                  ? "needs_attention"
+                  : "waiting",
+            action: retried ? null : checked ? "retry" : "reconcile",
+            reason: checked && !retried ? "absence_verified" : null,
+            started: Date.now(),
+            updated: Date.now(),
+            revision: ready ? 7 : retried ? 6 : checked ? 5 : 3,
+            events: [],
+            completed: [{ label: "Reservation", at: Date.now() }],
+          },
+        },
+      }),
+    );
+    await page.route("**/api/admin/operators/" + OPERATOR_ID, (route) =>
+      route.fulfill({
+        json: {
+          operator: {
+            ...READY_OPERATOR,
+            setup_state: "pending",
+            display_name: "Oak",
+            provision_operation_id: op,
+          },
+          readiness: { state: "unavailable" },
+          actions: [],
+        },
+      }),
+    );
+    await page.goto("/admin/index.html");
+    await page.getByRole("button", { name: "Add operator" }).click();
+    await page.getByLabel("Display name").fill("Oak");
+    await page.getByLabel("Invited email").fill("oak@example.invalid");
+    await page.getByLabel("Workspace slug").fill("oak");
+    await page.getByLabel("Support contact").fill("help@example.invalid");
+    await expect(page.getByLabel("Sample portfolio")).toBeDisabled();
+    await page.getByRole("button", { name: "Review assignment" }).click();
+    if (!local) {
+      await page.getByRole("button", { name: "Resume review" }).click();
+      await expect(page.getByLabel("Display name")).toHaveValue("Oak");
+      await page.getByRole("button", { name: "Review assignment" }).click();
+    }
+    await expect(page.getByText(url, { exact: false })).toBeVisible();
+    const submit = page.getByRole("button", { name: "Create and invite" });
+    if (local) {
+      await expect(submit).toBeDisabled();
+      await page.getByLabel("Confirm this local test assignment").check();
+    }
+    await submit.click();
+    await expect(page.getByRole("heading", { name: "Oak", exact: true })).toBeVisible();
+    await expect(page.getByText(/Capacity reserved/)).toBeVisible();
+    await expect(page.getByText("Checking outcome · Prepare storage")).toBeVisible();
+    const check = page.getByRole("button", { name: "Check again", exact: true });
+    await expect(check).toBeDisabled();
+    await page.getByLabel("Reason", { exact: true }).fill("Verify storage");
+    await check.click();
+    await expect(page.getByText("Needs attention · Prepare storage")).toBeVisible();
+    await expect(page.getByText(/Reservation · Confirmed/)).toBeVisible();
+    const retry = page.getByRole("button", { name: "Retry step" });
+    await expect(retry).toBeDisabled();
+    await page.getByLabel("Reason", { exact: true }).fill("Storage available");
+    await retry.click();
+    await expect(page.getByText("Setting up · Prepare storage")).toBeVisible();
+    ready = true;
+    await expect(page.getByText("Complete · Ready for claim")).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText(local ? /Delivery confirmed/ : /Provider accepted/)).toBeVisible();
+    await expect(page.getByText("Open test inbox")).toHaveCount(local ? 1 : 0);
+    if (local) {
+      await page.getByText("Open test inbox").click();
+      await expect(page.getByText(/Generation 1/)).toBeVisible();
+      await expect(page.getByRole("button", { name: "Open invitation" })).toBeEnabled();
+    }
+    let requests = 0;
+    await page.route("**/api/admin/operators/*/invitations", (route) => {
+      expect(route.request().postDataJSON()).toMatchObject({
+        action: "reissue",
+        expectedRevision: 7,
+        idempotencyKey: expect.any(String),
+      });
+      requests++;
+      return route.fulfill({ json: { queued: true } });
+    });
+    await page.getByRole("button", { name: "Reissue invitation", exact: true }).click();
+    await page.getByRole("button", { name: "Confirm reissue" }).click();
+    await expect.poll(() => requests).toBe(1);
+    await expect(page.getByRole("button", { name: "Issue / reissue invitation" })).toHaveCount(0);
+    expect(creates).toBe(1);
+    expect(await page.evaluate(() => sessionStorage.getItem("admin.pendingAdmission"))).toBeNull();
+  });
+}
+
+test("Reload keeps an uncertain assignment locked through offline and lost closure responses", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.route("**/api/admin/session", (route) =>
+    route.fulfill({ json: { expiresAt: Date.now() + 3600000, csrfToken: "csrf" } }),
+  );
+  await page.route("**/api/admin/bootstrap", (route) =>
+    route.fulfill({
+      json: {
+        ...BOOTSTRAP,
+        provisioning: { environment: "hosted", automationMode: "review", blockers: [] },
+      },
+    }),
+  );
+  await page.route("**/api/admin/operators?*", (route) =>
+    route.fulfill({
+      json: { directory: { state: "ready", data: { items: [], matching_total: 0 } }, actions: [] },
+    }),
+  );
+  let reads = 0,
+    closes = 0;
+  await page.route("**/api/admin/operations/" + OPERATOR_ID, (route) =>
+    ++reads === 1 ? route.abort() : route.fulfill({ status: 404, json: {} }),
+  );
+  await page.route(
+    "**/api/admin/operators/attempts/" + OPERATOR_ID + "/resolve-or-close",
+    (route) => {
+      expect(route.request().postDataJSON()).toEqual({
+        operationId: OPERATOR_ID,
+        idempotencyKey: WORKSPACE_ID,
+      });
+      return ++closes === 1 ? route.abort() : route.fulfill({ json: { state: "closed" } });
+    },
+  );
+  await page.goto("/admin/index.html");
+  await page.evaluate(
+    (ids) => sessionStorage.setItem("admin.pendingAdmission", ids),
+    OPERATOR_ID + "/" + WORKSPACE_ID,
+  );
+  await page.reload();
+  for (const count of [2, 3]) {
+    await page.getByRole("button", { name: "Resume check" }).click();
+    await expect.poll(() => reads).toBe(count);
+    await expect(page.getByLabel("Display name")).toHaveCount(0);
+    await page.clock.fastForward(10100);
+  }
+  await expect(page.getByLabel("Display name")).toBeVisible();
+  await expect(page.getByText(/No operator was created/)).toBeVisible();
+  expect(closes).toBe(2);
 });

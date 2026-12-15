@@ -1,0 +1,332 @@
+import { useEffect, useState } from "react";
+import { adminFetch } from "./admin-api";
+
+type Delivery = {
+  claim?: string | null;
+  operator: string;
+  recipient: string;
+  generation: number;
+  revision: number;
+  status: string;
+  expires: number;
+  inbox: boolean;
+  reissue: boolean;
+};
+
+type Progress = {
+  delivery?: Delivery;
+  state: string;
+  stage: string;
+  revision: number;
+  started: number;
+  updated: number;
+  nextDue: number | null;
+  action: "retry" | "reconcile" | null;
+  reason: string | null;
+  completed: { label: string; at: number }[];
+  events: { sequence: number; safe_summary: string; recorded_at: number }[];
+};
+const date = (time: number) => new Date(time).toLocaleString();
+export function ProvisionProgress({ id, csrf }: { id: string; csrf?: string }) {
+  const url = "/api/admin/operations/" + id;
+  const [data, setData] = useState<Progress>();
+  const [observed, setObserved] = useState(0);
+  const [stale, setStale] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [reason, setReason] = useState("");
+  const [key, setKey] = useState(() => crypto.randomUUID());
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let closed = false,
+      sequence = 0,
+      delay = 3000,
+      revision = 0,
+      terminal = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      clearTimeout(timer);
+      const request = ++sequence;
+      if (document.hidden || terminal) return;
+      try {
+        const { progress } = await adminFetch<{ progress: Progress }>(url);
+        if (closed || sequence !== request) return;
+        delay = revision === progress.revision ? Math.min(delay * 2, 30000) : 3000;
+        revision = progress.revision;
+        setData(progress);
+        setObserved(Date.now());
+        setStale(false);
+        terminal =
+          progress.delivery?.claim === "active" ||
+          progress.state === "disabled" ||
+          (!progress.delivery && ["succeeded", "failed"].includes(progress.state));
+      } catch {
+        if (closed || sequence !== request) return;
+        setStale(true);
+        delay = Math.min(delay * 2, 30000);
+      }
+      if (!terminal) timer = setTimeout(() => void poll(), delay);
+    }
+    const resume = () => void poll();
+    document.addEventListener("visibilitychange", resume);
+    void poll();
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [url, refresh]);
+  async function request() {
+    if (!data?.action || busy || stale) return;
+    setBusy(true);
+    setError(false);
+    try {
+      await adminFetch(url + "/" + data.action, {
+        method: "POST",
+        csrf,
+        body: { reason: reason.trim(), actionKey: key, expectedRevision: data.revision },
+      });
+      setReason("");
+      setKey(crypto.randomUUID());
+    } catch {
+      setError(true);
+    } finally {
+      setStale(true);
+      setRefresh((n) => n + 1);
+      setBusy(false);
+    }
+  }
+  const label =
+    data?.state === "disabled"
+      ? "Access disabled"
+      : data?.delivery?.claim === "active"
+        ? "Active"
+        : data?.delivery?.claim === "attention"
+          ? "Needs attention"
+          : data?.delivery?.claim &&
+              ["reserved", "dispatching", "unknown", "bound", "committed"].includes(
+                data.delivery.claim,
+              )
+            ? "Activating"
+            : data?.state === "waiting"
+              ? "Checking outcome"
+              : data?.state === "needs_attention"
+                ? "Needs attention"
+                : data?.state === "succeeded"
+                  ? "Complete"
+                  : data?.state === "failed"
+                    ? "Failed"
+                    : "Setting up";
+  return (
+    <article className="card">
+      <h3>Setup progress</h3>
+      <div role="status">
+        {stale && <p>Progress unavailable. Last known status may be stale.</p>}
+        {data
+          ? data.delivery?.claim
+            ? label
+            : label + " · " + data.stage
+          : !stale && "Loading progress…"}
+      </div>
+      {data && (
+        <>
+          <p>
+            Updated {date(data.updated)} ·{" "}
+            {Math.max(
+              0,
+              Math.floor(
+                ((["succeeded", "failed", "disabled"].includes(data.state)
+                  ? data.updated
+                  : observed) -
+                  data.started) /
+                  60000,
+              ),
+            )}{" "}
+            min elapsed
+          </p>
+          {data.delivery ? (
+            <Invitation
+              key={data.delivery.operator + data.delivery.generation}
+              mail={data.delivery}
+              csrf={csrf}
+              stale={stale}
+              reload={() => {
+                setStale(true);
+                setRefresh((n) => n + 1);
+              }}
+            />
+          ) : (
+            data.state === "succeeded" &&
+            data.stage === "Ready for claim" && (
+              <p>
+                The invitation is queued. Workspace access stays off until the invitation is
+                claimed.
+              </p>
+            )
+          )}
+          {data.completed.length > 0 && (
+            <ol>
+              {data.completed.map((step) => (
+                <li key={step.label}>
+                  {step.label} · Confirmed {date(step.at)}
+                </li>
+              ))}
+            </ol>
+          )}
+          {data.nextDue !== null && data.nextDue > data.updated && (
+            <p>Next attempt {date(data.nextDue)}</p>
+          )}
+          {data.reason === "ownership_mismatch" && (
+            <p>
+              Evidence does not match this assignment. Ask host support to verify ownership before
+              continuing.
+            </p>
+          )}
+          {data.action && (
+            <div>
+              <p>
+                {data.action === "reconcile"
+                  ? "The last step may have completed. Check the original result without repeating it."
+                  : data.reason === "absence_verified"
+                    ? "No change was found. You can retry this step."
+                    : "Automatic retries stopped. Resolve the temporary failure before retrying."}
+              </p>
+              <label>
+                Reason
+                <input
+                  maxLength={1000}
+                  value={reason}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setReason(e.target.value);
+                    setKey(crypto.randomUUID());
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={!csrf || busy || stale || !reason.trim()}
+                onClick={() => void request()}
+              >
+                {data.action === "retry" ? "Retry step" : "Check again"}
+              </button>
+            </div>
+          )}
+          {error && (
+            <p role="alert">
+              Request could not be confirmed. Check the latest progress before trying again.
+            </p>
+          )}
+          <details>
+            <summary>Recent setup activity</summary>
+            <ol>
+              {data.events.map((e) => (
+                <li key={e.sequence}>
+                  {e.safe_summary} · {date(e.recorded_at)}
+                </li>
+              ))}
+            </ol>
+          </details>
+        </>
+      )}
+    </article>
+  );
+}
+
+function Invitation({
+  mail,
+  csrf,
+  stale,
+  reload,
+}: {
+  mail: Delivery;
+  csrf?: string;
+  stale: boolean;
+  reload: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [key] = useState(() => crypto.randomUUID());
+  const disabled = busy || stale || !csrf;
+  async function submit(action: "open" | "reissue") {
+    if (disabled) return;
+    setBusy(true);
+    setError(false);
+    const tab = action === "open" ? window.open("about:blank", "_blank") : null;
+    try {
+      if (action === "open" && !tab) throw new Error();
+      if (tab) tab.opener = null;
+      const result = await adminFetch<{ url?: string }>(
+        "/api/admin/operators/" + mail.operator + "/invitations",
+        {
+          method: "POST",
+          csrf,
+          body:
+            action === "open"
+              ? { action, generation: mail.generation }
+              : { action, expectedRevision: mail.revision, idempotencyKey: key },
+        },
+      );
+      if (tab) {
+        if (
+          !result.url ||
+          !/^http:\/\/[a-z0-9-]+\.localhost:18803\/auth\/start#handoff=[\w-]+$/.test(result.url)
+        )
+          throw new Error();
+        tab.location.replace(result.url);
+      }
+      setConfirm(false);
+    } catch {
+      tab?.close();
+      setError(true);
+    } finally {
+      setBusy(false);
+      reload();
+    }
+  }
+  return (
+    <section aria-label="Invitation delivery">
+      <h4 aria-live="polite">Invitation · {mail.status}</h4>
+      {mail.claim === "attention" && (
+        <p>Ask support to verify the original binding. Workspace access stays closed.</p>
+      )}
+      {mail.status === "Bounced" && (
+        <p>Check the invited address with support before proceeding.</p>
+      )}
+      {mail.status === "Delivery uncertain" && (
+        <p>Check the original delivery with support before sending another invitation.</p>
+      )}
+      {mail.inbox && (
+        <details>
+          <summary>Open test inbox</summary>
+          <p>
+            {mail.recipient} · Generation {mail.generation} · Expires {date(mail.expires)}
+          </p>
+          <button type="button" disabled={disabled} onClick={() => void submit("open")}>
+            Open invitation
+          </button>
+        </details>
+      )}
+      {mail.reissue &&
+        (confirm ? (
+          <div>
+            <p>The previous link will stop working. Send a new invitation to {mail.recipient}?</p>
+            <button type="button" disabled={disabled} onClick={() => void submit("reissue")}>
+              Confirm reissue
+            </button>
+            <button type="button" disabled={busy} onClick={() => setConfirm(false)}>
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button type="button" disabled={disabled} onClick={() => setConfirm(true)}>
+            Reissue invitation
+          </button>
+        ))}
+      {error && (
+        <p role="alert">Could not confirm this action. Check invitation status and try again.</p>
+      )}
+    </section>
+  );
+}

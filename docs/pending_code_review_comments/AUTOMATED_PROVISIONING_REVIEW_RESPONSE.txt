@@ -1,0 +1,44 @@
+H07 Automated Add Operator — design review response
+References are to docs/hosting/design/mvp/automated-provisioning.md unless specified.
+Resolved means addressed in the design. Implementation and qualification remain pending.
+
+Hosted admission and cutover
+
+1. P1 resolved — Lines 75, 138–140, 244, 265 and docs/hosting/design/pilot0-capacity-refresh.md:5–11.
+Derive cadence from profile age. Require measured refresh and revalidate eligibility during MFA without invalidating review for a sample-only change.
+
+2. P1 resolved — Lines 208–216, 244, 265.
+Classify all legacy operations by provenance. Count the commitment once, verify ownership and preserve access independently of job state.
+
+3. P2 resolved — Lines 48–50, 244, 265 and docs/hosting/design/mvp/delivery-plan.md:93.
+Distinguish historical and current domains. Block preview and delivery on inconsistent origin projections.
+
+Local Docker
+
+4. P1 resolved — Lines 36–40, 267.
+Rehearse against a copy, register a distinct verified release and reconcile the fixture reservation. Verify two starts without duplicate records.
+
+5. P1 resolved — Lines 42–46, 267.
+Require assignment-specific evidence, isolated backup mounts and independent Admin capture. Test unavailable children and swapped receipts.
+
+6. P1 resolved — Lines 48–59, 267.
+Define browser and canonical origins, pre-translation validation, callback binding and direct return.
+
+Shared claim, delivery and recovery
+
+7. P1 resolved — Lines 210–214, 236, 244, 269.
+Separate release continuity from restore revocation, fresh sign-in and inert historical commands.
+
+8. P1 resolved — Lines 197–204, 268.
+Reserve before binding. Require fenced absence for retry, adopt matching receipts, close terminal failures and support fresh browser authentication.
+
+9. P1 resolved — Lines 154, 189–195, 269.
+Require a checkpoint covering each queued generation and an independent protected dispatch journal. Fence lost generations on pre-Ready restore.
+
+10. P2 resolved — Lines 132–136, 266.
+Resolve or close expiring attempts atomically against admission. Cover lost requests, lost responses and delayed submissions.
+
+Validation
+All ten findings mapped to design requirements and validation scenarios.
+Checked relative file targets in the provisioning design and ran git diff --check HEAD -- docs/hosting successfully.
+Documentation only. No runtime tests, live inventory checks, deployments or restore rehearsals performed.

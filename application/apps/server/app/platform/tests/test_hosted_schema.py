@@ -14,6 +14,16 @@ from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.host_agent.infrastructure.schema_store import HostMetadata, bind_host
+from app.modules.hosted_admin.infrastructure.automation import (
+    SetupChecks,
+    Deployment,
+    Profile,
+    prerequisites,
+    check_startup,
+    Effect,
+    Receipt,
+    Adapters,
+)
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
 from app.platform import hosted_schema
 from app.platform.hosted_schema import (
@@ -1046,3 +1056,209 @@ def test_sqlite_lookalike_table_is_not_an_empty_creation_target(private, store):
         assert connection.exec_driver_sql("SELECT name FROM sqlite_schema").scalars().all() == [
             "sqliteXunexpected"
         ]
+
+
+def test_automation_legacy_is_inert_and_scoped(private):
+    with connect(initialized(private, ADMIN)) as db:
+        seed_admin(db)
+        states = ("pending", "running", "needs_attention", "unknown", "succeeded", "failed")
+        for index, state in enumerate(states, 1):
+            insert(
+                db,
+                "operations",
+                operation(
+                    operation_id=f"00000000-0000-4000-8000-{index:012}",
+                    state=state,
+                    idempotency_key=f"request-{index}",
+                    result_json="{}" if state == "succeeded" else None,
+                    error_code="review" if state in ("needs_attention", "failed") else None,
+                ),
+            )
+        before = db.connection.driver_connection.total_changes
+        for profile in Profile:
+            scope = Deployment(profile=profile, deployment_id=FIRST)
+            status = prerequisites(
+                db,
+                scope,
+                meta=deployment().model_dump(),
+                defaults=SetupChecks(False),
+                capacity="unavailable",
+            )
+            assert status["legacyOperations"] == len(states)
+            assert status["missingCommitments"] == 1
+            assert status["automationMode"] == "disabled"
+            assert status["environment"] == profile.value
+            assert "Correct the registered deployment origins." in status["blockers"]
+        assert db.connection.driver_connection.total_changes == before
+        for table in ("provisioning_jobs", "invitation_outbox", "capacity_commitments"):
+            assert db.exec_driver_sql(f"SELECT COUNT(*) FROM {table}").scalar_one() == 0
+
+
+def test_automation_job_and_receipt_ownership(private):
+    with connect(initialized(private, ADMIN)) as db:
+        seed_admin(db)
+        insert(db, "operations", operation())
+        job = dict(
+            operation_id=FIRST,
+            operator_id=FIRST,
+            workspace_id=SECOND,
+            deployment_id=FIRST,
+            host_id=THIRD,
+            profile="hosted",
+            mode="automatic",
+            assignment_revision=1,
+            access_epoch=1,
+            release_id=FIRST,
+            authorization_ref="review",
+            stage="prepare",
+            state="pending",
+            attempt=0,
+            next_due_at=1,
+            fence=0,
+            revision=1,
+        )
+        for bad in (
+            dict(mode="manual"),
+            dict(assignment_revision=2),
+            dict(deployment_id=SECOND),
+            dict(access_epoch=2),
+        ):
+            with pytest.raises(IntegrityError):
+                insert(db, "provisioning_jobs", job | bad)
+        insert(db, "provisioning_jobs", job)
+        check_startup(db, Deployment(profile=Profile.HOSTED, deployment_id=FIRST))
+        with pytest.raises(ValueError):
+            check_startup(db, Deployment(profile=Profile.LOCAL, deployment_id=FIRST))
+        insert(db, "operations", operation(operation_id=SECOND, idempotency_key="another"))
+        with pytest.raises(IntegrityError):
+            insert(db, "provisioning_jobs", job | dict(operation_id=SECOND))
+        for field, state in (("next_due_at", "pending"), ("lease_until", "running")):
+            plan = db.exec_driver_sql(
+                "EXPLAIN QUERY PLAN SELECT operation_id FROM provisioning_jobs "
+                "WHERE deployment_id=? AND profile=? AND state=? "
+                f"AND {field}<=? ORDER BY {field},operation_id LIMIT 1",
+                (FIRST, "hosted", state, 50),
+            ).all()
+            assert f"jobs_{field}" in str(plan)
+        db.exec_driver_sql(
+            "UPDATE provisioning_jobs SET state='running',lease_owner='worker',"
+            "lease_until=30,fence=2,revision=2"
+        )
+        evidence = dict(
+            effect_id=SECOND,
+            operation_id=FIRST,
+            stage="prepare",
+            target_revision=1,
+            fingerprint="a" * 64,
+            fence=2,
+            evidence_ref="proof",
+            recorded_at=20,
+        )
+        for bad in (dict(fence=1), dict(recorded_at=30), dict(stage="ready")):
+            with pytest.raises(IntegrityError):
+                insert(db, "provisioning_receipts", evidence | bad)
+        insert(db, "provisioning_receipts", evidence)
+        with pytest.raises(IntegrityError):
+            insert(db, "provisioning_receipts", evidence | dict(effect_id=THIRD))
+        with pytest.raises(IntegrityError):
+            db.exec_driver_sql("UPDATE provisioning_jobs SET fence=1, revision=3")
+
+        invitation = dict(
+            invitation_id=FIRST,
+            operator_id=FIRST,
+            token_hash="a" * 64,
+            email_key="synthetic@example.invalid",
+            assignment_revision=1,
+            access_epoch=1,
+            state="pending_delivery",
+            expires_at=100,
+            created_at=1,
+            revision=1,
+        )
+        insert(db, "invitations", invitation)
+        entry = dict(
+            invitation_id=FIRST,
+            operation_id=FIRST,
+            generation=1,
+            state="pending",
+            revision=1,
+            registry_watermark=1,
+            provider_key="e" * 64,
+            sealed_payload="sealed",
+        )
+        with pytest.raises(IntegrityError):
+            insert(db, "invitation_outbox", entry)
+        db.exec_driver_sql(
+            "UPDATE provisioning_jobs SET state='succeeded',stage='ready', "
+            "lease_owner=NULL,lease_until=NULL,revision=3"
+        )
+        insert(db, "invitation_outbox", entry)
+        db.exec_driver_sql("UPDATE invitations SET state='revoked'")
+        insert(db, "invitations", invitation | dict(invitation_id=SECOND, token_hash="b" * 64))
+        with pytest.raises(IntegrityError):
+            insert(
+                db, "invitation_outbox", entry | dict(invitation_id=SECOND, provider_key="d" * 64)
+            )
+
+
+def test_automation_inventory_retains_original_result(private):
+    with connect(initialized(private, INVENTORY)) as db:
+        seed_inventory(db)
+        intent = dict(
+            effect_id=FIRST,
+            operation_id=FIRST,
+            stage="initialize",
+            target_revision=1,
+            fingerprint="a" * 64,
+            profile="local_docker",
+            host_id=FIRST,
+            deployment_id=SECOND,
+            operator_id=FIRST,
+            workspace_id=SECOND,
+            highest_fence=1,
+        )
+        with pytest.raises(IntegrityError):
+            insert(db, "provisioning_effects", intent | dict(deployment_id=FIRST))
+        insert(db, "provisioning_effects", intent)
+        db.exec_driver_sql("UPDATE provisioning_effects SET highest_fence=2,result_ref='original'")
+        for update in ("highest_fence=1", "result_ref='changed'", "profile='hosted'"):
+            with pytest.raises(IntegrityError):
+                db.exec_driver_sql(f"UPDATE provisioning_effects SET {update}")
+
+
+@pytest.mark.parametrize(
+    "store,table", [(ADMIN, "invitation_outbox"), (INVENTORY, "provisioning_effects")]
+)
+def test_pre_automation_copy_is_rejected_without_reset(private, store, table):
+    target = initialized(private, store)
+    with connect(target) as db:
+        db.exec_driver_sql(f"DROP TABLE {table}")
+        db.commit()
+    before = target.read_bytes()
+    with pytest.raises(HostedSchemaError):
+        initialize_store(store, target, application_directory=APPLICATION)
+    assert target.read_bytes() == before
+
+
+def test_provisioning_scope_is_part_of_every_effect():
+    hosted = Deployment(profile=Profile.HOSTED, deployment_id=FIRST)
+    local = Deployment(profile=Profile.LOCAL, deployment_id=FIRST)
+    effect = Effect(
+        deployment=hosted,
+        effect_id=SECOND,
+        host_id=FIRST,
+        operation_id=FIRST,
+        operator_id=SECOND,
+        workspace_id=THIRD,
+        stage="verify",
+        target_revision=1,
+        access_epoch=1,
+        fingerprint="a" * 64,
+        fence=1,
+    )
+    proof = Receipt(effect=effect, evidence_ref="verified")
+    assert proof.matches(effect)
+    assert not proof.matches(effect.model_copy(update={"deployment": local}))
+    assert not proof.matches(effect.model_copy(update={"fence": 2}))
+    with pytest.raises(ValueError, match="another deployment"):
+        Adapters(local, effect, effect, effect, effect, effect)

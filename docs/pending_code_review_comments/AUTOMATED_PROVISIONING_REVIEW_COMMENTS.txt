@@ -1,0 +1,128 @@
+H07 Automated Add Operator | 2026-12-15
+Reviewed the working copy of docs/hosting/design/mvp/automated-provisioning.md
+(line references below), source, and read-only runtime inventory on epm-h02-host
+and local Docker. Runtime facts are observations on the review date.
+
+HOSTED ADMISSION AND CUTOVER
+
+[P1] Align the observer cadence with the deployed admission limit
+Design lines 42, 50, 103, 109, 187–189
+docs/hosting/design/pilot0-capacity-refresh.md:5-11
+application/apps/server/app/modules/host_agent/application/capacity.py:190-192
+The live profile allows 300,000 ms. Snapshot 1 was about 191 hours old.
+The linked design assumes 24 hours and proposes a 15-minute timer. Even a
+healthy timer would leave admission stale for about ten minutes each cycle.
+Read the actual profile limit, schedule with headroom for collection and retry,
+and require a successful measured refresh before rollout. Specify whether a
+new sample with unchanged eligibility requires another review. Exercise a
+refresh during MFA and a missed run without extending the last observation.
+
+[P1] Reconcile legacy operations separately from operator access
+Design lines 77, 122, 159-161, 181, 189
+application/apps/server/app/modules/hosted_admin/infrastructure/capacity_store.py:118-152
+application/apps/server/app/modules/hosted_admin/infrastructure/provisioning_admission.py:359-375
+The hosted registry has one active enabled assignment, one pending commitment
+and one provision operation in needs_attention. Excluding only pending rows
+from automatic processing leaves this combination undefined. Rehearsing a
+byte-for-byte preservation of these states also leaves the discrepancy intact.
+Classify pre-H07 operations by provenance across every state. Verify physical
+ownership and the source before accepting or quarantining the discrepancy.
+Keep the commitment counted once, preserve history and effective access, and
+prove no replay, new invitation or duplicate allocation on worker startup.
+
+[P2] Resolve the hosted origin mismatch in the rollout instructions
+Design lines 13, 44, 81, 123
+docs/hosting/design/mvp/delivery-plan.md:93
+docs/hosting/operations/pilot0-admission-and-incidents.md:49
+The live registry and runbook use stedana.com. The delivery plan names
+epmdemo.xyz. Identify the latter as historical and verify the configured
+Admin, login, callback and operator origins agree before preview or dispatch.
+Test that an old-domain projection blocks sending.
+
+LOCAL DOCKER ADMIN AND OPERATOR
+
+[P1] Define how existing local volumes enter the latest schema
+Design lines 28, 181, 197, 210
+application/deploy/hosted-mvp/local-test/admin_server.py:179-181,205-244,255-300
+docs/hosting/operations/pilot0-release-rollout.md:226
+The running local registry has one active fixture, zero commitments and a
+placeholder epm-local-operator:dev release with a repeated-d digest. Both
+containers run epm-local-hosting-test:dev. Bootstrap skips an existing database
+and qualified releases are immutable. Rejecting incompatible stores while
+preserving the fixture needs an explicit setup path. Define a reviewed
+preservation rehearsal against a copy, registration of a distinct verified
+release and reconciliation of the fixture's observed image and reservation.
+Keep the original volume available on failure. Test two starts with an
+existing fixture and additional assignments. Verify stable IDs and counts.
+
+[P1] Replace fixture-wide evidence with per-assignment observations
+Design lines 28-34, 118-121, 139, 210-212
+application/deploy/hosted-mvp/local-test/admin_server.py:415-428
+application/deploy/hosted-mvp/local-test/local_recovery.py:152,184-188,222-235
+The Admin inspector ignores the requested operator, workspace and epoch and
+returns enabled with 420,000 bytes and a fresh timestamp. Local recovery uses
+fixture IDs, a fixture-derived key and local-r2 under the active control root.
+Turning off auto-login and seeding alone leaves these paths intact. Specify
+the per-assignment inspector and recovery configuration, independent backup
+mount and local Admin control capture owner. Require unavailable status when
+the source cannot be reached. Stop one child and verify its sibling stays
+healthy. Restore each child independently and reject swapped receipts.
+
+[P1] Define the mapping between browser and canonical origins
+Design lines 31-32, 85-87, 155
+application/deploy/hosted-mvp/local-test/common.py:34-36,102-110,242-247
+application/apps/server/app/modules/hosted_admin/infrastructure/provisioning_admission.py:208
+The bridge rewrites incoming origins to a fixed HTTPS identity and the
+provisioner constructs an HTTPS domain. The proposed browser URL uses HTTP,
+a slug.localhost hostname and port 18803. Specify which origin is stored,
+signed, displayed and accepted at each handoff, including the local issuer
+callback. Validate the original host and origin before translation. Test
+the invitation, callback, direct return and cross-host rejection in addition
+to the existing localhost fixture on 18802.
+
+SHARED CLAIM, DELIVERY AND RECOVERY
+
+[P1] Separate upgrade continuity from disaster recovery
+Design lines 159, 181, 189, 218
+docs/hosting/design/mvp/recovery.md:259-268
+application/apps/server/app/modules/hosted_admin/infrastructure/admin_recovery.py:914-920
+Decision 12 requires sessions to survive and the rollout compares sessions
+before and after recovery. Control restore revokes historical sessions and
+fences pending work. Define separate acceptance criteria for an in-place
+release and a restored copy. For restore require revoked old credentials,
+fresh authentication and inert historical commands. Compare assignment and
+commitment continuity independently of whether old cookies still work.
+
+[P1] Resolve an interrupted claim when the source never bound the identity
+Design lines 147, 151, 155, 159, 203
+application/apps/server/app/modules/hosted_access/infrastructure/central_invitations.py:227-252,281-312,334-354
+Current code marks the invitation claimed and writes the subject before the
+source call. H07 describes a reservation followed by central commit after
+source binding. Reissue is blocked while uncertain. A crash before dispatch
+can therefore strand a consumed link with no source receipt. Define the
+reservation owner and durable states, the proof of absence needed to retry
+the same command, and the terminal outcome for refusal, expiry or disable.
+Test a crash before dispatch separately from loss of an existing receipt.
+Require an explicit remedy when the original browser session has expired.
+
+[P1] Specify what the Admin backup must cover before sending
+Design lines 121-123, 139, 151-159, 218
+Protect precedes the transaction that creates the invitation and outbox.
+A current Admin point can predate the assignment or its queued generation.
+After acceptance followed by loss of the registry, provider lookup by a
+lost key may be impossible. Define the minimum protected registry revision,
+how to recover the dispatch key and generation independently of the lost
+outbox, and when to invalidate a link and require reviewed reissue. Rehearse
+restoring the last pre-Ready point after provider acceptance and verify that
+no second send or untracked claim can occur.
+
+[P2] Give a lost submission a finite resolution after reload
+Design lines 46, 52, 98-109, 198
+application/apps/web/src/admin/AdminWorkspace.tsx:258-276,445-449
+application/apps/server/app/modules/hosted_admin/api/router.py:296-345
+The proposed tab retains only opaque IDs. If the POST never arrived and the
+page reloads, there is no retained operation or draft body for the promised
+identical retry. Repeated 404s do not rule out a delayed POST. Define either
+an actor-scoped expiring server draft referenced by the pending IDs or an
+authoritative close of the old attempt before re-entry. Test reload after
+a dropped request, a dropped response and a late original submission.

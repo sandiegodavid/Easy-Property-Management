@@ -1,0 +1,33 @@
+"""Shared process entry for a supervisor with trusted registry and private agent pins."""
+
+from pathlib import Path
+from time import sleep, time_ns
+
+from sqlalchemy import text
+
+from app.modules.hosted_admin.infrastructure.provision_channel import Channel
+from app.modules.hosted_admin.infrastructure.provision_worker import Host, Worker
+from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
+from app.platform.hosted_schema import validate_schema
+from app.platform.schema_resources import HostedStore
+
+
+def open_worker(
+    registry: Path, application: Path, host: Host, channel: Channel, *, sender_key=None
+):
+    if not registry.is_file() or registry.is_symlink() or not channel.path.is_absolute():
+        raise ValueError("Invalid private provisioning configuration")
+    engine = create_sqlite_engine(registry)
+    with immediate_transaction(engine) as db:
+        validate_schema(db, HostedStore.ADMIN, application_directory=application)
+        meta = db.execute(text("SELECT deployment_id,public_base_domain FROM control_meta")).one()
+        if tuple(meta) != (host.deployment.deployment_id, host.deployment.domain):
+            raise ValueError("Wrong provisioning deployment")
+    return Worker(engine, host, channel, lambda: time_ns() // 1_000_000, sender_key=sender_key)
+
+
+def supervise(worker: Worker):
+    """Compose or the host supervisor restarts on fatal registry failure."""
+    while True:
+        if not worker.once():
+            sleep(2)

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Workspace sign-in · Local test</title>
+  <style>
+    body {
+      font: 1rem/1.5 system-ui;
+      background: #eff5f1;
+      color: #193d36;
+      margin: 0;
+    }
+    main {
+      max-width: 28rem;
+      margin: 9vh auto;
+      padding: 2rem;
+      background: white;
+      border: 1px solid #c2d4cc;
+      border-radius: 1rem;
+    }
+    button {
+      font: inherit;
+      padding: 0.7rem 1rem;
+      width: 100%;
+      margin-top: 0.75rem;
+      border: 1px solid #006958;
+      border-radius: 0.5rem;
+      color: white;
+      background: #006958;
+      cursor: pointer;
+    }
+    button + button {
+      color: #006958;
+      background: white;
+    }
+    small {
+      color: #006958;
+      font-weight: 650;
+    }
+  </style>
+  <main>
+    <small>Stedana · Local test</small>
+    <h1>Workspace sign-in</h1>
+    <p role="status">Checking your invitation…</p>
+    <div></div>
+  </main>
+  <script>
+    const input = new URLSearchParams(location.hash.slice(1));
+    history.replaceState(null, "", location.pathname);
+    const statusLine = document.querySelector("p"),
+      actions = document.querySelector("div");
+    function button(text, action) {
+      const b = document.createElement("button");
+      b.textContent = text;
+      b.onclick = () => {
+        actions.replaceChildren();
+        action();
+      };
+      actions.append(b);
+    }
+    function choose() {
+      button("Continue as invited test user", () => submit({ account: "invited" }));
+      button("Use a different test account", () => submit({ account: "other" }));
+    }
+    function again(label) {
+      button(label, () => location.replace("/auth/start"));
+    }
+    async function submit(values) {
+      statusLine.textContent = "Checking access…";
+      try {
+        const response = await fetch(location.pathname, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...values,
+            ticket: input.get("ticket"),
+            code: input.get("handoff"),
+          }),
+        });
+        if (!response.ok) throw Error();
+        const result = await response.json();
+        if (result.error) {
+          input.set("ticket", result.retry);
+          statusLine.textContent = "Use the account that received this invitation.";
+          button("Switch account", () => submit({ account: "invited" }));
+          return;
+        }
+        if (result.ticket) {
+          const url = result.origin
+            ? result.origin + "/auth/complete"
+            : "http://login.localhost:18803/callback";
+          location.replace(url + "#ticket=" + encodeURIComponent(result.ticket));
+          return;
+        }
+        if (result.state === "claim_needs_checking") {
+          statusLine.textContent = "We’re confirming your access.";
+          input.set("ticket", result.retry);
+          button("Check again", () => submit({}));
+          return;
+        }
+        if (result.state) throw Error();
+        location.replace("/");
+      } catch {
+        statusLine.textContent =
+          "Access unavailable. Reopen the latest invitation or contact support.";
+        if (location.pathname !== "/callback") again("Sign in again");
+      }
+    }
+    if (location.pathname === "/callback") {
+      statusLine.textContent = "Choose a local test identity.";
+      choose();
+    } else submit({});
+  </script>
+</html>

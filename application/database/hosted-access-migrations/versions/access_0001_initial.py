@@ -46,6 +46,7 @@ def _meta():
         f("workspace_id", "ID", unique=True),
         f("binding_id", "ID"),
         f("resource_generation", "REV"),
+        f("claim_assignment_revision", "REV", nullable=True),
         f("issuer", "REF"),
         sa.Column("subject", sa.Text(), nullable=True),
         f("email_key", "EMAIL"),

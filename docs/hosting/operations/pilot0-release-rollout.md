@@ -265,3 +265,37 @@ When inspecting or pruning files on `epm-h02-host` outside the automated wizard,
 | Runtime & provisioning | Keep active Operator and Admin images, pinned Docker installation packages in `/var/cache/epm-host/`, host journals, and retained qualification evidence. |
 
 Measure allocated blocks with `du -x` and verify before-and-after filesystem figures with `df -B1`, scanning the root disk and `/srv/epm/data` separately. Before removing any candidate, recheck running processes, Docker bindings, loop devices, mount namespaces, symlinks, and service configuration. Use package-manager removal for package-owned artifacts, prune off-host recovery points only after verifying the latest point for each Operator workspace and Admin control, and verify live services afterward.
+
+## H07 read-only qualification and canary
+
+### Inspect without deployment
+
+Run the [host preflight](../../../application/scripts/h07_preflight.py) from the repository root with existing OS Login credentials and a verified host key. Use the [host constants](README.md#live-pilot-0-host-inventory--constants). Verify the instance ID with `gcloud compute instances describe` before connecting. Stop if it differs. This path deliberately avoids adding SSH keys, uploading files, refreshing capacity or invoking backup jobs.
+
+```bash
+ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
+  -o UserKnownHostsFile="$HOME/.ssh/google_compute_known_hosts" \
+  -o HostKeyAlias=compute.6955052781247608210 -o IdentitiesOnly=yes \
+  -i "$HOME/.ssh/google_compute_engine" \
+  -o "ProxyCommand=gcloud compute start-iap-tunnel $INSTANCE 22 --listen-on-stdin --project=$PROJECT_ID --zone=$ZONE --verbosity=error" \
+  "$OS_LOGIN_USER@$INSTANCE" sudo -n python3 -B - < application/scripts/h07_preflight.py
+```
+
+Set `OS_LOGIN_USER` to the current approved POSIX username from `gcloud compute os-login describe-profile`. Exit 0 means the sampled host checks passed. Exit 1 means blocked. Exit 2 or a connection error means evidence is unavailable. Preserve the sanitized JSON with the release review. The checks use separate read-only snapshots and can race with legitimate updates. Repeat after any change. Never use this output as a capacity publication, proof of off-host contents or rollout authorization.
+
+1. Confirm the current Google Auth Platform audience and exact invitee eligibility privately. Check the configured Google client, callback, project issuer and token audience. Verify authorized domains and investigate any legacy domains separately.
+2. Compare the active proxy configuration, tunnel ingress, protected registry, source binding, peer identities and deployed digests against signed inventory. Confirm positive projection acknowledgements separately. Verify runtime limits and fresh measured headroom for all resource dimensions. Count pending reservations once. Treat mismatches as holds.
+3. Require valid independent recovery evidence, verified restoration and key recovery. An unchanged workspace needs a matching protected revision and recent assessment. It still requires a fresh off-host point before restart. Resolve every [qualification hold](../design/mvp/h07-8-checkpoint.md) before selecting a canary.
+
+### Approved rollout only
+
+- Require repeat-use sign-off, documented legacy disposition, isolated hosted rehearsal, sender qualification, rollback pins and separate deployment approval. Keep external sends disabled until explicitly authorized. Run all five local smoke checks before packaging.
+- Use one approved canary. Validate the exact current registered origin rather than relying on historical domain examples. Follow the backup and maintenance steps above. Verify fresh off-host protection for each affected Operator and Admin before any manual restart, including rollback.
+- Immediately after each hosted deployment run the [five smoke checks](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md) with the private authenticated canary session. Stop on any failure. Retain redacted failure evidence and clean test records. Confirm unaffected peers, receipts, session continuity and alerts before expansion.
+- For a release defect stop new admission, dispatch and claim effects. Preserve reservations, outbox, independent journal, recovery points and signed inventory. Reconcile in-flight effects before retry. Verify the prior digest supports the current stores before reverting. If incompatible, keep automation closed and escalate for reviewed recovery. Repeat all five smoke checks immediately after rollback. Never replay legacy jobs or reset hosted stores under the local reset authorization.
+
+## Isolated H07 candidate rechecks
+
+Use IAP with OS Login and match the [candidate instance ID and data UUID](../design/mvp/h07-8-checkpoint.md#isolated-gcp-replacement) before any writes. The guest disk alias alone cannot distinguish the hosts. Stop on a missing mount, missing store, different image ID, active application or unexpected data. Never run first-boot formatting or point pilot release scripts at this VM.
+
+On the empty candidate only, check all six database files against the original manifest before repeating validation. The initializer can create missing files. As root in `/opt/epm-h078`, inspect `before.sha`, check its recorded hash and verify the mounted stores first. Run `bash check-stores.sh > recheck.sha` and compare with `diff -u before.sha recheck.sha`. Reuse `bash quota-check.sh` only while its scratch project is unassigned. Keep sender and ingress disabled. After any service deployment use the normal backup and smoke gates.

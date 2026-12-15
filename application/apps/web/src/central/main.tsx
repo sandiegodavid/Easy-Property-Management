@@ -45,6 +45,7 @@ const invitationCapability = (() => {
 })();
 
 interface Outcome {
+  claim?: { state?: string };
   state: string;
   continueUrl?: string;
   handoffAttempt?: string;
@@ -53,6 +54,7 @@ interface Outcome {
   targetOrigin?: string;
 }
 interface Start {
+  targetOrigin?: string;
   attemptId: string;
   firebase: FirebaseOptions;
   supportContact?: string;
@@ -94,6 +96,7 @@ function Login() {
   const resolver = useRef<MultiFactorResolver | null>(null);
   const capability = useRef(emailCompletion);
   const invitation = useRef(invitationCapability);
+  const workspace = useRef<string | undefined>(undefined);
   const codeInput = useRef<HTMLInputElement>(null);
   const transfer = useRef<HTMLFormElement>(null);
   const transferred = useRef<Outcome | null>(null);
@@ -155,6 +158,7 @@ function Login() {
         : `/auth/start?flow=${encodeURIComponent(flow ?? "")}&method=google${source ? `&source=${encodeURIComponent(source)}` : ""}`;
       const start = await request<Start>(startUrl);
       attempt.current = start.attemptId;
+      workspace.current = start.targetOrigin;
       if (start.supportContact) setSupport(start.supportContact);
       auth.current ??= initializeAuth(initializeApp(start.firebase), {
         persistence: inMemoryPersistence,
@@ -244,8 +248,24 @@ function Login() {
     }
   }
 
+  async function checkClaim() {
+    setBusy(true);
+    try {
+      setResult(await request<Outcome>("/auth/complete", { checkClaim: attempt.current }));
+    } catch {
+      setResult(null);
+      setMessage("Sign in again using the same account to check your access.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const waiting = result?.claim?.state === "claim_needs_checking";
   let status = message;
   if (result?.handoffAttempt || result?.continueUrl) status = "Opening your workspace…";
+  else if (waiting)
+    status = "We’re confirming your access. You can check again without starting over.";
+  else if (result?.claim?.state === "claim_unavailable")
+    status = "This invitation needs review. Contact support before trying again.";
   else if (result?.state === "unknown")
     status = "Sign-in could not be confirmed. Start again from your workspace.";
   else if (result) status = "Your identity was verified. Workspace access is not ready yet.";
@@ -257,6 +277,11 @@ function Login() {
       <p role="status">{status}</p>
       {result ? (
         <>
+          {waiting && (
+            <button type="button" disabled={busy} onClick={() => void checkClaim()}>
+              Check again
+            </button>
+          )}
           {result.continueUrl && <a href={result.continueUrl}>Continue to your workspace</a>}
           {result.handoffAttempt && (
             <form action="/auth/complete" method="post" ref={transfer}>
@@ -276,11 +301,19 @@ function Login() {
                 type="button"
                 disabled={busy}
                 onClick={() => {
+                  if (message.startsWith("Sign in again") && workspace.current) {
+                    window.location.replace(workspace.current + "/auth/start");
+                    return;
+                  }
                   resolver.current = null;
                   void google();
                 }}
               >
-                Continue with Google
+                {message.startsWith("Sign in again")
+                  ? "Sign in again"
+                  : message.startsWith("Sign-in could not")
+                    ? "Switch account"
+                    : "Continue with Google"}
               </button>
             </>
           )}

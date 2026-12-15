@@ -55,6 +55,7 @@ class IdentityRelayCall(Contract):
     version: Literal[1] = 1
     method: Literal["execute", "original"]
     command: SourceCommand
+    claim_proof: str | None = None
 
     @model_validator(mode="after")
     def identity_only(self):

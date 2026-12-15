@@ -14,6 +14,7 @@ from sqlalchemy import text
 from app.modules.host_agent.application.auth_routes import (
     ADMIN_IDENTITY_ROUTES,
     ADMIN_LITE_ROUTES,
+    ADMIN_H07_ROUTES,
     SharedIdentityManifest,
 )
 from app.modules.host_agent.application.capacity import CapacitySnapshot
@@ -29,6 +30,12 @@ from app.modules.hosted_access.tests.test_identity_contracts import setup
 from app.modules.hosted_admin.infrastructure.admin_control import (
     AdminControlService,
     SourceObservationReading,
+)
+from app.modules.hosted_admin.infrastructure.automation import (
+    Deployment,
+    Profile,
+    Qualification,
+    InstalledRelease,
 )
 from app.modules.hosted_admin.infrastructure.capacity_store import (
     record_capacity_snapshot,
@@ -59,19 +66,20 @@ HTTP_CREATED = 201
 HTTP_BAD_REQUEST = 400
 HTTP_UNAUTHORIZED = 401
 HTTP_CONFLICT = 409
+HTTP_UNPROCESSABLE = 422
 EXPECTED_V2_ADMIN_ROUTES = 11
 EXPECTED_USAGE_BYTES = 12_345
 
 
-def _seed_admin_control(service, tick) -> tuple[AdminControlService, str]:
+def _seed_admin_control(service, tick, domain="epmdemo.xyz") -> tuple[AdminControlService, str]:
     now = tick[0]
     with immediate_transaction(service.engine) as connection:
         bind_deployment(
             connection,
             DeploymentMetadata(
                 deployment_id=DEPLOYMENT_ID,
-                public_base_domain="epmdemo.xyz",
-                login_origin="https://login.epmdemo.xyz",
+                public_base_domain=domain,
+                login_origin=f"https://login.{domain}",
                 registry_generation=1,
                 created_at=100,
             ),
@@ -117,6 +125,7 @@ def _seed_admin_control(service, tick) -> tuple[AdminControlService, str]:
         clock=lambda: tick[0],
         issuer=service.provider.setup.realm.alias,
         application_directory=APPLICATION,
+        provisioning=Deployment(profile=Profile.HOSTED, deployment_id=DEPLOYMENT_ID),
         source_inspector=lambda _op, _ws, _ep: SourceObservationReading(
             effective_enabled=False,
             usage_bytes=EXPECTED_USAGE_BYTES,
@@ -178,6 +187,8 @@ def test_admin_lite_http_create_list_detail_and_refresh(composition):
     assert boot.status_code == HTTP_OK
     assert boot.headers["cache-control"] == "no-store"
     boot_data = boot.json()
+    assert boot_data["provisioning"]["automationMode"] == "disabled"
+    assert boot_data["provisioning"]["environment"] == "hosted"
     assert boot_data["deploymentId"] == DEPLOYMENT_ID
     assert boot_data["freePolicy"]["usable_bytes"] == FREE_V1_USABLE_BYTES
     assert len(boot_data["qualifiedOperatorReleases"]) == 1
@@ -201,6 +212,12 @@ def test_admin_lite_http_create_list_detail_and_refresh(composition):
         == HTTP_UNAUTHORIZED
     )
 
+    forged = browser.post(
+        "/api/admin/operators",
+        json=create_body | {"profile": "local_docker"},
+        headers=admin_headers,
+    )
+    assert forged.status_code == HTTP_UNPROCESSABLE
     created = browser.post("/api/admin/operators", json=create_body, headers=admin_headers)
     assert created.status_code == HTTP_CREATED
     replayed = browser.post("/api/admin/operators", json=create_body, headers=admin_headers)
@@ -324,6 +341,15 @@ def test_shared_identity_manifest_v2_and_gateway_uuid_patterns():
             admin_routes=ADMIN_IDENTITY_ROUTES,
         )
 
+    v4 = SharedIdentityManifest(
+        **base,
+        route_policy="separate_exact_host_method_allowlists_v4",
+        admin_routes=ADMIN_H07_ROUTES,
+    )
+    close = "/api/admin/operators/attempts/{operation_id}/resolve-or-close"
+    assert ("POST", close) in v4.admin_routes
+    assert re.fullmatch(_uri_pattern(close), close.format(operation_id=MANIFEST_ID))
+    assert not re.fullmatch(_uri_pattern(close), close.format(operation_id="bad"))
     manifest_v2 = SharedIdentityManifest(
         **base,
         route_policy="separate_exact_host_method_allowlists_v2",
@@ -369,3 +395,109 @@ def test_shared_identity_manifest_v2_and_gateway_uuid_patterns():
     assert not delivered_re.fullmatch(
         f"/api/admin/operators/{DEPLOYMENT_ID}/invitations/bad/delivered"
     )
+
+
+def test_review_http(composition):
+    service, token, tick, _, _ = composition
+    service.provider.setup.origins = setup().origins
+    control, _ = _seed_admin_control(service, tick, "stedana.com")
+    control.qualification = Qualification(
+        deployment=control.provisioning,
+        host_id=DEPLOYMENT_ID,
+        valid_until=tick[0] + 1_000_000,
+        revision=1,
+        route_slots=2,
+        worker_verified=True,
+        recovery_verified=True,
+        delivery_verified=True,
+        routes_verified=True,
+        rollout_verified=True,
+        eligible_emails=("oak@example.invalid",),
+        releases=(
+            InstalledRelease(
+                release_id=RELEASE_ID, digest="d" * 64, seed_digest="a" * 64, seed_bytes=1000
+            ),
+        ),
+    )
+    browser = TestClient(
+        build_admin_identity_app(service, admin_control=control), base_url=setup().origins.admin
+    )
+    headers = {"Origin": setup().origins.admin, "X-CSRF-Token": _sign_in(browser, token, tick)}
+    status = browser.get("/api/admin/bootstrap").json()["provisioning"]
+    assert status["automationMode"] == "review"
+    assert status["blockers"] == []
+    assert RELEASE_ID in status["samples"]
+    pair = dict(operationId=str(uuid4()), idempotencyKey=str(uuid4()))
+    draft = pair | dict(
+        displayName="Oak",
+        slug="oak",
+        email="oak@example.invalid",
+        supportContact="help@example.invalid",
+        initialData="synthetic",
+        releaseId=RELEASE_ID,
+    )
+    path = "/api/admin/operators"
+    assert browser.post(path + "/preview", json=draft).status_code == HTTP_UNAUTHORIZED
+    assert (
+        browser.post(path + "/preview", json=draft | {"plan": "paid"}, headers=headers).status_code
+        == HTTP_UNPROCESSABLE
+    )
+    preview = browser.post(path + "/preview", json=draft, headers=headers)
+    assert preview.status_code == HTTP_OK, preview.text
+    assert preview.json()["workspaceUrl"] == "https://oak.stedana.com"
+    body = draft | dict(reviewRef=preview.json()["reviewRef"], automaticInvite=True)
+    original = control.qualification
+    pin = original.releases[0].model_copy(update={"seed_digest": "b" * 64})
+    control.qualification = original.model_copy(update={"releases": (pin,)})
+    changed = browser.post(path, json=body, headers=headers)
+    assert changed.status_code == HTTP_CONFLICT
+    assert "sample bundle" in changed.json()["message"]
+    control.qualification = original
+    created = browser.post(path, json=body, headers=headers)
+    assert created.status_code == HTTP_CREATED, created.text
+    assert browser.get(created.headers["location"]).json() == created.json()
+    resolve = path + "/attempts/" + pair["operationId"] + "/resolve-or-close"
+    assert browser.post(resolve, json=pair, headers=headers).json() == created.json()
+    assert (
+        browser.get(path + "/" + created.json()["operatorId"]).json()["operator"]["setup_state"]
+        == "pending"
+    )
+    for _ in range(2):
+        assert browser.post("/api/admin/capacity/refresh", headers=headers, json={}).json() == {
+            "state": "pending"
+        }
+    with service.engine.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM capacity_refresh_requests")) == 1
+        assert (
+            db.scalar(
+                text("SELECT count(*) FROM admin_audit WHERE action='request_capacity_refresh'")
+            )
+            == 1
+        )
+    from app.modules.hosted_admin.infrastructure.provision_worker import Worker, Host, Uncertain
+
+    worker = Worker(
+        control.engine,
+        Host(control.provisioning, DEPLOYMENT_ID),
+        control.qualification,
+        control.clock,
+    )
+    assert worker.once()
+    assert worker.publish(worker.claim(), Uncertain())
+    location = created.headers["location"]
+    progress = browser.get(location).json()["progress"]
+    assert progress["action"] == "reconcile"
+    action = dict(
+        expectedRevision=progress["revision"],
+        reason="Inspect existing storage",
+        actionKey=str(uuid4()),
+    )
+    assert (
+        browser.post(location + "/retry", json=action, headers=headers).status_code == HTTP_CONFLICT
+    )
+    assert browser.post(location + "/reconcile", json=action).status_code == HTTP_UNAUTHORIZED
+    for _ in range(2):
+        assert (
+            browser.post(location + "/reconcile", json=action, headers=headers).status_code == 202
+        )
+    assert browser.get(location).json()["progress"]["action"] is None

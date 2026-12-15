@@ -12,6 +12,8 @@ The project remains greenfield through AI triage delivery. Migration work is out
 scope until then. See the [project lifecycle](../PROJECT_LIFECYCLE.md) and
 [lifecycle and validation](lifecycle-and-validation.md).
 
+The H07.7 development baseline stores first-sign-in commands in the [Admin outbox](admin-operations.md#invitation_outbox) and the acknowledged revision in [Operator access](operator-access.md#access_meta--h03h04). Business workspace data is unchanged.
+
 ## Start here
 
 Read **this overview → the relevant store dictionary → lifecycle and validation**.
@@ -36,9 +38,9 @@ delivers and validates them.
 | Store | Authority and permitted access | Current resources / implementation | Owning dictionary or guide |
 | --- | --- | --- | --- |
 | Operator business SQLite | Domain records, business audit and retained files. Only the owning Operator runtime; no Admin, session or billing tables. | Existing [business baseline](../../application/database/sqlite-migrations/versions/0001_initial_schema.py) and [environment](../../application/database/sqlite-migrations/env.py) include [late-fee tables and invariants](../modules/late-fees.md#persistence-and-commands) the [Conversation draft discard lifecycle](../modules/communications.md#draft-discard-lifecycle), and [Inspection history and evidence](../modules/inspections.md#inspection-history-and-evidence). | [Module guides](../README.md#current-modules) · [Persistence](../platform/persistence.md) |
-| Main Admin SQLite | Central assignments, desired settings, Admin sessions, infrastructure operations/audit and non-authoritative protection summaries. Admin/control service only; gateway/control consumers use bounded owning ports. | [Admin resources](../../application/database/admin-migrations/): implemented 22-table structural baseline (`admin_0001_initial`), live in Pilot 0 (`H02–H06`) with protected deployment binding, identity, admission, and control-plane services. | [Registry, policies and releases](admin-registry.md) · [Identity and login](admin-identity.md) · [Operations and audit](admin-operations.md) |
+| Main Admin SQLite | Central assignments, desired settings, Admin sessions, infrastructure operations/audit and non-authoritative protection summaries. Admin/control service only; gateway/control consumers use bounded owning ports. | [Admin resources](../../application/database/admin-migrations/): 27-table development baseline including H07.1 jobs, H07.2 admission and [H07.6 protected invitation delivery](admin-operations.md#invitation_outbox) (`admin_0001_initial`), original 22 tables live in Pilot 0 (`H02–H06`) with protected deployment binding, identity, admission, and control-plane services. | [Registry, policies and releases](admin-registry.md) · [Identity and login](admin-identity.md) · [Operations and audit](admin-operations.md) |
 | Admin recovery SQLite | Platform/control backup catalog, checkpoints, restore operations/audit and authenticated recovery mode. Admin-owned, independent of the main Admin DB; no extra service or VM implied. | [Admin recovery baseline](../../application/database/admin-recovery-migrations/versions/admin_recovery_0001_initial.py): implemented six-table structural baseline (`admin_recovery_0001_initial`), live in Pilot 0 (`H05–H06`) with resource-derived validation and control backup/restore services. Separate private persistent directory. | [Admin recovery](admin-recovery.md) |
-| Host inventory SQLite | Actual resource identities, Operator UID/GID allocations, ingress/fences and child-effect receipts for one host. Privileged agent owns the file; control service reads typed observations only. | [Inventory resources](../../application/database/host-inventory-migrations/): implemented six-table baseline (`host_inventory_0001_initial`), live in Pilot 0 (`H02–H06`) with reservation/receipt adapters, auth-route projections, and scoped native effects. Protected configuration pins host/location. | [Host inventory](host-inventory.md) |
+| Host inventory SQLite | Actual resource identities, Operator UID/GID allocations, ingress/fences and child-effect receipts for one host. Privileged agent owns the file; control service reads typed observations only. | [Inventory resources](../../application/database/host-inventory-migrations/): seven-table development baseline (`host_inventory_0001_initial`), original six tables live in Pilot 0 (`H02–H06`) with reservation/receipt adapters, auth-route projections, and scoped native effects. Protected configuration pins host/location. | [Host inventory](host-inventory.md) |
 | Per-Operator hosted-access SQLite | Effective access/session authority, source fences and bounded storage admission. Owning runtime only; Admin/agent use authenticated typed commands. | [Access baseline](../../application/database/hosted-access-migrations/versions/access_0001_initial.py): nine tables (`access_0001_initial`), live in Pilot 0 (`H03–H06`) with resource-derived validation, session/step-up/usage services, and explicit binding. Runtime DDL is removed. | [Operator access, sessions and usage](operator-access.md) |
 | Per-Operator recovery SQLite | Workspace backup checkpoints, catalog and restore operations. Operator service owns it through normal/authenticated recovery mode, independently of the replaceable business DB. | [Recovery baseline](../../application/database/recovery-migrations/versions/recovery_0001_initial.py): implemented six-table structural baseline (`recovery_0001_initial`), live in Pilot 0 (`H05–H06`) with resource-derived validation and backup/restore services. Separate private control directory persists with the container's resources. Local recovery need not depend on hosted login. | [Operator recovery](operator-recovery.md) |
 | Immutable off-host manifests | Recovery object membership, integrity and key references. Catalog rows are verified projections, not another editable manifest; no table per backed-up object is required. | Verified live on Cloudflare R2 + GCP Cloud KMS in H06. | [Recovery design](../hosting/design/mvp/recovery.md) · [Lifecycle and retention](lifecycle-and-validation.md) |
@@ -140,7 +142,14 @@ erDiagram
     QUALIFIED_RELEASES ||--o{ COMPONENT_DEPLOYMENTS : component_release
     OPERATORS o|--o{ COMPONENT_DEPLOYMENTS : workspace_assignment
     OPERATORS ||--o{ INVITATIONS : enrolls
+    ADMIN_PRINCIPALS ||--o{ ADMISSION_ATTEMPTS : reviews
+    CONTROL_META ||--o| CAPACITY_REFRESH_REQUESTS : requests
+    CONTROL_META ||--o{ ADMISSION_ATTEMPTS : scopes
     OPERATORS ||--o{ OPERATIONS : changes
+    OPERATIONS ||--o| PROVISIONING_JOBS : authorizes
+    PROVISIONING_JOBS ||--o{ PROVISIONING_RECEIPTS : references
+    PROVISIONING_JOBS ||--o{ INVITATION_OUTBOX : queues
+    INVITATIONS ||--o| INVITATION_OUTBOX : identifies
     OPERATIONS ||--o{ OPERATION_EVENTS : records
     OPERATORS ||--o| WORKSPACE_RECOVERY_STATUS : observes
     ADMIN_PRINCIPALS ||--o{ ADMIN_SESSIONS : authenticates
@@ -201,6 +210,8 @@ in the owning dictionaries rather than being repeated here.
 - <a id="login_handoffs--h03-central-login"></a>[`login_handoffs` — H03 central login](admin-identity.md#login_handoffs--h03-central-login)
 - <a id="operations--h04-supported-manual-effects"></a>[`operations` — H04 supported manual effects](admin-operations.md#operations--h04-supported-manual-effects)
 - <a id="operation_events--h04"></a>[`operation_events` — H04](admin-operations.md#operation_events--h04)
+- [H07.2 admission attempts and refresh requests](admin-operations.md#admission_attempts)
+- [H07.1 jobs, step receipts and invitation outbox](admin-operations.md#h071--automatic-provisioning)
 - <a id="admin_audit--h03h04"></a>[`admin_audit` — H03/H04](admin-operations.md#admin_audit--h03h04)
 - <a id="workspace_recovery_status--h05"></a>[`workspace_recovery_status` — H05](admin-operations.md#workspace_recovery_status--h05)
 - <a id="admin-recovery-database--h05"></a>[Admin recovery database — H05](admin-recovery.md#admin-recovery-database--h05)
@@ -216,6 +227,7 @@ in the owning dictionaries rather than being repeated here.
 - <a id="resource_bindings"></a>[`resource_bindings`](host-inventory.md#resource_bindings)
 - <a id="project_assignments--h02-if-project-quotas-qualify"></a>[`project_assignments` — H02 if project quotas qualify](host-inventory.md#project_assignments--h02-if-project-quotas-qualify)
 - [`ingress_bindings`](host-inventory.md#ingress_bindings)
+- [H07.1 protected provisioning effects](host-inventory.md#provisioning_effects)
 - <a id="host_receipts"></a>[`host_receipts`](host-inventory.md#host_receipts)
 - <a id="pilot-0-per-operator-access-store"></a>[Pilot 0 per-operator access store](operator-access.md#pilot-0-per-operator-access-store)
 - <a id="access_meta--h03h04"></a>[`access_meta` — H03/H04](operator-access.md#access_meta--h03h04)

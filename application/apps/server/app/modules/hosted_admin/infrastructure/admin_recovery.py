@@ -1619,6 +1619,34 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _fence_restored_provisioning(db, now):
+    """An old registry cannot authorize new effects in the restored incarnation."""
+    db.execute(
+        text("""INSERT INTO admin_audit
+        (audit_id,actor_ref,action,recorded_at,safe_facts_json)
+        VALUES (:id,'system:recovery','provisioning_restore_hold',:now,'{}')"""),
+        dict(id=str(uuid4()), now=now),
+    )
+    db.execute(text("UPDATE admission_attempts SET state='closed' WHERE state='open'"))
+    db.execute(
+        text("""UPDATE provisioning_jobs SET state='needs_attention',
+        last_reason='control_restore_hold',lease_owner=NULL,lease_until=NULL,
+        next_due_at=NULL,fence=fence+1,revision=revision+1
+        WHERE state NOT IN ('failed','succeeded') OR (state='succeeded' AND EXISTS (
+        SELECT 1 FROM operators p WHERE p.operator_id=provisioning_jobs.operator_id
+        AND p.setup_state='ready_for_claim'))""")
+    )
+    db.execute(
+        text("""UPDATE invitation_outbox SET claim_phase='attention',revision=revision+1
+        WHERE claim_phase IN ('reserved','dispatching','unknown','bound','committed')""")
+    )
+    db.execute(
+        text("""UPDATE invitations SET state='revoked',revision=revision+1
+        WHERE state IN ('pending_delivery','sent') AND invitation_id IN
+        (SELECT invitation_id FROM invitation_outbox)""")
+    )
+
+
 def _invalidate_restored_sessions(reconcile_now, restored_admin_engine):
     try:
         with immediate_transaction(restored_admin_engine) as aconn:
@@ -1656,6 +1684,8 @@ def _invalidate_restored_sessions(reconcile_now, restored_admin_engine):
                     text("SELECT name FROM main.sqlite_master WHERE type = 'table'")
                 ).fetchall()
             }
+            if "provisioning_jobs" in existing_tables:
+                _fence_restored_provisioning(aconn, reconcile_now)
             if "login_handoffs" in existing_tables:
                 aconn.execute(
                     text(

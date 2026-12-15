@@ -23,6 +23,7 @@ from app.modules.hosted_access.infrastructure.admin_sessions import AdminSession
 from app.modules.hosted_access.infrastructure.mail_rate_store import SQLiteMailRateStore
 from app.modules.hosted_access.infrastructure.provider_configuration import build_central_provider
 from app.modules.hosted_access.infrastructure.tls_candidate import run_identity_tls
+from app.modules.hosted_admin.infrastructure.automation import Deployment, Profile
 from app.modules.hosted_admin.infrastructure.admin_control import AdminControlService
 from app.modules.hosted_admin.infrastructure.admin_recovery import (
     AdminControlRecoveryService,
@@ -288,6 +289,7 @@ def build_admin_runtime(
             engine,
             clock=now_clock,
             issuer=setup.realm.alias,
+            provisioning=Deployment(profile=Profile.HOSTED, deployment_id=deployment.deployment_id),
             application_directory=deployment.application_directory,
             source_inspector=options.get("source_inspector"),
             integrity_relay=options.get("integrity_relay"),

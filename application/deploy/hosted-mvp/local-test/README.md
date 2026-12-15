@@ -2,12 +2,40 @@
 
 Runs the real Operator (`http://localhost:18802`) and Admin (`http://localhost:18801`) containers locally without Caddy, Cloudflare Tunnel, Firebase, backup-proxy, egress-proxy, or host-guardian.
 
+## Before starting the H07 development build
+
+Use a fresh isolated development stack. Existing Pilot 0 volumes are incompatible. Do not run the command below over an existing stack. Keep its image and volumes intact and follow the [preservation procedure](../../../../docs/hosting/design/mvp/automated-provisioning.md#existing-local-installations). Startup validates existing Admin stores without migration or reseeding.
+
+In Admin, expand **Automatic onboarding disabled** to see missing prerequisites. The local directory remains usable on a compatible store. Adding operators requires the remaining runtime and qualification checks.
+
 ## Quick Start
 
 ```bash
 cd application/deploy/hosted-mvp/local-test
 docker compose up --build -d
 ```
+
+## Provisioning profile
+
+Use a **fresh, isolated development stack** with a trusted Docker daemon accessible to group 0. The controller alone receives the Docker socket. Admin and the worker have no Docker authority. Build and pin the image before the first start.
+
+```bash
+docker compose build admin
+export EPM_LOCAL_IMAGE_ID="$(docker image inspect epm-local-hosting-test:dev --format '{{.Id}}')"
+docker compose --profile provisioning up --no-build -d
+docker compose --profile provisioning ps
+```
+
+Keep this image and pin across retries. The gateway binds to loopback on port 18803. Assigned URLs such as http://maple.localhost:18803 deny business access until claim. Automatic onboarding remains disabled. See the [H07.5 checkpoint](../../../../docs/hosting/design/mvp/h07-5-checkpoint.md) for the isolated test. Each new assignment has a separate recovery volume. The controller retains Admin and inventory snapshots on control-recovery. The sender-key initializer keeps its private key on sender-private and publishes only the public key to the worker. Preserve the keys and recovery volumes across restarts. The network-isolated local-sender uses mail-recovery for checkpoints and the independent dispatch journal, and test-inbox for encrypted invitations. These local copies provide no off-host protection. Exclude the inbox and test credentials from exports.
+
+For a qualified development fixture, open **View progress → Open test inbox → Open invitation**. A one-use handoff lasts up to one minute. The assigned host verifies it through a private socket. Reopen via Admin if it expires. Reissuing invalidates the previous generation. Choose **Continue as invited test user** or test **Use a different test account → Switch account**. Wait for Home, then check **Active** in Admin. If confirmation is delayed, **Check again** resumes the original operation. After expiry, open /auth/start on the assigned host for a reserved or active assignment. An unclaimed assignment still needs its current invitation. Keep the synthetic identity service isolated on loopback. See the [claim checkpoint](../../../../docs/hosting/design/mvp/h07-7-checkpoint.md). No external mail is sent. See the [delivery checkpoint](../../../../docs/hosting/design/mvp/h07-6-checkpoint.md).
+
+### Preserve dynamic assignments across a stop
+
+1. Stop dispatch with `docker compose --profile provisioning stop provision-worker provision-controller`. List candidates with `docker ps -a --filter label=project=epm-local-test --filter label=deployment=00000000-0000-4000-8000-000000009001`.
+2. Use `docker inspect epm-<workspace-id>` for each candidate. Match the operator, workspace, operation, assignment digest, mounted volumes and image to the registered job and verified inventory. Stop if they disagree. Never adopt a partial assignment by name.
+3. Run `docker stop epm-<workspace-id>` for each verified child, then `docker compose --profile provisioning stop`. Keep volumes and networks.
+4. Resume with `docker compose --profile provisioning start admin operator provision-gateway local-sender`, then `docker start epm-<workspace-id>` for each previously verified child. Check the held URLs still deny access before running `docker compose --profile provisioning start provision-controller provision-worker`.
 
 ## Local Test Fault & State Controls (`EPM_LOCAL_TEST_CONTROLS=1`)
 
@@ -119,3 +147,17 @@ curl -s -X POST http://localhost:18802/__local__/test/state \
     }
   }'
 ```
+
+## Isolated onboarding rehearsal
+
+Run from `application/` with Docker Desktop, Compose supporting `!override`, Python development dependencies, npm dependencies and Playwright Chromium installed. Leave the ordinary stack alone.
+
+```bash
+docker build -f deploy/hosted-mvp/local-test/Dockerfile -t epm-h078:check .
+EPM_LOCAL_IMAGE_ID=epm-h078:check PYTHONPATH=apps/server:deploy/hosted-mvp/local-test \
+  .venv/bin/python -m pytest -q apps/server/app/modules/host_agent/tests/onboarding_smoke.py
+```
+
+The test creates a random Compose project, maps random loopback ports, and mounts a short-lived local qualification for two synthetic inboxes. The browser maps the assigned hostnames to that gateway. Never mount this fixture in an existing stack. Admin reads the fixture and assigned sources through separate read-only observation sockets.
+
+The test owns its Compose project and removes its disposable volumes on exit. Child cleanup compares the deployment, project, operator, workspace and operation labels with the temporary registry. If interrupted, retain the registry, compare those labels before retiring any child and stop on discrepancies. Never prune Docker globally. The test image remains available for repeat runs.

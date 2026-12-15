@@ -106,7 +106,7 @@ commits nor closes it; SQLAlchemy autobegin alone is insufficient for transactio
 `validate_schema` requires an actual caller-owned SQLite snapshot and checks the
 current resource-derived sqlite_schema inventory, owning revision, foreign keys and
 quick-check without mutation. Attached stores and temporary
-objects reject. The current resource sets define 22 Admin, six Admin recovery, six
+objects reject. The current resource sets define 27 Admin, six Admin recovery, seven
 inventory, nine hosted-access and six Operator recovery tables. Structural validation alone grants no identity or resource authority; use
 the owning service/host contracts and their separate qualification evidence.
 
@@ -146,11 +146,13 @@ set. Each set owns its INI, environment and revisions; no default database URL i
 supplied. Revision IDs are limited to 32 characters. Keep one current greenfield
 baseline per implemented store, without compatibility revisions or downgrade paths.
 
+The H07.7 fresh-store revisions add the [claim fields and partial unique indexes](admin-operations.md#invitation_outbox) in admin_0001_initial and [claim_assignment_revision](operator-access.md#access_meta--h03h04) in access_0001_initial. No changes to the business migration set.
+
 ### Main Admin
 
 [Resources](../../application/database/admin-migrations/) · [Dictionary](admin-registry.md) · [Live Architecture](../hosting/ARCHITECTURE.md#2-state--store-ownership-6-sqlite-stores)
 
-`admin_0001_initial` contains 22 tables across control metadata, identity flows, admission, and operational audit. The owning
+`admin_0001_initial` contains 27 tables including the [H07.6 outbox watermark, unique provider and reissue keys, budget and delivery evidence](admin-operations.md#invitation_outbox), [H07.2 admission](admin-operations.md#admission_attempts) and [H07.1 automation](admin-operations.md#provisioning_jobs) across control metadata, identity flows, admission, and operational audit. The owning
 revision and [shared column helper](../../application/database/hosted_ddl.py) define
 all DDL. Schema creation seeds no identity, policy, operator, release assignment or
 session. Protected deployment binding is separate and cannot grant authentication.
@@ -161,7 +163,7 @@ wheel staging alone is not hosted-image qualification.
 
 [Resources](../../application/database/host-inventory-migrations/) · [Dictionary](host-inventory.md) · [Live Architecture](../hosting/ARCHITECTURE.md#2-state--store-ownership-6-sqlite-stores)
 
-`host_inventory_0001_initial` contains six tables for host identity, operator
+`host_inventory_0001_initial` contains seven tables including [H07.1 effects](host-inventory.md#provisioning_effects) for host identity, operator
 principals, resource/project allocations, ingress and child-effect receipts. Schema
 creation seeds none of those authority records. Protected host/filesystem metadata
 binding is a separate caller-owned transaction. Actual device, mount, quota and host

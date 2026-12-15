@@ -2,11 +2,15 @@ import { expect, test } from "@playwright/test";
 
 const flow = "00000000-0000-4000-8000-000000000099";
 
-for (const ready of [false, true]) {
+for (const ready of [false, true, "retry", "expired"]) {
   test(
-    ready
-      ? "verified Google handoff uses a native POST with a public attempt ID"
-      : "central Google sign-in checks the original flow and shows setup readiness",
+    ready === "expired"
+      ? "Google claim recovery restarts at the assigned workspace"
+      : ready === "retry"
+        ? "Google claim check resumes the verified attempt"
+        : ready
+          ? "verified Google handoff uses a native POST with a public attempt ID"
+          : "central Google sign-in checks the original flow and shows setup readiness",
     async ({ page }) => {
       await page.route("**/firebase_app.js*", (route) =>
         route.fulfill({
@@ -30,11 +34,17 @@ for (const ready of [false, true]) {
       );
       await page.route("**/auth/start?*", (route) => {
         expect(new URL(route.request().url()).searchParams.get("flow")).toBe(flow);
-        return route.fulfill({ json: { attemptId: flow, firebase: { apiKey: "synthetic" } } });
+        return route.fulfill({
+          json: {
+            attemptId: flow,
+            targetOrigin: "https://oak.example.invalid",
+            firebase: { apiKey: "synthetic" },
+          },
+        });
       });
       await page.route("**/auth/complete", (route) => {
         if (route.request().isNavigationRequest()) {
-          expect(ready).toBe(true);
+          expect(ready).toBeTruthy();
           expect(route.request().method()).toBe("POST");
           expect(route.request().postData()).toBe("attemptId=" + flow);
           return route.fulfill({
@@ -43,17 +53,26 @@ for (const ready of [false, true]) {
           });
         }
         const request = route.request().postDataJSON() as {
+          checkClaim?: string;
           attemptId: string;
           token: string;
           remembered: boolean;
         };
+        if (request.checkClaim) {
+          expect(request).toEqual({ checkClaim: flow });
+          if (ready === "expired") return route.fulfill({ status: 401 });
+          return route.fulfill({ json: { state: "verified", handoffAttempt: flow } });
+        }
         expect(request.attemptId).toBe(flow);
         expect(request.token).toBe("synthetic-proof");
         expect(request.remembered).toBe(true);
         return route.fulfill({
-          json: ready
-            ? { state: "verified", handoffAttempt: flow }
-            : { state: "workspace_not_ready" },
+          json:
+            typeof ready === "string"
+              ? { claim: { state: "claim_needs_checking" } }
+              : ready
+                ? { state: "verified", handoffAttempt: flow }
+                : { state: "workspace_not_ready" },
         });
       });
       await page.goto("/central/index.html?flow=" + flow);
@@ -61,6 +80,16 @@ for (const ready of [false, true]) {
       await expect(page.getByRole("button", { name: "Email me a sign-in link" })).toHaveCount(0);
       await remember.check();
       await page.getByRole("button", { name: "Continue with Google" }).click();
+      if (typeof ready === "string")
+        await page.getByRole("button", { name: "Check again" }).click();
+      if (ready === "expired") {
+        await page.route("https://oak.example.invalid/auth/start", (route) =>
+          route.fulfill({ contentType: "text/html", body: "Restart" }),
+        );
+        await page.getByRole("button", { name: "Sign in again" }).click();
+        await expect(page).toHaveURL("https://oak.example.invalid/auth/start");
+        return;
+      }
       if (ready) {
         await expect(page.getByRole("heading", { name: "Workspace continuation" })).toBeVisible();
         expect(new URL(page.url()).search).toBe("");

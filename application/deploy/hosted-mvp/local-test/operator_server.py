@@ -13,6 +13,7 @@ from contextlib import AsyncExitStack
 from hashlib import sha256
 import json
 import logging
+import local_observation
 import os
 from pathlib import Path
 from secrets import token_urlsafe
@@ -547,6 +548,9 @@ def build_local_operator_app():
         build_app=_build_incarnation_app,
     )
 
+    local_observation.listen(
+        local_observation.FIXTURE, lambda host: local_observation.snapshot(access_engine)
+    )
     hooks = LocalSessionHooks(
         component="operator",
         canonical_origin=OPERATOR_ORIGIN,

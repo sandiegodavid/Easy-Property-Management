@@ -8,7 +8,7 @@ import shutil
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from app.modules.workspace.domain.models import WORKSPACE_FORMAT_VERSION, WorkspaceManifest
 from app.modules.workspace.infrastructure.sqlite_store import (
@@ -73,11 +73,16 @@ class WorkspaceService:
     def from_local_config(cls, config_path: Path | None) -> "WorkspaceService":
         return cls(load_local_config(config_path))
 
-    def initialize(self, *, in_place: bool = False) -> WorkspaceManifest:
+    def initialize(
+        self, *, in_place: bool = False, assigned_id: UUID | None = None
+    ) -> WorkspaceManifest:
         """Explicitly create a new workspace or validate the one already at this path."""
         self._validate_external_location()
         if self.paths.manifest.exists():
-            return self.open()
+            current = self.open()
+            if assigned_id and current.workspace_id != str(assigned_id):
+                raise WorkspaceError("This workspace belongs to a different assignment.")
+            return current
 
         if self.paths.root.exists() and any(self.paths.root.iterdir()):
             raise WorkspaceError(
@@ -86,7 +91,7 @@ class WorkspaceService:
             )
 
         manifest = WorkspaceManifest(
-            workspace_id=str(uuid4()),
+            workspace_id=str(assigned_id or uuid4()),
             format_version=WORKSPACE_FORMAT_VERSION,
             created_at=datetime.now(UTC),
             database_path="database/property-management.sqlite",

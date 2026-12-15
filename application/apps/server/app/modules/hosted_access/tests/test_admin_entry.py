@@ -64,6 +64,20 @@ def deployment(tmp_path, monkeypatch):
         "application_directory": str(APPLICATION),
         "support_contact": "owner@example.invalid",
     }
+    from sqlalchemy import text
+    from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
+
+    engine = create_sqlite_engine(Path(config["database"]))
+    with immediate_transaction(engine) as connection:
+        connection.execute(
+            text("""
+                INSERT INTO control_meta (id, deployment_id, public_base_domain, login_origin,
+                                          registry_generation, created_at)
+                VALUES (1, :id, 'example.invalid', :origin, 1, 1)
+            """),
+            {"id": config["deployment_id"], "origin": selected.origins.central},
+        )
+    engine.dispose()
     configuration = write("deployment.json", json.dumps(config))
     fake_module = private / "app/modules/hosted_access/infrastructure/admin_entry.py"
     fake_module.parent.mkdir(parents=True)
@@ -248,24 +262,11 @@ def test_loopback_tls_serves_exact_admin_host_and_releases_lock(deployment):
 
 def test_shared_identity_uses_packaged_hosts_only(deployment, monkeypatch):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from sqlalchemy import text
 
     from app.modules.hosted_access.infrastructure import shared_identity_entry as entry
-    from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
     configuration, config, selected = deployment
     private = configuration.parent
-    engine = create_sqlite_engine(Path(config["database"]))
-    with immediate_transaction(engine) as connection:
-        connection.execute(
-            text("""
-                INSERT INTO control_meta (id, deployment_id, public_base_domain, login_origin,
-                                          registry_generation, created_at)
-                VALUES (1, :id, 'example.invalid', :origin, 1, 1)
-            """),
-            {"id": config["deployment_id"], "origin": selected.origins.central},
-        )
-    engine.dispose()
 
     def write(name, raw):
         path = private / name
@@ -362,3 +363,37 @@ def test_firebase_helpers_use_only_the_selected_project_peer(deployment, monkeyp
     response.status = 302
     with pytest.raises(ProviderUnavailable):
         helper.fetch("/__/auth/handler", b"")
+
+
+def test_new_registration_and_revision_refresh_without_restart(monkeypatch):
+    import asyncio
+    from contextlib import AsyncExitStack, nullcontext
+    from types import SimpleNamespace
+    from app.modules.hosted_access.infrastructure import shared_identity_entry as entry
+
+    registered = {}
+    peer = SimpleNamespace(binding=SimpleNamespace(scope=SimpleNamespace(operator_id="test")))
+    registry = SimpleNamespace(sources=[], by_operator=lambda _: peer.binding)
+    config = SimpleNamespace(socket_directory=None, host_relay_uid=1)
+    monkeypatch.setattr(entry, "owned_identity_socket", lambda _, key: nullcontext(key))
+
+    def listen(key, handler, *, peer_uid):
+        registered[key] = handler
+        return nullcontext()
+
+    monkeypatch.setattr(entry, "own_identity_listener", listen)
+
+    async def exercise():
+        async with AsyncExitStack() as stack:
+            await entry._register_listeners(None, config, None, registry, stack)
+            assert not registered
+            registry.sources.append(peer)
+            async with asyncio.timeout(5):
+                while not registered:
+                    await asyncio.sleep(0.05)
+            handler = registered["test"]
+            assert handler.binding() is peer.binding
+            peer.binding = SimpleNamespace(scope=peer.binding.scope, assignment_revision=4)
+            assert handler.binding().assignment_revision == 4
+
+    asyncio.run(exercise())

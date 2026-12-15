@@ -4,6 +4,8 @@
 
 Part of the accepted HOSTED-001 design. Requirements here do not establish implementation, deployment or qualification; Pilot 0 exceptions are in the [delivery plan](delivery-plan.md).
 
+See the [H07 automated Add Operator design](automated-provisioning.md) for the portal workflow, worker, recovery and acceptance criteria.
+
 ## Admin creation and automatic onboarding
 
 <a id="5-admin-creation-and-automatic-onboarding"></a>

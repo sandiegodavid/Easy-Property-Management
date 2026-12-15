@@ -439,3 +439,25 @@ Never hard-delete an active or newly retired workspace immediately:
 1. **Day 0 (Disable & Fence):** Disable the operator in Admin-lite (revokes sessions and fences ingress). Capture one final verified recovery point via `epm-backup-proxy` and confirm `manifest_sha256` is recorded.
 2. **Days 0–7 (Hold Window):** Retain disabled workspace data and encrypted R2 recovery points for **7 full days** (reversible via operator-authenticated re-enable/restore).
 3. **Day 7+ (Final Retirement & Verified Cleanup):** Run explicit `retire_resources` through host-agent. Verify container removal, `ext4` project-quota tree cleanup (`cleanup_verified_at` recorded in `inventory.sqlite`), R2 prefix cleanup, and Google OAuth Testing allowlist removal. Record completion in `admin_audit` and the Pilot 0 worksheet.
+
+## Automated onboarding qualification hold
+
+Continue the Pilot 0 procedure until the [H07 release checks](../design/mvp/h07-8-checkpoint.md) are signed off. Never send a live invitation to test a local assignment.
+
+For a stalled automatic assignment, record the operation reference and last verified stage. Check worker health, capacity, source access epoch, protection receipts and the sender journal for that generation. If delivery is uncertain, reconcile the original provider key before considering reissue. Do not create another operator, copy an invitation into a ticket or manually enable a workspace.
+
+For rollback, block new submissions, stop external dispatch and automatic claims, fence outstanding workers and preserve the registry, provider history, assignment volumes and reservations. Check existing sessions and unrelated operators. Reconcile each effect before reviewed takeover. For a control restore, follow the [restore hold](../design/mvp/recovery.md#automated-onboarding-after-control-restore) before restarting dispatch.
+
+### H07 preflight triage
+
+Run the [read-only checks](pilot0-release-rollout.md#h07-read-only-qualification-and-canary). Keep the operator's existing access intact while investigating.
+
+| Condition | Support response | Evidence before clearing |
+| --- | --- | --- |
+| Active source, pending reservation, incomplete provision | Quarantine new placement. Count the reservation once. Never retry creation or resend an invite to repair registry state. | Signed comparison of assignment, runtime, source epoch, ingress, image, operation and ledger |
+| Capacity stale or larger than the machine | Report no verified slots. Request a separately authorized measurement and publication. | Current measured profile and headroom including recovery and pending work |
+| Unknown identity eligibility or route mismatch | Hold the invitation. Escalate privately to the identity owner. | Exact approved account and origin, projection receipt and matching source |
+| Missing, overdue or inconsistent point | Block restarts and deployment. Notify recovery owner. | Verified off-host recovery and fresh protection before restart |
+| Uncertain provider result | Reconcile the original generation and key. Keep delivery closed. | Independent journal agrees with provider and registry, suppression checked |
+
+Record UTC time, opaque operation reference, stage, owner and resolution. Deduplicate incidents by operation and stage. Close only after verifying recovery and the recovery notification. Never attach account lists, raw callback URLs, cookies or sender secrets.

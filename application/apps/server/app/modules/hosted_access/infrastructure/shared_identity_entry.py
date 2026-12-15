@@ -159,6 +159,58 @@ class SourceRegistry(Contract):
         return Ed25519PublicKey.from_public_bytes(bytes.fromhex(peer.public_key))
 
 
+class CurrentRegistry:
+    """Refresh registered peers from protected input and committed control state."""
+
+    def __init__(self, load, engine):
+        self.load, self.engine = load, engine
+
+    @property
+    def sources(self):
+        return self.load().sources
+
+    def by_operator(self, identifier):
+        return self._current(self.load().by_operator(identifier))
+
+    def by_origin(self, identifier):
+        return self._current(self.load().by_origin(identifier))
+
+    def _current(self, binding):
+        with self.engine.connect() as db:
+            row = (
+                db.execute(
+                    text("""SELECT p.subject,p.revision,p.access_epoch,p.desired_access,
+            p.workspace_id,p.issuer,'https://'||p.workspace_slug||'.'||m.public_base_domain AS origin
+            FROM operators p JOIN provisioning_jobs j USING(operator_id)
+            JOIN control_meta m ON m.deployment_id=j.deployment_id
+            WHERE p.operator_id=:id AND j.state='succeeded' AND j.profile='hosted'"""),
+                    dict(id=binding.scope.operator_id),
+                )
+                .mappings()
+                .one_or_none()
+            )
+        if row is None:
+            return binding
+        if (
+            row.desired_access != "enabled"
+            or row.workspace_id != binding.scope.workspace_id
+            or row.access_epoch != binding.access_epoch
+            or row.origin != binding.target_origin
+            or row.issuer != binding.issuer
+        ):
+            raise ProviderDenied()
+        return binding.model_copy(
+            update=dict(subject=row.subject or binding.subject, assignment_revision=row.revision)
+        )
+
+    def resolve_key(self, binding, issuer, key_id):
+        registry = self.load()
+        original = registry.by_operator(binding.scope.operator_id)
+        if self._current(original) != binding:
+            raise ProviderDenied()
+        return registry.resolve_key(original, issuer, key_id)
+
+
 class AdminWorkspaceReadiness:
     """Live H04/H05 workspace readiness backed by admin.sqlite and verified protection state."""
 
@@ -342,7 +394,8 @@ def create_app(config_path):
             ).all() != [(deployment.deployment_id, setup.origins.central)]:
                 raise ValueError("Current Admin registration differs from the deployed origin.")
 
-        central, helper, handoffs, authority = _central_services(
+        registry = _refreshable_registry(configuration, engine, source, deployment, setup)
+        central, helper, handoffs, authority, claims = _central_services(
             _CentralRuntime(
                 bundle=bundle,
                 clock=clock,
@@ -383,6 +436,7 @@ def create_app(config_path):
                                 registry=registry,
                             ),
                         )
+                        await asyncio.to_thread(claims.reconcile, "hosted")
                         lifespan_app.state.epm_ready = not bundle.recovery_mode
                         try:
                             yield
@@ -488,6 +542,12 @@ def _central_services(context: _CentralRuntime):
     attempts = CentralAttempts(context.engine, context.setup, context.source, clock=context.clock)
     readiness = AdminWorkspaceReadiness(context.engine)
     invitations = CentralInvitations(context.engine, None, clock=context.clock, readiness=readiness)
+    from app.modules.hosted_access.infrastructure.claim_source import ManagedSource
+    from app.modules.hosted_access.infrastructure.automatic_claim import Claims
+
+    invitations.automatic = Claims(
+        context.engine, context.clock, ManagedSource(context.source, context.signer, context.clock)
+    )
     login = CentralLogin(
         attempts,
         context.bundle.provider,
@@ -526,7 +586,7 @@ def _central_services(context: _CentralRuntime):
         context.configuration.provider_proxy,
         public_config=context.bundle.web_config["firebase"],
     )
-    return central, helper, handoffs, authority
+    return central, helper, handoffs, authority, invitations.automatic
 
 
 def _recovery_services(bundle, clock, deployment, engine, registry):
@@ -560,22 +620,47 @@ def _recovery_services(bundle, clock, deployment, engine, registry):
 
 
 async def _register_listeners(authority, configuration, handoffs, registry, stack):
-    for peer in registry.sources:
-        binding = peer.binding
-        listener = stack.enter_context(
-            owned_identity_socket(configuration.socket_directory, binding.scope.operator_id)
-        )
-        await stack.enter_async_context(
-            own_identity_listener(
-                listener,
-                CentralHandoffDispatch(
-                    handoffs,
-                    lambda bound=binding: bound,
-                    session_authority=authority,
-                ),
-                peer_uid=configuration.host_relay_uid,
-            )
-        )
+    listeners = {}
+
+    async def refresh():
+        operators = {peer.binding.scope.operator_id for peer in registry.sources}
+        for identifier in listeners.keys() - operators:
+            await listeners.pop(identifier).aclose()
+        for identifier in operators - listeners.keys():
+            async with AsyncExitStack() as pending:
+                listener = pending.enter_context(
+                    owned_identity_socket(configuration.socket_directory, identifier)
+                )
+                await pending.enter_async_context(
+                    own_identity_listener(
+                        listener,
+                        CentralHandoffDispatch(
+                            handoffs,
+                            lambda operator=identifier: registry.by_operator(operator),
+                            session_authority=authority,
+                        ),
+                        peer_uid=configuration.host_relay_uid,
+                    )
+                )
+                listeners[identifier] = pending.pop_all()
+
+    async def watch():
+        while True:
+            await asyncio.sleep(2)
+            try:
+                await refresh()
+            except ValueError, OSError, ProviderDenied:
+                logging.warning("Identity listener refresh unavailable")
+
+    async def shutdown():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        for owner in listeners.values():
+            await owner.aclose()
+
+    task = asyncio.create_task(watch())
+    stack.push_async_callback(shutdown)
+    await refresh()
 
 
 def _start_background(stack, stop_scheduler, context: _BackgroundServices):
@@ -606,6 +691,22 @@ async def _shutdown_services(relay_server, scheduler_task, stop_scheduler):
             pass
     if relay_server is not None:
         await asyncio.to_thread(relay_server.stop)
+
+
+def _refreshable_registry(configuration, engine, source, deployment, setup):
+    def reload_registry():
+        updated = SourceRegistry.model_validate_json(read_private(configuration.source_registry))
+        if any(
+            peer.binding.deployment_id != deployment.deployment_id
+            or peer.binding.issuer != setup.realm.alias
+            for peer in updated.sources
+        ):
+            raise ProviderDenied()
+        return updated
+
+    registry = CurrentRegistry(reload_registry, engine)
+    source.registry = registry
+    return registry
 
 
 if __name__ == "__main__":

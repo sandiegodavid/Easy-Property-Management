@@ -8,7 +8,11 @@ backup-proxy, egress-proxy, and host-guardian.
 from __future__ import annotations
 
 from hashlib import sha256
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+from local_mail import handoff
+import local_observation
 import os
+import re
 from pathlib import Path
 from secrets import token_urlsafe
 from uuid import uuid4
@@ -41,16 +45,15 @@ from app.modules.hosted_access.infrastructure.admin_principals import change_adm
 from app.modules.hosted_access.infrastructure.admin_sessions import AdminSessions
 from app.modules.hosted_access.infrastructure.health_probes import internal_health_server
 from app.modules.hosted_access.infrastructure.provider_status import RevocationCache, UserStatus
+from app.modules.hosted_admin.infrastructure.automation import Deployment, Profile, Qualification
 from app.modules.hosted_admin.infrastructure.admin_control import (
     AdminControlService,
-    SourceObservationReading,
 )
 from app.modules.hosted_admin.infrastructure.capacity_store import (
     record_capacity_snapshot,
     register_capacity_profile,
 )
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
-    FREE_V1_USABLE_BYTES,
     bootstrap_free_v1_policy,
 )
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
@@ -176,8 +179,40 @@ def _capacity_profile() -> CandidateCapacityProfile:
     )
 
 
+def _verify_fixture(path, image):
+    engine = create_sqlite_engine(path)
+    try:
+        with engine.connect() as db:
+            fixture = db.execute(
+                text("""SELECT r.artifact_digest,c.reserved_json FROM operators o
+              JOIN capacity_commitments c USING(operator_id,workspace_id)
+              JOIN component_deployments d USING(operator_id,workspace_id)
+              JOIN qualified_releases r ON r.release_id=d.desired_release_id
+              WHERE o.operator_id=:op AND o.workspace_id=:ws AND o.workspace_slug='demo'
+              AND c.state='active' AND r.release_id=:release AND d.component='operator'"""),
+                dict(op=OPERATOR_ID, ws=WORKSPACE_ID, release=RELEASE_ID),
+            ).first()
+            if (
+                not fixture
+                or fixture.artifact_digest != image[7:]
+                or Resources.model_validate_json(fixture.reserved_json)
+                != _free_budget().reservation()
+            ):
+                raise ValueError(
+                    "Local fixture or image changed. Preserve this stack and reconcile it."
+                )
+    finally:
+        engine.dispose()
+
+
 def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
+    image = os.environ.get("EPM_LOCAL_IMAGE_ID", "")
+    if image and not re.fullmatch("sha256:[0-9a-f]{64}", image):
+        raise ValueError("Invalid local image pin")
     if db_path.exists():
+        initialize_store(HostedStore.ADMIN, db_path, application_directory=APPLICATION_DIR)
+        if image:
+            _verify_fixture(db_path, image)
         return
     db_path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(db_path.parent, 0o700)
@@ -208,12 +243,17 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
                     "business_schema_revision, access_schema_revision, recovery_schema_revision, "
                     "qualification_ref, state, qualified_at, revision"
                     ") VALUES ("
-                    ":id, 'operator', 'oci_image', :digest, 'epm-local-operator:dev', "
+                    ":id, 'operator', 'oci_image', :digest, 'epm-local-hosting-test:dev', "
                     "'local-manifest-v1', :mhash, '20260401_0001', 'access_0001_initial', "
                     "'recovery_0001_initial', 'local-qual-v1', 'qualified', :now, 1"
                     ")"
                 ),
-                {"id": RELEASE_ID, "digest": "d" * 64, "mhash": "f" * 64, "now": now},
+                {
+                    "id": RELEASE_ID,
+                    "digest": image[7:] if image else _digest("unqualified-local-fixture"),
+                    "mhash": "f" * 64,
+                    "now": now,
+                },
             )
             profile = _capacity_profile()
             budget = _free_budget()
@@ -298,6 +338,18 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
                     "release_id": RELEASE_ID,
                     "now": now,
                 },
+            )
+            connection.execute(
+                text("""INSERT INTO capacity_commitments
+                (operator_id,workspace_id,state,reserved_json,observed_json,updated_at,revision)
+                VALUES(:op,:ws,'active',:reserved,:observed,:now,1)"""),
+                dict(
+                    op=OPERATOR_ID,
+                    ws=WORKSPACE_ID,
+                    reserved=reservation.model_dump_json(),
+                    observed=Resources().model_dump_json(),
+                    now=now,
+                ),
             )
             connection.execute(
                 text(
@@ -405,6 +457,26 @@ def _revoke_admin_session(engine, cookie_value: str) -> None:
         )
 
 
+def local_qualification(public):
+    # Only the isolated rehearsal mounts this trusted local input. No HTTP override.
+    path = Path("/run/epm/qualification.json")
+    if not path.exists():
+        return None
+    q = Qualification.model_validate_json(path.read_bytes())
+    image = os.environ.get("EPM_LOCAL_IMAGE_ID")
+    if (
+        q.deployment != Deployment(profile=Profile.LOCAL, deployment_id=DEPLOYMENT_ID)
+        or q.host_id != DEPLOYMENT_ID
+        or not public.is_file()
+        or len(q.releases) != 1
+        or q.releases[0].release_id != RELEASE_ID
+        or image != "sha256:" + q.releases[0].digest
+        or any(not email.endswith("@example.invalid") for email in q.eligible_emails)
+    ):
+        raise ValueError("Mismatched local qualification")
+    return q
+
+
 def build_local_admin_app():
     setup = _build_identity_setup()
     db_path = DATA_DIR / "admin.sqlite"
@@ -412,18 +484,19 @@ def build_local_admin_app():
     engine = create_sqlite_engine(db_path)
     provider = SyntheticAdminProvider(setup)
     sessions = AdminSessions(engine, provider, clock=now_ms)
+    public = Path("/public/public")
     admin_control = AdminControlService(
         engine,
+        qualification=local_qualification(public),
+        sender_key=X25519PublicKey.from_public_bytes(public.read_bytes())
+        if public.is_file()
+        else None,
+        inbox=handoff if public.is_file() else None,
         clock=now_ms,
         issuer=setup.realm.alias,
+        provisioning=Deployment(profile=Profile.LOCAL, deployment_id=DEPLOYMENT_ID),
         application_directory=APPLICATION_DIR,
-        source_inspector=lambda _op, _ws, _ep: SourceObservationReading(
-            effective_enabled=True,
-            usage_bytes=420_000,
-            usable_bytes=FREE_V1_USABLE_BYTES,
-            source_revision=1,
-            observed_at=now_ms(),
-        ),
+        source_inspector=local_observation.inspector(engine),
     )
     web_config = {
         "firebase": {

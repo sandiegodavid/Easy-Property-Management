@@ -5,6 +5,8 @@ name: epm-local-hosting-test
 
 services:
   admin:
+    depends_on:
+      sender-key: { condition: service_completed_successfully, required: false }
     container_name: epm-local-admin
     image: epm-local-hosting-test:dev
     build:
@@ -15,6 +17,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
+      EPM_LOCAL_IMAGE_ID: "${EPM_LOCAL_IMAGE_ID:-}"
       EPM_LOCAL_AUTO_LOGIN: "${EPM_LOCAL_AUTO_LOGIN:-1}"
       PORT: "8000"
       HEALTH_PORT: "8081"
@@ -22,6 +25,10 @@ services:
       - "127.0.0.1:18801:8000"
     volumes:
       - epm_local_admin_data:/data
+      - fixture-status:/fixture-status:ro
+      - assigned-status:/assigned-status:ro
+      - sender-public:/public:ro
+      - test-inbox:/inbox
     healthcheck:
       test:
         [
@@ -57,6 +64,7 @@ services:
       - "127.0.0.1:18802:8000"
     volumes:
       - epm_local_operator_data:/data
+      - fixture-status:/fixture-status
     healthcheck:
       test:
         [
@@ -72,10 +80,119 @@ services:
       start_period: 10s
     networks: [local-test]
 
+  provision-gateway:
+    profiles: [provisioning]
+    container_name: epm-local-provision-gateway
+    image: epm-local-hosting-test:dev
+    command: ["/opt/epm/venv/bin/python", "/opt/epm/local-test/held_gateway.py"]
+    labels:
+      epm.gateway: "00000000-0000-4000-8000-000000009001"
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    restart: unless-stopped
+    ports: ["127.0.0.1:18803:8080"]
+    networks: [gateway]
+    volumes:
+      - assigned-status:/assigned-status
+      - routes:/routes:ro
+      - probe:/probe
+      - mail-channel:/mail-channel:ro
+
+  provision-controller:
+    profiles: [provisioning]
+    image: epm-local-hosting-test:dev
+    command: ["/opt/epm/venv/bin/python", "/opt/epm/local-test/provision_controller.py"]
+    user: "65532:65532"
+    group_add: ["0"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - epm_local_admin_data:/registry:ro
+      - routes:/routes
+      - probe:/probe:ro
+      - inventory:/inventory
+      - control-recovery:/recovery
+      - channel:/channel
+
+  sender-key:
+    profiles: [provisioning]
+    image: epm-local-hosting-test:dev
+    command: ["/opt/epm/venv/bin/python", "/opt/epm/local-test/local_sender_key.py"]
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    network_mode: none
+    volumes:
+      - sender-private:/sender
+      - sender-public:/public
+
+  local-sender:
+    profiles: [provisioning]
+    image: epm-local-hosting-test:dev
+    command: ["/opt/epm/venv/bin/python", "/opt/epm/local-test/local_mail.py"]
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    depends_on:
+      admin: { condition: service_healthy }
+      sender-key: { condition: service_completed_successfully }
+      provision-gateway: { condition: service_started }
+    volumes:
+      - epm_local_admin_data:/data
+      - sender-private:/sender:ro
+      - mail-channel:/mail-channel
+      - mail-recovery:/mail
+      - test-inbox:/inbox
+      - probe:/probe:ro
+
+  provision-worker:
+    profiles: [provisioning]
+    image: epm-local-hosting-test:dev
+    command: ["/opt/epm/venv/bin/python", "/opt/epm/local-test/provision_service.py"]
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+    restart: unless-stopped
+    depends_on:
+      admin: { condition: service_healthy }
+      provision-gateway: { condition: service_started }
+      provision-controller: { condition: service_started }
+      sender-key: { condition: service_completed_successfully }
+    volumes:
+      - epm_local_admin_data:/data
+      - channel:/channel:ro
+      - sender-public:/public:ro
+
 volumes:
+  fixture-status:
+  assigned-status:
+  mail-recovery:
+  mail-channel:
+  test-inbox:
+  control-recovery:
+  sender-private:
+  sender-public:
+  routes:
+  probe:
+  inventory:
+  channel:
   epm_local_admin_data:
   epm_local_operator_data:
 
 networks:
+  gateway:
   local-test:
     driver: bridge
