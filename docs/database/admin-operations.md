@@ -10,6 +10,18 @@ creating the schema neither starts operations nor claims recovery protection.
 
 In this guide: [`operations` — H04 supported manual effects](#operations--h04-supported-manual-effects) · [`operation_events` — H04](#operation_events--h04) · [`admin_audit` — H03/H04](#admin_audit--h03h04) · [`operator_source_observations` — H04](#operator_source_observations--h04) · [`workspace_recovery_status` — H05](#workspace_recovery_status--h05) · [`provisioning_jobs`](#provisioning_jobs) · [`provisioning_receipts`](#provisioning_receipts) · [`invitation_outbox`](#invitation_outbox) · [`admission_attempts`](#admission_attempts)
 
+```mermaid
+erDiagram
+    OPERATORS o|--o{ OPERATIONS : operator_id
+    COMPONENT_DEPLOYMENTS o|--o{ OPERATIONS : component_deployment_id
+    ADMIN_PRINCIPALS o|--o{ OPERATIONS : actor_principal_id
+    OPERATIONS ||--o{ OPERATION_EVENTS : operation_id
+    OPERATIONS o|--o{ ADMIN_AUDIT : operation_id
+    OPERATORS o|--o{ ADMIN_AUDIT : operator_id
+    OPERATORS ||--o| OPERATOR_SOURCE_OBSERVATIONS : "operator_id, workspace_id"
+    OPERATORS ||--o| WORKSPACE_RECOVERY_STATUS : "operator_id, workspace_id"
+```
+
 ### `operations` — H04 supported manual effects
 
 Tracks one admitted Admin/infrastructure action from immutable intent through verified

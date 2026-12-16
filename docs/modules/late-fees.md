@@ -196,7 +196,7 @@ and deposits keep their original meaning.
 
 ## Persistence and commands
 
-The [business schema resources](../database/schema-resources.md) own the installed
+The [business schema resources](../database/schema-resources.md) and [Operator business schema dictionary](../database/operator-business/finance-rent-and-late-fees.md) own the installed
 schema. The [initial Alembic revision](../../application/database/sqlite-migrations/versions/0001_initial_schema.py)
 creates the six tables from [Finance declarations and triggers](../../application/apps/server/app/modules/finance/infrastructure/sqlalchemy_models.py#L690).
 The [Finance restore validator](../../application/apps/server/app/modules/finance/infrastructure/schema_validation.py)
