@@ -13,6 +13,20 @@ In this guide: [Pilot 0 per-operator access store](#pilot-0-per-operator-access-
 
 ## Pilot 0 per-operator access store
 
+```mermaid
+erDiagram
+    ACCESS_META
+    USAGE_STATE
+    USAGE_RESERVATIONS
+    DRAFT_LEASES
+    ACCESS_RECEIPTS o|--o{ ACCESS_AUDIT : operation_id
+    ACCESS_SESSIONS o|--o| ACCESS_SESSIONS : renewed_from_session_id
+    ACCESS_SESSIONS o|--o{ SOURCE_LOGIN_ATTEMPTS : renewal_session_id
+    ACCESS_SESSIONS ||--o{ SOURCE_RECENT_CHALLENGES : session_id
+```
+
+`access_meta` and `usage_state` are standalone singleton tables (`id = 1`), and `usage_reservations` and `draft_leases` hold logical references with no local foreign keys.
+
 ### `access_meta` — H03/H04
 
 Internal source authority only. Never expose this row or its storage representation

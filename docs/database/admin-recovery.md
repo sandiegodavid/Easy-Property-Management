@@ -34,12 +34,15 @@ not a second operation authority. Keys/live credentials remain outside both stor
 
 ```mermaid
 erDiagram
+    ADMIN_RECOVERY_META
     CONTROL_RECOVERY_OPERATIONS ||--o{ CONTROL_RECOVERY_POINTS : publishes
     CONTROL_RECOVERY_OPERATIONS ||--o| CONTROL_RESTORE_OPERATIONS : specializes
     CONTROL_RECOVERY_POINTS ||--o{ CONTROL_RESTORE_OPERATIONS : selected_point
     CONTROL_RECOVERY_POINTS o|--o| CONTROL_BACKUP_STATE : last_verified
     CONTROL_RECOVERY_OPERATIONS o|--o{ CONTROL_RECOVERY_AUDIT : attributes
 ```
+
+`admin_recovery_meta` is a standalone singleton table (`id = 1`, no foreign keys).
 
 ### `admin_recovery_meta` — H05
 

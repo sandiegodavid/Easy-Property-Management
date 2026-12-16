@@ -14,6 +14,19 @@ and separate protected metadata binding. H02.3 adds the
 Native verification and Docker/gateway effects remain later slices; schema creation
 itself creates no operator resources.
 
+```mermaid
+erDiagram
+    HOST_IDENTITY
+    OPERATOR_PRINCIPALS ||--o{ RESOURCE_BINDINGS : "operator_id, workspace_id"
+    RESOURCE_BINDINGS ||--o{ PROJECT_ASSIGNMENTS : binding_id
+    RESOURCE_BINDINGS o|--o{ HOST_RECEIPTS : binding_id
+    RESOURCE_BINDINGS ||--o{ INGRESS_BINDINGS : "binding_id, operator_id, workspace_id, resource_generation"
+    HOST_RECEIPTS ||--o{ INGRESS_BINDINGS : operation_id
+    HOST_RECEIPTS o|--o{ INGRESS_BINDINGS : auth_operation_id
+```
+
+`host_identity` is a standalone singleton table (`id = 1`, no foreign keys).
+
 ### `host_identity`
 
 Binds the privileged inventory to one registered host, filesystem and agent contract.

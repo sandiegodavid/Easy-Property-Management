@@ -20,12 +20,15 @@ checks from the separate auth store. No new hosted login is imposed on local use
 
 ```mermaid
 erDiagram
+    RECOVERY_META
     RECOVERY_OPERATIONS ||--o{ RECOVERY_POINTS : publishes
     RECOVERY_OPERATIONS ||--o| RESTORE_OPERATIONS : specializes
     RECOVERY_POINTS ||--o{ RESTORE_OPERATIONS : selected_point
     RECOVERY_POINTS o|--o| BACKUP_STATE : last_verified
     RECOVERY_OPERATIONS o|--o{ RECOVERY_AUDIT : attributes
 ```
+
+`recovery_meta` is a standalone singleton table (`id = 1`, no foreign keys).
 
 ### `recovery_meta` — H05
 

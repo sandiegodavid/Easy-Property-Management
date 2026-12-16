@@ -14,6 +14,32 @@ The [Hosted Live Architecture](../hosting/ARCHITECTURE.md#managed-identity--sess
 
 In this guide: [`invitations` — H03](#invitations--h03) · [`admin_principals` — H03](#admin_principals--h03) · [`admin_sessions` — H03](#admin_sessions--h03) · [`login_handoffs` — H03 central login](#login_handoffs--h03-central-login)
 
+```mermaid
+erDiagram
+    OPERATORS ||--o{ INVITATIONS : operator_id
+    ADMIN_PRINCIPALS ||--o{ ADMIN_SESSIONS : principal_id
+    MANAGED_IDENTITY_SESSIONS ||--o{ ADMIN_SESSIONS : managed_session_id
+    OPERATORS o|--o{ MANAGED_IDENTITY_SESSIONS : operator_id
+    OPERATORS o|--o{ LOGIN_ATTEMPTS : operator_id
+    MANAGED_IDENTITY_SESSIONS o|--o{ LOGIN_ATTEMPTS : parent_managed_session_id
+    MANAGED_IDENTITY_SESSIONS o|--o{ LOGIN_ATTEMPTS : completed_managed_session_id
+    OPERATORS o|--o{ IDENTITY_COMMANDS : operator_id
+    MANAGED_IDENTITY_SESSIONS ||--o{ IDENTITY_COMMANDS : managed_session_id
+    LOGIN_ATTEMPTS o|--o{ IDENTITY_COMMANDS : attempt_id
+    OPERATORS ||--o{ LOGIN_HANDOFFS : operator_id
+    LOGIN_ATTEMPTS ||--o{ LOGIN_HANDOFFS : attempt_id
+    MANAGED_IDENTITY_SESSIONS ||--o{ LOGIN_HANDOFFS : managed_session_id
+    IDENTITY_COMMANDS ||--o{ LOGIN_HANDOFFS : identity_operation_id
+    OPERATORS ||--o{ EMAIL_CONTINUATIONS : operator_id
+    LOGIN_ATTEMPTS ||--o| EMAIL_CONTINUATIONS : original_attempt_id
+    LOGIN_ATTEMPTS o|--o| EMAIL_CONTINUATIONS : replacement_attempt_id
+    MANAGED_IDENTITY_SESSIONS o|--o{ EMAIL_CONTINUATIONS : managed_session_id
+    LOGIN_HANDOFFS o|--o| EMAIL_CONTINUATIONS : handoff_id
+    IDENTITY_MAIL_RESERVATIONS
+```
+
+`identity_mail_reservations` is a standalone reservation table in the main Admin database (no foreign keys).
+
 ### `invitations` — H03
 
 | Column | Type | Nullable | Default | Description / column rules |

@@ -20,6 +20,18 @@ H03/H04 own identity, policy/operator population and application actions. H05 ow
 workspace protection reporting. No operator, session or fake qualified release is
 created by schema initialization. See [Hosted Live Architecture](../hosting/ARCHITECTURE.md#control-plane-commands--host-runtime-h01h02).
 
+```mermaid
+erDiagram
+    CONTROL_META ||--o{ COMPONENT_DEPLOYMENTS : deployment_id
+    STORAGE_POLICIES ||--o{ OPERATORS : desired_policy_id
+    QUALIFIED_RELEASES ||--o{ COMPONENT_DEPLOYMENTS : "desired_release_id, component"
+    QUALIFIED_RELEASES o|--o{ COMPONENT_DEPLOYMENTS : "observed_release_id, component"
+    OPERATORS o|--o{ COMPONENT_DEPLOYMENTS : "operator_id, workspace_id"
+    OPERATIONS o|--o{ COMPONENT_DEPLOYMENTS : operation_id
+    CAPACITY_PROFILES ||--o{ CAPACITY_SNAPSHOTS : "profile_ref, profile_revision"
+    OPERATORS ||--o| CAPACITY_COMMITMENTS : "operator_id, workspace_id"
+```
+
 ### `control_meta` — H02 protected initialization
 
 <a id="control_meta--h04-initialization"></a>
