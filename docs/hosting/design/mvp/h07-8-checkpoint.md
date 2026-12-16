@@ -100,16 +100,106 @@ SQLite backups from the disposable tests went over pinned IAP SSH to private tem
 | Empty Operator | Zero properties, distinct workspace ID | `e0c90dbc7ca89cc65746a3eb19c8dd0261c8d502a39794b7e1118d656723e629` |
 | Sample Operator | 14 properties, distinct workspace ID | `a77a12c2fe7c0d6377fea87313f0bc493a25e058ee281568a85298c7adba79c8` |
 
+## Isolated services and H07 capacity
+
+December 16, 2026 · [Candidate procedure](../../operations/local-dev-and-qualification.md#isolated-h07-service-and-capacity-checks)
+
+- Installed network policy, ingress projection, gateway, egress, dedicated tunnel and containment guardian on `epm-h07-candidate`. The protected host inventory is separate from the six schema fixtures. No application deployment, DNS changes, production identity, backup or delivery credentials. The earlier no-tunnel observations describe the initial bootstrap only.
+- The general installer was rejected by automatic approval review because it could access live provider secrets. The new isolated installer mode accepts only a pre-staged candidate tunnel with a fresh inventory and reserved domain `h07.invalid`. It refuses backup configuration. Root-only credential, local staging copy removed. Tunnel `4729032d-4f2c-49a9-90a1-29e5201fe27e` registered four connections. Its only ingress rule returns 403. The gateway also returned 403 to the tunnel principal for an unknown host. A direct root loopback request timed out under network policy.
+- Caddy 2.11.9 executable SHA-256 `a563843e11cbce39c557bd429ebb787d56f49d51d9bbb3292cd9b36b37a60cdf`, cloudflared 2026.12.1 SHA-256 `0b11d07d65a43a66da5f9a883a8defe8aa5da0d69b4cfcf461601cd32cbf7657`. Both release downloads matched published hashes.
+- The capacity fixture inherits the pinned H07 Operator image above and adds one actor layer. Docker networking is disabled for each actor. Initial setup exposed a missing qualification parent directory and an import of a lab-only module excluded from the host wheel. The directory was prepared separately. Shared fixture inputs now load independently of the disk laboratory.
+- **153 focused tests passed** across GCP setup, capacity, lab manifests, protected services, service runtime, networking and supervisor. Ruff lint and format checks passed for all eight changed Python files.
+- Runtime bounds per actor were 250 millicores, 768 MiB RAM, 64 processes and 512 file descriptors. Workspace, control and scratch project limits were 256, 64 and 128 MiB with 8,192, 4,096 and 4,096 inodes. The candidate profile retains a 50,000,000-byte logical allowance. This workload uses synthetic SQLite data and local backup I/O. It does not establish real provider restore readiness, tier sizing margins or a production operator limit.
+
+### Capacity result
+
+**Measured candidate passed on the second run. Admission remains disabled.** The first trial `h02-capacity-55f6aabb8f184148adc896adb4b65ba0` crossed a host abort threshold during simultaneous faults. All actors were stopped and no profile was issued. Its collector did not distinguish memory from disk pressure. The exact cause remains unknown. The repeat used the same 1 GiB memory and 2 GiB per-filesystem abort thresholds, added per-resource diagnostics and sampled memory independently. Retain this variability as a risk before approving production capacity.
+
+| Actors | Stage | Total successful requests | Slowest actor p95 (ms) | Minimum sampled available memory (MiB) |
+| ---: | --- | ---: | ---: | ---: |
+| 2 | Empty | 352 | 9.01 | 6751 |
+| 2 | Loaded | 10 | 7.09 | 6674 |
+| 5 | Empty | 870 | 12.69 | 6200 |
+| 5 | Loaded | 17 | 31.90 | 6033 |
+| 6 | Empty | 1044 | 12.19 | 6003 |
+| 6 | Loaded | 16 | 8.68 | 5788 |
+
+All four growth decisions passed fresh headroom checks. Each loaded actor completed a SQLite backup. At six concurrent faults all actors preserved acknowledged writes, enforced byte and inode limits, contained process, descriptor and memory exhaustion, and kept shared memory read-only. Slowest post-fault probe 21.16 ms. Minimum runner-observed available memory 3495 MiB. All six log bounds and stops verified. No running containers remained. The four long-running services reported zero restarts, the gateway still denied access, and the original six database hashes matched. The service inventory contained only revision and host identity. Both trials retain stopped fixtures and about 770 MiB of data each for review. Account for retained quota reservations before reuse.
+
+The verified source bundle is under `/opt/epm-h078/trial2`. The runner retains its historical directory prefix. The validated files are under `/srv/epm/data/qualification/h02-capacity-bce94b4d7c80447abdd873f945465ec0`. Validation regenerated the candidate document from the exact progress bytes with the pinned H07 image, source manifest and runtime policy. The actor layer prefix matched the H07 base.
+
+| Input or output | SHA-256 |
+| --- | --- |
+| Qualification source | `1cd2aaef758e672f87a7b512f0cafbdae50194ae26b3e48575ff191583346985` |
+| Runtime policy | `9fe9dc2cfce2b513d31559bc302fe7cb9f07a68142de38cf5e503f306da786d6` |
+| Actor image ID | `ea1fc0a3fbbb40654f47d3bfd9f1bc73de495e0f3b6407b8670b36bf6f917284` |
+| progress.json | `1e316646ea594ac1915543677ab134d1c0d8ba9e52d9f277a1b46f9bff4cbc20` |
+| candidate-profile.json | `173e7afb2dda5b9a7333ea81330dfd1f290b2b4bfbabb31b7bc7ed37f5c6e853` |
+
+### First abort investigation
+
+December 16, 2026 · Times in UTC, matched to the first trial directory above.
+
+| Time | Evidence |
+| --- | --- |
+| 22:47:13.003–13.005 | Six scratch command files record the start of the fault stage. The preceding loaded stage had at least 5,779 MiB available memory, 13,247 MiB boot and 46,376 MiB data space in its samples. |
+| 22:47:41.980 | Docker received the first termination signal during abort containment. The runner had already hit a reserve threshold. |
+| 22:47:45.792–46.487 | Docker recorded six OOM events. The kernel identified each as a container memory constraint. The injected child memory kills happened after the abort. |
+| 22:47:46.723–46.975 | All six scratch results were written during shutdown. The first container took the full ten-second stop timeout. The results do not override the failed host check. |
+| 22:47:52–22:48:43 | All six fixtures exited. The record reports zero stop failures. |
+
+The original runner discarded the unfinished stage and used one error for three thresholds. Sysstat samples at 22:40:07 and 22:50:09 bracket the event without measuring it. No precise attribution to memory, boot or data space is possible from the retained evidence. The runner now saves the failing resource, available bytes and threshold in `abort_reserve` before containment writes the failure record. No threshold was relaxed.
+
+### Six-Operator reliability trial
+
+**December 16, 2026 · Passed within the synthetic workload.** Two separate cold trials now passed after the initial abort. The third trial used the same pinned H07 Operator base, runtime policy and host reserves. It completed all 12 stages, including three consecutive concurrent fault rounds with the same six actors. Every recovery stage required application reads and SQLite backup output on every actor. The validator checked the ordered rounds, four growth decisions, original base layers, runtime policy, manifest and measurement hash.
+
+| Round | Lowest available memory during fault (MiB) | Slowest survival probe (ms) | Recovery requests | Slowest recovery actor p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 3344 | 36.21 | 12 | 12.13 |
+| 2 | 3185 | 56.90 | 13 | 8.35 |
+| 3 | 3100 | 19.49 | 13 | 10.59 |
+
+Six read-only post-stop SQLite integrity checks passed. Each benchmark contained the three expected acknowledged rows in order. All logs stayed bounded, all actors stopped and all protected services remained active with zero restarts of the four daemons. The original six schema fixtures were unchanged. The gateway returned 403, business admission and live invitation delivery remained disabled, and both VMs remained running. Three retained trials use about 2.26 GiB on disk. Count their project reservations before placement.
+
+**Headroom risk.** The independent quarter-second monitor observed 1,351,424 KiB available at 23:08:11 UTC during startup, only about 296 MiB above the 1 GiB abort threshold. Boot and data free space had minima of 13,802,876,928 and 46,236,073,984 bytes respectively. Available memory fell by about 2.8 GiB in 11 seconds with nearly flat anonymous memory and cache. [E2 memory ballooning](https://docs.cloud.google.com/docs/compute-area/memory) is plausible. The VM had both inflated and deflated 2,926,358 pages cumulatively. Balloon sampling began after the dip and cannot establish causation. The checkout now captures balloon counters alongside each memory observation and saves both disk samples on abort. This additional diagnostic was added after the trial bundle was pinned and was tested locally. Ballooned memory is never credited toward capacity.
+
+Use six as a tested synthetic cohort only. Require fresh headroom checks with the actual serving stack, sustained load and attribution of any repeated reserve failures before setting an operational limit. No live deployment, admission publication or cutover occurred.
+
+[Repeat procedure](../../operations/local-dev-and-qualification.md#repeated-six-operator-reliability-check) · 156 focused tests passed. Ruff checks and formatting passed. Source under `/opt/epm-h078/repeat3`, independent telemetry in `/opt/epm-h078/monitor3.log`, evidence under `/srv/epm/data/qualification/h02-capacity-1e5bbd92b105468ba2eb4f00d3b943e0`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Qualification source | `1ae62416102336b6de92a29a8614aa09add24f7861c57a67d51ccc699cd12430` |
+| Actor image | `9339d351de96c7ffba8bb7f196ed4cf442b71ff7e7dd20c9607e6cfae84fc083` |
+| progress.json | `ca08063254c694a2adb3cee03faf84645037fdc0bf727a91ea25d9516e121794` |
+| candidate-profile.json | `a1061f784e835ecfd521a27c118b8dfbe49a3adee81b104b0df684c9d3cf330e` |
+
 ### Independent blockers
 
-The [capacity runner](../../../../application/deploy/hosted-mvp/gcp/measure_capacity.py) checks for active gateway, egress, tunnel and guardian services. All four were inactive. Its fixed H02 Operator digest also differs from the H07 candidate build. Requalify with an approved matching base and the real shared-service footprint before publishing capacity. Never use idle readings or bypass these checks.
-
-Protected service rehearsal requires isolated registered origins, scoped identity and recovery credentials, approved routing, a protected inventory and a canary session. No such services or credentials were attached to this candidate. Real browser onboarding, source and projection acknowledgements, provider-backed file and journal recovery and release rollback remain unverified. Signed legacy disposition, preservation scope, audience eligibility and sender approval require separate decisions. Repeat-use approval alone cannot satisfy them.
+Serving an application still requires approved isolated origins, scoped identity and recovery credentials, registered source bindings and an authenticated canary session. The empty protected inventory and deny-only tunnel cannot serve business traffic. Real browser onboarding, source and projection acknowledgements, provider-backed file and journal recovery and release rollback remain unverified. Signed legacy disposition, preservation scope, audience eligibility and sender approval require separate decisions. Repeat-use approval alone cannot satisfy them.
 
 ## Before hosted application qualification
 
 1. Record the Pilot 0 four-week repeat-use decision. From the Nov 24 launch the earliest four-week point is Dec 22, 2026. Passing the date alone is insufficient.
-2. Obtain current Google audience and eligibility evidence, measured capacity, approved origins, installed artifact pins, signed legacy dispositions and isolated preservation results. Verify protected registration, projection acknowledgements, relay identities and source claim receipts.
+2. Obtain current Google audience and eligibility evidence, reviewed capacity publication and fresh headroom, approved origins, installed artifact pins, signed legacy dispositions and isolated preservation results. Verify protected registration, projection acknowledgements, relay identities and source claim receipts.
 3. Complete the [sender qualification](h07-6-checkpoint.md#qualification-before-live-delivery) under separately approved isolated conditions. Require domain authentication, protected secrets, budget, limits, replay, bounce and suppression evidence. Keep production sends disabled.
 4. Rehearse in-place continuity, separate off-host restores, journal recovery, revocation and release rollback using isolated hosted infrastructure. Verify real hosted Admin through first business session and compare unaffected operators. Record missing matrix cases separately in the [remaining plan](../../../active/h07-8-qualification.md).
 5. Only after evidence review and separate authorization, protect each affected target off host before restart. Run SMOKE-01 through SMOKE-05 immediately after any hosted deployment and require all five before expansion. No local result passes this gate.
+
+## Sustained six-Operator trial · December 16, 2026
+
+**Passed on the isolated candidate.** `epm-h07-candidate`, instance 5946111602763725039. No cutover, live email or admission. The transient systemd unit `epm-h078-sustained4` exited successfully. Inspect `/opt/epm-h078/measure4.log`, `monitor4.log` and `/srv/epm/data/qualification/h02-capacity-69d36f79e496490ab3ff4b8ac17a6766/progress.json`. The verified source under `/opt/epm-h078/sustained4` has manifest SHA-256 `9b779a5d5bfa51798417b89faaeac1ef7a42d0ae967fdd610d8a357153ffa573`. Use the original pinned H07 base and policy above. [Run procedure](../../operations/local-dev-and-qualification.md#sustained-six-operator-load).
+
+- 164 focused tests passed. Ruff checks and formatting passed. The trial passed the empty and loaded stages at 2, 5 and 6 and all four headroom checks. The six actors started the sustained stage around 23:24:27 UTC.
+- At 23:28:41.997 UTC the monitor saw 1,825,980 KiB available with 4,277,180 KiB ballooned. At 23:28:54 it saw 6,064,928 KiB available with zero ballooned. This explains this dip without attributing the earlier failed run.
+- All nine stages passed. The six synthetic actors overlapped for 620.71 seconds under continuous load. All 60 actor windows ran for at least 60 seconds and completed property reads, benchmark writes and SQLite backups. The 717 sustained requests split 115, 117, 132, 117, 118 and 118 across actors. The slowest actor-window p95 was 163.31 ms. The workload is backup-heavy and does not measure production throughput.
+- Across 1,174 sustained runner samples the lowest available memory was 1,785 MiB, peak actor memory 436 MiB and no actor reported a memory kill. The independent 3,919-sample monitor measured a minimum of 1,783 MiB, about 759 MiB above the abort floor, coinciding with peak balloon inflation. The thresholds were unchanged. Do not assume this margin is guaranteed on later runs.
+- The simultaneous fault stage preserved acknowledged writes and the slowest survival probe took 31.83 ms. Loaded recovery completed 12 requests with backups. After verified stops all six benchmark databases and all six backup copies passed SQLite integrity checks and contained the expected acknowledged row. All log bounds passed, zero stop failures, no containers running, no protected daemon restarts. Gateway HTTP 403, six original stores unchanged, no business bindings, both VMs RUNNING. This fixture retained 781 MiB for review.
+- Profile regeneration passed against the original Operator image, runtime policy and source manifest. The measured profile keeps admission disabled. Six is a demonstrated synthetic cohort, not approval for six live placements. Review retained quota commitments and require fresh measurements with the serving stack before admission.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Actor image | `dba5ee847289d728f781e231ed60fad941dd5c82b9592c4289e84765efd1e929` |
+| progress.json | `5b38d2d77d8edccf776e53caa31e78eb88d30dbf1f56c3d899ca0548ce50d951` |
+| candidate-profile.json | `829a8211ae3d3b94cfe4309ec2a6c96d5706fb9e3e6217d88243750e83a4676f` |

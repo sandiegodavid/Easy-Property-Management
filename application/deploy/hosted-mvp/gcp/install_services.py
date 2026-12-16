@@ -146,6 +146,27 @@ def r2_credential(project, *, secret_name="epm-h05-r2-credentials"):
     return destination
 
 
+def prepare_credentials(project, layout, tunnel_id):
+    if project is None:
+        if os.environ.get("EPM_H05_R2_SECRET") or any(
+            os.path.lexists(path)
+            for path in (layout.backup_proxy_secret, layout.backup_proxy_config)
+        ):
+            raise ValueError("Isolated qualification forbids backup credentials and configuration")
+        validate_tunnel_credential(Path(layout.tunnel_secret), tunnel_id)
+        return
+    if not Path(layout.tunnel_secret).exists():
+        credential(project, tunnel_id)
+    validate_tunnel_credential(Path(layout.tunnel_secret), tunnel_id)
+    if not Path(layout.backup_proxy_secret).exists() and os.environ.get("EPM_H05_R2_SECRET"):
+        r2_credential(project, secret_name=os.environ["EPM_H05_R2_SECRET"])
+    if Path("/etc/google-cloud-ops-agent").is_dir():
+        ops_yaml = runpy.run_path(str(Path(__file__).resolve().with_name("cloud_plan.py")))[
+            "ops_agent_config"
+        ]()
+        install_ops_agent_config(ops_yaml)
+
+
 def install(project, domain, tunnel_id):
     if os.geteuid() != 0 or os.environ.get("EPM_H02_QUALIFICATION") != "1":
         raise ValueError("Explicit protected qualification setup is required")
@@ -157,6 +178,16 @@ def install(project, domain, tunnel_id):
         disk["uuid"],
         required_options={"rw", "prjquota", "nodev", "nosuid", "noexec"},
     )
+    if project is None and (domain != "h07.invalid" or ROOT.exists()):
+        raise ValueError("Isolated qualification requires a fresh host and the reserved domain")
+    layout = ServiceLayout(
+        inventory=str(ROOT / "inventory/inventory.sqlite"),
+        application=str(application_root()),
+        stops=str(ROOT / "stops"),
+        data="/srv/epm/data",
+    )
+    if project is None:
+        prepare_credentials(project, layout, tunnel_id)
     directory(ROOT, 0o700)
     metadata_path = ROOT / "metadata.json"
     if metadata_path.exists():
@@ -174,7 +205,7 @@ def install(project, domain, tunnel_id):
         with metadata_path.open("x") as output:
             os.fchmod(output.fileno(), 0o600)
             output.write(metadata.model_dump_json())
-    inventory = ROOT / "inventory/inventory.sqlite"
+    inventory = Path(layout.inventory)
     directory(inventory.parent, 0o700)
     initialize_store(
         HostedStore.HOST_INVENTORY, inventory, application_directory=application_root()
@@ -188,15 +219,9 @@ def install(project, domain, tunnel_id):
             connection.commit()
     finally:
         engine.dispose()
-    stops = directory(ROOT / "stops", 0o700)
+    directory(Path(layout.stops), 0o700)
     backup_proxy_identity = account("epm-backup-proxy")
     identities = [account(name) for name in ("epm-caddy", "epm-tunnel", "epm-proxy")]
-    layout = ServiceLayout(
-        inventory=str(inventory),
-        application=str(application_root()),
-        stops=str(stops),
-        data="/srv/epm/data",
-    )
     config = ServiceInputs(
         layout=layout,
         metadata=metadata,
@@ -215,16 +240,8 @@ def install(project, domain, tunnel_id):
         raise ValueError("Protected service config changed; explicit review is required")
     path.write_text(config.model_dump_json())
     path.chmod(0o600)
-    if not Path(layout.tunnel_secret).exists():
-        credential(project, tunnel_id)
-    validate_tunnel_credential(Path(layout.tunnel_secret), tunnel_id)
-    if not Path(layout.backup_proxy_secret).exists() and os.environ.get("EPM_H05_R2_SECRET"):
-        r2_credential(project, secret_name=os.environ["EPM_H05_R2_SECRET"])
-    if Path("/etc/google-cloud-ops-agent").is_dir():
-        ops_yaml = runpy.run_path(str(Path(__file__).resolve().with_name("cloud_plan.py")))[
-            "ops_agent_config"
-        ]()
-        install_ops_agent_config(ops_yaml)
+    if project is not None:
+        prepare_credentials(project, layout, tunnel_id)
     publish_units(config, identities, backup_proxy_identity)
 
 
@@ -361,7 +378,11 @@ def install_ops_agent_config(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--project")
+    mode.add_argument(
+        "--isolated", action="store_true", help="Only use a pre-staged tunnel on an empty candidate"
+    )
     parser.add_argument("--domain", required=True)
     parser.add_argument("--tunnel-id", required=True)
     args = parser.parse_args()

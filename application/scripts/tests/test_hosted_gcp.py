@@ -215,6 +215,9 @@ def live_installation(tmp_path, monkeypatch):
         lambda path: ready if str(path) == "/etc/epm/bootstrap/data.json" else original_path(path),
     )
     monkeypatch.setitem(install.__globals__, "ROOT", mount / "host")
+    monkeypatch.setitem(
+        install.__globals__, "application_root", lambda: Path("/opt/epm/host-agent/lib")
+    )
     monkeypatch.setenv("EPM_H02_QUALIFICATION", "1")
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(project_quota.sys, "platform", "linux")
@@ -448,3 +451,46 @@ def test_matching_running_kernel_and_architecture_can_complete_retained_reboot_p
     assert result["after_machine"] == fixture.state["machine"]
     assert result["after_kernel_sha256"] == fixture.state["kernel_sha256"]
     assert fixture.writer.call_count == len(fixture.state["owners"])
+
+
+def test_isolated_setup_never_fetches_provider_credentials(tmp_path, monkeypatch):
+    prepare = runpy.run_path(str(ROOT / "install_services.py"))["prepare_credentials"]
+    layout = SimpleNamespace(
+        tunnel_secret=tmp_path / "tunnel",
+        backup_proxy_secret=tmp_path / "backup",
+        backup_proxy_config=tmp_path / "config",
+    )
+    for name in ("credential", "r2_credential", "install_ops_agent_config"):
+        monkeypatch.setitem(prepare.__globals__, name, Mock(side_effect=AssertionError))
+    check = Mock(side_effect=HostAgentDenied)
+    monkeypatch.setitem(prepare.__globals__, "validate_tunnel_credential", check)
+    monkeypatch.delenv("EPM_H05_R2_SECRET", raising=False)
+    with pytest.raises(HostAgentDenied):
+        prepare(None, layout, "candidate")
+    check.side_effect = None
+    prepare(None, layout, "candidate")
+    check.assert_called_with(layout.tunnel_secret, "candidate")
+    for path in (layout.backup_proxy_secret, layout.backup_proxy_config):
+        path.touch()
+        with pytest.raises(ValueError):
+            prepare(None, layout, "candidate")
+        path.unlink()
+    monkeypatch.setenv("EPM_H05_R2_SECRET", "forbidden")
+    with pytest.raises(ValueError):
+        prepare(None, layout, "candidate")
+
+
+def test_isolated_installation_rejects_live_domain_before_mutation(live_installation):
+    with pytest.raises(ValueError, match="reserved domain"):
+        live_installation.install(None, "example.com", tunnel_document()["TunnelID"])
+    live_installation.mutation.assert_not_called()
+
+
+def test_missing_isolated_credential_leaves_host_uninitialized(live_installation, monkeypatch):
+    check = Mock(side_effect=HostAgentDenied)
+    monkeypatch.setitem(live_installation.install.__globals__, "validate_tunnel_credential", check)
+    monkeypatch.delenv("EPM_H05_R2_SECRET", raising=False)
+    with pytest.raises(HostAgentDenied):
+        live_installation.install(None, "h07.invalid", tunnel_document()["TunnelID"])
+    check.assert_called_once()
+    live_installation.mutation.assert_not_called()
