@@ -5,7 +5,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
-import re
+from common import is_valid_container_name, is_valid_local_host
 from socketserver import UnixStreamServer
 from threading import Thread
 
@@ -48,7 +48,7 @@ def fetch(conn, host):
 
 def gateway_read(routes, host):
     name = (routes / host.split(".")[0]).read_text()
-    if not re.fullmatch("epm-[0-9a-f-]{36}", name):
+    if not is_valid_container_name(name):
         raise ValueError
     return fetch(HTTPConnection(name, 8000), host)
 
@@ -64,9 +64,7 @@ def listen(path, reader):
         def do_GET(self):
             self.connection.settimeout(5)
             host = self.headers.get("Host", "")
-            if self.path != "/internal/observation" or not re.fullmatch(
-                "[a-z0-9-]{1,63}[.]localhost:18803", host
-            ):
+            if self.path != "/internal/observation" or not is_valid_local_host(host):
                 self.send_error(403)
                 return
             try:

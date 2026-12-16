@@ -665,17 +665,16 @@ async def _register_listeners(authority, configuration, handoffs, registry, stac
 
 def _start_background(stack, stop_scheduler, context: _BackgroundServices):
 
-    relay_server = scheduler_task = None
-    if context.registry.sources:
-        summary_listener = stack.enter_context(
-            owned_relay_status_socket(context.configuration.socket_directory)
-        )
-        relay_server = RecoveryStatusRelayServer(
-            summary_listener,
-            context.recovery_ingest,
-            allowed_uid=context.configuration.host_relay_uid,
-        )
-        relay_server.start()
+    scheduler_task = None
+    summary_listener = stack.enter_context(
+        owned_relay_status_socket(context.configuration.socket_directory)
+    )
+    relay_server = RecoveryStatusRelayServer(
+        summary_listener,
+        context.recovery_ingest,
+        allowed_uid=context.configuration.host_relay_uid,
+    )
+    relay_server.start()
     if context.admin_scheduler is not None:
         scheduler_task = asyncio.create_task(context.admin_scheduler.run_forever(stop_scheduler))
     return relay_server, scheduler_task

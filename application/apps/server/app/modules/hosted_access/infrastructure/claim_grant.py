@@ -87,6 +87,9 @@ def execute_grant(lifecycle, inputs, actor, call):
     current = lifecycle.binding()
     command = call.command
     data = verify(call.claim_proof, command, inputs, current)
+    previous = lifecycle.original(actor, command.reference())
+    if previous is not None:
+        return previous
     rev = data["revision"] + (1 if command.intent.kind == "claim" else 2)
     if current.assignment_revision >= rev:
         raise ProviderDenied()

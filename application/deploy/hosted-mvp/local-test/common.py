@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import os
+import re
 from time import time_ns
 from urllib.parse import parse_qs, urlsplit
 
@@ -38,6 +39,16 @@ OPERATOR_ORIGIN = f"https://{OPERATOR_SLUG}.{BASE_DOMAIN}"
 MIB = 1024 * 1024
 SESSION_COOKIE_LENGTH = 43
 HTTP_OK = 200
+LOCAL_HOST_PATTERN = re.compile(r"[a-z0-9-]{1,63}\.localhost:18803")
+CONTAINER_NAME_PATTERN = re.compile(r"epm-[0-9a-f-]{36}")
+
+
+def is_valid_local_host(host: str) -> bool:
+    return bool(LOCAL_HOST_PATTERN.fullmatch(host))
+
+
+def is_valid_container_name(name: str) -> bool:
+    return bool(CONTAINER_NAME_PATTERN.fullmatch(name))
 
 
 def now_ms() -> int:

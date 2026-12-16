@@ -1,13 +1,14 @@
 """Registry-side invitation decisions. No provider or backup I/O under a writer."""
 
 from hashlib import sha256
+from types import SimpleNamespace
 from uuid import uuid4
 import json
 
 from sqlalchemy import text
 
-from app.modules.hosted_admin.application.errors import AdminConflictError
-from app.modules.hosted_admin.infrastructure.provision_ready import _queue
+from app.modules.hosted_admin.application.errors import AdminConflictError, AdminControlError
+from app.modules.hosted_admin.infrastructure.provision_ready import queue_invitation
 from app.platform.sqlite_engine import immediate_transaction
 
 MAIL = """SELECT b.*,j.authorization_ref,j.release_id,p.desired_policy_id,p.issuer,p.subject,p.setup_state,p.desired_access,p.revision AS assignment_rev,p.access_epoch AS live_epoch,j.deployment_id AS deployment,j.profile,j.workspace_id,
@@ -21,6 +22,8 @@ MAIL = """SELECT b.*,j.authorization_ref,j.release_id,p.desired_policy_id,p.issu
  AND d.state='applied' AND d.observed_release_id=j.release_id
  AND r.protection_state IN ('healthy','unchanged') AND r.source_epoch=i.access_epoch
  AND r.dirty_since IS NULL AND r.verified_at IS NOT NULL
+ AND m.public_base_domain = CASE j.profile WHEN 'local_docker' THEN 'epm.local' ELSE 'stedana.com' END
+ AND m.login_origin = 'https://login.' || m.public_base_domain
  AND NOT EXISTS(SELECT 1 FROM identity_commands x WHERE x.operator_id=p.operator_id
  AND x.kind='claim' AND x.state IN ('pending','unknown','succeeded'))
  AND NOT EXISTS(SELECT 1 FROM operations x WHERE x.operator_id=p.operator_id
@@ -111,11 +114,11 @@ def audit(db, row, code, now, who="system:mail"):
 def reissue(control, actor, operator, data):
     with immediate_transaction(control.engine) as db:
         now = control.clock()
-        control._verify_actor(db, actor, now=now, sensitive=True)
+        control.verify_actor(db, actor, now=now, sensitive=True)
         op = db.scalar(
             text("""SELECT j.operation_id FROM provisioning_jobs j JOIN admission_attempts a USING(operation_id)
-        WHERE j.operator_id=:id AND j.deployment_id=:deployment AND a.principal_id=:actor AND j.state='succeeded'"""),
-            dict(id=operator, deployment=actor.deployment_id, actor=actor.principal_id),
+        WHERE j.operator_id=:id AND j.deployment_id=:deployment AND a.state='committed' AND j.state='succeeded'"""),
+            dict(id=operator, deployment=actor.deployment_id),
         )
         row = latest(db, op)
         revision = data.get("expectedRevision")
@@ -128,9 +131,20 @@ def reissue(control, actor, operator, data):
             or not control.sender_key
         ):
             raise AdminConflictError("delivery_unavailable", "Refresh invitation status.")
-        digest = sha256(json.dumps([op, revision, key]).encode()).hexdigest()
-        if row.reissue_key == digest:
-            return
+        digest = sha256(json.dumps([op, key]).encode()).hexdigest()
+        existing = db.execute(
+            text("""SELECT i.assignment_revision FROM invitation_outbox b
+            JOIN invitations i USING(invitation_id)
+            WHERE b.operation_id=:op AND b.reissue_key=:key LIMIT 1"""),
+            dict(op=op, key=digest),
+        ).first()
+        if existing is not None:
+            if existing.assignment_revision - 1 == revision:
+                return
+            raise AdminConflictError(
+                "idempotency_conflict",
+                "Idempotency key was already used for a different revision.",
+            )
         if revision != row.rev or not summary(row, now)["reissue"]:
             raise AdminConflictError(
                 "delivery_changed", "Refresh invitation status before reissuing."
@@ -140,7 +154,9 @@ def reissue(control, actor, operator, data):
             AND action='invitation_reissued' AND recorded_at>:start"""),
             dict(id=operator, start=now - 60000),
         ):
-            raise AdminConflictError("reissue_limit", "Wait one minute before reissuing.")
+            raise AdminControlError(
+                "reissue_limit", "Wait one minute before reissuing.", status=429
+            )
         db.execute(
             text(
                 """UPDATE invitations SET state='revoked',revision=revision+1 WHERE invitation_id=:id"""
@@ -153,11 +169,20 @@ def reissue(control, actor, operator, data):
             ),
             dict(now=now, operator=operator),
         )
-        _queue(
+        next_generation = row.generation + 1
+        queue_invitation(
             db,
             dict(row) | dict(op=op, now=now, rev=row.rev + 1),
             control.sender_key,
-            row.generation + 1,
+            next_generation,
             digest,
         )
-        audit(db, row, "invitation_reissued", now, actor.principal_id)
+        audit(
+            db,
+            SimpleNamespace(
+                operator=row.operator, operation_id=row.operation_id, generation=next_generation
+            ),
+            "invitation_reissued",
+            now,
+            f"admin:{actor.principal_id}",
+        )

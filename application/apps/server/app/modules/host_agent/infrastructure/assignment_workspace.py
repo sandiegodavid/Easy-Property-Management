@@ -3,12 +3,13 @@
 from contextlib import ExitStack
 from hashlib import sha256
 from pathlib import Path
-from uuid import UUID, NAMESPACE_URL, uuid5
+from uuid import UUID
 
 from sqlalchemy import text
 
 from app.modules.host_agent.infrastructure.manual_provision import (
     ProvisionPaths,
+    initial_binding_id,
     initialize_disabled,
 )
 from app.modules.hosted_admin.infrastructure.synthetic_seed import (
@@ -121,7 +122,7 @@ def _access(db, assignment):
         assignment.model_dump()
         | dict(
             limit=FREE_V1_USABLE_BYTES,
-            binding=str(uuid5(NAMESPACE_URL, f"binding:{assignment.operator_id}:1")),
+            binding=initial_binding_id(assignment.operator_id),
         ),
     ):
         raise ValueError("Disabled access binding mismatch")

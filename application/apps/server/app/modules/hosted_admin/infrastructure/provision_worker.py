@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 import logging
 from random import SystemRandom
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from uuid import UUID, uuid4, uuid5
 
 from sqlalchemy import text
@@ -133,7 +133,7 @@ def record(db, params):
     )
 
 
-def _transition(row, now, code, summary, **changes):
+def transition(row, now, code, summary, **changes):
     values = dict(
         op=row.operation_id,
         operator=row.operator_id,
@@ -207,7 +207,7 @@ def _schedule(job, now, result):
         if row.stage == "protect":
             params.update(stage="ready", state="succeeded", attempt=0)
             label = "Local only" if row.profile == "local_docker" else "Off-host"
-            return params | _transition(
+            return params | transition(
                 row,
                 now,
                 "step_verified",
@@ -216,12 +216,12 @@ def _schedule(job, now, result):
                 ref=result.evidence_ref,
             )
         params.update(stage=NEXT[row.stage], state="pending", due=now, attempt=0)
-        return params | _transition(
+        return params | transition(
             row, now, "step_verified", LABELS[row.stage] + " verified", ref=result.evidence_ref
         )
     reason = "ownership_mismatch"
     if isinstance(result, Retryable) and row.last_reason == "reconcile":
-        return params | _transition(
+        return params | transition(
             row,
             now,
             "absence_verified",
@@ -238,13 +238,13 @@ def _schedule(job, now, result):
                 attempt=row.attempt + 1,
                 due=now + delay + SystemRandom().randrange(delay // 10),
             )
-            return params | _transition(
+            return params | transition(
                 row, now, "retry_scheduled", "Temporary failure. Retry scheduled."
             )
     if isinstance(result, Uncertain):
         reason = "unknown_outcome"
         params.update(state="waiting")
-    return params | _transition(
+    return params | transition(
         row,
         now,
         reason,
@@ -266,6 +266,7 @@ class Worker:
         self.adapter = adapter
         self.clock = clock
         self.owner = str(uuid4())
+        self._lease_lock = Lock()
 
     def claim(self):
         with immediate_transaction(self.engine) as db:
@@ -309,7 +310,7 @@ class Worker:
                 db.execute(
                     text("UPDATE control_meta SET registry_generation=registry_generation+1")
                 )
-            record(db, _transition(row, now, "step_claimed", LABELS[row.stage], ref=ref))
+            record(db, transition(row, now, "step_claimed", LABELS[row.stage], ref=ref))
             return job
 
     def _current(self, db, job, now):
@@ -330,17 +331,18 @@ class Worker:
         )
 
     def renew(self, job):
-        with immediate_transaction(self.engine) as db:
-            now = self.clock()
-            if not self._current(db, job, now):
-                return False
-            db.execute(
-                text(
-                    "UPDATE provisioning_jobs SET lease_until=:until,revision=revision+1 "
-                    "WHERE operation_id=:op"
-                ),
-                job.params(now),
-            )
+        with self._lease_lock:
+            with immediate_transaction(self.engine) as db:
+                now = self.clock()
+                if not self._current(db, job, now):
+                    return False
+                db.execute(
+                    text(
+                        "UPDATE provisioning_jobs SET lease_until=:until,revision=revision+1 "
+                        "WHERE operation_id=:op"
+                    ),
+                    job.params(now),
+                )
             job.revision += 1
             return True
 
@@ -434,7 +436,7 @@ class Worker:
             return found
         if job.row.last_reason == "reconcile":
             return Retryable()
-        with self.engine.connect() as db:
+        with self._lease_lock, self.engine.connect() as db:
             if lost.is_set() or not self._current(db, job, self.clock()):
                 raise Uncertain()
         return self.adapter.apply(effect)
@@ -452,7 +454,13 @@ class Worker:
                 outcome = Uncertain()
         except (Retryable, Disagreement) as exc:
             outcome = exc
-        except Exception:
+        except Exception as exc:
+            LOG.warning(
+                "Provisioning step failed unexpectedly %s %s (%s)",
+                job.effect.operation_id,
+                job.effect.stage,
+                type(exc).__name__,
+            )
             outcome = Uncertain()
         finally:
             stop.set()

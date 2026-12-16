@@ -54,7 +54,7 @@ def capture(a, service, *, control):
     operations = "control_recovery_operations" if control else "recovery_operations"
     with engine.connect() as db:
         revision = db.scalar(text(f"SELECT revision FROM {table} WHERE id=1"))
-        if db.scalar(text(f"SELECT 1 FROM {operations} WHERE state='running'")):
+        if db.scalar(text(f"SELECT 1 FROM {operations} WHERE state IN ('running', 'unknown')")):
             raise Uncertain()
         count = db.scalar(
             text(f"SELECT count(*) FROM {operations} WHERE kind='backup' AND state='failed'")
@@ -93,7 +93,7 @@ def capture(a, service, *, control):
     )
 
 
-def _point(engine, control):
+def latest_point(engine, control):
     prefix = "control_" if control else ""
     with engine.connect() as db:
         return (
@@ -106,6 +106,9 @@ def _point(engine, control):
             .mappings()
             .one_or_none()
         )
+
+
+_point = latest_point
 
 
 def _verify_business(service, a, point, root):
@@ -180,12 +183,11 @@ def operator_point(service, a, create):
     return Point(assignment=a.digest, point=point.point_id, captured=point.captured_at, usage=usage)
 
 
-def check_control(admin, inventory, a):
+def check_control(admin, inventory, a, *, profile: Profile):
     with closing(sqlite3.connect(admin.as_uri() + "?mode=ro", uri=True)) as db:
         if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise Disagreement()
         db.row_factory = sqlite3.Row
-        profile = Profile.LOCAL if a.domain == "epm.local" else Profile.HOSTED
         match = db.execute(
             OWNED + " AND j.operation_id=:op AND j.stage='protect'",
             dict(profile=profile.value, deployment=a.deployment_id, op=a.operation_id),
@@ -249,12 +251,12 @@ class HostedProtection:
         if point.retain_until <= svc.clock():
             return False
         with TemporaryDirectory(dir=svc.scratch_root) as path:
-            files = svc._restore_control_files(
+            files = svc.restore_control_files(
                 point.manifest_ref, point.manifest_sha256, point.point_id, Path(path)
             )
-            svc._verify_staged_databases(*files)
+            svc.verify_staged_databases(*files)
             try:
-                check_control(*files, a)
+                check_control(*files, a, profile=Profile.HOSTED)
             except Disagreement:
                 return False
         return True

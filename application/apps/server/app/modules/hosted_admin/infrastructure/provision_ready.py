@@ -34,7 +34,7 @@ def sealed_generation(key, params):
     )
 
 
-def _queue(db, p, key, generation=1, reissue_key=None):
+def queue_invitation(db, p, key, generation=1, reissue_key=None):
     watermark = db.scalar(
         text(
             "UPDATE control_meta SET registry_generation=registry_generation+1 RETURNING registry_generation"
@@ -106,16 +106,30 @@ def finalize(db, row, receipt, key, now):
     db.execute(
         text("""INSERT INTO operator_source_observations(operator_id,workspace_id,access_epoch,
         effective_enabled,usage_bytes,usable_bytes,source_revision,observed_at,checked_at,freshness_state,revision)
-        VALUES(:operator,:ws,:epoch,0,:usage,:limit,1,:verified,:now,'known',1)"""),
+        VALUES(:operator,:ws,:epoch,0,:usage,:limit,1,:verified,:now,'known',1)
+        ON CONFLICT(operator_id) DO UPDATE SET
+        workspace_id=excluded.workspace_id,access_epoch=excluded.access_epoch,
+        effective_enabled=excluded.effective_enabled,usage_bytes=excluded.usage_bytes,
+        usable_bytes=excluded.usable_bytes,source_revision=excluded.source_revision,
+        observed_at=excluded.observed_at,checked_at=excluded.checked_at,
+        freshness_state=excluded.freshness_state,
+        revision=operator_source_observations.revision+1"""),
         p,
     )
     db.execute(
         text("""INSERT INTO workspace_recovery_status(operator_id,workspace_id,source_epoch,
         source_revision,latest_point_ref,captured_at,verified_at,checked_at,observed_at,protection_state,revision)
-        VALUES(:operator,:ws,:epoch,1,:point,:captured,:verified,:verified,:now,'healthy',1)"""),
+        VALUES(:operator,:ws,:epoch,1,:point,:captured,:verified,:verified,:now,'healthy',1)
+        ON CONFLICT(operator_id) DO UPDATE SET
+        workspace_id=excluded.workspace_id,source_epoch=excluded.source_epoch,
+        source_revision=excluded.source_revision,latest_point_ref=excluded.latest_point_ref,
+        captured_at=excluded.captured_at,verified_at=excluded.verified_at,
+        checked_at=excluded.checked_at,observed_at=excluded.observed_at,
+        dirty_since=NULL,protection_state=excluded.protection_state,
+        revision=workspace_recovery_status.revision+1"""),
         p,
     )
-    _queue(db, p, key)
+    queue_invitation(db, p, key)
     return p["result"]
 
 

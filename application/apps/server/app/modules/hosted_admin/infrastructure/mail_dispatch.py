@@ -3,15 +3,44 @@
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+import logging
 
 from sqlalchemy import text
 
 from app.modules.hosted_admin.infrastructure.invitation_delivery import MAIL, latest, audit
-from app.modules.hosted_admin.infrastructure.mail_provider import unseal
+from app.modules.hosted_admin.infrastructure.mail_provider import PermanentDeliveryError, unseal
 from app.platform.sqlite_engine import immediate_transaction
 
 DAY = 86400000
 RECHECK = 60000
+LOG = logging.getLogger(__name__)
+_OUTCOME_RANK = {"accepted": 1, "delivered": 2, "failed": 3, "bounced": 4}
+
+
+def _allowed_previous_states(status):
+    allowed = {"sending", "uncertain"}
+    if status in ("delivered", "bounced", "failed"):
+        allowed.add("accepted")
+    if status == "bounced":
+        allowed.add("delivered")
+    return allowed
+
+
+def _apply_outcome(db, row, status, identifier, now):
+    db.execute(
+        text("""UPDATE invitation_outbox SET state=:state, provider_id=:provider,
+      sealed_payload=CASE WHEN :state='uncertain' THEN sealed_payload END,revision=revision+1
+      WHERE invitation_id=:id"""),
+        dict(state=status, provider=identifier, id=row.invitation),
+    )
+    if status in ("accepted", "delivered"):
+        db.execute(
+            text(
+                """UPDATE invitations SET state='sent',revision=revision+1 WHERE invitation_id=:id AND state='pending_delivery'"""
+            ),
+            dict(id=row.invitation),
+        )
+    audit(db, row, "mail_" + status, now)
 
 
 def evidence(row):
@@ -56,15 +85,9 @@ class Journal:
             if not token:
                 break
 
-    def reconcile(self, engine):
-        # A pre-Ready restore cannot silently forget a previously dispatched generation.
-        with engine.connect() as db:
-            rows = {
-                r.provider_key: r
-                for r in db.execute(text(MAIL + " WHERE b.reserved_at IS NOT NULL")).mappings()
-            }
+    def _scan_records(self, rows):
         intents = set()
-        outcomes = set()
+        outcomes: dict[str, list[dict]] = {}
         for record in self.records():
             row = rows.get(record["provider_key"])
             if (
@@ -78,15 +101,63 @@ class Journal:
                     raise ValueError("Budget history needs review")
                 intents.add(row.provider_key)
             elif record["status"] != "uncertain":
-                if row.state in ("pending", "sending", "uncertain") or (
-                    row.provider_id and row.provider_id != record["provider_id"]
-                ):
+                if row.provider_id and row.provider_id != record["provider_id"]:
                     raise ValueError("Provider outcome needs review")
-                outcomes.add((row.provider_key, record["status"]))
-        if intents != rows.keys() or any(
-            (key, row.state) not in outcomes
+                outcomes.setdefault(row.provider_key, []).append(record)
+        return intents, outcomes
+
+    def _adopt_outcomes(self, engine, rows, outcomes, clock):
+        adopted: dict[str, str] = {}
+        for key, records in outcomes.items():
+            row = rows[key]
+            cur_state, cur_provider = row.state, row.provider_id
+            pending = []
+            for rec in sorted(records, key=lambda r: _OUTCOME_RANK.get(r["status"], 99)):
+                status, provider_id = rec["status"], rec["provider_id"]
+                if cur_provider and cur_provider != provider_id:
+                    raise ValueError("Provider outcome needs review")
+                if cur_state == status:
+                    continue
+                if cur_state in _allowed_previous_states(status):
+                    pending.append((status, provider_id))
+                    cur_state, cur_provider = status, provider_id
+                elif _OUTCOME_RANK.get(cur_state, 0) < _OUTCOME_RANK.get(status, 0):
+                    raise ValueError("Provider outcome needs review")
+            if pending:
+                now = clock() if clock else row.reserved_at
+                with immediate_transaction(engine) as db:
+                    for status, provider_id in pending:
+                        _apply_outcome(db, row, status, provider_id, now)
+                adopted[key] = cur_state
+        return adopted
+
+    def reconcile(self, engine, *, clock=None):
+        # A pre-Ready restore cannot silently forget a previously dispatched generation.
+        with engine.connect() as db:
+            rows = {
+                r.provider_key: r
+                for r in db.execute(text(MAIL + " WHERE b.reserved_at IS NOT NULL")).mappings()
+            }
+        intents, outcomes = self._scan_records(rows)
+        for key, row in rows.items():
+            if key in intents:
+                continue
+            if (
+                row.state == "sending"
+                and row.provider_id is None
+                and row.checkpoint_ref
+                and key not in outcomes
+            ):
+                self.append(row, "intent", point=row.checkpoint_ref, reserved=row.reserved_at)
+                intents.add(key)
+            else:
+                raise ValueError("Incomplete dispatch history")
+        adopted = self._adopt_outcomes(engine, rows, outcomes, clock)
+        recorded_states = {(key, rec["status"]) for key, recs in outcomes.items() for rec in recs}
+        if any(
+            (key, adopted.get(key, row.state)) not in recorded_states
             for key, row in rows.items()
-            if row.state in ("accepted", "delivered", "bounced", "failed")
+            if adopted.get(key, row.state) in ("accepted", "delivered", "bounced", "failed")
         ):
             raise ValueError("Incomplete dispatch history")
 
@@ -183,9 +254,39 @@ class Sender:
             )
             return latest(db, row.operation_id)
 
+    def _submit(self, held):
+        try:
+            token = unseal(self.key, held)
+        except Exception as exc:
+            LOG.error(
+                "Invitation unseal failed %s gen=%s (%s)",
+                held.operation_id,
+                held.generation,
+                type(exc).__name__,
+            )
+            raise
+        try:
+            return self.provider.submit(held, token)
+        except PermanentDeliveryError as exc:
+            LOG.warning(
+                "Invitation delivery rejected %s gen=%s (%s)",
+                held.operation_id,
+                held.generation,
+                type(exc).__name__,
+            )
+            return "failed", None
+        except Exception as exc:
+            LOG.warning(
+                "Invitation delivery uncertain %s gen=%s (%s)",
+                held.operation_id,
+                held.generation,
+                type(exc).__name__,
+            )
+            return "uncertain", None
+
     def once(self):
         if not self.reconciled:
-            self.journal.reconcile(self.engine)
+            self.journal.reconcile(self.engine, clock=self.clock)
             self.reconciled = True
         row = self._next(self.clock())
         if not row:
@@ -205,10 +306,7 @@ class Sender:
                 or self.clock() >= held.reserved_at + DAY - RECHECK
             ):
                 return False
-        try:
-            status, identifier = self.provider.submit(held, unseal(self.key, held))
-        except Exception:
-            status, identifier = "uncertain", None
+        status, identifier = self._submit(held)
         try:
             self._finish(held, status, identifier, status)
         except Exception:
@@ -217,16 +315,28 @@ class Sender:
         return True
 
     def callback(self, headers, body):
-        key, identifier, status, event = self.provider.callback(headers, body, self.clock())
+        parsed = self.provider.callback(headers, body, self.clock())
+        if parsed is None:
+            return
+        key, identifier, status, event = parsed
         with self.engine.connect() as db:
             row = (
                 db.execute(
-                    text(MAIL + " WHERE b.provider_key=:key AND j.profile=:profile"),
-                    dict(key=key, profile=self.provider.profile),
+                    text(
+                        MAIL
+                        + " WHERE b.provider_key=:key AND j.profile=:profile AND j.deployment_id=:deployment"
+                    ),
+                    dict(
+                        key=key,
+                        profile=self.provider.profile,
+                        deployment=self.journal.deployment,
+                    ),
                 )
                 .mappings()
-                .one()
+                .first()
             )
+        if row is None:
+            raise ValueError("Unknown provider receipt")
         try:
             self._finish(row, status, identifier, event)
         except Exception:
@@ -249,24 +359,10 @@ class Sender:
                 or live.expires <= now
             ):
                 return
-            allowed = {"sending", "uncertain"}
-            if status in ("delivered", "bounced", "failed"):
-                allowed.add("accepted")
-            if status == "bounced":
-                allowed.add("delivered")
-            if live.state not in allowed or live.provider_id and live.provider_id != identifier:
+            if (
+                live.state not in _allowed_previous_states(status)
+                or live.provider_id
+                and live.provider_id != identifier
+            ):
                 return
-            db.execute(
-                text("""UPDATE invitation_outbox SET state=:state, provider_id=:provider,
-              sealed_payload=CASE WHEN :state='uncertain' THEN sealed_payload END,revision=revision+1
-              WHERE invitation_id=:id"""),
-                dict(state=status, provider=identifier, id=row.invitation),
-            )
-            if status in ("accepted", "delivered"):
-                db.execute(
-                    text(
-                        """UPDATE invitations SET state='sent',revision=revision+1 WHERE invitation_id=:id AND state='pending_delivery'"""
-                    ),
-                    dict(id=row.invitation),
-                )
-            audit(db, row, "mail_" + status, now)
+            _apply_outcome(db, row, status, identifier, now)

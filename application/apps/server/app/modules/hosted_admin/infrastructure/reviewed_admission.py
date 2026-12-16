@@ -21,11 +21,11 @@ from app.modules.hosted_admin.application.pilot_contracts import (
     ResourceCeiling,
 )
 from app.modules.hosted_admin.infrastructure.admin_control import (
-    _AssignmentContext,
-    _AuditEntry,
-    _audit,
+    AssignmentContext,
+    AuditEntry,
+    record_audit,
 )
-from app.modules.hosted_admin.infrastructure.automation import Profile, _inventory
+from app.modules.hosted_admin.infrastructure.automation import Profile, inventory_checks
 from app.modules.hosted_admin.infrastructure.capacity_store import (
     load_capacity_state,
     evaluate_admission,
@@ -125,15 +125,17 @@ def _result(db, op):
 
 
 def _reviewed_release(db, scope, qualification, draft):
-    inventory = _inventory(db, scope)
+    inventory = inventory_checks(db, scope)
     meta = db.execute(text("SELECT public_base_domain,login_origin FROM control_meta")).one()
     if any(inventory.values()) or tuple(meta) != (scope.domain, f"https://login.{scope.domain}"):
         raise _blocked()
     if draft.slug == "demo":
         raise AdminControlError("reserved_slug", "Choose another workspace slug.", status=422)
-    if scope.profile is Profile.LOCAL and not draft.email.endswith("@example.invalid"):
+    email_lower = draft.email.strip().lower()
+    if scope.profile is Profile.LOCAL and not email_lower.endswith("@example.invalid"):
         raise AdminControlError("local_email", "Use an example.invalid test address.", status=422)
-    if draft.email not in qualification.eligible_emails:
+    eligible_emails = {e.strip().lower() for e in qualification.eligible_emails}
+    if email_lower not in eligible_emails:
         raise AdminControlError(
             "ineligible", "Confirm this address is an eligible sign-in account.", status=422
         )
@@ -176,12 +178,12 @@ class Admission:
 
     def _start(self, db):
         self.now = self.control.clock()
-        self.meta = self.control._verify_actor(db, self.actor, now=self.now, sensitive=True)
+        self.meta = self.control.verify_actor(db, self.actor, now=self.now, sensitive=True)
 
     def _audit(self, db, action, **facts):
-        _audit(
+        record_audit(
             db,
-            _AuditEntry(
+            AuditEntry(
                 actor_ref=f"admin:{self.actor.principal_id}",
                 action=action,
                 operator_id=None,
@@ -255,7 +257,7 @@ class Admission:
             initial_data=draft.initialData,
             seed_bundle=f"synthetic-demo-v1:{seed}" if seed else None,
         )
-        key = self.control._validate_create_inputs(db, payload)
+        key = self.control.validate_create_inputs(db, payload)
         context = self._context(db, draft, payload, key)
         ledger = db.execute(
             text("SELECT operator_id,revision FROM capacity_commitments ORDER BY operator_id")
@@ -301,7 +303,7 @@ class Admission:
             intent=intent,
             request_hash=semantic_hash(intent),
         )
-        return _AssignmentContext(
+        return AssignmentContext(
             self.actor,
             command,
             self.scope.deployment_id,
@@ -404,7 +406,7 @@ class Admission:
                 raise _conflict()
             context, decision, _, _ = self._prepare(db, draft)
             _check_changes(row, decision)
-            self.control._persist_assignment(db, context)
+            self.control.persist_assignment(db, context)
             self._queue(db, row, context)
             return _result(db, draft.operationId)
 
@@ -514,10 +516,10 @@ def reviewed_result(control, actor, op):
         if row is None:
             return None
         if (
-            row.principal_id != actor.principal_id
-            or row.deployment_id != actor.deployment_id
+            row.deployment_id != actor.deployment_id
             or not control.provisioning
             or row.profile != control.provisioning.profile
+            or (row.state != "committed" and row.principal_id != actor.principal_id)
         ):
             raise AdminControlError("operation_not_found", "Operation not found.", status=404)
         if row.state == "committed":

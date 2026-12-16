@@ -108,7 +108,7 @@ class LocalDocker(DockerEngine):
             or net["Driver"] != "bridge"
             or any(
                 c["Name"] not in {GATEWAY, "epm-" + a.workspace_id}
-                for c in net["Containers"].values()
+                for c in (net.get("Containers") or {}).values()
             )
         ):
             raise Disagreement()

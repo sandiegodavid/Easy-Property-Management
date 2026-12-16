@@ -48,7 +48,24 @@ async function check(pair: Pair, csrf: string | undefined, signal: AbortSignal) 
   } catch (error) {
     if (!(error instanceof AdminApiError && error.status === 404)) throw error;
   }
-  await new Promise((resolve) => setTimeout(resolve, Math.max(0, 10000 - (Date.now() - start))));
+  await new Promise<void>((resolve, reject) => {
+    const abortError = () =>
+      signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
+    if (signal.aborted) {
+      reject(abortError());
+      return;
+    }
+    const ms = Math.max(0, 10000 - (Date.now() - start));
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
   signal.throwIfAborted();
   return adminFetch<Outcome>(`${endpoint}/attempts/${pair.operationId}/resolve-or-close`, {
     body: pair,

@@ -4,7 +4,7 @@
 
 Part of the schema master. Proposed hosted tables are design contracts, not claims of implemented schema. Executable definitions belong exclusively under `application/database/`; see [resource ownership](overview.md#required-schema-definition-location).
 
-In this guide: [Host identity](#host_identity) · [Operator principals](#operator_principals) · [Resource bindings](#resource_bindings) · [Project assignments](#project_assignments--h02-if-project-quotas-qualify) · [Ingress authority](#ingress_bindings) · [Effect receipts](#host_receipts)
+In this guide: [Host identity](#host_identity) · [Operator principals](#operator_principals) · [Resource bindings](#resource_bindings) · [Project assignments](#project_assignments--h02-if-project-quotas-qualify) · [Ingress authority](#ingress_bindings) · [Effect receipts](#host_receipts) · [Provisioning effects](#provisioning_effects)
 
 ## Pilot 0 protected host inventory — H02/H04
 

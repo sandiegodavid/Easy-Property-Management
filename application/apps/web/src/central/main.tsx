@@ -220,6 +220,7 @@ function Login() {
               }
             : {}),
         });
+        attempt.current = capability.current.attempt;
         invitation.current = null;
         capability.current.code = null;
         capability.current.attempt = null;

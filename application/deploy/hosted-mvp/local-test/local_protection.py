@@ -39,7 +39,7 @@ class LocalProtection:
                 with engine.connect() as conn, closing(sqlite3.connect(path)) as target:
                     conn.connection.driver_connection.backup(target)
                 manifest[name] = digest(path)
-            check_control(directory / "admin", directory / "inventory", a)
+            check_control(directory / "admin", directory / "inventory", a, profile=Profile.LOCAL)
             (directory / "manifest.json").write_text(json.dumps(manifest))
             directory.rename(folder)
 
@@ -65,7 +65,7 @@ class LocalProtection:
                 shutil.copyfile(folder / name, restored / name)
                 if digest(restored / name) != manifest[name]:
                     raise Disagreement()
-            check_control(restored / "admin", restored / "inventory", a)
+            check_control(restored / "admin", restored / "inventory", a, profile=Profile.LOCAL)
         return ProtectionProof(
             profile=Profile.LOCAL,
             assignment=a.digest,

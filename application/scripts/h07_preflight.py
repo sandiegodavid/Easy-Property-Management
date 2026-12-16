@@ -48,7 +48,7 @@ def recovery(db, now, workspace=None):
         JOIN {prefix}recovery_points r ON r.point_id=b.last_point_id WHERE b.id=1""").fetchone()
     if not row:
         return {"current": False}
-    unchanged = workspace and row["protection_state"] == "unchanged"
+    unchanged = row["protection_state"] == "unchanged"
     checked = row["last_checked_at"] if unchanged else row["captured_at"]
     matches = not workspace or (
         row["workspace_id"] == workspace
@@ -57,17 +57,27 @@ def recovery(db, now, workspace=None):
             for key in ("business_revision", "files_generation", "source_generation")
         )
     )
+    sha = row["manifest_sha256"]
+    captured_at = row["captured_at"]
+    verified_at = row["verified_at"]
+    retain_until = row["retain_until"]
+    stored_bytes = row["stored_bytes"]
     current = bool(
         matches
         and (unchanged or row["protection_state"] == "healthy")
         and not row["consecutive_failures"]
         and row["dirty_since"] is None
         and row["state"] == "verified"
-        and row["stored_bytes"] > 0
-        and re.fullmatch("[0-9a-f]{64}", row["manifest_sha256"])
-        and row["captured_at"] <= row["verified_at"] <= now < row["retain_until"]
-        and checked
-        and row["captured_at"] <= checked <= now
+        and isinstance(stored_bytes, int)
+        and stored_bytes > 0
+        and isinstance(sha, str)
+        and re.fullmatch("[0-9a-f]{64}", sha)
+        and isinstance(captured_at, int)
+        and isinstance(verified_at, int)
+        and isinstance(retain_until, int)
+        and captured_at <= verified_at <= now < retain_until
+        and isinstance(checked, int)
+        and captured_at <= checked <= now
         and now - checked < MAX_AGE
     )
     return dict(

@@ -360,9 +360,7 @@ class _AdminLiteHandlers:
                 return JSONResponse(
                     result, status_code=201, headers={"Location": result["statusLocation"]}
                 )
-            if set(data).intersection(
-                {"environment", "profile", "automationMode", "deploymentId", "automaticInvite"}
-            ):
+            if set(data).intersection({"environment", "profile", "automationMode", "deploymentId"}):
                 raise AdminControlError(
                     "invalid_request", "Provisioning settings are server-managed.", status=422
                 )

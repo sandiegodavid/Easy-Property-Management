@@ -8,7 +8,7 @@ H02 delivers these tables in the complete main-Admin structural baseline. H04 re
 operation/audit/provisioning behavior and H05 owns workspace recovery reporting;
 creating the schema neither starts operations nor claims recovery protection.
 
-In this guide: [`operations` — H04 supported manual effects](#operations--h04-supported-manual-effects) · [`operation_events` — H04](#operation_events--h04) · [`admin_audit` — H03/H04](#admin_audit--h03h04) · [`operator_source_observations` — H04](#operator_source_observations--h04) · [`workspace_recovery_status` — H05](#workspace_recovery_status--h05)
+In this guide: [`operations` — H04 supported manual effects](#operations--h04-supported-manual-effects) · [`operation_events` — H04](#operation_events--h04) · [`admin_audit` — H03/H04](#admin_audit--h03h04) · [`operator_source_observations` — H04](#operator_source_observations--h04) · [`workspace_recovery_status` — H05](#workspace_recovery_status--h05) · [`provisioning_jobs`](#provisioning_jobs) · [`provisioning_receipts`](#provisioning_receipts) · [`invitation_outbox`](#invitation_outbox) · [`admission_attempts`](#admission_attempts)
 
 ### `operations` — H04 supported manual effects
 
@@ -242,7 +242,7 @@ Mutable fields include revision, state, sealed_payload, reserved_at (rolling bud
 - Jobs bind a pending provision operation, assignment revision, epoch, workspace and release on insert. Profile is `hosted` or `local_docker` throughout a store. Mode is `automatic`. No job means no automatic authority. States are pending (due time required), running (positive fence), waiting, needs_attention, succeeded and failed. Only the last two release the unique active slot. Revisions advance by one, fences never decrease and a new running owner needs a higher fence.
 - Stages are reserve, prepare, initialize, verify, protect, ready, protect_dispatch, send, claim and activate. Receipt insertion requires an unexpired running lease at the recorded time. The database checks ownership. The worker must separately verify external evidence.
 - `jobs_next_due_at` and `jobs_lease_until` use deployment, profile, state, timestamp and operation. `jobs_directory` uses deployment, state and operator. `jobs_operator` covers manual exclusions by operator and operation. `jobs_active` is partial and unique. Existing operation events retain operation/sequence order.
-- Outbox inserts require a successful job and matching invitation operator and epoch. States are pending, sending, accepted, uncertain, suppressed and failed. All three tables reject deletion and replacement. No implicit dispatch or job synthesis occurs.
+- Outbox inserts require a successful job and matching invitation operator and epoch. States are pending, sending, accepted, delivered, bounced, uncertain, suppressed and failed. All three tables reject deletion and replacement. No implicit dispatch or job synthesis occurs.
 
 ## H07.2 · Reviewed admission (development)
 

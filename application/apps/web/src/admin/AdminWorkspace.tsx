@@ -50,11 +50,18 @@ function ProvisioningStatus({
   status: AdminBootstrapResponse["provisioning"] | undefined;
 }) {
   if (!status) return null;
+  const local = status.environment === "local_docker";
   if (status.automationMode === "review")
     return (
-      <p role="status">{status.blockers.length ? status.blockers.join(" ") : "Ready for review"}</p>
+      <section aria-label="Provisioning status">
+        {local && (
+          <p>Test environment · No email leaves this machine · Backups stay on this device.</p>
+        )}
+        <p role="status">
+          {status.blockers.length ? status.blockers.join(" ") : "Ready for review"}
+        </p>
+      </section>
     );
-  const local = status.environment === "local_docker";
   return (
     <section aria-label="Provisioning prerequisites">
       {local && (

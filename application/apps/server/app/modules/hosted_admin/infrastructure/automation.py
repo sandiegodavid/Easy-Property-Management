@@ -154,6 +154,9 @@ def check_startup(connection: Connection, deployment: Deployment) -> None:
         raise ValueError("Provisioning store belongs to another deployment.")
 
 
+inventory_checks = _inventory
+
+
 @dataclass(frozen=True)
 class SetupChecks:
     installed: bool

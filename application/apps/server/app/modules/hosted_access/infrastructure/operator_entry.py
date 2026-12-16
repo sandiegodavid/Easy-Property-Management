@@ -548,7 +548,11 @@ def _live_binding(binding, engine):
                     {"live_epoch": int(live_epoch)},
                 ).first()
                 if has_restore_receipt is not None:
-                    return binding.model_copy(update={"access_epoch": int(live_epoch)})
+                    updates: dict[str, object] = {"access_epoch": int(live_epoch)}
+                    if meta and meta.subject and meta.claim_assignment_revision:
+                        updates["subject"] = meta.subject
+                        updates["assignment_revision"] = meta.claim_assignment_revision
+                    return binding.model_copy(update=updates)
         return binding
 
     return current_binding

@@ -214,6 +214,11 @@ def _audit(connection: Connection, entry: _AuditEntry) -> None:
     )
 
 
+AuditEntry = _AuditEntry
+AssignmentContext = _AssignmentContext
+record_audit = _audit
+
+
 def _event(connection: Connection, entry: _EventEntry) -> None:
     connection.execute(
         text(
@@ -414,6 +419,17 @@ class AdminControlService:
                 },
             )
         return audit_id
+
+    def verify_actor(
+        self, connection: Connection, actor: AdminAuthority, *, now: int, sensitive: bool
+    ):
+        return self._verify_actor(connection, actor, now=now, sensitive=sensitive)
+
+    def validate_create_inputs(self, connection: Connection, payload: CreateAssignment) -> str:
+        return self._validate_create_inputs(connection, payload)
+
+    def persist_assignment(self, connection: Connection, ctx: _AssignmentContext) -> None:
+        return self._persist_assignment(connection, ctx)
 
     def _verify_actor(
         self, connection: Connection, actor: AdminAuthority, *, now: int, sensitive: bool

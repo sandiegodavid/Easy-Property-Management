@@ -5,7 +5,7 @@ from http import HTTPStatus
 from http.client import HTTPConnection
 from http.cookies import SimpleCookie
 from pathlib import Path
-import re
+from common import is_valid_container_name, is_valid_local_host
 import json
 
 from app.modules.host_agent.infrastructure.docker_engine import UnixConnection
@@ -105,7 +105,7 @@ def route(handler, root):
     origin = handler.headers.get_all("Origin", [])
     if (
         handler.headers.get_all("Host") != [host]
-        or not re.fullmatch(r"[a-z0-9-]{1,63}\.localhost:18803", host)
+        or not is_valid_local_host(host)
         or any(k.lower() in DENIED or k.lower().startswith("x-forwarded-") for k in handler.headers)
         or (origin or handler.command != "GET")
         and origin != ["http://" + host]
@@ -119,7 +119,7 @@ def route(handler, root):
     if not path.is_file():
         return handler.send_error(404)
     name = path.read_text()
-    if not re.fullmatch("epm-[0-9a-f-]{36}", name):
+    if not is_valid_container_name(name):
         raise ValueError
     if handler.path in ACTIONS:
         return auth(handler, host)

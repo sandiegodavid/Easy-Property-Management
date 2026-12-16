@@ -11,7 +11,7 @@ from app.modules.hosted_admin.infrastructure.provision_worker import (
     OWNED,
     LABELS,
     record,
-    _transition,
+    transition,
 )
 from app.platform.hosted_contracts.values import Contract, CanonicalId, Revision, Explanation
 from app.platform.sqlite_engine import immediate_transaction
@@ -102,17 +102,15 @@ def enqueue(control, actor, op, kind, data):
     who = "admin:" + actor.principal_id
     with immediate_transaction(control.engine) as db:
         now = control.clock()
-        control._verify_actor(db, actor, now=now, sensitive=True)
+        control.verify_actor(db, actor, now=now, sensitive=True)
         if _check_previous(db, key, who, digest):
             return
         params = dict(
             op=op,
             profile=scope.profile.value,
             deployment=scope.deployment_id,
-            principal=actor.principal_id,
         )
-        query = OWNED + " AND a.principal_id=:principal"
-        row = db.execute(text(query + " AND j.operation_id=:op"), params).mappings().first()
+        row = db.execute(text(OWNED + " AND j.operation_id=:op"), params).mappings().first()
         if _allowed(row) != kind or row.revision != action.expectedRevision:
             raise AdminConflictError("progress_changed", "Refresh progress before trying again.")
         db.execute(
@@ -120,7 +118,7 @@ def enqueue(control, actor, op, kind, data):
             revision=revision+1,attempt=0,last_reason=:kind WHERE operation_id=:op"""),
             dict(now=now, kind=kind, op=op),
         )
-        values = _transition(
+        values = transition(
             row,
             now,
             kind + "_requested",

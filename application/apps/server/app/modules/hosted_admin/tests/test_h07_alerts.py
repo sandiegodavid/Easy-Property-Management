@@ -1,0 +1,81 @@
+"""Focused tests for H07 alerting, deduplication, recovery notices, metrics, and Ready upsert."""
+
+import pytest
+from sqlalchemy import text
+
+from app.modules.hosted_admin.infrastructure.h07_alerts import H07AlertTracker
+from app.modules.hosted_admin.tests.test_admin_control import DEPLOYMENT_ID, env as env
+from app.modules.hosted_admin.tests.test_provision_worker import protection_job
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+pytestmark = pytest.mark.parametrize("env", ["epm.local"], indirect=True)
+
+
+def test_provision_ready_upserts_existing_observations_and_recovery(env):
+    w, j, r = protection_job(env)
+    key = X25519PrivateKey.generate()
+    w.sender_key = key.public_key()
+    with w.engine.begin() as db:
+        db.execute(
+            text("""INSERT INTO operator_source_observations(
+                operator_id,workspace_id,access_epoch,effective_enabled,usage_bytes,usable_bytes,
+                source_revision,observed_at,checked_at,freshness_state,revision
+            ) VALUES(:op,:ws,1,0,10,100,1,1,1,'stale',1)"""),
+            dict(op=j.row.operator_id, ws=j.row.workspace_id),
+        )
+        db.execute(
+            text("""INSERT INTO workspace_recovery_status(
+                operator_id,workspace_id,source_epoch,source_revision,latest_point_ref,
+                captured_at,verified_at,checked_at,observed_at,dirty_since,protection_state,revision
+            ) VALUES(:op,:ws,1,1,'old',1,1,1,1,1,'unknown',1)"""),
+            dict(op=j.row.operator_id, ws=j.row.workspace_id),
+        )
+    assert w.publish(j, r)
+    with w.engine.connect() as db:
+        obs = db.execute(
+            text(
+                "SELECT freshness_state, revision FROM operator_source_observations "
+                "WHERE operator_id=:op"
+            ),
+            dict(op=j.row.operator_id),
+        ).one()
+        rec = db.execute(
+            text(
+                "SELECT protection_state, dirty_since, revision FROM workspace_recovery_status "
+                "WHERE operator_id=:op"
+            ),
+            dict(op=j.row.operator_id),
+        ).one()
+    assert obs.freshness_state == "known" and obs.revision == 2
+    assert rec.protection_state == "healthy" and rec.dirty_since is None and rec.revision == 2
+
+
+def test_h07_alert_tracker_deduplicates_and_emits_recovery_and_metrics(env):
+    w, j, r = protection_job(env)
+    key = X25519PrivateKey.generate()
+    w.sender_key = key.public_key()
+    tracker = H07AlertTracker()
+
+    # Stale worker lease triggers alert once and deduplicates on repeat evaluation.
+    first = tracker.evaluate(
+        w.engine, deployment_id=DEPLOYMENT_ID, profile="local_docker", now=w.clock() + 1_000_000
+    )
+    assert len(first.new_alerts) == 1
+    assert first.new_alerts[0].kind == "stale_worker"
+    second = tracker.evaluate(
+        w.engine, deployment_id=DEPLOYMENT_ID, profile="local_docker", now=w.clock() + 1_000_000
+    )
+    assert second.new_alerts == ()
+    assert len(second.active) == 1
+
+    # Publishing Ready clears the alert, emits a recovery notice, and reports readiness vs claim timing.
+    assert w.publish(j, r)
+    third = tracker.evaluate(
+        w.engine, deployment_id=DEPLOYMENT_ID, profile="local_docker", now=w.clock() + 5_000
+    )
+    assert third.active == ()
+    assert len(third.recovered) == 1
+    assert third.recovered[0].previous_kind == "stale_worker"
+    assert len(third.metrics) == 1
+    assert third.metrics[0].time_to_readiness_ms is not None
+    assert third.metrics[0].time_waiting_for_claim_ms == 5_000

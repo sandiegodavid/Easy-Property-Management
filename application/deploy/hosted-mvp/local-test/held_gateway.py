@@ -1,6 +1,7 @@
 """Loopback denial gateway. Private Unix probes never forward arbitrary paths."""
 
 from assigned_gateway import route
+from common import is_valid_container_name, is_valid_local_host
 from http import HTTPStatus
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -54,30 +55,41 @@ class Gateway(BaseHTTPRequestHandler):
         pass
 
     def forward_claim(self, host):
-        if not re.fullmatch(r"[a-z0-9-]{1,63}\.localhost:18803", host):
-            raise ValueError
-        name = (ROOT / host.split(".")[0]).read_text()
-        size = int(self.headers["Content-Length"])
-        if not re.fullmatch("epm-[0-9a-f-]{36}", name) or not 0 < size <= MAX_COMMAND:
-            raise ValueError
-        conn = HTTPConnection(name, 8000, timeout=16)
         try:
-            conn.request(
-                "POST", "/internal/claim", body=self.rfile.read(size), headers={"Host": host}
-            )
-            response = conn.getresponse()
-            self.send_response(response.status)
-            self.end_headers()
-            self.wfile.write(response.read(4096))
-        finally:
-            conn.close()
+            if not is_valid_local_host(host):
+                raise ValueError
+            name = (ROOT / host.split(".")[0]).read_text()
+            size = int(self.headers["Content-Length"])
+            if not is_valid_container_name(name) or not 0 < size <= MAX_COMMAND:
+                raise ValueError
+            conn = HTTPConnection(name, 8000, timeout=16)
+            try:
+                conn.request(
+                    "POST", "/internal/claim", body=self.rfile.read(size), headers={"Host": host}
+                )
+                response = conn.getresponse()
+                self.send_response(response.status)
+                self.end_headers()
+                self.wfile.write(response.read(4096))
+            finally:
+                conn.close()
+        except ValueError, KeyError, TypeError, FileNotFoundError:
+            self.send_error(403)
+        except OSError:
+            self.send_error(503)
 
     def do_POST(self):
-        if isinstance(self.server, UnixStreamServer) and self.path == "/claim":
-            return self.forward_claim(self.headers.get("Host", ""))
+        if isinstance(self.server, UnixStreamServer):
+            if self.path == "/claim":
+                return self.forward_claim(self.headers.get("Host", ""))
+            self.send_error(403)
+            return
         return self.browser()
 
     def browser(self):
+        if isinstance(self.server, UnixStreamServer):
+            self.send_error(403)
+            return
         try:
             return route(self, ROOT)
         except ValueError, TypeError, KeyError:
@@ -98,17 +110,17 @@ class Gateway(BaseHTTPRequestHandler):
             self.headers.get_all("Host") != [host]
             or origin
             and origin != ["http://" + host]
-            or not re.fullmatch(r"[a-z0-9-]{1,63}\.localhost:18803", host)
+            or not is_valid_local_host(host)
         ):
             self.send_error(403)
             return
-        route = ROOT / host.split(".")[0]
-        if not route.is_file():
+        route_file = ROOT / host.split(".")[0]
+        if not route_file.is_file():
             self.send_error(404)
             return
-        name = route.read_text()
+        name = route_file.read_text()
         try:
-            if not re.fullmatch("epm-[0-9a-f-]{36}", name):
+            if not is_valid_container_name(name):
                 raise ValueError
             digest = check(name, host, self.path)
         except OSError, ValueError:

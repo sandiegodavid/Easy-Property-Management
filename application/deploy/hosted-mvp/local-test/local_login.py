@@ -4,7 +4,6 @@ from hashlib import sha256
 from hmac import digest, compare_digest
 from secrets import token_bytes, token_urlsafe
 import json
-import re
 
 from sqlalchemy import text
 from app.modules.hosted_access.infrastructure.automatic_claim import (
@@ -13,6 +12,7 @@ from app.modules.hosted_access.infrastructure.automatic_claim import (
     authorized,
 )
 from app.modules.hosted_admin.infrastructure.invitation_delivery import latest
+from common import is_valid_local_host
 from local_claim import LocalSource, probe, test_subject
 
 LOGIN = "login.localhost:18803"
@@ -75,7 +75,7 @@ class Login:
         return row, data
 
     def lookup(self, host):
-        if not re.fullmatch(r"[a-z0-9-]{1,63}\.localhost:18803", host):
+        if not is_valid_local_host(host):
             raise ValueError
         with self.worker.engine.connect() as db:
             op = db.scalar(

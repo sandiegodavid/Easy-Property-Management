@@ -1,7 +1,7 @@
 """H07 pre-claim operations on the existing native host agent, never manual completion."""
 
 from dataclasses import dataclass
-from uuid import uuid5, NAMESPACE_URL
+from app.modules.host_agent.infrastructure.manual_provision import initial_binding_id
 from typing import Protocol
 
 from app.modules.host_agent.application.auth_routes import ApplyAuthRoutes
@@ -109,7 +109,7 @@ class HostedRuntime:
         self.authority = authority
         self.parent = parent
         self.plan = plan
-        self.binding = str(uuid5(NAMESPACE_URL, f"binding:{parent.scope.operator_id}:1"))
+        self.binding = initial_binding_id(parent.scope.operator_id)
 
     @classmethod
     def bind(cls, owners, controller, effect):

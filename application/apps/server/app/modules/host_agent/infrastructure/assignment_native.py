@@ -27,6 +27,8 @@ from app.modules.host_agent.infrastructure.stop_registry import StopRegistry
 from app.modules.hosted_admin.infrastructure.provision_worker import Disagreement, Uncertain
 from app.platform.hosted_contracts.semantic import semantic_hash
 
+DISAGREEMENT_EXIT = 2
+
 
 @dataclass(frozen=True)
 class NativeWorkspace:
@@ -58,6 +60,8 @@ class NativeWorkspace:
             extra_groups=[],
             env={"PATH": os.defpath, "TMPDIR": str(roots[2]), "HOME": str(roots[2])},
         )
+        if result.returncode == DISAGREEMENT_EXIT:
+            raise Disagreement()
         if result.returncode:
             raise Uncertain()
         if result.stdout.strip() == "absent" and not create:
@@ -172,8 +176,7 @@ class NativeProjection:
             or row["operator_id"] != a.operator_id
         ):
             raise Disagreement()
-        sources._running(row, a.access_epoch)
-        sources._source_socket(row, actual)
+        sources.verify_held_source(row, actual, a.access_epoch)
         container = sources.engine.inspect(row["container_ref"])
         if not container or container["State"].get("Health", {}).get("Status") != "healthy":
             raise Uncertain()
@@ -202,4 +205,7 @@ class NativeProjection:
 
 
 if __name__ == "__main__":
-    print(initialize(json.load(sys.stdin)))
+    try:
+        print(initialize(json.load(sys.stdin)))
+    except Disagreement, ValueError:
+        sys.exit(DISAGREEMENT_EXIT)

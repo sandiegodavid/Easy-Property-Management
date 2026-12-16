@@ -26,6 +26,32 @@ def unseal(key, row, *, payload=None):
     return token.decode()
 
 
+class PermanentDeliveryError(Exception):
+    """Deterministic provider rejection (non-retryable 4xx)."""
+
+
+_TERMINAL_EVENTS = {
+    "email.delivered": "delivered",
+    "email.bounced": "bounced",
+    "email.complained": "bounced",
+    "email.failed": "failed",
+}
+
+
+def _matches_signature(secret, signed, header_value):
+    signature = digest(secret, signed, "sha256")
+    for entry in header_value.split():
+        if not entry.startswith("v1,"):
+            continue
+        try:
+            candidate = b64decode(entry[3:], validate=True)
+        except ValueError:
+            continue
+        if compare_digest(signature, candidate):
+            return True
+    return False
+
+
 class Resend:
     profile = "hosted"
 
@@ -52,31 +78,32 @@ class Resend:
         result = self.transport.post(
             "/emails", headers={"Idempotency-Key": row.provider_key}, json=body, timeout=10
         )
+        status_code = getattr(result, "status_code", 200)
+        if 400 <= status_code < 500 and status_code not in (408, 429):
+            raise PermanentDeliveryError(f"Provider rejected request ({status_code})")
         result.raise_for_status()
         return "accepted", result.json()["id"]
 
     def callback(self, headers, body, now):
-        stamp = headers["svix-timestamp"]
-        identifier = headers["svix-id"]
+        lowered = {k.lower(): v for k, v in headers.items()}
+        try:
+            stamp = lowered["svix-timestamp"]
+            identifier = lowered["svix-id"]
+            sig_header = lowered["svix-signature"]
+            stamp_int = int(stamp)
+        except (KeyError, ValueError) as exc:
+            raise ValueError("Invalid notification") from exc
         signed = f"{identifier}.{stamp}.".encode() + body
-        signature = digest(self.secret, signed, "sha256")
         if (
             len(body) > 65536
-            or abs(now // 1000 - int(stamp)) > 300
-            or not any(
-                compare_digest(signature, b64decode(v[3:], validate=True))
-                for v in headers["svix-signature"].split()
-                if v.startswith("v1,")
-            )
+            or abs(now // 1000 - stamp_int) > 300
+            or not _matches_signature(self.secret, signed, sig_header)
         ):
             raise ValueError("Invalid notification")
         event = json.loads(body)
-        status = {
-            "email.delivered": "delivered",
-            "email.bounced": "bounced",
-            "email.complained": "bounced",
-            "email.failed": "failed",
-        }[event["type"]]
+        status = _TERMINAL_EVENTS.get(event.get("type"))
+        if status is None:
+            return None
         return (
             event["data"]["tags"]["dispatch"],
             event["data"]["email_id"],

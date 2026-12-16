@@ -36,13 +36,13 @@ INBOX = Path("/inbox")
 def handoff(control, actor, operator, data):
     now = control.clock()
     with control.engine.connect() as db:
-        control._verify_actor(db, actor, now=now, sensitive=True)
+        control.verify_actor(db, actor, now=now, sensitive=True)
         op = db.scalar(
             text("""SELECT j.operation_id FROM provisioning_jobs j
           JOIN admission_attempts a USING(operation_id)
           WHERE j.operator_id=:operator AND j.deployment_id=:deployment
-          AND a.principal_id=:principal AND j.state='succeeded'"""),
-            dict(operator=operator, deployment=actor.deployment_id, principal=actor.principal_id),
+          AND a.state='committed' AND j.state='succeeded'"""),
+            dict(operator=operator, deployment=actor.deployment_id),
         )
         row = latest(db, op)
         if (

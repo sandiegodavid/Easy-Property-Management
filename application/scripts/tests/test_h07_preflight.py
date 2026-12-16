@@ -105,6 +105,36 @@ def test_recovery_unchanged_requires_recent_observation_and_matching_source():
         point[key] = old
 
 
+def test_control_recovery_unchanged_and_null_columns():
+    now = probe["MAX_AGE"] * 2
+    point = dict(
+        protection_state="unchanged",
+        captured_at=1,
+        verified_at=2,
+        retain_until=now + 100,
+        last_checked_at=now - 1,
+        stored_bytes=1,
+        manifest_sha256="a" * 64,
+        state="verified",
+        consecutive_failures=0,
+        dirty_since=None,
+    )
+
+    class Query:
+        def execute(self, query):
+            return self
+
+        def fetchone(self):
+            return point
+
+    assert probe["recovery"](Query(), now, workspace=None)["current"]
+    for key in ("manifest_sha256", "verified_at", "captured_at", "retain_until", "stored_bytes"):
+        old = point[key]
+        point[key] = None
+        assert not probe["recovery"](Query(), now, workspace=None)["current"]
+        point[key] = old
+
+
 @pytest.mark.parametrize(
     "age,cpu,expected",
     [(1, 2000, True), (300000, 2000, False), (-1, 2000, False), (1, 4000, False)],

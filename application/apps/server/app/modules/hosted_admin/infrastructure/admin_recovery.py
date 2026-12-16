@@ -1276,6 +1276,12 @@ class AdminControlRecoveryService:
         target_dir.mkdir(mode=0o700, parents=False)
         return target_dir
 
+    def restore_control_files(self, manifest_ref, manifest_sha, point_id, target_dir):
+        return self._restore_control_files(manifest_ref, manifest_sha, point_id, target_dir)
+
+    def verify_staged_databases(self, restored_admin_db, restored_inv_db):
+        return self._verify_staged_databases(restored_admin_db, restored_inv_db)
+
     def _restore_control_files(self, manifest_ref, manifest_sha, point_id, target_dir):
         self.backup_engine.restore_point(
             manifest_ref=object_key_for_manifest_ref(manifest_ref),

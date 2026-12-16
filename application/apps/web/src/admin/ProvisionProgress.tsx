@@ -41,7 +41,7 @@ export function ProvisionProgress({ id, csrf }: { id: string; csrf?: string }) {
     let closed = false,
       sequence = 0,
       delay = 3000,
-      revision = 0,
+      signature = "",
       terminal = false;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -51,8 +51,15 @@ export function ProvisionProgress({ id, csrf }: { id: string; csrf?: string }) {
       try {
         const { progress } = await adminFetch<{ progress: Progress }>(url);
         if (closed || sequence !== request) return;
-        delay = revision === progress.revision ? Math.min(delay * 2, 30000) : 3000;
-        revision = progress.revision;
+        const nextSignature = [
+          progress.revision,
+          progress.delivery?.generation ?? "",
+          progress.delivery?.revision ?? "",
+          progress.delivery?.status ?? "",
+          progress.delivery?.claim ?? "",
+        ].join(":");
+        delay = signature === nextSignature ? Math.min(delay * 2, 30000) : 3000;
+        signature = nextSignature;
         setData(progress);
         setObserved(Date.now());
         setStale(false);

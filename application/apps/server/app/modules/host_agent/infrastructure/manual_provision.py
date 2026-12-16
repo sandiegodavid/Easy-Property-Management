@@ -192,6 +192,19 @@ class ManualProvisioner:
             observed_usage_bytes=usage_snap.used_bytes,
         )
 
+    def prepare(self, operation_id: str):
+        intent = self.admission.load_provision_intent(operation_id)
+        paths = self.paths_for(intent)
+        usage_snap = self._prepare_and_seed(intent, paths)
+        return intent, paths, usage_snap
+
+    def finalize(
+        self, operation_id: str, intent: ProvisioningIntent, observation_ref: str, usage_snap
+    ) -> ProvisionOutcome:
+        if not isinstance(observation_ref, str) or not observation_ref.strip():
+            raise ValueError("External observation receipt is required to publish readiness.")
+        return self._finalize_succeeded(operation_id, intent, observation_ref, usage_snap)
+
     def provision(self, operation_id: str) -> ProvisionOutcome:
         intent = self.admission.load_provision_intent(operation_id)
         if intent.operation_state == "succeeded":
@@ -207,11 +220,23 @@ class ManualProvisioner:
         external_effects_started = False
         try:
             usage_snap = self._prepare_and_seed(intent, paths)
-            observation_ref = f"provision-receipt:{operation_id}"
-            if self.host_effect_hook is not None:
-                external_effects_started = True
-                self.host_effect_hook("apply_auth_routes", intent, paths)
-                observation_ref = self.host_effect_hook("start_container", intent, paths)
+            if self.host_effect_hook is None:
+                self.admission.mark_needs_attention(
+                    operation_id,
+                    error_code="missing_host_effect_hook",
+                    summary="External host verification hook is required before publishing readiness.",
+                )
+                return ProvisionOutcome(
+                    operation_id=operation_id,
+                    operator_id=intent.operator_id,
+                    state="needs_attention",
+                    error_code="missing_host_effect_hook",
+                )
+            external_effects_started = True
+            self.host_effect_hook("apply_auth_routes", intent, paths)
+            observation_ref = self.host_effect_hook("start_container", intent, paths)
+            if not isinstance(observation_ref, str) or not observation_ref.strip():
+                raise ValueError("Missing external host observation receipt.")
         except SeedBundleError as error:
             self.admission.mark_needs_attention(
                 operation_id, error_code=error.code, summary=str(error)
@@ -235,11 +260,15 @@ class ManualProvisioner:
                 state="unknown" if external_effects_started else "needs_attention",
                 error_code="provision_failed",
             )
-        return self._finalize_succeeded(operation_id, intent, observation_ref, usage_snap)
+        return self.finalize(operation_id, intent, observation_ref, usage_snap)
+
+
+def initial_binding_id(operator_id: str) -> str:
+    return str(uuid5(NAMESPACE_URL, f"binding:{operator_id}:1"))
 
 
 def initialize_disabled(access_engine, intent, clock) -> None:
-    binding_id = str(uuid5(NAMESPACE_URL, f"binding:{intent.operator_id}:1"))
+    binding_id = initial_binding_id(intent.operator_id)
     origin_id = str(uuid5(NAMESPACE_URL, f"origin:{intent.operator_id}:1"))
     scope = WorkspaceScope(operator_id=intent.operator_id, workspace_id=intent.workspace_id)
     binding = IdentityBinding(

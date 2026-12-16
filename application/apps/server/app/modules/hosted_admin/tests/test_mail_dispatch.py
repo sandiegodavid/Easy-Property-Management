@@ -188,10 +188,154 @@ def test_restore_requires_complete_journal(env, tmp_path, monkeypatch):
     empty = Journal(LocalDirectoryObjectStore(tmp_path / "empty"), DEPLOYMENT_ID)
     with pytest.raises(ValueError, match="Incomplete"):
         empty.reconcile(w.engine)
+    # Crash window 2: row still 'sending' while journal has matching outcome -> adopts cleanly.
     with w.engine.begin() as db:
-        db.execute(text("UPDATE invitation_outbox SET state='sending'"))
+        db.execute(text("UPDATE invitation_outbox SET state='sending', provider_id=NULL"))
+    w.journal.reconcile(w.engine, clock=w.clock)
+    assert read().state == "delivered"
+    # Conflicting provider_id still fails loudly for review.
+    with w.engine.begin() as db:
+        db.execute(text("UPDATE invitation_outbox SET provider_id='conflicting-id'"))
     with pytest.raises(ValueError, match="outcome"):
         w.journal.reconcile(w.engine)
+
+
+def test_crash_window_before_intent_reconciles_cleanly(env, tmp_path, monkeypatch):
+    w, read = setup(env, tmp_path, monkeypatch)
+    row = read()
+    with w.engine.begin() as db:
+        db.execute(
+            text(
+                "UPDATE invitation_outbox SET state='sending', reserved_at=:now, "
+                "checkpoint_ref='pt-1', provider_id=NULL WHERE invitation_id=:id"
+            ),
+            dict(now=w.clock(), id=row.invitation),
+        )
+    w.journal.reconcile(w.engine, clock=w.clock)
+    assert w.once()
+    assert read().state == "delivered"
+
+
+def test_epmdemo_projection_blocks_dispatch(env, tmp_path, monkeypatch):
+    w, read = setup(env, tmp_path, monkeypatch)
+    with w.engine.begin() as db:
+        db.execute(
+            text(
+                "UPDATE control_meta SET public_base_domain='epmdemo.xyz', "
+                "login_origin='https://login.epmdemo.xyz' WHERE id=1"
+            )
+        )
+    assert not read().eligible
+    assert not w.once()
+    assert read().reserved_at is None
+
+
+def test_unseal_error_fails_loudly(env, tmp_path, monkeypatch):
+    w, read = setup(env, tmp_path, monkeypatch)
+    w.key = X25519PrivateKey.generate()
+    with pytest.raises(Exception):
+        w.once()
+    assert read().state == "sending"
+
+
+def test_4xx_provider_rejection_marks_failed(env, tmp_path, monkeypatch):
+    w2, read2 = setup(env, tmp_path, monkeypatch)
+    w2.provider = Resend(
+        SimpleNamespace(
+            post=lambda path, **kw: SimpleNamespace(
+                status_code=422,
+                raise_for_status=lambda: (_ for _ in ()).throw(RuntimeError("422")),
+                json=lambda: {},
+            )
+        ),
+        "sender@example.invalid",
+        b64encode(b"test-secret-123456789").decode(),
+    )
+    w2.provider.profile = "local_docker"
+    assert w2.once()
+    assert read2().state == "failed"
+
+
+def test_resend_callback_handles_case_multisig_and_non_terminal(env, tmp_path, monkeypatch):
+    w, read = setup(env, tmp_path, monkeypatch)
+    secret = b"test-secret-123456789"
+    w.provider = Resend(
+        SimpleNamespace(
+            post=lambda path, **kw: SimpleNamespace(
+                status_code=200, raise_for_status=lambda: None, json=lambda: dict(id="msg-1")
+            )
+        ),
+        "sender@example.invalid",
+        b64encode(secret).decode(),
+    )
+    w.provider.profile = "local_docker"
+    assert w.once()
+    stamp = str(w.clock() // 1000)
+
+    def signed_headers(event_id, payload):
+        sig = b64encode(
+            hmac.digest(secret, f"{event_id}.{stamp}.".encode() + payload, "sha256")
+        ).decode()
+        return {
+            "Svix-Timestamp": stamp,
+            "Svix-Id": event_id,
+            "Svix-Signature": f"v1,!!!not-base64!!! v1,{sig}",
+        }
+
+    # Non-terminal event is ignored cleanly.
+    opened = json.dumps(
+        dict(
+            type="email.opened",
+            data=dict(email_id="msg-1", tags=dict(dispatch=read().provider_key)),
+        )
+    ).encode()
+    w.callback(signed_headers("ev-open", opened), opened)
+    assert read().state == "accepted"
+
+    # Unknown dispatch key raises ValueError instead of NoResultFound.
+    unknown = json.dumps(
+        dict(type="email.delivered", data=dict(email_id="msg-1", tags=dict(dispatch="missing-key")))
+    ).encode()
+    with pytest.raises(ValueError, match="Unknown provider receipt"):
+        w.callback(signed_headers("ev-unk", unknown), unknown)
+
+
+def test_reissue_audit_idempotency_conflict_and_rate_limit(env, tmp_path, monkeypatch):
+    from app.modules.hosted_admin.application.errors import AdminControlError
+
+    w, read = setup(env, tmp_path, monkeypatch)
+    assert w.once()
+    row = read()
+    control = env["service"]
+    key = str(uuid4())
+    reissue(control, actor(), row.operator, dict(expectedRevision=row.rev, idempotencyKey=key))
+    # Reusing the same idempotencyKey with a different expectedRevision raises conflict.
+    with pytest.raises(AdminConflictError):
+        reissue(
+            control, actor(), row.operator, dict(expectedRevision=row.rev + 1, idempotencyKey=key)
+        )
+    # Audit records admin:<principal_id> and new generation (2).
+    with w.engine.connect() as db:
+        audit_row = db.execute(
+            text(
+                "SELECT actor_ref, safe_facts_json FROM admin_audit "
+                "WHERE action='invitation_reissued' ORDER BY recorded_at DESC LIMIT 1"
+            )
+        ).first()
+    assert audit_row.actor_ref == f"admin:{actor().principal_id}"
+    assert json.loads(audit_row.safe_facts_json)["generation"] == 2
+    # Rate limit returns HTTP 429.
+    w.budget = 2
+    assert w.once()
+    row2 = read()
+    with pytest.raises(AdminControlError) as exc_info:
+        reissue(
+            control,
+            actor(),
+            row2.operator,
+            dict(expectedRevision=row2.rev, idempotencyKey=str(uuid4())),
+        )
+    assert exc_info.value.status == 429
 
 
 def test_reissue_requires_recent_authority_and_rolls_back(env, tmp_path, monkeypatch):
@@ -209,7 +353,7 @@ def test_reissue_requires_recent_authority_and_rolls_back(env, tmp_path, monkeyp
     def fail(*args):
         raise RuntimeError("unavailable")
 
-    monkeypatch.setattr(invitation_delivery, "_queue", fail)
+    monkeypatch.setattr(invitation_delivery, "queue_invitation", fail)
     with pytest.raises(RuntimeError, match="unavailable"):
         reissue(control, actor(), original.operator, data)
     assert read() == original

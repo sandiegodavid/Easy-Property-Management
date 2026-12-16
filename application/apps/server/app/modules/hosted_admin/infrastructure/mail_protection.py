@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from app.modules.hosted_admin.infrastructure.invitation_delivery import MAIL
-from app.modules.host_agent.infrastructure.assignment_recovery import capture, _point
+from app.modules.host_agent.infrastructure.assignment_recovery import capture, latest_point
 
 
 def covers(path, row):
@@ -45,7 +45,9 @@ class HostedMailProtection:
 
     def ready(self, row):
         return (
-            self.projections.identity_revision(row) == row.rev
+            row.profile == "hosted"
+            and row.origin == f"https://{row.slug}.stedana.com"
+            and self.projections.identity_revision(row) == row.rev
             and self.projections.source_revision(row) == row.rev
             and self.projections.recovery_current(row)
         )
@@ -54,14 +56,14 @@ class HostedMailProtection:
         svc = self.service
         if row.deployment != svc.deployment_id or row.profile != "hosted":
             return None
-        point = _point(svc.admin_recovery_engine, True)
+        point = latest_point(svc.admin_recovery_engine, True)
         if not point or not self._covers(point, row):
             capture(
                 SimpleNamespace(deployment_id=row.deployment, operation_id=row.invitation),
                 svc,
                 control=True,
             )
-            point = _point(svc.admin_recovery_engine, True)
+            point = latest_point(svc.admin_recovery_engine, True)
             if not point or not self._covers(point, row):
                 return None
         return point.point_id
@@ -71,8 +73,8 @@ class HostedMailProtection:
         if point.retain_until <= svc.clock():
             return False
         with TemporaryDirectory(dir=svc.scratch_root) as tmp:
-            files = svc._restore_control_files(
+            files = svc.restore_control_files(
                 point.manifest_ref, point.manifest_sha256, point.point_id, Path(tmp)
             )
-            svc._verify_staged_databases(*files)
+            svc.verify_staged_databases(*files)
             return covers(files[0], row)
