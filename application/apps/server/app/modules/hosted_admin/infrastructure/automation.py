@@ -2,8 +2,10 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
+import re
 from typing import Literal, Protocol
 
+from pydantic import field_validator
 from sqlalchemy import Connection, text
 
 from app.modules.host_agent.application.capacity import Commitment, Resources, plan_reservation
@@ -29,13 +31,28 @@ PROFILE_DOMAINS: dict[Profile, str] = {
 }
 
 
+DOMAIN_PATTERN = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+
+
 class Deployment(Contract):
     profile: Profile
     deployment_id: CanonicalId
+    custom_domain: str | None = None
+
+    @field_validator("custom_domain")
+    @classmethod
+    def _validate_custom_domain(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not DOMAIN_PATTERN.fullmatch(value):
+            raise ValueError("Custom domain must be a valid lowercase DNS hostname.")
+        return value
 
     @property
     def domain(self):
-        return PROFILE_DOMAINS[self.profile]
+        return self.custom_domain or PROFILE_DOMAINS[self.profile]
 
 
 class Effect(Contract):

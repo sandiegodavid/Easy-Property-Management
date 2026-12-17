@@ -216,14 +216,18 @@ def _start_container(
         "-ec",
         OPERATOR_ENTRY_CMD,
     )
-    run(
-        "/opt/epm/python/bin/python3",
-        "-B",
-        "/opt/epm/pilot0/operator_backup_runner.py",
-        "--slug",
-        slug,
-        "--register-service",
-    )
+    try:
+        run(
+            "/opt/epm/python/bin/python3",
+            "-B",
+            "/opt/epm/pilot0/operator_backup_runner.py",
+            "--slug",
+            slug,
+            "--register-service",
+        )
+    except BaseException:
+        subprocess.run(["docker", "rm", "-f", ctr_name], capture_output=True, check=False)
+        raise
     return ctr_name, ctr_id
 
 

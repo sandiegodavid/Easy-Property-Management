@@ -501,3 +501,74 @@ def test_review_http(composition):
             browser.post(location + "/reconcile", json=action, headers=headers).status_code == 202
         )
     assert browser.get(location).json()["progress"]["action"] is None
+
+
+def test_deployment_custom_domain_validation_and_admin_entry_loader(tmp_path):
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from pydantic import ValidationError
+
+    from app.modules.hosted_access.infrastructure.admin_entry import (
+        AdminDeployment,
+        _load_provisioning_config,
+    )
+
+    dep_id = "905d8ac7-5ee2-4dbe-b848-d94894f7d25b"
+    assert Deployment(profile=Profile.HOSTED, deployment_id=dep_id).domain == "stedana.com"
+    candidate = Deployment(
+        profile=Profile.HOSTED, deployment_id=dep_id, custom_domain="epmdemo.xyz"
+    )
+    assert candidate.domain == "epmdemo.xyz"
+    for bad in ("https://epmdemo.xyz", "EPMDEMO.XYZ", "epmdemo.xyz/path", "localhost"):
+        with pytest.raises(ValidationError):
+            Deployment(profile=Profile.HOSTED, deployment_id=dep_id, custom_domain=bad)
+
+    qual_path = tmp_path / "qualification.json"
+    qual = Qualification(
+        deployment=candidate,
+        host_id=dep_id,
+        valid_until=9_999_999_999_999,
+        revision=1,
+        releases=(
+            InstalledRelease(
+                release_id="2848c333-3413-46cb-a43b-32900d0ec0da",
+                digest="6" * 64,
+            ),
+        ),
+        eligible_emails=("demoa.epm@gmail.com",),
+        route_slots=4,
+        worker_verified=True,
+        recovery_verified=True,
+        delivery_verified=True,
+        routes_verified=True,
+        rollout_verified=True,
+    )
+    qual_path.write_text(qual.model_dump_json(), encoding="utf-8")
+    qual_path.chmod(0o600)
+
+    pub_path = tmp_path / "sender-public"
+    pub_bytes = (
+        X25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    )
+    pub_path.write_bytes(pub_bytes)
+    pub_path.chmod(0o600)
+
+    cfg = AdminDeployment(
+        database=tmp_path / "admin.sqlite",
+        writer_lock=tmp_path / "writer.lock",
+        setup=tmp_path / "setup.json",
+        provider_configuration=tmp_path / "provider.json",
+        bearer_file=tmp_path / "bearer",
+        mail_key_file=tmp_path / "mail-key",
+        deployment_id=dep_id,
+        application_directory=tmp_path,
+        support_contact="support@epmdemo.xyz",
+        public_base_domain="epmdemo.xyz",
+        qualification_file=qual_path,
+        sender_public_key_file=pub_path,
+    )
+    loaded_dep, loaded_qual, loaded_key = _load_provisioning_config(cfg)
+    assert loaded_dep == candidate
+    assert loaded_qual == qual
+    assert loaded_key is not None
+    assert loaded_key.public_bytes(Encoding.Raw, PublicFormat.Raw) == pub_bytes

@@ -9,6 +9,7 @@ from pathlib import Path
 from time import time_ns
 from typing import TypedDict, Unpack
 
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.engine import Engine
@@ -23,7 +24,7 @@ from app.modules.hosted_access.infrastructure.admin_sessions import AdminSession
 from app.modules.hosted_access.infrastructure.mail_rate_store import SQLiteMailRateStore
 from app.modules.hosted_access.infrastructure.provider_configuration import build_central_provider
 from app.modules.hosted_access.infrastructure.tls_candidate import run_identity_tls
-from app.modules.hosted_admin.infrastructure.automation import Deployment, Profile
+from app.modules.hosted_admin.infrastructure.automation import Deployment, Profile, Qualification
 from app.modules.hosted_admin.infrastructure.admin_control import AdminControlService
 from app.modules.hosted_admin.infrastructure.admin_recovery import (
     AdminControlRecoveryService,
@@ -62,6 +63,9 @@ class AdminDeployment(BaseModel):
     backup_proxy_socket: Path | None = None
     backup_proxy_uid: int | None = None
     release_ref: str = "rel-hosted-mvp"
+    public_base_domain: str | None = None
+    qualification_file: Path | None = None
+    sender_public_key_file: Path | None = None
 
     def has_recovery_config(self) -> bool:
         return all(
@@ -93,6 +97,29 @@ class AdminRuntimeBundle:
     web_config: dict[str, object]
     recovery_mode: bool
     admin_recovery: object | None = None
+
+
+def _load_provisioning_config(
+    deployment: AdminDeployment,
+) -> tuple[Deployment, Qualification | None, X25519PublicKey | None]:
+    provisioning = Deployment(
+        profile=Profile.HOSTED,
+        deployment_id=deployment.deployment_id,
+        custom_domain=deployment.public_base_domain,
+    )
+    qualification = None
+    if deployment.qualification_file is not None and deployment.qualification_file.exists():
+        private_file(deployment.qualification_file)
+        qualification = Qualification.model_validate_json(
+            deployment.qualification_file.read_bytes()
+        )
+    sender_key = None
+    if deployment.sender_public_key_file is not None and deployment.sender_public_key_file.exists():
+        private_file(deployment.sender_public_key_file)
+        sender_key = X25519PublicKey.from_public_bytes(
+            deployment.sender_public_key_file.read_bytes()
+        )
+    return provisioning, qualification, sender_key
 
 
 def _bearer_reader(deployment: AdminDeployment):
@@ -289,11 +316,14 @@ def build_admin_runtime(
                 clock=now_clock,
             )
         sessions = AdminSessions(engine, provider, clock=now_clock)
+        provisioning, qualification, sender_key = _load_provisioning_config(deployment)
         admin_control = AdminControlService(
             engine,
             clock=now_clock,
             issuer=setup.realm.alias,
-            provisioning=Deployment(profile=Profile.HOSTED, deployment_id=deployment.deployment_id),
+            provisioning=provisioning,
+            qualification=qualification,
+            sender_key=sender_key,
             application_directory=deployment.application_directory,
             source_inspector=options.get("source_inspector"),
             integrity_relay=options.get("integrity_relay"),

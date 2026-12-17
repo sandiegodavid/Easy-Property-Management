@@ -336,9 +336,15 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
       await expect(page).toHaveURL(/workflow=tenant\.create/);
 
       const displayNameInput = page.getByLabel(/Display name/i).first();
+      const draftSaved = page.waitForResponse(
+        (response) =>
+          response.request().method() === "PUT" &&
+          /\/api\/operator\/recovery\/[^/]+$/.test(new URL(response.url()).pathname) &&
+          response.ok(),
+        { timeout: 10_000 },
+      );
       await displayNameInput.fill(tenantName);
-      // Allow draft autosave to flush before navigating away.
-      await page.waitForTimeout(700);
+      await draftSaved;
 
       await page.goto("/settings/recovery", { waitUntil: "networkidle" });
       const draftItem = page.getByRole("listitem").filter({ hasText: tenantName }).first();
