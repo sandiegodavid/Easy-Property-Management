@@ -16,3 +16,7 @@ The [December 16 verification](../ui/local-gateway-2026-12-16.md) passed. No fur
 | P1 · Route isolation | Serve oak during an ash outage and recover ash independently | Passed |
 | P2 · Protection | Restore an initialized child before protection without another assignment or invitation | Passed |
 | P2 · Restart guide | Start the controller before checking HTTP denial and keep dispatch paused until checks pass | Guide updated, HTTP checks passed in the harness |
+
+## P2 · Sender exit recovery
+
+Completed December 16. The [sender crash recovery matrix](../ui/local-gateway-2026-12-16.md#sender-crash-recovery) passed automatic restart, outage denial, private socket readiness, and recovery of both existing sessions without new invitations. No further remediation is open.

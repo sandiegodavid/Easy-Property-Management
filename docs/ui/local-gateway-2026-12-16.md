@@ -24,3 +24,16 @@ The December 16 follow-up passed in 71.23 seconds using the two origins and endp
 | 4. Start ash and repeat reconciliation | Both workspaces returned 200 for both reads without another gateway replacement | Pass |
 
 No confirmed defects. The harness removed its containers, child networks and child volumes. Console errors were not independently collected. The full Compose stop/start sequence remains outside the automated test.
+
+## Sender crash recovery
+
+The December 16 two-child Docker and Chromium regression passed in 76.06 seconds. This run used a separate sender container with the Compose restart policy and health command, a one-second test health interval and a controlled startup delay. The harness launched the containers directly.
+
+| Step | Expected and observed | Result |
+| --- | --- | --- |
+| 1. Activate oak and ash and retain browser sessions | Settings and bootstrap returned 200 on both origins listed above | Pass |
+| 2. Exit the sender process with code 42 and hold its next startup before socket binding | Docker reported one restart and an unhealthy socket. Direct GET /api/operator/bootstrap probes without cookies returned 503 on both hosts | Pass |
+| 3. Release the delay without a manual restart | Private GET /health/ready returned 204. Both saved browser sessions reached Settings and bootstrap with 200 and the correct contacts | Pass |
+| 4. Complete gateway and child recovery checks | Original children remained in place with two successful jobs and two invitation rows | Pass |
+
+No confirmed defects. Browser console errors were not collected independently. The harness removed the sender, gateway, children, private networks and child volumes. The local test image remains available.

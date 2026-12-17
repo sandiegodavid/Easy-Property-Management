@@ -2,6 +2,8 @@
 
 from hashlib import sha256
 import http.client
+import json
+import time
 from http import HTTPStatus
 import os
 from pathlib import Path
@@ -164,6 +166,7 @@ def test_local_pair(env, tmp_path, monkeypatch):
     monkeypatch.setattr(docker, "ROOT", root)
     fixture = tmp_path / "claim"
     fixture.mkdir()
+    (fixture / "channel").mkdir()
     import provision_controller as pc
 
     probe_dir = tmp_path / "probe"
@@ -183,8 +186,8 @@ def test_local_pair(env, tmp_path, monkeypatch):
         str(probe_dir) + ":/probe",
         "--tmpfs",
         "/assigned-status:uid=65532,gid=65532",
-        "--tmpfs",
-        "/mail-channel:uid=65532,gid=65532",
+        "-v",
+        str(fixture / "channel") + ":/mail-channel:ro",
         "-v",
         str(fixture) + ":/fixture",
         "-v",
@@ -279,6 +282,7 @@ print(db.execute('select count(*) from properties').fetchone()[0])""",
             )
             assert (int(count) > 0) == bool(a.seed_digest)
         verify_activated_pair(sender, targets, fixture, port, monkeypatch)
+        verify_sender_restart(fixture, port)
         stopped = next(a for a in targets if a.workspace_slug == "ash")
         run("stop", "-t", "1", "epm-" + stopped.workspace_id)
         run("rm", "-f", gateway)
@@ -289,11 +293,9 @@ print(db.execute('select count(*) from properties').fetchone()[0])""",
         controller.registry = create_sqlite_engine(fixture / "admin.sqlite")
         wait_gateway(pc, controller)
         port = int(run("port", gateway, "8080/tcp").split(":")[-1])
-        start_mail(fixture)
         check_settings(port, fixture, healthy_only=True)
         assert get(port, "ash") == HTTPStatus.FORBIDDEN
         run("start", "epm-" + stopped.workspace_id)
-        import time
 
         for _ in range(30):
             pc.reconcile_gateway(controller)
@@ -318,13 +320,14 @@ print(db.execute('select count(*) from properties').fetchone()[0])""",
         assert get(port, "unknown") == HTTPStatus.NOT_FOUND
         assert get(port, "ash", "http://oak.localhost:18803") == HTTPStatus.FORBIDDEN
     finally:
+        if (fixture / "sender-id").exists():
+            run("rm", "-f", (fixture / "sender-id").read_text())
         run("rm", "-f", gateway)
         for a in targets:
             cleanup(engine, a)
 
 
 def verify_activated_pair(sender, targets, fixture, port, monkeypatch):
-    import json
     import sqlite3
     import shutil
     from contextlib import closing
@@ -363,35 +366,80 @@ def verify_activated_pair(sender, targets, fixture, port, monkeypatch):
 
 
 def start_mail(fixture):
-    run(
-        "exec",
+    compose = APPLICATION / "deploy/hosted-mvp/local-test/compose.yaml"
+    service = json.loads(
+        run(
+            "compose", "-f", str(compose), "--profile", "provisioning", "config", "--format", "json"
+        )
+    )["services"]["local-sender"]
+    assert service["restart"] == "unless-stopped"
+    # Use the fixture deployment ID and trigger a process exit, not a Docker stop.
+    script = """
+import common, os, runpy, sys, threading, time
+from pathlib import Path
+common.DEPLOYMENT_ID=sys.argv.pop()
+def crash():
+    while not Path('/data/crash').exists():
+        time.sleep(.05)
+    Path('/data/crash').unlink()
+    os._exit(42)
+threading.Thread(target=crash,daemon=True).start()
+while Path('/data/hold').exists():
+    time.sleep(.05)
+runpy.run_path('/opt/epm/local-test/local_mail.py',run_name='__main__')
+"""
+    sender_id = run(
+        "run",
         "-d",
-        docker.GATEWAY,
+        "--network",
+        "none",
+        "--restart",
+        service["restart"],
+        "--health-cmd",
+        " ".join(service["healthcheck"]["test"][1:]),
+        "--health-interval",
+        "1s",
+        "-v",
+        str(fixture) + ":/data",
+        "-v",
+        str(fixture) + ":/mail",
+        "-v",
+        str(fixture / "channel") + ":/mail-channel",
+        "-v",
+        str(fixture / "key") + ":/sender/private:ro",
+        "-v",
+        str(fixture / "inbox") + ":/inbox",
+        "-v",
+        str(fixture.parent / "probe") + ":/probe:ro",
+        os.environ["EPM_LOCAL_IMAGE_ID"],
         "/opt/epm/venv/bin/python",
         "-c",
-        """import local_mail as m, sys
-from pathlib import Path
-root=Path('/fixture')
-m.INBOX=root/'inbox'
-db=m.create_sqlite_engine(root/'admin.sqlite')
-journal=m.Journal(m.LocalDirectoryObjectStore(root/'journal'),sys.argv[1])
-key=m.X25519PrivateKey.from_private_bytes((root/'key').read_bytes())
-m.serve(m.Sender(db,m.Inbox(m.INBOX),None,journal,m.Policy(key,m.now_ms,2)))
-m.sleep(100)""",
+        script,
         DEPLOYMENT_ID,
     )
-    run(
-        "exec",
-        docker.GATEWAY,
-        "/opt/epm/venv/bin/python",
-        "-c",
-        """from pathlib import Path
-from time import sleep
-for _ in range(100):
- if Path('/mail-channel/open.sock').is_socket():break
- sleep(.1)
-else: raise ValueError("Local sender did not start")""",
-    )
+    (fixture / "sender-id").write_text(sender_id)
+    wait_sender(sender_id, "healthy")
+
+
+def wait_sender(sender_id, expected):
+    for _ in range(50):
+        if run("inspect", "--format", "{{.State.Health.Status}}", sender_id) == expected:
+            return
+        time.sleep(0.3)
+    raise TimeoutError("Sender health did not reach " + expected)
+
+
+def verify_sender_restart(fixture, port):
+    sender_id = (fixture / "sender-id").read_text()
+    (fixture / "hold").touch()
+    (fixture / "crash").touch()
+    wait_sender(sender_id, "unhealthy")
+    assert run("inspect", "--format", "{{.RestartCount}}", sender_id) == "1"
+    for slug in ("oak", "ash"):
+        assert get(port, slug) == HTTPStatus.SERVICE_UNAVAILABLE
+    (fixture / "hold").unlink()
+    wait_sender(sender_id, "healthy")
+    check_settings(port, fixture)
 
 
 def wait_gateway(pc, controller):

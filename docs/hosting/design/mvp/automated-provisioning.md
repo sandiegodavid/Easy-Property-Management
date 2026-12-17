@@ -282,3 +282,7 @@ Deliver each slice in both environments. Each slice includes its Admin or operat
 | Backup and restore | Corrupt or stale point blocks readiness. Restore Admin and operator at different checkpoints. No duplicate mail, resurrected access or lost resource commitments |
 | Query budget | Compare 1, 10 and 100 synthetic rows. Fixed query count per directory page, indexed due-job selection, bounded history and no per-row host calls. Record timings independently of capacity qualification |
 | Release | Verify other operators remain available, alerts recover, automation can be paused and all five required live smoke checks pass after deployment |
+
+## Local sender recovery checkpoint
+
+[Finding 14 passed isolated Docker verification](../../../ui/local-gateway-2026-12-16.md#sender-crash-recovery). Local Docker restarts the sender on unexpected exit and respects deliberate stops. The health check requires HTTP 204 over the private identity socket. The gateway continues to require an active assignment response on each business request. See the [local runbook](../../../../application/deploy/hosted-mvp/local-test/README.md#check-the-local-sender).

@@ -12,6 +12,7 @@ import json
 import re
 import os
 import sqlite3
+import sys
 from tempfile import TemporaryDirectory
 from time import sleep
 
@@ -98,6 +99,13 @@ def redeem(worker, host, code):
 class Exchange(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        if self.path != "/health/ready":
+            self.send_error(404)
+            return
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self.end_headers()
 
     def do_POST(self):
         try:
@@ -205,6 +213,11 @@ class LocalCheckpoint:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--healthcheck"]:
+        with closing(UnixConnection("/mail-channel/open.sock")) as connection:
+            connection.timeout = 2
+            connection.request("GET", "/health/ready")
+            sys.exit(0 if connection.getresponse().status == HTTPStatus.NO_CONTENT else 1)
     engine = create_sqlite_engine(Path("/data/admin.sqlite"))
     root = Path("/mail")
     inbox = Inbox(INBOX)

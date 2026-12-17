@@ -152,3 +152,19 @@ at lines 226, 293 and 397. The two-child Docker and Chromium test passed in
 was not exercised. Ruff check and format passed on five files. Module complexity
 passed. No Operator schema or stored-data rules changed, so workspace audit
 coverage is unaffected. No hosted deployment.
+
+December 16 checkpoint for 0949a4a1 — paths relative to application/
+
+14. Resolved locally. deploy/hosted-mvp/local-test/compose.yaml:137 uses
+unless-stopped and a private health check. local_mail.py:103 and :216 require
+a live HTTP 204 response over the Unix socket. The gateway retains its
+per-request access check. README.md:33 documents recovery.
+
+apps/server/app/modules/host_agent/tests/provision_smoke.py:368 and :432
+exercise an unexpected process exit in a separate disposable sender container
+using the rendered Compose policy and health command. One Docker restart,
+503 on both bootstrap probes during the outage, and authenticated 200 responses
+after recovery passed. Both child IDs and invitation counts were preserved.
+The isolated Docker test passed in 76.06 seconds. Ruff lint, formatting and
+module complexity passed. No workspace validation or schema changes required
+an audit update. No hosted deployment.

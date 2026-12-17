@@ -30,6 +30,10 @@ Keep this image and pin across retries. The gateway binds to loopback on port 18
 
 For a qualified development fixture, open **View progress → Open test inbox → Open invitation**. A one-use handoff lasts up to one minute. The assigned host verifies it through a private socket. Reopen via Admin if it expires. Reissuing invalidates the previous generation. Choose **Continue as invited test user** or test **Use a different test account → Switch account**. Wait for Home, then check **Active** in Admin. If confirmation is delayed, **Check again** resumes the original operation. After expiry, open /auth/start on the assigned host for a reserved or active assignment. An unclaimed assignment still needs its current invitation. Keep the synthetic identity service isolated on loopback. See the [claim checkpoint](../../../../docs/hosting/design/mvp/h07-7-checkpoint.md). No external mail is sent. See the [delivery checkpoint](../../../../docs/hosting/design/mvp/h07-6-checkpoint.md).
 
+### Check the local sender
+
+Run `docker compose --profile provisioning ps local-sender`. A healthy sender has answered a private HTTP readiness request over `/mail-channel/open.sock`. Docker restarts the service after an unexpected exit. While it is unavailable, assigned workspaces deny access. Refresh the workspace once the sender is healthy. A deliberate stop stays in effect until you start the service. If health checks keep failing, inspect `docker compose --profile provisioning logs local-sender` before retrying. Health status alone does not restart a running process.
+
 ### Preserve dynamic assignments across a stop
 
 1. Stop dispatch with `docker compose --profile provisioning stop provision-worker provision-controller`. List candidates with `docker ps -a --filter label=project=epm-local-test --filter label=deployment=00000000-0000-4000-8000-000000009001`.
