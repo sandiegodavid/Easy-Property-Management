@@ -7,6 +7,7 @@ const POLICY_ID = "00000000-0000-4000-8000-000000000704";
 const INVITATION_ID = "00000000-0000-4000-8000-000000000705";
 
 const BOOTSTRAP = {
+  principalId: "admin-a",
   provisioning: { environment: "hosted", blockers: ["Verify host readiness."] },
   deploymentId: "00000000-0000-4000-8000-000000000700",
   publicBaseDomain: "epmdemo.xyz",
@@ -523,13 +524,20 @@ for (const local of [true, false]) {
     await expect.poll(() => requests).toBe(1);
     await expect(page.getByRole("button", { name: "Issue / reissue invitation" })).toHaveCount(0);
     expect(creates).toBe(1);
-    expect(await page.evaluate(() => sessionStorage.getItem("admin.pendingAdmission"))).toBeNull();
+    expect(
+      await page.evaluate(() =>
+        sessionStorage.getItem(
+          "admin.pendingAdmission.00000000-0000-4000-8000-000000000700.admin-a",
+        ),
+      ),
+    ).toBeNull();
   });
 }
 
 test("Reload keeps an uncertain assignment locked through offline and lost closure responses", async ({
   page,
 }) => {
+  let principalId = "admin-b";
   await page.clock.install();
   await page.route("**/api/admin/session", (route) =>
     route.fulfill({ json: { expiresAt: Date.now() + 3600000, csrfToken: "csrf" } }),
@@ -538,6 +546,7 @@ test("Reload keeps an uncertain assignment locked through offline and lost closu
     route.fulfill({
       json: {
         ...BOOTSTRAP,
+        principalId,
         provisioning: { environment: "hosted", automationMode: "review", blockers: [] },
       },
     }),
@@ -564,9 +573,18 @@ test("Reload keeps an uncertain assignment locked through offline and lost closu
   );
   await page.goto("/admin/index.html");
   await page.evaluate(
-    (ids) => sessionStorage.setItem("admin.pendingAdmission", ids),
+    (ids) =>
+      sessionStorage.setItem(
+        "admin.pendingAdmission.00000000-0000-4000-8000-000000000700.admin-a",
+        ids,
+      ),
     OPERATOR_ID + "/" + WORKSPACE_ID,
   );
+  await page.reload();
+  await page.getByRole("button", { name: "Add operator" }).click();
+  await expect(page.getByLabel("Display name")).toBeVisible();
+  expect(reads).toBe(0);
+  principalId = "admin-a";
   await page.reload();
   for (const count of [2, 3]) {
     await page.getByRole("button", { name: "Resume check" }).click();

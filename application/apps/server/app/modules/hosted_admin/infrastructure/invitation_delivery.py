@@ -75,7 +75,7 @@ def summary(row, now):
     status = state(row, now)
     return dict(
         claim=row.claim_phase,
-        status="Queued · Daily limit reached"
+        status="Queued · Waiting to retry"
         if status == "pending" and row.retry_at and row.retry_at > now
         else LABELS[status],
         generation=row.generation,
@@ -90,7 +90,7 @@ def summary(row, now):
                 status in ("expired", "delivered", "accepted", "failed")
                 or (status == "revoked" and row.claim_phase in ("refused", "revoked"))
             )
-            and row.state not in ("sending", "uncertain")
+            and (status == "expired" or row.state not in ("sending", "uncertain"))
         ),
     )
 

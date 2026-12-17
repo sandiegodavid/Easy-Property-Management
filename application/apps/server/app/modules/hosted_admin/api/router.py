@@ -266,8 +266,10 @@ class _AdminLiteHandlers:
 
     def bootstrap(self, request: Request) -> JSONResponse:
         try:
-            self._authenticate(request, write=False, sensitive=False)
-            return JSONResponse(_bootstrap_payload(self.control))
+            actor = self._authenticate(request, write=False, sensitive=False)
+            return JSONResponse(
+                _bootstrap_payload(self.control) | {"principalId": actor.principal_id}
+            )
         except (AdminControlError, SemanticConflict, ValidationError) as error:
             return _error_response(error)
 

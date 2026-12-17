@@ -1,6 +1,6 @@
 import { ProvisionProgress } from "./ProvisionProgress";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ReviewedOperator, pendingAdmission } from "./ReviewedOperator";
+import { ReviewedOperator, pendingAdmission, admissionKey } from "./ReviewedOperator";
 import { AdminRecovery } from "./AdminRecovery";
 import {
   AdminApiError,
@@ -84,7 +84,7 @@ function ProvisioningStatus({
 
 export function AdminWorkspace({ session }: { session: AdminSession }) {
   const [view, changeView] = useState<ViewState>(() => ({
-    kind: pendingAdmission() ? "add" : "list",
+    kind: "list",
   }));
   const currentView = useRef(view);
   function setView(next: ViewState) {
@@ -212,6 +212,10 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
     void adminFetch<AdminBootstrapResponse>("/api/admin/bootstrap").then(
       (data) => {
         if (!active) return;
+        if (pendingAdmission(data)) {
+          currentView.current = { kind: "add" };
+          changeView(currentView.current);
+        }
         setBootstrap(data);
         setBootstrapError("");
         setDraft((prev) => ({
@@ -523,10 +527,11 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
   if (
     view.kind === "add" &&
     bootstrap &&
-    (pendingAdmission() || bootstrap.provisioning?.automationMode === "review")
+    (pendingAdmission(bootstrap) || bootstrap.provisioning?.automationMode === "review")
   ) {
     return (
       <ReviewedOperator
+        key={admissionKey(bootstrap)}
         bootstrap={bootstrap}
         session={session}
         reload={loadBootstrap}

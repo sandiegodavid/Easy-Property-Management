@@ -1,0 +1,53 @@
+PR #1 — Automated Add Operator
+Base 891383ed · Head 4e51bad2
+
+INVITATION DELIVERY
+
+1. [P1] One blocked invitation can prevent all subsequent invitations from being sent.
+application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:215–218, 294–296
+
+When the first queued operator fails its readiness check, the sender returns
+without updating retry_at. The same invitation can be selected indefinitely,
+blocking other eligible operators.
+
+Defer the blocked invitation with bounded backoff and continue processing
+eligible invitations.
+
+2. [P1] An uncertain email delivery can permanently prevent invitation reissue.
+application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:201–218, 354–361
+application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:87–93, 148–151
+
+Once an uncertain delivery exceeds the retry cutoff, the sender stops selecting
+it. Invitation expiry does not clear the uncertain outbox state, late callbacks
+are ignored, and reissue remains prohibited.
+
+Provide a reviewed resolution that invalidates the expired generation, clears
+its encrypted payload and permits a new invitation without replaying the
+original delivery.
+
+OPERATOR ACTIVATION
+
+3. [P1] An interrupted claim can permanently strand an unbound operator.
+application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:209–214, 246–247, 259–274
+application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:19–21
+
+If the worker crashes after marking a claim dispatching but before contacting
+the source, subsequent invitation expiry moves the claim to attention.
+Reconciliation excludes that state, and invitation reissue remains blocked.
+
+Perform a fenced source lookup before assigning the terminal state. When
+absence is established, close the expired claim and permit reviewed reissue.
+
+ADMIN PORTAL
+
+4. [P2] An unresolved submission can prevent another Admin from accessing Add Operator in the same browser tab.
+application/apps/web/src/admin/ReviewedOperator.tsx:22–40, 115–132, 276–293
+application/apps/server/app/modules/hosted_admin/infrastructure/reviewed_admission.py:210–218
+
+The pending submission uses a single session-storage key across Admin identities.
+If another Admin signs in while an uncommitted attempt remains, the backend
+rejects resolution because the principal differs. The UI continues offering
+only Resume check, which repeats the same failure.
+
+Scope pending submission identifiers by deployment and Admin principal.
+Preserve the original Admin’s recovery information independently.

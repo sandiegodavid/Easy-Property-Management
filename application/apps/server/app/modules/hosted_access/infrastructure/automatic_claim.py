@@ -243,6 +243,8 @@ class Claims:
                     "active",
                 ):
                     return CLOSED
+                if phase in ("dispatching", "unknown") and now >= row.expires:
+                    break
                 if not authorized(db, row, now):
                     return self._hold(db, row, now)
                 if phase == "active":
@@ -254,10 +256,26 @@ class Claims:
                     transition(db, row, "dispatching", now)
             if not self._effect(row):
                 return WAIT
-        return WAIT
+        else:
+            return WAIT
+        return self._resolve_expiry(row)
 
-    def _hold(self, db, row, now):
-        if row.claim_phase == "reserved":
+    def _resolve_expiry(self, row):
+        try:
+            receipt = self.source.lookup(row)
+        except ProviderUnavailable, TimeoutError, OSError:
+            return WAIT
+        except ProviderDenied, SemanticConflict:
+            receipt = False
+        with immediate_transaction(self.engine) as db:
+            live = read(db, row.invitation)
+            now = self.clock()
+            if live.revision != row.revision or live.claim_id != row.claim_id or now < live.expires:
+                return WAIT
+            return self._hold(db, live, now, absent=receipt is None)
+
+    def _hold(self, db, row, now, *, absent=False):
+        if row.claim_phase == "reserved" or absent:
             terminal = "revoked"
             if now >= row.expires:
                 terminal = "expired"
@@ -283,6 +301,8 @@ class Claims:
             if live.claim_phase not in expected:
                 return True
             if not authorized(db, live, now):
+                if not enabling and now >= live.expires:
+                    return True
                 self._hold(db, live, now)
                 return False
             if receipt is None:

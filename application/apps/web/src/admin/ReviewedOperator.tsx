@@ -19,13 +19,15 @@ type Draft = {
 type Review = Draft &
   Pair & { reviewRef: string; release: string; workspaceUrl: string; backupSeconds: number };
 type Outcome = { operatorId?: string; state: string };
-const key = "admin.pendingAdmission";
+export function admissionKey(scope: AdminBootstrapResponse) {
+  return `admin.pendingAdmission.${scope.deploymentId}.${scope.principalId}`;
+}
 const endpoint = "/api/admin/operators";
 
-export function pendingAdmission(): Pair | null {
+export function pendingAdmission(scope: AdminBootstrapResponse): Pair | null {
   let stored;
   try {
-    stored = sessionStorage.getItem(key);
+    stored = sessionStorage.getItem(admissionKey(scope));
   } catch {
     return null;
   }
@@ -94,7 +96,8 @@ export function ReviewedOperator({ bootstrap, session, reload, cancel, open }: P
   });
   const [review, setReview] = useState<Review | null>(null);
   const [confirmed, setConfirmed] = useState(false);
-  const [pending, setPending] = useState(pendingAdmission);
+  const key = admissionKey(bootstrap);
+  const [pending, setPending] = useState(() => pendingAdmission(bootstrap));
   const [retry, setRetry] = useState(0);
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -131,7 +134,7 @@ export function ReviewedOperator({ bootstrap, session, reload, cancel, open }: P
         }
       });
     return () => controller.abort();
-  }, [pending, retry, csrf]);
+  }, [pending, retry, csrf, key]);
 
   function failure(reason: unknown) {
     setError(reason instanceof Error ? reason.message : "Unable to check the assignment.");

@@ -146,7 +146,9 @@ class SourceLifecycle:
         )
 
     def original(self, actor, reference):
-        with self.engine.connect() as connection:
+        # Serialize an absent claim result with any in-flight binding transaction.
+        context = self.mutation() if reference.kind == "claim" else self.engine.connect()
+        with context as connection:
             if reference.kind == "initialize_disabled":
                 if (
                     actor.service != "admin"

@@ -110,6 +110,8 @@ class Journal:
         adopted: dict[str, str] = {}
         for key, records in outcomes.items():
             row = rows[key]
+            if row.state == "suppressed":
+                continue
             cur_state, cur_provider = row.state, row.provider_id
             pending = []
             for rec in sorted(records, key=lambda r: _OUTCOME_RANK.get(r["status"], 99)):
@@ -284,17 +286,25 @@ class Sender:
             )
             return "uncertain", None
 
+    def _ready(self):
+        now = self.clock()
+        while row := self._next(now):
+            point = self.protection.checkpoint(row)
+            if point and self.protection.ready(row):
+                return self._reserve(row, point)
+            with immediate_transaction(self.engine) as db:
+                db.execute(
+                    text("""UPDATE invitation_outbox SET retry_at=:due,revision=revision+1
+                    WHERE invitation_id=:id AND revision=:revision"""),
+                    dict(due=now + RECHECK, id=row.invitation, revision=row.revision),
+                )
+        return None
+
     def once(self):
         if not self.reconciled:
             self.journal.reconcile(self.engine, clock=self.clock)
             self.reconciled = True
-        row = self._next(self.clock())
-        if not row:
-            return False
-        point = self.protection.checkpoint(row)
-        if not point or not self.protection.ready(row):
-            return False
-        held = self._reserve(row, point)
+        held = self._ready()
         if not held:
             return False
         self.journal.append(held, "intent", point=held.checkpoint_ref, reserved=held.reserved_at)

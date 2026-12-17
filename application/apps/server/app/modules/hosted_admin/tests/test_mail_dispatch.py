@@ -85,7 +85,7 @@ def test_delivery(env, tmp_path, monkeypatch):
         local.handoff(control, actor(), row.operator, dict(generation=1))
     assert not w.once()
     assert read().reserved_at is None
-    assert "Daily limit" in summary(read(), w.clock())["status"]
+    assert "Waiting to retry" in summary(read(), w.clock())["status"]
     env["clock"].value += RECHECK
     w.budget = 2
     assert w.once()
@@ -109,15 +109,25 @@ def test_uncertain(env, tmp_path, monkeypatch):
     assert not w.once()
     assert len(calls) == 2
     env["clock"].value += 7 * DAY
-    assert not w.once()
-    assert read().sealed_payload is None and read().lifecycle == "expired"
+    old = read()
+    assert summary(old, w.clock())["reissue"]
+    data = dict(expectedRevision=old.rev, idempotencyKey=str(uuid4()))
+    for _ in range(2):
+        reissue(env["service"], actor(mfa_verified_at=w.clock()), old.operator, data)
+    assert read().generation == 2 and read().provider_key != old.provider_key
+    with w.engine.connect() as db:
+        assert db.execute(
+            text("SELECT state,sealed_payload FROM invitation_outbox WHERE generation=1")
+        ).one() == ("suppressed", None)
+    assert len(calls) == 2
 
 
 def test_gate(env, tmp_path, monkeypatch):
     w, read = setup(env, tmp_path, monkeypatch)
     w.protection.ready = lambda row: False
     assert not w.once()
-    assert read().reserved_at is None
+    assert read().reserved_at is None and read().retry_at == w.clock() + RECHECK
+    env["clock"].value += RECHECK
     w.protection.ready = lambda row: True
     w.protection.checkpoint = lambda row: None
     assert not w.once()
@@ -401,3 +411,17 @@ def test_local_exchange_is_host_bound_and_single_use(env, tmp_path, monkeypatch)
             finally:
                 server.shutdown()
                 thread.join()
+
+
+def test_blocked_head_yields_to_ready_invitation(env, tmp_path, monkeypatch):
+    worker, read = setup(env, tmp_path, monkeypatch)
+    head = read()
+    second = SimpleNamespace(invitation="next")
+    queue = iter([head, second])
+    worker._next = lambda now: next(queue)
+    worker.protection.checkpoint = lambda row: "point"
+    worker.protection.ready = lambda row: row is second
+    worker._reserve = lambda row, point: row
+    assert worker._ready() is second
+    assert read().retry_at == worker.clock() + RECHECK
+    assert read().reserved_at is None

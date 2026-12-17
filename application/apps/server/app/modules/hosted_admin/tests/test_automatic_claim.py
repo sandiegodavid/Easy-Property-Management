@@ -259,3 +259,38 @@ def test_refusal_before_dispatch_can_be_reviewed_after_recovery(fixture):
     assert summary(read(), service.clock())["reissue"]
     assert service.start(proof) == {"state": "claim_unavailable"}
     assert service.source.count == 0
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_interrupted_dispatch_expiry(fixture, env, bound):
+    service, read, proof = fixture
+
+    def crash(row):
+        if bound:
+            Source.bind(service.source, row)
+        raise RuntimeError("worker lost")
+
+    service.source.bind = crash
+    with pytest.raises(RuntimeError, match="worker lost"):
+        service.start(proof)
+    row = read()
+    env["clock"].value = row.expires
+
+    def offline(row):
+        raise TimeoutError
+
+    service.source.lookup = offline
+    service.reconcile(row.profile)
+    assert read().claim_phase == "dispatching"
+    service.source.lookup = service.source.original
+    service.reconcile(row.profile)
+    assert read().claim_phase == ("attention" if bound else "expired")
+    assert service.source.count == int(bound)
+    if not bound:
+        reissue(
+            env["service"],
+            actor(mfa_verified_at=service.clock()),
+            row.operator,
+            dict(expectedRevision=row.rev, idempotencyKey=str(uuid4())),
+        )
+        assert read().generation == 2

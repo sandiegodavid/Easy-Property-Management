@@ -158,6 +158,7 @@ export interface AdminBootstrapResponse {
     blockers: string[];
   };
   deploymentId: string;
+  principalId: string;
   publicBaseDomain: string;
   loginOrigin: string;
   registryGeneration: number;

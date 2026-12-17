@@ -86,14 +86,17 @@ class ManagedSource:
         req = command(row, False)
         return checked(row, req, self._execute(row, req))
 
-    def original(self, row):
+    def lookup(self, row):
         req = command(row, False)
-        outcome = self.directory.original_control(req)
+        return checked(row, req, self.directory.original_control(req))
+
+    def original(self, row):
+        outcome = self.lookup(row)
         if outcome is None:
             # Only a successful absent lookup reaches here. SourceLifecycle.execute
             # rechecks the receipt, disabled subject and revision under the writer fence.
             return self.bind(row)
-        return checked(row, req, outcome)
+        return outcome
 
     def activate(self, row):
         self._projection(row, row.rev + 1)

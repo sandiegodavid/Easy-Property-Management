@@ -1,0 +1,41 @@
+PR #1 — Automated Add Operator · 2026-12-16
+Development checkpoint on hosted_mvp_H7. Paths below are relative to application/apps/.
+
+1. Resolved — Invitation queue
+server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:289
+A revision-checked one-minute delay moves a blocked row out of the current
+scan without reserving budget. The sender continues with the next due row.
+Regression in hosted_admin/tests/test_mail_dispatch.py:416.
+
+2. Resolved — Reviewed replacement
+server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:74
+server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:113
+An expired generation can pass the existing reviewed reissue checks before
+the expiry sweep. Revocation triggers payload suppression in the same transaction.
+Journal reconciliation skips suppressed generations. Live uncertainty still blocks reissue.
+Regression in hosted_admin/tests/test_mail_dispatch.py:95.
+
+3. Resolved — Interrupted claim
+server/app/modules/hosted_access/infrastructure/automatic_claim.py:245
+server/app/modules/hosted_access/infrastructure/claim_source.py:89
+server/app/modules/hosted_access/infrastructure/source_lifecycle.py:148
+Expired dispatching and unknown claims use a lookup under the source writer
+fence without retrying bind. Recheck the registry revision after lookup.
+An outage leaves the claim retryable. Only confirmed absence permits expiry.
+Regression in hosted_admin/tests/test_automatic_claim.py:265.
+
+4. Resolved — Admin recovery
+server/app/modules/hosted_admin/api/router.py:267
+web/src/admin/ReviewedOperator.tsx:22
+web/src/admin/AdminWorkspace.tsx:215
+The authenticated bootstrap supplies the principal ID. Each deployment and
+principal has a separate tab key. Switching Admins preserves the original pair.
+Regression in web/component-tests/admin-lite.spec.ts:537.
+
+Validation
+56 focused backend tests passed across two runs, including the five socket
+tests rerun outside the sandbox. All seven Admin-lite component tests passed.
+Ruff lint and formatting passed for eight Python files. Module complexity passed.
+Frontend lint, formatting and TypeScript checks passed.
+No Operator data, schema or stored-data validation rules changed. Workspace
+audit coverage is unaffected. No hosted deployment was performed.
