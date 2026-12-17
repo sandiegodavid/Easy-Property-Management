@@ -6,6 +6,8 @@ from http import HTTPStatus
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from secrets import token_hex
+from time import sleep
 
 
 import local_observation
@@ -21,6 +23,12 @@ SOCKET = Path("/probe/gateway.sock")
 def check(name, host, path):
     conn = HTTPConnection(name, 8000, timeout=10)
     try:
+        if path == "/identity":
+            conn.request("GET", "/internal/identity", headers={"Host": host})
+            result = conn.getresponse()
+            if result.status != HTTPStatus.OK:
+                raise ValueError
+            return result.read(65)
         conn.request("GET", "/api/operator/bootstrap", headers={"Host": host})
         response = conn.getresponse()
         response.read()
@@ -135,11 +143,19 @@ class Gateway(BaseHTTPRequestHandler):
         self.wfile.write(digest)
 
 
+GENERATION = SOCKET.with_name("generation")
+READY = ROOT / ".gateway-ready"
+
+
 if __name__ == "__main__":
+    generation = token_hex(32)
+    GENERATION.write_text(generation)
     local_observation.listen(
         local_observation.ASSIGNED, lambda host: local_observation.gateway_read(ROOT, host)
     )
     SOCKET.unlink(missing_ok=True)
     with UnixStreamServer(str(SOCKET), Gateway) as probe:
         Thread(target=probe.serve_forever, daemon=True).start()
+        while not READY.is_file() or READY.read_text() != generation:
+            sleep(0.2)
         ThreadingHTTPServer(("0.0.0.0", 8080), Gateway).serve_forever()

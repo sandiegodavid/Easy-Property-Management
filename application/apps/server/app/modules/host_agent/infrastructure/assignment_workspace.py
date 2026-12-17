@@ -28,6 +28,7 @@ from app.platform.hosted_contracts.values import (
     Contract,
     CanonicalId,
     PublicSlug,
+    EmailAddress,
     Reference,
     Revision,
     RequestHash,
@@ -50,6 +51,7 @@ class Assignment(Contract):
     access_epoch: Revision
     workspace_slug: PublicSlug
     issuer: Reference
+    support_contact: EmailAddress
     email_key: str
     domain: str
     reservation_digest: RequestHash

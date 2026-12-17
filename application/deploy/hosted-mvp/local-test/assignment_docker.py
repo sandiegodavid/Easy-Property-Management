@@ -157,13 +157,15 @@ class LocalDocker(DockerEngine):
             or gateway["Config"]["Labels"].get("epm.gateway") != a.deployment_id
         ):
             raise Disagreement()
+        path = ROOT / a.workspace_slug
+        if path.is_symlink() or (path.exists() and path.read_text() != "epm-" + a.workspace_id):
+            raise Disagreement()
         if network(a) not in gateway["NetworkSettings"]["Networks"]:
             if not create:
                 return False
             self._request(
                 "POST", "/networks/" + network(a) + "/connect", dict(Container=gateway["Id"])
             )
-        path = ROOT / a.workspace_slug
         if not path.exists():
             if not create:
                 return False
@@ -172,6 +174,23 @@ class LocalDocker(DockerEngine):
         if path.read_text() != "epm-" + a.workspace_id:
             raise Disagreement()
         return True
+
+    def restore_route(self, a):
+        if not self.storage(a, False) or not self.start_assignment(a, False):
+            raise Disagreement()
+        self.attach(a, True)
+        if not self.attach(a, False):
+            raise Uncertain()
+        conn = UnixConnection(SOCKET)
+        try:
+            conn.request(
+                "GET", "/identity", headers={"Host": a.workspace_slug + ".localhost:18803"}
+            )
+            response = conn.getresponse()
+            if response.status != HTTPStatus.OK or response.read(65) != a.digest.encode():
+                raise Uncertain()
+        finally:
+            conn.close()
 
     def probe(self, a):
         deadline = monotonic() + 35

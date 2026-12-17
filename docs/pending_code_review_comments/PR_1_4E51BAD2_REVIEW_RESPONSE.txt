@@ -108,3 +108,24 @@ HTTP responses. Ruff lint, formatting and module complexity passed. No live
 deployment or Docker stack test was performed. Operator workspace storage
 and validation rules are unchanged, so no workspace audit update is needed.
 Frontend lint, Prettier and TypeScript checks passed.
+
+December 16 checkpoint for 20459d0f · paths relative to application/
+
+9. Resolved locally — deploy/hosted-mvp/local-test/provision_controller.py:33,
+assignment_docker.py:153 and :178, held_gateway.py:144, held_operator.py:126.
+The controller restores verified private attachments on gateway generation
+change. Browser startup waits for acknowledgement. Completed jobs and mail
+are left alone. The private identity check works after activation.
+
+10. Resolved locally — apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:31,
+apps/server/app/modules/host_agent/infrastructure/assignment_workspace.py:52,
+deploy/hosted-mvp/local-test/held_operator.py:74 and assigned_app.py:71.
+Reviewed support contact is part of the signed-off assignment configuration
+and digest. Fresh activation and resumed Settings use the same value.
+
+Validation — apps/server/app/modules/host_agent/tests/provision_smoke.py:268
+passed on Docker Desktop with two activated children, gateway replacement,
+both child restarts and authenticated Settings and bootstrap checks.
+28 focused backend cases passed. Ruff lint and format checks passed on ten
+files. Module complexity passed. No Operator database schema or persisted
+business validation changed. No workspace audit change was required.

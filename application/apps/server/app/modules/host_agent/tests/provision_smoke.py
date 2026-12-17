@@ -121,7 +121,9 @@ def admit(env, image):
         update=dict(route_slots=3, releases=(pin,))
     )
     for slug, mode in (("oak", "empty"), ("ash", "synthetic")):
-        draft = _draft(slug) | dict(initialData=mode, releaseId=release)
+        draft = _draft(slug) | dict(
+            initialData=mode, releaseId=release, supportContact=slug + "@example.invalid"
+        )
         admission.create(_authorize(admission, draft))
     return Host(admission.scope, DEPLOYMENT_ID)
 
@@ -162,7 +164,13 @@ def test_local_pair(env, tmp_path, monkeypatch):
     monkeypatch.setattr(docker, "ROOT", root)
     fixture = tmp_path / "claim"
     fixture.mkdir()
-    gateway = run(
+    import provision_controller as pc
+
+    probe_dir = tmp_path / "probe"
+    probe_dir.mkdir()
+    monkeypatch.setattr(pc, "GENERATION", probe_dir / "generation")
+    monkeypatch.setattr(pc, "READY", root / ".gateway-ready")
+    args = (
         "run",
         "-d",
         "--name",
@@ -170,8 +178,8 @@ def test_local_pair(env, tmp_path, monkeypatch):
         "--label",
         "epm.gateway=" + DEPLOYMENT_ID,
         "--read-only",
-        "--tmpfs",
-        "/probe:uid=65532,gid=65532",
+        "-v",
+        str(probe_dir) + ":/probe",
         "--tmpfs",
         "/assigned-status:uid=65532,gid=65532",
         "--tmpfs",
@@ -186,7 +194,9 @@ def test_local_pair(env, tmp_path, monkeypatch):
         "/opt/epm/venv/bin/python",
         "/opt/epm/local-test/held_gateway.py",
     )
+    gateway = run(*args)
     try:
+        wait_gateway(pc, controller)
         port = int(run("port", gateway, "8080/tcp").split(":")[-1])
         from threading import Event
 
@@ -256,6 +266,30 @@ print(db.execute('select count(*) from properties').fetchone()[0])""",
             )
             assert (int(count) > 0) == bool(a.seed_digest)
         verify_activated_pair(sender, targets, fixture, port, monkeypatch)
+        run("rm", "-f", gateway)
+        pc.GENERATION.unlink()
+        gateway = run(*args)
+        from app.platform.sqlite_engine import create_sqlite_engine
+
+        controller.registry = create_sqlite_engine(fixture / "admin.sqlite")
+        wait_gateway(pc, controller)
+        port = int(run("port", gateway, "8080/tcp").split(":")[-1])
+        start_mail(fixture)
+        check_settings(port, fixture)
+        for a in targets:
+            assert (
+                engine.inspect("epm-" + a.workspace_id)["Id"]
+                == interrupted["epm-" + a.workspace_id]
+            )
+            run("restart", "-t", "1", "epm-" + a.workspace_id)
+        check_settings(port, fixture)
+        with controller.registry.connect() as db:
+            assert db.scalar(text("SELECT count(*) FROM invitation_outbox")) == 2
+            assert (
+                db.scalar(text("SELECT count(*) FROM provisioning_jobs WHERE state='succeeded'"))
+                == 2
+            )
+        controller.registry.dispose()
         assert get(port, "unknown") == HTTPStatus.NOT_FOUND
         assert get(port, "ash", "http://oak.localhost:18803") == HTTPStatus.FORBIDDEN
     finally:
@@ -279,6 +313,31 @@ def verify_activated_pair(sender, targets, fixture, port, monkeypatch):
     shutil.copytree(fixture.parent / "journal", fixture / "journal")
     (fixture / "key").write_bytes(sender.key.private_bytes_raw())
     monkeypatch.setattr(local_mail, "INBOX", fixture / "inbox")
+    start_mail(fixture)
+    links = [local_mail.issue_link(row, sender.clock())["url"] for row in rows]
+    subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            BROWSER,
+            str(port),
+            str(fixture.parent / "browser.json"),
+        ],
+        input=json.dumps(links),
+        text=True,
+        check=True,
+        timeout=75,
+        cwd=APPLICATION,
+    )
+    with closing(sqlite3.connect(fixture / "admin.sqlite")) as db:
+        assert (
+            db.execute("SELECT count(*) FROM operators WHERE setup_state='active'").fetchone()[0]
+            == 2
+        )
+
+
+def start_mail(fixture):
     run(
         "exec",
         "-d",
@@ -308,20 +367,36 @@ for _ in range(100):
  sleep(.1)
 else: raise ValueError("Local sender did not start")""",
     )
-    links = [local_mail.issue_link(row, sender.clock())["url"] for row in rows]
+
+
+def wait_gateway(pc, controller):
+    import time
+
+    for _ in range(100):
+        if pc.GENERATION.exists() and (pc.GENERATION.parent / "gateway.sock").exists():
+            pc.reconcile_gateway(controller)
+            if pc.READY.exists() and pc.READY.read_text() == pc.GENERATION.read_text():
+                return
+        time.sleep(0.1)
+    raise TimeoutError
+
+
+def check_settings(port, fixture):
     subprocess.run(
-        ["node", "--input-type=module", "-e", BROWSER, str(port)],
-        input=json.dumps(links),
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            BROWSER,
+            str(port),
+            str(fixture.parent / "browser.json"),
+        ],
+        input="[]",
         text=True,
         check=True,
-        timeout=75,
+        timeout=60,
         cwd=APPLICATION,
     )
-    with closing(sqlite3.connect(fixture / "admin.sqlite")) as db:
-        assert (
-            db.execute("SELECT count(*) FROM operators WHERE setup_state='active'").fetchone()[0]
-            == 2
-        )
 
 
 BROWSER = r"""
@@ -329,18 +404,28 @@ import {chromium} from 'playwright';
 import fs from 'node:fs';
 const browser=await chromium.launch({args:['--host-resolver-rules=MAP *.localhost:18803 127.0.0.1:'+process.argv[1]]});
 try{
-const page=await browser.newPage();
+const saved=process.argv[2];
+const resume=fs.existsSync(saved);
+const page=await browser.newPage(resume?{storageState:saved}:{});
 page.setDefaultTimeout(15000);
 page.on('response',r=>{if(r.status()>=400) console.log(r.status(),r.request().method(),new URL(r.url()).pathname)});
-for (const url of JSON.parse(fs.readFileSync(0,'utf8'))){
+for (const url of resume?["http://oak.localhost:18803/home","http://ash.localhost:18803/home"]:JSON.parse(fs.readFileSync(0,'utf8'))){
+ if(resume){
+   for(let i=0;i<40;i++){
+     try{if((await page.goto(url)).ok())break;}catch{}
+     await page.waitForTimeout(500);
+   }
+ }else{
  await page.goto(url);
  await page.getByText("Use a different test account").click();
  await page.getByText("Switch account").click();
  await page.waitForURL(u=>u.origin===new URL(url).origin && u.pathname==="/home");
- const settings=await page.evaluate(async()=> (await fetch('/api/hosted/settings')).status);
+ }
+ const settings=await page.evaluate(async()=>{const r=await fetch('/api/hosted/settings');if(r.ok && (await r.json()).support_contact!==location.hostname.split('.')[0]+'@example.invalid')throw Error('Wrong contact');return r.status;});
  if(settings!==200) throw Error('Settings returned '+settings);
  const status=await page.evaluate(async()=> (await fetch('/api/operator/bootstrap')).status);
  if(status!==200) throw Error('Bootstrap returned '+status);
 }
+if(!resume)await page.context().storageState({path:saved});
 }catch(error){console.error(error.name, error.message.split("\n")[0]);process.exitCode=1}finally{await browser.close()}
 """

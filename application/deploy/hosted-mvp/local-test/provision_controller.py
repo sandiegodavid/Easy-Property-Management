@@ -4,6 +4,9 @@ import fcntl
 import os
 from pathlib import Path
 import socket
+from held_gateway import GENERATION, READY
+from app.modules.host_agent.infrastructure.assignment_workspace import Assignment
+from app.modules.hosted_admin.infrastructure.provision_worker import ASSIGNMENTS
 import sqlite3
 
 from common import DEPLOYMENT_ID, now_ms
@@ -24,6 +27,39 @@ from app.platform.sqlite_engine import create_sqlite_engine, immediate_transacti
 HOST = Host(Deployment(profile=Profile.LOCAL, deployment_id=DEPLOYMENT_ID), DEPLOYMENT_ID)
 CHANNEL = Path("/channel/controller.sock")
 WORKER_UID = 65532
+GENERATION_LENGTH = 64
+
+
+def reconcile_gateway(controller):
+    generation = GENERATION.read_text()
+    if len(generation) != GENERATION_LENGTH or (
+        READY.is_file() and READY.read_text() == generation
+    ):
+        return
+    with controller.registry.connect() as db:
+        rows = (
+            db.execute(
+                text(
+                    ASSIGNMENTS
+                    + """
+            AND j.host_id=:host AND j.state='succeeded' AND j.stage='ready'
+            AND o.kind='provision' AND o.operator_id=p.operator_id
+            AND p.desired_access='enabled' AND p.access_epoch=j.access_epoch
+            AND c.state='active' AND d.state='applied' AND d.observed_release_id=j.release_id
+            """
+                ),
+                controller.host.params(),
+            )
+            .mappings()
+            .all()
+        )
+    for row in rows:
+        target = Assignment.from_registry(row, controller.host.deployment.domain)
+        if not controller.registered(target):
+            raise ValueError("Unregistered workspace")
+        controller.runtime.restore_route(target)
+    if GENERATION.read_text() == generation:
+        READY.write_text(generation)
 
 
 def serve(controller):
@@ -33,8 +69,16 @@ def serve(controller):
         server.bind(str(CHANNEL))
         CHANNEL.chmod(0o660)
         server.listen(4)
+        server.settimeout(2)
         while True:
-            conn, _ = server.accept()
+            try:
+                reconcile_gateway(controller)
+            except Exception as error:
+                print("Gateway reconciliation pending:", type(error).__name__, flush=True)
+            try:
+                conn, _ = server.accept()
+            except TimeoutError:
+                continue
             with conn:
                 try:
                     handle(conn, WORKER_UID, controller)

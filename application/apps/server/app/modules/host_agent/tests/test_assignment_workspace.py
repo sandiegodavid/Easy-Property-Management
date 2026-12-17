@@ -25,6 +25,7 @@ def assignment(sample):
         else None,
         access_epoch=1,
         workspace_slug="maple",
+        support_contact="maple@example.invalid",
         issuer="identity-local-v1",
         email_key="identity-local-v1:maple@example.invalid",
         domain="epm.local",

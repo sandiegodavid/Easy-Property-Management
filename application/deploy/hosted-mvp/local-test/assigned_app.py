@@ -13,7 +13,7 @@ from threading import Thread
 from time import monotonic, sleep
 import uvicorn
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from common import CENTRAL_ORIGIN, SUPPORT_CONTACT, now_ms
+from common import CENTRAL_ORIGIN, now_ms
 from app.modules.hosted_access.infrastructure.handoff_signing import IdentitySigner
 from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
     OperatorIdentityInputs,
@@ -28,7 +28,8 @@ from app.bootstrap.api import create_app
 
 
 class Business:
-    def __init__(self, access, paths, recovery):
+    def __init__(self, access, paths, recovery, support_contact):
+        self.support_contact = support_contact
         self.access, self.paths, self.recovery = access, paths, recovery
         self.server = None
 
@@ -67,7 +68,7 @@ class Business:
                 relay_uid=os.geteuid(),
                 source_origin=binding.target_origin,
                 central_origin=CENTRAL_ORIGIN,
-                support_contact=SUPPORT_CONTACT,
+                support_contact=self.support_contact,
                 business=ManagedBusinessInputs(readiness=lambda: True, storage=storage, files=True),
                 writer_lock=HostedWriterLock(lock),
                 usage_reader=usage.read_usage,

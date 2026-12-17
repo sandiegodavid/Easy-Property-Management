@@ -52,7 +52,7 @@ class Controller:
             owner = db.execute(
                 text("""SELECT operator_id,workspace_id,retired_at FROM operator_principals
               WHERE operator_id=:operator_id OR workspace_id=:workspace_id"""),
-                effect.model_dump(),
+                dict(operator_id=effect.operator_id, workspace_id=effect.workspace_id),
             ).all()
             if owner and owner != [(effect.operator_id, effect.workspace_id, None)]:
                 raise Disagreement()

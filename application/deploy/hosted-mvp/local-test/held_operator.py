@@ -72,7 +72,10 @@ def main():
     )
 
     owner = Owner(
-        target, access, roots[1] / "invitation-revision", Business(access, store.paths, recovery)
+        target,
+        access,
+        roots[1] / "invitation-revision",
+        Business(access, store.paths, recovery, target.support_contact),
     )
     if claimed:
         resume_active(owner)
@@ -127,8 +130,9 @@ def read_status(self, owner, target, store):
         self.end_headers()
         self.wfile.write(data)
         return
-    if self.path == "/internal/verify":
-        store.prepare(target, create=False)
+    if self.path in ("/internal/verify", "/internal/identity"):
+        if self.path == "/internal/verify":
+            store.prepare(target, create=False)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(target.digest.encode())

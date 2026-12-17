@@ -1,5 +1,7 @@
 # Active designs and remaining work
 
+[Local gateway remediation and verification](local-gateway-verification.md) · completed December 16, 2026.
+
 This index lists active designs, operational gates, and remaining planned work. The [backlog](../FEATURE_BACKLOG.md) is authoritative for status and dependencies. Shipped operator workflows are documented directly in the [module guides](../modules/finance.md), [UI guides](../ui/operator-experience.md), and [operator manual](../../manual/README.md).
 
 The [agent triage design](agent-triage-design.md) is the accepted direction for remaining assistant-related backlog. Its feature designs below own implementation details; the document does not describe shipped behavior.

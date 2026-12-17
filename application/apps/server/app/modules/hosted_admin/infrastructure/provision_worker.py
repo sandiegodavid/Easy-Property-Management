@@ -28,9 +28,9 @@ LABELS = {
 LOG = logging.getLogger(__name__)
 
 # Require the reviewed, committed authorization. Legacy operation state is never authority.
-OWNED = """
+ASSIGNMENTS = """
 SELECT j.*,c.reserved_json,p.desired_access,p.access_epoch AS current_epoch,o.request_hash,o.effect_reference,
- r.artifact_digest,p.workspace_slug,p.email_key,p.issuer,p.desired_policy_id AS policy_id,d.component_deployment_id
+ r.artifact_digest,p.support_contact,p.workspace_slug,p.email_key,p.issuer,p.desired_policy_id AS policy_id,d.component_deployment_id
 FROM provisioning_jobs j JOIN operations o USING(operation_id)
 JOIN admission_attempts a ON a.operation_id=j.operation_id AND a.review_ref=j.authorization_ref
  AND a.principal_id=o.actor_principal_id AND a.idempotency_key=o.idempotency_key
@@ -42,6 +42,10 @@ JOIN component_deployments d ON d.component_deployment_id=o.component_deployment
  AND d.desired_release_id=j.release_id AND d.deployment_id=j.deployment_id
 JOIN qualified_releases r ON r.release_id=j.release_id AND r.state='qualified'
 WHERE j.mode='automatic' AND j.deployment_id=:deployment AND j.profile=:profile
+"""
+OWNED = (
+    ASSIGNMENTS
+    + """
  AND p.subject IS NULL AND p.desired_access='enabled' AND p.access_epoch=j.access_epoch
  AND p.revision=j.assignment_revision AND p.setup_state IN ('pending','preparing','needs_attention')
  AND o.kind='provision' AND o.operator_id=p.operator_id AND o.access_epoch=j.access_epoch
@@ -51,6 +55,7 @@ WHERE j.mode='automatic' AND j.deployment_id=:deployment AND j.profile=:profile
  AND NOT EXISTS(SELECT 1 FROM operations x WHERE x.operator_id=j.operator_id
  AND x.kind IN ('disable','retire') AND x.state!='failed')
 """
+)
 
 
 class Uncertain(Exception):
