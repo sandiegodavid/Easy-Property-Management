@@ -6,7 +6,7 @@ from http import HTTPStatus
 
 from time import monotonic, sleep
 from common import PROJECT_ID
-from held_gateway import SOCKET, ROOT
+from held_gateway import SOCKET, ROOT, GENERATION
 from app.modules.host_agent.infrastructure.docker_engine import DockerEngine, UnixConnection
 from app.modules.hosted_admin.infrastructure.provision_worker import Disagreement, Uncertain
 
@@ -175,7 +175,16 @@ class LocalDocker(DockerEngine):
             raise Disagreement()
         return True
 
+    def mark_verified(self, a, generation):
+        if GENERATION.read_text() != generation:
+            raise Uncertain()
+        marker = ROOT / (".verified-" + a.workspace_slug)
+        if marker.is_symlink():
+            raise Disagreement()
+        marker.write_text(generation + ":epm-" + a.workspace_id)
+
     def restore_route(self, a):
+        generation = GENERATION.read_text()
         if not self.storage(a, False) or not self.start_assignment(a, False):
             raise Disagreement()
         self.attach(a, True)
@@ -191,6 +200,8 @@ class LocalDocker(DockerEngine):
                 raise Uncertain()
         finally:
             conn.close()
+
+        self.mark_verified(a, generation)
 
     def probe(self, a):
         deadline = monotonic() + 35
@@ -217,9 +228,14 @@ class LocalDocker(DockerEngine):
             return True
         if not self.start_assignment(a, create and stage == "initialize"):
             return False
+        generation = GENERATION.read_text()
         if not self.attach(a, create):
+            if stage == "verify":
+                # A replacement gateway may still be restoring the private network.
+                raise Uncertain()
             return False
         self.probe(a)
+        self.mark_verified(a, generation)
         return True
 
     def recovery_point(self, a, create):

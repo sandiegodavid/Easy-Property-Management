@@ -100,7 +100,7 @@ def business(handler, name, host):
             handler.wfile.write(chunk)
 
 
-def route(handler, root):
+def route(handler, root, generation):
     host = handler.headers.get("Host", "")
     origin = handler.headers.get_all("Origin", [])
     if (
@@ -121,6 +121,9 @@ def route(handler, root):
     name = path.read_text()
     if not is_valid_container_name(name):
         raise ValueError
+    marker = root / (".verified-" + path.name)
+    if not marker.is_file() or marker.read_text() != generation + ":" + name:
+        return handler.send_error(403)
     if handler.path in ACTIONS:
         return auth(handler, host)
     return business(handler, name, host)

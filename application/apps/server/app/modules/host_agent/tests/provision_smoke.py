@@ -170,6 +170,7 @@ def test_local_pair(env, tmp_path, monkeypatch):
     probe_dir.mkdir()
     monkeypatch.setattr(pc, "GENERATION", probe_dir / "generation")
     monkeypatch.setattr(pc, "READY", root / ".gateway-ready")
+    monkeypatch.setattr(docker, "GENERATION", pc.GENERATION)
     args = (
         "run",
         "-d",
@@ -201,6 +202,7 @@ def test_local_pair(env, tmp_path, monkeypatch):
         from threading import Event
 
         interrupted = {}
+        replaced = False
         for _ in range(10):
             job = worker.claim()
             assert job
@@ -221,7 +223,18 @@ def test_local_pair(env, tmp_path, monkeypatch):
                 controller.recovery = LocalProtection(controller, tmp_path)
                 worker.adapter = Adapter(controller)
                 assert worker.adapter.inspect(job.effect) is None
+            if job.effect.stage == "protect" and not replaced:
+                target = controller.authorize(job.effect)
+                run("rm", "-f", gateway)
+                pc.GENERATION.unlink()
+                gateway = run(*args)
+                wait_gateway(pc, controller)
+                port = int(run("port", gateway, "8080/tcp").split(":")[-1])
+                assert engine.attach(target, False)
+                assert get(port, target.workspace_slug) == HTTPStatus.FORBIDDEN
+                replaced = True
             assert worker.publish(job, worker._run(job, Event()))
+        assert replaced
         assert len(interrupted) == len(targets)
         for name, identifier in interrupted.items():
             assert engine.inspect(name)["Id"] == identifier
@@ -266,6 +279,8 @@ print(db.execute('select count(*) from properties').fetchone()[0])""",
             )
             assert (int(count) > 0) == bool(a.seed_digest)
         verify_activated_pair(sender, targets, fixture, port, monkeypatch)
+        stopped = next(a for a in targets if a.workspace_slug == "ash")
+        run("stop", "-t", "1", "epm-" + stopped.workspace_id)
         run("rm", "-f", gateway)
         pc.GENERATION.unlink()
         gateway = run(*args)
@@ -275,6 +290,16 @@ print(db.execute('select count(*) from properties').fetchone()[0])""",
         wait_gateway(pc, controller)
         port = int(run("port", gateway, "8080/tcp").split(":")[-1])
         start_mail(fixture)
+        check_settings(port, fixture, healthy_only=True)
+        assert get(port, "ash") == HTTPStatus.FORBIDDEN
+        run("start", "epm-" + stopped.workspace_id)
+        import time
+
+        for _ in range(30):
+            pc.reconcile_gateway(controller)
+            if (root / ".verified-ash").read_text().startswith(pc.GENERATION.read_text()):
+                break
+            time.sleep(0.5)
         check_settings(port, fixture)
         for a in targets:
             assert (
@@ -376,12 +401,17 @@ def wait_gateway(pc, controller):
         if pc.GENERATION.exists() and (pc.GENERATION.parent / "gateway.sock").exists():
             pc.reconcile_gateway(controller)
             if pc.READY.exists() and pc.READY.read_text() == pc.GENERATION.read_text():
-                return
+                port = int(run("port", docker.GATEWAY, "8080/tcp").split(":")[-1])
+                try:
+                    if get(port, "unknown") == HTTPStatus.NOT_FOUND:
+                        return
+                except OSError:
+                    pass
         time.sleep(0.1)
     raise TimeoutError
 
 
-def check_settings(port, fixture):
+def check_settings(port, fixture, *, healthy_only=False):
     subprocess.run(
         [
             "node",
@@ -392,6 +422,7 @@ def check_settings(port, fixture):
             str(fixture.parent / "browser.json"),
         ],
         input="[]",
+        env=os.environ | {"HEALTHY_ONLY": "1" if healthy_only else "0"},
         text=True,
         check=True,
         timeout=60,
@@ -410,6 +441,7 @@ const page=await browser.newPage(resume?{storageState:saved}:{});
 page.setDefaultTimeout(15000);
 page.on('response',r=>{if(r.status()>=400) console.log(r.status(),r.request().method(),new URL(r.url()).pathname)});
 for (const url of resume?["http://oak.localhost:18803/home","http://ash.localhost:18803/home"]:JSON.parse(fs.readFileSync(0,'utf8'))){
+ if(process.env.HEALTHY_ONLY==="1" && url.includes("ash.localhost"))continue;
  if(resume){
    for(let i=0;i<40;i++){
      try{if((await page.goto(url)).ok())break;}catch{}

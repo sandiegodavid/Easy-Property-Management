@@ -35,7 +35,10 @@ For a qualified development fixture, open **View progress â†’ Open test inbox â†
 1. Stop dispatch with `docker compose --profile provisioning stop provision-worker provision-controller`. List candidates with `docker ps -a --filter label=project=epm-local-test --filter label=deployment=00000000-0000-4000-8000-000000009001`.
 2. Use `docker inspect epm-<workspace-id>` for each candidate. Match the operator, workspace, operation, assignment digest, mounted volumes and image to the registered job and verified inventory. Stop if they disagree. Never adopt a partial assignment by name.
 3. Run `docker stop epm-<workspace-id>` for each verified child, then `docker compose --profile provisioning stop`. Keep volumes and networks.
-4. Resume with `docker compose --profile provisioning start admin operator provision-gateway local-sender`, then `docker start epm-<workspace-id>` for each previously verified child. Check the held URLs still deny access before running `docker compose --profile provisioning start provision-controller provision-worker`.
+4. Resume with `docker compose --profile provisioning start admin operator provision-gateway local-sender`, then `docker start epm-<workspace-id>` for each previously verified child. Leave `provision-worker` stopped.
+5. Run `docker compose --profile provisioning start provision-controller`. Wait for the gateway to answer HTTP. Run `curl --max-time 5 -sS -o /dev/null -w '%{http_code}\n' -H 'Host: unknown.localhost:18803' http://127.0.0.1:18803/api/operator/bootstrap` and expect **404**. A timeout, connection failure or status 000 does not establish denial.
+6. Repeat that command with each held workspace slug in place of `unknown`. Require **403** for every held route. Check controller logs for pending route verification and resolve outstanding child failures before resuming dispatch. Verified active workspaces can serve independently while another child recovers.
+7. Only after these checks, run `docker compose --profile provisioning start provision-worker`.
 
 ## Local Test Fault & State Controls (`EPM_LOCAL_TEST_CONTROLS=1`)
 

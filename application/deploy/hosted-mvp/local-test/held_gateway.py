@@ -99,7 +99,7 @@ class Gateway(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         try:
-            return route(self, ROOT)
+            return route(self, ROOT, generation)
         except ValueError, TypeError, KeyError:
             self.send_error(403)
         except OSError:

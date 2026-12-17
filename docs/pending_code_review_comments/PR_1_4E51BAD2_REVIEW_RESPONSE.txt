@@ -129,3 +129,26 @@ both child restarts and authenticated Settings and bootstrap checks.
 28 focused backend cases passed. Ruff lint and format checks passed on ten
 files. Module complexity passed. No Operator database schema or persisted
 business validation changed. No workspace audit change was required.
+
+December 16 follow-up for 99b4cab9 — paths relative to application/
+
+11. Resolved locally. deploy/hosted-mvp/local-test/provision_controller.py:33
+acknowledges listener startup separately from child checks. assignment_docker.py:178
+records verified generation and destination. assigned_gateway.py:124 denies
+unverified routes. Failed children remain eligible for independent retries.
+
+12. Resolved locally. deploy/hosted-mvp/local-test/provision_controller.py:56
+includes owned verify/protect jobs and checks initialization evidence at :86.
+assignment_docker.py:186 restores the private route without creating storage or
+starting a child. Missing verification attachments remain retryable.
+
+13. Resolved locally. deploy/hosted-mvp/local-test/README.md:38 starts the
+controller first, requires HTTP 404 for an unknown host and 403 on held routes,
+then starts the worker.
+
+Validation passed in apps/server/app/modules/host_agent/tests/provision_smoke.py
+at lines 226, 293 and 397. The two-child Docker and Chromium test passed in
+71.23 seconds. It called reconciliation directly. Full Compose orchestration
+was not exercised. Ruff check and format passed on five files. Module complexity
+passed. No Operator schema or stored-data rules changed, so workspace audit
+coverage is unaffected. No hosted deployment.

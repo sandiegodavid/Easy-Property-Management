@@ -6,7 +6,7 @@ from pathlib import Path
 import socket
 from held_gateway import GENERATION, READY
 from app.modules.host_agent.infrastructure.assignment_workspace import Assignment
-from app.modules.hosted_admin.infrastructure.provision_worker import ASSIGNMENTS
+from app.modules.hosted_admin.infrastructure.provision_worker import ASSIGNMENTS, OWNED
 import sqlite3
 
 from common import DEPLOYMENT_ID, now_ms
@@ -32,10 +32,10 @@ GENERATION_LENGTH = 64
 
 def reconcile_gateway(controller):
     generation = GENERATION.read_text()
-    if len(generation) != GENERATION_LENGTH or (
-        READY.is_file() and READY.read_text() == generation
-    ):
+    if len(generation) != GENERATION_LENGTH:
         return
+    if not READY.is_file() or READY.read_text() != generation:
+        READY.write_text(generation)
     with controller.registry.connect() as db:
         rows = (
             db.execute(
@@ -53,13 +53,44 @@ def reconcile_gateway(controller):
             .mappings()
             .all()
         )
+        rows.extend(
+            db.execute(
+                text(
+                    OWNED
+                    + """
+            AND j.host_id=:host AND j.stage IN ('verify','protect')"""
+                ),
+                controller.host.params(),
+            )
+            .mappings()
+            .all()
+        )
     for row in rows:
-        target = Assignment.from_registry(row, controller.host.deployment.domain)
-        if not controller.registered(target):
-            raise ValueError("Unregistered workspace")
-        controller.runtime.restore_route(target)
-    if GENERATION.read_text() == generation:
-        READY.write_text(generation)
+        try:
+            target = Assignment.from_registry(row, controller.host.deployment.domain)
+            marker = READY.parent / (".verified-" + target.workspace_slug)
+            if (
+                marker.is_file()
+                and marker.read_text() == generation + ":epm-" + target.workspace_id
+            ):
+                continue
+            if not controller.registered(target) or not initialized(
+                controller, target, row.assignment_revision
+            ):
+                raise ValueError("Unverified workspace")
+            controller.runtime.restore_route(target)
+        except Exception as error:
+            print("Route verification pending:", row.operation_id, type(error).__name__, flush=True)
+
+
+def initialized(controller, target, revision):
+    with controller.registry.connect() as db:
+        return db.scalar(
+            text("""SELECT 1 FROM provisioning_receipts
+            WHERE operation_id=:op AND target_revision=:rev AND stage='initialize'
+            AND evidence_ref=:ref"""),
+            dict(op=target.operation_id, rev=revision, ref="initialize:" + target.digest),
+        )
 
 
 def serve(controller):
