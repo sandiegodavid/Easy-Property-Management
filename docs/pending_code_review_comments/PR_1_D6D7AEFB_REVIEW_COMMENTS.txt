@@ -1,0 +1,157 @@
+Code Review: PR #1 (hosted_mvp_mainline...d6d7aefb / hosted_mvp_H7)
+Diff Range: hosted_mvp_mainline...d6d7aefb (891383ed..d6d7aefb; 158 files changed, +17461 / -447)
+Spec Reference: docs/hosting/design/mvp/automated-provisioning.md
+Review Date: 2026-12-17
+
+Automated Checks Baseline (2026-12-17 at d6d7aefb):
+- ruff check (changed Python files): PASS
+- ruff format --check (changed Python files): PASS
+- scripts/check_module_complexity.py: PASS (0 findings)
+- npm run typecheck (270 source files): PASS
+- npm run lint (eslint --max-warnings 0): PASS
+- npm run format:check (prettier): PASS
+
+================================================================================
+1. BOUNDARY: host_agent, hosted_access & hosted_admin (Backend & Persistence)
+================================================================================
+
+[P1 High] [Standards / Bug & Error Handling] Provisioning RPC socket timeout (60s) undercuts subprocess/recovery work (120s) and leaves sock.sendall() unguarded against BrokenPipeError
+- Files:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_channel.py:59, 76
+  - application/apps/server/app/modules/host_agent/infrastructure/assignment_native.py:57
+- Finding: Channel._send() sets sock.settimeout(60), whereas NativeWorkspace.verify_or_initialize() runs its isolated child process with timeout=120 (and protect runs backup capture plus isolated restore verification). Although Worker renews its 90s lease every 30s, the 60s client socket timeout aborts valid long-running steps into Uncertain (waiting). When the client disconnects after 60s, handle() calls sock.sendall(...) at line 59 outside try/except, raising an uncaught BrokenPipeError / ConnectionResetError into the server loop.
+- Fix: Align Channel._send() timeout with the maximum step duration (e.g. >= 150s or configurable per stage) and wrap sock.sendall() in handle() to catch OSError, log safely, and return cleanly.
+
+[P2 Medium] [Spec / Bug] H07 alert recovery logging crashes with AttributeError on notice.kind
+- Spec: docs/hosting/design/mvp/automated-provisioning.md:219 ("Deduplicate by operation and stage and emit recovery notices.")
+- Files:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_service.py:48-54
+  - application/apps/server/app/modules/hosted_admin/infrastructure/h07_alerts.py:20-25
+- Finding: H07RecoveryNotice defines (operation_id, stage, previous_kind) with no kind attribute. When any alert recovers, evaluate_alerts() accesses notice.kind at provision_service.py:51, raising AttributeError (caught and swallowed by supervise() as "H07 alert evaluation failed (AttributeError)"). Recovery notices are never logged and remaining notices in the same pass are dropped.
+- Fix: Replace notice.kind with notice.previous_kind at provision_service.py:51 and add a focused unit test exercising evaluate_alerts() through alert activation and recovery.
+
+[P2 Medium] [Standards / Hard Violation — Architecture] Cross-module infrastructure imports, private-helper imports, and circular host_agent <-> hosted_admin coupling
+- Standard: docs/ARCHITECTURE.md:58 ("Cross-module policy goes through small application protocols; a consumer must not import another domain's ORM model/repository. Source adapters own source queries; consumers own their workflow and presentation.")
+- Files:
+  - application/apps/server/app/modules/host_agent/infrastructure/assignment_recovery.py:17-30, 125-126, 186-196
+  - application/apps/server/app/modules/host_agent/infrastructure/assignment_controller.py:6-8, 61-67
+  - application/apps/server/app/modules/host_agent/infrastructure/assignment_host.py:22-23, 124-128
+  - application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:16, 35-43, 117-140, 163-193
+  - application/apps/server/app/modules/hosted_admin/infrastructure/mail_protection.py:10
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:355
+- Finding: assignment_recovery.py imports private _prepare_restored_layout and _check_restored_database from workspace.infrastructure.hosted_recovery and raw SQL OWNED from hosted_admin.infrastructure.provision_worker; assignment_controller.py and assignment_host.py import hosted_admin.infrastructure and query operations/provisioning_jobs directly; automatic_claim.py imports MAIL/audit from hosted_admin.infrastructure.invitation_delivery and writes directly to hosted_admin tables; mail_protection.py and provision_worker.py import back into host_agent.infrastructure, forming a bidirectional dependency cycle.
+- Fix: Expose small application-layer protocols/contracts for Effect/Receipt/Assignment and recovery verification, promote the needed workspace restore checks to a public method, and keep raw SQL queries inside their owning module.
+
+[P2 Medium] [Standards / DRY] Duplicated control-backup capture and staged restore verification
+- Files:
+  - application/apps/server/app/modules/host_agent/infrastructure/assignment_recovery.py:228-262
+  - application/apps/server/app/modules/hosted_admin/infrastructure/mail_protection.py:55-80
+- Finding: HostedProtection.verify()/_covers() and HostedMailProtection.checkpoint()/_covers() duplicate the same check-latest-point -> capture-if-missing-or-not-covering -> recheck -> TemporaryDirectory -> restore_control_files -> verify_staged_databases -> read-only sqlite3 check flow.
+- Fix: Extract a single ensure_verified_control_point(operation_id, predicate) helper on AdminControlRecoveryService and call it from both sites.
+
+[P3 Low] [Spec] GET /api/admin/bootstrap collapses per-prerequisite availability into a single boolean
+- Spec: docs/hosting/design/mvp/automated-provisioning.md:69, 120 ("Show eligibility, recovery service, delivery channel and worker availability separately... On hosted, distinguish a known test-user restriction from unknown eligibility.")
+- Files:
+  - application/apps/server/app/modules/hosted_admin/api/router.py:155-174
+  - application/apps/server/app/modules/hosted_admin/infrastructure/automation.py:166-219
+  - application/apps/server/app/modules/hosted_admin/infrastructure/reviewed_admission.py:478-505
+- Finding: Although Qualification tracks worker_verified, recovery_verified, delivery_verified, routes_verified, rollout_verified, and eligible_emails, _bootstrap_payload() collapses them into a single qualified boolean. When any prerequisite is unverified, bootstrap emits workerHealth: "unverified" and bundled blocker strings without exposing per-prerequisite statuses or distinguishing a hosted test-user restriction from unknown eligibility.
+- Fix: Surface structured per-prerequisite status fields (eligibility mode/status, recovery, delivery, worker, routes, rollout) from Qualification in _bootstrap_payload().
+
+[P3 Low] [Standards / KISS — Middle Man] Pass-through wrapper functions and dual public/private aliases
+- Files:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/admin_control.py:371-373, 443-452
+  - application/apps/server/app/modules/hosted_admin/infrastructure/admin_recovery.py:624-628
+  - application/apps/server/app/modules/hosted_admin/infrastructure/automation.py:157
+  - application/apps/server/app/modules/host_agent/infrastructure/assignment_recovery.py:111
+- Finding: One-line forwarding wrappers (verify_actor, validate_create_inputs, persist_assignment, restore_control_files, verify_staged_databases) and aliases (AuditEntry = _AuditEntry, record_audit = _audit, inventory_checks = _inventory, _point = latest_point) exist solely to re-export private names.
+- Fix: Rename the underlying symbols to their public names directly and remove the pass-through wrappers/aliases.
+
+[P3 Low] [Standards / DRY — Primitive Obsession] Duplicated hardcoded profile -> domain mapping
+- Files:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/automation.py:31-32
+  - application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:25
+  - application/apps/server/app/modules/hosted_admin/infrastructure/mail_protection.py:49
+- Finding: "stedana.com" and "epm.local" are hardcoded independently in Deployment.domain, the MAIL SQL CASE expression, and HostedMailProtection.ready().
+- Fix: Derive the expected domain from Deployment.domain (or a single shared constant/parameter).
+
+================================================================================
+2. BOUNDARY: Frontend (apps/web/src/admin, apps/web/src/central)
+================================================================================
+
+[P2 Medium] [Spec] Hosted Add Operator hardcodes eligibility copy instead of distinguishing known test-user restriction from unknown eligibility
+- Spec: docs/hosting/design/mvp/automated-provisioning.md:69 ("On hosted, distinguish a known test-user restriction from unknown eligibility.")
+- Files:
+  - application/apps/web/src/admin/ReviewedOperator.tsx:380-383
+  - application/apps/web/src/admin/admin-api.ts:145-159
+- Finding: ReviewedOperator unconditionally renders "Prequalified Google accounts only" for all hosted deployments, and AdminBootstrapResponse["provisioning"] has no eligibility state field.
+- Fix: Consume the structured eligibility status from /api/admin/bootstrap and render distinct copy for confirmed test-user restriction vs unknown eligibility vs open audience.
+
+[P2 Medium] [Spec] Environment badge (Hosted / Local Docker) and local banner missing from portal title and detail views
+- Spec: docs/hosting/design/mvp/automated-provisioning.md:61 ("Always display Hosted or Local Docker beside the portal title and on final review. Locally show 'Test environment · No email leaves this machine · Backups stay on this device.'")
+- Files:
+  - application/apps/web/src/admin/main.tsx:197-199
+  - application/apps/web/src/admin/AdminWorkspace.tsx:555-570, 692-718, 1152-1156
+  - application/apps/web/src/admin/ReviewedOperator.tsx:261-265
+- Finding: The portal heading (<h1>Admin</h1> in main.tsx:198) never displays the Hosted / Local Docker badge; it only appears in the list toolbar and ReviewedOperator, disappearing on operator detail, manual add, and recovery views. The local test banner is also absent on operator detail views.
+- Fix: Render the environment badge beside the portal title in the persistent shell header and show the local test banner consistently across local Docker views.
+
+[P2 Medium] [Standards / Primitive Obsession & Dead Branch] UI control flow branches on English message strings in central/main.tsx
+- File: application/apps/web/src/central/main.tsx:260-265, 300-313, 325-338
+- Finding: Button behavior and label inspect message.startsWith("Sign in again") and message.startsWith("Sign-in could not"). Moreover, checkClaim() catch (lines 260-265) sets claimCheckFailed(true) and result(null), routing rendering into the claimCheckFailed branch (lines 300-313), making the message.startsWith("Sign in again") branch at lines 325-334 dead/duplicated control flow.
+- Fix: Track explicit auth-error state (e.g. "idle" | "account_mismatch" | "claim_check_failed") instead of matching human-readable strings, and remove the dead branch.
+
+[P2 Medium] [Standards / SRP & DRY] Oversized multi-responsibility Admin components and local helper duplication
+- Files:
+  - application/apps/web/src/admin/ReviewedOperator.tsx:87-487
+  - application/apps/web/src/admin/ProvisionProgress.tsx:29-246
+  - application/apps/web/src/admin/AdminWorkspace.tsx:58, 68
+- Finding: ReviewedOperator (400 lines) combines pending reconciliation, review confirmation, creation form, MFA renewal, capacity refresh, and DOM focus via error-code substring checks (lines 156-161). ProvisionProgress mixes polling/backoff, mutations, a 10-way nested ternary label (lines 114-134), and duplicates admin-api.ts:formatTimestamp with a local date() helper (line 29). The local-Docker notice string is duplicated verbatim across AdminWorkspace.tsx:58, 68 and ReviewedOperator.tsx:264.
+- Fix: Split ReviewedOperator into focused subcomponents, extract formatProgressLabel() and reuse formatTimestamp in ProvisionProgress.tsx, and share a LocalEnvironmentNotice component.
+
+[P2 Medium] [Standards / Shotgun Surgery] Hardcoded localhost:18803 port duplicated across production React components and 9 local-test files
+- Files:
+  - application/apps/web/src/admin/ProvisionProgress.tsx:286
+  - application/apps/web/src/admin/ReviewedOperator.tsx:254
+  - application/deploy/hosted-mvp/local-test/common.py:42 (plus assigned_gateway.py, local_login.py, local_mail.py, held_operator.py, assignment_docker.py, local_claim.py, local_observation.py, assigned_login.html)
+- Finding: localhost:18803 is hardcoded in ProvisionProgress.tsx:286 (regex validation for handoff URLs), ReviewedOperator.tsx:254 (preview URL interpolation), and 9 local-test files.
+- Fix: Export a single LOCAL_HOST_SUFFIX / LOCAL_LOGIN_HOST constant from local-test/common.py and source the local origin/domain in the frontend from AdminBootstrapResponse.
+
+[P3 Low] [Spec] ProvisioningStatus hardcodes "Worker unverified" when automation is disabled
+- Spec: docs/hosting/design/mvp/automated-provisioning.md:69, 120
+- File: application/apps/web/src/admin/AdminWorkspace.tsx:72-74
+- Finding: When automationMode !== "review", ProvisioningStatus renders a literal "· Worker unverified" instead of reading status.workerHealth.
+- Fix: Derive the label from status.workerHealth.
+
+[P3 Low] [Spec] Active operator detail card omits the full workspace URL
+- Spec: docs/hosting/design/mvp/automated-provisioning.md:97 ("Active | Verified effective policy, release, usage, backup age and workspace URL")
+- File: application/apps/web/src/admin/AdminWorkspace.tsx:727-749
+- Finding: The detail card displays only "Slug: {op.slug}" instead of the full workspace URL.
+- Fix: Render the full deployment workspace URL in the operator detail card.
+
+[P3 Low] [Standards / Error Handling] Bare throw new Error() and silent catch {} lose API error detail
+- Files:
+  - application/apps/web/src/admin/ProvisionProgress.tsx:270, 288, 292
+  - application/apps/web/src/admin/ReviewedOperator.tsx:130, 215
+- Finding: Invitation.submit() throws bare new Error() on popup block or URL check failure and swallows all errors in catch {}, discarding AdminApiError.message.
+- Fix: Handle validation branches directly without empty throws and surface AdminApiError.message in the alert banner.
+
+================================================================================
+3. BOUNDARY: Local Docker, Deploy & Scripts
+================================================================================
+
+[P1 High] [Spec / Security] LocalBrowserBridge translates Host and Origin without validating them first
+- Spec: docs/hosting/design/mvp/automated-provisioning.md:57 ("Before translation validate the original Host including port and the request Origin against the route and method. Require matching Origin for mutations. Permit originless top-level navigation only through the designated GET flows. Discard client forwarding headers.")
+- File: application/deploy/hosted-mvp/local-test/common.py:243-263
+- Finding: Unlike assigned_gateway.py:128-140, LocalBrowserBridge._rewrite_request_headers() unconditionally rewrites any incoming Host (including wrong port, forged host, or missing Host) to self.canonical_host and any incoming Origin (including cross-origin http://evil.example or http://localhost:18802 sent to 18801) to self.canonical_origin. It also does not reject originless mutations before translation, neutralizing the inner app's exact-origin CSRF protection on local Admin (18801) and fixture Operator (18802).
+- Fix: Pass each service's expected browser Host (localhost:18801 / localhost:18802) into LocalBrowserBridge, validate exact single Host and matching Origin on mutations (and reject mismatched Origin on GETs) before header rewriting, and discard all forwarding headers.
+
+[P2 Medium] [Standards / DRY] Duplicated Docker provisioner invocation and redundant SSH recovery query in Pilot 0 add-operator wizard
+- File: application/scripts/epm-pilot0-add-operator.sh:322-355, 525-528, 561-569, 571-614
+- Finding: stage_provision_workspace and stage_verify_health_projection_and_ingress duplicate the identical docker run --rm flags and inline Python ManualProvisionConfig setup, differing only in .prepare(...) vs .finalize(...). Within stage_verify_health_projection_and_ingress, the same recovery.sqlite backup_state query executes twice over separate SSH calls (lines 525-528 and 561-569).
+- Fix: Extract a run_manual_provisioner <prepare|finalize> helper and reuse the verified POINT_REF from step 2.
+
+[P3 Low] [Standards / Performance Hygiene] Repeated disk reads of static host registries inside per-operator loop
+- File: application/scripts/h07_preflight.py:161, 169, 175, 240-241, 281
+- Finding: collect() reads CONFIG/"registry.json" and CONTROL/"registry.json" (lines 240-241), then calls inspect_source(row, now) per operator (line 281), which re-reads and re-parses CONFIG/"registry.json", CONTROL/"shared.json", and CONTROL/"registry.json" on every iteration.
+- Fix: Load the three static JSON files once in collect() and pass them into inspect_source().
