@@ -1,0 +1,191 @@
+Code Review: PR #1 (hosted_mvp_mainline...047716b6 / hosted_mvp_H7)
+Diff Range: hosted_mvp_mainline...047716b6 (141 files changed, +16090 / -417)
+Spec Reference: docs/hosting/design/mvp/automated-provisioning.md
+Review Date: 2026-12-16
+
+Automated Checks Baseline:
+- ruff check & ruff format --check (changed Python files): PASS
+- scripts/check_module_complexity.py: PASS (0 findings)
+- npm run typecheck (270 TS files): PASS
+- npm run lint (eslint --max-warnings 0): PASS
+- npm run format:check (prettier): FAIL (application/deploy/hosted-mvp/local-test/compose.yaml)
+
+================================================================================
+1. BOUNDARY: host_agent, hosted_access & Pilot 0 Compatibility
+================================================================================
+
+[P1 High] [Regression] Removing ManualProvisioner absent-hook fallback broke Pilot 0 admission wizard, manual runbook, and H04 handoff script
+- Files:
+  - application/apps/server/app/modules/host_agent/infrastructure/manual_provision.py:223-234
+  - application/scripts/epm-pilot0-add-operator.sh:333-351
+  - docs/hosting/operations/pilot0-admission-and-incidents.md:111-129
+  - application/deploy/hosted-mvp/gcp/qualify_h04_handoff.py:994-1002
+- Context: ManualProvisioner.provision() now fails closed (needs_attention / missing_host_effect_hook) whenever host_effect_hook is None. However, docs/hosting/design/mvp/automated-provisioning.md:3, h07-8-checkpoint.md:3, and pilot0-admission-and-incidents.md:445 state that existing Pilot 0 admission procedures remain in force until rollout. Both epm-pilot0-add-operator.sh:351, pilot0-admission-and-incidents.md:129, and qualify_h04_handoff.py:994-1002 still construct ManualProvisioner(admission, cfg) without a host_effect_hook and call .provision(...), causing them to fail closed against an image built from 047716b6.
+- Recommendation: Update epm-pilot0-add-operator.sh:333-351 and pilot0-admission-and-incidents.md:111-129 to use the split prepare() step during Step 2 and call finalize() with an explicit verified host/backup receipt after Step 3 (or pass an explicit host_effect_hook), and supply a host_effect_hook in qualify_h04_handoff.py:994-1002.
+
+[P2 Medium] [Correctness] Claims._effect() returns WAIT instead of CLOSED when authorization fails mid-flight
+- File: application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:259-260, 305-309
+- Context: When not authorized(db, live, now) triggers while a source call is in flight (e.g., Admin disables the operator or protection degrades during bind/activate), line 308 calls self._hold(db, live, now) — moving claim_phase to a terminal closed state (attention/revoked/refused/expired) — and line 309 returns False. Claims.resume() (lines 259-260) maps False to WAIT (claim_needs_checking / "We're confirming your access" + "Check again") instead of CLOSED (claim_unavailable), unlike lines 322-323 which return True so resume() loops and returns CLOSED.
+- Recommendation: Return True on line 309 after self._hold(db, live, now) so resume() re-reads the terminal phase and immediately returns CLOSED.
+
+[P2 Medium] [Correctness/Spec] Hosted shared_identity_entry only runs claims.reconcile("hosted") once at startup
+- File: application/apps/server/app/modules/hosted_access/infrastructure/shared_identity_entry.py:439, 622-664
+- Context: claims.reconcile("hosted") runs only once during process startup (line 439) with no periodic background reconciler for unfinished hosted claims (unlike local Docker's 3-second claim reconciler). If a hosted claim is interrupted in dispatching, unknown, bound, or committed and the browser closes, recovery stalls until the operator signs in again or shared_identity_entry restarts — also delaying expiry resolution (_resolve_expiry) needed before Admin can reissue an expired invitation.
+- Recommendation: Add a periodic background reconciliation task in shared_identity_entry.py calling claims.reconcile("hosted", after=cursor, limit=6) via asyncio.to_thread with clean shutdown cancellation.
+
+[P3 Low] [Correctness/Error Handling] HostedRuntime lets HostAgentDenied propagate as Uncertain instead of Disagreement
+- File: application/apps/server/app/modules/host_agent/infrastructure/assignment_host.py:174-180
+- Context: HostedRuntime.prepare() (require_image, line 180) and HostedRuntime.step() (agent.execute, line 174) let HostAgentDenied propagate untranslated. In provision_worker.once(), HostAgentDenied falls into except Exception and is classified as Uncertain (waiting / "Checking outcome") rather than Disagreement (needs_attention).
+- Recommendation: Catch HostAgentDenied at the HostedRuntime boundary and re-raise as Disagreement() (keeping HostAgentUnavailable / transient errors as Uncertain).
+
+[P3 Low] [Standards/SOLID] Profile-conditional runtime polymorphism and repeated switches in assignment_controller.Controller
+- File: application/apps/server/app/modules/host_agent/infrastructure/assignment_controller.py:11-17, 64-75, 107-113, 127-128
+- Context: Controller.runtime holds two incompatible types depending on deployment profile (an executable runtime in Profile.LOCAL vs a NativeOwners bundle lazily wrapped in HostedRuntime.bind() in Profile.HOSTED), with repeated profile switches across fence(), _runtime(), and execute().
+- Recommendation: Inject a uniform runtime-binder / principal-allocator protocol at composition time so Controller delegates without switching on Profile or lazily importing HostedRuntime.
+
+[P3 Low] [Standards/DRY] Duplicated SourceRegistry load and deployment/issuer validation in shared_identity_entry.py
+- File: application/apps/server/app/modules/hosted_access/infrastructure/shared_identity_entry.py:500-506, 696-704
+- Context: _deployment_resources() and _refreshable_registry() duplicate the exact same SourceRegistry.model_validate_json(read_private(configuration.source_registry)) load and deployment_id / issuer validation.
+- Recommendation: Extract a shared _load_source_registry(configuration, deployment, setup) helper.
+
+[P3 Low] [Standards/Consistency] Off-by-one boundary mismatch on Free 50,000,000-byte allowance check
+- Files:
+  - application/apps/server/app/modules/host_agent/infrastructure/manual_provision.py:141
+  - application/apps/server/app/modules/host_agent/infrastructure/assignment_workspace.py:208
+- Context: ManualProvisioner._prepare_and_seed() rejects used_bytes >= FREE_V1_USABLE_BYTES, whereas AssignmentWorkspace._usage() rejects used_bytes > FREE_V1_USABLE_BYTES.
+- Recommendation: Align both checks to the same boundary (used_bytes > FREE_V1_USABLE_BYTES if 50,000,000 bytes is inclusive).
+
+================================================================================
+2. BOUNDARY: hosted_admin (Mail Dispatch, Alerting, Provisioning & Router)
+================================================================================
+
+[P1 High] [Correctness/Spec] Sender._next() expires overdue invitations without excluding active claims
+- File: application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:223-228
+- Context: Sender._next() executes UPDATE invitations SET state='expired', revision=revision+1 WHERE expires_at<=:now AND state IN ('pending_delivery','sent') AND invitation_id IN (SELECT invitation_id FROM invitation_outbox) without checking invitation_outbox.claim_phase IS NULL. If a claim is in progress or interrupted (claim_phase IN ('reserved', 'dispatching', 'unknown', 'bound')), Sender._next() prematurely expires the invitation and triggers outbox_suppress before Claims.reconcile() / Claims.resume() has confirmed authoritative absence on the operator source — violating docs/hosting/design/mvp/automated-provisioning.md:183,207 and leaving invitations.state='expired' alongside a bound/attention claim.
+- Recommendation: Restrict the subquery to unclaimed rows: AND invitation_id IN (SELECT invitation_id FROM invitation_outbox WHERE claim_phase IS NULL), leaving expiry of invitations with active claims to Claims.
+
+[P2 Medium] [Spec/Correctness] H07AlertTracker is unwired dead code, suppresses protection_gap when uncertain_delivery is active, and misses same-stage escalations
+- Files:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/h07_alerts.py:118-156, 192-227
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_service.py:29-33
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:429-431
+- Context:
+  1. H07AlertTracker is only imported by test_h07_alerts.py and is never wired into provision_service.py, provision_worker.py, mail_dispatch.py, or any runtime loop, leaving the live alerting requirement (automated-provisioning.md:219) unexecuted in production/local runs.
+  2. In _collect_delivery_alerts(), line 145 uses elif row["protection_state"] not in ("healthy", "unchanged") after if row["state"] == "uncertain" (line 133), silently suppressing protection_gap when a ready workspace simultaneously has an uncertain delivery even though their dedup keys differ ((operation_id, "delivery") vs (operation_id, "protection")).
+  3. In evaluate() (lines 212-221), new_alerts only fires when key not in self._active (key = (operation_id, stage)). If an alert at the same (operation_id, stage) escalates to a more severe kind (e.g., queue_age -> stale_worker -> conflicting_receipt), new_alerts is empty and self._active[key] is silently overwritten.
+- Recommendation: Change elif at line 145 to an independent if (gating on j.state == 'succeeded'); emit in new_alerts when key not in self._active or self._active[key].kind != alert.kind; and either wire H07AlertTracker.evaluate() into the supervised provisioning/monitoring loop or explicitly record live alert wiring as a blocking gate in docs/active/h07-8-qualification.md before hosted canary.
+
+[P2 Medium] [Correctness/Robustness] Resend.callback() crashes with uncaught exceptions on malformed/unrelated webhook payloads
+- File: application/apps/server/app/modules/hosted_admin/infrastructure/mail_provider.py:103-112
+- Context: Resend.callback() parses json.loads(body) and directly indexes event["data"]["tags"]["dispatch"] and event["data"]["email_id"] without guarding against malformed JSON, non-dict event/data/tags (e.g., signed webhooks for unrelated emails on the same Resend account), or missing/non-string dispatch/email_id values, raising uncaught JSONDecodeError/KeyError/TypeError.
+- Recommendation: Validate event, data, tags, dispatch, and email_id as non-empty strings inside try/except (ValueError, KeyError, TypeError) and raise ValueError("Invalid notification").
+
+[P3 Low] [Spec/Auditability] enqueue() drops Admin reason from audit facts, lacks rate limiting, and router.request_step() omits error code on ValidationError
+- Files:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_progress.py:93-131
+  - application/apps/server/app/modules/hosted_admin/api/router.py:627-630
+- Context:
+  1. enqueue() validates action.reason and hashes it into digest, but never records the Admin's stated reason in admin_audit.safe_facts_json.
+  2. enqueue() enforces no rate limit on reconcile/retry requests, whereas automated-provisioning.md:128 specifies "Rate-limit checks and reissues" (preview, capacity refresh, and reissue all enforce rate limits).
+  3. router.py:627-630 returns {"message": ...} without a "code" key on ValidationError, inconsistent with the {"code", "message"} error contract used across router.py.
+- Recommendation: Persist admin_reason=action.reason.strip() in audit facts, add a per-operation rate limit in enqueue(), and include "code": "invalid_action" in router.py:629.
+
+[P3 Low] [Standards/SOLID] Silent exception swallowing in provision_channel.handle() and cross-module FREE_V1_USABLE_BYTES imports
+- Files:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_channel.py:54-55
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_ready.py:17
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:356
+  - application/apps/server/app/modules/hosted_admin/api/router.py:165
+- Context:
+  1. provision_channel.handle() catches bare Exception and returns Reply(status="unknown") with no logging, hiding server-side failures in authority.execute(command).
+  2. hosted_admin/infrastructure/policy_bootstrap.py already defines FREE_V1_USABLE_BYTES = 50_000_000, yet provision_ready.py:17 and provision_worker.py:356 import it from hosted_access.infrastructure.source_lifecycle, and router.py:165 hardcodes 50_000_000.
+- Recommendation: Log safe exception type in provision_channel.handle() (consistent with provision_worker.py:463-468), and import FREE_V1_USABLE_BYTES from policy_bootstrap in all three files.
+
+================================================================================
+3. BOUNDARY: Frontend (apps/web/src/admin, apps/web/src/central)
+================================================================================
+
+[P1 High] [Correctness/Security] Stale CSRF token after MFA renewal breaks all subsequent Admin mutations
+- Files:
+  - application/apps/web/src/admin/ReviewedOperator.tsx:105, 262-276
+  - application/apps/web/src/admin/AdminWorkspace.tsx:85, 533-545, 714-718
+  - application/apps/web/src/admin/main.tsx:44, 217
+- Context: ReviewedOperator copies session.csrfToken into local state (line 105). When MFA expires and the Admin re-authenticates via #renew-mfa in another tab and clicks "Resume review" (lines 262-276), ReviewedOperator fetches /api/admin/session and updates only its own local csrf state. Because re-authentication rotates the session cookie and CSRF token, session.csrfToken in main.tsx and AdminWorkspace.tsx stays permanently stale. After open(result.operatorId) navigates to the detail view, every subsequent mutation (ProvisionProgress retry/reconcile/reissue/open-inbox, Refresh source, Repair runtime, Re-check live, and Sign out) fails with HTTP 403 until a full page reload.
+- Recommendation: Pass an onSessionRefresh(next: AdminSession) callback from main.tsx through AdminWorkspace to ReviewedOperator so "Resume review" updates the root session state (csrfToken and expiresAt) everywhere.
+
+[P2 Medium] [Correctness] central/main.tsx traps emailMode users in a dead form when checkClaim() fails
+- File: application/apps/web/src/central/main.tsx:210-228, 252-262, 298-340
+- Context: After POST /auth/email/continue returns claim_needs_checking, lines 225-227 clear capability.current. If the user clicks "Check again" and checkClaim() fails (e.g., 401 session expiry or transport error), lines 257-258 call setResult(null) and set message to "Sign in again using the same account to check your access." Because emailMode is still true, the "Sign in again" button (line 298: !emailMode && !factors.length) does not render, while the email verification form (line 332) re-appears. Submitting that form enters submit() where no branch matches (capability.current is undefined, resolver.current is null, flow is null), trapping the user.
+- Recommendation: Track a dedicated claimCheckFailed state (or handle emailMode explicitly in checkClaim().catch) and render a recovery action ("Sign in again" to workspace.current + "/auth/start" when known, or guidance to reopen sign-in from the workspace) instead of the spent email-completion form.
+
+[P3 Low] [Standards/Correctness] ReviewedOperator.create() spreads mutable draft instead of reviewed snapshot current
+- File: application/apps/web/src/admin/ReviewedOperator.tsx:191-204
+- Context: create(current: Review) builds the POST /api/admin/operators body with { ...draft, displayName: current.displayName, ... }, sourcing initialData and releaseId from draft rather than current even though Review already carries them.
+- Recommendation: Construct the submission payload exclusively from current so the submitted body is guaranteed to match the reviewed preview snapshot.
+
+================================================================================
+4. BOUNDARY: Local-Test Docker Stack & Preflight Tooling
+================================================================================
+
+[P2 Medium] [Correctness] Single-threaded UnixStreamServer on /probe/gateway.sock causes cross-operator head-of-line blocking
+- File: application/deploy/hosted-mvp/local-test/held_gateway.py:15, 157
+- Context: /probe/gateway.sock uses single-threaded UnixStreamServer to serve all internal probes (/, /identity, /inspect, /capture, /revision/{rev}, and /claim), which make synchronous upstream HTTPConnection calls with 10-16s timeouts to child containers. One slow backup capture or unresponsive child container stalls reconcile_gateway, local-sender, and provision-worker for every other operator on the host. (Gateway already serves port 8080 via ThreadingHTTPServer on line 161.)
+- Recommendation: Use socketserver.ThreadingUnixStreamServer for /probe/gateway.sock.
+
+[P2 Medium] [Correctness/Security] assigned_gateway.py drops repeated request headers and leaves CookieError unhandled
+- Files:
+  - application/deploy/hosted-mvp/local-test/assigned_gateway.py:57, 80-85
+  - application/deploy/hosted-mvp/local-test/held_gateway.py:103
+- Context:
+  1. business() (lines 80-85) builds forwarded headers using a dict comprehension over handler.headers.items(), silently dropping earlier values when repeated headers (e.g., multiple Cookie headers) are sent.
+  2. auth() (line 57) calls SimpleCookie(handler.headers.get("Cookie", "")). A malformed Cookie header raises http.cookies.CookieError (which inherits from Exception, not ValueError/TypeError/KeyError), bypassing held_gateway.py:103 and dropping the connection with an unhandled traceback instead of returning HTTP 403.
+- Recommendation: Merge repeated Cookie headers with "; " (or forward repeated headers via conn.putheader), and catch http.cookies.CookieError in auth() and raise ValueError so held_gateway.py returns 403.
+
+[P2 Medium] [Correctness] h07_preflight.py crashes with exit 2 (unavailable) instead of reporting blocked on missing/duplicate registry entries
+- File: application/scripts/h07_preflight.py:139-147, 260, 280-288
+- Context: inspect_source() unpacks (entry,) = (v for v in route.values() if v["operator_id"] == operator) (line 144) and unconditionally reads CONFIG / operator / "deployment.json" (line 147). If an active operator in admin.sqlite is missing from /etc/epm/pilot0-operators/registry.json (or duplicated) or lacks deployment.json — an expected registry discrepancy preflight is meant to surface — ValueError/FileNotFoundError bubbles to main(), exiting 2 ("unavailable") and discarding the rest of the preflight evidence instead of exiting 1 ("blocked") with source: False.
+- Recommendation: Collect matching entries in a list; if len(entries) != 1 or deployment.json is absent, still inspect recovery.sqlite if present and return dict(source=False, sockets=False, backup=point) so preflight exits 1 ("blocked") with complete evidence.
+
+[P3 Low] [Formatting] Prettier check fails on local-test/compose.yaml
+- File: application/deploy/hosted-mvp/local-test/compose.yaml
+- Context: npm run format:check from application/ exits 1 with "[warn] deploy/hosted-mvp/local-test/compose.yaml".
+- Recommendation: Run prettier --write deploy/hosted-mvp/local-test/compose.yaml from application/ and re-verify npm run format:check.
+
+[P3 Low] [Security/Reliability] Non-atomic key creation and missing key-length validation in local_recovery.py and local_sender_key.py
+- Files:
+  - application/deploy/hosted-mvp/local-test/local_recovery.py:238-245
+  - application/deploy/hosted-mvp/local-test/local_sender_key.py:8-20
+- Context: Both scripts open new secret key files with open("xb") (default umask permissions) before os.fchmod(..., 0o600) and write directly without temp-file + fsync + os.replace; a crash mid-write leaves a truncated key file that breaks restarts. local_recovery.py:244 also does not verify len(kek) == KEK_BYTES.
+- Recommendation: Create a sibling temp file via os.open(..., os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), fsync, atomically os.replace into place, and verify len(kek) == KEK_BYTES in local_recovery.py.
+
+[P3 Low] [Correctness/Standards] h07_preflight.py recovery() relies on duplicate column ordering in SELECT b.*, r.*
+- File: application/scripts/h07_preflight.py:47-52
+- Context: Both {prefix}backup_state (b) and {prefix}recovery_points (r) define last_checked_at and revision; SELECT b.*, r.* emits duplicate column names and implicitly depends on sqlite3.Row returning the first match.
+- Recommendation: Explicitly select the required columns with unambiguous aliases instead of SELECT b.*, r.*.
+
+================================================================================
+5. BOUNDARY: Database Schema Docs & Spec/Docs Parity
+================================================================================
+
+[P3 Low] [Schema/Docs Parity] admin-operations.md has stale reissue_key note, omits capacity_refresh_requests from TOC, and duplicates its ER diagram
+- Files:
+  - docs/database/admin-operations.md:11, 13-35, 236
+  - application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:134
+  - application/database/admin-migrations/versions/admin_0001_initial.py:1073-1079
+- Context: Line 236 still describes reissue_key as hashing (operation, expected revision and request key) instead of (operation and request key); line 11 omits capacity_refresh_requests from the "In this guide" TOC; lines 13-23 and 25-35 contain an exact duplicate Mermaid erDiagram block.
+- Recommendation: Update line 236, add capacity_refresh_requests to line 11, and delete the duplicate erDiagram block at lines 25-35.
+
+[P3 Low] [Schema/Docs Parity] host-inventory.md ER diagram omits provisioning_effects
+- Files:
+  - docs/database/host-inventory.md:17-28
+  - application/database/host-inventory-migrations/versions/host_inventory_0001_initial.py:311-330
+- Context: provisioning_effects has foreign keys to host_identity(host_id) and operator_principals(operator_id, workspace_id), but the Mermaid ER diagram (lines 17-26) omits PROVISIONING_EFFECTS and line 28 still describes host_identity as standalone.
+- Recommendation: Add PROVISIONING_EFFECTS relationships to the ER diagram and update line 28.
+
+[P3 Low] [Spec] automated-provisioning.md still states local source observations resolve through host inventory
+- Files:
+  - docs/hosting/design/mvp/automated-provisioning.md:42
+  - application/deploy/hosted-mvp/local-test/local_observation.py:84-96
+  - application/deploy/hosted-mvp/local-test/compose.yaml:26-31
+- Context: h07-8-checkpoint.md:12 was updated to reflect that local Admin resolves workspace_slug from the Admin registry (operators table) and queries the dedicated observation socket, but automated-provisioning.md:42 still says to resolve through host inventory (which is not mounted into admin in compose.yaml).
+- Recommendation: Update automated-provisioning.md:42 to match h07-8-checkpoint.md:12.
