@@ -22,6 +22,18 @@ erDiagram
     OPERATORS ||--o| WORKSPACE_RECOVERY_STATUS : "operator_id, workspace_id"
 ```
 
+```mermaid
+erDiagram
+    OPERATORS o|--o{ OPERATIONS : operator_id
+    COMPONENT_DEPLOYMENTS o|--o{ OPERATIONS : component_deployment_id
+    ADMIN_PRINCIPALS o|--o{ OPERATIONS : actor_principal_id
+    OPERATIONS ||--o{ OPERATION_EVENTS : operation_id
+    OPERATIONS o|--o{ ADMIN_AUDIT : operation_id
+    OPERATORS o|--o{ ADMIN_AUDIT : operator_id
+    OPERATORS ||--o| OPERATOR_SOURCE_OBSERVATIONS : "operator_id, workspace_id"
+    OPERATORS ||--o| WORKSPACE_RECOVERY_STATUS : "operator_id, workspace_id"
+```
+
 ### `operations` — H04 supported manual effects
 
 Tracks one admitted Admin/infrastructure action from immutable intent through verified
