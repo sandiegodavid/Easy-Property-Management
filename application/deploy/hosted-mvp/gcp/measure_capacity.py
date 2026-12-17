@@ -226,7 +226,7 @@ class Measurement:
             architecture="amd64",
             apparmor_sha256=sha256(policy.read_bytes()).hexdigest(),
             memory_bytes=768 * MIB,
-            cpu_millicores=250,
+            cpu_millicores=500,
             pids=64,
             file_descriptors=512,
             log_bytes=2 * MIB,

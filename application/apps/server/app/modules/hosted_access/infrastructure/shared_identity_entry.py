@@ -579,7 +579,8 @@ def _central_services(context: _CentralRuntime):
         handoffs=handoffs,
         session_authority=authority,
         resolve_origin=context.registry.by_origin,
-        email_link_enabled=context.configuration.operator_email_link_enabled,
+        email_link_enabled=context.configuration.operator_email_link_enabled
+        and "email_link" in context.setup.realm.operator_methods,
     )
     helper = FirebaseHelpers(
         context.setup,

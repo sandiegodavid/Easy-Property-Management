@@ -572,3 +572,39 @@ def test_protected_workspace_allows_feedback_and_invite_urls_and_rejects_unknown
     )
     with pytest.raises(ValueError, match="owned workspace mount"):
         protected_workspace(cfg)
+
+
+def test_operator_entry_physical_headroom_measures_active_workspace_not_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_read_physical_headroom must inspect active_workspace (e.g. /business/workspace), not /business."""
+    import inspect
+    import os
+
+    from app.modules.hosted_access.infrastructure import operator_entry
+
+    parent_dir = tmp_path / "business"
+    active_ws = parent_dir / "workspace"
+    control_dir = tmp_path / "control"
+    scratch_dir = tmp_path / "scratch"
+    for directory in (parent_dir, active_ws, control_dir, scratch_dir):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    seen_paths: list[Path] = []
+    real_statvfs = os.statvfs
+
+    def _fake_statvfs(path):
+        seen_paths.append(Path(path))
+        return real_statvfs(path)
+
+    monkeypatch.setattr(operator_entry.os, "statvfs", _fake_statvfs)
+    headroom = operator_entry._read_physical_headroom(active_ws, control_dir, scratch_dir)
+    assert seen_paths == [active_ws, control_dir, scratch_dir]
+    assert headroom.workspace_available_bytes >= 0
+
+    source = inspect.getsource(operator_entry.candidate)
+    assert "_read_physical_headroom(\n" in source or "_read_physical_headroom(" in source
+    assert (
+        "_read_physical_headroom(\n                                active_workspace," in source
+        or "_read_physical_headroom(active_workspace," in source
+    )

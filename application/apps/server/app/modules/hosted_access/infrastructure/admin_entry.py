@@ -77,8 +77,8 @@ class AdminDeployment(BaseModel):
         )
 
 
-class _RecoveryModeMailRateDenied:
-    """Fail-closed mail rate admission used when admin.sqlite is unavailable in recovery mode."""
+class _MailRateDenied:
+    """Fail-closed mail rate admission for recovery mode and Google-only deployments."""
 
     def reserve_email(self, *_args, **_kwargs):
         raise ProviderUnavailable()
@@ -134,11 +134,15 @@ def build_resources(deployment, setup, *, proxy=None):
                 application_directory=deployment.application_directory,
             )
 
-        rate = SQLiteMailRateStore(
-            engine,
-            deployment.deployment_id,
-            keys=(deployment.mail_key_file.read_bytes(),),
-            daily_limit=setup.deployment_sends_per_day,
+        rate = (
+            _MailRateDenied()
+            if not setup.deployment_sends_per_day
+            else SQLiteMailRateStore(
+                engine,
+                deployment.deployment_id,
+                keys=(deployment.mail_key_file.read_bytes(),),
+                daily_limit=setup.deployment_sends_per_day,
+            )
         )
         provider = build_central_provider(
             deployment.provider_configuration,
@@ -190,7 +194,7 @@ def build_admin_recovery_runtime(
                 setup,
                 component="central_identity",
                 bearer=_bearer_reader(deployment),
-                rate_admission=_RecoveryModeMailRateDenied(),
+                rate_admission=_MailRateDenied(),
                 proxy=proxy,
             )
         transport = UnixBackupProxyClient(

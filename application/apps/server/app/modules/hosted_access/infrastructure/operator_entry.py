@@ -397,7 +397,7 @@ def candidate(configuration):
                         storage_admission = FreeStorageAdmission(
                             usage_store,
                             physical_headroom=lambda: _read_physical_headroom(
-                                workspace, control, scratch
+                                active_workspace, control, scratch
                             ),
                         )
                         app = create_app(

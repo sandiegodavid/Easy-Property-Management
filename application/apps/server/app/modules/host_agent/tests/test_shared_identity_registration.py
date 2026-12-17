@@ -202,7 +202,18 @@ def test_shared_registration_projects_only_native_verified_routes(shared, monkey
 
 
 @pytest.mark.parametrize(
-    "failure", ["image", "manifest", "privileged", "mount", "bridge", "origin", "tls"]
+    "failure",
+    [
+        "image",
+        "manifest",
+        "privileged",
+        "mount",
+        "bridge",
+        "origin",
+        "tls",
+        "cpu_nano",
+        "cpu_quota",
+    ],
 )
 def test_shared_registration_refuses_stale_host_evidence(shared, failure):
     inspected = deepcopy(shared.engine.inspect.return_value)
@@ -221,11 +232,25 @@ def test_shared_registration_refuses_stale_host_evidence(shared, failure):
             connection.execute(
                 "UPDATE control_meta SET login_origin='https://other.example.invalid'"
             )
+    elif failure == "cpu_nano":
+        inspected["HostConfig"]["NanoCpus"] = 250_000_000
+    elif failure == "cpu_quota":
+        inspected["HostConfig"]["CpuQuota"] = 25_000
+        inspected["HostConfig"]["CpuPeriod"] = 100_000
     else:
         shared.probe.side_effect = HostAgentDenied()
     shared.engine.inspect.return_value = inspected
     with pytest.raises(HostAgentDenied):
         shared.sources.resolve_shared()
+
+
+def test_shared_registration_accepts_one_cpu_or_uncapped(shared):
+    inspected = deepcopy(shared.engine.inspect.return_value)
+    inspected["HostConfig"]["NanoCpus"] = 1_000_000_000
+    shared.engine.inspect.return_value = inspected
+    endpoint, origin = shared.sources.resolve_shared()
+    assert origin == "https://login.example.invalid"
+    assert endpoint.address == shared.bridge.address4
 
 
 def test_probe_as_gateway_drops_both_uid_and_gid(shared, monkeypatch):
