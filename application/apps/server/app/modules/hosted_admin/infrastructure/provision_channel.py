@@ -1,5 +1,6 @@
 """Bounded, peer-authenticated private provisioning RPC. One request per connection."""
 
+import logging
 from pathlib import Path
 import socket
 from typing import Literal
@@ -14,6 +15,7 @@ from app.modules.hosted_admin.infrastructure.provision_worker import (
 from app.platform.hosted_contracts.values import Contract
 
 LIMIT = 4096
+LOG = logging.getLogger(__name__)
 
 
 class Command(Contract):
@@ -51,7 +53,8 @@ def handle(sock, uid, authority):
         reply = Reply(status="disagreement")
     except Retryable:
         reply = Reply(status="retryable")
-    except Exception:
+    except Exception as exc:
+        LOG.warning("Provisioning channel dispatch failed (%s)", type(exc).__name__)
         reply = Reply(status="unknown")
     sock.sendall(reply.model_dump_json().encode() + b"\n")
 

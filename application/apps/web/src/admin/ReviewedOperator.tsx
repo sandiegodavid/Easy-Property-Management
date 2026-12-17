@@ -78,12 +78,20 @@ async function check(pair: Pair, csrf: string | undefined, signal: AbortSignal) 
 type Props = {
   bootstrap: AdminBootstrapResponse;
   session: AdminSession;
+  onSessionRefresh?: (next: AdminSession) => void;
   reload: () => Promise<void>;
   cancel: () => void;
   open: (id: string) => void;
 };
 
-export function ReviewedOperator({ bootstrap, session, reload, cancel, open }: Props) {
+export function ReviewedOperator({
+  bootstrap,
+  session,
+  onSessionRefresh,
+  reload,
+  cancel,
+  open,
+}: Props) {
   const { provisioning: status, qualifiedOperatorReleases: releases } = bootstrap;
   const local = status.environment === "local_docker";
   const [draft, setDraft] = useState<Draft>({
@@ -102,7 +110,8 @@ export function ReviewedOperator({ bootstrap, session, reload, cancel, open }: P
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [csrf, setCsrf] = useState(session.csrfToken);
+  const [localCsrf, setLocalCsrf] = useState<string | undefined>(undefined);
+  const csrf = localCsrf ?? session.csrfToken;
   const [renew, setRenew] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   const onOpen = useRef(open);
@@ -191,11 +200,12 @@ export function ReviewedOperator({ bootstrap, session, reload, cancel, open }: P
       const result = await adminFetch<Outcome>(endpoint, {
         csrf,
         body: {
-          ...draft,
           displayName: current.displayName,
           slug: current.slug,
           email: current.email,
           supportContact: current.supportContact,
+          initialData: current.initialData,
+          releaseId: current.releaseId,
           ...pair,
           reviewRef: current.reviewRef,
           automaticInvite: true,
@@ -263,7 +273,8 @@ export function ReviewedOperator({ bootstrap, session, reload, cancel, open }: P
             onClick={() =>
               void adminFetch<AdminSession>("/api/admin/session")
                 .then((s) => {
-                  setCsrf(s.csrfToken);
+                  setLocalCsrf(s.csrfToken);
+                  onSessionRefresh?.(s);
                   setOffline(false);
                   setRetry((n) => n + 1);
                   setRenew(false);

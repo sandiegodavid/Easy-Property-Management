@@ -82,7 +82,13 @@ function ProvisioningStatus({
   );
 }
 
-export function AdminWorkspace({ session }: { session: AdminSession }) {
+export function AdminWorkspace({
+  session,
+  onSessionRefresh,
+}: {
+  session: AdminSession;
+  onSessionRefresh?: (next: AdminSession) => void;
+}) {
   const [view, changeView] = useState<ViewState>(() => ({
     kind: "list",
   }));
@@ -534,6 +540,7 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
         key={admissionKey(bootstrap)}
         bootstrap={bootstrap}
         session={session}
+        onSessionRefresh={onSessionRefresh}
         reload={loadBootstrap}
         cancel={() => setView({ kind: "list" })}
         open={(operatorId) => {

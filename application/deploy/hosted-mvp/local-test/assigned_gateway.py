@@ -3,7 +3,7 @@
 from contextlib import closing
 from http import HTTPStatus
 from http.client import HTTPConnection
-from http.cookies import SimpleCookie
+from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from common import is_valid_container_name, is_valid_local_host
 import json
@@ -54,7 +54,10 @@ def auth(handler, host):
     if handler.command != "POST":
         raise ValueError
     data = json.loads(request_body(handler, MAX_FORM))
-    cookies = SimpleCookie(handler.headers.get("Cookie", ""))
+    try:
+        cookies = SimpleCookie("; ".join(handler.headers.get_all("Cookie", [])))
+    except CookieError as exc:
+        raise ValueError("Invalid cookie header") from exc
     data["action"] = ACTIONS[handler.path]
     if data["action"] == "complete":
         data["nonce"] = cookies[CHALLENGE].value
@@ -73,23 +76,45 @@ def auth(handler, host):
     handler.wfile.write(json.dumps(result).encode())
 
 
+_HOP_HEADERS = {
+    "connection",
+    "host",
+    "origin",
+    "content-length",
+    "proxy-authorization",
+    "upgrade",
+}
+
+
+def _forward_headers(conn, handler, origin, body):
+    cookies = []
+    for k, v in handler.headers.items():
+        low = k.lower()
+        if low in _HOP_HEADERS:
+            continue
+        if low == "cookie":
+            cookies.append(v)
+        else:
+            conn.putheader(k, v)
+    if cookies:
+        conn.putheader("Cookie", "; ".join(cookies))
+    conn.putheader("Host", origin[8:])
+    conn.putheader("X-Forwarded-Proto", "https")
+    if handler.headers.get("Origin"):
+        conn.putheader("Origin", origin)
+    if body or handler.command in {"POST", "PUT", "PATCH"}:
+        conn.putheader("Content-Length", str(len(body)))
+
+
 def business(handler, name, host):
     if not exchange(host, {"action": "active"}).get("active"):
         raise ValueError
     origin = "https://" + host.split(".")[0] + ".epm.local"
-    headers = {
-        k: v
-        for k, v in handler.headers.items()
-        if k.lower()
-        not in {"connection", "host", "origin", "content-length", "proxy-authorization", "upgrade"}
-    }
-    headers.update({"Host": origin[8:], "X-Forwarded-Proto": "https"})
-    if handler.headers.get("Origin"):
-        headers["Origin"] = origin
+    body = request_body(handler, MAX_BODY)
     with closing(HTTPConnection(name, 8001, timeout=30)) as conn:
-        conn.request(
-            handler.command, handler.path, headers=headers, body=request_body(handler, MAX_BODY)
-        )
+        conn.putrequest(handler.command, handler.path, skip_host=True)
+        _forward_headers(conn, handler, origin, body)
+        conn.endheaders(body if body else None)
         reply = conn.getresponse()
         handler.send_response(reply.status)
         for key, value in reply.getheaders():

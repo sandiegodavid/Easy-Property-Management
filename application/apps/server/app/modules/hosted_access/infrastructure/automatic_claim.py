@@ -306,7 +306,7 @@ class Claims:
                 if not enabling and now >= live.expires:
                     return True
                 self._hold(db, live, now)
-                return False
+                return True
             if receipt is None:
                 if live.claim_phase == "dispatching":
                     transition(db, live, "unknown", now)

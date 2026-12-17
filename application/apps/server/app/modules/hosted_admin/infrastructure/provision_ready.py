@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from app.modules.hosted_admin.application.pilot_contracts import AdminResult
 from app.modules.hosted_admin.infrastructure.admin_control import INVITATION_TTL_MS
-from app.modules.hosted_access.infrastructure.source_lifecycle import FREE_V1_USABLE_BYTES
+from app.modules.hosted_admin.infrastructure.policy_bootstrap import FREE_V1_USABLE_BYTES
 
 
 def sealed_generation(key, params):

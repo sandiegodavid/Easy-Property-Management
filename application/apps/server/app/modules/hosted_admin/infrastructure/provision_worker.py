@@ -353,7 +353,7 @@ class Worker:
 
     def _validated(self, db, row, result, now):
         from app.modules.host_agent.infrastructure.assignment_workspace import Assignment
-        from app.modules.hosted_access.infrastructure.source_lifecycle import FREE_V1_USABLE_BYTES
+        from app.modules.hosted_admin.infrastructure.policy_bootstrap import FREE_V1_USABLE_BYTES
 
         proof = result.protection
         scope = self.host.deployment

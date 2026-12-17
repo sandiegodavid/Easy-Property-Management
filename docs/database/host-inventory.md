@@ -16,8 +16,9 @@ itself creates no operator resources.
 
 ```mermaid
 erDiagram
-    HOST_IDENTITY
+    HOST_IDENTITY ||--o{ PROVISIONING_EFFECTS : host_id
     OPERATOR_PRINCIPALS ||--o{ RESOURCE_BINDINGS : "operator_id, workspace_id"
+    OPERATOR_PRINCIPALS ||--o{ PROVISIONING_EFFECTS : "operator_id, workspace_id"
     RESOURCE_BINDINGS ||--o{ PROJECT_ASSIGNMENTS : binding_id
     RESOURCE_BINDINGS o|--o{ HOST_RECEIPTS : binding_id
     RESOURCE_BINDINGS ||--o{ INGRESS_BINDINGS : "binding_id, operator_id, workspace_id, resource_generation"
@@ -25,7 +26,7 @@ erDiagram
     HOST_RECEIPTS o|--o{ INGRESS_BINDINGS : auth_operation_id
 ```
 
-`host_identity` is a standalone singleton table (`id = 1`, no foreign keys).
+`host_identity` is a singleton table (`id = 1`) referenced by `provisioning_effects(host_id)`.
 
 ### `host_identity`
 

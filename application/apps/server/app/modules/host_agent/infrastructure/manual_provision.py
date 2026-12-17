@@ -138,7 +138,7 @@ class ManualProvisioner:
                 )
             usage_store = UsageAccountingStore(access_engine, business_engine, clock=self.clock)
             usage_snap = usage_store.refresh_usage_state()
-            if usage_snap.used_bytes >= FREE_V1_USABLE_BYTES:
+            if usage_snap.used_bytes > FREE_V1_USABLE_BYTES:
                 raise SeedBundleError(
                     "seed_exceeds_free_allowance",
                     "Initial workspace usage exceeds the Free 50,000,000-byte allowance.",

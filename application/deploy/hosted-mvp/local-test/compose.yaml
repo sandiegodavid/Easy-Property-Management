@@ -137,7 +137,8 @@ services:
   local-sender:
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "/opt/epm/venv/bin/python", "/opt/epm/local-test/local_mail.py", "--healthcheck"]
+      test:
+        ["CMD", "/opt/epm/venv/bin/python", "/opt/epm/local-test/local_mail.py", "--healthcheck"]
       interval: 5s
       timeout: 4s
       retries: 3

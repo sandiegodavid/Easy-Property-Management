@@ -437,6 +437,7 @@ def create_app(config_path):
                             ),
                         )
                         await asyncio.to_thread(claims.reconcile, "hosted")
+                        _start_claim_reconciler(claims, stack)
                         lifespan_app.state.epm_ready = not bundle.recovery_mode
                         try:
                             yield
@@ -494,16 +495,21 @@ def main():
         parser.exit(3, "The protected shared identity candidate is unavailable.\n")
 
 
-def _deployment_resources(configuration, deployment, setup):
-    if configuration.signing_key_id != setup.central_signing_key_ref:
-        raise ValueError("Central signing identity differs from the protected setup.")
+def _load_source_registry(configuration, deployment, setup, *, error_cls=ValueError):
     registry = SourceRegistry.model_validate_json(read_private(configuration.source_registry))
     if any(
         source.binding.deployment_id != deployment.deployment_id
         or source.binding.issuer != setup.realm.alias
         for source in registry.sources
     ):
-        raise ValueError("Sources must belong to the registered deployment and realm.")
+        raise error_cls("Sources must belong to the registered deployment and realm.")
+    return registry
+
+
+def _deployment_resources(configuration, deployment, setup):
+    if configuration.signing_key_id != setup.central_signing_key_ref:
+        raise ValueError("Central signing identity differs from the protected setup.")
+    registry = _load_source_registry(configuration, deployment, setup)
     key = Ed25519PrivateKey.from_private_bytes(read_private(configuration.signing_key, 32))
     signer = IdentitySigner(configuration.signing_key_id, key)
     root = Path(__file__).resolve().parents[3]
@@ -693,16 +699,27 @@ async def _shutdown_services(relay_server, scheduler_task, stop_scheduler):
         await asyncio.to_thread(relay_server.stop)
 
 
+def _start_claim_reconciler(claims, stack, *, interval_seconds: float = 3.0):
+    async def reconcile_loop():
+        cursor = ""
+        while True:
+            await asyncio.sleep(interval_seconds)
+            try:
+                cursor = await asyncio.to_thread(claims.reconcile, "hosted", after=cursor, limit=6)
+            except Exception as error:
+                logging.warning("Hosted claim reconciliation unavailable: %s", type(error).__name__)
+
+    async def shutdown():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    task = asyncio.create_task(reconcile_loop())
+    stack.push_async_callback(shutdown)
+
+
 def _refreshable_registry(configuration, engine, source, deployment, setup):
     def reload_registry():
-        updated = SourceRegistry.model_validate_json(read_private(configuration.source_registry))
-        if any(
-            peer.binding.deployment_id != deployment.deployment_id
-            or peer.binding.issuer != setup.realm.alias
-            for peer in updated.sources
-        ):
-            raise ProviderDenied()
-        return updated
+        return _load_source_registry(configuration, deployment, setup, error_cls=ProviderDenied)
 
     registry = CurrentRegistry(reload_registry, engine)
     source.registry = registry

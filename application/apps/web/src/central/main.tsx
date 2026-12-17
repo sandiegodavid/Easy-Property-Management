@@ -81,6 +81,8 @@ function Login() {
   const [email, setEmail] = useState("");
   const [remembered, setRemembered] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [claimCheckFailed, setClaimCheckFailed] = useState(false);
+  const [retryWorkspace, setRetryWorkspace] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [result, setResult] = useState<Outcome | null>(null);
   const [emailSent, setEmailSent] = useState(false);
@@ -253,8 +255,12 @@ function Login() {
     setBusy(true);
     try {
       setResult(await request<Outcome>("/auth/complete", { checkClaim: attempt.current }));
+      setClaimCheckFailed(false);
+      setRetryWorkspace(null);
     } catch {
       setResult(null);
+      setClaimCheckFailed(true);
+      setRetryWorkspace(workspace.current || null);
       setMessage("Sign in again using the same account to check your access.");
     } finally {
       setBusy(false);
@@ -291,6 +297,20 @@ function Login() {
             </form>
           )}
         </>
+      ) : claimCheckFailed ? (
+        retryWorkspace ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              window.location.replace(retryWorkspace + "/auth/start");
+            }}
+          >
+            Sign in again
+          </button>
+        ) : (
+          <p>Open Sign in from your workspace to check your access.</p>
+        )
       ) : !flow && !emailMode && !recentMode ? (
         <p>Open Sign in from your workspace or follow the link in your invitation.</p>
       ) : (

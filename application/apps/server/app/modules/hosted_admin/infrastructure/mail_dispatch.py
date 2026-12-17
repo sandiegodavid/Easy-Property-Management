@@ -223,7 +223,9 @@ class Sender:
             db.execute(
                 text("""UPDATE invitations SET state='expired',revision=revision+1
             WHERE expires_at<=:now AND state IN ('pending_delivery','sent')
-            AND invitation_id IN (SELECT invitation_id FROM invitation_outbox)"""),
+            AND invitation_id IN (
+                SELECT invitation_id FROM invitation_outbox WHERE claim_phase IS NULL
+            )"""),
                 dict(now=now),
             )
             db.execute(

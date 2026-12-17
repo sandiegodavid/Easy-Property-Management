@@ -115,7 +115,7 @@ def _classify_job(row, now: int, thresholds: AlertThresholds) -> H07Alert | None
 def _collect_delivery_alerts(db, *, deployment_id: str, profile: str) -> list[H07Alert]:
     rows = (
         db.execute(
-            text("""SELECT b.operation_id, b.state, r.protection_state
+            text("""SELECT b.operation_id, b.state, j.state AS job_state, r.protection_state
             FROM invitation_outbox b
             JOIN provisioning_jobs j ON j.operation_id=b.operation_id
             LEFT JOIN workspace_recovery_status r ON r.operator_id=j.operator_id
@@ -142,7 +142,10 @@ def _collect_delivery_alerts(db, *, deployment_id: str, profile: str) -> list[H0
                         "Invitation delivery outcome is uncertain.",
                     )
                 )
-        elif row["protection_state"] not in ("healthy", "unchanged"):
+        if row["job_state"] == "succeeded" and row["protection_state"] not in (
+            "healthy",
+            "unchanged",
+        ):
             key = (row["operation_id"], "protection")
             if key not in seen:
                 seen.add(key)
@@ -212,7 +215,11 @@ class H07AlertTracker:
         current: dict[tuple[str, str], H07Alert] = {}
         for alert in found:
             current.setdefault(alert.dedup_key, alert)
-        new_alerts = tuple(alert for key, alert in current.items() if key not in self._active)
+        new_alerts = tuple(
+            alert
+            for key, alert in current.items()
+            if key not in self._active or self._active[key].kind != alert.kind
+        )
         recovered = tuple(
             H07RecoveryNotice(key[0], key[1], prev.kind)
             for key, prev in self._active.items()

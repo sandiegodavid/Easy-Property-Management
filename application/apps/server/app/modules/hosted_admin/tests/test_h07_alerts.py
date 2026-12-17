@@ -79,3 +79,63 @@ def test_h07_alert_tracker_deduplicates_and_emits_recovery_and_metrics(env):
     assert len(third.metrics) == 1
     assert third.metrics[0].time_to_readiness_ms is not None
     assert third.metrics[0].time_waiting_for_claim_ms == 5_000
+
+
+def test_h07_alert_tracker_emits_same_stage_escalation(env):
+    w, j, _r = protection_job(env)
+    tracker = H07AlertTracker()
+
+    with w.engine.begin() as db:
+        db.execute(
+            text(
+                "UPDATE provisioning_jobs SET state='pending', lease_owner=NULL, lease_until=NULL, "
+                "revision=revision+1 WHERE operation_id=:op"
+            ),
+            dict(op=j.row.operation_id),
+        )
+    queued = tracker.evaluate(
+        w.engine, deployment_id=DEPLOYMENT_ID, profile="local_docker", now=w.clock() + 1_000_000
+    )
+    assert [a.kind for a in queued.new_alerts] == ["queue_age"]
+
+    with w.engine.begin() as db:
+        db.execute(
+            text(
+                "UPDATE provisioning_jobs SET state='running', lease_owner='w', lease_until=1, "
+                "fence=fence+1, revision=revision+1 WHERE operation_id=:op"
+            ),
+            dict(op=j.row.operation_id),
+        )
+    escalated = tracker.evaluate(
+        w.engine, deployment_id=DEPLOYMENT_ID, profile="local_docker", now=w.clock() + 1_000_000
+    )
+    assert [a.kind for a in escalated.new_alerts] == ["stale_worker"]
+
+
+def test_h07_alert_tracker_emits_both_uncertain_delivery_and_protection_gap(env):
+    w, j, r = protection_job(env)
+    key = X25519PrivateKey.generate()
+    w.sender_key = key.public_key()
+    tracker = H07AlertTracker()
+
+    assert w.publish(j, r)
+    with w.engine.begin() as db:
+        db.execute(
+            text(
+                "UPDATE invitation_outbox SET state='uncertain', reserved_at=:now, "
+                "checkpoint_ref='pt:1', sealed_payload=NULL, revision=revision+1 "
+                "WHERE operation_id=:op"
+            ),
+            dict(now=w.clock(), op=j.row.operation_id),
+        )
+        db.execute(
+            text(
+                "UPDATE workspace_recovery_status SET protection_state='unknown', "
+                "revision=revision+1 WHERE operator_id=:op"
+            ),
+            dict(op=j.row.operator_id),
+        )
+    both = tracker.evaluate(
+        w.engine, deployment_id=DEPLOYMENT_ID, profile="local_docker", now=w.clock() + 5_000
+    )
+    assert {a.kind for a in both.active} == {"uncertain_delivery", "protection_gap"}

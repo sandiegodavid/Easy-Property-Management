@@ -1,10 +1,44 @@
 """Serialized, registry-authorized dispatch shared by hosted and local agents."""
 
+from typing import Protocol
+
 from sqlalchemy import text
-from app.modules.hosted_admin.infrastructure.automation import Profile, Receipt
+from app.modules.hosted_admin.infrastructure.automation import Receipt
 from app.modules.host_agent.infrastructure.assignment_workspace import Assignment
 from app.modules.hosted_admin.infrastructure.provision_worker import OWNED, Disagreement, intent
 from app.platform.sqlite_engine import immediate_transaction
+
+
+class BoundRuntime(Protocol):
+    def observe(self, assignment, stage, create): ...
+    def allocate_unregistered(self, assignment) -> None: ...
+    def ensure_principal(self, db, params, now) -> None: ...
+
+
+class _LocalBoundRuntime:
+    """Default local runtime adapter allocating local-only UIDs in the dedicated range."""
+
+    def __init__(self, runtime):
+        self._runtime = runtime
+
+    def observe(self, assignment, stage, create):
+        return self._runtime.observe(assignment, stage, create)
+
+    def allocate_unregistered(self, assignment) -> None:
+        del assignment
+
+    def ensure_principal(self, db, params, now) -> None:
+        # Allocate only after a committed local assignment has been verified.
+        # This range is internal to the dedicated local Docker project.
+        db.execute(
+            text("""INSERT INTO operator_principals
+            (operator_id,workspace_id,host_uid,host_gid,assigned_at,revision)
+            SELECT :operator_id,:workspace_id,next_id,next_id,:now,1
+            FROM (SELECT coalesce(max(host_uid),199999)+1 AS next_id FROM operator_principals)
+            WHERE next_id<300000 AND NOT EXISTS (SELECT 1 FROM operator_principals
+            WHERE operator_id=:operator_id OR workspace_id=:workspace_id)"""),
+            params | dict(now=now),
+        )
 
 
 class Controller:
@@ -58,21 +92,11 @@ class Controller:
                 raise Disagreement()
             return bool(owner)
 
-    def fence(self, effect):
+    def fence(self, effect, runtime=None):
+        bound = runtime if runtime is not None else self._runtime(effect)
         params = effect.model_dump() | self.host.params()
         with immediate_transaction(self.inventory) as db:
-            if self.host.deployment.profile == Profile.LOCAL:
-                # Allocate only after a committed local assignment has been verified.
-                # This range is internal to the dedicated local Docker project.
-                db.execute(
-                    text("""INSERT INTO operator_principals
-                    (operator_id,workspace_id,host_uid,host_gid,assigned_at,revision)
-                    SELECT :operator_id,:workspace_id,next_id,next_id,:now,1
-                    FROM (SELECT coalesce(max(host_uid),199999)+1 AS next_id FROM operator_principals)
-                    WHERE next_id<300000 AND NOT EXISTS (SELECT 1 FROM operator_principals
-                    WHERE operator_id=:operator_id OR workspace_id=:workspace_id)"""),
-                    params | dict(now=self.clock()),
-                )
+            bound.ensure_principal(db, params, self.clock())
             owner = db.scalar(
                 text("""SELECT 1 FROM operator_principals p,host_identity h
                 WHERE h.host_id=:host AND h.deployment_id=:deployment AND p.operator_id=:operator_id
@@ -104,13 +128,10 @@ class Controller:
                 raise Disagreement()
             return result.result_ref
 
-    def _runtime(self, effect):
-        runtime = self.runtime
-        if self.host.deployment.profile == Profile.HOSTED:
-            from app.modules.host_agent.infrastructure.assignment_host import HostedRuntime
-
-            runtime = HostedRuntime.bind(self.runtime, self, effect)
-        return runtime
+    def _runtime(self, effect) -> BoundRuntime:
+        if hasattr(self.runtime, "bind"):
+            return self.runtime.bind(self, effect)
+        return _LocalBoundRuntime(self.runtime)
 
     def execute(self, command):
         effect = command.effect
@@ -124,9 +145,8 @@ class Controller:
                 if runtime.observe(assignment, effect.stage, False):
                     raise Disagreement()
                 return None
-            if self.host.deployment.profile == Profile.HOSTED:
-                runtime.allocate(assignment)
-        prior = self.fence(effect)
+            runtime.allocate_unregistered(assignment)
+        prior = self.fence(effect, runtime)
         self.authorize(effect)
         protect = effect.stage == "protect"
         verified = runtime.observe(

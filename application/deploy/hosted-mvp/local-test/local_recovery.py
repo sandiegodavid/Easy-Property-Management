@@ -238,10 +238,20 @@ def build_local_recovery_service(
     if assignment:
         key_path = control_root / "protection.key"
         if not key_path.exists() and not any(r2_root.iterdir()):
-            with key_path.open("xb") as f:
-                os.fchmod(f.fileno(), 0o600)
-                f.write(os.urandom(KEK_BYTES))
+            tmp_path = key_path.with_name(f".{key_path.name}.{os.getpid()}.tmp")
+            fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(os.urandom(KEK_BYTES))
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, key_path)
+            except BaseException:
+                tmp_path.unlink(missing_ok=True)
+                raise
         kek = key_path.read_bytes()
+        if len(kek) != KEK_BYTES:
+            raise ValueError("Invalid local protection key length")
     else:
         kek = _load_or_create_kek(control_root / "local-test-kek.bin")
     store = LocalDirectoryObjectStore(r2_root)

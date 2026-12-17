@@ -454,3 +454,52 @@ def test_revoked_before_intent(env, tmp_path, monkeypatch, ambiguous):
     worker.journal.reconcile(worker.engine)
     assert read().state == "suppressed" and read().sealed_payload is None
     assert [r["event"] for r in worker.journal.records()] == ["intent"]
+
+
+def test_sender_does_not_expire_invitation_with_active_claim(env, tmp_path, monkeypatch):
+    worker, read = setup(env, tmp_path, monkeypatch)
+    assert worker.once()
+    row = read()
+    with worker.engine.begin() as db:
+        db.execute(
+            text(
+                "UPDATE invitation_outbox SET claim_phase='dispatching', claim_id=:cid, "
+                "claim_hash=:h, claim_subject='sub-1', revision=revision+1 WHERE invitation_id=:id"
+            ),
+            {"id": row.invitation, "cid": str(uuid4()), "h": "a" * 64},
+        )
+    env["clock"].value = row.expires + 1000
+    assert not worker.once()
+    assert read().lifecycle == "sent"
+
+
+def test_resend_callback_rejects_malformed_or_unrelated_payloads(env):
+    del env
+    import base64
+    import hashlib
+    import hmac
+
+    from app.modules.hosted_admin.infrastructure.mail_provider import Resend
+
+    raw_secret = b"0123456789abcdef0123456789abcdef"
+    secret = "whsec_" + base64.b64encode(raw_secret).decode()
+    provider = Resend(None, "from@example.invalid", secret)
+    now = 1_700_000_000_000
+    ts = str(now // 1000)
+
+    def sign(body: bytes) -> dict[str, str]:
+        msg = f"msg_1.{ts}.".encode() + body
+        sig = base64.b64encode(hmac.new(raw_secret, msg, hashlib.sha256).digest()).decode()
+        return {"svix-id": "msg_1", "svix-timestamp": ts, "svix-signature": f"v1,{sig}"}
+
+    for bad_body in (
+        b"{not-json",
+        b"[]",
+        b'{"type":123}',
+        b'{"type":"email.delivered","data":null}',
+        b'{"type":"email.delivered","data":{"email_id":"e1","tags":[]}}',
+        b'{"type":"email.delivered","data":{"email_id":"e1","tags":{"dispatch":""}}}',
+        b'{"type":"email.delivered","data":{"email_id":123,"tags":{"dispatch":"d1"}}}',
+    ):
+        with pytest.raises(ValueError, match="Invalid notification"):
+            provider.callback(sign(bad_body), bad_body, now)

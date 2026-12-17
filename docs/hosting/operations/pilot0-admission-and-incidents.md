@@ -126,7 +126,8 @@ try:
         clock=lambda: time.time_ns() // 1_000_000,
         dataset_path=Path("/demo/dataset.json"),
     )
-    print("Provision outcome:", ManualProvisioner(admission, cfg).provision(os.environ["OPERATION_ID"]))
+    intent, _paths, usage_snap = ManualProvisioner(admission, cfg).prepare(os.environ["OPERATION_ID"])
+    print("Prepared workspace:", intent.operator_id, "used_bytes:", usage_snap.used_bytes)
 finally:
     engine.dispose()
 '
@@ -294,6 +295,65 @@ sudo docker logs --since 10m "epm-op-$WORKSPACE_SLUG"
 ```
 
 For example, Caddy's `connect: connection refused` to the Operator address on port `8000` means the upstream was not accepting connections at that time, even if Docker's separate `/health/live` check passes. Retry the public check after the Operator is ready and confirm the latest gateway log has no new 502 for this hostname.
+
+4. **Finalize provisioning readiness in Admin.** After container health, Admin's `workspace_recovery_status` projection (`manifest:<point_id>`), and public HTTPS ingress all pass, publish the verified receipt via `ManualProvisioner.finalize(...)` so the operator transitions to `ready_for_claim`:
+
+   ```bash
+   POINT_REF="$(sudo /opt/epm/python/bin/python3 -c '
+   import sqlite3, sys
+   conn = sqlite3.connect(f"file:/srv/epm/data/control/{sys.argv[1]}/recovery.sqlite?mode=ro", uri=True)
+   row = conn.execute("SELECT last_point_id FROM backup_state WHERE id=1 AND dirty_since IS NULL AND last_error_code IS NULL").fetchone()
+   conn.close()
+   if not row or not row[0]:
+       raise SystemExit("Missing verified backup point in recovery.sqlite")
+   print(f"manifest:{row[0]}")
+   ' "$OPERATOR_ID")"
+
+   sudo docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+     --user 65532:65532 --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
+     --mount type=bind,source=/srv/epm/data/host/h0312-identity,target=/admin \
+     --mount "type=bind,source=/srv/epm/data/workspace/$OPERATOR_ID,target=/data/workspace" \
+     --mount "type=bind,source=/srv/epm/data/control/$OPERATOR_ID,target=/data/control" \
+     --mount "type=bind,source=/srv/epm/data/scratch/$OPERATOR_ID,target=/data/scratch" \
+     --mount type=bind,source=/opt/epm/demo,target=/demo,readonly \
+     -e "OPERATION_ID=$OPERATION_ID" -e "OBSERVATION_REF=$POINT_REF" \
+     --pull never --entrypoint /opt/epm/venv/bin/python "${OPERATOR_IMAGE:?Resolve the assigned image first}" -B -c '
+   import os, time
+   from pathlib import Path
+   from app.modules.host_agent.infrastructure.manual_provision import ManualProvisionConfig, ManualProvisioner, ProvisionPaths
+   from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
+   from app.modules.hosted_admin.infrastructure.provisioning_admission import AdminEffectAdmission
+   from app.platform.config import application_root
+   from app.platform.sqlite_engine import create_sqlite_engine
+
+   clock = lambda: time.time_ns() // 1_000_000
+   engine = create_sqlite_engine(Path("/admin/admin.sqlite"))
+   access_engine = create_sqlite_engine(Path("/data/control/access.sqlite"))
+   business_engine = create_sqlite_engine(Path("/data/workspace/active/property-management.sqlite"))
+   try:
+       admission = AdminEffectAdmission(engine, clock=clock)
+       cfg = ManualProvisionConfig(
+           paths_for=lambda _intent: ProvisionPaths(
+               workspace_root=Path("/data/workspace/active"),
+               control_root=Path("/data/control"),
+               scratch_root=Path("/data/scratch"),
+           ),
+           application_directory=application_root(),
+           clock=clock,
+           dataset_path=Path("/demo/dataset.json"),
+       )
+       provisioner = ManualProvisioner(admission, cfg)
+       intent = admission.load_provision_intent(os.environ["OPERATION_ID"])
+       usage_snap = UsageAccountingStore(access_engine, business_engine, clock=clock).read_usage()
+       if usage_snap is None:
+           raise RuntimeError("Missing usage snapshot in access.sqlite; run prepare() first.")
+       print("Finalize outcome:", provisioner.finalize(os.environ["OPERATION_ID"], intent, os.environ["OBSERVATION_REF"], usage_snap))
+   finally:
+       business_engine.dispose()
+       access_engine.dispose()
+       engine.dispose()
+   '
+   ```
 
 ### Step 4 — Issue Invitation, Sync `assignment_revision` & Complete Claim
 1. In Admin-lite, open the operator detail page, click **Issue / reissue invitation** (requires recent MFA sign-in), email the single-use claim URL from `dctech92130@gmail.com` with the Pilot 0 disclosure, and click **Mark delivered**.

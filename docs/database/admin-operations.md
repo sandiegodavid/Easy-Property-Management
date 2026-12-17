@@ -8,19 +8,7 @@ H02 delivers these tables in the complete main-Admin structural baseline. H04 re
 operation/audit/provisioning behavior and H05 owns workspace recovery reporting;
 creating the schema neither starts operations nor claims recovery protection.
 
-In this guide: [`operations` — H04 supported manual effects](#operations--h04-supported-manual-effects) · [`operation_events` — H04](#operation_events--h04) · [`admin_audit` — H03/H04](#admin_audit--h03h04) · [`operator_source_observations` — H04](#operator_source_observations--h04) · [`workspace_recovery_status` — H05](#workspace_recovery_status--h05) · [`provisioning_jobs`](#provisioning_jobs) · [`provisioning_receipts`](#provisioning_receipts) · [`invitation_outbox`](#invitation_outbox) · [`admission_attempts`](#admission_attempts)
-
-```mermaid
-erDiagram
-    OPERATORS o|--o{ OPERATIONS : operator_id
-    COMPONENT_DEPLOYMENTS o|--o{ OPERATIONS : component_deployment_id
-    ADMIN_PRINCIPALS o|--o{ OPERATIONS : actor_principal_id
-    OPERATIONS ||--o{ OPERATION_EVENTS : operation_id
-    OPERATIONS o|--o{ ADMIN_AUDIT : operation_id
-    OPERATORS o|--o{ ADMIN_AUDIT : operator_id
-    OPERATORS ||--o| OPERATOR_SOURCE_OBSERVATIONS : "operator_id, workspace_id"
-    OPERATORS ||--o| WORKSPACE_RECOVERY_STATUS : "operator_id, workspace_id"
-```
+In this guide: [`operations` — H04 supported manual effects](#operations--h04-supported-manual-effects) · [`operation_events` — H04](#operation_events--h04) · [`admin_audit` — H03/H04](#admin_audit--h03h04) · [`operator_source_observations` — H04](#operator_source_observations--h04) · [`workspace_recovery_status` — H05](#workspace_recovery_status--h05) · [`provisioning_jobs`](#provisioning_jobs) · [`provisioning_receipts`](#provisioning_receipts) · [`invitation_outbox`](#invitation_outbox) · [`admission_attempts`](#admission_attempts) · [`capacity_refresh_requests`](#capacity_refresh_requests)
 
 ```mermaid
 erDiagram
@@ -233,7 +221,7 @@ Append-only effect PK, unique operation/stage/target revision. Job FK supplies p
 
 ### `invitation_outbox`
 
-[H07.6 development baseline](../hosting/design/mvp/h07-6-checkpoint.md). One row per generation. The immutable fields are invitation_id (PK and invitations FK), operation_id (provisioning_jobs FK), generation (unique with operation_id), registry_watermark, unique provider_key and nullable unique reissue_key (hash of operation, expected revision and request key).
+[H07.6 development baseline](../hosting/design/mvp/h07-6-checkpoint.md). One row per generation. The immutable fields are invitation_id (PK and invitations FK), operation_id (provisioning_jobs FK), generation (unique with operation_id), registry_watermark, unique provider_key and nullable unique reissue_key (hash of operation and request key).
 
 Mutable fields include revision, state, sealed_payload, reserved_at (rolling budget), checkpoint_ref, retry_at and unique provider_id. All except revision and state are nullable. Pending requires ciphertext. Sending, uncertain, accepted, delivered and bounced require a reservation and checkpoint. Accepted, delivered, bounced and suppressed forbid ciphertext. Failed is also supported. The outbox_owner trigger checks assignment ownership on insert. The outbox_suppress trigger clears ciphertext and suppresses the generation on invitation expiry, revocation or claim. The outbox_due index covers state, retry_at and invitation_id. The outbox_budget index covers reserved_at. Dispatch evidence lives in the separate recovery journal.
 

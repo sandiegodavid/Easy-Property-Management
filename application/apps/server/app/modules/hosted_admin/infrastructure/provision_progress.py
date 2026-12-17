@@ -92,7 +92,8 @@ def _check_previous(db, key, actor, digest):
 
 def enqueue(control, actor, op, kind, data):
     action = Action.model_validate(data)
-    if not action.reason.strip() or kind not in ("retry", "reconcile"):
+    reason = action.reason.strip()
+    if not reason or kind not in ("retry", "reconcile"):
         raise AdminControlError("invalid_action", "Provide a reason.", status=422)
     scope = control.provisioning
     if not scope:
@@ -105,6 +106,16 @@ def enqueue(control, actor, op, kind, data):
         control.verify_actor(db, actor, now=now, sensitive=True)
         if _check_previous(db, key, who, digest):
             return
+        if db.scalar(
+            text("""SELECT 1 FROM admin_audit WHERE operation_id=:op
+            AND action=:action AND recorded_at>:start"""),
+            dict(op=op, action=kind + "_requested", start=now - 60000),
+        ):
+            raise AdminControlError(
+                "action_limit",
+                "Wait one minute before requesting another check or retry.",
+                status=429,
+            )
         params = dict(
             op=op,
             profile=scope.profile.value,
@@ -126,6 +137,8 @@ def enqueue(control, actor, op, kind, data):
             actor=who,
             audit=key,
         )
-        values["facts"] = json.dumps(json.loads(values["facts"]) | dict(digest=digest))
+        values["facts"] = json.dumps(
+            json.loads(values["facts"]) | dict(digest=digest, admin_reason=reason)
+        )
         record(db, values)
         db.execute(text("UPDATE control_meta SET registry_generation=registry_generation+1"))

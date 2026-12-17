@@ -214,7 +214,7 @@ function Admin() {
         <>
           <p className="muted">Session ends {new Date(session.expiresAt).toLocaleString()}.</p>
           {!session.csrfToken && <p>Sign in again to manage this session.</p>}
-          <AdminWorkspace session={session} />
+          <AdminWorkspace session={session} onSessionRefresh={setSession} />
         </>
       ) : step === "google" ? (
         <button

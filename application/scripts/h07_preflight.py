@@ -44,8 +44,20 @@ def read(path):
 
 def recovery(db, now, workspace=None):
     prefix = "" if workspace else "control_"
-    row = db.execute(f"""SELECT b.*,r.* FROM {prefix}backup_state b
-        JOIN {prefix}recovery_points r ON r.point_id=b.last_point_id WHERE b.id=1""").fetchone()
+    extra = (
+        ", b.protected_business_revision, b.protected_files_generation, "
+        "b.protected_source_generation, r.workspace_id, r.business_revision, "
+        "r.files_generation, r.source_generation"
+        if workspace
+        else ""
+    )
+    row = db.execute(
+        f"""SELECT b.protection_state, b.last_checked_at, b.consecutive_failures, b.dirty_since,
+            r.captured_at, r.verified_at, r.retain_until, r.stored_bytes,
+            r.manifest_sha256, r.state{extra}
+        FROM {prefix}backup_state b
+        JOIN {prefix}recovery_points r ON r.point_id=b.last_point_id WHERE b.id=1"""
+    ).fetchone()
     if not row:
         return {"current": False}
     unchanged = row["protection_state"] == "unchanged"
@@ -140,16 +152,25 @@ def inspect_source(row, now):
     operator = str(UUID(row["operator_id"]))
     workspace = row["workspace_id"]
     base = DATA / "control" / operator
+    recovery_path = base / "recovery.sqlite"
+    if recovery_path.is_file():
+        with snapshot(recovery_path) as db:
+            point = recovery(db, now, workspace)
+    else:
+        point = {"current": False}
     route = read(CONFIG / "registry.json")["operators"]
-    (entry,) = (v for v in route.values() if v["operator_id"] == operator)
+    entries = [v for v in route.values() if v["operator_id"] == operator]
+    deployment_path = CONFIG / operator / "deployment.json"
+    access_path = base / "access.sqlite"
+    if len(entries) != 1 or not deployment_path.is_file() or not access_path.is_file():
+        return dict(source=False, sockets=False, backup=point)
+    entry = entries[0]
     peer = entry["source_peer"]
     shared = read(CONTROL / "shared.json")
-    deployment = read(CONFIG / operator / "deployment.json")
+    deployment = read(deployment_path)
     binding = peer["binding"]
-    with snapshot(base / "access.sqlite") as db:
+    with snapshot(access_path) as db:
         source = db.execute("SELECT * FROM access_meta WHERE id=1").fetchone()
-    with snapshot(base / "recovery.sqlite") as db:
-        point = recovery(db, now, workspace)
     matched = (
         peer in read(CONTROL / "registry.json")["sources"]
         and binding == deployment["binding"]

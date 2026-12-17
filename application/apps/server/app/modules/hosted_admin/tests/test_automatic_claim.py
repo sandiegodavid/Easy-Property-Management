@@ -6,6 +6,7 @@ from app.modules.hosted_admin.tests.test_mail_dispatch import setup
 from app.modules.hosted_admin.infrastructure.invitation_delivery import reissue
 from app.modules.hosted_admin.application.errors import AdminConflictError
 from app.modules.hosted_access.infrastructure.automatic_claim import (
+    CLOSED,
     Claims,
     VerifiedClaim,
     Receipt,
@@ -81,7 +82,7 @@ def test_disable(fixture):
         return bind(row)
 
     service.source.bind = disable
-    assert service.start(proof) == WAIT
+    assert service.start(proof) == CLOSED
     assert read().subject is None and read().claim_phase == "attention"
 
 
@@ -183,7 +184,7 @@ def test_enable_race_cannot_publish_active(fixture):
         return activate(row)
 
     service.source.activate = disable
-    assert service.start(proof) == WAIT
+    assert service.start(proof) == CLOSED
     assert read().claim_phase == "attention"
     assert read().setup_state != "active"
 

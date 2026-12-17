@@ -39,7 +39,7 @@ The [approved local reset](h07-8-checkpoint.md#local-docker-reset--passed) repla
 
 ### Local observations and recovery
 
-Replace the constant fixture inspector for every assignment. Resolve the requested operator, workspace and epoch through inventory, then check that source’s actual access state, usage, revision and observation time. If unreachable or mismatched, return Unavailable and label prior evidence stale. Never substitute a sibling or advance a timestamp on failure.
+Replace the constant fixture inspector for every assignment. Resolve `workspace_slug` from the Admin registry (`operators` table), query the dedicated fixture or assigned private observation socket, verify deployment, operator, workspace and epoch against `access_meta`, and read that source’s actual access state, usage, revision and observation time. If unreachable or mismatched, return Unavailable and label prior evidence stale. Never substitute a sibling or advance a timestamp on failure.
 
 Give each child distinct recovery IDs, key material and a dedicated backup mount outside its active control tree. Bind receipts to deployment, operator, workspace, epoch and point. A separate local Admin recovery worker captures consistent registry checkpoints and the dispatch journal on an independent control backup volume. Neither fixture keys nor fixture-local recovery paths qualify.
 

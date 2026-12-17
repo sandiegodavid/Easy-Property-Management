@@ -12,7 +12,7 @@ from time import sleep
 
 import local_observation
 import re
-from socketserver import UnixStreamServer
+from socketserver import ThreadingUnixStreamServer, UnixStreamServer
 from threading import Thread
 
 MAX_COMMAND = 4096
@@ -154,7 +154,7 @@ if __name__ == "__main__":
         local_observation.ASSIGNED, lambda host: local_observation.gateway_read(ROOT, host)
     )
     SOCKET.unlink(missing_ok=True)
-    with UnixStreamServer(str(SOCKET), Gateway) as probe:
+    with ThreadingUnixStreamServer(str(SOCKET), Gateway) as probe:
         Thread(target=probe.serve_forever, daemon=True).start()
         while not READY.is_file() or READY.read_text() != generation:
             sleep(0.2)

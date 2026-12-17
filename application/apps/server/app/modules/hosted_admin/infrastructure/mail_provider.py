@@ -100,13 +100,36 @@ class Resend:
             or not _matches_signature(self.secret, signed, sig_header)
         ):
             raise ValueError("Invalid notification")
-        event = json.loads(body)
-        status = _TERMINAL_EVENTS.get(event.get("type"))
-        if status is None:
-            return None
+        try:
+            event = json.loads(body)
+            if not isinstance(event, dict):
+                raise ValueError("Invalid notification")
+            event_type = event.get("type")
+            if not isinstance(event_type, str):
+                raise ValueError("Invalid notification")
+            status = _TERMINAL_EVENTS.get(event_type)
+            if status is None:
+                return None
+            data = event["data"]
+            if not isinstance(data, dict):
+                raise ValueError("Invalid notification")
+            tags = data["tags"]
+            if not isinstance(tags, dict):
+                raise ValueError("Invalid notification")
+            dispatch = tags["dispatch"]
+            email_id = data["email_id"]
+            if (
+                not isinstance(dispatch, str)
+                or not dispatch.strip()
+                or not isinstance(email_id, str)
+                or not email_id.strip()
+            ):
+                raise ValueError("Invalid notification")
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError("Invalid notification") from exc
         return (
-            event["data"]["tags"]["dispatch"],
-            event["data"]["email_id"],
+            dispatch,
+            email_id,
             status,
             sha256(identifier.encode()).hexdigest(),
         )

@@ -45,6 +45,7 @@ from app.modules.hosted_admin.infrastructure.automation import (
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
     FREE_V1_PLAN_CODE,
     FREE_V1_POLICY_VERSION,
+    FREE_V1_USABLE_BYTES,
 )
 from app.platform.hosted_contracts.authority import AdminAuthority, ObservationQuery
 from app.modules.hosted_admin.infrastructure.provision_progress import enqueue
@@ -162,7 +163,7 @@ def _bootstrap_payload(control: AdminControlService) -> dict[str, Any]:
             meta=meta,
             defaults=SetupChecks(
                 installed=policy is not None
-                and policy["usable_bytes"] == 50_000_000
+                and policy["usable_bytes"] == FREE_V1_USABLE_BYTES
                 and bool(releases),
                 qualified=qualified,
             ),
@@ -626,7 +627,8 @@ class _AdminLiteHandlers:
             return JSONResponse({"queued": True}, status_code=202)
         except ValidationError:
             return JSONResponse(
-                {"message": "Check the reason and refresh progress."}, status_code=422
+                {"code": "invalid_action", "message": "Check the reason and refresh progress."},
+                status_code=422,
             )
         except AdminControlError as error:
             return _error_response(error)

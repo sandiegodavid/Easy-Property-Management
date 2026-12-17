@@ -50,6 +50,9 @@ class NativeOwners:
     workspace: object
     projections: HeldProjection
 
+    def bind(self, controller, effect):
+        return HostedRuntime.bind(self, controller, effect)
+
 
 class Grant:
     """One exact command, checked again before native dispatch."""
@@ -171,13 +174,19 @@ class HostedRuntime:
             existing = inventory.original(db, command)
         if not existing and not create:
             return None
-        receipt = agent.execute(command)
+        try:
+            receipt = agent.execute(command)
+        except HostAgentDenied as error:
+            raise Disagreement() from error
         if receipt.state != "applied" or not receipt.evidence_ref:
             raise Uncertain()
         return inventory.runtime_allocation(command)
 
     def prepare(self, a, create):
-        self.owners.effects.engine.require_image(a.artifact_digest)
+        try:
+            self.owners.effects.engine.require_image(a.artifact_digest)
+        except HostAgentDenied as error:
+            raise Disagreement() from error
         result = self.step(
             PrepareResources(
                 binding_id=self.binding,
@@ -205,6 +214,12 @@ class HostedRuntime:
 
     def allocate(self, a):
         self.prepare(a, True)
+
+    def allocate_unregistered(self, a):
+        self.allocate(a)
+
+    def ensure_principal(self, db, params, now):
+        del db, params, now
 
     def observe(self, a, stage, create):
         allocation = self.prepare(a, create and stage == "prepare")
