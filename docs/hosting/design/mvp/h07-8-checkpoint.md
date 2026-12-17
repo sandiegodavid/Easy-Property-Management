@@ -1,6 +1,6 @@
 # H07.8 · Onboarding qualification
 
-**2026-12-16 · Local rehearsal and isolated GCP infrastructure checks passed. Hosted application qualification remains open.** No cutover, invitation delivery, webhook activation or hosted canary. Pilot 0 stays on its existing admission procedure.
+**2026-12-16 · Local rehearsal and isolated GCP infrastructure checks passed. Retained quotas reconciled. Hosted application qualification remains open.** No cutover, invitation delivery, webhook activation or hosted canary. Pilot 0 stays on its existing admission procedure.
 
 [Design and validation matrix](automated-provisioning.md#validation-matrix) · [Run the rehearsal](../../../../application/deploy/hosted-mvp/local-test/README.md#isolated-onboarding-rehearsal) · [Browser results](../../../ui/h07-8-onboarding-validation.md) · [Remaining gates](../../../active/h07-8-qualification.md)
 
@@ -203,3 +203,36 @@ Serving an application still requires approved isolated origins, scoped identity
 | Actor image | `dba5ee847289d728f781e231ed60fad941dd5c82b9592c4289e84765efd1e929` |
 | progress.json | `5b38d2d77d8edccf776e53caa31e78eb88d30dbf1f56c3d899ca0548ce50d951` |
 | candidate-profile.json | `829a8211ae3d3b94cfe4309ec2a6c96d5706fb9e3e6217d88243750e83a4676f` |
+
+## Retained capacity and isolated canary · December 16, 2026
+
+**Retained commitments reconciled. Serving capacity remains unverified.** Both VMs were RUNNING. Pilot 0 stayed unchanged. No application deployment, smoke run, admission, DNS change or live email.
+
+At 00:18 UTC December 17 the four trials retained 24 stopped containers with restart disabled, including the aborted run. The recorded limits, ownership, directory project IDs and inheritance matched all 72 projects (2000001–2000072, next 2000073). No overlap or orphan was found. Keep all four trials charged until explicitly released.
+
+| Trial suffix | Bytes used | Inodes used |
+| --- | ---: | ---: |
+| d3b943e0 | 803561472 | 200 |
+| b4b65ba0 (aborted) | 803213312 | 158 |
+| c17a6766 | 803684352 | 194 |
+| 45465ec0 | 803221504 | 158 |
+| Total used | 3213680640 | 710 |
+| Committed | 11274289152 | 393216 |
+| Unused commitments | 8060608512 | 392506 |
+
+The data volume had 46575349760 bytes and 3275991 inodes free before subtracting unused commitments. Six simulated placements at 250 millicores, 768 MiB RAM, 64 PIDs, 448 MiB storage and 16384 inodes each fit the snapshot. A seventh exceeded CPU after the 500 millicore shared reserve. Shared memory already used 824 MiB of 1536 MiB, leaving 712 MiB for additional services within that allowance. The six original stores matched their hashes and the gateway denied access with HTTP 403. Focused capacity measurement, host capacity, private storage and service runtime tests passed (77).
+
+### Candidate prerequisites
+
+- Created project `epm-h07-auth-59461116` and enabled the Identity Toolkit API. Existing billing linked and Identity Platform initialized on December 17 UTC. Google sign-in still needs separate branding, test account and Web OAuth client with origin `https://login.h07.epmdemo.xyz` and redirect `https://login.h07.epmdemo.xyz/__/auth/handler`.
+- In the compute project, created service account `epm-h07-candidate` with no user keys or project-wide grants. It remains unattached. Key ring `epm-h07-candidate` in us-west1 holds `operator-workspace-kek` and `admin-control-kek` with 90-day rotation and key-level encryption/decryption grants. Secret `epm-h07-candidate-r2` grants the account read access and has no versions. Supply a private WNAM bucket `epm-h07-candidate-recovery` and bucket-only Object Read & Write credentials using the [R2 JSON format](../../operations/host-provisioning-and-packaging.md#22-provision-cloudflare-r2-bucket--gcp-secret-manager).
+- HTTPS handshakes failed before HTTP for login, admin and canary under `h07.epmdemo.xyz`. Obtain edge TLS coverage and verify dedicated routing to the deny-only candidate tunnel before activation. Keep Pilot 0 credentials, origins and launch scripts separate.
+- Verify candidate identity, off-host recovery and an authenticated smoke fixture before serving rollout. Run SMOKE-01 through SMOKE-05 immediately after deployment. Recheck shared reserves with all services running, repeat sustained load and recovery, and retain admission holds pending evidence review.
+
+### Canary access handoff · December 17 UTC
+
+Before initialization, the read-only recheck confirmed both VMs running, four candidate tunnel connections, three TLS handshake failures before HTTP, zero R2 secret versions and HTTP 404 `CONFIGURATION_NOT_FOUND` from the candidate Identity Platform configuration API with explicit candidate quota project. No deployment, sign-in, delivery, DNS or Pilot 0 change. Do not use the tunnel certificate for R2.
+
+1. In the Cloudflare zone `epmdemo.xyz`, verify edge certificate coverage for the three exact names above. If absent, review [advanced certificate](https://developers.cloudflare.com/ssl/edge-certificates/advanced-certificate-manager/manage-certificates/) cost and existing certificate coverage before ordering. Add only unused proxied CNAMEs `login.h07`, `admin.h07`, `canary.h07` targeting `4729032d-4f2c-49a9-90a1-29e5201fe27e.cfargotunnel.com`. Stop on a conflicting record. Require valid TLS and candidate HTTP 403 for all three.
+2. [Identity Platform initialization](https://docs.cloud.google.com/identity-platform/docs/reference/rest/v2/projects.identityPlatform/initializeAuth) completed after approval. Verified the billing binding and read back `projects/775174471492/config` with email, anonymous and phone sign-in disabled. Both VMs remained RUNNING. No email sent. Configure External / Testing, approved synthetic test users and the Web client above. Store its downloaded JSON privately. Verify Google configuration before enabling any route.
+3. Create the private recovery bucket above and [scope an R2 token](https://developers.cloudflare.com/r2/api/tokens/) to that bucket alone. Store the four-field JSON privately. Validate the endpoint and scope before adding the first secret version. Require candidate-only write, read, integrity and cleanup checks before relying on recovery.

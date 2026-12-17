@@ -2,6 +2,8 @@
 
 [Local browser findings](../ui/h07-8-onboarding-validation.md) · [Checkpoint](../hosting/design/mvp/h07-8-checkpoint.md) · [Full acceptance matrix](../hosting/design/mvp/automated-provisioning.md#validation-matrix)
 
+[Candidate quota review](../hosting/design/mvp/h07-8-checkpoint.md#retained-capacity-and-isolated-canary--december-16-2026) complete. Resolve edge TLS, dedicated Google sign-in and private R2 credentials before serving capacity testing. Keep email disabled.
+
 | Priority and slice | Validation | Exit |
 | --- | --- | --- |
 | P0 · Resolve read-only preflight holds | Confirm OAuth publishing audience and exact invitee eligibility privately. Obtain signed disposition of pending commitment, missing observed release, incomplete provision, runtime limits and missing inventory bindings. The [H07 candidate measurement](../hosting/design/mvp/h07-8-checkpoint.md#capacity-result) passed after an initial abort. [Three six-actor recovery rounds](../hosting/design/mvp/h07-8-checkpoint.md#six-operator-reliability-trial) passed. The [sustained synthetic trial](../hosting/design/mvp/h07-8-checkpoint.md#sustained-six-operator-trial--december-16-2026) passed with a 759 MiB reserve margin and confirmed balloon activity. Review the earlier 296 MiB margin, retained quotas and actual serving footprint before separate admission publication. | Current evidence passes the [host checks](../hosting/operations/pilot0-release-rollout.md#h07-read-only-qualification-and-canary), independent review and applicable business gates |
