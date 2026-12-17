@@ -167,23 +167,23 @@ function ReviewConfirmationCard({
         .
       </p>
       {local && (
-        <label>
+        <label className="choice-label">
           <input
             type="checkbox"
             checked={confirmed}
             onChange={(e) => onConfirmedChange(e.target.checked)}
-          />{" "}
-          Confirm this local test assignment
+          />
+          <span>Confirm this local test assignment</span>
         </label>
       )}
       <div className="action-row">
-        <button disabled={busy || renew || (local && !confirmed)} onClick={onCreate}>
+        <button type="button" disabled={busy || renew || (local && !confirmed)} onClick={onCreate}>
           Create and invite
         </button>
-        <button className="secondary" disabled={busy} onClick={onBack}>
+        <button className="secondary" type="button" disabled={busy} onClick={onBack}>
           Back
         </button>
-        <button className="secondary" disabled={busy} onClick={onCancel}>
+        <button className="secondary" type="button" disabled={busy} onClick={onCancel}>
           Cancel
         </button>
       </div>
@@ -377,6 +377,7 @@ export function ReviewedOperator({
             Sign in again in another tab
           </a>{" "}
           <button
+            type="button"
             onClick={() =>
               void adminFetch<AdminSession>("/api/admin/session")
                 .then((s) => {
@@ -453,37 +454,48 @@ export function ReviewedOperator({
               Refresh capacity
             </button>
           )}
-          <fieldset disabled={busy}>
-            {fields.map(([field, label]) => (
-              <label key={field}>
-                {label}
-                <input
-                  id={field}
-                  required
-                  type={field === "email" || field === "supportContact" ? "email" : "text"}
-                  maxLength={field === "slug" ? 63 : field === "displayName" ? 120 : 254}
-                  pattern={
-                    field === "slug"
-                      ? "[a-z0-9](?:[a-z0-9\\-]*[a-z0-9])?"
-                      : field === "displayName"
-                        ? ".*\\S.*"
-                        : undefined
-                  }
-                  value={draft[field]}
-                  onChange={(e) => setDraft({ ...draft, [field]: e.target.value })}
-                />
-              </label>
-            ))}
-            {draft.slug && <p>{url}</p>}
-            <details>
+          <fieldset className="form-fieldset" disabled={busy}>
+            <legend className="visually-hidden">Operator assignment details</legend>
+            {fields.map(([field, label]) => {
+              const isIdentifier =
+                field === "email" || field === "supportContact" || field === "slug";
+              return (
+                <div className="field" key={field}>
+                  <label htmlFor={field}>{label}</label>
+                  <input
+                    id={field}
+                    name={field}
+                    required
+                    type={field === "email" || field === "supportContact" ? "email" : "text"}
+                    maxLength={field === "slug" ? 63 : field === "displayName" ? 120 : 254}
+                    pattern={
+                      field === "slug"
+                        ? "[a-z0-9](?:[a-z0-9\\-]*[a-z0-9])?"
+                        : field === "displayName"
+                          ? ".*\\S.*"
+                          : undefined
+                    }
+                    autoCorrect={isIdentifier ? "off" : undefined}
+                    autoCapitalize={isIdentifier ? "none" : undefined}
+                    spellCheck={isIdentifier ? false : undefined}
+                    value={draft[field]}
+                    onChange={(e) => setDraft({ ...draft, [field]: e.target.value })}
+                  />
+                  {field === "slug" && draft.slug && <p className="field-hint">{url}</p>}
+                </div>
+              );
+            })}
+            <details className="advanced-panel">
               <summary>
                 Advanced ·{" "}
                 {releases.find((r) => r.release_id === draft.releaseId)?.artifact_ref ??
                   "Choose release"}
               </summary>
-              <label>
-                Installed release
+              <div className="field">
+                <label htmlFor="releaseId">Installed release</label>
                 <select
+                  id="releaseId"
+                  name="releaseId"
                   required
                   value={draft.releaseId}
                   onChange={(e) => setDraft({ ...draft, releaseId: e.target.value })}
@@ -494,35 +506,39 @@ export function ReviewedOperator({
                     </option>
                   ))}
                 </select>
-              </label>
+              </div>
             </details>
-            <label>
-              <input
-                type="radio"
-                name="data"
-                checked={draft.initialData === "empty"}
-                onChange={() => setDraft({ ...draft, initialData: "empty" })}
-              />{" "}
-              Empty workspace
-            </label>
-            <label>
-              <input
-                type="radio"
-                name="data"
-                disabled={!sample}
-                checked={draft.initialData === "synthetic"}
-                onChange={() => setDraft({ ...draft, initialData: "synthetic" })}
-              />{" "}
-              Sample portfolio
-            </label>
-            <p>
-              {sample
-                ? `Demo · About ${(sample / 1000000).toFixed(2)} MB · Excluded from adoption metrics`
-                : "No verified sample bundle for this release."}
-            </p>
+            <fieldset className="radio-group">
+              <legend>Initial workspace data</legend>
+              <label className="choice-label">
+                <input
+                  type="radio"
+                  name="data"
+                  checked={draft.initialData === "empty"}
+                  onChange={() => setDraft({ ...draft, initialData: "empty" })}
+                />
+                <span>Empty workspace</span>
+              </label>
+              <label className="choice-label">
+                <input
+                  type="radio"
+                  name="data"
+                  disabled={!sample}
+                  checked={draft.initialData === "synthetic"}
+                  onChange={() => setDraft({ ...draft, initialData: "synthetic" })}
+                />
+                <span>Sample portfolio</span>
+              </label>
+              <p className="field-hint">
+                {sample
+                  ? `Demo · About ${(sample / 1000000).toFixed(2)} MB · Excluded from adoption metrics`
+                  : "No verified sample bundle for this release."}
+              </p>
+            </fieldset>
           </fieldset>
           <div className="action-row">
             <button
+              type="submit"
               disabled={
                 busy ||
                 renew ||

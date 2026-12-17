@@ -59,7 +59,7 @@ function ProvisioningStatus({
   const workerLabel = status.workerHealth === "verified" ? "Worker verified" : "Worker unverified";
   if (status.automationMode === "review")
     return (
-      <section aria-label="Provisioning status">
+      <section className="status-banner" aria-label="Provisioning status">
         <LocalEnvironmentNotice local={local} />
         <p role="status">
           {status.blockers.length ? status.blockers.join(" ") : "Ready for review"}
@@ -67,7 +67,7 @@ function ProvisioningStatus({
       </section>
     );
   return (
-    <section aria-label="Provisioning prerequisites">
+    <section className="status-banner" aria-label="Provisioning prerequisites">
       <LocalEnvironmentNotice local={local} />
       <details>
         <summary>Automatic onboarding disabled · {status.blockers.length} setup checks</summary>
@@ -1261,51 +1261,63 @@ export function AdminWorkspace({
         </p>
       </section>
 
-      <div className="filters" role="search" aria-label="Filter operators">
-        <label htmlFor="filter-search">Search</label>
-        <input
-          id="filter-search"
-          type="search"
-          placeholder="Name, slug, or email"
-          value={search}
-          onChange={(event) => {
-            setCursor(null);
-            setSearch(event.target.value);
-          }}
-        />
-        <label htmlFor="filter-setup">Setup state</label>
-        <select
-          id="filter-setup"
-          value={setupFilter}
-          onChange={(event) => {
-            setCursor(null);
-            setSetupFilter(event.target.value);
-          }}
-        >
-          <option value="all">All setup states</option>
-          <option value="in_progress">In progress</option>
-          <option value="pending">Pending</option>
-          <option value="preparing">Preparing</option>
-          <option value="ready_for_claim">Awaiting claim</option>
-          <option value="active">Active</option>
-          <option value="needs_attention">Needs attention</option>
-          <option value="retired">Retired</option>
-        </select>
-        <label htmlFor="filter-access">Source access</label>
-        <select
-          id="filter-access"
-          value={accessFilter}
-          onChange={(event) => {
-            setCursor(null);
-            setAccessFilter(event.target.value);
-          }}
-        >
-          <option value="all">All access states</option>
-          <option value="enabled">Enabled</option>
-          <option value="disabled">Disabled</option>
-          <option value="unknown">Unknown / unavailable</option>
-        </select>
-      </div>
+      <search className="filters" aria-label="Filter operators">
+        <div className="field">
+          <label htmlFor="filter-search">Search</label>
+          <input
+            id="filter-search"
+            name="search"
+            type="search"
+            placeholder="Name, slug, or email"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            value={search}
+            onChange={(event) => {
+              setCursor(null);
+              setSearch(event.target.value);
+            }}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="filter-setup">Setup state</label>
+          <select
+            id="filter-setup"
+            name="setup"
+            value={setupFilter}
+            onChange={(event) => {
+              setCursor(null);
+              setSetupFilter(event.target.value);
+            }}
+          >
+            <option value="all">All setup states</option>
+            <option value="in_progress">In progress</option>
+            <option value="pending">Pending</option>
+            <option value="preparing">Preparing</option>
+            <option value="ready_for_claim">Awaiting claim</option>
+            <option value="active">Active</option>
+            <option value="needs_attention">Needs attention</option>
+            <option value="retired">Retired</option>
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="filter-access">Source access</label>
+          <select
+            id="filter-access"
+            name="access"
+            value={accessFilter}
+            onChange={(event) => {
+              setCursor(null);
+              setAccessFilter(event.target.value);
+            }}
+          >
+            <option value="all">All access states</option>
+            <option value="enabled">Enabled</option>
+            <option value="disabled">Disabled</option>
+            <option value="unknown">Unknown / unavailable</option>
+          </select>
+        </div>
+      </search>
 
       {loadingList ? (
         <p role="status">Loading operators…</p>
@@ -1384,7 +1396,11 @@ export function AdminWorkspace({
                         setView({ kind: "detail", operatorId: item.operator_id });
                       }}
                     >
-                      {item.provision_operation_id ? "View progress" : "Inspect"}
+                      {item.provision_operation_id &&
+                      item.setup_state !== "active" &&
+                      item.setup_state !== "retired"
+                        ? "View progress"
+                        : "Inspect"}
                     </button>
                   </td>
                 </tr>
