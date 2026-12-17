@@ -1,79 +1,69 @@
 PR #1 — Automated Add Operator | Full re-review 2026-12-16
-GitHub 891383ed...0af994d0 (139 files). Local follow-up 71f2c80b checked separately.
-Statuses refer to the published PR. References use 0af994d0 unless marked local.
+GitHub 891383ed...20459d0f (139 files). Local HEAD matches the published head.
 
-LOCAL DOCKER CLAIM RECOVERY
+LOCAL DOCKER RUNTIME
 
-7. [P2] New — Interrupted claims require a restart when the browser leaves.
-application/deploy/hosted-mvp/local-test/local_mail.py:125–132,213–221
-application/deploy/hosted-mvp/local-test/local_login.py:119–139
-application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:209–221
+9. [P2] New — Recreating the gateway disconnects provisioned workspaces.
+application/deploy/hosted-mvp/local-test/compose.yaml:95–101
+application/deploy/hosted-mvp/local-test/assignment_docker.py:153–174,192–204
+application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:185–191
 
-Local claim reconciliation runs once at sender startup. If the source becomes
-unavailable during binding and the operator closes the tab, the running worker
-only prunes mail and processes deliveries. There is no background claim retry
-when the source recovers. The unfinished claim also blocks reissue after expiry.
-Run periodic, bounded claim reconciliation independently of delivery. Test an
-outage after startup, closing the tab, and recovery without restarting the stack.
-This also affects 71f2c80b.
+Recreate only provision-gateway after activating a child. The routes volume
+survives, but the replacement container joins only the Compose gateway network.
+The controller attaches private networks during provisioning. Completed jobs
+never run again, so the new gateway cannot reach existing child containers.
 
-ADMIN PROGRESS
+Have the controller detect gateway replacement and reconcile verified child
+network attachments and route ownership before reporting readiness. Exercise
+gateway recreation with two active children and confirm both workspaces remain
+reachable without replaying provisioning or sending new invitations.
 
-8. [P2] New — A lost reconciliation response blocks the next Retry action.
-application/apps/web/src/admin/ProvisionProgress.tsx:38,86–104
-application/apps/server/app/modules/hosted_admin/infrastructure/provision_progress.py:82–115
-application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:223–231
+LOCAL DOCKER OPERATOR SETTINGS
 
-If Reconcile commits but its response is lost, the component retains the same
-action key. Polling can then show absence_verified and offer Retry. Retry sends
-the previous key with a different action and revision. The backend rejects the
-digest mismatch, and every further click repeats it until the view remounts.
-Bind the key to the submitted operation, action, revision and reason. Retain it
-for identical retries only. Test a dropped Reconcile response followed by a
-successful Retry on the same page. This also affects 71f2c80b.
+10. [P2] New — Settings displays the fixture support address for every child.
+application/deploy/hosted-mvp/local-test/assigned_app.py:16,70
+application/deploy/hosted-mvp/local-test/common.py:32
+application/apps/server/app/modules/hosted_admin/infrastructure/reviewed_admission.py:253
+application/apps/server/app/modules/hosted_access/api/operator_settings.py:139–145
 
-INVITATION DELIVERY
+Create an operator with a support contact different from the fixture default.
+Admission records the reviewed address, but the assigned app supplies the
+fixture constant to the identity runtime. Settings returns that constant,
+directing the operator to the wrong contact.
 
-1. [P1] still open — Projection timeouts can starve subsequent invitations.
-application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:289–300
-application/apps/server/app/modules/hosted_admin/infrastructure/mail_protection.py:46–52
-A timeout escapes before the first row's retry deadline advances. Defer that
-row and continue with other operators. Include local 71f2c80b mail_dispatch.py:310–340.
+Pass the reviewed support contact through the assignment configuration and
+use it when starting or resuming the child. Verify distinct contacts on two
+operators before and after restart.
 
-6. [P1] still open — A suppressed reservation can block sender startup.
-application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:136–156,303–310
-application/database/admin-migrations/versions/admin_0001_initial.py:1249–1252
-A crash between reservation and journal append followed by revocation leaves
-a suppressed reservation without intent. Startup rejects the whole journal.
-Include local 71f2c80b mail_dispatch.py:138–178 to reconcile proven unsent
-reservations without sending them.
+RESOLVED — 2026-12-16
 
-LOCAL DOCKER ADMISSION AND ACTIVATION
+1. resolved — Projection timeouts defer the blocked invitation.
+application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:310–340
 
-3. [P1] still open — Expired interrupted claims fail local startup.
-application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:246–269
-application/deploy/hosted-mvp/local-test/local_claim.py:60–69
-application/deploy/hosted-mvp/local-test/local_mail.py:132
-The expiry path calls lookup, which LocalSource lacks. Include the lookup-only
-adapter and source fence from local 71f2c80b local_claim.py:64–69,155–163.
-
-5. [P1] still open — Local capacity expires without a refresh consumer.
-application/deploy/hosted-mvp/local-test/admin_server.py:163,208–216,274–286
-application/apps/server/app/modules/hosted_admin/infrastructure/reviewed_admission.py:227–233,458–475
-After 24 hours existing volumes reject previews. Refresh merely records a
-request. Include local 71f2c80b admin_server.py:533–619 for measured startup,
-scheduled and requested publication.
-
-RESOLVED ON GITHUB — 2026-12-16
-
-2. resolved — Expired uncertain generations allow reviewed reissue.
+2. resolved — Expired uncertain generations permit reviewed replacement.
 application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:74–94
 
-4. resolved — Pending submission keys are scoped to deployment and Admin.
+3. resolved — The local source supports lookup without binding on expiry.
+application/deploy/hosted-mvp/local-test/local_claim.py:64–69
+application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:265–277
+
+4. resolved — Pending submissions are scoped by deployment and principal.
 application/apps/web/src/admin/ReviewedOperator.tsx:22–30,99–100
 
-LOCAL FOLLOW-UP — 2026-12-16
+5. resolved — Local capacity refresh runs on startup, periodically and on request.
+application/deploy/hosted-mvp/local-test/admin_server.py:561–613
 
-1, 3, 5 and 6 resolved in 71f2c80b only. Findings 7 and 8 remain open there.
-43 focused backend tests passed on 71f2c80b, including the separately rerun
-socket test. No live deployment or browser qualification performed.
+6. resolved — Journal recovery handles a suppressed initial reservation.
+application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:138–177
+
+7. resolved — A separate loop reconciles local claims without browser activity.
+application/deploy/hosted-mvp/local-test/local_mail.py:132–142
+application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:209–223
+
+8. resolved — Admin retry keys now track the action, revision and reason.
+application/apps/web/src/admin/ProvisionProgress.tsx:86–108
+
+Validation at 20459d0f
+44 focused backend tests passed across mail dispatch, automatic claims,
+Admin-lite HTTP and assignment workspace tests. Static review for the UI
+and Docker lifecycle. No live Docker, browser or hosted deployment test.
