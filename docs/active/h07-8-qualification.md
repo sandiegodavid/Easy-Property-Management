@@ -2,7 +2,7 @@
 
 [Local browser findings](../ui/h07-8-onboarding-validation.md) · [Checkpoint](../hosting/design/mvp/h07-8-checkpoint.md) · [Full acceptance matrix](../hosting/design/mvp/automated-provisioning.md#validation-matrix)
 
-[Candidate quota review](../hosting/design/mvp/h07-8-checkpoint.md#retained-capacity-and-isolated-canary--december-16-2026) complete. Resolve edge TLS, dedicated Google sign-in and private R2 credentials before serving capacity testing. Keep email disabled.
+[Candidate quota review](../hosting/design/mvp/h07-8-checkpoint.md#retained-capacity-and-isolated-canary--december-16-2026) complete. Candidate Google provider and R2 credentials configured. Verify tunnel routing, interactive sign-in and host backup and restore before serving capacity testing. Keep email disabled.
 
 | Priority and slice | Validation | Exit |
 | --- | --- | --- |
