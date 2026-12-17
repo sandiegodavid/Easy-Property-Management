@@ -344,7 +344,12 @@ def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> i
 
 
 def process_test_inbox_once(
-    engine, priv: X25519PrivateKey, inbox_file: Path, *, clock=now_ms
+    engine,
+    priv: X25519PrivateKey,
+    inbox_file: Path,
+    *,
+    clock=now_ms,
+    on_delivered=None,
 ) -> int:
     with engine.connect() as db:
         rows = (
@@ -411,6 +416,8 @@ def process_test_inbox_once(
                 ),
                 {"id": row["invitation"]},
             )
+        if on_delivered is not None:
+            on_delivered(row["operator"], row["slug"])
         delivered += 1
     return delivered
 
@@ -733,8 +740,27 @@ def main() -> int:
         signal.signal(signal.SIGTERM, lambda *_: stop.set())
         priv = X25519PrivateKey.from_private_bytes((cfg.auth_dir / "sender-private").read_bytes())
         engine = create_sqlite_engine(cfg.admin_db)
+        runtime = CandidateRuntime(cfg)
+
+        def _sync_after_ready(operator_id: str, slug: str) -> None:
+            # Capture a fresh backup before recreating the operator container at the
+            # post-ready assignment_revision (typically 2), then refresh Central routes.
+            subprocess.run(
+                ["/opt/epm/python/bin/python3", "-B", cfg.backup_runner, "--slug", slug],
+                check=False,
+                timeout=90,
+            )
+            subprocess.run(
+                [cfg.host_python, "-B", cfg.launch_script, operator_id],
+                check=True,
+                timeout=90,
+            )
+            runtime._refresh_routes()
+
         while not stop.is_set():
-            if not process_test_inbox_once(engine, priv, cfg.inbox_file):
+            if not process_test_inbox_once(
+                engine, priv, cfg.inbox_file, on_delivered=_sync_after_ready
+            ):
                 stop.wait(2)
     return 0
 

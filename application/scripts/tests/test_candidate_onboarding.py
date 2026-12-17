@@ -24,6 +24,7 @@ from app.modules.hosted_admin.infrastructure.automation import (  # noqa: E402
     prerequisites,
 )
 from app.modules.hosted_admin.infrastructure.capacity_store import load_capacity_state  # noqa: E402
+from app.modules.hosted_admin.infrastructure.invitation_delivery import mail_query  # noqa: E402
 from app.modules.hosted_admin.infrastructure.schema_store import (  # noqa: E402
     DeploymentMetadata,
     bind_deployment,
@@ -224,3 +225,8 @@ def test_launch_operator_cleans_up_created_container_when_register_service_fails
             image_id="sha256:" + "6" * 64,
         )
     assert removed == [["docker", "rm", "-f", "epm-op-test-op"]]
+
+
+def test_mail_query_rejects_invalid_hosted_domain():
+    with pytest.raises(ValueError, match="Invalid hosted domain"):
+        mail_query("bad' OR '1'='1")

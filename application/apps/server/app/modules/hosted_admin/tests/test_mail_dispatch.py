@@ -238,6 +238,13 @@ def test_epmdemo_projection_blocks_dispatch(env, tmp_path, monkeypatch):
     assert not read().eligible
     assert not w.once()
     assert read().reserved_at is None
+    # Explicit candidate hosted_domain allows hosted automatic claim while local_docker stays epm.local.
+    from app.modules.hosted_admin.infrastructure.invitation_delivery import mail_query
+
+    with w.engine.connect() as db:
+        row = db.execute(text(mail_query("epmdemo.xyz"))).mappings().one()
+    assert row["eligible"] == (1 if row["profile"] == "hosted" else 0)
+    assert row["origin"] == "https://oak.epmdemo.xyz"
 
 
 def test_unseal_error_fails_loudly(env, tmp_path, monkeypatch):
