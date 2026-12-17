@@ -1,85 +1,79 @@
 PR #1 — Automated Add Operator | Full re-review 2026-12-16
-Published diff 891383ed...4e51bad2. Also checked local follow-up bfdf100a.
-References use the published head unless marked local. All four previous
-findings remain open on GitHub. Local dispositions are recorded separately.
+GitHub 891383ed...0af994d0 (139 files). Local follow-up 71f2c80b checked separately.
+Statuses refer to the published PR. References use 0af994d0 unless marked local.
 
-LOCAL DOCKER ADMISSION
+LOCAL DOCKER CLAIM RECOVERY
 
-5. [P1] Refresh capacity cannot reopen admission after the first day.
-application/deploy/hosted-mvp/local-test/admin_server.py:163,208–216,262–285
-application/apps/server/app/modules/hosted_admin/infrastructure/reviewed_admission.py:227–233,458–475
-application/apps/server/app/modules/hosted_admin/infrastructure/capacity_store.py:121–130
+7. [P2] New — Interrupted claims require a restart when the browser leaves.
+application/deploy/hosted-mvp/local-test/local_mail.py:125–132,213–221
+application/deploy/hosted-mvp/local-test/local_login.py:119–139
+application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:209–221
 
-The only local snapshot is seeded at initialization. Existing volumes skip
-that step. Refresh writes a request, but no local worker reads it or publishes
-a replacement. After 24 hours even a healthy stack rejects every preview.
-Wire the local observer to measure and publish on request and before expiry.
-Test with an aged persistent volume and verify failed measurement stays closed.
+Local claim reconciliation runs once at sender startup. If the source becomes
+unavailable during binding and the operator closes the tab, the running worker
+only prunes mail and processes deliveries. There is no background claim retry
+when the source recovers. The unfinished claim also blocks reissue after expiry.
+Run periodic, bounded claim reconciliation independently of delivery. Test an
+outage after startup, closing the tab, and recovery without restarting the stack.
+This also affects 71f2c80b.
+
+ADMIN PROGRESS
+
+8. [P2] New — A lost reconciliation response blocks the next Retry action.
+application/apps/web/src/admin/ProvisionProgress.tsx:38,86–104
+application/apps/server/app/modules/hosted_admin/infrastructure/provision_progress.py:82–115
+application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:223–231
+
+If Reconcile commits but its response is lost, the component retains the same
+action key. Polling can then show absence_verified and offer Retry. Retry sends
+the previous key with a different action and revision. The backend rejects the
+digest mismatch, and every further click repeats it until the view remounts.
+Bind the key to the submitted operation, action, revision and reason. Retain it
+for identical retries only. Test a dropped Reconcile response followed by a
+successful Retry on the same page. This also affects 71f2c80b.
 
 INVITATION DELIVERY
 
-6. [P1] A suppressed reservation can prevent the whole sender from restarting.
-application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:136–154,287–300
-application/database/admin-migrations/versions/admin_0001_initial.py:1249–1252
-
-Crash after the reservation commits but before the journal intent is appended.
-If the invitation is then revoked, the trigger suppresses the row but retains
-reserved_at. Startup scans it, repairs only sending rows and raises Incomplete
-dispatch history before processing unrelated invitations. Reconcile provably
-undispatched suppressed reservations without resending. Keep ambiguous history
-blocked. Test revocation between the crash and sender restart.
-
-1. [P1] still open — A blocked operator can starve subsequent invitations.
-application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:215–218,294–296
+1. [P1] still open — Projection timeouts can starve subsequent invitations.
+application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:289–300
 application/apps/server/app/modules/hosted_admin/infrastructure/mail_protection.py:46–52
-Local bfdf100a: mail_dispatch.py:289–300
+A timeout escapes before the first row's retry deadline advances. Defer that
+row and continue with other operators. Include local 71f2c80b mail_dispatch.py:310–340.
 
-The published sender leaves retry_at unchanged on failed readiness. The local
-fix defers false results, but an assignment-specific projection timeout still
-escapes before deferral. Back off recoverable per-assignment exceptions as well
-and continue to the next row. Keep shared integrity failures fail-closed.
-Test a timeout on the first operator while the second is ready.
+6. [P1] still open — A suppressed reservation can block sender startup.
+application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:136–156,303–310
+application/database/admin-migrations/versions/admin_0001_initial.py:1249–1252
+A crash between reservation and journal append followed by revocation leaves
+a suppressed reservation without intent. Startup rejects the whole journal.
+Include local 71f2c80b mail_dispatch.py:138–178 to reconcile proven unsent
+reservations without sending them.
 
-2. [P1] still open on PR — Uncertain delivery can permanently block reissue.
-application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:201–218,354–361
-application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:87–93,148–151
+LOCAL DOCKER ADMISSION AND ACTIVATION
 
-Past the retry cutoff, the sender stops selecting an uncertain row. Expiry
-does not make it eligible for reissue and late callbacks are ignored. Include
-the local fix allowing reviewed replacement of expired generations without
-replaying the original send.
-
-OPERATOR ACTIVATION
-
-3. [P1] still open — Interrupted claims can strand an unbound operator.
-application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:209–214,246–247,259–274
-application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:19–21
-Local bfdf100a: application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:246–269
+3. [P1] still open — Expired interrupted claims fail local startup.
+application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:246–269
 application/deploy/hosted-mvp/local-test/local_claim.py:60–69
-application/deploy/hosted-mvp/local-test/local_login.py:22–25
-application/deploy/hosted-mvp/local-test/local_mail.py:125–132
+application/deploy/hosted-mvp/local-test/local_mail.py:132
+The expiry path calls lookup, which LocalSource lacks. Include the lookup-only
+adapter and source fence from local 71f2c80b local_claim.py:64–69,155–163.
 
-On the PR, expiry after a crash before bind moves dispatching to attention,
-blocking reconciliation and reissue. The local fix calls source.lookup during
-expiry reconciliation, but LocalSource lacks lookup. This raises AttributeError
-during local mail startup. Implement a fenced lookup-only operation without
-the original method's bind fallback. Test local restart after expiry with
-both absent and already-recorded binding receipts.
+5. [P1] still open — Local capacity expires without a refresh consumer.
+application/deploy/hosted-mvp/local-test/admin_server.py:163,208–216,274–286
+application/apps/server/app/modules/hosted_admin/infrastructure/reviewed_admission.py:227–233,458–475
+After 24 hours existing volumes reject previews. Refresh merely records a
+request. Include local 71f2c80b admin_server.py:533–619 for measured startup,
+scheduled and requested publication.
 
-ADMIN PORTAL
+RESOLVED ON GITHUB — 2026-12-16
 
-4. [P2] still open on PR — A pending attempt blocks a different Admin.
-application/apps/web/src/admin/ReviewedOperator.tsx:22–40,115–132,276–293
-application/apps/server/app/modules/hosted_admin/infrastructure/reviewed_admission.py:210–218
+2. resolved — Expired uncertain generations allow reviewed reissue.
+application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:74–94
 
-A second Admin in the same tab inherits an uncommitted attempt that the server
-will only resolve for its original principal. Resume check repeats the conflict.
-Include the local deployment- and principal-scoped storage key fix.
+4. resolved — Pending submission keys are scoped to deployment and Admin.
+application/apps/web/src/admin/ReviewedOperator.tsx:22–30,99–100
 
-RESOLVED IN LOCAL bfdf100a ONLY — 2026-12-16
+LOCAL FOLLOW-UP — 2026-12-16
 
-2. resolved locally. application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:74–94
-4. resolved locally. application/apps/web/src/admin/ReviewedOperator.tsx:22–30,99–100
-
-Validation on bfdf100a: 33 focused backend tests passed across two runs.
-The sandbox blocked one socket bind on the first run. Its isolated rerun passed.
+1, 3, 5 and 6 resolved in 71f2c80b only. Findings 7 and 8 remain open there.
+43 focused backend tests passed on 71f2c80b, including the separately rerun
+socket test. No live deployment or browser qualification performed.
