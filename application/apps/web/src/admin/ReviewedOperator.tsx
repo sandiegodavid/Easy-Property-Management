@@ -6,6 +6,11 @@ import {
   type AdminBootstrapResponse,
   type AdminSession,
 } from "./admin-api";
+import {
+  formatEnvironmentLabel,
+  formatWorkspaceUrl,
+  LocalEnvironmentNotice,
+} from "./LocalEnvironmentNotice";
 
 type Pair = { operationId: string; idempotencyKey: string };
 type Draft = {
@@ -84,6 +89,108 @@ type Props = {
   open: (id: string) => void;
 };
 
+function formatEligibilityCopy(provisioning: AdminBootstrapResponse["provisioning"]): string {
+  const eligibility = provisioning.eligibility;
+  if (eligibility?.mode === "local_synthetic") {
+    return "Approved example.invalid addresses";
+  }
+  if (eligibility?.mode === "test_user_restricted") {
+    return "Prequalified Google accounts only (test-user restriction confirmed)";
+  }
+  if (eligibility?.mode === "unknown") {
+    return "Eligibility unknown — verify Google audience before inviting";
+  }
+  return provisioning.environment === "local_docker"
+    ? "Approved example.invalid addresses"
+    : "Eligibility unknown — verify Google audience before inviting";
+}
+
+function PendingSubmissionStatus({
+  offline,
+  onResume,
+}: {
+  offline: boolean;
+  onResume: () => void;
+}) {
+  return (
+    <div role="status">
+      {offline ? (
+        <>
+          <p>Unable to confirm the result. Reconnect or sign in again.</p>
+          <button onClick={onResume}>Resume check</button>
+        </>
+      ) : (
+        <p>Checking the original operation. No second request will be sent.</p>
+      )}
+    </div>
+  );
+}
+
+function ReviewConfirmationCard({
+  review,
+  local,
+  confirmed,
+  busy,
+  renew,
+  onConfirmedChange,
+  onCreate,
+  onBack,
+  onCancel,
+}: {
+  review: Review;
+  local: boolean;
+  confirmed: boolean;
+  busy: boolean;
+  renew: boolean;
+  onConfirmedChange: (checked: boolean) => void;
+  onCreate: () => void;
+  onBack: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <article className="card">
+      <h3>{review.displayName}</h3>
+      <p>
+        {review.email} · {review.workspaceUrl}
+      </p>
+      <p>Free pilot · 50 MB · Backup every {review.backupSeconds / 3600} hours</p>
+      <p>
+        {review.initialData === "empty"
+          ? "Empty workspace"
+          : "Sample portfolio · Demo · Excluded from adoption metrics"}{" "}
+        · {review.release}
+      </p>
+      <p>Support contact · {review.supportContact}</p>
+      <p>
+        Access stays off during setup. After verification, EPM will automatically send the
+        invitation {local ? "to the private test inbox" : "by email to the eligible Google account"}
+        .
+      </p>
+      {local && (
+        <label>
+          <input
+            type="checkbox"
+            checked={confirmed}
+            onChange={(e) => onConfirmedChange(e.target.checked)}
+          />{" "}
+          Confirm this local test assignment
+        </label>
+      )}
+      <div className="action-row">
+        <button disabled={busy || renew || (local && !confirmed)} onClick={onCreate}>
+          Create and invite
+        </button>
+        <button className="secondary" disabled={busy} onClick={onBack}>
+          Back
+        </button>
+        <button className="secondary" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </article>
+  );
+}
+
 export function ReviewedOperator({
   bootstrap,
   session,
@@ -127,7 +234,9 @@ export function ReviewedOperator({
     void check(pending, csrf, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
-        if (!result.operatorId && result.state !== "closed") throw new Error();
+        if (!result.operatorId && result.state !== "closed") {
+          throw new Error("Operation outcome could not be confirmed.");
+        }
         sessionStorage.removeItem(key);
         if (result.operatorId) onOpen.current(result.operatorId);
         else {
@@ -212,7 +321,9 @@ export function ReviewedOperator({
           localConfirmation: local && confirmed,
         },
       });
-      if (!result.operatorId) throw new Error();
+      if (!result.operatorId) {
+        throw new Error("Operator assignment could not be confirmed.");
+      }
       sessionStorage.removeItem(key);
       open(result.operatorId);
     } catch (reason) {
@@ -250,19 +361,15 @@ export function ReviewedOperator({
     ["slug", "Workspace slug"],
     ["supportContact", "Support contact"],
   ] as const;
-  const url = local
-    ? `http://${draft.slug}.localhost:18803`
-    : `https://${draft.slug}.${bootstrap.publicBaseDomain}`;
-  const environment = local ? "Local Docker" : "Hosted";
+  const url = formatWorkspaceUrl(status, draft.slug, bootstrap.publicBaseDomain);
+  const environment = formatEnvironmentLabel(status.environment);
   const heading = pending ? "Checking submission" : review ? "Review operator" : "Add operator";
   return (
     <section className="admin-panel">
       <h2 tabIndex={-1} ref={title}>
         {heading} · {environment}
       </h2>
-      {local && (
-        <p>Test environment · No email leaves this machine · Backups stay on this device.</p>
-      )}
+      <LocalEnvironmentNotice local={local} />
       {error && <p role="alert">{error}</p>}
       {renew && (
         <p>
@@ -288,74 +395,28 @@ export function ReviewedOperator({
         </p>
       )}
       {pending ? (
-        <div role="status">
-          {offline ? (
-            <>
-              <p>Unable to confirm the result. Reconnect or sign in again.</p>
-              <button
-                onClick={() => {
-                  setOffline(false);
-                  setRetry(retry + 1);
-                }}
-              >
-                Resume check
-              </button>
-            </>
-          ) : (
-            <p>Checking the original operation. No second request will be sent.</p>
-          )}
-        </div>
+        <PendingSubmissionStatus
+          offline={offline}
+          onResume={() => {
+            setOffline(false);
+            setRetry(retry + 1);
+          }}
+        />
       ) : review ? (
-        <article className="card">
-          <h3>{review.displayName}</h3>
-          <p>
-            {review.email} · {review.workspaceUrl}
-          </p>
-          <p>Free pilot · 50 MB · Backup every {review.backupSeconds / 3600} hours</p>
-          <p>
-            {review.initialData === "empty"
-              ? "Empty workspace"
-              : "Sample portfolio · Demo · Excluded from adoption metrics"}{" "}
-            · {review.release}
-          </p>
-          <p>Support contact · {review.supportContact}</p>
-          <p>
-            Access stays off during setup. After verification, EPM will automatically send the
-            invitation{" "}
-            {local ? "to the private test inbox" : "by email to the eligible Google account"}.
-          </p>
-          {local && (
-            <label>
-              <input
-                type="checkbox"
-                checked={confirmed}
-                onChange={(e) => setConfirmed(e.target.checked)}
-              />{" "}
-              Confirm this local test assignment
-            </label>
-          )}
-          <div className="action-row">
-            <button
-              disabled={busy || renew || (local && !confirmed)}
-              onClick={() => void create(review)}
-            >
-              Create and invite
-            </button>
-            <button
-              className="secondary"
-              disabled={busy}
-              onClick={() => {
-                setReview(null);
-                setError("");
-              }}
-            >
-              Back
-            </button>
-            <button className="secondary" disabled={busy} onClick={cancel}>
-              Cancel
-            </button>
-          </div>
-        </article>
+        <ReviewConfirmationCard
+          review={review}
+          local={local}
+          confirmed={confirmed}
+          busy={busy}
+          renew={renew}
+          onConfirmedChange={setConfirmed}
+          onCreate={() => void create(review)}
+          onBack={() => {
+            setReview(null);
+            setError("");
+          }}
+          onCancel={cancel}
+        />
       ) : (
         <form
           onSubmit={(e) => {
@@ -377,10 +438,7 @@ export function ReviewedOperator({
               {bootstrap.capacity.ageSeconds !== undefined &&
                 `(${bootstrap.capacity.ageSeconds}s old at last check)`}
             </p>
-            <p>
-              Eligibility ·{" "}
-              {local ? "Approved example.invalid addresses" : "Prequalified Google accounts only"}
-            </p>
+            <p>Eligibility · {formatEligibilityCopy(status)}</p>
             <p>
               Recovery · {local ? "Local only" : "Off-host"} · Delivery ·{" "}
               {local ? "Private test inbox" : "Transactional email"} · Worker ·{" "}

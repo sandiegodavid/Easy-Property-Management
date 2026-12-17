@@ -8,10 +8,12 @@ import json
 from sqlalchemy import text
 
 from app.modules.hosted_admin.application.errors import AdminConflictError, AdminControlError
+from app.modules.hosted_admin.infrastructure.automation import PROFILE_DOMAINS, Profile
 from app.modules.hosted_admin.infrastructure.provision_ready import queue_invitation
 from app.platform.sqlite_engine import immediate_transaction
 
-MAIL = """SELECT b.*,j.authorization_ref,j.release_id,p.desired_policy_id,p.issuer,p.subject,p.setup_state,p.desired_access,p.revision AS assignment_rev,p.access_epoch AS live_epoch,j.deployment_id AS deployment,j.profile,j.workspace_id,
+MAIL = (
+    """SELECT b.*,j.authorization_ref,j.release_id,p.desired_policy_id,p.issuer,p.subject,p.setup_state,p.desired_access,p.revision AS assignment_rev,p.access_epoch AS live_epoch,j.deployment_id AS deployment,j.profile,j.workspace_id,
  i.invitation_id AS invitation,i.assignment_revision AS rev,i.access_epoch AS epoch,
  i.expires_at AS expires,i.state AS lifecycle,i.token_hash,i.operator_id AS operator,
  p.support_contact,p.email_key AS email,p.invited_email AS recipient,p.workspace_slug AS slug,
@@ -22,7 +24,11 @@ MAIL = """SELECT b.*,j.authorization_ref,j.release_id,p.desired_policy_id,p.issu
  AND d.state='applied' AND d.observed_release_id=j.release_id
  AND r.protection_state IN ('healthy','unchanged') AND r.source_epoch=i.access_epoch
  AND r.dirty_since IS NULL AND r.verified_at IS NOT NULL
- AND m.public_base_domain = CASE j.profile WHEN 'local_docker' THEN 'epm.local' ELSE 'stedana.com' END
+ AND m.public_base_domain = CASE j.profile WHEN 'local_docker' THEN '"""
+    + PROFILE_DOMAINS[Profile.LOCAL]
+    + """' ELSE '"""
+    + PROFILE_DOMAINS[Profile.HOSTED]
+    + """' END
  AND m.login_origin = 'https://login.' || m.public_base_domain
  AND NOT EXISTS(SELECT 1 FROM identity_commands x WHERE x.operator_id=p.operator_id
  AND x.kind='claim' AND x.state IN ('pending','unknown','succeeded'))
@@ -38,6 +44,7 @@ MAIL = """SELECT b.*,j.authorization_ref,j.release_id,p.desired_policy_id,p.issu
  JOIN workspace_recovery_status r ON r.operator_id=p.operator_id AND r.workspace_id=p.workspace_id
  JOIN admission_attempts a ON a.operation_id=j.operation_id AND a.review_ref=j.authorization_ref
  AND a.state='committed' """
+)
 LABELS = dict(
     pending="Queued",
     sending="Sending",

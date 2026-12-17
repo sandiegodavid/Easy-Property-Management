@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from sqlalchemy import text
 
 from local_login import Login
-from common import DEPLOYMENT_ID, now_ms
+from common import DEPLOYMENT_ID, LOCAL_HOST_SUFFIX, now_ms
 from app.modules.host_agent.infrastructure.docker_engine import UnixConnection
 from app.modules.hosted_admin.infrastructure.mail_dispatch import Journal, Sender, Policy
 from app.modules.hosted_admin.infrastructure.mail_provider import unseal
@@ -69,7 +69,7 @@ def issue_link(row, now):
             ),
             f,
         )
-    return dict(url=f"http://{row.slug}.localhost:18803/auth/start#handoff={code}")
+    return dict(url=f"http://{row.slug}.{LOCAL_HOST_SUFFIX}/auth/start#handoff={code}")
 
 
 def redeem(worker, host, code):
@@ -87,7 +87,7 @@ def redeem(worker, host, code):
             or item["expires"] <= now
             or row.invitation != item["id"]
             or row.rev != item["revision"]
-            or host != row.slug + ".localhost:18803"
+            or host != f"{row.slug}.{LOCAL_HOST_SUFFIX}"
             or not summary(row, now)["inbox"]
         ):
             raise ValueError
@@ -203,7 +203,7 @@ class LocalCheckpoint:
     def ready(self, row):
         with closing(UnixConnection(Path("/probe/gateway.sock"))) as conn:
             conn.request(
-                "GET", f"/revision/{row.rev}", headers={"Host": row.slug + ".localhost:18803"}
+                "GET", f"/revision/{row.rev}", headers={"Host": f"{row.slug}.{LOCAL_HOST_SUFFIX}"}
             )
             response = conn.getresponse()
             return (

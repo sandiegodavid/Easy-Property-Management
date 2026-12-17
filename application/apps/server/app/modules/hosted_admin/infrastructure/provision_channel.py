@@ -15,6 +15,7 @@ from app.modules.hosted_admin.infrastructure.provision_worker import (
 from app.platform.hosted_contracts.values import Contract
 
 LIMIT = 4096
+CLIENT_TIMEOUT_SECONDS = 150
 LOG = logging.getLogger(__name__)
 
 
@@ -56,7 +57,10 @@ def handle(sock, uid, authority):
     except Exception as exc:
         LOG.warning("Provisioning channel dispatch failed (%s)", type(exc).__name__)
         reply = Reply(status="unknown")
-    sock.sendall(reply.model_dump_json().encode() + b"\n")
+    try:
+        sock.sendall(reply.model_dump_json().encode() + b"\n")
+    except OSError as exc:
+        LOG.warning("Provisioning channel reply failed (%s)", type(exc).__name__)
 
 
 class Channel:
@@ -73,7 +77,7 @@ class Channel:
 
     def _send(self, command):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(60)
+            sock.settimeout(CLIENT_TIMEOUT_SECONDS)
             sock.connect(str(self.path))
             if peer_uid(sock) != self.uid:
                 raise Disagreement()

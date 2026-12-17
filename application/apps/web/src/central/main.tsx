@@ -59,6 +59,14 @@ interface Start {
   firebase: FirebaseOptions;
   supportContact?: string;
 }
+class CentralAuthError extends Error {
+  readonly kind: "account_mismatch" | "unavailable";
+  constructor(kind: "account_mismatch" | "unavailable", message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
 async function request<T>(path: string, body?: object): Promise<T> {
   const response = await fetch(path, {
     method: body ? "POST" : "GET",
@@ -71,9 +79,15 @@ async function request<T>(path: string, body?: object): Promise<T> {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (response.status >= 500)
-    throw new Error("Sign-in is temporarily unavailable. Try again in a moment.");
+    throw new CentralAuthError(
+      "unavailable",
+      "Sign-in is temporarily unavailable. Try again in a moment.",
+    );
   if (!response.ok)
-    throw new Error("Sign-in could not be completed. Start again from your workspace.");
+    throw new CentralAuthError(
+      "account_mismatch",
+      "Sign-in could not be completed. Start again from your workspace.",
+    );
   return (await response.json()) as T;
 }
 function Login() {
@@ -81,7 +95,9 @@ function Login() {
   const [email, setEmail] = useState("");
   const [remembered, setRemembered] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [claimCheckFailed, setClaimCheckFailed] = useState(false);
+  const [authError, setAuthError] = useState<"idle" | "account_mismatch" | "claim_check_failed">(
+    "idle",
+  );
   const [retryWorkspace, setRetryWorkspace] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [result, setResult] = useState<Outcome | null>(null);
@@ -153,6 +169,7 @@ function Login() {
   async function google() {
     if (!flow && !recentMode) return;
     setBusy(true);
+    setAuthError("idle");
     setMessage("Connecting to Google…");
     try {
       const startUrl = recentMode
@@ -196,6 +213,11 @@ function Login() {
         queueMicrotask(() => codeInput.current?.focus());
       }
     } catch (error) {
+      setAuthError(
+        error instanceof CentralAuthError && error.kind === "account_mismatch"
+          ? "account_mismatch"
+          : "idle",
+      );
       setMessage(error instanceof Error ? error.message : "Sign-in is unavailable.");
     } finally {
       setBusy(false);
@@ -245,6 +267,11 @@ function Login() {
         );
       }
     } catch (error) {
+      setAuthError(
+        error instanceof CentralAuthError && error.kind === "account_mismatch"
+          ? "account_mismatch"
+          : "idle",
+      );
       setMessage(error instanceof Error ? error.message : "Sign-in is unavailable.");
     } finally {
       setBusy(false);
@@ -255,11 +282,11 @@ function Login() {
     setBusy(true);
     try {
       setResult(await request<Outcome>("/auth/complete", { checkClaim: attempt.current }));
-      setClaimCheckFailed(false);
+      setAuthError("idle");
       setRetryWorkspace(null);
     } catch {
       setResult(null);
-      setClaimCheckFailed(true);
+      setAuthError("claim_check_failed");
       setRetryWorkspace(workspace.current || null);
       setMessage("Sign in again using the same account to check your access.");
     } finally {
@@ -297,7 +324,7 @@ function Login() {
             </form>
           )}
         </>
-      ) : claimCheckFailed ? (
+      ) : authError === "claim_check_failed" ? (
         retryWorkspace ? (
           <button
             type="button"
@@ -322,19 +349,11 @@ function Login() {
                 type="button"
                 disabled={busy}
                 onClick={() => {
-                  if (message.startsWith("Sign in again") && workspace.current) {
-                    window.location.replace(workspace.current + "/auth/start");
-                    return;
-                  }
                   resolver.current = null;
                   void google();
                 }}
               >
-                {message.startsWith("Sign in again")
-                  ? "Sign in again"
-                  : message.startsWith("Sign-in could not")
-                    ? "Switch account"
-                    : "Continue with Google"}
+                {authError === "account_mismatch" ? "Switch account" : "Continue with Google"}
               </button>
             </>
           )}

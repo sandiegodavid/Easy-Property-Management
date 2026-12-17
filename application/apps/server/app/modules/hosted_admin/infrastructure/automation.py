@@ -23,13 +23,19 @@ class Profile(StrEnum):
     LOCAL = "local_docker"
 
 
+PROFILE_DOMAINS: dict[Profile, str] = {
+    Profile.HOSTED: "stedana.com",
+    Profile.LOCAL: "epm.local",
+}
+
+
 class Deployment(Contract):
     profile: Profile
     deployment_id: CanonicalId
 
     @property
     def domain(self):
-        return "epm.local" if self.profile is Profile.LOCAL else "stedana.com"
+        return PROFILE_DOMAINS[self.profile]
 
 
 class Effect(Contract):
@@ -125,7 +131,7 @@ def capacity_status(state: StoredCapacityState | None, now: int) -> str:
     )
 
 
-def _inventory(connection: Connection, deployment: Deployment):
+def inventory_checks(connection: Connection, deployment: Deployment):
     # Left join deliberately ignores operation state. Historical success is not ownership proof.
     return (
         connection.execute(
@@ -150,24 +156,53 @@ def _inventory(connection: Connection, deployment: Deployment):
 
 def check_startup(connection: Connection, deployment: Deployment) -> None:
     bound = connection.scalar(text("SELECT deployment_id FROM control_meta WHERE id=1"))
-    if bound != deployment.deployment_id or _inventory(connection, deployment).mismatch:
+    if bound != deployment.deployment_id or inventory_checks(connection, deployment).mismatch:
         raise ValueError("Provisioning store belongs to another deployment.")
-
-
-inventory_checks = _inventory
 
 
 @dataclass(frozen=True)
 class SetupChecks:
     installed: bool
     qualified: bool = False
+    qualification: Qualification | None = None
+
+
+def _eligibility_status(deployment: Deployment, qualification: Qualification | None) -> dict:
+    if deployment.profile is Profile.LOCAL:
+        verified = bool(qualification and qualification.eligible_emails)
+        return {
+            "mode": "local_synthetic",
+            "status": "verified" if verified else "unknown",
+        }
+    if qualification and qualification.eligible_emails:
+        return {"mode": "test_user_restricted", "status": "verified"}
+    return {"mode": "unknown", "status": "unknown"}
+
+
+def _prerequisite_checks(qualification: Qualification | None) -> dict[str, str]:
+    def flag(value: bool) -> str:
+        return "verified" if value else "unverified"
+
+    return {
+        "worker": flag(bool(qualification and qualification.worker_verified)),
+        "recovery": flag(bool(qualification and qualification.recovery_verified)),
+        "delivery": flag(bool(qualification and qualification.delivery_verified)),
+        "routes": flag(bool(qualification and qualification.routes_verified)),
+        "rollout": flag(bool(qualification and qualification.rollout_verified)),
+    }
 
 
 def prerequisites(
-    connection: Connection, deployment: Deployment, *, meta, defaults: SetupChecks, capacity
+    connection: Connection,
+    deployment: Deployment,
+    *,
+    meta,
+    defaults: SetupChecks,
+    capacity,
 ):
-    inventory = _inventory(connection, deployment)
+    inventory = inventory_checks(connection, deployment)
     local = deployment.profile is Profile.LOCAL
+    checks = _prerequisite_checks(defaults.qualification)
     blockers = []
     if inventory.mismatch or deployment.deployment_id != meta["deployment_id"]:
         blockers.append("Verify deployment ownership before restoring provisioning.")
@@ -208,9 +243,13 @@ def prerequisites(
     return dict(
         environment=deployment.profile.value,
         automationMode="disabled",
-        workerHealth="unverified",
+        workerHealth=checks["worker"],
         deliveryChannel="test_inbox" if local else "transactional_email",
         verificationScope="local_only" if local else "hosted",
+        workspaceScheme="http" if local else "https",
+        workspaceHostSuffix="localhost:18803" if local else deployment.domain,
+        prerequisites=checks,
+        eligibility=_eligibility_status(deployment, defaults.qualification),
         seedOptions=["empty"],
         legacyOperations=inventory.legacy,
         missingCommitments=inventory.missing,

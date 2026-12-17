@@ -23,10 +23,10 @@ from app.modules.hosted_admin.infrastructure.provision_worker import (
 )
 from app.modules.workspace.application.recovery_contracts import Capture, WorkspaceRecoveryCommand
 from app.modules.workspace.infrastructure.hosted_recovery import (
+    check_restored_database,
     object_key_for_manifest_ref,
+    prepare_restored_layout,
     probe_live_workspace_state,
-    _prepare_restored_layout,
-    _check_restored_database,
 )
 from app.platform.hosted_contracts.authority import ServiceAuthority
 from app.platform.hosted_contracts.operations import CommandIntent
@@ -108,9 +108,6 @@ def latest_point(engine, control):
         )
 
 
-_point = latest_point
-
-
 def _verify_business(service, a, point, root):
     service.backup_engine.restore_point(
         manifest_ref=object_key_for_manifest_ref(point.manifest_ref),
@@ -122,8 +119,8 @@ def _verify_business(service, a, point, root):
         expected_manifest_sha256=point.manifest_sha256,
         destination_dir=root,
     )
-    _prepare_restored_layout(root, a.workspace_id, service.clock)
-    _check_restored_database(root)
+    prepare_restored_layout(root, a.workspace_id, service.clock)
+    check_restored_database(root)
     with closing(
         sqlite3.connect(
             (root / "database/property-management.sqlite").as_uri() + "?mode=ro", uri=True
@@ -157,12 +154,12 @@ def operator_point(service, a, create):
         or meta.active_business_ref != "workspace"
     ):
         raise Disagreement()
-    point = _point(service.recovery_engine, False)
+    point = latest_point(service.recovery_engine, False)
     if not point:
         if not create:
             return None
         capture(a, service, control=False)
-        point = _point(service.recovery_engine, False)
+        point = latest_point(service.recovery_engine, False)
         if not point:
             raise Retryable()
     if (
@@ -225,38 +222,32 @@ class HostedProtection:
         if svc.deployment_id != a.deployment_id:
             raise Disagreement()
         guard()
-        point = _point(svc.admin_recovery_engine, True)
-        if not point or not self._covers(point, a):
-            if not create:
-                return None
-            guard()
-            capture(a, svc, control=True)
-            point = _point(svc.admin_recovery_engine, True)
-            if not point or not self._covers(point, a):
+        point = svc.ensure_verified_control_point(
+            a.operation_id,
+            lambda admin_db, inv_db: self._matches_control(admin_db, inv_db, a),
+            create=create,
+            before_capture=guard,
+        )
+        if not point:
+            if create:
                 raise Retryable()
+            return None
         guard()
         return ProtectionProof(
             profile=Profile.HOSTED,
             assignment=a.digest,
             operator_point=operator.point,
-            control_point=point.point_id,
+            control_point=point["point_id"],
             captured=operator.captured,
-            control_captured=point.captured_at,
+            control_captured=point["captured_at"],
             verified=svc.clock(),
             usage=operator.usage,
         )
 
-    def _covers(self, point, a):
-        svc = self.control
-        if point.retain_until <= svc.clock():
+    @staticmethod
+    def _matches_control(admin_db, inv_db, a):
+        try:
+            check_control(admin_db, inv_db, a, profile=Profile.HOSTED)
+        except Disagreement:
             return False
-        with TemporaryDirectory(dir=svc.scratch_root) as path:
-            files = svc.restore_control_files(
-                point.manifest_ref, point.manifest_sha256, point.point_id, Path(path)
-            )
-            svc.verify_staged_databases(*files)
-            try:
-                check_control(*files, a, profile=Profile.HOSTED)
-            except Disagreement:
-                return False
         return True

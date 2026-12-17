@@ -137,7 +137,7 @@ class IssuedInvitationOutcome:
 
 
 @dataclass(frozen=True)
-class _AuditEntry:
+class AuditEntry:
     actor_ref: str
     action: str
     operator_id: str | None
@@ -156,7 +156,7 @@ class _EventEntry:
 
 
 @dataclass(frozen=True)
-class _AssignmentContext:
+class AssignmentContext:
     actor: AdminAuthority
     command: AdminCommand
     deployment_id: str
@@ -193,7 +193,7 @@ def _db_kind_for_action(action: str) -> str:
     return "provision" if action == "create_assignment" else action
 
 
-def _audit(connection: Connection, entry: _AuditEntry) -> None:
+def record_audit(connection: Connection, entry: AuditEntry) -> None:
     connection.execute(
         text(
             "INSERT INTO main.admin_audit ("
@@ -212,11 +212,6 @@ def _audit(connection: Connection, entry: _AuditEntry) -> None:
             "facts": json.dumps(entry.safe_facts, sort_keys=True, separators=(",", ":")),
         },
     )
-
-
-AuditEntry = _AuditEntry
-AssignmentContext = _AssignmentContext
-record_audit = _audit
 
 
 def _event(connection: Connection, entry: _EventEntry) -> None:
@@ -389,7 +384,7 @@ class AdminControlService:
         self.source_inspector = options.get("source_inspector")
         self.integrity_relay = options.get("integrity_relay")
 
-    def record_integrity_audit(
+    def record_integrityrecord_audit(
         self,
         actor: AdminAuthority,
         *,
@@ -421,17 +416,6 @@ class AdminControlService:
         return audit_id
 
     def verify_actor(
-        self, connection: Connection, actor: AdminAuthority, *, now: int, sensitive: bool
-    ):
-        return self._verify_actor(connection, actor, now=now, sensitive=sensitive)
-
-    def validate_create_inputs(self, connection: Connection, payload: CreateAssignment) -> str:
-        return self._validate_create_inputs(connection, payload)
-
-    def persist_assignment(self, connection: Connection, ctx: _AssignmentContext) -> None:
-        return self._persist_assignment(connection, ctx)
-
-    def _verify_actor(
         self, connection: Connection, actor: AdminAuthority, *, now: int, sensitive: bool
     ):
         meta = (
@@ -500,7 +484,7 @@ class AdminControlService:
         self, actor: AdminAuthority, reference: OperationReference
     ) -> OperationOutcome[AdminResult] | None:
         with self.engine.connect() as connection:
-            self._verify_actor(connection, actor, now=self.clock(), sensitive=False)
+            self.verify_actor(connection, actor, now=self.clock(), sensitive=False)
             if actor.deployment_id != reference.deployment_id:
                 raise AdminDeniedError("admin_deployment_mismatch", "Deployment mismatch.")
             return self._lookup_operation(connection, reference)
@@ -531,7 +515,7 @@ class AdminControlService:
         """Read an admitted operation's original outcome by operation_id."""
         with self.engine.connect() as connection:
             now = self.clock()
-            self._verify_actor(connection, actor, now=now, sensitive=False)
+            self.verify_actor(connection, actor, now=now, sensitive=False)
             row = (
                 connection.execute(
                     text(
@@ -558,7 +542,7 @@ class AdminControlService:
         assert isinstance(scope, WorkspaceScope)
         with immediate_transaction(self.engine) as connection:
             now = self.clock()
-            self._verify_actor(connection, actor, now=now, sensitive=True)
+            self.verify_actor(connection, actor, now=now, sensitive=True)
             retained = self._lookup_operation(connection, command.reference())
             if retained is not None:
                 return retained
@@ -685,9 +669,9 @@ class AdminControlService:
                     recorded_at=now,
                 ),
             )
-            _audit(
+            record_audit(
                 connection,
-                _AuditEntry(
+                AuditEntry(
                     actor_ref=f"admin:{actor.principal_id}",
                     action="repair_runtime_admitted",
                     operator_id=scope.operator_id,
@@ -741,7 +725,7 @@ class AdminControlService:
         """Transition a delivered invitation from pending_delivery to sent."""
         with immediate_transaction(self.engine) as connection:
             now = self.clock()
-            self._verify_actor(connection, actor, now=now, sensitive=True)
+            self.verify_actor(connection, actor, now=now, sensitive=True)
             self._require_manual(connection, operator_id)
             row = (
                 connection.execute(
@@ -774,9 +758,9 @@ class AdminControlService:
                 ),
                 {"rev": next_revision, "id": invitation_id},
             )
-            _audit(
+            record_audit(
                 connection,
-                _AuditEntry(
+                AuditEntry(
                     actor_ref=f"admin:{actor.principal_id}",
                     action="invitation_marked_sent",
                     operator_id=operator_id,
@@ -787,7 +771,7 @@ class AdminControlService:
             )
             return next_revision
 
-    def _validate_create_inputs(self, connection: Connection, payload: CreateAssignment) -> str:
+    def validate_create_inputs(self, connection: Connection, payload: CreateAssignment) -> str:
         if payload.slug in RESERVED_SLUGS:
             raise AdminConflictError("operator_slug_reserved", "That workspace slug is reserved.")
         policy = (
@@ -869,7 +853,7 @@ class AdminControlService:
         payload: CreateAssignment = command.intent.payload
         with immediate_transaction(self.engine) as connection:
             now = self.clock()
-            meta = self._verify_actor(connection, actor, now=now, sensitive=True)
+            meta = self.verify_actor(connection, actor, now=now, sensitive=True)
             retained = self._lookup_operation(connection, command.reference())
             if retained is not None:
                 return retained
@@ -892,7 +876,7 @@ class AdminControlService:
                     "controller_unavailable",
                     "Set up the local Docker controller before adding operators.",
                 )
-            key = self._validate_create_inputs(connection, payload)
+            key = self.validate_create_inputs(connection, payload)
             decision, reserved = evaluate_admission(
                 connection,
                 operator_id=payload.operator_id,
@@ -911,9 +895,9 @@ class AdminControlService:
                     decision.code,
                     "Host capacity observation is unavailable or stale.",
                 )
-            self._persist_assignment(
+            self.persist_assignment(
                 connection,
-                _AssignmentContext(
+                AssignmentContext(
                     actor=actor,
                     command=command,
                     deployment_id=meta["deployment_id"],
@@ -930,7 +914,7 @@ class AdminControlService:
                 observed_at=now,
             )
 
-    def _persist_assignment(self, connection: Connection, ctx: _AssignmentContext) -> None:
+    def persist_assignment(self, connection: Connection, ctx: AssignmentContext) -> None:
         actor, command, now = ctx.actor, ctx.command, ctx.now
         payload: CreateAssignment = command.intent.payload
         deployment_row_id = str(uuid4())
@@ -1053,9 +1037,9 @@ class AdminControlService:
                 recorded_at=now,
             ),
         )
-        _audit(
+        record_audit(
             connection,
-            _AuditEntry(
+            AuditEntry(
                 actor_ref=f"admin:{actor.principal_id}",
                 action="create_assignment",
                 operator_id=payload.operator_id,
@@ -1080,7 +1064,7 @@ class AdminControlService:
         invitation_id = str(uuid4())
         with immediate_transaction(self.engine) as connection:
             now = self.clock()
-            self._verify_actor(connection, actor, now=now, sensitive=True)
+            self.verify_actor(connection, actor, now=now, sensitive=True)
             retained = self._lookup_operation(connection, command.reference())
             if retained is not None:
                 return IssuedInvitationOutcome(
@@ -1209,9 +1193,9 @@ class AdminControlService:
                     recorded_at=now,
                 ),
             )
-            _audit(
+            record_audit(
                 connection,
-                _AuditEntry(
+                AuditEntry(
                     actor_ref=f"admin:{actor.principal_id}",
                     action="reissue_invitation",
                     operator_id=scope.operator_id,
@@ -1345,7 +1329,7 @@ class AdminControlService:
         scope: WorkspaceScope = command.intent.scope
         # Phase 1: check authority and scope without holding a write lock.
         with self.engine.connect() as connection:
-            self._verify_actor(connection, actor, now=self.clock(), sensitive=False)
+            self.verify_actor(connection, actor, now=self.clock(), sensitive=False)
             retained = self._lookup_operation(connection, command.reference())
             if retained is not None:
                 return retained
@@ -1364,7 +1348,7 @@ class AdminControlService:
         # Phase 3: atomically persist projection, operation, event, and audit.
         with immediate_transaction(self.engine) as connection:
             now = self.clock()
-            self._verify_actor(connection, actor, now=now, sensitive=False)
+            self.verify_actor(connection, actor, now=now, sensitive=False)
             retained = self._lookup_operation(connection, command.reference())
             if retained is not None:
                 return retained
@@ -1436,9 +1420,9 @@ class AdminControlService:
                     recorded_at=now,
                 ),
             )
-            _audit(
+            record_audit(
                 connection,
-                _AuditEntry(
+                AuditEntry(
                     actor_ref=f"admin:{actor.principal_id}",
                     action="refresh_source",
                     operator_id=scope.operator_id,
@@ -1521,7 +1505,7 @@ class AdminControlService:
         where_sql, filter_params = _build_list_where(active_filters)
         with self.engine.connect() as connection:
             now = self.clock()
-            meta = self._verify_actor(connection, actor, now=now, sensitive=False)
+            meta = self.verify_actor(connection, actor, now=now, sensitive=False)
             source_revision = f"registry:{meta['registry_generation']}"
             as_of, cursor_clause, cursor_params = _cursor_filter(
                 query,
@@ -1651,7 +1635,7 @@ class AdminControlService:
         """Bounded set-based Admin detail read returning both AdminDetail and operator revision."""
         with self.engine.connect() as connection:
             now = self.clock()
-            meta = self._verify_actor(connection, actor, now=now, sensitive=False)
+            meta = self.verify_actor(connection, actor, now=now, sensitive=False)
             row = (
                 connection.execute(
                     text(

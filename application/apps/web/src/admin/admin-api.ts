@@ -150,6 +150,19 @@ export interface AdminBootstrapResponse {
     workerHealth: "unverified" | "verified";
     deliveryChannel: "test_inbox" | "transactional_email";
     verificationScope: "local_only" | "hosted";
+    workspaceScheme?: "http" | "https";
+    workspaceHostSuffix?: string;
+    prerequisites?: {
+      worker: "verified" | "unverified";
+      recovery: "verified" | "unverified";
+      delivery: "verified" | "unverified";
+      routes: "verified" | "unverified";
+      rollout: "verified" | "unverified";
+    };
+    eligibility?: {
+      mode: "local_synthetic" | "test_user_restricted" | "unknown";
+      status: "verified" | "unknown";
+    };
     seedOptions: string[];
     legacyOperations: number;
     missingCommitments: number;

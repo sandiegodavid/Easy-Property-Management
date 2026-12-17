@@ -5,12 +5,12 @@ from http import HTTPStatus
 from http.client import HTTPConnection
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
-from common import is_valid_container_name, is_valid_local_host
+from common import LOCAL_LOGIN_HOST, is_valid_container_name, is_valid_local_host
 import json
 
 from app.modules.host_agent.infrastructure.docker_engine import UnixConnection
 
-LOGIN = "login.localhost:18803"
+LOGIN = LOCAL_LOGIN_HOST
 CHALLENGE = "__Host-epm-source-challenge"
 SESSION = "__Host-epm-session"
 MAX_FORM = 4096

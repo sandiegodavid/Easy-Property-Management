@@ -3,6 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ReviewedOperator, pendingAdmission, admissionKey } from "./ReviewedOperator";
 import { AdminRecovery } from "./AdminRecovery";
 import {
+  formatEnvironmentLabel,
+  formatWorkspaceUrl,
+  LocalEnvironmentNotice,
+} from "./LocalEnvironmentNotice";
+import {
   AdminApiError,
   adminFetch,
   formatMegabytes,
@@ -51,12 +56,11 @@ function ProvisioningStatus({
 }) {
   if (!status) return null;
   const local = status.environment === "local_docker";
+  const workerLabel = status.workerHealth === "verified" ? "Worker verified" : "Worker unverified";
   if (status.automationMode === "review")
     return (
       <section aria-label="Provisioning status">
-        {local && (
-          <p>Test environment · No email leaves this machine · Backups stay on this device.</p>
-        )}
+        <LocalEnvironmentNotice local={local} />
         <p role="status">
           {status.blockers.length ? status.blockers.join(" ") : "Ready for review"}
         </p>
@@ -64,13 +68,11 @@ function ProvisioningStatus({
     );
   return (
     <section aria-label="Provisioning prerequisites">
-      {local && (
-        <p>Test environment · No email leaves this machine · Backups stay on this device.</p>
-      )}
+      <LocalEnvironmentNotice local={local} />
       <details>
         <summary>Automatic onboarding disabled · {status.blockers.length} setup checks</summary>
         <p>
-          {local ? "Local only · Test inbox" : "Hosted · Transactional email"} · Worker unverified
+          {local ? "Local only · Test inbox" : "Hosted · Transactional email"} · {workerLabel}
         </p>
         <ul>
           {status.blockers.map((reason) => (
@@ -85,9 +87,11 @@ function ProvisioningStatus({
 export function AdminWorkspace({
   session,
   onSessionRefresh,
+  onEnvironmentChange,
 }: {
   session: AdminSession;
   onSessionRefresh?: (next: AdminSession) => void;
+  onEnvironmentChange?: (env: "hosted" | "local_docker") => void;
 }) {
   const [view, changeView] = useState<ViewState>(() => ({
     kind: "list",
@@ -159,6 +163,9 @@ export function AdminWorkspace({
     try {
       const data = await adminFetch<AdminBootstrapResponse>("/api/admin/bootstrap");
       setBootstrap(data);
+      if (data.provisioning?.environment) {
+        onEnvironmentChange?.(data.provisioning.environment);
+      }
       setBootstrapError("");
       setDraft((prev) => ({
         ...prev,
@@ -169,7 +176,7 @@ export function AdminWorkspace({
         error instanceof Error ? error.message : "Deployment metadata is unavailable.",
       );
     }
-  }, []);
+  }, [onEnvironmentChange]);
 
   const loadList = useCallback(
     async (pageCursor: string | null) => {
@@ -722,12 +729,18 @@ export function AdminWorkspace({
                 key={op.provision_operation_id}
                 id={op.provision_operation_id}
                 csrf={session.csrfToken}
+                workspaceScheme={bootstrap?.provisioning?.workspaceScheme}
+                workspaceHostSuffix={bootstrap?.provisioning?.workspaceHostSuffix}
               />
             )}
             <article className="card">
               <h3>Assignment & access</h3>
               <p>
                 <strong>Slug:</strong> {op.slug}
+              </p>
+              <p>
+                <strong>Workspace URL:</strong>{" "}
+                {formatWorkspaceUrl(bootstrap?.provisioning, op.slug, bootstrap?.publicBaseDomain)}
               </p>
               {!op.provision_operation_id && (
                 <p>
@@ -1150,9 +1163,7 @@ export function AdminWorkspace({
           Operators{typeof total === "number" ? ` (${total})` : ""}
         </h2>
         {bootstrap?.provisioning && (
-          <strong>
-            {bootstrap.provisioning.environment === "local_docker" ? "Local Docker" : "Hosted"}
-          </strong>
+          <strong>{formatEnvironmentLabel(bootstrap.provisioning.environment)}</strong>
         )}
         <div className="action-row">
           <button

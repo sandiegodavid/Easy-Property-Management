@@ -18,6 +18,7 @@ import {
 } from "firebase/auth";
 import "./style.css";
 import { AdminWorkspace } from "./AdminWorkspace";
+import { formatEnvironmentLabel, LocalEnvironmentNotice } from "./LocalEnvironmentNotice";
 import type { AdminSession as Session } from "./admin-api";
 
 interface Start {
@@ -42,6 +43,7 @@ async function request<T>(path: string, value?: object, csrf?: string): Promise<
 }
 function Admin() {
   const [session, setSession] = useState<Session | null>(null);
+  const [environment, setEnvironment] = useState<"hosted" | "local_docker" | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(() =>
     window.location.hash === "#renew-mfa"
@@ -196,6 +198,7 @@ function Admin() {
       <div className="header-bar">
         <h1 tabIndex={-1} ref={heading}>
           {session ? "Admin" : "Admin sign-in"}
+          {session && environment && ` · ${formatEnvironmentLabel(environment)}`}
         </h1>
         {session && (
           <button
@@ -209,12 +212,17 @@ function Admin() {
           </button>
         )}
       </div>
+      {session && <LocalEnvironmentNotice local={environment === "local_docker"} />}
       <p role="status">{message}</p>
       {session ? (
         <>
           <p className="muted">Session ends {new Date(session.expiresAt).toLocaleString()}.</p>
           {!session.csrfToken && <p>Sign in again to manage this session.</p>}
-          <AdminWorkspace session={session} onSessionRefresh={setSession} />
+          <AdminWorkspace
+            session={session}
+            onSessionRefresh={setSession}
+            onEnvironmentChange={setEnvironment}
+          />
         </>
       ) : step === "google" ? (
         <button

@@ -166,6 +166,7 @@ def _bootstrap_payload(control: AdminControlService) -> dict[str, Any]:
                 and policy["usable_bytes"] == FREE_V1_USABLE_BYTES
                 and bool(releases),
                 qualified=qualified,
+                qualification=control.qualification,
             ),
             capacity=capacity_status(capacity_state, control.clock()),
         )

@@ -352,7 +352,7 @@ class Worker:
             return True
 
     def _validated(self, db, row, result, now):
-        from app.modules.host_agent.infrastructure.assignment_workspace import Assignment
+        from app.modules.host_agent.application.assignment_contracts import Assignment
         from app.modules.hosted_admin.infrastructure.policy_bootstrap import FREE_V1_USABLE_BYTES
 
         proof = result.protection

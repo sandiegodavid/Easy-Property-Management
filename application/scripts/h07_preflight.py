@@ -148,7 +148,7 @@ def socket_matches(path, uid):
     )
 
 
-def inspect_source(row, now):
+def inspect_source(row, now, *, route=None, shared=None, sources=None):
     operator = str(UUID(row["operator_id"]))
     workspace = row["workspace_id"]
     base = DATA / "control" / operator
@@ -158,7 +158,8 @@ def inspect_source(row, now):
             point = recovery(db, now, workspace)
     else:
         point = {"current": False}
-    route = read(CONFIG / "registry.json")["operators"]
+    if route is None:
+        route = read(CONFIG / "registry.json")["operators"]
     entries = [v for v in route.values() if v["operator_id"] == operator]
     deployment_path = CONFIG / operator / "deployment.json"
     access_path = base / "access.sqlite"
@@ -166,13 +167,16 @@ def inspect_source(row, now):
         return dict(source=False, sockets=False, backup=point)
     entry = entries[0]
     peer = entry["source_peer"]
-    shared = read(CONTROL / "shared.json")
+    if shared is None:
+        shared = read(CONTROL / "shared.json")
+    if sources is None:
+        sources = read(CONTROL / "registry.json")["sources"]
     deployment = read(deployment_path)
     binding = peer["binding"]
     with snapshot(access_path) as db:
         source = db.execute("SELECT * FROM access_meta WHERE id=1").fetchone()
     matched = (
-        peer in read(CONTROL / "registry.json")["sources"]
+        peer in sources
         and binding == deployment["binding"]
         and entry["workspace_id"] == workspace
         and entry["host"] == row["workspace_slug"] + ".stedana.com"
@@ -231,14 +235,17 @@ def registered_routes(rows):
 
 
 def collect(now):
+    route = read(CONFIG / "registry.json")["operators"]
+    shared = read(CONTROL / "shared.json")
+    sources = read(CONTROL / "registry.json")["sources"]
     with snapshot(DATA / "host/h0312-identity/admin.sqlite") as db:
         rows = db.execute("SELECT * FROM operators WHERE retired_at IS NULL").fetchall()
         origins = db.execute(
             "SELECT public_base_domain,login_origin FROM control_meta WHERE id=1"
         ).fetchone()
         registered = tuple(origins) == ("stedana.com", ORIGINS["central"]) and len(rows) == len(
-            read(CONFIG / "registry.json")["operators"]
-        ) == len(read(CONTROL / "registry.json")["sources"])
+            route
+        ) == len(sources)
         resources = capacity(db, now)
         pending = db.execute("""SELECT count(*) FROM operators o LEFT JOIN capacity_commitments c
             USING(operator_id,workspace_id) WHERE o.retired_at IS NULL AND
@@ -278,7 +285,9 @@ def collect(now):
         unmatched=pending,
         unresolved=unresolved,
         release_drift=drift,
-        operators=[inspect_source(row, now) for row in rows],
+        operators=[
+            inspect_source(row, now, route=route, shared=shared, sources=sources) for row in rows
+        ],
     )
 
 

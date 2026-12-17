@@ -297,6 +297,76 @@ stage_resolve_image_and_demo_assets() {
   pause
 }
 
+run_manual_provisioner() {
+  local mode="$1"
+  local observation_ref="${2:-}"
+  vm_ssh "sudo bash -s" <<EOF
+set -euo pipefail
+OPERATOR_ID='$OPERATOR_ID'
+OPERATION_ID='$OPERATION_ID'
+OPERATOR_IMAGE='$OPERATOR_IMAGE'
+PROVISION_MODE='$mode'
+OBSERVATION_REF='$observation_ref'
+
+if [[ "\$PROVISION_MODE" == "prepare" ]]; then
+  mkdir -p "/srv/epm/data/workspace/\$OPERATOR_ID" "/srv/epm/data/control/\$OPERATOR_ID" "/srv/epm/data/scratch/\$OPERATOR_ID"
+  chown -R 65532:65532 "/srv/epm/data/workspace/\$OPERATOR_ID" "/srv/epm/data/control/\$OPERATOR_ID" "/srv/epm/data/scratch/\$OPERATOR_ID"
+  chmod 0700 "/srv/epm/data/workspace/\$OPERATOR_ID" "/srv/epm/data/control/\$OPERATOR_ID" "/srv/epm/data/scratch/\$OPERATOR_ID"
+fi
+
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --user 65532:65532 --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
+  --mount type=bind,source=/srv/epm/data/host/h0312-identity,target=/admin \
+  --mount "type=bind,source=/srv/epm/data/workspace/\$OPERATOR_ID,target=/data/workspace" \
+  --mount "type=bind,source=/srv/epm/data/control/\$OPERATOR_ID,target=/data/control" \
+  --mount "type=bind,source=/srv/epm/data/scratch/\$OPERATOR_ID,target=/data/scratch" \
+  --mount type=bind,source=/opt/epm/demo,target=/demo,readonly \
+  -e "OPERATION_ID=\$OPERATION_ID" -e "PROVISION_MODE=\$PROVISION_MODE" -e "OBSERVATION_REF=\$OBSERVATION_REF" \
+  --pull never --entrypoint /opt/epm/venv/bin/python "\$OPERATOR_IMAGE" -B -c '
+import os, time
+from pathlib import Path
+from app.modules.host_agent.infrastructure.manual_provision import ManualProvisionConfig, ManualProvisioner, ProvisionPaths
+from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
+from app.modules.hosted_admin.infrastructure.provisioning_admission import AdminEffectAdmission
+from app.platform.config import application_root
+from app.platform.sqlite_engine import create_sqlite_engine
+
+clock = lambda: time.time_ns() // 1_000_000
+engine = create_sqlite_engine(Path("/admin/admin.sqlite"))
+try:
+    admission = AdminEffectAdmission(engine, clock=clock)
+    cfg = ManualProvisionConfig(
+        paths_for=lambda _intent: ProvisionPaths(
+            workspace_root=Path("/data/workspace/active"),
+            control_root=Path("/data/control"),
+            scratch_root=Path("/data/scratch"),
+        ),
+        application_directory=application_root(),
+        clock=clock,
+        dataset_path=Path("/demo/dataset.json"),
+    )
+    provisioner = ManualProvisioner(admission, cfg)
+    if os.environ["PROVISION_MODE"] == "prepare":
+        intent, _paths, usage_snap = provisioner.prepare(os.environ["OPERATION_ID"])
+        print("Prepared workspace:", intent.operator_id, "used_bytes:", usage_snap.used_bytes)
+    else:
+        access_engine = create_sqlite_engine(Path("/data/control/access.sqlite"))
+        business_engine = create_sqlite_engine(Path("/data/workspace/active/database/property-management.sqlite"))
+        try:
+            intent = admission.load_provision_intent(os.environ["OPERATION_ID"])
+            usage_snap = UsageAccountingStore(access_engine, business_engine, clock=clock).read_usage()
+            if usage_snap is None:
+                raise RuntimeError("Missing usage snapshot in access.sqlite; run prepare() first.")
+            print("Finalize outcome:", provisioner.finalize(os.environ["OPERATION_ID"], intent, os.environ["OBSERVATION_REF"], usage_snap))
+        finally:
+            business_engine.dispose()
+            access_engine.dispose()
+finally:
+    engine.dispose()
+'
+EOF
+}
+
 stage_provision_workspace() {
   stage "Step 2b — Provision Workspace via ManualProvisioner"
   say "Target operator: $WORKSPACE_SLUG ($OPERATOR_ID)"
@@ -309,51 +379,7 @@ stage_provision_workspace() {
     return
   fi
 
-  vm_ssh "sudo bash -s" <<EOF
-set -euo pipefail
-OPERATOR_ID='$OPERATOR_ID'
-OPERATION_ID='$OPERATION_ID'
-OPERATOR_IMAGE='$OPERATOR_IMAGE'
-
-mkdir -p "/srv/epm/data/workspace/\$OPERATOR_ID" "/srv/epm/data/control/\$OPERATOR_ID" "/srv/epm/data/scratch/\$OPERATOR_ID"
-chown -R 65532:65532 "/srv/epm/data/workspace/\$OPERATOR_ID" "/srv/epm/data/control/\$OPERATOR_ID" "/srv/epm/data/scratch/\$OPERATOR_ID"
-chmod 0700 "/srv/epm/data/workspace/\$OPERATOR_ID" "/srv/epm/data/control/\$OPERATOR_ID" "/srv/epm/data/scratch/\$OPERATOR_ID"
-
-docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --user 65532:65532 --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
-  --mount type=bind,source=/srv/epm/data/host/h0312-identity,target=/admin \
-  --mount "type=bind,source=/srv/epm/data/workspace/\$OPERATOR_ID,target=/data/workspace" \
-  --mount "type=bind,source=/srv/epm/data/control/\$OPERATOR_ID,target=/data/control" \
-  --mount "type=bind,source=/srv/epm/data/scratch/\$OPERATOR_ID,target=/data/scratch" \
-  --mount type=bind,source=/opt/epm/demo,target=/demo,readonly \
-  -e "OPERATION_ID=\$OPERATION_ID" \
-  --pull never --entrypoint /opt/epm/venv/bin/python "\$OPERATOR_IMAGE" -B -c '
-import os, time
-from pathlib import Path
-from app.modules.host_agent.infrastructure.manual_provision import ManualProvisionConfig, ManualProvisioner, ProvisionPaths
-from app.modules.hosted_admin.infrastructure.provisioning_admission import AdminEffectAdmission
-from app.platform.config import application_root
-from app.platform.sqlite_engine import create_sqlite_engine
-
-engine = create_sqlite_engine(Path("/admin/admin.sqlite"))
-try:
-    admission = AdminEffectAdmission(engine, clock=lambda: time.time_ns() // 1_000_000)
-    cfg = ManualProvisionConfig(
-        paths_for=lambda _intent: ProvisionPaths(
-            workspace_root=Path("/data/workspace/active"),
-            control_root=Path("/data/control"),
-            scratch_root=Path("/data/scratch"),
-        ),
-        application_directory=application_root(),
-        clock=lambda: time.time_ns() // 1_000_000,
-        dataset_path=Path("/demo/dataset.json"),
-    )
-    intent, _paths, usage_snap = ManualProvisioner(admission, cfg).prepare(os.environ["OPERATION_ID"])
-    print("Prepared workspace:", intent.operator_id, "used_bytes:", usage_snap.used_bytes)
-finally:
-    engine.dispose()
-'
-EOF
+  run_manual_provisioner prepare
   ok "Workspace provisioning step completed."
   pause
 }
@@ -527,11 +553,14 @@ point = local.execute(\"SELECT last_point_id FROM backup_state WHERE id=1 AND di
 if not point or row[3] != f\"manifest:{point[0]}\":
     raise SystemExit(1)
 print(row)
+print("POINT_REF=" + row[3])
 conn.close()
 ' '$WORKSPACE_SLUG'")"
   say "$projection_out"
-  if [[ "$projection_out" == *"'healthy'"* || "$projection_out" == *"'unchanged'"* ]]; then
-    ok "Admin recovery-status projection reports healthy."
+  local verified_point_ref=""
+  verified_point_ref="$(printf '%s\n' "$projection_out" | awk -F= '/^POINT_REF=/{print $2}' | tr -d '\r' | tail -n1)"
+  if [[ ( "$projection_out" == *"'healthy'"* || "$projection_out" == *"'unchanged'"* ) && -n "$verified_point_ref" ]]; then
+    ok "Admin recovery-status projection reports healthy ($verified_point_ref)."
   else
     die "Admin recovery-status projection is not yet healthy. Check operator logs for relay warnings before treating backup reporting as complete."
   fi
@@ -551,68 +580,8 @@ conn.close()
   fi
 
   printf '\n'
-  say "4. Finalizing provisioning readiness in Admin with verified recovery receipt..."
-  vm_ssh "sudo bash -s" <<EOF
-set -euo pipefail
-OPERATOR_ID='$OPERATOR_ID'
-OPERATION_ID='$OPERATION_ID'
-OPERATOR_IMAGE='$OPERATOR_IMAGE'
-
-POINT_REF="\$(/opt/epm/python/bin/python3 -c '
-import sqlite3, sys
-conn = sqlite3.connect(f"file:/srv/epm/data/control/{sys.argv[1]}/recovery.sqlite?mode=ro", uri=True)
-row = conn.execute("SELECT last_point_id FROM backup_state WHERE id=1 AND dirty_since IS NULL AND last_error_code IS NULL").fetchone()
-conn.close()
-if not row or not row[0]:
-    raise SystemExit("Missing verified backup point in recovery.sqlite")
-print(f"manifest:{row[0]}")
-' "\$OPERATOR_ID")"
-
-docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --user 65532:65532 --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
-  --mount type=bind,source=/srv/epm/data/host/h0312-identity,target=/admin \
-  --mount "type=bind,source=/srv/epm/data/workspace/\$OPERATOR_ID,target=/data/workspace" \
-  --mount "type=bind,source=/srv/epm/data/control/\$OPERATOR_ID,target=/data/control" \
-  --mount "type=bind,source=/srv/epm/data/scratch/\$OPERATOR_ID,target=/data/scratch" \
-  --mount type=bind,source=/opt/epm/demo,target=/demo,readonly \
-  -e "OPERATION_ID=\$OPERATION_ID" -e "OBSERVATION_REF=\$POINT_REF" \
-  --pull never --entrypoint /opt/epm/venv/bin/python "\$OPERATOR_IMAGE" -B -c '
-import os, time
-from pathlib import Path
-from app.modules.host_agent.infrastructure.manual_provision import ManualProvisionConfig, ManualProvisioner, ProvisionPaths
-from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
-from app.modules.hosted_admin.infrastructure.provisioning_admission import AdminEffectAdmission
-from app.platform.config import application_root
-from app.platform.sqlite_engine import create_sqlite_engine
-
-clock = lambda: time.time_ns() // 1_000_000
-engine = create_sqlite_engine(Path("/admin/admin.sqlite"))
-access_engine = create_sqlite_engine(Path("/data/control/access.sqlite"))
-business_engine = create_sqlite_engine(Path("/data/workspace/active/database/property-management.sqlite"))
-try:
-    admission = AdminEffectAdmission(engine, clock=clock)
-    cfg = ManualProvisionConfig(
-        paths_for=lambda _intent: ProvisionPaths(
-            workspace_root=Path("/data/workspace/active"),
-            control_root=Path("/data/control"),
-            scratch_root=Path("/data/scratch"),
-        ),
-        application_directory=application_root(),
-        clock=clock,
-        dataset_path=Path("/demo/dataset.json"),
-    )
-    provisioner = ManualProvisioner(admission, cfg)
-    intent = admission.load_provision_intent(os.environ["OPERATION_ID"])
-    usage_snap = UsageAccountingStore(access_engine, business_engine, clock=clock).read_usage()
-    if usage_snap is None:
-        raise RuntimeError("Missing usage snapshot in access.sqlite; run prepare() first.")
-    print("Finalize outcome:", provisioner.finalize(os.environ["OPERATION_ID"], intent, os.environ["OBSERVATION_REF"], usage_snap))
-finally:
-    business_engine.dispose()
-    access_engine.dispose()
-    engine.dispose()
-'
-EOF
+  say "4. Finalizing provisioning readiness in Admin with verified recovery receipt ($verified_point_ref)..."
+  run_manual_provisioner finalize "$verified_point_ref"
   ok "Provisioning finalized and marked ready_for_claim in Admin."
   pause
 }

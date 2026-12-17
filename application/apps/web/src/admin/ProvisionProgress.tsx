@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { adminFetch } from "./admin-api";
+import { adminFetch, formatTimestamp } from "./admin-api";
 
 type Delivery = {
   claim?: string | null;
@@ -26,8 +26,60 @@ type Progress = {
   completed: { label: string; at: number }[];
   events: { sequence: number; safe_summary: string; recorded_at: number }[];
 };
-const date = (time: number) => new Date(time).toLocaleString();
-export function ProvisionProgress({ id, csrf }: { id: string; csrf?: string }) {
+function formatProgressLabel(data: Progress | undefined): string {
+  if (data?.state === "disabled") return "Access disabled";
+  const claim = data?.delivery?.claim;
+  if (claim === "active") return "Active";
+  if (claim === "attention") return "Needs attention";
+  if (claim && ["reserved", "dispatching", "unknown", "bound", "committed"].includes(claim)) {
+    return "Activating";
+  }
+  switch (data?.state) {
+    case "waiting":
+      return "Checking outcome";
+    case "needs_attention":
+      return "Needs attention";
+    case "succeeded":
+      return "Complete";
+    case "failed":
+      return "Failed";
+    default:
+      return "Setting up";
+  }
+}
+
+function isAllowedHandoffUrl(
+  candidate: string | undefined,
+  scheme: "http" | "https",
+  hostSuffix: string,
+): candidate is string {
+  if (!candidate) return false;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== `${scheme}:`) return false;
+    if (!parsed.host.endsWith(`.${hostSuffix}`)) return false;
+    const slug = parsed.host.slice(0, -(hostSuffix.length + 1));
+    return (
+      /^[a-z0-9-]+$/.test(slug) &&
+      parsed.pathname === "/auth/start" &&
+      /^#handoff=[\w-]+$/.test(parsed.hash)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function ProvisionProgress({
+  id,
+  csrf,
+  workspaceScheme = "http",
+  workspaceHostSuffix = "localhost:18803",
+}: {
+  id: string;
+  csrf?: string;
+  workspaceScheme?: "http" | "https";
+  workspaceHostSuffix?: string;
+}) {
   const url = "/api/admin/operations/" + id;
   const [data, setData] = useState<Progress>();
   const [observed, setObserved] = useState(0);
@@ -111,27 +163,7 @@ export function ProvisionProgress({ id, csrf }: { id: string; csrf?: string }) {
       setBusy(false);
     }
   }
-  const label =
-    data?.state === "disabled"
-      ? "Access disabled"
-      : data?.delivery?.claim === "active"
-        ? "Active"
-        : data?.delivery?.claim === "attention"
-          ? "Needs attention"
-          : data?.delivery?.claim &&
-              ["reserved", "dispatching", "unknown", "bound", "committed"].includes(
-                data.delivery.claim,
-              )
-            ? "Activating"
-            : data?.state === "waiting"
-              ? "Checking outcome"
-              : data?.state === "needs_attention"
-                ? "Needs attention"
-                : data?.state === "succeeded"
-                  ? "Complete"
-                  : data?.state === "failed"
-                    ? "Failed"
-                    : "Setting up";
+  const label = formatProgressLabel(data);
   return (
     <article className="card">
       <h3>Setup progress</h3>
@@ -146,7 +178,7 @@ export function ProvisionProgress({ id, csrf }: { id: string; csrf?: string }) {
       {data && (
         <>
           <p>
-            Updated {date(data.updated)} ·{" "}
+            Updated {formatTimestamp(data.updated)} ·{" "}
             {Math.max(
               0,
               Math.floor(
@@ -165,6 +197,8 @@ export function ProvisionProgress({ id, csrf }: { id: string; csrf?: string }) {
               mail={data.delivery}
               csrf={csrf}
               stale={stale}
+              workspaceScheme={workspaceScheme}
+              workspaceHostSuffix={workspaceHostSuffix}
               reload={() => {
                 setStale(true);
                 setRefresh((n) => n + 1);
@@ -183,13 +217,13 @@ export function ProvisionProgress({ id, csrf }: { id: string; csrf?: string }) {
             <ol>
               {data.completed.map((step) => (
                 <li key={step.label}>
-                  {step.label} · Confirmed {date(step.at)}
+                  {step.label} · Confirmed {formatTimestamp(step.at)}
                 </li>
               ))}
             </ol>
           )}
           {data.nextDue !== null && data.nextDue > data.updated && (
-            <p>Next attempt {date(data.nextDue)}</p>
+            <p>Next attempt {formatTimestamp(data.nextDue)}</p>
           )}
           {data.reason === "ownership_mismatch" && (
             <p>
@@ -234,7 +268,7 @@ export function ProvisionProgress({ id, csrf }: { id: string; csrf?: string }) {
             <ol>
               {data.events.map((e) => (
                 <li key={e.sequence}>
-                  {e.safe_summary} · {date(e.recorded_at)}
+                  {e.safe_summary} · {formatTimestamp(e.recorded_at)}
                 </li>
               ))}
             </ol>
@@ -249,25 +283,33 @@ function Invitation({
   mail,
   csrf,
   stale,
+  workspaceScheme,
+  workspaceHostSuffix,
   reload,
 }: {
   mail: Delivery;
   csrf?: string;
   stale: boolean;
+  workspaceScheme: "http" | "https";
+  workspaceHostSuffix: string;
   reload: () => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [errorMessage, setErrorMessage] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [key] = useState(() => crypto.randomUUID());
   const disabled = busy || stale || !csrf;
   async function submit(action: "open" | "reissue") {
     if (disabled) return;
     setBusy(true);
-    setError(false);
+    setErrorMessage("");
     const tab = action === "open" ? window.open("about:blank", "_blank") : null;
+    if (action === "open" && !tab) {
+      setErrorMessage("Allow pop-ups for this site to open the test invitation.");
+      setBusy(false);
+      return;
+    }
     try {
-      if (action === "open" && !tab) throw new Error();
       if (tab) tab.opener = null;
       const result = await adminFetch<{ url?: string }>(
         "/api/admin/operators/" + mail.operator + "/invitations",
@@ -281,17 +323,21 @@ function Invitation({
         },
       );
       if (tab) {
-        if (
-          !result.url ||
-          !/^http:\/\/[a-z0-9-]+\.localhost:18803\/auth\/start#handoff=[\w-]+$/.test(result.url)
-        )
-          throw new Error();
+        if (!isAllowedHandoffUrl(result.url, workspaceScheme, workspaceHostSuffix)) {
+          tab.close();
+          setErrorMessage("Received an invalid invitation handoff URL.");
+          return;
+        }
         tab.location.replace(result.url);
       }
       setConfirm(false);
-    } catch {
+    } catch (reason) {
       tab?.close();
-      setError(true);
+      setErrorMessage(
+        reason instanceof Error && reason.message
+          ? reason.message
+          : "Could not confirm this action. Check invitation status and try again.",
+      );
     } finally {
       setBusy(false);
       reload();
@@ -313,7 +359,8 @@ function Invitation({
         <details>
           <summary>Open test inbox</summary>
           <p>
-            {mail.recipient} · Generation {mail.generation} · Expires {date(mail.expires)}
+            {mail.recipient} · Generation {mail.generation} · Expires{" "}
+            {formatTimestamp(mail.expires)}
           </p>
           <button type="button" disabled={disabled} onClick={() => void submit("open")}>
             Open invitation
@@ -336,9 +383,7 @@ function Invitation({
             Reissue invitation
           </button>
         ))}
-      {error && (
-        <p role="alert">Could not confirm this action. Check invitation status and try again.</p>
-      )}
+      {errorMessage && <p role="alert">{errorMessage}</p>}
     </section>
   );
 }

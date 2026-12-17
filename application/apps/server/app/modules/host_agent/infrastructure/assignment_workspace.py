@@ -1,12 +1,12 @@
 """Run inside an isolated, pinned Operator process. Never grant business access."""
 
 from contextlib import ExitStack
-from hashlib import sha256
 from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import text
 
+from app.modules.host_agent.application.assignment_contracts import Assignment as Assignment
 from app.modules.host_agent.infrastructure.manual_provision import (
     ProvisionPaths,
     initial_binding_id,
@@ -24,61 +24,9 @@ from app.modules.hosted_access.infrastructure.usage_accounting import (
 from app.modules.workspace.application.service import WorkspaceService
 from app.modules.workspace.infrastructure.hosted_recovery import kms_ref_to_db_ref
 from app.platform.config import LocalConfig
-from app.platform.hosted_contracts.values import (
-    Contract,
-    CanonicalId,
-    PublicSlug,
-    EmailAddress,
-    Reference,
-    Revision,
-    RequestHash,
-)
 from app.platform.hosted_schema import initialize_store, validate_schema
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
-
-
-class Assignment(Contract):
-    deployment_id: CanonicalId
-    operator_id: CanonicalId
-    workspace_id: CanonicalId
-    operation_id: CanonicalId
-    component_deployment_id: CanonicalId
-    policy_id: CanonicalId
-    release_id: CanonicalId
-    artifact_digest: RequestHash
-    seed_digest: RequestHash | None
-    access_epoch: Revision
-    workspace_slug: PublicSlug
-    issuer: Reference
-    support_contact: EmailAddress
-    email_key: str
-    domain: str
-    reservation_digest: RequestHash
-
-    @property
-    def public_origin(self):
-        return f"https://{self.workspace_slug}.{self.domain}"
-
-    @property
-    def prefix(self):
-        return f"deployments/{self.deployment_id}/operators/{self.operator_id}/"
-
-    @property
-    def digest(self):
-        return sha256(self.model_dump_json().encode()).hexdigest()
-
-    @classmethod
-    def from_registry(cls, row, domain):
-        return cls(
-            domain=domain,
-            reservation_digest=sha256(row["reserved_json"].encode()).hexdigest(),
-            **{
-                key: row[key]
-                for key in cls.model_fields
-                if key not in ("domain", "reservation_digest")
-            },
-        )
 
 
 def _engine(stack, path):

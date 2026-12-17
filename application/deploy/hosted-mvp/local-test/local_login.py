@@ -12,10 +12,10 @@ from app.modules.hosted_access.infrastructure.automatic_claim import (
     authorized,
 )
 from app.modules.hosted_admin.infrastructure.invitation_delivery import latest
-from common import is_valid_local_host
+from common import LOCAL_HOST_SUFFIX, LOCAL_LOGIN_HOST, is_valid_local_host
 from local_claim import LocalSource, probe, test_subject
 
-LOGIN = "login.localhost:18803"
+LOGIN = LOCAL_LOGIN_HOST
 MAX_FLOWS = 256
 
 
@@ -38,9 +38,9 @@ class Login:
             id=row.invitation,
             epoch=row.epoch,
             canonical=row.origin,
-            browser="http://" + row.slug + ".localhost:18803",
+            browser=f"http://{row.slug}.{LOCAL_HOST_SUFFIX}",
             version=1,
-            audience=LOGIN if stage == "callback" else row.slug + ".localhost:18803",
+            audience=LOGIN if stage == "callback" else f"{row.slug}.{LOCAL_HOST_SUFFIX}",
             issuer=LOGIN,
             nonce=browser if hashed else sha256(browser.encode()).hexdigest(),
             expires=now + 60000,
@@ -69,7 +69,7 @@ class Login:
             or row.invitation != data["id"]
             or row.epoch != data["epoch"]
             or row.origin != data["canonical"]
-            or "http://" + row.slug + ".localhost:18803" != data["browser"]
+            or f"http://{row.slug}.{LOCAL_HOST_SUFFIX}" != data["browser"]
         ):
             raise ValueError
         return row, data

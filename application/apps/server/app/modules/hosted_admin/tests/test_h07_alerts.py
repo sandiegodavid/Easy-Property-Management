@@ -139,3 +139,25 @@ def test_h07_alert_tracker_emits_both_uncertain_delivery_and_protection_gap(env)
         w.engine, deployment_id=DEPLOYMENT_ID, profile="local_docker", now=w.clock() + 5_000
     )
     assert {a.kind for a in both.active} == {"uncertain_delivery", "protection_gap"}
+
+
+def test_evaluate_alerts_logs_activation_and_recovery(env, caplog):
+    from app.modules.hosted_admin.infrastructure.provision_service import evaluate_alerts
+
+    w, j, r = protection_job(env)
+    key = X25519PrivateKey.generate()
+    w.sender_key = key.public_key()
+    tracker = H07AlertTracker()
+
+    with caplog.at_level("INFO"):
+        env["clock"].value += 1_000_000
+        first = evaluate_alerts(w, tracker)
+        assert [a.kind for a in first.new_alerts] == ["stale_worker"]
+
+        env["clock"].value -= 1_000_000
+        assert w.publish(j, r)
+        second = evaluate_alerts(w, tracker)
+        assert [n.previous_kind for n in second.recovered] == ["stale_worker"]
+
+    assert any("H07 alert stale_worker" in rec.message for rec in caplog.records)
+    assert any("H07 alert recovered stale_worker" in rec.message for rec in caplog.records)

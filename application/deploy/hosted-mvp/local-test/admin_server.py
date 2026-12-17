@@ -80,6 +80,7 @@ from common import (
     SESSION_COOKIE_LENGTH,
     SUPPORT_CONTACT,
     WORKSPACE_ID,
+    LOCAL_ADMIN_HOST,
     LocalBrowserBridge,
     LocalSessionHooks,
     now_ms,
@@ -527,7 +528,7 @@ def build_local_admin_app():
             "adminEmail": ADMIN_EMAIL,
         },
     )
-    return LocalBrowserBridge(inner_app, hooks)
+    return LocalBrowserBridge(inner_app, hooks, expected_browser_host=LOCAL_ADMIN_HOST)
 
 
 def _measure_local(directory, total):

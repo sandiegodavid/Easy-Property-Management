@@ -5,7 +5,7 @@ import os
 from http import HTTPStatus
 
 from time import monotonic, sleep
-from common import PROJECT_ID
+from common import LOCAL_HOST_SUFFIX, PROJECT_ID
 from held_gateway import SOCKET, ROOT, GENERATION
 from app.modules.host_agent.infrastructure.docker_engine import DockerEngine, UnixConnection
 from app.modules.hosted_admin.infrastructure.provision_worker import Disagreement, Uncertain
@@ -193,7 +193,7 @@ class LocalDocker(DockerEngine):
         conn = UnixConnection(SOCKET)
         try:
             conn.request(
-                "GET", "/identity", headers={"Host": a.workspace_slug + ".localhost:18803"}
+                "GET", "/identity", headers={"Host": f"{a.workspace_slug}.{LOCAL_HOST_SUFFIX}"}
             )
             response = conn.getresponse()
             if response.status != HTTPStatus.OK or response.read(65) != a.digest.encode():
@@ -208,7 +208,9 @@ class LocalDocker(DockerEngine):
         while monotonic() < deadline:
             conn = UnixConnection(SOCKET)
             try:
-                conn.request("GET", "/", headers={"Host": a.workspace_slug + ".localhost:18803"})
+                conn.request(
+                    "GET", "/", headers={"Host": f"{a.workspace_slug}.{LOCAL_HOST_SUFFIX}"}
+                )
                 response = conn.getresponse()
                 if response.status == HTTPStatus.OK:
                     if response.read(65) != a.digest.encode():
@@ -245,7 +247,7 @@ class LocalDocker(DockerEngine):
             conn.request(
                 "GET",
                 "/capture" if create else "/inspect",
-                headers={"Host": a.workspace_slug + ".localhost:18803"},
+                headers={"Host": f"{a.workspace_slug}.{LOCAL_HOST_SUFFIX}"},
             )
             response = conn.getresponse()
             if response.status == HTTPStatus.NO_CONTENT and not create:

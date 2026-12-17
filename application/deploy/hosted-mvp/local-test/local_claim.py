@@ -12,7 +12,7 @@ import json
 
 from sqlalchemy import text
 
-from common import now_ms
+from common import LOCAL_HOST_SUFFIX, now_ms
 from app.modules.host_agent.infrastructure.docker_engine import UnixConnection
 from app.modules.hosted_access.infrastructure.automatic_claim import Receipt
 from app.modules.hosted_access.infrastructure.claim_source import command, checked
@@ -50,7 +50,9 @@ def probe(row, action):
         )
     )
     with closing(UnixConnection(Path("/probe/gateway.sock"))) as conn:
-        conn.request("POST", "/claim", headers={"Host": row.slug + ".localhost:18803"}, body=body)
+        conn.request(
+            "POST", "/claim", headers={"Host": f"{row.slug}.{LOCAL_HOST_SUFFIX}"}, body=body
+        )
         response = conn.getresponse()
         if response.status != HTTPStatus.OK:
             raise OSError("Private source unavailable")

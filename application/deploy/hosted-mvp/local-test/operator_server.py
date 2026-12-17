@@ -69,6 +69,7 @@ from common import (
     SESSION_COOKIE_LENGTH,
     SUPPORT_CONTACT,
     WORKSPACE_ID,
+    LOCAL_OPERATOR_HOST,
     LocalBrowserBridge,
     LocalSessionHooks,
     now_ms,
@@ -565,7 +566,9 @@ def build_local_operator_app():
             "operatorEmail": OPERATOR_EMAIL,
         },
     )
-    return LocalBrowserBridge(inner_app, hooks, test_controls=test_controls)
+    return LocalBrowserBridge(
+        inner_app, hooks, test_controls=test_controls, expected_browser_host=LOCAL_OPERATOR_HOST
+    )
 
 
 def main() -> None:

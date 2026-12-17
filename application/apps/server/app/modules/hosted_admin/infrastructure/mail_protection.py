@@ -1,13 +1,10 @@
 """Verify the exact post-Ready registry generation on an isolated recovery copy."""
 
 from contextlib import closing
-from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 
+from app.modules.hosted_admin.infrastructure.automation import Deployment, Profile
 from app.modules.hosted_admin.infrastructure.invitation_delivery import MAIL
-from app.modules.host_agent.infrastructure.assignment_recovery import capture, latest_point
 
 
 def covers(path, row):
@@ -44,9 +41,10 @@ class HostedMailProtection:
         self.projections = projections
 
     def ready(self, row):
+        domain = Deployment(profile=Profile(row.profile), deployment_id=row.deployment).domain
         return (
-            row.profile == "hosted"
-            and row.origin == f"https://{row.slug}.stedana.com"
+            row.profile == Profile.HOSTED.value
+            and row.origin == f"https://{row.slug}.{domain}"
             and self.projections.identity_revision(row) == row.rev
             and self.projections.source_revision(row) == row.rev
             and self.projections.recovery_current(row)
@@ -54,27 +52,11 @@ class HostedMailProtection:
 
     def checkpoint(self, row):
         svc = self.service
-        if row.deployment != svc.deployment_id or row.profile != "hosted":
+        if row.deployment != svc.deployment_id or row.profile != Profile.HOSTED.value:
             return None
-        point = latest_point(svc.admin_recovery_engine, True)
-        if not point or not self._covers(point, row):
-            capture(
-                SimpleNamespace(deployment_id=row.deployment, operation_id=row.invitation),
-                svc,
-                control=True,
-            )
-            point = latest_point(svc.admin_recovery_engine, True)
-            if not point or not self._covers(point, row):
-                return None
-        return point.point_id
-
-    def _covers(self, point, row):
-        svc = self.service
-        if point.retain_until <= svc.clock():
-            return False
-        with TemporaryDirectory(dir=svc.scratch_root) as tmp:
-            files = svc.restore_control_files(
-                point.manifest_ref, point.manifest_sha256, point.point_id, Path(tmp)
-            )
-            svc.verify_staged_databases(*files)
-            return covers(files[0], row)
+        point = svc.ensure_verified_control_point(
+            row.invitation,
+            lambda admin_db, _inv_db: covers(admin_db, row),
+            create=True,
+        )
+        return point["point_id"] if point else None

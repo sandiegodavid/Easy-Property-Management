@@ -13,7 +13,7 @@ from assigned_app import Business
 from pathlib import Path
 
 
-from common import now_ms
+from common import LOCAL_HOST_SUFFIX, now_ms
 from local_recovery import LOCAL_KMS_KEY
 from app.modules.host_agent.infrastructure.assignment_workspace import (
     Assignment,
@@ -154,7 +154,7 @@ def serve(target, store, recovery, owner):
             self.do_GET()
 
         def do_GET(self):
-            if self.headers.get_all("Host") != [target.workspace_slug + ".localhost:18803"]:
+            if self.headers.get_all("Host") != [f"{target.workspace_slug}.{LOCAL_HOST_SUFFIX}"]:
                 self.send_error(403)
                 return
             if (self.command, self.path) in {
@@ -171,7 +171,7 @@ def serve(target, store, recovery, owner):
 
 def process_claim(self, owner):
     try:
-        if self.headers.get_all("Host") != [owner.target.workspace_slug + ".localhost:18803"]:
+        if self.headers.get_all("Host") != [f"{owner.target.workspace_slug}.{LOCAL_HOST_SUFFIX}"]:
             raise ValueError
         size = int(self.headers["Content-Length"])
         if not 0 < size <= MAX_COMMAND:

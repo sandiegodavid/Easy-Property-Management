@@ -48,7 +48,7 @@ def evaluate_alerts(worker: Worker, tracker: H07AlertTracker):
     for notice in evaluation.recovered:
         LOG.info(
             "H07 alert recovered %s %s %s",
-            notice.kind,
+            notice.previous_kind,
             notice.operation_id,
             notice.stage,
         )

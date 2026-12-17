@@ -5,12 +5,18 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
-from common import is_valid_container_name, is_valid_local_host
+from common import (
+    DEPLOYMENT_ID,
+    LOCAL_HOST_SUFFIX,
+    OPERATOR_ID,
+    is_valid_container_name,
+    is_valid_local_host,
+    now_ms,
+)
 from socketserver import UnixStreamServer
 from threading import Thread
 
 from sqlalchemy import text
-from common import OPERATOR_ID, DEPLOYMENT_ID, now_ms
 from app.modules.host_agent.infrastructure.docker_engine import UnixConnection
 from app.modules.hosted_admin.infrastructure.admin_control import SourceObservationReading
 
@@ -92,7 +98,7 @@ def inspector(engine):
         if not slug:
             return None
         path = FIXTURE if operator == OPERATOR_ID else ASSIGNED
-        data = json.loads(fetch(UnixConnection(path), slug + ".localhost:18803"))
+        data = json.loads(fetch(UnixConnection(path), f"{slug}.{LOCAL_HOST_SUFFIX}"))
         if (
             data["operator_id"],
             data["workspace_id"],
