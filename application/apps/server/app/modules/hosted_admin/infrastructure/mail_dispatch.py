@@ -100,7 +100,9 @@ class Journal:
                 if record["reserved"] != row.reserved_at:
                     raise ValueError("Budget history needs review")
                 intents.add(row.provider_key)
-            elif record["status"] != "uncertain":
+            elif record["status"] == "uncertain":
+                outcomes.setdefault(row.provider_key, [])
+            else:
                 if row.provider_id and row.provider_id != record["provider_id"]:
                     raise ValueError("Provider outcome needs review")
                 outcomes.setdefault(row.provider_key, []).append(record)
@@ -138,14 +140,33 @@ class Journal:
         with engine.connect() as db:
             rows = {
                 r.provider_key: r
-                for r in db.execute(text(MAIL + " WHERE b.reserved_at IS NOT NULL")).mappings()
+                for r in db.execute(
+                    text(
+                        """SELECT reserved.*, EXISTS(
+                    SELECT 1 FROM admin_audit audit WHERE audit.operation_id=reserved.operation_id
+                    AND audit.action GLOB 'mail_*'
+                    AND json_extract(audit.safe_facts_json,'$.generation')=reserved.generation
+                    ) AS attempted FROM ("""
+                        + MAIL
+                        + " WHERE b.reserved_at IS NOT NULL) reserved"
+                    )
+                ).mappings()
             }
         intents, outcomes = self._scan_records(rows)
         for key, row in rows.items():
             if key in intents:
                 continue
             if (
-                row.state == "sending"
+                (
+                    row.state == "sending"
+                    or (
+                        row.state == "suppressed"
+                        and row.lifecycle in ("expired", "revoked")
+                        and row.claim_id is None
+                        and row.retry_at == row.reserved_at + RECHECK
+                    )
+                )
+                and not row.attempted
                 and row.provider_id is None
                 and row.checkpoint_ref
                 and key not in outcomes
@@ -286,11 +307,17 @@ class Sender:
             )
             return "uncertain", None
 
+    def _projection_ready(self, row):
+        try:
+            return self.protection.ready(row)
+        except TimeoutError, ConnectionError:
+            return False
+
     def _ready(self):
         now = self.clock()
         while row := self._next(now):
             point = self.protection.checkpoint(row)
-            if point and self.protection.ready(row):
+            if point and self._projection_ready(row):
                 return self._reserve(row, point)
             with immediate_transaction(self.engine) as db:
                 db.execute(
@@ -304,11 +331,13 @@ class Sender:
         if not self.reconciled:
             self.journal.reconcile(self.engine, clock=self.clock)
             self.reconciled = True
-        held = self._ready()
-        if not held:
-            return False
-        self.journal.append(held, "intent", point=held.checkpoint_ref, reserved=held.reserved_at)
-        if not self.protection.ready(held):
+        while held := self._ready():
+            self.journal.append(
+                held, "intent", point=held.checkpoint_ref, reserved=held.reserved_at
+            )
+            if self._projection_ready(held):
+                break
+        else:
             return False
         with self.engine.connect() as db:
             if (

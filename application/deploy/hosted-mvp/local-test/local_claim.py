@@ -61,9 +61,12 @@ class LocalSource:
     def bind(self, row):
         return Receipt(**probe(row, "claim"))
 
-    def original(self, row):
+    def lookup(self, row):
         result = probe(row, "original")
-        return Receipt(**result) if result is not None else self.bind(row)
+        return Receipt(**result) if result is not None else None
+
+    def original(self, row):
+        return self.lookup(row) or self.bind(row)
 
     def activate(self, row):
         return Receipt(**probe(row, "enable"))
@@ -85,14 +88,15 @@ def project(target, subject, revision):
 
 
 class Owner:
-    def __init__(self, target, access, revision, start):
+    def __init__(self, target, access, revision, start, expires=None):
+        self.expires = expires
         self.target, self.access, self.revision, self.start = target, access, revision, start
 
     def verify(self, request, binding):
         return LifecycleProof(
             binding,
             request.request_hash,
-            now_ms() + 5000,
+            min(now_ms() + 5000, self.expires) if self.expires is not None else now_ms() + 5000,
             self.target.email_key,
             binding.assignment_revision,
         )
@@ -148,7 +152,9 @@ class Owner:
             mutation=lambda: immediate_transaction(self.access),
             binding=lambda: binding,
             clock=now_ms,
-            proof_owner=self,
+            proof_owner=Owner(
+                self.target, self.access, self.revision, self.start, None if enable else row.expires
+            ),
         )
         result = lifecycle.original(actor, request.reference())
         if result is None and row.action in {"claim", "enable"}:

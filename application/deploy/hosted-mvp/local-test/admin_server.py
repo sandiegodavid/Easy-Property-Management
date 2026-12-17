@@ -8,6 +8,8 @@ backup-proxy, egress-proxy, and host-guardian.
 from __future__ import annotations
 
 from hashlib import sha256
+from threading import Event, Thread
+from sqlalchemy.exc import OperationalError
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from local_mail import handoff
 import local_observation
@@ -528,12 +530,94 @@ def build_local_admin_app():
     return LocalBrowserBridge(inner_app, hooks)
 
 
+def _measure_local(directory, total):
+    # Docker Desktop exposes the Linux VM here. Keep the six-slot fixture ceiling.
+    memory = next(
+        line
+        for line in Path("/proc/meminfo").read_text().splitlines()
+        if line.startswith("MemAvailable:")
+    )
+    data = os.statvfs(directory)
+    boot = os.statvfs("/")
+    free = dict(
+        memory_bytes=int(memory.split()[1]) * 1024,
+        cpu_millicores=len(os.sched_getaffinity(0)) * 1000,
+        pids=max(
+            0,
+            int(Path("/proc/sys/kernel/pid_max").read_text())
+            - int(Path("/proc/loadavg").read_text().split()[3].split("/")[1]),
+        ),
+        data_bytes=data.f_bavail * data.f_frsize,
+        data_inodes=data.f_favail,
+        boot_bytes=boot.f_bavail * boot.f_frsize,
+        boot_inodes=boot.f_favail,
+    )
+    if os.stat(directory).st_dev == os.stat("/").st_dev:
+        free["data_bytes"] = max(0, free["data_bytes"] - total.boot_bytes)
+        free["data_inodes"] = max(0, free["data_inodes"] - total.boot_inodes)
+    return Resources(**{k: min(v, getattr(total, k)) for k, v in free.items()})
+
+
+def refresh_capacity(engine, directory, *, startup=False):
+    profile = _capacity_profile()
+    with engine.connect() as db:
+        row = db.execute(
+            text("""SELECT *, EXISTS(SELECT 1 FROM capacity_refresh_requests)
+            AS requested FROM capacity_snapshots WHERE id=1""")
+        ).one()
+    now = now_ms()
+    if (
+        not startup
+        and not row.requested
+        and row.complete
+        and 0 <= now - row.observed_at < profile.maximum_observation_age_ms // 2
+    ):
+        return
+    total = Resources.model_validate_json(row.total_json)
+    try:
+        available = _measure_local(directory, total)
+        complete = True
+    except OSError, ValueError, IndexError, StopIteration, AttributeError:
+        available = Resources()
+        complete = False
+    snapshot = CapacitySnapshot(
+        revision=row.snapshot_revision + 1,
+        observed_at=now,
+        complete=complete,
+        profile_ref=row.profile_ref,
+        profile_revision=row.profile_revision,
+        total=total,
+        available=available,
+        shared_observed=Resources(),
+    )
+    with immediate_transaction(engine) as db:
+        record_capacity_snapshot(db, snapshot)
+
+
+def _observe_capacity(engine, stop):
+    while not stop.wait(5):
+        try:
+            refresh_capacity(engine, DATA_DIR)
+        except OperationalError:
+            print("Local capacity store unavailable. Retrying observation.", flush=True)
+
+
 def main() -> None:
     app = build_local_admin_app()
     port = int(os.environ.get("PORT", "8000"))
     health_port = int(os.environ.get("HEALTH_PORT", "8081"))
-    with internal_health_server(lambda: True, port=health_port):
-        uvicorn.run(app, host="0.0.0.0", port=port, proxy_headers=False)
+    engine = create_sqlite_engine(DATA_DIR / "admin.sqlite")
+    stop = Event()
+    refresh_capacity(engine, DATA_DIR, startup=True)
+    observer = Thread(target=_observe_capacity, args=(engine, stop), daemon=True)
+    observer.start()
+    try:
+        with internal_health_server(lambda: True, port=health_port):
+            uvicorn.run(app, host="0.0.0.0", port=port, proxy_headers=False)
+    finally:
+        stop.set()
+        observer.join()
+        engine.dispose()
 
 
 if __name__ == "__main__":

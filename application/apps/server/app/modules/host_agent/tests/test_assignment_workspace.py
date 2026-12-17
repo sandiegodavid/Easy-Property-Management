@@ -110,6 +110,7 @@ def test_held_publication_preserves_peers_and_blocks_mismatch(tmp_path):
 
 @pytest.mark.parametrize("status", [403, 200])
 def test_native_projection_requires_business_denial(monkeypatch, status):
+    from unittest.mock import Mock
     from types import SimpleNamespace
     from app.modules.host_agent.infrastructure import assignment_native as native
     from app.modules.hosted_admin.infrastructure.provision_worker import Disagreement
@@ -127,8 +128,7 @@ def test_native_projection_requires_business_denial(monkeypatch, status):
     sources = SimpleNamespace(
         entries={allocation.binding_id: entry},
         inventory=SimpleNamespace(auth_target=lambda **kw: row),
-        _running=lambda *args: None,
-        _source_socket=lambda *args: None,
+        verify_held_source=Mock(),
         engine=SimpleNamespace(inspect=lambda ref: {"State": {"Health": {"Status": "healthy"}}}),
     )
     gateway = SimpleNamespace(auth_endpoints=sources, settings=SimpleNamespace(port=8080))
@@ -137,14 +137,18 @@ def test_native_projection_requires_business_denial(monkeypatch, status):
     )
 
     def request(method, path, headers):
+        sources.verify_held_source.assert_called_once_with(row, entry, a.access_epoch)
         assert method == "GET" and path == "/api/operator/bootstrap"
         assert headers["Host"] == entry.tls_name
 
+    request_called = Mock(side_effect=request)
     monkeypatch.setattr(
         native,
         "HTTPConnection",
         lambda *args, **kwargs: SimpleNamespace(
-            request=request, getresponse=lambda: SimpleNamespace(status=status), close=lambda: None
+            request=request_called,
+            getresponse=lambda: SimpleNamespace(status=status),
+            close=lambda: None,
         ),
     )
     if status == 403:
@@ -152,3 +156,60 @@ def test_native_projection_requires_business_denial(monkeypatch, status):
     else:
         with pytest.raises(Disagreement):
             probe.inspect(a, allocation)
+    assert request_called.call_count == 1
+
+
+def test_local_capacity_refresh_on_persistent_volume(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "deploy/hosted-mvp/local-test"))
+    import admin_server
+    from app.modules.hosted_admin.infrastructure.capacity_store import load_capacity_state
+    from app.modules.host_agent.application.capacity import Commitment, Resources, plan_reservation
+
+    monkeypatch.setattr(admin_server, "APPLICATION_DIR", ROOT)
+    store = tmp_path.resolve() / "private" / "admin.sqlite"
+    setup = admin_server._build_identity_setup()
+    admin_server._seed_admin_database(store, setup)
+    later = admin_server.now_ms() + 86_400_001
+    monkeypatch.setattr(admin_server, "now_ms", lambda: later)
+    admin_server._seed_admin_database(store, setup)
+    engine = admin_server.create_sqlite_engine(store)
+
+    def status():
+        with engine.connect() as db:
+            state = load_capacity_state(db)
+            candidate = Commitment(
+                identity="candidate",
+                state="pending",
+                observed=Resources(),
+                reserved=state.free_budget.reservation(),
+            )
+            return plan_reservation(
+                state.profile,
+                state.snapshot,
+                candidate,
+                now=later,
+                expected_revision=state.snapshot.revision,
+            ).status
+
+    assert status() == "unavailable"
+    monkeypatch.setattr(admin_server, "_measure_local", lambda directory, total: total)
+    admin_server.refresh_capacity(engine, store.parent)
+    assert status() == "within_candidate_envelope"
+    with engine.begin() as db:
+        db.exec_driver_sql(
+            "INSERT INTO capacity_refresh_requests (deployment_id,requested_at,snapshot_revision) VALUES (?,?,2)",
+            (admin_server.DEPLOYMENT_ID, later),
+        )
+
+    def unavailable(directory, total):
+        raise OSError
+
+    monkeypatch.setattr(admin_server, "_measure_local", unavailable)
+    admin_server.refresh_capacity(engine, store.parent)
+    assert status() == "unavailable"
+    monkeypatch.setattr(admin_server, "_measure_local", lambda directory, total: total)
+    admin_server.refresh_capacity(engine, store.parent)
+    assert status() == "within_candidate_envelope"
+    with engine.connect() as db:
+        assert not db.exec_driver_sql("SELECT * FROM capacity_refresh_requests").first()
+    engine.dispose()

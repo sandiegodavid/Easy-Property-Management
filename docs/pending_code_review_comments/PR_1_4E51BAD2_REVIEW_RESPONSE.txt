@@ -39,3 +39,39 @@ Ruff lint and formatting passed for eight Python files. Module complexity passed
 Frontend lint, formatting and TypeScript checks passed.
 No Operator data, schema or stored-data validation rules changed. Workspace
 audit coverage is unaffected. No hosted deployment was performed.
+
+Follow-up checkpoint — 2026-12-16 · paths relative to application/
+
+1. Resolved — apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:310
+Both readiness checks tolerate projection timeouts and connection failures.
+The one-minute retry keeps the queue moving. Checkpoint and journal failures
+still propagate. See hosted_admin/tests/test_mail_dispatch.py:416.
+
+3. Resolved — deploy/hosted-mvp/local-test/local_claim.py:64 and :155
+Local lookup uses the original receipt probe under the source writer fence.
+Claim proof expiry cannot exceed invitation expiry. Restart coverage uses
+LocalSource with simulated absent and retained probe responses in
+apps/server/app/modules/hosted_admin/tests/test_automatic_claim.py:265.
+
+5. Resolved — deploy/hosted-mvp/local-test/admin_server.py:533, :561, :605
+The Admin observes Linux VM resources within the local six-slot ceiling at
+startup, every 12 hours and on request. Incomplete observations leave requests
+pending. The reopened SQLite fixture uses controlled measurements in
+apps/server/app/modules/host_agent/tests/test_assignment_workspace.py:157.
+
+6. Resolved — apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:138
+Repair a missing intent for a suppressed initial reservation only with matching
+timing, terminal lifecycle, checkpoint and no claim, provider, outcome or
+delivery audit evidence. Keep the reservation charged and never send it.
+See hosted_admin/tests/test_mail_dispatch.py:437.
+
+No Operator workspace schema or stored-data rules changed. No audit registry
+change is needed. No deployment or live Docker qualification was performed.
+
+Follow-up validation checkpoint — 2026-12-16
+All 39 cases passed across two runs. The final three covered both HTTP 403
+and 200 in host_agent/tests/test_assignment_workspace.py:112 and the Unix
+socket exchange in hosted_admin/tests/test_mail_dispatch.py. The projection
+fixture now verifies the public verify_held_source call and requires the
+business probe to run in both cases. Ruff lint, formatting and module
+complexity passed.

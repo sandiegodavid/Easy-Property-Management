@@ -262,7 +262,10 @@ def test_refusal_before_dispatch_can_be_reviewed_after_recovery(fixture):
 
 
 @pytest.mark.parametrize("bound", [True, False])
-def test_interrupted_dispatch_expiry(fixture, env, bound):
+def test_interrupted_dispatch_expiry(fixture, env, bound, monkeypatch):
+    import local_claim
+    from dataclasses import asdict
+
     service, read, proof = fixture
 
     def crash(row):
@@ -282,10 +285,17 @@ def test_interrupted_dispatch_expiry(fixture, env, bound):
     service.source.lookup = offline
     service.reconcile(row.profile)
     assert read().claim_phase == "dispatching"
-    service.source.lookup = service.source.original
+    source = service.source
+
+    def probe(saved, action):
+        assert action == "original" and saved.claim_id == row.claim_id
+        return asdict(source.outcome) if bound else None
+
+    monkeypatch.setattr(local_claim, "probe", probe)
+    service = Claims(service.engine, service.clock, local_claim.LocalSource())
     service.reconcile(row.profile)
     assert read().claim_phase == ("attention" if bound else "expired")
-    assert service.source.count == int(bound)
+    assert source.count == int(bound)
     if not bound:
         reissue(
             env["service"],

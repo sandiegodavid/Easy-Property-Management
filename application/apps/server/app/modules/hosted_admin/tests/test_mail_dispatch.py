@@ -420,8 +420,37 @@ def test_blocked_head_yields_to_ready_invitation(env, tmp_path, monkeypatch):
     queue = iter([head, second])
     worker._next = lambda now: next(queue)
     worker.protection.checkpoint = lambda row: "point"
-    worker.protection.ready = lambda row: row is second
+
+    def readiness(row):
+        if row is head:
+            raise TimeoutError
+        return row is second
+
+    worker.protection.ready = readiness
     worker._reserve = lambda row, point: row
     assert worker._ready() is second
     assert read().retry_at == worker.clock() + RECHECK
     assert read().reserved_at is None
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_revoked_before_intent(env, tmp_path, monkeypatch, ambiguous):
+    worker, read = setup(env, tmp_path, monkeypatch)
+    held = worker._reserve(read(), "point")
+    if ambiguous:
+        worker.journal.append(
+            held, "uncertain", point="point", status="uncertain", provider_id=None
+        )
+    with worker.engine.begin() as db:
+        db.execute(
+            text("UPDATE invitations SET state='revoked' WHERE invitation_id=:id"),
+            {"id": held.invitation},
+        )
+    if ambiguous:
+        with pytest.raises(ValueError, match="Incomplete"):
+            worker.once()
+        return
+    assert not worker.once()
+    worker.journal.reconcile(worker.engine)
+    assert read().state == "suppressed" and read().sealed_payload is None
+    assert [r["event"] for r in worker.journal.records()] == ["intent"]
