@@ -9,6 +9,8 @@ in** if prompted, then **Continue with Google** with the account associated with
 your workspace. After verification, the workspace opens. On a trusted browser,
 you can choose **Keep me signed in on this browser**.
 
+Use the most recent invitation and select the Google account that received it. If the link has expired or the workspace is still unavailable, contact your administrator with the workspace name and the message you see. Keep the invitation link and sign-in codes private.
+
 If sign-in expires while a form is open, **Renew sign-in** opens a separate window.
 Complete sign-in there, then choose **Continue to workspace** in your original tab
 and review any unfinished work. If your browser blocks the window, follow the

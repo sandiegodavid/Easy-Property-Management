@@ -572,3 +572,137 @@ def test_protected_workspace_allows_feedback_and_invite_urls_and_rejects_unknown
     )
     with pytest.raises(ValueError, match="owned workspace mount"):
         protected_workspace(cfg)
+
+
+def test_operator_entry_physical_headroom_measures_active_workspace_not_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_read_physical_headroom must inspect active_workspace (e.g. /business/workspace), not /business."""
+    import inspect
+    import os
+
+    from app.modules.hosted_access.infrastructure import operator_entry
+
+    parent_dir = tmp_path / "business"
+    active_ws = parent_dir / "workspace"
+    control_dir = tmp_path / "control"
+    scratch_dir = tmp_path / "scratch"
+    for directory in (parent_dir, active_ws, control_dir, scratch_dir):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    seen_paths: list[Path] = []
+    real_statvfs = os.statvfs
+
+    def _fake_statvfs(path):
+        seen_paths.append(Path(path))
+        return real_statvfs(path)
+
+    monkeypatch.setattr(operator_entry.os, "statvfs", _fake_statvfs)
+    headroom = operator_entry._read_physical_headroom(active_ws, control_dir, scratch_dir)
+    assert seen_paths == [active_ws, control_dir, scratch_dir]
+    assert headroom.workspace_available_bytes >= 0
+
+    source = inspect.getsource(operator_entry.candidate)
+    assert "_read_physical_headroom(\n" in source or "_read_physical_headroom(" in source
+    assert (
+        "_read_physical_headroom(\n                                active_workspace," in source
+        or "_read_physical_headroom(active_workspace," in source
+    )
+
+
+def test_validate_active_workspace_identity_enforces_binding_match(tmp_path: Path) -> None:
+    from uuid import UUID
+
+    from app.modules.hosted_access.infrastructure.operator_entry import (
+        validate_active_workspace_identity,
+    )
+
+    ws_root = tmp_path / "active"
+    assigned = UUID("b3f03046-5f20-441b-9290-b3ada6eddeee")
+    other = "e31c7735-be05-40c3-9fe2-8262ec0eb5e2"
+
+    # Uninitialized directory passes cleanly
+    ws_root.mkdir()
+    validate_active_workspace_identity(ws_root, str(assigned))
+
+    # Initialized workspace with matching ID passes
+    service = WorkspaceService(
+        LocalConfig(workspace_path=ws_root, config_path=tmp_path / "config.json")
+    )
+    service.initialize(assigned_id=assigned)
+    validate_active_workspace_identity(ws_root, str(assigned))
+
+    # Mismatched workspace.json fails fast
+    with pytest.raises(ValueError, match="manifest does not match"):
+        validate_active_workspace_identity(ws_root, other)
+
+    # Matching workspace.json but mismatched workspace_metadata.workspace_id fails fast
+    manifest = json.loads(service.paths.manifest.read_text(encoding="utf-8"))
+    manifest["workspaceId"] = other
+    service.paths.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="database does not match"):
+        validate_active_workspace_identity(ws_root, other)
+
+
+def test_ensure_initial_usage_state_bootstraps_once_for_initialized_workspace(
+    tmp_path: Path,
+) -> None:
+    from uuid import UUID
+
+    from app.modules.hosted_access.infrastructure.operator_entry import ensure_initial_usage_state
+    from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
+    from app.platform.config import application_root
+
+    ws_root = tmp_path / "active"
+    ws_root.mkdir()
+    access_db = tmp_path / "access.sqlite"
+    initialize_store(HostedStore.HOSTED_ACCESS, access_db, application_directory=application_root())
+    access_engine = create_sqlite_engine(access_db)
+    assigned = UUID("b3f03046-5f20-441b-9290-b3ada6eddeee")
+    with immediate_transaction(access_engine) as conn:
+        conn.execute(
+            text(
+                "INSERT INTO access_meta "
+                "(id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
+                "claim_assignment_revision, issuer, subject, email_key, effective_access, "
+                "access_epoch, session_generation, not_before, effective_policy_id, usable_bytes, "
+                "policy_revision, maintenance_operation_id, restore_generation, revision) "
+                "VALUES (1, :d, :o, :w, :b, 1, NULL, :i, NULL, :e, 'disabled', 1, 1, 0, :p, "
+                "50000000, 1, NULL, 1, 1)"
+            ),
+            {
+                "d": str(uuid4()),
+                "o": OPERATOR_ID,
+                "w": str(assigned),
+                "b": str(uuid4()),
+                "i": ISSUER,
+                "e": f"{ISSUER}:demo@example.invalid",
+                "p": str(uuid4()),
+            },
+        )
+
+    # Uninitialized workspace directory is a no-op
+    biz_db = ws_root / "database" / "property-management.sqlite"
+    biz_engine = create_sqlite_engine(biz_db)
+    store = UsageAccountingStore(access_engine, biz_engine, clock=lambda: NOW)
+    ensure_initial_usage_state(store, ws_root)
+    assert store.read_usage() is None
+    biz_engine.dispose()
+
+    # Initialized workspace bootstraps usage_state once and is idempotent on repeat calls
+    WorkspaceService(
+        LocalConfig(workspace_path=ws_root, config_path=tmp_path / "config.json")
+    ).initialize(assigned_id=assigned)
+    biz_engine = create_sqlite_engine(biz_db)
+    store = UsageAccountingStore(access_engine, biz_engine, clock=lambda: NOW)
+    ensure_initial_usage_state(store, ws_root)
+    first = store.read_usage()
+    assert first is not None
+    assert first.committed_db_bytes > 0
+    assert first.revision == 1
+
+    ensure_initial_usage_state(store, ws_root)
+    second = store.read_usage()
+    assert second == first
+    biz_engine.dispose()
+    access_engine.dispose()

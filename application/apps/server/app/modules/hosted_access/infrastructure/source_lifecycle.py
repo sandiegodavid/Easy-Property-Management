@@ -74,6 +74,7 @@ class LifecycleProof:
     request_hash: str
     expires_at: int
     email_key: str
+    assignment_revision: int | None = None
 
 
 def source_meta(connection):
@@ -145,7 +146,9 @@ class SourceLifecycle:
         )
 
     def original(self, actor, reference):
-        with self.engine.connect() as connection:
+        # Serialize an absent claim result with any in-flight binding transaction.
+        context = self.mutation() if reference.kind == "claim" else self.engine.connect()
+        with context as connection:
             if reference.kind == "initialize_disabled":
                 if (
                     actor.service != "admin"
@@ -225,8 +228,7 @@ class SourceLifecycle:
                 )
             else:
                 mutation, revocation = self._changes(meta, intent, binding, now), None
-                if intent.kind == "rebind":
-                    mutation["email_key"] = proof.email_key
+                _apply_proof(mutation, proof, intent.kind)
             return self._commit(
                 connection,
                 _LifecycleCommit(ref=ref, meta=meta, mutation=mutation, now=now),
@@ -613,3 +615,10 @@ def _activation_changes(binding, intent, meta):
             raise ProviderDenied()
         return {"maintenance_operation_id": change.maintenance_id}
     raise ProviderDenied()
+
+
+def _apply_proof(mutation, proof, kind):
+    if proof and proof.assignment_revision and kind in ("claim", "enable"):
+        mutation["claim_assignment_revision"] = proof.assignment_revision
+    if kind == "rebind":
+        mutation["email_key"] = proof.email_key

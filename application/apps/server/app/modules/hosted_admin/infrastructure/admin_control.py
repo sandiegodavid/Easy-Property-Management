@@ -39,6 +39,8 @@ from app.modules.hosted_admin.application.ui_contracts import (
     OperatorSummary,
     Readiness,
 )
+from app.modules.hosted_admin.infrastructure.automation import Deployment, Profile, check_startup
+from app.modules.hosted_admin.infrastructure.automation import Qualification
 from app.modules.hosted_admin.infrastructure.capacity_store import evaluate_admission
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
     FREE_V1_PLAN_CODE,
@@ -77,7 +79,23 @@ from app.platform.sqlite_engine import immediate_transaction
 
 RECENT_MFA_WINDOW_MS = 900_000
 INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000
-CURSOR_POSITION_PARTS = 2
+CURSOR_POSITION_PARTS = 3
+DIRECTORY = """FROM (SELECT p.*, j.operation_id AS provision_op,
+ CASE WHEN b.claim_phase IN ('reserved','dispatching','unknown','bound','committed') THEN 'activating'
+ WHEN i.state IN ('expired','revoked','claimed') THEN i.state ELSE b.state END AS delivery,
+ CASE WHEN j.state IN ('waiting','needs_attention') OR p.setup_state='needs_attention'
+ OR b.claim_phase='attention' OR b.state IN ('bounced','uncertain','failed') OR i.state='expired'
+ THEN 0 ELSE 1 END AS priority,
+ CASE WHEN b.claim_phase='attention' OR j.state IN ('waiting','needs_attention') THEN 'needs_attention'
+ WHEN b.claim_phase IN ('reserved','dispatching','unknown','bound','committed') THEN 'preparing'
+ WHEN j.state='succeeded' THEN p.setup_state WHEN j.fence>0 THEN 'preparing' ELSE p.setup_state END AS display_state
+ FROM main.operators p LEFT JOIN main.provisioning_jobs j ON j.operator_id=p.operator_id
+ AND j.state!='failed' AND j.access_epoch=p.access_epoch
+ AND p.desired_access='enabled'
+ LEFT JOIN main.invitation_outbox b ON b.operation_id=j.operation_id AND b.generation=(
+ SELECT max(latest.generation) FROM main.invitation_outbox latest WHERE latest.operation_id=j.operation_id)
+ LEFT JOIN main.invitations i ON i.invitation_id=b.invitation_id) o """
+
 MAX_SQLITE_INT = (1 << 63) - 1
 RESERVED_SLUGS = frozenset(
     {"admin", "login", "api", "www", "mail", "static", "assets", "support", "status"}
@@ -89,6 +107,10 @@ class _RequiredControlRuntime(TypedDict):
 
 
 class ControlRuntime(_RequiredControlRuntime, total=False):
+    sender_key: object
+    inbox: object
+    qualification: Qualification
+    provisioning: Deployment
     source_inspector: SourceInspector | None
     integrity_relay: object | None
 
@@ -115,7 +137,7 @@ class IssuedInvitationOutcome:
 
 
 @dataclass(frozen=True)
-class _AuditEntry:
+class AuditEntry:
     actor_ref: str
     action: str
     operator_id: str | None
@@ -134,7 +156,7 @@ class _EventEntry:
 
 
 @dataclass(frozen=True)
-class _AssignmentContext:
+class AssignmentContext:
     actor: AdminAuthority
     command: AdminCommand
     deployment_id: str
@@ -142,6 +164,7 @@ class _AssignmentContext:
     reserved: Resources
     snapshot_revision: int
     now: int
+    automatic: bool = False
 
 
 SourceInspector = Callable[[str, str, int], SourceObservationReading | None]
@@ -170,7 +193,7 @@ def _db_kind_for_action(action: str) -> str:
     return "provision" if action == "create_assignment" else action
 
 
-def _audit(connection: Connection, entry: _AuditEntry) -> None:
+def record_audit(connection: Connection, entry: AuditEntry) -> None:
     connection.execute(
         text(
             "INSERT INTO main.admin_audit ("
@@ -248,8 +271,12 @@ def _outcome_from_row(row, *, deployment_id: str) -> OperationOutcome[AdminResul
 def _build_list_where(filters: AdminFilters) -> tuple[str, dict[str, object]]:
     clauses = ["1=1"]
     params: dict[str, object] = {}
-    if filters.setup_state != "all":
-        clauses.append("o.setup_state = :setup_state")
+    if filters.setup_state == "in_progress":
+        clauses.append("o.display_state IN ('pending','preparing')")
+    elif filters.setup_state == "needs_attention":
+        clauses.append("o.priority=0")
+    elif filters.setup_state != "all":
+        clauses.append("o.display_state = :setup_state")
         params["setup_state"] = filters.setup_state
     if filters.access_state == "enabled":
         clauses.append("obs.effective_enabled = 1")
@@ -283,7 +310,7 @@ def _cursor_filter(
         filter_hash=filter_hash,
         as_of=query.cursor.context.as_of,
         source_revision=source_revision,
-        ordering_version=1,
+        ordering_version=2,
     )
     try:
         query.cursor.require_context(expected_context)
@@ -291,6 +318,7 @@ def _cursor_filter(
         raise AdminConflictError("cursor_context_changed", str(error)) from error
     if (
         len(query.cursor.position) != CURSOR_POSITION_PARTS
+        or query.cursor.position[2] not in ("0", "1")
         or not query.cursor.position[0].isascii()
         or not query.cursor.position[0].isdigit()
     ):
@@ -298,11 +326,9 @@ def _cursor_filter(
     cursor_ts = int(query.cursor.position[0])
     if not 0 <= cursor_ts <= MAX_SQLITE_INT:
         raise AdminConflictError("cursor_invalid", "Invalid continuation position.")
-    clause = (
-        " AND (o.created_at > :cursor_created_at "
-        "OR (o.created_at = :cursor_created_at AND o.operator_id > :cursor_operator_id))"
-    )
+    clause = " AND (o.priority,o.created_at,o.operator_id) > (:priority,:cursor_created_at,:cursor_operator_id)"
     params = {
+        "priority": int(query.cursor.position[2]),
         "cursor_created_at": cursor_ts,
         "cursor_operator_id": query.cursor.position[1],
     }
@@ -344,6 +370,13 @@ class AdminControlService:
         **options: Unpack[ControlRuntime],
     ) -> None:
         validate_keywords(ControlRuntime, options)
+        self.sender_key = options.get("sender_key")
+        self.inbox = options.get("inbox")
+        self.qualification = options.get("qualification")
+        self.provisioning = options.get("provisioning")
+        if self.provisioning is not None:
+            with engine.connect() as connection:
+                check_startup(connection, self.provisioning)
         self.engine = engine
         self.clock = clock
         self.issuer = issuer
@@ -351,7 +384,7 @@ class AdminControlService:
         self.source_inspector = options.get("source_inspector")
         self.integrity_relay = options.get("integrity_relay")
 
-    def record_integrity_audit(
+    def record_integrityrecord_audit(
         self,
         actor: AdminAuthority,
         *,
@@ -382,7 +415,7 @@ class AdminControlService:
             )
         return audit_id
 
-    def _verify_actor(
+    def verify_actor(
         self, connection: Connection, actor: AdminAuthority, *, now: int, sensitive: bool
     ):
         meta = (
@@ -451,7 +484,7 @@ class AdminControlService:
         self, actor: AdminAuthority, reference: OperationReference
     ) -> OperationOutcome[AdminResult] | None:
         with self.engine.connect() as connection:
-            self._verify_actor(connection, actor, now=self.clock(), sensitive=False)
+            self.verify_actor(connection, actor, now=self.clock(), sensitive=False)
             if actor.deployment_id != reference.deployment_id:
                 raise AdminDeniedError("admin_deployment_mismatch", "Deployment mismatch.")
             return self._lookup_operation(connection, reference)
@@ -482,7 +515,7 @@ class AdminControlService:
         """Read an admitted operation's original outcome by operation_id."""
         with self.engine.connect() as connection:
             now = self.clock()
-            self._verify_actor(connection, actor, now=now, sensitive=False)
+            self.verify_actor(connection, actor, now=now, sensitive=False)
             row = (
                 connection.execute(
                     text(
@@ -509,7 +542,7 @@ class AdminControlService:
         assert isinstance(scope, WorkspaceScope)
         with immediate_transaction(self.engine) as connection:
             now = self.clock()
-            self._verify_actor(connection, actor, now=now, sensitive=True)
+            self.verify_actor(connection, actor, now=now, sensitive=True)
             retained = self._lookup_operation(connection, command.reference())
             if retained is not None:
                 return retained
@@ -636,9 +669,9 @@ class AdminControlService:
                     recorded_at=now,
                 ),
             )
-            _audit(
+            record_audit(
                 connection,
-                _AuditEntry(
+                AuditEntry(
                     actor_ref=f"admin:{actor.principal_id}",
                     action="repair_runtime_admitted",
                     operator_id=scope.operator_id,
@@ -671,6 +704,16 @@ class AdminControlService:
             raise AdminDeniedError("admin_action_invalid", "Expected a reissue_invitation command.")
         return self._reissue_invitation(actor, command)
 
+    @staticmethod
+    def _require_manual(connection: Connection, operator_id: str) -> None:
+        if connection.execute(
+            text("SELECT 1 FROM provisioning_jobs WHERE operator_id=:id LIMIT 1"),
+            {"id": operator_id},
+        ).first():
+            raise AdminConflictError(
+                "automatic_assignment", "This invitation is managed automatically."
+            )
+
     def mark_invitation_sent(
         self,
         actor: AdminAuthority,
@@ -682,7 +725,8 @@ class AdminControlService:
         """Transition a delivered invitation from pending_delivery to sent."""
         with immediate_transaction(self.engine) as connection:
             now = self.clock()
-            self._verify_actor(connection, actor, now=now, sensitive=True)
+            self.verify_actor(connection, actor, now=now, sensitive=True)
+            self._require_manual(connection, operator_id)
             row = (
                 connection.execute(
                     text(
@@ -714,9 +758,9 @@ class AdminControlService:
                 ),
                 {"rev": next_revision, "id": invitation_id},
             )
-            _audit(
+            record_audit(
                 connection,
-                _AuditEntry(
+                AuditEntry(
                     actor_ref=f"admin:{actor.principal_id}",
                     action="invitation_marked_sent",
                     operator_id=operator_id,
@@ -727,7 +771,7 @@ class AdminControlService:
             )
             return next_revision
 
-    def _validate_create_inputs(self, connection: Connection, payload: CreateAssignment) -> str:
+    def validate_create_inputs(self, connection: Connection, payload: CreateAssignment) -> str:
         if payload.slug in RESERVED_SLUGS:
             raise AdminConflictError("operator_slug_reserved", "That workspace slug is reserved.")
         policy = (
@@ -809,7 +853,7 @@ class AdminControlService:
         payload: CreateAssignment = command.intent.payload
         with immediate_transaction(self.engine) as connection:
             now = self.clock()
-            meta = self._verify_actor(connection, actor, now=now, sensitive=True)
+            meta = self.verify_actor(connection, actor, now=now, sensitive=True)
             retained = self._lookup_operation(connection, command.reference())
             if retained is not None:
                 return retained
@@ -818,7 +862,21 @@ class AdminControlService:
                     "registry_revision_conflict",
                     "Deployment registry changed; refresh and review before creating.",
                 )
-            key = self._validate_create_inputs(connection, payload)
+            if self.qualification is not None or connection.scalar(
+                text(
+                    "SELECT 1 FROM admission_attempts WHERE operation_id=:op OR idempotency_key=:key"
+                ),
+                {"op": command.operation_id, "key": command.idempotency_key},
+            ):
+                raise AdminConflictError(
+                    "review_required", "Review this assignment before creating."
+                )
+            if self.provisioning and self.provisioning.profile is Profile.LOCAL:
+                raise AdminUnavailableError(
+                    "controller_unavailable",
+                    "Set up the local Docker controller before adding operators.",
+                )
+            key = self.validate_create_inputs(connection, payload)
             decision, reserved = evaluate_admission(
                 connection,
                 operator_id=payload.operator_id,
@@ -837,9 +895,9 @@ class AdminControlService:
                     decision.code,
                     "Host capacity observation is unavailable or stale.",
                 )
-            self._persist_assignment(
+            self.persist_assignment(
                 connection,
-                _AssignmentContext(
+                AssignmentContext(
                     actor=actor,
                     command=command,
                     deployment_id=meta["deployment_id"],
@@ -856,7 +914,7 @@ class AdminControlService:
                 observed_at=now,
             )
 
-    def _persist_assignment(self, connection: Connection, ctx: _AssignmentContext) -> None:
+    def persist_assignment(self, connection: Connection, ctx: AssignmentContext) -> None:
         actor, command, now = ctx.actor, ctx.command, ctx.now
         payload: CreateAssignment = command.intent.payload
         deployment_row_id = str(uuid4())
@@ -971,13 +1029,17 @@ class AdminControlService:
                 operation_id=command.operation_id,
                 sequence=1,
                 event_code="provision_queued",
-                safe_summary="Operator assignment created and queued for manual provisioning.",
+                safe_summary=(
+                    "Capacity reserved. Waiting for setup."
+                    if ctx.automatic
+                    else "Operator assignment created and queued for manual provisioning."
+                ),
                 recorded_at=now,
             ),
         )
-        _audit(
+        record_audit(
             connection,
-            _AuditEntry(
+            AuditEntry(
                 actor_ref=f"admin:{actor.principal_id}",
                 action="create_assignment",
                 operator_id=payload.operator_id,
@@ -1002,12 +1064,13 @@ class AdminControlService:
         invitation_id = str(uuid4())
         with immediate_transaction(self.engine) as connection:
             now = self.clock()
-            self._verify_actor(connection, actor, now=now, sensitive=True)
+            self.verify_actor(connection, actor, now=now, sensitive=True)
             retained = self._lookup_operation(connection, command.reference())
             if retained is not None:
                 return IssuedInvitationOutcome(
                     outcome=retained, invitation_id=None, token=None, expires_at=None
                 )
+            self._require_manual(connection, scope.operator_id)
             operator = (
                 connection.execute(
                     text("SELECT * FROM main.operators WHERE operator_id = :id"),
@@ -1130,9 +1193,9 @@ class AdminControlService:
                     recorded_at=now,
                 ),
             )
-            _audit(
+            record_audit(
                 connection,
-                _AuditEntry(
+                AuditEntry(
                     actor_ref=f"admin:{actor.principal_id}",
                     action="reissue_invitation",
                     operator_id=scope.operator_id,
@@ -1266,7 +1329,7 @@ class AdminControlService:
         scope: WorkspaceScope = command.intent.scope
         # Phase 1: check authority and scope without holding a write lock.
         with self.engine.connect() as connection:
-            self._verify_actor(connection, actor, now=self.clock(), sensitive=False)
+            self.verify_actor(connection, actor, now=self.clock(), sensitive=False)
             retained = self._lookup_operation(connection, command.reference())
             if retained is not None:
                 return retained
@@ -1285,7 +1348,7 @@ class AdminControlService:
         # Phase 3: atomically persist projection, operation, event, and audit.
         with immediate_transaction(self.engine) as connection:
             now = self.clock()
-            self._verify_actor(connection, actor, now=now, sensitive=False)
+            self.verify_actor(connection, actor, now=now, sensitive=False)
             retained = self._lookup_operation(connection, command.reference())
             if retained is not None:
                 return retained
@@ -1357,9 +1420,9 @@ class AdminControlService:
                     recorded_at=now,
                 ),
             )
-            _audit(
+            record_audit(
                 connection,
-                _AuditEntry(
+                AuditEntry(
                     actor_ref=f"admin:{actor.principal_id}",
                     action="refresh_source",
                     operator_id=scope.operator_id,
@@ -1442,7 +1505,7 @@ class AdminControlService:
         where_sql, filter_params = _build_list_where(active_filters)
         with self.engine.connect() as connection:
             now = self.clock()
-            meta = self._verify_actor(connection, actor, now=now, sensitive=False)
+            meta = self.verify_actor(connection, actor, now=now, sensitive=False)
             source_revision = f"registry:{meta['registry_generation']}"
             as_of, cursor_clause, cursor_params = _cursor_filter(
                 query,
@@ -1458,7 +1521,7 @@ class AdminControlService:
             }
             total = connection.execute(
                 text(
-                    "SELECT count(*) FROM main.operators o "
+                    f"SELECT count(*) {DIRECTORY}"
                     "LEFT JOIN main.operator_source_observations obs "
                     "ON obs.operator_id = o.operator_id "
                     f"WHERE {where_sql}"
@@ -1476,7 +1539,7 @@ class AdminControlService:
                         ") "
                         "SELECT "
                         "  o.operator_id, o.workspace_id, o.display_name, o.workspace_slug, "
-                        "  o.setup_state, o.desired_access, o.subject, o.created_at, o.revision, "
+                        "  o.display_state AS setup_state,o.priority,o.provision_op,o.delivery, o.desired_access, o.subject, o.created_at, o.revision, "
                         "  cd.component_deployment_id, cd.revision AS deployment_revision, "
                         "  cd.desired_release_id, cd.state AS deployment_state, "
                         "  cd.observation_ref, "
@@ -1491,7 +1554,7 @@ class AdminControlService:
                         "  op.request_json AS op_req_json, op.state AS op_state, "
                         "  op.result_json AS op_res_json, op.error_code AS op_err, "
                         "  op.updated_at AS op_updated, op.revision AS op_rev "
-                        "FROM main.operators o "
+                        f"{DIRECTORY}"
                         "JOIN main.component_deployments cd "
                         "  ON cd.operator_id = o.operator_id AND cd.component = 'operator' "
                         "LEFT JOIN main.operator_source_observations obs "
@@ -1501,7 +1564,7 @@ class AdminControlService:
                         "LEFT JOIN latest_op op "
                         "  ON op.operator_id = o.operator_id AND op.rn = 1 "
                         f"WHERE {where_sql}{cursor_clause} "
-                        "ORDER BY o.created_at ASC, o.operator_id ASC "
+                        "ORDER BY o.priority,o.created_at ASC, o.operator_id ASC "
                         "LIMIT :limit"
                     ),
                     params,
@@ -1530,9 +1593,13 @@ class AdminControlService:
                     filter_hash=filter_hash,
                     as_of=as_of,
                     source_revision=source_revision,
-                    ordering_version=1,
+                    ordering_version=2,
                 ),
-                position=(str(page_rows[-1]["created_at"]), page_rows[-1]["operator_id"]),
+                position=(
+                    str(page_rows[-1]["created_at"]),
+                    page_rows[-1]["operator_id"],
+                    str(page_rows[-1]["priority"]),
+                ),
                 limit=query.limit,
             )
             if has_more and page_rows
@@ -1568,7 +1635,7 @@ class AdminControlService:
         """Bounded set-based Admin detail read returning both AdminDetail and operator revision."""
         with self.engine.connect() as connection:
             now = self.clock()
-            meta = self._verify_actor(connection, actor, now=now, sensitive=False)
+            meta = self.verify_actor(connection, actor, now=now, sensitive=False)
             row = (
                 connection.execute(
                     text(
@@ -1586,7 +1653,7 @@ class AdminControlService:
                         ") "
                         "SELECT "
                         "  o.operator_id, o.workspace_id, o.display_name, o.workspace_slug, "
-                        "  o.setup_state, o.desired_access, o.subject, o.created_at, o.revision, "
+                        "  o.display_state AS setup_state,o.priority,o.provision_op,o.delivery, o.desired_access, o.subject, o.created_at, o.revision, "
                         "  cd.component_deployment_id, cd.revision AS deployment_revision, "
                         "  cd.desired_release_id, cd.state AS deployment_state, "
                         "  cd.observation_ref, "
@@ -1606,7 +1673,7 @@ class AdminControlService:
                         "  rf.request_json AS rf_req_json, rf.state AS rf_state, "
                         "  rf.result_json AS rf_res_json, rf.error_code AS rf_err, "
                         "  rf.updated_at AS rf_updated, rf.revision AS rf_rev "
-                        "FROM main.operators o "
+                        f"{DIRECTORY}"
                         "JOIN main.component_deployments cd "
                         "  ON cd.operator_id = o.operator_id AND cd.component = 'operator' "
                         "LEFT JOIN main.operator_source_observations obs "
@@ -1708,6 +1775,7 @@ class AdminControlService:
         operation = _prefixed_operation(row, "op", deployment_id=deployment_id)
         can_invite = (
             row["setup_state"] == "ready_for_claim"
+            and row["provision_op"] is None
             and row["subject"] is None
             and row["desired_access"] == "enabled"
             and row["deployment_state"] == "applied"
@@ -1720,7 +1788,13 @@ class AdminControlService:
                 reason=None if can_invite else "operator_not_ready_for_invitation",
             ),
         )
+        from app.modules.hosted_admin.infrastructure.invitation_delivery import LABELS
+
         return OperatorSummary(
+            invitation_delivery="Activating"
+            if row["delivery"] == "activating"
+            else LABELS.get(row["delivery"]),
+            provision_operation_id=row["provision_op"],
             operator_id=row["operator_id"],
             workspace_id=row["workspace_id"],
             display_name=row["display_name"],

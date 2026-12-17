@@ -1,0 +1,220 @@
+Code Review: Commit 9e7b71cd (Add Operator automation up to H07.8 part 1)
+Diff Range: 27da1b9d7e65ecbb5998d1e398db9493dde21b3b..9e7b71cdbec0ae4e4e122bc2d70c2e53088b7c68
+Spec Reference: docs/hosting/design/mvp/automated-provisioning.md
+Review Date: 2026-12-16
+
+Automated Checks Baseline:
+- ruff check & ruff format --check (changed Python files): PASS
+- scripts/check_module_complexity.py: PASS (0 findings)
+- npm run typecheck (270 TS files): PASS
+- npm run lint (eslint --max-warnings 0): PASS
+- npm run format:check (prettier): PASS
+
+================================================================================
+1. BOUNDARY: hosted_admin (Provisioning Worker, Readiness, Admission, Mail)
+================================================================================
+
+[P1 High] [Correctness] Unconditional INSERT into operator_source_observations and workspace_recovery_status bricks provisioning if refresh_source ran before Ready
+- File: application/apps/server/app/modules/hosted_admin/infrastructure/provision_ready.py:106-117
+- Context: AdminControlService._summary_from_row (admin_control.py:1784) enables REFRESH_SOURCE and POST /api/admin/operators/{id}/refresh (router.py:514, admin_control.py:1325-1363) allows refreshing an operator while in pending/preparing state, inserting a row into operator_source_observations (PK: operator_id). When finalize() runs bare INSERT INTO operator_source_observations and INSERT INTO workspace_recovery_status, SQLite raises IntegrityError, rolling back publish() on every lease takeover indefinitely. (By contrast, provisioning_admission.py:403-442 uses upserts.)
+- Recommendation: Replace both inserts with INSERT ... ON CONFLICT(operator_id) DO UPDATE SET ... (incrementing revision), or extract a shared upsert helper used by both provision_ready.py and provisioning_admission.py.
+
+[P1 High] [Correctness/Concurrency] Race condition on job.revision between _heartbeat thread and main thread
+- File: application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:332-345, 437-440
+- Context: Worker.renew() increments job.revision += 1 (line 344) inside immediate_transaction before commit, with no lock coordinating with the main thread. Concurrently, _run() calls self._current(db, job, self.clock()) (line 438), which filters on AND j.revision=:revision. Reading job.revision between line 344 and commit (or reading the old revision right before commit completes) causes _current() to return None and _run() to raise Uncertain(), falsely quarantining a healthy job into waiting (unknown_outcome).
+- Recommendation: Guard job.revision reads/writes and _current()/renew() transitions with a threading.Lock, and increment job.revision only after immediate_transaction commits.
+
+[P1 High] [Correctness/Recovery] Crash windows between SQLite and off-host journal permanently wedge Sender.once()
+- File: application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:59-91, 196-216, 236-264
+- Context: Two normal crash windows cause Journal.reconcile() to fail permanently on restart, halting all mail delivery for the deployment:
+  1. Crash between _reserve() (line 196, which sets reserved_at and state='sending' in SQLite) and journal.append("intent") (line 199): reconcile() finds the row in rows without an intent record (intents != rows.keys(), line 86) and raises ValueError("Incomplete dispatch history").
+  2. Crash between journal.append(outcome) (line 239) and the SQLite commit in _finish() (lines 242-272): reconcile() sees a non-uncertain journal outcome while row.state is still 'sending' (line 81) and raises ValueError("Provider outcome needs review").
+- Recommendation: Persist/journal intent before marking reserved_at (or introduce a reconcilable pre-intent state), and in reconcile() adopt a matching journaled outcome into a sending/uncertain row when evidence(row) and checkpoint_ref match instead of permanently raising.
+
+[P1 High] [Correctness/Security] Broad except Exception swallows unseal() crypto/integrity errors and 4xx rejections into 24h retry loop
+- File: application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:208-211
+- Context: self.provider.submit(held, unseal(self.key, held)) wraps both decryption/AAD/token-hash verification (unseal) and the network call in a silent except Exception: status, identifier = "uncertain", None. Key mismatches, corrupted ciphertexts, ValueError("Invitation mismatch"), or deterministic 4xx Resend rejections are neither logged nor surfaced and retry every 60s for 24 hours.
+- Recommendation: Move unseal(self.key, held) outside the network try block so decryption/integrity errors fail loudly; distinguish definitive 4xx provider errors from ambiguous network/5xx timeouts; log safe error metadata without secrets or raw provider payloads.
+
+[P2 Medium] [Spec] Post-commit operation reads, retry/reconcile, reissue, and local inbox are locked to the creating Admin principal instead of deployment scope
+- Files:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/reviewed_admission.py:516-522
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_progress.py:114-115
+  - application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:115-119
+  - application/deploy/hosted-mvp/local-test/local_mail.py:40-46
+- Context: Per docs/hosting/design/mvp/automated-provisioning.md:128,130, only uncommitted admission attempts are actor-scoped; authenticated reads and post-admission Admin mutations are deployment-scoped. Filtering committed operations on admission_attempts.principal_id == actor.principal_id causes other authorized Admins in the same deployment to receive 404 on View progress and 409 on retry/reconcile/reissue/open.
+- Recommendation: Keep principal_id == actor.principal_id for uncommitted (open/closed) attempts only; authorize committed operations, enqueue(), reissue(), and local_mail.handoff() by deployment_id (and profile) plus verified enabled Admin status.
+
+[P2 Medium] [Spec/Regression] Invitation dispatch does not re-verify control_meta domain or login_origin before sending
+- Files:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:13-37
+  - application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:127-218
+  - application/apps/server/app/modules/hosted_admin/infrastructure/mail_protection.py:46-51
+- Context: docs/hosting/design/mvp/automated-provisioning.md:48 requires verifying configured Admin, login, callback URI, and operator host before preview AND again before dispatch ("A historical epmdemo.xyz projection blocks delivery"), and AUTOMATED_PROVISIONING_REVIEW_RESPONSE.txt:13-14 marked this resolved. While reviewed_admission.py:129-131 checks before preview/create, MAIL (invitation_delivery.py:17-30), Sender._next/once, and HostedMailProtection.ready never re-check control_meta.public_base_domain or login_origin before dispatch.
+- Recommendation: Constrain eligible in invitation_delivery.py:18-27 to require m.public_base_domain = CASE j.profile WHEN 'local_docker' THEN 'epm.local' ELSE 'stedana.com' END AND m.login_origin = 'https://login.' || m.public_base_domain (and verify projected origin in HostedMailProtection.ready), and add a test in test_mail_dispatch.py verifying an epmdemo.xyz projection blocks dispatch.
+
+[P2 Medium] [Correctness/Security] Mail webhook callback misses deployment_id filter and crashes on unknown keys, header casing, malformed multi-sig, or unmapped Resend events
+- Files:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:221-229
+  - application/apps/server/app/modules/hosted_admin/infrastructure/mail_provider.py:58-84
+- Context: Sender.callback() queries WHERE b.provider_key=:key AND j.profile=:profile without AND j.deployment_id=:deployment and calls .one() (raising unhandled NoResultFound on unknown keys). Resend.callback() performs case-sensitive header lookups (headers["svix-timestamp"]), aborts multi-signature verification if an earlier signature has invalid base64, and raises KeyError on valid non-terminal Resend event types (e.g., email.sent, email.opened).
+- Recommendation: Filter by j.deployment_id=:deployment and use .first() with explicit handling in Sender.callback(); normalize header keys to lowercase, catch per-entry base64 errors during multi-signature verification, and explicitly ignore non-terminal Resend event types.
+
+[P2 Medium] [Correctness/Audit] Reissue audit actor_ref format bug, weak idempotency conflict check, and wrong HTTP status for rate limit
+- File: application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:131-143, 163
+- Context:
+  1. Line 163 passes actor.principal_id instead of f"admin:{actor.principal_id}" (used everywhere else in admin_control.py, reviewed_admission.py:185, provision_progress.py:102) and logs row.generation (old revoked generation) instead of row.generation + 1.
+  2. Lines 131-133 hash [op, revision, key] and only compare against the latest row, so reusing an idempotencyKey with a different expectedRevision bypasses conflict detection.
+  3. Line 143 raises AdminConflictError("reissue_limit", ...) (HTTP 409) instead of HTTP 429 (unlike reviewed_admission.py:341).
+- Recommendation: Record f"admin:{actor.principal_id}" and row.generation + 1; key idempotency on (op, key) and reject mismatched expectedRevision as conflict; return HTTP 429 for reissue_limit.
+
+[P2 Medium] [Correctness] Case-sensitive email eligibility and .invalid domain checks
+- File: application/apps/server/app/modules/hosted_admin/infrastructure/reviewed_admission.py:134-139
+- Context: draft.email.endswith("@example.invalid") and draft.email not in qualification.eligible_emails are case-sensitive, while EmailAddress preserves casing and admin_control._email_key (admin_control.py:178) normalizes with .strip().lower(). Mixed-case valid emails are wrongly rejected with 422.
+- Recommendation: Compare draft.email.lower() against "@example.invalid" and {e.strip().lower() for e in qualification.eligible_emails}.
+
+[P2 Medium] [Spec] H07 provisioning and delivery alerting, deduplication, recovery notices, and readiness-vs-claim metrics are not implemented
+- Files:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:422-423
+  - application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:186-218
+- Context: docs/hosting/design/mvp/automated-provisioning.md:213 requires: "Alert on stale workers, queue age, repeated failures, protection gaps, conflicting receipts and uncertain delivery. Deduplicate by operation and stage and emit recovery notices. Track time to readiness separately from time waiting for claim." Currently provision_worker.py:422-423 only logs a warning on needs_attention; no H07 alert evaluator, deduplication, recovery notice, or metric tracking exists.
+- Recommendation: Implement a bounded H07 alert/metric check covering stale leases, queue age, repeated failures, conflicting receipts, and uncertain delivery with (operation_id, stage) deduplication and recovery notices (or explicitly track it as a blocking gate in docs/active/h07-8-qualification.md before hosted canary).
+
+[P3 Low] [Standards/SOLID] Dead code in router, silent exception swallowing in Worker.once(), and cross-module private coupling
+- Files:
+  - application/apps/server/app/modules/hosted_admin/api/router.py:364
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:455-456
+  - application/apps/server/app/modules/hosted_admin/infrastructure/reviewed_admission.py:23-27
+  - application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:10
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_progress.py:14
+  - application/apps/server/app/modules/hosted_admin/infrastructure/mail_protection.py:10, 74-77
+- Context:
+  1. router.py:364 checks "automaticInvite" in the forbidden-key set, which is unreachable because line 349 already branched on "automaticInvite" in data.
+  2. provision_worker.py:455-456 catches bare Exception without logging, hiding unexpected adapter/worker bugs.
+  3. Multiple H07 modules import private _-prefixed functions/methods from sibling modules (_verify_actor, _validate_create_inputs, _persist_assignment, _queue, _transition, _point, _restore_control_files, _verify_staged_databases).
+- Recommendation: Remove the dead key on router.py:364, log safe exception metadata in Worker.once(), and promote shared cross-module operations to explicit public module/service methods.
+
+================================================================================
+2. BOUNDARY: host_agent & hosted_access (Runtime, Claim, Recovery, Entry)
+================================================================================
+
+[P1 High] [Correctness/Security] _live_binding drops H07 subject and claim_assignment_revision after workspace restore
+- File: application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:520-554
+- Context: Lines 530-540 only overlay meta.subject and meta.claim_assignment_revision onto the static OperatorDeployment.binding when live_epoch == binding.access_epoch. When a workspace restore advances access_meta.access_epoch past binding.access_epoch, lines 541-551 return binding.model_copy(update={"access_epoch": int(live_epoch)}), discarding meta.subject and meta.claim_assignment_revision and reverting to the pre-claim placeholder (unbound-initial / revision 1). This breaks sign-in, session refresh, and source inspection for any restored H07-claimed operator.
+- Recommendation: In the verified restore_binding branch (lines 550-551), also preserve subject=meta.subject and assignment_revision=meta.claim_assignment_revision whenever present on meta.
+
+[P1 High] [Spec] ManualProvisioner absent-hook success shortcut was not removed
+- File: application/apps/server/app/modules/host_agent/infrastructure/manual_provision.py:210-214, 238
+- Context: docs/hosting/design/mvp/automated-provisioning.md:156 and Decision #3 (line 225) require: "Replace the success shortcut in ManualProvisioner. Split reusable preparation from finalization. An absent hook, locally constructed receipt string or running container cannot satisfy automated readiness." When self.host_effect_hook is None, ManualProvisioner.provision() still fabricates observation_ref = f"provision-receipt:{operation_id}" (line 210) and calls _finalize_succeeded(...) (line 238) without external host or recovery verification.
+- Recommendation: Remove the absent-hook fallback and synthetic "provision-receipt:..." string from ManualProvisioner.provision(), separating preparation from verified finalization so readiness cannot be published without external receipts.
+
+[P2 Medium] [Correctness] RecoveryStatusRelayServer is never started on a zero-operator boot
+- File: application/apps/server/app/modules/hosted_access/infrastructure/shared_identity_entry.py:666-681
+- Context: _start_background only binds recovery-status.sock and starts RecoveryStatusRelayServer when context.registry.sources is non-empty (line 669). Although _register_listeners (lines 622-664) polls source_registry every 2s to attach newly provisioned H07 operators without restarting shared_identity_entry, a deployment that starts with zero operators never starts RecoveryStatusRelayServer when the first operator is provisioned.
+- Recommendation: Start RecoveryStatusRelayServer unconditionally in _start_background, since _resolve_summary_key (lines 593-603) already reads from the live refreshable registry.sources.
+
+[P2 Medium] [Correctness/Spec] check_control infers Profile from domain name instead of binding explicit Profile
+- File: application/apps/server/app/modules/host_agent/infrastructure/assignment_recovery.py:183-194, 236-245
+- Context: check_control derives profile = Profile.LOCAL if a.domain == "epm.local" else Profile.HOSTED (line 188) instead of validating an explicit Profile, while HostedProtection.verify unconditionally emits ProtectionProof(profile=Profile.HOSTED, ...) (line 237). Per automated-provisioning.md:13, profile and deployment ID must be explicitly bound and mismatched evidence rejected.
+- Recommendation: Pass profile: Profile explicitly to check_control (or bind profile: Profile on Assignment) and enforce Profile.HOSTED in HostedProtection.
+
+[P2 Medium] [Correctness] NativeWorkspace.verify_or_initialize maps deterministic Disagreement subprocess failures to Uncertain
+- File: application/apps/server/app/modules/host_agent/infrastructure/assignment_native.py:50-66
+- Context: When initialize() in the isolated subprocess raises Disagreement or ValueError (symlink, wrong UID, mismatched receipt, partial seed, foreign workspace), lines 61-62 map all non-zero exit codes to raise Uncertain(). Worker.once() quarantines Disagreement as needs_attention but treats Uncertain as unknown_outcome, misclassifying deterministic mismatches.
+- Recommendation: Return a distinct exit code or structured status from assignment_native.__main__ for Disagreement/ValueError so verify_or_initialize raises Disagreement() for deterministic mismatches and Uncertain() only for unexpected/transient failures.
+
+[P2 Medium] [Correctness] assignment_recovery.capture ignores unknown backup operations
+- File: application/apps/server/app/modules/host_agent/infrastructure/assignment_recovery.py:51-61
+- Context: capture() checks WHERE state='running' (line 57) before starting a new backup capture, ignoring operations in state='unknown'. An unresolved backup operation should block dispatching another capture until reconciled.
+- Recommendation: Change line 57 to WHERE state IN ('running', 'unknown').
+
+[P3 Low] [Correctness] claim_grant.execute_grant rejects idempotent execute retries before receipt lookup
+- File: application/apps/server/app/modules/hosted_access/infrastructure/claim_grant.py:86-93
+- Context: execute_grant checks if current.assignment_revision >= rev: raise ProviderDenied() (lines 91-92) before SourceLifecycle.execute() can check self.original(actor, ref) (source_lifecycle.py:175-184). Retrying execute after claim/enable already committed raises ProviderDenied instead of returning the retained idempotent receipt.
+- Recommendation: After verifying call.claim_proof, check lifecycle.original(actor, command.reference()) and return a matching retained receipt before enforcing current.assignment_revision >= rev.
+
+[P3 Low] [Standards/SOLID] Duplicated initial binding-ID derivation and Feature Envy into private RegisteredSources methods
+- Files:
+  - application/apps/server/app/modules/host_agent/infrastructure/assignment_host.py:112
+  - application/apps/server/app/modules/host_agent/infrastructure/assignment_workspace.py:124
+  - application/apps/server/app/modules/host_agent/infrastructure/manual_provision.py:242
+  - application/apps/server/app/modules/host_agent/infrastructure/assignment_native.py:175-176
+- Context: str(uuid5(NAMESPACE_URL, f"binding:{operator_id}:1")) is duplicated across three modules. Separately, NativeProjection.inspect calls private methods sources._running(row, a.access_epoch) and sources._source_socket(row, actual) directly.
+- Recommendation: Extract a shared initial_binding_id(operator_id) helper and add a public verification method on RegisteredSources for NativeProjection.inspect.
+
+================================================================================
+3. BOUNDARY: Frontend (apps/web/src/admin, apps/web/src/central)
+================================================================================
+
+[P2 Medium] [Correctness] Email-link continuation never sets attempt.current, breaking "Check again" on uncertain claim
+- File: application/apps/web/src/central/main.tsx:210-227, 251-261
+- Context: checkClaim() (line 254) sends { checkClaim: attempt.current }. While google() assigns attempt.current = start.attemptId (line 160), the email-link continuation branch in submit() (lines 210-227) never assigns attempt.current = capability.current.attempt. If an email-link claim returns claim_needs_checking, clicking "Check again" posts { checkClaim: "" }.
+- Recommendation: Assign attempt.current = capability.current.attempt; in submit() before clearing capability.current (around line 223).
+
+[P2 Medium] [Correctness/Spec] ProvisionProgress polling stays at 30s backoff during delivery and claim transitions
+- File: application/apps/web/src/admin/ProvisionProgress.tsx:54-55
+- Context: Polling resets to 3s only when progress.revision changes. Because progress.revision tracks provisioning_jobs.revision (provision_progress.py:71), it stops incrementing once the job reaches succeeded (Ready for claim). Subsequent delivery and claim transitions (delivery.status, delivery.generation, delivery.revision, delivery.claim) do not reset backoff, leaving polling stuck at 30s.
+- Recommendation: Compare a composite signature including progress.revision, progress.delivery?.generation, progress.delivery?.revision, progress.delivery?.status, and progress.delivery?.claim to reset poll delay to 3s on any transition.
+
+[P3 Low] [Spec] Local-environment banner omitted from Operators directory in review mode
+- File: application/apps/web/src/admin/AdminWorkspace.tsx:53-62
+- Context: ProvisioningStatus returns early at lines 53-56 when status.automationMode === "review", omitting the required local-environment banner ("Test environment · No email leaves this machine · Backups stay on this device.", automated-provisioning.md:61) from the directory view.
+- Recommendation: Render the local banner whenever status.environment === "local_docker", regardless of automationMode.
+
+[P3 Low] [Correctness] 10-second resolve-or-close timer ignores AbortSignal
+- File: application/apps/web/src/admin/ReviewedOperator.tsx:51-52
+- Context: The 10-second setTimeout before resolve-or-close does not subscribe to signal, so unmounting or retrying leaves the timer pending until expiry.
+- Recommendation: Attach an abort listener to signal that clears the timeout and rejects the sleep promise, cleaning up the listener on normal resolution.
+
+[P3 Low] [Standards/SOLID] SRP growth in AdminWorkspace.tsx (1,382 lines)
+- File: application/apps/web/src/admin/AdminWorkspace.tsx
+- Context: AdminWorkspace.tsx combines directory listing, legacy manual operator creation, detail inspection, runtime repair, and integrity remediation in a single 1,382-line file.
+- Recommendation: Extract detail cards (integrity remediation, runtime repair, legacy manual add) into focused child components.
+
+================================================================================
+4. BOUNDARY: Local-Test Docker Stack & Preflight Tooling
+================================================================================
+
+[P2 Medium] [Correctness/Security] Private Unix probe socket forwards non-GET paths to browser() and lacks error handling in forward_claim()
+- File: application/deploy/hosted-mvp/local-test/held_gateway.py:56-90
+- Context: do_GET isolates UnixStreamServer (/probe/gateway.sock) from browser(), but do_POST only intercepts path == "/claim" and falls through to browser() for any other path, while do_PATCH/do_PUT/do_DELETE unconditionally alias browser. This violates the module's invariant ("Private Unix probes never forward arbitrary paths"). In addition, forward_claim() (lines 56-73) has no try/except, so invalid headers or missing route files drop the connection with an unhandled exception instead of returning 403/503.
+- Recommendation: Reject any UnixStreamServer request on do_POST where self.path != "/claim" with 403, reject all UnixStreamServer requests on do_PATCH/do_PUT/do_DELETE with 403, and wrap forward_claim() with try/except returning 403 on ValueError/KeyError/FileNotFoundError and 503 on OSError.
+
+[P2 Medium] [Correctness] h07_preflight.py falsely blocks Admin control recovery on protection_state='unchanged' and crashes on NULL columns
+- File: application/scripts/h07_preflight.py:51-52, 62, 67-68
+- Context: Line 51 sets unchanged = workspace and row["protection_state"] == "unchanged", forcing unchanged to None when workspace is None (Admin control recovery check at line 224). Because control_backup_state supports protection_state='unchanged', a quiet host whose Admin backup verified no changes fails line 62 and falsely blocks preflight. Also, NULL manifest_sha256 or verified_at causes TypeError at lines 67-68 (exit code 2 unavailable instead of exit code 1 blocked).
+- Recommendation: Change line 51 to unchanged = row["protection_state"] == "unchanged", guard lines 67-68 for str/None, and add a unit test in application/scripts/tests/test_h07_preflight.py for workspace=None with protection_state="unchanged".
+
+[P3 Low] [Correctness] assignment_docker.py assumes Docker network Containers is never null
+- File: application/deploy/hosted-mvp/local-test/assignment_docker.py:109-112
+- Context: for c in net["Containers"].values() raises AttributeError on Docker daemon versions that return null for empty networks.
+- Recommendation: Use for c in (net.get("Containers") or {}).values().
+
+[P3 Low] [Standards/SOLID] Duplicated boundary regexes across local-test gateway/login/observation modules
+- Files:
+  - application/deploy/hosted-mvp/local-test/assigned_gateway.py:108, 122
+  - application/deploy/hosted-mvp/local-test/held_gateway.py:57, 61, 101, 111
+  - application/deploy/hosted-mvp/local-test/local_login.py:78
+  - application/deploy/hosted-mvp/local-test/local_observation.py:51, 68
+- Context: The exact-host regex ([a-z0-9-]{1,63}\.localhost:18803) and container-name regex (epm-[0-9a-f-]{36}) are duplicated across four files, risking drift on security-sensitive checks.
+- Recommendation: Centralize both regexes/validators in application/deploy/hosted-mvp/local-test/common.py.
+
+================================================================================
+5. BOUNDARY: Database Schema Docs & Checkpoint Continuity
+================================================================================
+
+[P3 Low] [Schema/Docs Parity] invitation_outbox state list, guide TOCs, and overview.md access baseline note out of sync with DDL
+- Files:
+  - docs/database/admin-operations.md:11, 245 (vs application/database/admin-migrations/versions/admin_0001_initial.py:1229)
+  - docs/database/host-inventory.md:7 (vs application/database/host-inventory-migrations/versions/host_inventory_0001_initial.py:311-336)
+  - docs/database/overview.md:44 (vs application/database/hosted-access-migrations/versions/access_0001_initial.py:49)
+- Context: admin-operations.md:245 omits bounced and delivered from the invitation_outbox state list; admin-operations.md:11 and host-inventory.md:7 omit the new H07 tables from their "In this guide" TOCs; overview.md:44 does not note the H07.7 development-baseline addition of access_meta.claim_assignment_revision.
+- Recommendation: Add bounced and delivered to admin-operations.md:245, update both TOCs, and note the H07.7 development-baseline column in overview.md:44.
+
+[P3 Low] [Checkpoint Continuity] h07-8-checkpoint.md inaccurately states local Admin resolves host inventory for source observations
+- Files:
+  - docs/hosting/design/mvp/h07-8-checkpoint.md:12
+  - application/deploy/hosted-mvp/local-test/local_observation.py:86-97
+  - application/deploy/hosted-mvp/local-test/compose.yaml:26-31
+- Context: h07-8-checkpoint.md:12 states "Admin resolves the inventory entry, verifies deployment, operator, workspace and epoch, and reads access state, usage and revision." In reality, compose.yaml does not mount inventory into admin; local_observation.py resolves workspace_slug from the Admin registry (operators table) before querying the fixture/assigned observation socket and verifying access_meta.
+- Recommendation: Update h07-8-checkpoint.md:12 to accurately describe resolution via the Admin registry + dedicated observation socket + source access_meta verification.

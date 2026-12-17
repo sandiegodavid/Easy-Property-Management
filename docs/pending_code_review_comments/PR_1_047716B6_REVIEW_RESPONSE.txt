@@ -1,0 +1,146 @@
+Code Review Response: PR #1 (hosted_mvp_mainline...047716b6 / hosted_mvp_H7)
+Original Review: docs/pending_code_review_comments/PR_1_047716B6_REVIEW_COMMENTS.txt
+Response Date: 2026-12-17
+
+All 21 actionable findings across all 5 boundaries have been addressed.
+
+================================================================================
+1. BOUNDARY: host_agent, hosted_access & Pilot 0 Compatibility
+================================================================================
+
+[P1 High] ManualProvisioner absent-hook fallback / Pilot 0 admission compatibility
+- Fixed:
+  - application/scripts/epm-pilot0-add-operator.sh:351-352, 553-615: Updated Step 2b to call ManualProvisioner.prepare() for offline workspace/access initialization and seeding, and added Step 3.4 to run ManualProvisioner.finalize() with the verified manifest:<point_id> recovery receipt and UsageAccountingStore snapshot after container health, Admin recovery-status projection, and public HTTPS ingress checks succeed. (Follow-up 2026-12-17: corrected business_engine path at line 591 to /data/workspace/active/database/property-management.sqlite.)
+  - docs/hosting/operations/pilot0-admission-and-incidents.md:129-130, 298-356: Updated manual Step 2 to call ManualProvisioner.prepare() and added Step 3.4 documenting ManualProvisioner.finalize() with the verified recovery receipt. (Follow-up 2026-12-17: corrected business_engine path at line 332 to /data/workspace/active/database/property-management.sqlite.)
+  - application/deploy/hosted-mvp/gcp/qualify_h04_handoff.py:1001-1003: Supplied an explicit host_effect_hook in ManualProvisionConfig.
+
+[P2 Medium] Claims._effect() returned WAIT instead of CLOSED on mid-flight authorization failure
+- Fixed:
+  - application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:305-309: Returned True after self._hold(db, live, now) so Claims.resume() re-reads the terminal closed phase and returns CLOSED immediately.
+  - application/apps/server/app/modules/hosted_admin/tests/test_automatic_claim.py:8-14, 84, 186: Updated test_disable and test_enable_race_cannot_publish_active to assert CLOSED.
+
+[P2 Medium] Hosted shared_identity_entry only ran claims.reconcile("hosted") once at startup
+- Fixed:
+  - application/apps/server/app/modules/hosted_access/infrastructure/shared_identity_entry.py:439-440, 704-718: Added _start_claim_reconciler(claims, stack) running periodic background reconciliation (claims.reconcile("hosted", after=cursor, limit=6) via asyncio.to_thread every 3 seconds) with clean shutdown cancellation via AsyncExitStack.
+
+[P3 Low] HostedRuntime let HostAgentDenied propagate as Uncertain instead of Disagreement
+- Fixed:
+  - application/apps/server/app/modules/host_agent/infrastructure/assignment_host.py:176-187: Caught HostAgentDenied around agent.execute(command) and engine.require_image(a.artifact_digest) and re-raised as Disagreement().
+
+[P3 Low] Profile-conditional runtime polymorphism in assignment_controller.Controller
+- Fixed:
+  - application/apps/server/app/modules/host_agent/infrastructure/assignment_controller.py:1-145: Introduced BoundRuntime protocol and _LocalBoundRuntime adapter; removed Profile checks and lazy HostedRuntime import from Controller.
+  - application/apps/server/app/modules/host_agent/infrastructure/assignment_host.py:53-54, 217-221: Added NativeOwners.bind(), HostedRuntime.allocate_unregistered(), and HostedRuntime.ensure_principal().
+
+[P3 Low] Duplicated SourceRegistry load and deployment/issuer validation in shared_identity_entry.py
+- Fixed:
+  - application/apps/server/app/modules/hosted_access/infrastructure/shared_identity_entry.py:498-514, 721-728: Extracted shared _load_source_registry(configuration, deployment, setup, *, error_cls=ValueError) helper used by both _deployment_resources() and _refreshable_registry().
+
+[P3 Low] Off-by-one boundary mismatch on Free 50,000,000-byte allowance check
+- Fixed:
+  - application/apps/server/app/modules/host_agent/infrastructure/manual_provision.py:141: Aligned to usage_snap.used_bytes > FREE_V1_USABLE_BYTES (matching assignment_workspace.py:208).
+
+================================================================================
+2. BOUNDARY: hosted_admin (Mail Dispatch, Alerting, Provisioning & Router)
+================================================================================
+
+[P1 High] Sender._next() expired overdue invitations without excluding active claims
+- Fixed:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:223-230: Restricted the expiration subquery to unclaimed rows (SELECT invitation_id FROM invitation_outbox WHERE claim_phase IS NULL).
+  - application/apps/server/app/modules/hosted_admin/tests/test_mail_dispatch.py:459-473: Added test_sender_does_not_expire_invitation_with_active_claim.
+
+[P2 Medium] H07AlertTracker unwired, suppressed protection_gap on uncertain_delivery, missed same-stage escalations
+- Fixed:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/h07_alerts.py:118-159, 215-225: Selected j.state AS job_state, changed elif to an independent if row["job_state"] == "succeeded" and row["protection_state"] not in ("healthy", "unchanged"), and emitted in new_alerts when key not in self._active or self._active[key].kind != alert.kind.
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_service.py:32-69: Wired H07AlertTracker via evaluate_alerts() into supervise(worker) with structured warning/info logging for new alerts and recoveries.
+  - application/apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py:84-141: Added test_h07_alert_tracker_emits_same_stage_escalation and test_h07_alert_tracker_emits_both_uncertain_delivery_and_protection_gap.
+
+[P2 Medium] Resend.callback() crashed on malformed or unrelated webhook payloads
+- Fixed:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/mail_provider.py:103-135: Validated event, event_type, data, tags, dispatch, and email_id inside try/except (ValueError, KeyError, TypeError) and raised ValueError("Invalid notification").
+  - application/apps/server/app/modules/hosted_admin/tests/test_mail_dispatch.py:476-505: Added test_resend_callback_rejects_malformed_or_unrelated_payloads.
+
+[P3 Low] enqueue() dropped Admin reason from audit facts, lacked rate limiting, and router.request_step() omitted error code
+- Fixed:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_progress.py:95-145: Added per-(operation, action) 60-second rate limit returning HTTP 429 (code="action_limit") and persisted admin_reason in admin_audit.safe_facts_json.
+  - application/apps/server/app/modules/hosted_admin/api/router.py:628-633: Added "code": "invalid_action" to the 422 ValidationError response.
+
+[P3 Low] Silent exception swallowing in provision_channel.handle() and cross-module FREE_V1_USABLE_BYTES imports
+- Fixed:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_channel.py:3, 18, 55-57: Logged safe exception type on unexpected dispatch failure.
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_ready.py:17, provision_worker.py:356, api/router.py:48, 166: Imported FREE_V1_USABLE_BYTES from hosted_admin.infrastructure.policy_bootstrap.
+
+================================================================================
+3. BOUNDARY: Frontend (apps/web/src/admin, apps/web/src/central)
+================================================================================
+
+[P1 High] Stale CSRF token after MFA renewal broke subsequent Admin mutations
+- Fixed:
+  - application/apps/web/src/admin/main.tsx:217: Passed onSessionRefresh={setSession} into AdminWorkspace.
+  - application/apps/web/src/admin/AdminWorkspace.tsx:85-91, 538-545: Threaded onSessionRefresh into ReviewedOperator.
+  - application/apps/web/src/admin/ReviewedOperator.tsx:81-96, 113-114, 273-281: Invoked onSessionRefresh?.(s) on "Resume review" and derived csrf from localCsrf ?? session.csrfToken.
+
+[P2 Medium] central/main.tsx trapped emailMode users in a dead form when checkClaim() failed
+- Fixed:
+  - application/apps/web/src/central/main.tsx:48-50, 254-267, 297-313: Added claimCheckFailed and retryWorkspace state so a failed checkClaim() renders a "Sign in again" button (navigating to retryWorkspace + "/auth/start") or workspace sign-in guidance instead of the spent email-completion form.
+
+[P3 Low] ReviewedOperator.create() spread mutable draft instead of reviewed snapshot current
+- Fixed:
+  - application/apps/web/src/admin/ReviewedOperator.tsx:201-214: Built POST /api/admin/operators body exclusively from current (including initialData and releaseId).
+
+================================================================================
+4. BOUNDARY: Local-Test Docker Stack & Preflight Tooling
+================================================================================
+
+[P2 Medium] Single-threaded UnixStreamServer on /probe/gateway.sock caused cross-operator head-of-line blocking
+- Fixed:
+  - application/deploy/hosted-mvp/local-test/held_gateway.py:15, 157: Switched /probe/gateway.sock server to ThreadingUnixStreamServer.
+
+[P2 Medium] assigned_gateway.py dropped repeated request headers and left CookieError unhandled
+- Fixed:
+  - application/deploy/hosted-mvp/local-test/assigned_gateway.py:10, 57-61, 79-118: Merged repeated Cookie headers with "; ", caught CookieError in auth() and re-raised ValueError (HTTP 403), and forwarded all headers via putrequest/putheader/endheaders in _forward_headers() + business().
+
+[P2 Medium] h07_preflight.py crashed with exit 2 on missing/duplicate registry entries & [P3 Low] SELECT b.*, r.* duplicate columns
+- Fixed:
+  - application/scripts/h07_preflight.py:45-61, 148-174: Replaced SELECT b.*, r.* with explicit unambiguous column lists in recovery(), and updated inspect_source() to check recovery.sqlite independently and return source=False, sockets=False, backup=point when registry entries are missing/duplicated or deployment.json/access.sqlite is absent.
+
+[P3 Low] Prettier check failed on local-test/compose.yaml
+- Fixed:
+  - application/deploy/hosted-mvp/local-test/compose.yaml: Formatted with Prettier.
+
+[P3 Low] Non-atomic key creation and missing key-length validation in local_recovery.py and local_sender_key.py
+- Fixed:
+  - application/deploy/hosted-mvp/local-test/local_recovery.py:238-255: Created protection.key via atomic O_EXCL (0o600) temp file + fsync + os.replace and validated len(kek) == KEK_BYTES.
+  - application/deploy/hosted-mvp/local-test/local_sender_key.py:8-30: Created private (0o600) and public (0o644) key files via atomic _atomic_write() helper with fsync + os.replace.
+
+================================================================================
+5. BOUNDARY: Database Schema Docs & Spec/Docs Parity
+================================================================================
+
+[P3 Low] admin-operations.md stale reissue_key note, missing TOC item, duplicate ER diagram
+- Fixed:
+  - docs/database/admin-operations.md:11, 13-24, 224: Added capacity_refresh_requests to the TOC, removed the duplicate Mermaid erDiagram block, and updated reissue_key note to "(hash of operation and request key)".
+
+[P3 Low] host-inventory.md ER diagram omitted provisioning_effects
+- Fixed:
+  - docs/database/host-inventory.md:17-29: Added HOST_IDENTITY ||--o{ PROVISIONING_EFFECTS and OPERATOR_PRINCIPALS ||--o{ PROVISIONING_EFFECTS relationships and updated the singleton description.
+
+[P3 Low] automated-provisioning.md local source observation description out of date
+- Fixed:
+  - docs/hosting/design/mvp/automated-provisioning.md:42: Updated to match h07-8-checkpoint.md:12 (resolve workspace_slug from Admin registry operators table and query the dedicated fixture or assigned private observation socket).
+
+================================================================================
+VALIDATION RESULTS
+================================================================================
+
+- ruff check (all 23 changed Python files): PASS (0 findings)
+- ruff format --check (all 23 changed Python files): PASS (23 files formatted)
+- python scripts/check_module_complexity.py: PASS (Module findings {})
+- npm run lint (eslint . --max-warnings 0): PASS (0 errors, 0 warnings)
+- npm run format:check (prettier . --check): PASS (including compose.yaml)
+- npm run typecheck: PASS (270 source files)
+- Focused pytest suites:
+  - test_h04_manual_provision.py, test_assignment_host.py, test_automatic_claim.py, test_provision_worker.py, test_admin_lite_http.py, test_local_docker_fault_controls.py: 70 passed
+  - test_h07_alerts.py: 4 passed (including 2 new regression tests)
+  - test_mail_dispatch.py, test_h07_preflight.py, test_pilot0_add_operator_wizard.py: 78 passed (including 2 new regression tests)
+- Workspace audit impact: No business workspace schema or business-data validation rule changed; no workspace audit validator update required.

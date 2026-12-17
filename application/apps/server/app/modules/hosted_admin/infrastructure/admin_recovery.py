@@ -12,8 +12,9 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Literal, TypedDict, Unpack
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 from pydantic import Field
 from sqlalchemy import Engine, text
@@ -908,12 +909,12 @@ class AdminControlRecoveryService:
 
             target_dir = self._create_control_target(target_ref)
 
-            restored_admin_db, restored_inv_db = self._restore_control_files(
+            restored_admin_db, restored_inv_db = self.restore_control_files(
                 manifest_ref, manifest_sha, point_id, target_dir
             )
             # Validate schemas + integrity, advance control fences, revoke historical sessions,
             # and render historical pending/running operations inert (never replay old jobs!).
-            self._verify_staged_databases(restored_admin_db, restored_inv_db)
+            self.verify_staged_databases(restored_admin_db, restored_inv_db)
 
             reconcile_now = self.clock()
             restored_admin_engine = create_sqlite_engine(restored_admin_db)
@@ -1276,7 +1277,102 @@ class AdminControlRecoveryService:
         target_dir.mkdir(mode=0o700, parents=False)
         return target_dir
 
-    def _restore_control_files(self, manifest_ref, manifest_sha, point_id, target_dir):
+    def latest_verified_control_point(self):
+        with self.admin_recovery_engine.connect() as db:
+            return (
+                db.execute(
+                    text(
+                        "SELECT p.* FROM control_backup_state b "
+                        "JOIN control_recovery_points p ON p.point_id = b.last_point_id "
+                        "WHERE b.id = 1 AND b.protection_state = 'healthy' "
+                        "AND p.state = 'verified' AND p.verified_at >= p.captured_at"
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+
+    def _control_point_covers(self, point, predicate) -> bool:
+        if point["retain_until"] <= self.clock():
+            return False
+        with TemporaryDirectory(dir=self.scratch_root) as path:
+            files = self.restore_control_files(
+                point["manifest_ref"],
+                point["manifest_sha256"],
+                point["point_id"],
+                Path(path),
+            )
+            self.verify_staged_databases(*files)
+            return bool(predicate(*files))
+
+    def _capture_control_for_operation(self, operation_id: str) -> None:
+        with self.admin_recovery_engine.connect() as db:
+            revision = db.scalar(text("SELECT revision FROM control_backup_state WHERE id = 1"))
+            if db.scalar(
+                text(
+                    "SELECT 1 FROM control_recovery_operations "
+                    "WHERE state IN ('running', 'unknown')"
+                )
+            ):
+                raise RuntimeError("Control recovery operation already in flight.")
+            count = db.scalar(
+                text(
+                    "SELECT count(*) FROM control_recovery_operations "
+                    "WHERE kind = 'backup' AND state = 'failed'"
+                )
+            )
+        scope = DeploymentScope()
+        actor = ServiceAuthority(
+            deployment_id=self.deployment_id,
+            scope=scope,
+            service="admin_backup",
+            authenticated_channel_ref="internal:provision",
+        )
+        intent = CommandIntent(
+            deployment_id=self.deployment_id,
+            scope=scope,
+            kind="capture_control",
+            expected_revision=revision,
+            access_epoch=1,
+            payload=CaptureControl(
+                capture_policy_ref="provision-v1",
+                expected_checkpoint_revision=revision,
+            ),
+        )
+        identifier = str(uuid5(UUID(operation_id), f"capture_control:{revision}:{count}"))
+        self.execute(
+            actor,
+            AdminRecoveryCommand(
+                operation_id=identifier,
+                idempotency_key="provision:" + identifier,
+                intent=intent,
+                request_hash=semantic_hash(intent),
+            ),
+        )
+
+    def ensure_verified_control_point(
+        self,
+        operation_id: str,
+        predicate: Callable[[Path, Path], bool],
+        *,
+        create: bool = True,
+        before_capture: Callable[[], None] | None = None,
+    ):
+        """Return a fresh, verified control recovery point satisfying predicate, capturing if needed."""
+        point = self.latest_verified_control_point()
+        if point and self._control_point_covers(point, predicate):
+            return point
+        if not create:
+            return None
+        if before_capture is not None:
+            before_capture()
+        self._capture_control_for_operation(operation_id)
+        point = self.latest_verified_control_point()
+        if not point or not self._control_point_covers(point, predicate):
+            return None
+        return point
+
+    def restore_control_files(self, manifest_ref, manifest_sha, point_id, target_dir):
         self.backup_engine.restore_point(
             manifest_ref=object_key_for_manifest_ref(manifest_ref),
             expected_deployment_id=self.deployment_id,
@@ -1290,7 +1386,7 @@ class AdminControlRecoveryService:
         restored_inv_db = target_dir / "host_inventory.sqlite"
         return restored_admin_db, restored_inv_db
 
-    def _verify_staged_databases(self, restored_admin_db, restored_inv_db):
+    def verify_staged_databases(self, restored_admin_db, restored_inv_db):
         for db_file, store in (
             (restored_admin_db, HostedStore.ADMIN),
             (restored_inv_db, HostedStore.HOST_INVENTORY),
@@ -1619,6 +1715,34 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _fence_restored_provisioning(db, now):
+    """An old registry cannot authorize new effects in the restored incarnation."""
+    db.execute(
+        text("""INSERT INTO admin_audit
+        (audit_id,actor_ref,action,recorded_at,safe_facts_json)
+        VALUES (:id,'system:recovery','provisioning_restore_hold',:now,'{}')"""),
+        dict(id=str(uuid4()), now=now),
+    )
+    db.execute(text("UPDATE admission_attempts SET state='closed' WHERE state='open'"))
+    db.execute(
+        text("""UPDATE provisioning_jobs SET state='needs_attention',
+        last_reason='control_restore_hold',lease_owner=NULL,lease_until=NULL,
+        next_due_at=NULL,fence=fence+1,revision=revision+1
+        WHERE state NOT IN ('failed','succeeded') OR (state='succeeded' AND EXISTS (
+        SELECT 1 FROM operators p WHERE p.operator_id=provisioning_jobs.operator_id
+        AND p.setup_state='ready_for_claim'))""")
+    )
+    db.execute(
+        text("""UPDATE invitation_outbox SET claim_phase='attention',revision=revision+1
+        WHERE claim_phase IN ('reserved','dispatching','unknown','bound','committed')""")
+    )
+    db.execute(
+        text("""UPDATE invitations SET state='revoked',revision=revision+1
+        WHERE state IN ('pending_delivery','sent') AND invitation_id IN
+        (SELECT invitation_id FROM invitation_outbox)""")
+    )
+
+
 def _invalidate_restored_sessions(reconcile_now, restored_admin_engine):
     try:
         with immediate_transaction(restored_admin_engine) as aconn:
@@ -1656,6 +1780,8 @@ def _invalidate_restored_sessions(reconcile_now, restored_admin_engine):
                     text("SELECT name FROM main.sqlite_master WHERE type = 'table'")
                 ).fetchall()
             }
+            if "provisioning_jobs" in existing_tables:
+                _fence_restored_provisioning(aconn, reconcile_now)
             if "login_handoffs" in existing_tables:
                 aconn.execute(
                     text(

@@ -1,0 +1,70 @@
+PR #1 — Automated Add Operator | Re-review 2026-12-16
+GitHub 891383ed...0949a4a1 (141 files). Local HEAD matches the published head.
+
+LOCAL DOCKER AVAILABILITY
+
+14. [P2] A sender crash leaves all assigned workspaces offline.
+application/deploy/hosted-mvp/local-test/compose.yaml:137–157
+application/deploy/hosted-mvp/local-test/assigned_gateway.py:76–78
+application/deploy/hosted-mvp/local-test/local_mail.py:125–132
+
+Every business request calls the local sender's private identity service to
+confirm active access. Unlike the gateway, controller and worker, local-sender
+has no restart policy. If the sender exits unexpectedly, even established
+sessions lose access to healthy operators until someone restarts the service.
+
+Set restart: unless-stopped for local-sender and check private socket readiness.
+Keep access closed during the outage. Test an unexpected sender exit after
+activating two children and verify automatic recovery for both without
+reprovisioning, reissuing invitations or manually restarting the sender.
+
+RESOLVED — 2026-12-16
+
+1. resolved — Projection timeouts defer the blocked invitation.
+application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:310–340
+
+2. resolved — Expired uncertain generations permit reviewed replacement.
+application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:74–94
+
+3. resolved — The local source supports lookup without binding on expiry.
+application/deploy/hosted-mvp/local-test/local_claim.py:64–69
+application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:265–277
+
+4. resolved — Pending submissions are scoped by deployment and principal.
+application/apps/web/src/admin/ReviewedOperator.tsx:22–30,99–100
+
+5. resolved — Local capacity refresh runs on startup, periodically and on request.
+application/deploy/hosted-mvp/local-test/admin_server.py:561–613
+
+6. resolved — Journal recovery handles a suppressed initial reservation.
+application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py:138–177
+
+7. resolved — A separate loop reconciles local claims without browser activity.
+application/deploy/hosted-mvp/local-test/local_mail.py:132–142
+application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:209–223
+
+8. resolved — Admin retry keys now track the action, revision and reason.
+application/apps/web/src/admin/ProvisionProgress.tsx:86–108
+
+9. resolved — Gateway replacement restores healthy completed assignments.
+application/deploy/hosted-mvp/local-test/provision_controller.py:33–62
+application/deploy/hosted-mvp/local-test/assignment_docker.py:178–193
+
+10. resolved — Assigned workspaces now receive the reviewed support contact.
+application/deploy/hosted-mvp/local-test/held_operator.py:78
+application/deploy/hosted-mvp/local-test/assigned_app.py:31–32,71
+
+11. resolved — Listener startup is independent of verification for individual routes.
+application/deploy/hosted-mvp/local-test/provision_controller.py:33–38,68–83
+application/deploy/hosted-mvp/local-test/assigned_gateway.py:124–126
+
+12. resolved — Verified initialization evidence permits in-flight route recovery.
+application/deploy/hosted-mvp/local-test/provision_controller.py:56–93
+application/deploy/hosted-mvp/local-test/assignment_docker.py:186–204,231–236
+
+13. resolved — The controller starts before the runbook tests HTTP denial.
+application/deploy/hosted-mvp/local-test/README.md:38–40
+
+Validation at 0949a4a1
+49 focused backend tests passed. Static Docker and UI review only.
+The parallel standards pass ended early due to workspace credit exhaustion.

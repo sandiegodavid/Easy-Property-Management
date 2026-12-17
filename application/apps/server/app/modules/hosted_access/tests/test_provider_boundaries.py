@@ -140,3 +140,51 @@ def test_status_cache_compares_each_proof_to_account_fence():
     with pytest.raises(ProviderUnavailable):
         cache.observe(identity(100002))
     assert cache.records[("realm", "uid")].checked_at == 100000
+
+
+@pytest.mark.parametrize("email_enabled", [False, True])
+def test_google_only_provider_rejects_email_before_network(tmp_path, email_enabled):
+    tmp_path.chmod(0o700)
+    value = setup()
+    realm = value.realm.model_dump() | {"operator_methods": ("google",)}
+    data = value.model_dump() | {"realm": realm}
+    with pytest.raises(ValueError):
+        type(value)(**data)
+    raw = json.dumps(
+        dict(
+            realm=realm,
+            origins=value.origins.model_dump(),
+            api_key="synthetic-provider-key",
+            google_enabled=True,
+            email_link_enabled=email_enabled,
+            totp_enabled=True,
+            provider_email_sends_per_day=0,
+        )
+    ).encode()
+    path = tmp_path / "provider.json"
+    path.write_bytes(raw)
+    path.chmod(0o600)
+    sealed = type(value)(
+        **(
+            data
+            | dict(
+                configuration_state="verified",
+                provider_config_sha256=sha256(raw).hexdigest(),
+                provider_sends_per_day=0,
+                deployment_sends_per_day=0,
+            )
+        )
+    )
+    if email_enabled:
+        with pytest.raises(ProviderUnavailable):
+            load_provider_configuration(path, sealed, component="central_identity")
+        return
+    rate = Mock()
+    provider = build_central_provider(
+        path, sealed, component="central_identity", bearer=lambda: "unused", rate_admission=rate
+    )
+    with pytest.raises(ProviderDenied):
+        provider.send_email_link("test@example.org")
+    with pytest.raises(ProviderDenied):
+        provider.complete_email_link("test@example.org", Mock(), remembered=False)
+    rate.reserve_email.assert_not_called()

@@ -185,6 +185,23 @@ def _make_admin_deployment(tmp_path: Path, *, corrupt_admin_db: bool) -> tuple[P
         admin_db.write_bytes(b"corrupted-not-sqlite")
     else:
         initialize_store(HostedStore.ADMIN, admin_db, application_directory=APPLICATION)
+        engine = create_sqlite_engine(admin_db)
+        try:
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO control_meta (id, deployment_id, public_base_domain, "
+                        "login_origin, registry_generation, created_at) "
+                        "VALUES (1, :deployment, :domain, :origin, 1, 1000)"
+                    ),
+                    {
+                        "deployment": DEPLOYMENT_ID,
+                        "domain": selected.origins.central.removeprefix("https://login."),
+                        "origin": selected.origins.central,
+                    },
+                )
+        finally:
+            engine.dispose()
     admin_db.chmod(0o600)
 
     admin_rec_db = private / "admin-recovery.sqlite"

@@ -998,6 +998,9 @@ def _run_qualification_core(run_ctx: _RunContext) -> dict:
                 application_directory=run_ctx.application_directory,
                 clock=lambda: run_ctx.now_ms + 1000,
                 dataset_path=run_ctx.dataset_path,
+                host_effect_hook=lambda stage, intent, _paths: (
+                    f"h04-qualification:{stage}:{intent.operator_id}"
+                ),
             ),
         )
 

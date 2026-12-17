@@ -106,14 +106,14 @@ sudo sysctl -w net.bridge.bridge-nf-call-iptables=1 net.bridge.bridge-nf-call-ip
 
 ---
 
-## 4. Native GCP Qualification Drivers (`epm-h02-host`)
+## 4. Native GCP qualification on an isolated candidate
 
-Always upload clean macOS-safe tarballs (`COPYFILE_DISABLE=1 tar --no-xattrs --exclude='._*'`), run with `/opt/epm/python/bin/python3` (3.14) or `/opt/epm/host-agent/bin/python`, remove `/tmp` staging directories, and stop `epm-h02-host` when idle during qualification.
+Always upload clean macOS-safe tarballs (`COPYFILE_DISABLE=1 tar --no-xattrs --exclude='._*'`), run with `/opt/epm/python/bin/python3` (3.14) or `/opt/epm/host-agent/bin/python`, remove `/tmp` staging directories, and verify the candidate instance ID and data UUID before each run. Keep `epm-h02-host` running. It serves Pilot 0 and must never be used for a disposable capacity trial.
 
 | Qualification Gate | Driver & Validation |
 | --- | --- |
 | **Host principals, retained disk & reboot** | `gcp/qualify_principals.py`, `gcp/qualify_host.py {before,after}`, `lab/qualify_reboot.py {before,after}` |
-| **Host capacity profile** | `EPM_RUN_CAPACITY_QUALIFICATION=1` · `gcp/measure_capacity.py` |
+| **Host capacity profile** | `EPM_RUN_CAPACITY_QUALIFICATION=1` and `EPM_CAPACITY_OPERATOR_IMAGE_ID=sha256:<64 lowercase hex digits>` · `gcp/measure_capacity.py` |
 | **Free + recovery reserve sizing (`ext4 prjquota`)** | `EPM_RUN_H05_SIZING_QUALIFICATION=1` · `gcp/qualify_h05_sizing.py --gcp <out> <operator_image> <tar_sha256> <h04_sizing.json>` |
 | **9-case `image_schema.json` (6 stores)** | `gcp/qualify_h06_image_schema.py <output.json>` (paired with zero-checkout `docker run` verification of `epm-pilot0-admin` & `epm-pilot0-operator`) |
 | **Live R2 + Cloud KMS + `SO_PEERCRED` proxy** | `gcp/qualify_h06_live_r2_kms.py --credentials-file <r2.json> --admin-key-ref ... --operator-key-ref ... --output <out.json>` (verifies cross-key denial, path-traversal denial, tamper rejection, and 0 remaining disposable R2 objects) |
@@ -121,6 +121,30 @@ Always upload clean macOS-safe tarballs (`COPYFILE_DISABLE=1 tar --no-xattrs --e
 | **Identity proof & validator** | `identity/qualify_identity_proof.py` + `python -m app.platform.hosted_proofs validate --spec <spec.json> --report <report.json>` |
 | **Observability & synthetic alerts** | `gcp/qualify_h06_observability.py <output.json>` |
 | **9-case `operations_economics.json`** | `gcp/qualify_h06_pilot0.py <output.json>` |
+
+### Isolated H07 service and capacity checks
+
+Use the [candidate inventory and measured pins](../design/mvp/h07-8-checkpoint.md#isolated-gcp-replacement). Keep ingress deny-only throughout. Do not provision live destinations, email, backup credentials or DNS records.
+
+1. On a fresh candidate verify OS Login, the mounted project-quota disk, the installed host agent, the signed-off local Linux AMD64 Operator image ID and the runtime profile. Install verified Caddy and cloudflared binaries under `/opt/epm/tools`. Stage only the dedicated candidate tunnel credential as root with mode 0600 via `publish_credential`. Never pass a tunnel secret as a command argument.
+2. On first installation only, use `EPM_H02_QUALIFICATION=1 /opt/epm/host-agent/bin/python -B gcp/install_services.py --isolated --domain h07.invalid --tunnel-id <candidate UUID>` from the uploaded deployment directory. This mode requires a fresh host inventory and never fetches provider secrets. If setup is interrupted, inspect retained state. Do not delete the inventory to retry.
+3. Verify network policy, ingress projection, gateway, egress, tunnel and guardian with systemd. Require the sole tunnel rule to be `http_status:403`. From the tunnel principal confirm HTTP 403 on loopback port 8080 with an unregistered Host. No Operator or Admin may be serving. Stop if the mount or shared services are missing.
+4. Provide a root-owned `/srv/epm/data/qualification` and a locked monotonic `qualification-projects` counter in its parent. The fresh trial starts at 2000001. Never reset an existing counter. Include the sandbox policy, `sandbox/qualification_inputs.py`, actor, runner, profile and observer in the verified qualification source manifest. Use the two capacity variables above with the host agent Python. Use the independently recorded Operator image ID, never a moving tag. Check the fixture layer prefix and retain the exact source bundle.
+5. Require empty and loaded cohorts of 2, 5 and 6, six successful containment and data-preservation fault results, bounded logs and verified stops. Use `capacity_profile.validate_document` with the original progress bytes and independent `expected_source`, `expected_policy` and `expected_operator_image_id`. Preserve the report and profile hashes. A measured candidate leaves admission disabled. A stopped test container can still hold quota commitments. Review retained allocations before reuse.
+
+#### Repeated six-Operator reliability check
+
+For a fresh run set `EPM_CAPACITY_RELIABILITY=1` alongside both capacity variables. This keeps the two- and five-actor checks, the headroom decision before each additional actor, and the six-actor baseline. It then runs three rounds of concurrent faults with loaded recovery after each, using the same six containers. Each recovery requires successful application requests and SQLite backup output for every actor. Check for `reliability: true` in the measurement, all 12 stages in order and a validated non-admitting profile. A standard single-fault profile cannot establish this result.
+
+If the host reserve trips, preserve `progress.json` and the runner output. Check `abort_reserve` for the resource, available bytes and threshold. Correlate the first Docker stop signal with kernel events and result timestamps in UTC. A fixture can finish writing while the daemon waits for it to exit. Post-abort files cannot qualify the interrupted stage. Verify containment and account for all retained projects before a new run. Keep the 1 GiB memory and 2 GiB per-disk abort thresholds unchanged.
+
+#### Sustained six-Operator load
+
+Use the same isolated candidate procedure and pinned image. Set `EPM_CAPACITY_SUSTAINED=1` and leave `EPM_CAPACITY_RELIABILITY` unset for one fault round after the sustained test. Enabling both adds three fault and recovery rounds after the sustained interval. Start with a fresh fixture allocation. Keep the protected services active and leave the pilot, credentials, DNS and mail settings alone.
+
+The six actors each run ten consecutive loaded windows of at least 60 seconds. Each iteration reads the property endpoint and updates and backs up the benchmark SQLite database. The validator requires at least 600 seconds of common elapsed time across the actors, positive request counts, finite positive p95 latency and backup output in every window. Require the `sustained` flag, the subsequent fault and loaded recovery stages, verified stops and the expected non-admitting profile. Check the final benchmark and backup copies for integrity and the acknowledged fault row after shutdown.
+
+Compare guest `MemAvailable` with the contemporaneous `nr_balloon_pages` count multiplied by page size, anonymous memory, cache and disk availability. Retain a separate timestamped sampler throughout ramp-up and shutdown because partial stages do not appear in the completed stage list. Never credit ballooned memory back toward the reserve. Report the lowest independent sample separately from the runner minimum. Use per-window latency summaries as such, without averaging percentiles into a global p95.
 
 ### Release browser checks
 

@@ -256,6 +256,22 @@ def test_manual_provision_synthetic_seed_pin_and_mismatch_rejection(env, tmp_pat
         seed_bundle=pinned_bundle,
     )
     good_op = service.execute(actor(), good_cmd).operation.operation_id
+    # Absent host_effect_hook fails closed and never fabricates a receipt.
+    provisioner_no_hook = ManualProvisioner(
+        admission,
+        ManualProvisionConfig(
+            paths_for=_paths_factory(tmp_path / "no-hook"),
+            application_directory=APPLICATION,
+            clock=env["clock"],
+            dataset_path=DATASET_PATH,
+            seeder_runner=fake_seeder,
+        ),
+    )
+    no_hook_res = provisioner_no_hook.provision(good_op)
+    assert no_hook_res.state == "needs_attention"
+    assert no_hook_res.error_code == "missing_host_effect_hook"
+    seeded_markers.clear()
+
     provisioner_good = ManualProvisioner(
         admission,
         ManualProvisionConfig(
@@ -264,10 +280,12 @@ def test_manual_provision_synthetic_seed_pin_and_mismatch_rejection(env, tmp_pat
             clock=env["clock"],
             dataset_path=DATASET_PATH,
             seeder_runner=fake_seeder,
+            host_effect_hook=lambda stage, _intent, _paths: f"verified-host-receipt:{stage}",
         ),
     )
     good_res = provisioner_good.provision(good_op)
     assert good_res.state == "succeeded"
+    assert good_res.observation_ref == "verified-host-receipt:start_container"
     assert len(seeded_markers) == 1
     assert good_res.observed_usage_bytes is not None
     assert good_res.observed_usage_bytes > 0

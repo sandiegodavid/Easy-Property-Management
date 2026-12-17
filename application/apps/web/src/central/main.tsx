@@ -45,6 +45,7 @@ const invitationCapability = (() => {
 })();
 
 interface Outcome {
+  claim?: { state?: string };
   state: string;
   continueUrl?: string;
   handoffAttempt?: string;
@@ -53,10 +54,19 @@ interface Outcome {
   targetOrigin?: string;
 }
 interface Start {
+  targetOrigin?: string;
   attemptId: string;
   firebase: FirebaseOptions;
   supportContact?: string;
 }
+class CentralAuthError extends Error {
+  readonly kind: "account_mismatch" | "unavailable";
+  constructor(kind: "account_mismatch" | "unavailable", message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
 async function request<T>(path: string, body?: object): Promise<T> {
   const response = await fetch(path, {
     method: body ? "POST" : "GET",
@@ -69,9 +79,15 @@ async function request<T>(path: string, body?: object): Promise<T> {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (response.status >= 500)
-    throw new Error("Sign-in is temporarily unavailable. Try again in a moment.");
+    throw new CentralAuthError(
+      "unavailable",
+      "Sign-in is temporarily unavailable. Try again in a moment.",
+    );
   if (!response.ok)
-    throw new Error("Sign-in could not be completed. Start again from your workspace.");
+    throw new CentralAuthError(
+      "account_mismatch",
+      "Sign-in could not be completed. Start again from your workspace.",
+    );
   return (await response.json()) as T;
 }
 function Login() {
@@ -79,6 +95,10 @@ function Login() {
   const [email, setEmail] = useState("");
   const [remembered, setRemembered] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [authError, setAuthError] = useState<"idle" | "account_mismatch" | "claim_check_failed">(
+    "idle",
+  );
+  const [retryWorkspace, setRetryWorkspace] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [result, setResult] = useState<Outcome | null>(null);
   const [emailSent, setEmailSent] = useState(false);
@@ -94,6 +114,7 @@ function Login() {
   const resolver = useRef<MultiFactorResolver | null>(null);
   const capability = useRef(emailCompletion);
   const invitation = useRef(invitationCapability);
+  const workspace = useRef<string | undefined>(undefined);
   const codeInput = useRef<HTMLInputElement>(null);
   const transfer = useRef<HTMLFormElement>(null);
   const transferred = useRef<Outcome | null>(null);
@@ -148,6 +169,7 @@ function Login() {
   async function google() {
     if (!flow && !recentMode) return;
     setBusy(true);
+    setAuthError("idle");
     setMessage("Connecting to Google…");
     try {
       const startUrl = recentMode
@@ -155,6 +177,7 @@ function Login() {
         : `/auth/start?flow=${encodeURIComponent(flow ?? "")}&method=google${source ? `&source=${encodeURIComponent(source)}` : ""}`;
       const start = await request<Start>(startUrl);
       attempt.current = start.attemptId;
+      workspace.current = start.targetOrigin;
       if (start.supportContact) setSupport(start.supportContact);
       auth.current ??= initializeAuth(initializeApp(start.firebase), {
         persistence: inMemoryPersistence,
@@ -190,6 +213,11 @@ function Login() {
         queueMicrotask(() => codeInput.current?.focus());
       }
     } catch (error) {
+      setAuthError(
+        error instanceof CentralAuthError && error.kind === "account_mismatch"
+          ? "account_mismatch"
+          : "idle",
+      );
       setMessage(error instanceof Error ? error.message : "Sign-in is unavailable.");
     } finally {
       setBusy(false);
@@ -216,6 +244,7 @@ function Login() {
               }
             : {}),
         });
+        attempt.current = capability.current.attempt;
         invitation.current = null;
         capability.current.code = null;
         capability.current.attempt = null;
@@ -238,14 +267,39 @@ function Login() {
         );
       }
     } catch (error) {
+      setAuthError(
+        error instanceof CentralAuthError && error.kind === "account_mismatch"
+          ? "account_mismatch"
+          : "idle",
+      );
       setMessage(error instanceof Error ? error.message : "Sign-in is unavailable.");
     } finally {
       setBusy(false);
     }
   }
 
+  async function checkClaim() {
+    setBusy(true);
+    try {
+      setResult(await request<Outcome>("/auth/complete", { checkClaim: attempt.current }));
+      setAuthError("idle");
+      setRetryWorkspace(null);
+    } catch {
+      setResult(null);
+      setAuthError("claim_check_failed");
+      setRetryWorkspace(workspace.current || null);
+      setMessage("Sign in again using the same account to check your access.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const waiting = result?.claim?.state === "claim_needs_checking";
   let status = message;
   if (result?.handoffAttempt || result?.continueUrl) status = "Opening your workspace…";
+  else if (waiting)
+    status = "We’re confirming your access. You can check again without starting over.";
+  else if (result?.claim?.state === "claim_unavailable")
+    status = "This invitation needs review. Contact support before trying again.";
   else if (result?.state === "unknown")
     status = "Sign-in could not be confirmed. Start again from your workspace.";
   else if (result) status = "Your identity was verified. Workspace access is not ready yet.";
@@ -257,6 +311,11 @@ function Login() {
       <p role="status">{status}</p>
       {result ? (
         <>
+          {waiting && (
+            <button type="button" disabled={busy} onClick={() => void checkClaim()}>
+              Check again
+            </button>
+          )}
           {result.continueUrl && <a href={result.continueUrl}>Continue to your workspace</a>}
           {result.handoffAttempt && (
             <form action="/auth/complete" method="post" ref={transfer}>
@@ -265,6 +324,20 @@ function Login() {
             </form>
           )}
         </>
+      ) : authError === "claim_check_failed" ? (
+        retryWorkspace ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              window.location.replace(retryWorkspace + "/auth/start");
+            }}
+          >
+            Sign in again
+          </button>
+        ) : (
+          <p>Open Sign in from your workspace to check your access.</p>
+        )
       ) : !flow && !emailMode && !recentMode ? (
         <p>Open Sign in from your workspace or follow the link in your invitation.</p>
       ) : (
@@ -280,7 +353,7 @@ function Login() {
                   void google();
                 }}
               >
-                Continue with Google
+                {authError === "account_mismatch" ? "Switch account" : "Continue with Google"}
               </button>
             </>
           )}

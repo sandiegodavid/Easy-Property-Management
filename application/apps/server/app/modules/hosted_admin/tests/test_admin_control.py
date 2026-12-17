@@ -2,6 +2,16 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from app.modules.hosted_admin.infrastructure.reviewed_admission import Admission
+from app.modules.hosted_admin.infrastructure.automation import (
+    Qualification,
+    Profile,
+    Deployment,
+    InstalledRelease,
+)
+from app.modules.hosted_admin.application.errors import AdminControlError
 from pathlib import Path
 from uuid import uuid4
 
@@ -35,6 +45,7 @@ from app.modules.hosted_admin.infrastructure.admin_control import (
     SourceObservationReading,
 )
 from app.modules.hosted_admin.infrastructure.capacity_store import (
+    load_capacity_state,
     record_capacity_snapshot,
     register_capacity_profile,
 )
@@ -165,7 +176,11 @@ class Clock:
 
 
 @pytest.fixture
-def env(tmp_path):
+def env(tmp_path, request):
+    domain = getattr(request, "param", "epmdemo.invalid")
+    operator_slots = HOST_SLOTS
+    if isinstance(domain, tuple):
+        domain, operator_slots = domain
     private = tmp_path.resolve() / "private"
     private.mkdir(mode=0o700)
     db_path = private / "admin.sqlite"
@@ -180,8 +195,8 @@ def env(tmp_path):
             connection,
             DeploymentMetadata(
                 deployment_id=DEPLOYMENT_ID,
-                public_base_domain="epmdemo.invalid",
-                login_origin="https://login.epmdemo.invalid",
+                public_base_domain=domain,
+                login_origin=f"https://login.{domain}",
                 registry_generation=1,
                 created_at=100,
             ),
@@ -222,7 +237,7 @@ def env(tmp_path):
         profile = capacity_profile()
         budget = free_budget()
         register_capacity_profile(connection, profile, budget, created_at=100)
-        total, available, shared_observed = host_resources(operator_slots=HOST_SLOTS)
+        total, available, shared_observed = host_resources(operator_slots=operator_slots)
         record_capacity_snapshot(
             connection,
             CapacitySnapshot(
@@ -675,3 +690,271 @@ def test_refresh_source_updates_projection_or_marks_unavailable(env):
     assert detail2.operator.usage.data is None
     assert detail2.operator.usage.freshness is not None
     assert detail2.operator.usage.freshness.state == FreshnessState.UNAVAILABLE
+
+
+def _automatic(env, profile):
+    service = env["service"]
+    service.provisioning = Deployment(profile=profile, deployment_id=DEPLOYMENT_ID)
+    service.qualification = Qualification(
+        deployment=service.provisioning,
+        host_id=DEPLOYMENT_ID,
+        valid_until=NOW + 2_000_000,
+        revision=1,
+        route_slots=1,
+        worker_verified=True,
+        recovery_verified=True,
+        delivery_verified=True,
+        routes_verified=True,
+        rollout_verified=True,
+        eligible_emails=("oak@example.invalid", "ash@example.invalid"),
+        releases=(InstalledRelease(release_id=RELEASE_ID, digest="d" * 64),),
+    )
+    return Admission(service, actor())
+
+
+def _draft(name="oak"):
+    return dict(
+        operationId=str(uuid4()),
+        idempotencyKey=str(uuid4()),
+        displayName=name,
+        slug=name,
+        email=f"{name}@example.invalid",
+        supportContact="help@example.invalid",
+        initialData="empty",
+        releaseId=RELEASE_ID,
+    )
+
+
+def _authorize(admission, draft):
+    return draft | dict(
+        reviewRef=admission.preview(draft)["reviewRef"],
+        automaticInvite=True,
+        localConfirmation=admission.scope.profile is Profile.LOCAL,
+    )
+
+
+@pytest.mark.parametrize("env", ["epm.local", "stedana.com"], indirect=True)
+def test_reviewed_admission(env):
+    with env["engine"].connect() as db:
+        domain = db.scalar(text("SELECT public_base_domain FROM control_meta"))
+    admission = _automatic(env, Profile.LOCAL if domain == "epm.local" else Profile.HOSTED)
+    draft = _draft()
+    with pytest.raises(AdminControlError, match="Sample portfolio"):
+        admission.preview(draft | dict(initialData="synthetic"))
+    body = _authorize(admission, draft)
+    assert _authorize(admission, draft) == body
+    with env["engine"].connect() as db:
+        assert not db.scalar(text("SELECT count(*) FROM operators"))
+    with pytest.raises(AdminConflictError):
+        admission.create(body | dict(displayName="Changed"))
+    outcome = admission.create(body)
+    assert outcome["state"] == "pending"
+    env["clock"].value += 910_000
+    fresh = Admission(env["service"], actor(mfa_verified_at=env["clock"].value))
+    assert fresh.create(body) == outcome
+    assert fresh.resolve({k: draft[k] for k in ("operationId", "idempotencyKey")}) == outcome
+    with env["engine"].connect() as db:
+        for table in (
+            "capacity_commitments",
+            "operators",
+            "operations",
+            "provisioning_jobs",
+            "operation_events",
+        ):
+            assert db.scalar(text(f"SELECT count(*) FROM {table}")) == 1
+        assert not db.scalar(text("SELECT count(*) FROM invitations"))
+
+
+@pytest.mark.parametrize("env", ["epm.local"], indirect=True)
+def test_close_prevents_delayed_create(env):
+    admission = _automatic(env, Profile.LOCAL)
+    draft = _draft()
+    body = _authorize(admission, draft)
+    pair = {k: draft[k] for k in ("operationId", "idempotencyKey")}
+    for _ in range(2):
+        assert admission.resolve(pair) == {"state": "closed"}
+    with pytest.raises(AdminConflictError):
+        admission.create(body)
+
+
+@pytest.mark.parametrize("env", ["epm.local"], indirect=True)
+def test_last_slot(env):
+    admission = _automatic(env, Profile.LOCAL)
+    submissions = [_authorize(admission, _draft(name)) for name in ("oak", "ash")]
+    barrier = Barrier(2)
+
+    def submit(body):
+        barrier.wait()
+        try:
+            return Admission(env["service"], actor()).create(body)["state"]
+        except AdminConflictError:
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(submit, submissions)) == ["conflict", "pending"]
+
+
+@pytest.mark.parametrize("env", ["epm.local"], indirect=True)
+def test_review_refresh_rollback_and_retry(env, monkeypatch):
+    admission = _automatic(env, Profile.LOCAL)
+    body = _authorize(admission, _draft())
+    with immediate_transaction(env["engine"]) as db:
+        state = load_capacity_state(db)
+        record_capacity_snapshot(
+            db, state.snapshot.model_copy(update={"revision": 2, "observed_at": NOW})
+        )
+    original = admission._queue
+
+    def fail_after_job(*args):
+        original(*args)
+        raise RuntimeError("dispatch intent fault")
+
+    monkeypatch.setattr(admission, "_queue", fail_after_job)
+    with pytest.raises(RuntimeError, match="dispatch intent fault"):
+        admission.create(body)
+    with env["engine"].connect() as db:
+        for table in (
+            "operators",
+            "capacity_commitments",
+            "operations",
+            "provisioning_jobs",
+            "component_deployments",
+            "operation_events",
+        ):
+            assert db.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+        assert db.scalar(text("SELECT state FROM admission_attempts")) == "open"
+    monkeypatch.setattr(admission, "_queue", original)
+    assert admission.create(body)["state"] == "pending"
+
+
+@pytest.mark.parametrize("env", ["epm.local"], indirect=True)
+def test_stale_review_and_eligibility(env):
+    admission = _automatic(env, Profile.LOCAL)
+    body = _authorize(admission, _draft())
+    service = env["service"]
+    with pytest.raises(AdminDeniedError):
+        Admission(service, actor(mfa_verified_at=NOW - 901_000)).create(body)
+    service.qualification = service.qualification.model_copy(
+        update={"eligible_emails": ("ash@example.invalid",)}
+    )
+    with pytest.raises(AdminControlError, match="eligible"):
+        Admission(service, actor()).create(body)
+    env["clock"].value += 901_000
+    with pytest.raises(AdminConflictError):
+        Admission(service, actor(mfa_verified_at=env["clock"].value)).create(body)
+
+
+@pytest.mark.parametrize("env", ["epm.local"], indirect=True)
+def test_review_authority_and_refresh(env):
+    admission = _automatic(env, Profile.LOCAL)
+    body = _authorize(admission, _draft())
+    with pytest.raises(AdminControlError, match="Confirm"):
+        admission.create(body | dict(localConfirmation=False))
+    with pytest.raises(AdminDeniedError):
+        Admission(env["service"], actor(principal_id=str(uuid4()))).create(body)
+    env["clock"].value += 300_000
+    with pytest.raises(AdminUnavailableError, match="expired"):
+        admission.create(body)
+    admission.refresh({})
+    with immediate_transaction(env["engine"]) as db:
+        state = load_capacity_state(db)
+        record_capacity_snapshot(
+            db, state.snapshot.model_copy(update={"revision": 2, "observed_at": env["clock"].value})
+        )
+        assert db.scalar(text("SELECT count(*) FROM capacity_refresh_requests")) == 0
+    assert admission.create(body)["state"] == "pending"
+
+
+@pytest.mark.parametrize("env", [("epmdemo.invalid", 100)], indirect=True)
+def test_directory_scale(env):
+    from time import perf_counter_ns
+
+    service = env["service"]
+    counts = []
+    query = ObservationQuery(deployment_id=DEPLOYMENT_ID, scope=DeploymentScope(), limit=20)
+
+    def measure(_conn, _cursor, statement, *_args):
+        if statement.strip().upper() != "BEGIN":
+            statements.append(statement)
+
+    for idx in range(1, 101):
+        env["clock"].value = NOW + idx * 10
+        principal = actor(mfa_verified_at=env["clock"].value - 1000)
+        service.execute(
+            principal,
+            make_create_command(
+                env["policy_id"],
+                slug=f"site-{idx}",
+                email=f"site{idx}@example.invalid",
+                display_name=f"Site {idx}",
+                expected_revision=idx,
+                idempotency_key=f"create-site-{idx}",
+            ),
+        )
+        if idx not in (1, 10, 100):
+            continue
+        statements = []
+        event.listen(env["engine"], "before_cursor_execute", measure)
+        try:
+            start = perf_counter_ns()
+            page = service.list_operators(principal, query, AdminFilters()).directory.data
+            elapsed = perf_counter_ns() - start
+        finally:
+            event.remove(env["engine"], "before_cursor_execute", measure)
+        assert page.matching_total == idx and len(page.items) == min(idx, query.limit)
+        counts.append(len(statements))
+        print(f"operators={idx} queries={len(statements)} elapsed_ms={elapsed / 1e6:.3f}")
+    assert len(set(counts)) == 1 and counts[0] <= MAX_LIST_QUERIES
+
+
+@pytest.mark.parametrize("env", ["epm.local"], indirect=True)
+def test_legacy_provisioning_is_inert_across_startup(env):
+    from app.modules.hosted_admin.infrastructure.automation import (
+        check_startup,
+        prerequisites,
+        SetupChecks,
+    )
+    from app.modules.hosted_admin.infrastructure.provision_worker import Host, Worker
+    from app.modules.hosted_admin.tests.test_provision_worker import Adapter
+
+    for idx, state in enumerate(OperationState, 1):
+        command = make_create_command(
+            env["policy_id"],
+            slug=f"legacy-{idx}",
+            email=f"legacy{idx}@example.invalid",
+            expected_revision=idx,
+            idempotency_key=f"legacy-{idx}",
+        )
+        env["service"].execute(actor(), command)
+        with env["engine"].begin() as db:
+            db.execute(
+                text(
+                    "UPDATE operations SET kind='provision',state=:state, "
+                    "result_json=CASE WHEN :state='succeeded' THEN '{}' END, "
+                    "error_code=CASE WHEN :state IN ('failed','needs_attention') THEN 'legacy' END "
+                    "WHERE operation_id=:id"
+                ),
+                dict(state=state.value, id=command.operation_id),
+            )
+    scope = _automatic(env, Profile.LOCAL).scope
+    for _ in range(2):
+        with env["engine"].connect() as db:
+            check_startup(db, scope)
+            meta = db.execute(text("SELECT * FROM control_meta")).mappings().one()
+            status = prerequisites(
+                db,
+                scope,
+                meta=meta,
+                defaults=SetupChecks(installed=True, qualified=True),
+                capacity="available",
+            )
+            assert status["legacyOperations"] == len(OperationState)
+            assert any("legacy" in block for block in status["blockers"])
+        worker = Worker(env["engine"], Host(scope, DEPLOYMENT_ID), Adapter(scope), env["clock"])
+        assert not worker.once()
+        with env["engine"].connect() as db:
+            assert db.scalar(text("SELECT count(*) FROM capacity_commitments")) == len(
+                OperationState
+            )
+            assert db.scalar(text("SELECT count(*) FROM invitations")) == 0
+            assert set(db.scalars(text("SELECT state FROM operations"))) == set(OperationState)

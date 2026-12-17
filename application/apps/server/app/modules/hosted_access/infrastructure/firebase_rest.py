@@ -237,6 +237,8 @@ class FirebaseRest:
         )
 
     def complete_email_link(self, email, code: SecretStr, *, remembered):
+        if "email_link" not in self.setup.realm.operator_methods:
+            raise ProviderDenied()
         # H03.5 must reserve the realm-qualified code/browser attempt before this call.
         email_key(self.setup.realm.alias, email)
         if not 1 <= len(code.get_secret_value()) <= 2048:
@@ -259,6 +261,8 @@ class FirebaseRest:
         return self.create_session_cookie(SecretStr(token), identity, remembered=remembered)
 
     def send_email_link(self, email, *, network=None, operation=None, attempt_id=None):
+        if "email_link" not in self.setup.realm.operator_methods:
+            raise ProviderDenied()
         normalized = email_key(self.setup.realm.alias, email)
         continuation = self.setup.origins.email_callback
         if attempt_id is not None:

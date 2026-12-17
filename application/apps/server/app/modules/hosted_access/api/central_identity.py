@@ -228,9 +228,29 @@ def _register_start(app, service, page, session_authority, origin_resolver):
             method=method,
             origin_id=_identifier(source) if source is not None else None,
         )
-        response = JSONResponse({"attemptId": attempt, **page.web_config})
+        config = {"attemptId": attempt, **page.web_config}
+        if source and origin_resolver:
+            config["targetOrigin"] = origin_resolver(_identifier(source)).target_origin
+        response = JSONResponse(config)
         _set_cookie(response, _COOKIES.central_challenge, challenge, 900)
         return response
+
+
+def _check_claim(service, request, attempt):
+    invitations = service.invitations
+    if not invitations or not invitations.automatic:
+        raise ProviderDenied()
+    with service.engine.connect() as db:
+        service.attempts.attempt(db, attempt, _observed_cookie(request))
+    proof = invitations.managed_proof(
+        attempt, SecretStr(_observed_cookie(request, _COOKIES.central))
+    )
+    if proof is None:
+        raise ProviderDenied()
+    result = invitations.automatic.start(proof)
+    if "state" in result:
+        return {"claim": result}
+    return {"state": "verified", "handoffAttempt": attempt}
 
 
 def _register_completion(app, service, handoffs, session_authority, origin_resolver):
@@ -250,37 +270,14 @@ def _register_completion(app, service, handoffs, session_authority, origin_resol
                 SecretStr(_observed_cookie(request, _COOKIES.central)),
             )
             return _destination_form(request, handoff)
-        value = Completion.model_validate(await _body(request))
+        body = await _body(request)
+        if _claim_check(body):
+            return await run_in_threadpool(
+                _check_claim, service, request, _identifier(body["checkClaim"])
+            )
+        value = Completion.model_validate(body)
         if value.recentChallenge is not None:
-            if (
-                value.token is None
-                or value.code is not None
-                or value.email is not None
-                or value.source is None
-                or value.invitationId is not None
-                or value.invitationToken is not None
-            ):
-                raise ProviderDenied()
-            if session_authority is None or origin_resolver is None:
-                raise ProviderUnavailable()
-            browser = _observed_cookie(request)
-            challenge_id = _identifier(value.recentChallenge)
-            binding = origin_resolver(_identifier(value.source))
-            grant = await run_in_threadpool(
-                session_authority.complete_recent,
-                binding,
-                _identifier(value.attemptId),
-                browser,
-                value.token,
-            )
-            return JSONResponse(
-                {
-                    "state": "recent_verified",
-                    "grant": grant.get_secret_value(),
-                    "challengeId": challenge_id,
-                    "targetOrigin": binding.target_origin,
-                }
-            )
+            return await _complete_recent(request, value, session_authority, origin_resolver)
         if (
             value.token is None
             or value.code is not None
@@ -456,6 +453,25 @@ def _destination_form(request, handoff):
 
 
 async def _claim_invitation(service, value, result):
+    if (
+        isinstance(result, CentralCompletion)
+        and result.operator_id
+        and value.invitationId is None
+        and service.invitations
+        and service.invitations.automatic
+        and "claim" not in result.result
+    ):
+        proof = await run_in_threadpool(
+            service.invitations.managed_proof,
+            _identifier(value.attemptId),
+            result.cookie,
+            pending_only=True,
+        )
+        if proof:
+            resumed = await run_in_threadpool(service.invitations.automatic.start, proof)
+            return CentralCompletion(
+                {**result.result, "claim": resumed}, result.cookie, operator_id=result.operator_id
+            )
     if value.invitationId is not None and isinstance(result, CentralCompletion):
         if service.invitations is None:
             raise ProviderUnavailable()
@@ -534,3 +550,39 @@ def _register_email_request(app, page, service):
         response = JSONResponse({"state": "sent", "attemptId": attempt})
         _set_cookie(response, _COOKIES.central_challenge, challenge, 900)
         return response
+
+
+def _claim_check(body):
+    return isinstance(body, dict) and set(body) == {"checkClaim"}
+
+
+async def _complete_recent(request, value, session_authority, origin_resolver):
+    if (
+        value.token is None
+        or value.code is not None
+        or value.email is not None
+        or value.source is None
+        or value.invitationId is not None
+        or value.invitationToken is not None
+    ):
+        raise ProviderDenied()
+    if session_authority is None or origin_resolver is None:
+        raise ProviderUnavailable()
+    browser = _observed_cookie(request)
+    challenge_id = _identifier(value.recentChallenge)
+    binding = origin_resolver(_identifier(value.source))
+    grant = await run_in_threadpool(
+        session_authority.complete_recent,
+        binding,
+        _identifier(value.attemptId),
+        browser,
+        value.token,
+    )
+    return JSONResponse(
+        {
+            "state": "recent_verified",
+            "grant": grant.get_secret_value(),
+            "challengeId": challenge_id,
+            "targetOrigin": binding.target_origin,
+        }
+    )

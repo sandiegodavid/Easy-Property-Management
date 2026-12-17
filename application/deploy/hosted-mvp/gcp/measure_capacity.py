@@ -5,8 +5,9 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import pwd
 import platform
+import pwd
+import re
 import shutil
 import subprocess
 import sys
@@ -14,9 +15,7 @@ import time
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sandbox"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lab"))
-from qualify_reboot import verify_source
-from qualify_runtime import command
+from qualification_inputs import command, verify_source
 from app.modules.host_agent.application.capacity import (
     Resources,
     OperatorBudget,
@@ -31,17 +30,13 @@ from app.modules.host_agent.infrastructure.container_policy import (
     policy_hash,
 )
 from capacity_observer import shared_services, project_ledger, resource_snapshot
-from capacity_profile import candidate_document
+from capacity_profile import SUSTAINED_SECONDS, candidate_document
 from app.modules.host_agent.infrastructure.docker_engine import DockerEngine
 from app.modules.host_agent.infrastructure.private_storage import PrivateStorage
 from app.modules.host_agent.infrastructure.quota_targets import QuotaTargets
 
 MIB = 1024 * 1024
 GIB = 1024 * MIB
-BASE = (
-    "us-west1-docker.pkg.dev/project-47b72bb7-ba90-42c9-910/epm-h02-candidates/"
-    "operator@sha256:6c264a90ff2f9a64e1d66b8e5b1405680d517210b4e3d1c586816603c486c995"
-)
 DATA = Path("/srv/epm/data")
 POPULATION = 6
 STARTUP_SECONDS = 120
@@ -51,6 +46,15 @@ def call(*args):
     return subprocess.run(
         [str(v) for v in args], check=True, capture_output=True, text=True, timeout=180
     ).stdout
+
+
+def pinned_operator_image(image_id):
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+        raise ValueError("Specify the full local Operator image ID")
+    image = json.loads(call("docker", "image", "inspect", image_id))[0]
+    if (image["Id"], image["Os"], image["Architecture"]) != (image_id, "linux", "amd64"):
+        raise ValueError("Unexpected Operator image identity or platform")
+    return image
 
 
 def filesystem(path):
@@ -63,27 +67,58 @@ def filesystem(path):
     )
 
 
+def balloon_counters():
+    try:
+        counters = read_pairs(Path("/proc/vmstat"))
+    except OSError, ValueError, IndexError:
+        return None
+    if "nr_balloon_pages" not in counters:
+        return None
+    return dict(
+        bytes=counters["nr_balloon_pages"] * os.sysconf("SC_PAGE_SIZE"),
+        inflated_pages=counters.get("balloon_inflate"),
+        deflated_pages=counters.get("balloon_deflate"),
+    )
+
+
 def memory():
     values = {
         line.split(":")[0]: int(line.split()[1]) * 1024
         for line in Path("/proc/meminfo").read_text().splitlines()
-        if line.startswith(("MemTotal:", "MemAvailable:"))
+        if line.startswith(("MemTotal:", "MemAvailable:", "AnonPages:", "Cached:", "Slab:"))
     }
+    values["balloon"] = balloon_counters()
     return values
+
+
+class ReserveAbort(RuntimeError):
+    """Keep the failed host sample even when the current stage cannot finish."""
+
+    def __init__(self, label, available, minimum):
+        self.observation = dict(resource=label, available_bytes=available, minimum_bytes=minimum)
+        super().__init__(
+            f"Host abort reserve reached for {label}: {available} available bytes, "
+            f"{minimum} required. Retain fixture and stop its containers."
+        )
 
 
 def host():
     value = memory()
-    if (
-        value["MemAvailable"] < GIB
-        or filesystem(DATA)["available_bytes"] < 2 * GIB
-        or filesystem(Path("/"))["available_bytes"] < 2 * GIB
+    data = filesystem(DATA)
+    boot = filesystem(Path("/"))
+    for label, available, minimum in (
+        ("memory", value["MemAvailable"], GIB),
+        ("data", data["available_bytes"], 2 * GIB),
+        ("boot", boot["available_bytes"], 2 * GIB),
     ):
-        raise RuntimeError("Host abort reserve reached; retain fixture and stop its containers")
+        if available < minimum:
+            abort = ReserveAbort(label, available, minimum)
+            abort.observation.update(memory=value, data=data, boot=boot)
+            raise abort
     return dict(
         memory=value,
-        data=filesystem(DATA),
-        boot=filesystem(Path("/")),
+        data=data,
+        boot=boot,
         pressure={
             name: Path(f"/proc/pressure/{name}").read_text() for name in ("cpu", "memory", "io")
         },
@@ -191,7 +226,7 @@ class Measurement:
             architecture="amd64",
             apparmor_sha256=sha256(policy.read_bytes()).hexdigest(),
             memory_bytes=768 * MIB,
-            cpu_millicores=250,
+            cpu_millicores=500,
             pids=64,
             file_descriptors=512,
             log_bytes=2 * MIB,
@@ -228,16 +263,26 @@ class Measurement:
             os.fsync(record.fileno())
 
     def build_image(self):
+        base = pinned_operator_image(os.environ.get("EPM_CAPACITY_OPERATOR_IMAGE_ID", ""))
+        self.record["operator_image_id"] = base["Id"]
+        base_tag = "epm-capacity-base:" + self.root.name
         context = self.root / "image"
         context.mkdir()
         shutil.copyfile(Path(__file__).with_name("capacity_actor.py"), context / "actor.py")
         (context / "Dockerfile").write_text(
-            f"FROM {BASE}\nCOPY actor.py /capacity_actor.py\nHEALTHCHECK NONE\n"
+            f"FROM {base_tag}\nCOPY actor.py /capacity_actor.py\nHEALTHCHECK NONE\n"
             'ENTRYPOINT ["/opt/epm/venv/bin/python","-B","/capacity_actor.py"]\nCMD []\n'
         )
-        tag = "epm-h02-capacity:" + self.root.name
-        call("docker", "build", "--network=none", "-t", tag, context)
-        return json.loads(call("docker", "image", "inspect", tag))[0]["Id"].removeprefix("sha256:")
+        tag = "epm-capacity:" + self.root.name
+        call("docker", "tag", base["Id"], base_tag)
+        try:
+            call("docker", "build", "--network=none", "-t", tag, context)
+        finally:
+            call("docker", "image", "rm", base_tag)
+        image = json.loads(call("docker", "image", "inspect", tag))[0]
+        if image["RootFS"]["Layers"][:-1] != base["RootFS"]["Layers"]:
+            raise ValueError("Capacity fixture layers differ from the pinned Operator base")
+        return image["Id"].removeprefix("sha256:")
 
     def add(self):
         index = len(self.rows)
@@ -288,16 +333,17 @@ class Measurement:
 
     def phase(self, kind):
         sequence = len(self.record["stages"]) + 1
+        duration = SUSTAINED_SECONDS if kind == "sustained" else 10
         stage = dict(kind=kind, population=len(self.rows), host=[], runtimes=[], results=[])
         for owner, _ in self.rows:
             scratch = self.storage.projects(owner)[2].binding.directory
             temporary = scratch / "next.json"
             temporary.write_text(
-                json.dumps(dict(sequence=sequence, kind=kind, duration_seconds=10))
+                json.dumps(dict(sequence=sequence, kind=kind, duration_seconds=duration))
             )
             temporary.chmod(0o644)
             temporary.replace(scratch / "command.json")
-        deadline = time.monotonic() + (300 if kind == "fault" else 180)
+        deadline = time.monotonic() + (300 if kind == "fault" else 170 + duration)
         while True:
             stage["host"].append(host())
             stage["runtimes"].append(
@@ -423,7 +469,18 @@ class Measurement:
                 self.add()
             self.phase("empty")
             self.phase("loaded")
-        self.phase("fault")
+        if os.environ.get("EPM_CAPACITY_SUSTAINED") == "1":
+            self.record["sustained"] = True
+            self.phase("sustained")
+        if os.environ.get("EPM_CAPACITY_RELIABILITY") == "1":
+            self.record["reliability"] = True
+            for _ in range(3):
+                self.phase("fault")
+                self.phase("loaded")
+        else:
+            self.phase("fault")
+            if self.record.get("sustained"):
+                self.phase("loaded")
         self.record["log_bounds"] = [self.verify_logs(identity) for _, identity in self.rows]
         self.record["status"] = "measured_candidate_pass"
 
@@ -460,6 +517,8 @@ class Measurement:
         except BaseException as original:
             self.record["status"] = "failed"
             self.record["error_type"] = type(original).__name__
+            if isinstance(original, ReserveAbort):
+                self.record["abort_reserve"] = original.observation
             try:
                 self.contain()
             except Exception as cleanup:

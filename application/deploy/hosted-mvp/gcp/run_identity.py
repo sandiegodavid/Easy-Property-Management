@@ -21,7 +21,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import NameOID
-from app.modules.host_agent.application.auth_routes import ADMIN_H05_ROUTES, SharedIdentityManifest
+from app.modules.host_agent.application.auth_routes import ADMIN_H07_ROUTES, SharedIdentityManifest
 from app.modules.host_agent.infrastructure.auth_registration import (
     AuthRegistration,
     SharedRegistration,
@@ -422,6 +422,25 @@ def refresh_while_running(runtime, processes, container, control):
                 interval = 15
 
 
+def _stage_candidate_onboarding(stage: Path, control: Path, admin_cfg: dict[str, object]) -> None:
+    for extra, key in (
+        ("qualification.json", "qualification_file"),
+        ("sender-public", "sender_public_key_file"),
+    ):
+        staged = stage / extra
+        if staged.is_file():
+            write(control / extra, staged.read_bytes(), CENTRAL)
+            admin_cfg[key] = f"/control/{extra}"
+    if "qualification_file" in admin_cfg:
+        central_host = (
+            json.loads((stage / "setup.json").read_bytes())["origins"]["central"]
+            .removeprefix("https://")
+            .removeprefix("login.")
+        )
+        if central_host != "stedana.com":
+            admin_cfg["public_base_domain"] = central_host
+
+
 def _prepare_control_dir(stage, control, deployment, assets, target):
     origins = json.loads((stage / "setup.json").read_bytes())["origins"]
     control.mkdir(mode=PRIVATE_DIR_MODE)
@@ -475,28 +494,26 @@ def _prepare_control_dir(stage, control, deployment, assets, target):
     }.items():
         write(control / filename, data, CENTRAL)
     mint(control / "bearer")
-    write(
-        control / "admin.json",
-        {
-            "database": "/control/store/admin.sqlite",
-            "writer_lock": "/control/store/writer.lock",
-            "setup": "/control/setup.json",
-            "provider_configuration": "/control/provider.json",
-            "bearer_file": "/control/bearer",
-            "mail_key_file": "/control/store/mail-key",
-            "application_directory": assets["root"],
-            "deployment_id": deployment,
-            "support_contact": "dctech92130@gmail.com",
-            "admin_recovery_database": "/control/admin-recovery/admin-recovery.sqlite",
-            "bootstrap_authority": "/control/admin-recovery-authority.json",
-            "control_root": "/control/admin-control",
-            "scratch_root": "/control/admin-scratch",
-            "backup_proxy_socket": "/control/backup-proxy/backup-proxy.sock",
-            "backup_proxy_uid": 940,
-            "release_ref": "rel-pilot0-h0610",
-        },
-        CENTRAL,
-    )
+    admin_cfg: dict[str, object] = {
+        "database": "/control/store/admin.sqlite",
+        "writer_lock": "/control/store/writer.lock",
+        "setup": "/control/setup.json",
+        "provider_configuration": "/control/provider.json",
+        "bearer_file": "/control/bearer",
+        "mail_key_file": "/control/store/mail-key",
+        "application_directory": assets["root"],
+        "deployment_id": deployment,
+        "support_contact": "dctech92130@gmail.com",
+        "admin_recovery_database": "/control/admin-recovery/admin-recovery.sqlite",
+        "bootstrap_authority": "/control/admin-recovery-authority.json",
+        "control_root": "/control/admin-control",
+        "scratch_root": "/control/admin-scratch",
+        "backup_proxy_socket": "/control/backup-proxy/backup-proxy.sock",
+        "backup_proxy_uid": 940,
+        "release_ref": "rel-pilot0-h0610",
+    }
+    _stage_candidate_onboarding(stage, control, admin_cfg)
+    write(control / "admin.json", admin_cfg, CENTRAL)
     write(
         control / "registry.json",
         {"sources": [op["source_peer"] for op in pilot0_operators()]},
@@ -763,8 +780,8 @@ def qualify(stage, *, private_only):
             central_origin=origins["central"],
             admin_origin=origins["admin"],
             owning_login_origin=origins["central"],
-            route_policy="separate_exact_host_method_allowlists_v3",
-            admin_routes=ADMIN_H05_ROUTES,
+            route_policy="separate_exact_host_method_allowlists_v4",
+            admin_routes=ADMIN_H07_ROUTES,
         )
         container = _start_shared_container(control, target)
         actual = runtime.engine.inspect(container)

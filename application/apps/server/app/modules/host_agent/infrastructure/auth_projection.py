@@ -168,7 +168,9 @@ def _workspace_eligible_routes(origin, endpoint):
         re.escape(prefix.lstrip("/")) for prefix in WORKSPACE_FORBIDDEN_PREFIXES
     )
     forbidden_pattern = f"(?i)^/(?:{forbidden_alt})(?:/|[?]|$)"
-    traversal_pattern = r"(?i)(?:^|/)\.{1,2}(?:/|[?]|$)|//|%(?:2e|2f|5c)"
+    # Match traversal/encoded-separator sequences only within the raw URI path
+    # (before '?') so legitimate encoded query values like returnTo=%2Fhome pass.
+    traversal_pattern = r"(?i)^[^?]*(?:(?:^|/)\.{1,2}(?:/|[?]|$)|//|%(?:2e|2f|5c))"
     normalized_forbidden_paths = [
         item for prefix in WORKSPACE_FORBIDDEN_PREFIXES for item in (prefix, f"{prefix}/*")
     ]

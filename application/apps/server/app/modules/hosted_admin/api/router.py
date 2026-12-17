@@ -25,16 +25,30 @@ from app.modules.hosted_admin.application.pilot_contracts import (
     RefreshSource,
     ReissueInvitation,
     RepairRuntime,
-    ResourceCeiling,
 )
 from app.modules.hosted_admin.application.ui_contracts import AdminFilters
+from app.modules.hosted_admin.infrastructure.reviewed_admission import (
+    Admission,
+    qualification_summary,
+    free_commitment,
+    reviewed_result,
+)
 from app.modules.hosted_admin.infrastructure.admin_control import AdminControlService
 from app.modules.hosted_admin.infrastructure.capacity_store import load_capacity_state
+from app.modules.hosted_admin.infrastructure.automation import (
+    Deployment,
+    Profile,
+    capacity_status,
+    SetupChecks,
+    prerequisites,
+)
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
     FREE_V1_PLAN_CODE,
     FREE_V1_POLICY_VERSION,
+    FREE_V1_USABLE_BYTES,
 )
 from app.platform.hosted_contracts.authority import AdminAuthority, ObservationQuery
+from app.modules.hosted_admin.infrastructure.provision_progress import enqueue
 from app.platform.hosted_contracts.operations import CommandIntent, SemanticConflict
 from app.platform.hosted_contracts.reads import ContinuationCursor
 from app.platform.hosted_contracts.semantic import semantic_hash
@@ -138,34 +152,38 @@ def _bootstrap_payload(control: AdminControlService) -> dict[str, Any]:
             .all()
         )
         capacity_state = load_capacity_state(connection)
+        qualified = bool(
+            control.qualification
+            and control.qualification.available(control.provisioning, control.clock(), connection)
+        )
+        provisioning = prerequisites(
+            connection,
+            control.provisioning
+            or Deployment(profile=Profile.HOSTED, deployment_id=meta["deployment_id"]),
+            meta=meta,
+            defaults=SetupChecks(
+                installed=policy is not None
+                and policy["usable_bytes"] == FREE_V1_USABLE_BYTES
+                and bool(releases),
+                qualified=qualified,
+                qualification=control.qualification,
+            ),
+            capacity=capacity_status(capacity_state, control.clock()),
+        )
 
+    if qualified:
+        qualification_summary(control, provisioning, releases, capacity_state)
     commitment_payload = None
     capacity_summary: dict[str, Any] = {"available": False}
     if capacity_state is not None:
-        budget = capacity_state.free_budget
-        commitment = AdmissionCommitment(
-            warm_memory_bytes=budget.memory_bytes,
-            cpu_millis=budget.cpu_millicores,
-            workspace=ResourceCeiling(
-                bytes=budget.trees.workspace.byte_ceiling,
-                inodes=budget.trees.workspace.inode_ceiling,
-            ),
-            control=ResourceCeiling(
-                bytes=budget.trees.control.byte_ceiling,
-                inodes=budget.trees.control.inode_ceiling,
-            ),
-            scratch=ResourceCeiling(
-                bytes=budget.trees.scratch.byte_ceiling,
-                inodes=budget.trees.scratch.inode_ceiling,
-            ),
-        )
-        commitment_payload = commitment.model_dump(mode="json")
+        commitment_payload = free_commitment(capacity_state.free_budget).model_dump(mode="json")
         capacity_summary = {
             "available": capacity_state.snapshot.complete,
             "profileRef": capacity_state.profile.reference,
             "profileRevision": capacity_state.profile.revision,
             "snapshotRevision": capacity_state.snapshot.revision,
             "observedAt": capacity_state.snapshot.observed_at,
+            "ageSeconds": max(0, control.clock() - capacity_state.snapshot.observed_at) // 1000,
             "commitmentCount": len(capacity_state.snapshot.commitments),
         }
 
@@ -178,6 +196,7 @@ def _bootstrap_payload(control: AdminControlService) -> dict[str, Any]:
         "qualifiedOperatorReleases": [dict(row) for row in releases],
         "admissionCommitment": commitment_payload,
         "capacity": capacity_summary,
+        "provisioning": provisioning,
     }
 
 
@@ -249,8 +268,10 @@ class _AdminLiteHandlers:
 
     def bootstrap(self, request: Request) -> JSONResponse:
         try:
-            self._authenticate(request, write=False, sensitive=False)
-            return JSONResponse(_bootstrap_payload(self.control))
+            actor = self._authenticate(request, write=False, sensitive=False)
+            return JSONResponse(
+                _bootstrap_payload(self.control) | {"principalId": actor.principal_id}
+            )
         except (AdminControlError, SemanticConflict, ValidationError) as error:
             return _error_response(error)
 
@@ -293,10 +314,60 @@ class _AdminLiteHandlers:
         except (AdminControlError, SemanticConflict, ValidationError) as error:
             return _error_response(error)
 
+    async def _review(self, request, action, operation_id=None):
+        try:
+            actor = await run_in_threadpool(self._authenticate, request, write=True, sensitive=True)
+            data = await self.read_body(request)
+            if operation_id is not None and data.get("operationId") != operation_id:
+                raise AdminControlError(
+                    "invalid_attempt", "Check the original submission.", status=422
+                )
+            admission = Admission(self.control, actor)
+            method = {
+                "preview": admission.preview,
+                "resolve": admission.resolve,
+                "refresh": admission.refresh,
+            }[action]
+            result = await run_in_threadpool(method, data)
+            return JSONResponse(result, status_code=202 if action == "refresh" else 200)
+        except ValidationError:
+            return JSONResponse(
+                {"code": "invalid_draft", "message": "Check the required fields."}, status_code=422
+            )
+        except AdminControlError as error:
+            return _error_response(error)
+
+    async def preview(self, request: Request):
+        return await self._review(request, "preview")
+
+    async def resolve(self, operation_id: str, request: Request):
+        return await self._review(request, "resolve", operation_id)
+
+    async def refresh_capacity(self, request: Request):
+        return await self._review(request, "refresh")
+
     async def create_operator(self, request: Request) -> JSONResponse:
         try:
             actor = await run_in_threadpool(self._authenticate, request, write=True, sensitive=True)
             data = await self.read_body(request)
+            if "reviewRef" in data or "automaticInvite" in data:
+                try:
+                    result = await run_in_threadpool(Admission(self.control, actor).create, data)
+                except ValidationError:
+                    return JSONResponse(
+                        {
+                            "code": "invalid_request",
+                            "message": "Review and authorize the invitation.",
+                        },
+                        status_code=422,
+                    )
+                return JSONResponse(
+                    result, status_code=201, headers={"Location": result["statusLocation"]}
+                )
+            if set(data).intersection({"environment", "profile", "automationMode", "deploymentId"}):
+                raise AdminControlError(
+                    "invalid_request", "Provisioning settings are server-managed.", status=422
+                )
             idempotency_key = data.get("idempotencyKey")
             expected_revision = data.get("expectedRevision")
             if not isinstance(idempotency_key, str) or type(expected_revision) is not int:
@@ -363,6 +434,18 @@ class _AdminLiteHandlers:
             canonical_id = _canonical_uuid(operator_id)
             actor = await run_in_threadpool(self._authenticate, request, write=True, sensitive=True)
             data = await self.read_body(request)
+            if "action" in data:
+                _check_delivery_action(data, self.control)
+            if data.get("action") == "reissue":
+                from app.modules.hosted_admin.infrastructure.invitation_delivery import reissue
+
+                await run_in_threadpool(reissue, self.control, actor, canonical_id, data)
+                return JSONResponse({"queued": True}, status_code=202)
+            if data.get("action") == "open" and self.control.inbox:
+                result = await run_in_threadpool(
+                    self.control.inbox, self.control, actor, canonical_id, data
+                )
+                return JSONResponse(result, headers={"Cache-Control": "no-store"})
             idempotency_key = data.get("idempotencyKey")
             expected_revision = data.get("expectedRevision")
             if not isinstance(idempotency_key, str) or type(expected_revision) is not int:
@@ -531,12 +614,35 @@ class _AdminLiteHandlers:
         except (AdminControlError, SemanticConflict, ValidationError) as error:
             return _error_response(error)
 
+    async def request_step(self, operation_id: str, request: Request):
+        try:
+            actor = await run_in_threadpool(self._authenticate, request, write=True, sensitive=True)
+            await run_in_threadpool(
+                enqueue,
+                self.control,
+                actor,
+                _canonical_uuid(operation_id),
+                request.url.path.rsplit("/", 1)[-1],
+                await self.read_body(request),
+            )
+            return JSONResponse({"queued": True}, status_code=202)
+        except ValidationError:
+            return JSONResponse(
+                {"code": "invalid_action", "message": "Check the reason and refresh progress."},
+                status_code=422,
+            )
+        except AdminControlError as error:
+            return _error_response(error)
+
     async def get_operation(self, operation_id: str, request: Request) -> JSONResponse:
         try:
             canonical_op = _canonical_uuid(operation_id)
             actor = await run_in_threadpool(
                 self._authenticate, request, write=False, sensitive=False
             )
+            reviewed = await run_in_threadpool(reviewed_result, self.control, actor, canonical_op)
+            if reviewed is not None:
+                return JSONResponse(reviewed)
             outcome = await run_in_threadpool(
                 self.control.get_operation_outcome, actor, canonical_op
             )
@@ -707,6 +813,13 @@ def build_admin_lite_router(
     router = APIRouter()
     router.add_api_route("/api/admin/bootstrap", handlers.bootstrap, methods=["GET"])
     router.add_api_route("/api/admin/operators", handlers.list_operators, methods=["GET"])
+    router.add_api_route("/api/admin/operators/preview", handlers.preview, methods=["POST"])
+    router.add_api_route(
+        "/api/admin/operators/attempts/{operation_id}/resolve-or-close",
+        handlers.resolve,
+        methods=["POST"],
+    )
+    router.add_api_route("/api/admin/capacity/refresh", handlers.refresh_capacity, methods=["POST"])
     router.add_api_route("/api/admin/operators", handlers.create_operator, methods=["POST"])
     router.add_api_route(
         "/api/admin/operators/{operator_id}", handlers.detail_operator, methods=["GET"]
@@ -746,9 +859,33 @@ def build_admin_lite_router(
         handlers.remediate_operator_integrity,
         methods=["POST"],
     )
+    for action in ("retry", "reconcile"):
+        router.add_api_route(
+            "/api/admin/operations/{operation_id}/" + action,
+            handlers.request_step,
+            methods=["POST"],
+        )
     router.add_api_route(
         "/api/admin/operations/{operation_id}",
         handlers.get_operation,
         methods=["GET"],
     )
     return router
+
+
+def _check_delivery_action(data, control):
+    if data.get("action") == "reissue":
+        if (
+            set(data) == {"action", "expectedRevision", "idempotencyKey"}
+            and type(data["expectedRevision"]) is int
+            and isinstance(data["idempotencyKey"], str)
+            and data["idempotencyKey"].strip()
+            and len(data["idempotencyKey"]) <= 120
+        ):
+            return
+    elif data.get("action") == "open" and control.inbox:
+        if set(data) == {"action", "generation"} and type(data["generation"]) is int:
+            return
+    raise AdminControlError(
+        "invalid_request", "Check the invitation action and refresh.", status=422
+    )

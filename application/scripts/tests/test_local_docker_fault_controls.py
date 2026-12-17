@@ -46,6 +46,7 @@ import operator_server  # noqa: E402
 import test_controls  # noqa: E402
 
 HTTP_OK = 200
+HTTP_FORBIDDEN = 403
 HTTP_BAD_REQUEST = 400
 HTTP_UNAUTHORIZED = 401
 HTTP_NOT_FOUND = 404
@@ -131,7 +132,12 @@ def _make_bridge(tmp_path: Path, monkeypatch, *, enabled: bool = True):
         mint_session=lambda: ("tok-" + "a" * 39, 3600),
     )
     bridge = common.LocalBrowserBridge(inner, hooks, test_controls=controls)
-    return TestClient(bridge), controls, maintenance_path, clock_ms, commits, seen_queries
+    client = TestClient(
+        bridge,
+        base_url=f"http://{common.LOCAL_OPERATOR_HOST}",
+        headers={"Origin": f"http://{common.LOCAL_OPERATOR_HOST}"},
+    )
+    return client, controls, maintenance_path, clock_ms, commits, seen_queries
 
 
 def test_controls_fail_closed_when_disabled(tmp_path: Path, monkeypatch):
@@ -651,3 +657,38 @@ def test_reloadable_operator_app_switches_incarnation_on_restore(tmp_path: Path)
     finally:
         rec_engine.dispose()
         acc_engine.dispose()
+
+
+def test_local_browser_bridge_validates_host_and_origin_before_translation(tmp_path, monkeypatch):
+    client, *_ = _make_bridge(tmp_path, monkeypatch, enabled=False)
+    raw = TestClient(client.app, base_url=f"http://{common.LOCAL_OPERATOR_HOST}")
+    # Originless GET with matching Host is allowed.
+    assert raw.get("/api/operator/changes").status_code == HTTP_OK
+    # Forged Host is rejected.
+    assert (
+        raw.get("/api/operator/changes", headers={"Host": "evil.example"}).status_code
+        == HTTP_FORBIDDEN
+    )
+    # Cross-origin GET is rejected.
+    assert (
+        raw.get("/api/operator/changes", headers={"Origin": "http://localhost:18801"}).status_code
+        == HTTP_FORBIDDEN
+    )
+    # Originless mutation is rejected.
+    assert raw.put("/api/operator/preferences", json={"a": 1}).status_code == HTTP_FORBIDDEN
+    # Cross-origin mutation is rejected.
+    assert (
+        raw.put(
+            "/api/operator/preferences", json={"a": 1}, headers={"Origin": "http://evil.example"}
+        ).status_code
+        == HTTP_FORBIDDEN
+    )
+    # Matching Origin mutation is allowed.
+    assert (
+        raw.put(
+            "/api/operator/preferences",
+            json={"a": 1},
+            headers={"Origin": f"http://{common.LOCAL_OPERATOR_HOST}"},
+        ).status_code
+        == HTTP_OK
+    )

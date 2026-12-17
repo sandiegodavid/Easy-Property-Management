@@ -1,5 +1,12 @@
+import { ProvisionProgress } from "./ProvisionProgress";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ReviewedOperator, pendingAdmission, admissionKey } from "./ReviewedOperator";
 import { AdminRecovery } from "./AdminRecovery";
+import {
+  formatEnvironmentLabel,
+  formatWorkspaceUrl,
+  LocalEnvironmentNotice,
+} from "./LocalEnvironmentNotice";
 import {
   AdminApiError,
   adminFetch,
@@ -42,8 +49,53 @@ function createKey(prefix: string): string {
   return `${prefix}-${random}`;
 }
 
-export function AdminWorkspace({ session }: { session: AdminSession }) {
-  const [view, changeView] = useState<ViewState>({ kind: "list" });
+function ProvisioningStatus({
+  status,
+}: {
+  status: AdminBootstrapResponse["provisioning"] | undefined;
+}) {
+  if (!status) return null;
+  const local = status.environment === "local_docker";
+  const workerLabel = status.workerHealth === "verified" ? "Worker verified" : "Worker unverified";
+  if (status.automationMode === "review")
+    return (
+      <section className="status-banner" aria-label="Provisioning status">
+        <LocalEnvironmentNotice local={local} />
+        <p role="status">
+          {status.blockers.length ? status.blockers.join(" ") : "Ready for review"}
+        </p>
+      </section>
+    );
+  return (
+    <section className="status-banner" aria-label="Provisioning prerequisites">
+      <LocalEnvironmentNotice local={local} />
+      <details>
+        <summary>Automatic onboarding disabled · {status.blockers.length} setup checks</summary>
+        <p>
+          {local ? "Local only · Test inbox" : "Hosted · Transactional email"} · {workerLabel}
+        </p>
+        <ul>
+          {status.blockers.map((reason) => (
+            <li key={reason}>{reason}</li>
+          ))}
+        </ul>
+      </details>
+    </section>
+  );
+}
+
+export function AdminWorkspace({
+  session,
+  onSessionRefresh,
+  onEnvironmentChange,
+}: {
+  session: AdminSession;
+  onSessionRefresh?: (next: AdminSession) => void;
+  onEnvironmentChange?: (env: "hosted" | "local_docker") => void;
+}) {
+  const [view, changeView] = useState<ViewState>(() => ({
+    kind: "list",
+  }));
   const currentView = useRef(view);
   function setView(next: ViewState) {
     currentView.current = next;
@@ -111,6 +163,9 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
     try {
       const data = await adminFetch<AdminBootstrapResponse>("/api/admin/bootstrap");
       setBootstrap(data);
+      if (data.provisioning?.environment) {
+        onEnvironmentChange?.(data.provisioning.environment);
+      }
       setBootstrapError("");
       setDraft((prev) => ({
         ...prev,
@@ -121,7 +176,7 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
         error instanceof Error ? error.message : "Deployment metadata is unavailable.",
       );
     }
-  }, []);
+  }, [onEnvironmentChange]);
 
   const loadList = useCallback(
     async (pageCursor: string | null) => {
@@ -170,6 +225,10 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
     void adminFetch<AdminBootstrapResponse>("/api/admin/bootstrap").then(
       (data) => {
         if (!active) return;
+        if (pendingAdmission(data)) {
+          currentView.current = { kind: "add" };
+          changeView(currentView.current);
+        }
         setBootstrap(data);
         setBootstrapError("");
         setDraft((prev) => ({
@@ -471,6 +530,35 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
     );
   }
 
+  if (view.kind === "add" && !bootstrap)
+    return (
+      <div role="status">
+        {bootstrapError || "Checking deployment…"}
+        {bootstrapError && <button onClick={() => void loadBootstrap()}>Resume check</button>}
+      </div>
+    );
+  if (
+    view.kind === "add" &&
+    bootstrap &&
+    (pendingAdmission(bootstrap) || bootstrap.provisioning?.automationMode === "review")
+  ) {
+    return (
+      <ReviewedOperator
+        key={admissionKey(bootstrap)}
+        bootstrap={bootstrap}
+        session={session}
+        onSessionRefresh={onSessionRefresh}
+        reload={loadBootstrap}
+        cancel={() => setView({ kind: "list" })}
+        open={(operatorId) => {
+          setDetailStatus("Capacity reserved. Access stays off until verification and claim.");
+          setCursor(null);
+          setView({ kind: "detail", operatorId });
+          void loadBootstrap();
+        }}
+      />
+    );
+  }
   if (view.kind === "add") {
     return (
       <div className="admin-panel">
@@ -486,6 +574,7 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
         <h2 tabIndex={-1} ref={sectionHeading}>
           Add operator
         </h2>
+        <ProvisioningStatus status={bootstrap?.provisioning} />
         <div className="summary-strip" aria-label="Plan and capacity summary">
           <p>
             <strong>Plan:</strong> Free pilot (50.00 MB logical storage allowance)
@@ -635,14 +724,29 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
         {detailStatus && <p role="status">{detailStatus}</p>}
         {op && detail && (
           <div className="detail-grid">
+            {op.provision_operation_id && (
+              <ProvisionProgress
+                key={op.provision_operation_id}
+                id={op.provision_operation_id}
+                csrf={session.csrfToken}
+                workspaceScheme={bootstrap?.provisioning?.workspaceScheme}
+                workspaceHostSuffix={bootstrap?.provisioning?.workspaceHostSuffix}
+              />
+            )}
             <article className="card">
               <h3>Assignment & access</h3>
               <p>
                 <strong>Slug:</strong> {op.slug}
               </p>
               <p>
-                <strong>Setup state:</strong> {op.setup_state}
+                <strong>Workspace URL:</strong>{" "}
+                {formatWorkspaceUrl(bootstrap?.provisioning, op.slug, bootstrap?.publicBaseDomain)}
               </p>
+              {!op.provision_operation_id && (
+                <p>
+                  <strong>Setup state:</strong> {op.setup_state}
+                </p>
+              )}
               <p>
                 <strong>Desired access:</strong> {op.desired_enabled ? "Enabled" : "Disabled"}
               </p>
@@ -731,22 +835,23 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
                 >
                   Repair runtime
                 </button>
-                {(repairOperation?.operation.operation_id ??
-                  op.operation?.operation.operation_id) && (
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={detailBusy}
-                    onClick={() => {
-                      const targetId =
-                        repairOperation?.operation.operation_id ??
-                        op.operation?.operation.operation_id;
-                      if (targetId) void handleCheckOperationStatus(targetId);
-                    }}
-                  >
-                    Check operation status
-                  </button>
-                )}
+                {!op.provision_operation_id &&
+                  (repairOperation?.operation.operation_id ??
+                    op.operation?.operation.operation_id) && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={detailBusy}
+                      onClick={() => {
+                        const targetId =
+                          repairOperation?.operation.operation_id ??
+                          op.operation?.operation.operation_id;
+                        if (targetId) void handleCheckOperationStatus(targetId);
+                      }}
+                    >
+                      Check operation status
+                    </button>
+                  )}
               </div>
               {repairOperation && (
                 <p>
@@ -756,49 +861,51 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
               )}
             </article>
 
-            <article className="card">
-              <h3>Manual provisioning & invitations</h3>
-              {op.operation ? (
-                <p>
-                  <strong>Latest operation:</strong> {op.operation.operation.kind} —{" "}
-                  {op.operation.state} (<code>{op.operation.operation.operation_id}</code>)
-                </p>
-              ) : (
-                <p>No operations recorded.</p>
-              )}
-              <button
-                type="button"
-                disabled={detailBusy || !inviteAction?.enabled || !session.csrfToken}
-                onClick={() => {
-                  void handleIssueInvitation();
-                }}
-              >
-                Issue / reissue invitation
-              </button>
-              {!inviteAction?.enabled && (
-                <p className="muted">
-                  Invitation issuance is available once provisioning completes (ready_for_claim).
-                </p>
-              )}
-              {claimUrl && (
-                <div className="invite-box">
+            {!op.provision_operation_id && (
+              <article className="card">
+                <h3>Manual provisioning & invitations</h3>
+                {op.operation ? (
                   <p>
-                    <strong>One-time claim link:</strong>
+                    <strong>Latest operation:</strong> {op.operation.operation.kind} —{" "}
+                    {op.operation.state} (<code>{op.operation.operation.operation_id}</code>)
                   </p>
-                  <code>{claimUrl}</code>
-                  <button
-                    type="button"
-                    disabled={detailBusy}
-                    onClick={() => {
-                      void handleMarkDelivered();
-                    }}
-                  >
-                    Mark delivered
-                  </button>
-                </div>
-              )}
-              {inviteDelivered && <p>Delivery confirmed.</p>}
-            </article>
+                ) : (
+                  <p>No operations recorded.</p>
+                )}
+                <button
+                  type="button"
+                  disabled={detailBusy || !inviteAction?.enabled || !session.csrfToken}
+                  onClick={() => {
+                    void handleIssueInvitation();
+                  }}
+                >
+                  Issue / reissue invitation
+                </button>
+                {!inviteAction?.enabled && (
+                  <p className="muted">
+                    Invitation issuance is available once provisioning completes (ready_for_claim).
+                  </p>
+                )}
+                {claimUrl && (
+                  <div className="invite-box">
+                    <p>
+                      <strong>One-time claim link:</strong>
+                    </p>
+                    <code>{claimUrl}</code>
+                    <button
+                      type="button"
+                      disabled={detailBusy}
+                      onClick={() => {
+                        void handleMarkDelivered();
+                      }}
+                    >
+                      Mark delivered
+                    </button>
+                  </div>
+                )}
+                {inviteDelivered && <p>Delivery confirmed.</p>}
+              </article>
+            )}
 
             <article className="card">
               <h3>Workspace integrity & remediation</h3>
@@ -1055,9 +1162,17 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
         <h2 tabIndex={-1} ref={sectionHeading}>
           Operators{typeof total === "number" ? ` (${total})` : ""}
         </h2>
+        {bootstrap?.provisioning && (
+          <strong>{formatEnvironmentLabel(bootstrap.provisioning.environment)}</strong>
+        )}
         <div className="action-row">
           <button
             type="button"
+            disabled={
+              !bootstrap?.provisioning ||
+              (bootstrap.provisioning.environment === "local_docker" &&
+                bootstrap.provisioning.automationMode !== "review")
+            }
             onClick={() => {
               setAddFeedback("");
               void loadBootstrap();
@@ -1089,6 +1204,7 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
         </div>
       </div>
 
+      <ProvisioningStatus status={bootstrap?.provisioning} />
       {bootstrapError && (
         <div className="action-row" role="status">
           <span>{bootstrapError}</span>
@@ -1145,50 +1261,63 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
         </p>
       </section>
 
-      <div className="filters" role="search" aria-label="Filter operators">
-        <label htmlFor="filter-search">Search</label>
-        <input
-          id="filter-search"
-          type="search"
-          placeholder="Name, slug, or email"
-          value={search}
-          onChange={(event) => {
-            setCursor(null);
-            setSearch(event.target.value);
-          }}
-        />
-        <label htmlFor="filter-setup">Setup state</label>
-        <select
-          id="filter-setup"
-          value={setupFilter}
-          onChange={(event) => {
-            setCursor(null);
-            setSetupFilter(event.target.value);
-          }}
-        >
-          <option value="all">All setup states</option>
-          <option value="pending">Pending</option>
-          <option value="preparing">Preparing</option>
-          <option value="ready_for_claim">Ready for claim</option>
-          <option value="active">Active</option>
-          <option value="needs_attention">Needs attention</option>
-          <option value="retired">Retired</option>
-        </select>
-        <label htmlFor="filter-access">Source access</label>
-        <select
-          id="filter-access"
-          value={accessFilter}
-          onChange={(event) => {
-            setCursor(null);
-            setAccessFilter(event.target.value);
-          }}
-        >
-          <option value="all">All access states</option>
-          <option value="enabled">Enabled</option>
-          <option value="disabled">Disabled</option>
-          <option value="unknown">Unknown / unavailable</option>
-        </select>
-      </div>
+      <search className="filters" aria-label="Filter operators">
+        <div className="field">
+          <label htmlFor="filter-search">Search</label>
+          <input
+            id="filter-search"
+            name="search"
+            type="search"
+            placeholder="Name, slug, or email"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            value={search}
+            onChange={(event) => {
+              setCursor(null);
+              setSearch(event.target.value);
+            }}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="filter-setup">Setup state</label>
+          <select
+            id="filter-setup"
+            name="setup"
+            value={setupFilter}
+            onChange={(event) => {
+              setCursor(null);
+              setSetupFilter(event.target.value);
+            }}
+          >
+            <option value="all">All setup states</option>
+            <option value="in_progress">In progress</option>
+            <option value="pending">Pending</option>
+            <option value="preparing">Preparing</option>
+            <option value="ready_for_claim">Awaiting claim</option>
+            <option value="active">Active</option>
+            <option value="needs_attention">Needs attention</option>
+            <option value="retired">Retired</option>
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="filter-access">Source access</label>
+          <select
+            id="filter-access"
+            name="access"
+            value={accessFilter}
+            onChange={(event) => {
+              setCursor(null);
+              setAccessFilter(event.target.value);
+            }}
+          >
+            <option value="all">All access states</option>
+            <option value="enabled">Enabled</option>
+            <option value="disabled">Disabled</option>
+            <option value="unknown">Unknown / unavailable</option>
+          </select>
+        </div>
+      </search>
 
       {loadingList ? (
         <p role="status">Loading operators…</p>
@@ -1214,7 +1343,18 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
                     <strong>{item.display_name}</strong>
                     <div className="muted">{item.slug}</div>
                   </td>
-                  <td>{item.setup_state}</td>
+                  <td>
+                    {item.operation?.state === "unknown" && item.provision_operation_id
+                      ? "Checking outcome"
+                      : item.setup_state === "preparing"
+                        ? item.invitation_delivery === "Activating"
+                          ? "Activating"
+                          : "Setting up"
+                        : item.setup_state.replaceAll("_", " ")}
+                    {item.invitation_delivery && item.invitation_delivery !== "Activating" && (
+                      <div>Invitation · {item.invitation_delivery}</div>
+                    )}
+                  </td>
                   <td>
                     {item.access.data
                       ? item.access.data.effective_enabled
@@ -1256,7 +1396,11 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
                         setView({ kind: "detail", operatorId: item.operator_id });
                       }}
                     >
-                      Inspect
+                      {item.provision_operation_id &&
+                      item.setup_state !== "active" &&
+                      item.setup_state !== "retired"
+                        ? "View progress"
+                        : "Inspect"}
                     </button>
                   </td>
                 </tr>

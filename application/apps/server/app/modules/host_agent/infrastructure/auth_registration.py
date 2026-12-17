@@ -223,6 +223,10 @@ class RegisteredSources:
         )
         return self._source_socket(row, registration)
 
+    def verify_held_source(self, row, registration, access_epoch):
+        self._running(row, access_epoch)
+        return self._source_socket(row, registration)
+
     def _source_socket(self, row, registration):
         path = self.socket_root / (registration.socket_name + ".sock")
         try:

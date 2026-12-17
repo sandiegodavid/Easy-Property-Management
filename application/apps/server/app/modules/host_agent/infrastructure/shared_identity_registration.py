@@ -84,6 +84,25 @@ def owning_login_origin(path, deployment_id, uid):
     return rows[0][1]
 
 
+MIN_SHARED_IDENTITY_NANO_CPUS = 1_000_000_000
+
+
+def _has_insufficient_cpu(host: dict) -> bool:
+    """Reject sub-1.0 CPU caps on shared identity containers; uncapped (0) is allowed."""
+    nano_cpus = host.get("NanoCpus") or 0
+    if isinstance(nano_cpus, int) and 0 < nano_cpus < MIN_SHARED_IDENTITY_NANO_CPUS:
+        return True
+    cpu_quota = host.get("CpuQuota") or 0
+    cpu_period = host.get("CpuPeriod") or 100_000
+    return (
+        isinstance(cpu_quota, int)
+        and isinstance(cpu_period, int)
+        and cpu_quota > 0
+        and cpu_period > 0
+        and cpu_quota < cpu_period
+    )
+
+
 def verify_running_container(engine, target, registration):
     network = engine.inspect_network(target.name)
     target.verify(network)
@@ -112,6 +131,7 @@ def verify_running_container(engine, target, registration):
         or host.get("CapAdd")
         or set(host.get("CapDrop") or ()) != {"ALL"}
         or host.get("ReadonlyRootfs") is not True
+        or _has_insufficient_cpu(host)
         or not any(
             option in {"no-new-privileges", "no-new-privileges:true"}
             for option in host.get("SecurityOpt") or ()

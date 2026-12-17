@@ -8,7 +8,13 @@ backup-proxy, egress-proxy, and host-guardian.
 from __future__ import annotations
 
 from hashlib import sha256
+from threading import Event, Thread
+from sqlalchemy.exc import OperationalError
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+from local_mail import handoff
+import local_observation
 import os
+import re
 from pathlib import Path
 from secrets import token_urlsafe
 from uuid import uuid4
@@ -41,16 +47,15 @@ from app.modules.hosted_access.infrastructure.admin_principals import change_adm
 from app.modules.hosted_access.infrastructure.admin_sessions import AdminSessions
 from app.modules.hosted_access.infrastructure.health_probes import internal_health_server
 from app.modules.hosted_access.infrastructure.provider_status import RevocationCache, UserStatus
+from app.modules.hosted_admin.infrastructure.automation import Deployment, Profile, Qualification
 from app.modules.hosted_admin.infrastructure.admin_control import (
     AdminControlService,
-    SourceObservationReading,
 )
 from app.modules.hosted_admin.infrastructure.capacity_store import (
     record_capacity_snapshot,
     register_capacity_profile,
 )
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
-    FREE_V1_USABLE_BYTES,
     bootstrap_free_v1_policy,
 )
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
@@ -75,6 +80,7 @@ from common import (
     SESSION_COOKIE_LENGTH,
     SUPPORT_CONTACT,
     WORKSPACE_ID,
+    LOCAL_ADMIN_HOST,
     LocalBrowserBridge,
     LocalSessionHooks,
     now_ms,
@@ -176,8 +182,40 @@ def _capacity_profile() -> CandidateCapacityProfile:
     )
 
 
+def _verify_fixture(path, image):
+    engine = create_sqlite_engine(path)
+    try:
+        with engine.connect() as db:
+            fixture = db.execute(
+                text("""SELECT r.artifact_digest,c.reserved_json FROM operators o
+              JOIN capacity_commitments c USING(operator_id,workspace_id)
+              JOIN component_deployments d USING(operator_id,workspace_id)
+              JOIN qualified_releases r ON r.release_id=d.desired_release_id
+              WHERE o.operator_id=:op AND o.workspace_id=:ws AND o.workspace_slug='demo'
+              AND c.state='active' AND r.release_id=:release AND d.component='operator'"""),
+                dict(op=OPERATOR_ID, ws=WORKSPACE_ID, release=RELEASE_ID),
+            ).first()
+            if (
+                not fixture
+                or fixture.artifact_digest != image[7:]
+                or Resources.model_validate_json(fixture.reserved_json)
+                != _free_budget().reservation()
+            ):
+                raise ValueError(
+                    "Local fixture or image changed. Preserve this stack and reconcile it."
+                )
+    finally:
+        engine.dispose()
+
+
 def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
+    image = os.environ.get("EPM_LOCAL_IMAGE_ID", "")
+    if image and not re.fullmatch("sha256:[0-9a-f]{64}", image):
+        raise ValueError("Invalid local image pin")
     if db_path.exists():
+        initialize_store(HostedStore.ADMIN, db_path, application_directory=APPLICATION_DIR)
+        if image:
+            _verify_fixture(db_path, image)
         return
     db_path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(db_path.parent, 0o700)
@@ -208,12 +246,17 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
                     "business_schema_revision, access_schema_revision, recovery_schema_revision, "
                     "qualification_ref, state, qualified_at, revision"
                     ") VALUES ("
-                    ":id, 'operator', 'oci_image', :digest, 'epm-local-operator:dev', "
+                    ":id, 'operator', 'oci_image', :digest, 'epm-local-hosting-test:dev', "
                     "'local-manifest-v1', :mhash, '20260401_0001', 'access_0001_initial', "
                     "'recovery_0001_initial', 'local-qual-v1', 'qualified', :now, 1"
                     ")"
                 ),
-                {"id": RELEASE_ID, "digest": "d" * 64, "mhash": "f" * 64, "now": now},
+                {
+                    "id": RELEASE_ID,
+                    "digest": image[7:] if image else _digest("unqualified-local-fixture"),
+                    "mhash": "f" * 64,
+                    "now": now,
+                },
             )
             profile = _capacity_profile()
             budget = _free_budget()
@@ -298,6 +341,18 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
                     "release_id": RELEASE_ID,
                     "now": now,
                 },
+            )
+            connection.execute(
+                text("""INSERT INTO capacity_commitments
+                (operator_id,workspace_id,state,reserved_json,observed_json,updated_at,revision)
+                VALUES(:op,:ws,'active',:reserved,:observed,:now,1)"""),
+                dict(
+                    op=OPERATOR_ID,
+                    ws=WORKSPACE_ID,
+                    reserved=reservation.model_dump_json(),
+                    observed=Resources().model_dump_json(),
+                    now=now,
+                ),
             )
             connection.execute(
                 text(
@@ -405,6 +460,26 @@ def _revoke_admin_session(engine, cookie_value: str) -> None:
         )
 
 
+def local_qualification(public):
+    # Only the isolated rehearsal mounts this trusted local input. No HTTP override.
+    path = Path("/run/epm/qualification.json")
+    if not path.exists():
+        return None
+    q = Qualification.model_validate_json(path.read_bytes())
+    image = os.environ.get("EPM_LOCAL_IMAGE_ID")
+    if (
+        q.deployment != Deployment(profile=Profile.LOCAL, deployment_id=DEPLOYMENT_ID)
+        or q.host_id != DEPLOYMENT_ID
+        or not public.is_file()
+        or len(q.releases) != 1
+        or q.releases[0].release_id != RELEASE_ID
+        or image != "sha256:" + q.releases[0].digest
+        or any(not email.endswith("@example.invalid") for email in q.eligible_emails)
+    ):
+        raise ValueError("Mismatched local qualification")
+    return q
+
+
 def build_local_admin_app():
     setup = _build_identity_setup()
     db_path = DATA_DIR / "admin.sqlite"
@@ -412,18 +487,19 @@ def build_local_admin_app():
     engine = create_sqlite_engine(db_path)
     provider = SyntheticAdminProvider(setup)
     sessions = AdminSessions(engine, provider, clock=now_ms)
+    public = Path("/public/public")
     admin_control = AdminControlService(
         engine,
+        qualification=local_qualification(public),
+        sender_key=X25519PublicKey.from_public_bytes(public.read_bytes())
+        if public.is_file()
+        else None,
+        inbox=handoff if public.is_file() else None,
         clock=now_ms,
         issuer=setup.realm.alias,
+        provisioning=Deployment(profile=Profile.LOCAL, deployment_id=DEPLOYMENT_ID),
         application_directory=APPLICATION_DIR,
-        source_inspector=lambda _op, _ws, _ep: SourceObservationReading(
-            effective_enabled=True,
-            usage_bytes=420_000,
-            usable_bytes=FREE_V1_USABLE_BYTES,
-            source_revision=1,
-            observed_at=now_ms(),
-        ),
+        source_inspector=local_observation.inspector(engine),
     )
     web_config = {
         "firebase": {
@@ -452,15 +528,97 @@ def build_local_admin_app():
             "adminEmail": ADMIN_EMAIL,
         },
     )
-    return LocalBrowserBridge(inner_app, hooks)
+    return LocalBrowserBridge(inner_app, hooks, expected_browser_host=LOCAL_ADMIN_HOST)
+
+
+def _measure_local(directory, total):
+    # Docker Desktop exposes the Linux VM here. Keep the six-slot fixture ceiling.
+    memory = next(
+        line
+        for line in Path("/proc/meminfo").read_text().splitlines()
+        if line.startswith("MemAvailable:")
+    )
+    data = os.statvfs(directory)
+    boot = os.statvfs("/")
+    free = dict(
+        memory_bytes=int(memory.split()[1]) * 1024,
+        cpu_millicores=len(os.sched_getaffinity(0)) * 1000,
+        pids=max(
+            0,
+            int(Path("/proc/sys/kernel/pid_max").read_text())
+            - int(Path("/proc/loadavg").read_text().split()[3].split("/")[1]),
+        ),
+        data_bytes=data.f_bavail * data.f_frsize,
+        data_inodes=data.f_favail,
+        boot_bytes=boot.f_bavail * boot.f_frsize,
+        boot_inodes=boot.f_favail,
+    )
+    if os.stat(directory).st_dev == os.stat("/").st_dev:
+        free["data_bytes"] = max(0, free["data_bytes"] - total.boot_bytes)
+        free["data_inodes"] = max(0, free["data_inodes"] - total.boot_inodes)
+    return Resources(**{k: min(v, getattr(total, k)) for k, v in free.items()})
+
+
+def refresh_capacity(engine, directory, *, startup=False):
+    profile = _capacity_profile()
+    with engine.connect() as db:
+        row = db.execute(
+            text("""SELECT *, EXISTS(SELECT 1 FROM capacity_refresh_requests)
+            AS requested FROM capacity_snapshots WHERE id=1""")
+        ).one()
+    now = now_ms()
+    if (
+        not startup
+        and not row.requested
+        and row.complete
+        and 0 <= now - row.observed_at < profile.maximum_observation_age_ms // 2
+    ):
+        return
+    total = Resources.model_validate_json(row.total_json)
+    try:
+        available = _measure_local(directory, total)
+        complete = True
+    except OSError, ValueError, IndexError, StopIteration, AttributeError:
+        available = Resources()
+        complete = False
+    snapshot = CapacitySnapshot(
+        revision=row.snapshot_revision + 1,
+        observed_at=now,
+        complete=complete,
+        profile_ref=row.profile_ref,
+        profile_revision=row.profile_revision,
+        total=total,
+        available=available,
+        shared_observed=Resources(),
+    )
+    with immediate_transaction(engine) as db:
+        record_capacity_snapshot(db, snapshot)
+
+
+def _observe_capacity(engine, stop):
+    while not stop.wait(5):
+        try:
+            refresh_capacity(engine, DATA_DIR)
+        except OperationalError:
+            print("Local capacity store unavailable. Retrying observation.", flush=True)
 
 
 def main() -> None:
     app = build_local_admin_app()
     port = int(os.environ.get("PORT", "8000"))
     health_port = int(os.environ.get("HEALTH_PORT", "8081"))
-    with internal_health_server(lambda: True, port=health_port):
-        uvicorn.run(app, host="0.0.0.0", port=port, proxy_headers=False)
+    engine = create_sqlite_engine(DATA_DIR / "admin.sqlite")
+    stop = Event()
+    refresh_capacity(engine, DATA_DIR, startup=True)
+    observer = Thread(target=_observe_capacity, args=(engine, stop), daemon=True)
+    observer.start()
+    try:
+        with internal_health_server(lambda: True, port=health_port):
+            uvicorn.run(app, host="0.0.0.0", port=port, proxy_headers=False)
+    finally:
+        stop.set()
+        observer.join()
+        engine.dispose()
 
 
 if __name__ == "__main__":

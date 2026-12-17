@@ -36,6 +36,8 @@ export interface OperationOutcome {
 }
 
 export interface OperatorSummary {
+  invitation_delivery?: string | null;
+  provision_operation_id?: string | null;
   operator_id: string;
   workspace_id: string;
   display_name: string;
@@ -141,7 +143,35 @@ export interface AdminDetailResponse {
 }
 
 export interface AdminBootstrapResponse {
+  provisioning: {
+    environment: "hosted" | "local_docker";
+    automationMode: "disabled" | "review";
+    samples?: Record<string, number>;
+    workerHealth: "unverified" | "verified";
+    deliveryChannel: "test_inbox" | "transactional_email";
+    verificationScope: "local_only" | "hosted";
+    workspaceScheme?: "http" | "https";
+    workspaceHostSuffix?: string;
+    prerequisites?: {
+      worker: "verified" | "unverified";
+      recovery: "verified" | "unverified";
+      delivery: "verified" | "unverified";
+      routes: "verified" | "unverified";
+      rollout: "verified" | "unverified";
+    };
+    eligibility?: {
+      mode: "local_synthetic" | "test_user_restricted" | "unknown";
+      status: "verified" | "unknown";
+    };
+    seedOptions: string[];
+    legacyOperations: number;
+    missingCommitments: number;
+    capacityStatus:
+      "within_candidate_envelope" | "unavailable" | "insufficient" | "insufficient_memory";
+    blockers: string[];
+  };
   deploymentId: string;
+  principalId: string;
   publicBaseDomain: string;
   loginOrigin: string;
   registryGeneration: number;
@@ -163,6 +193,7 @@ export interface AdminBootstrapResponse {
     profileRef?: string;
     profileRevision?: number;
     snapshotRevision?: number;
+    ageSeconds?: number;
     observedAt?: number;
     commitmentCount?: number;
   };

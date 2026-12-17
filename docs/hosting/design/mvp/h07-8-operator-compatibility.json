@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "release_id": "d900248d-fa4b-5713-b774-ca6b5f6244fc",
+  "component": "operator",
+  "artifact_kind": "oci_image",
+  "artifact_ref": "epm-h078-operator:sha256:698f1df1deef263918dfbc9cbf0fb293cb2f81a247531f93c6ff4a51cbcf50cd",
+  "artifact_digest": "698f1df1deef263918dfbc9cbf0fb293cb2f81a247531f93c6ff4a51cbcf50cd",
+  "oci_manifest_digest": "698f1df1deef263918dfbc9cbf0fb293cb2f81a247531f93c6ff4a51cbcf50cd",
+  "api_contract": "openapi:sha256:cf7874991654f4dccbafa0cf5c1c1ddb588048eb5b72798656980bd79f1fb3fa",
+  "source_contract": "source:sha256:59665672030c51e4b06accf1810235ecab53eda2f27570eacb2c3bddcdd777c4",
+  "agent_contract": "host-agent-v1",
+  "inventory_revision": "host_inventory_0001_initial",
+  "owned_schemas": [
+    {
+      "store": "business",
+      "revision": "0001_initial_schema"
+    },
+    {
+      "store": "access",
+      "revision": "access_0001_initial"
+    },
+    {
+      "store": "recovery",
+      "revision": "recovery_0001_initial"
+    }
+  ],
+  "readable_schemas": [
+    {
+      "store": "business",
+      "revision": "0001_initial_schema"
+    },
+    {
+      "store": "access",
+      "revision": "access_0001_initial"
+    },
+    {
+      "store": "recovery",
+      "revision": "recovery_0001_initial"
+    }
+  ],
+  "native_qualification": {
+    "state": "unavailable",
+    "artifact_digest": "698f1df1deef263918dfbc9cbf0fb293cb2f81a247531f93c6ff4a51cbcf50cd",
+    "evidence_ref": null
+  },
+  "provider_qualification": {
+    "state": "unavailable",
+    "artifact_digest": "698f1df1deef263918dfbc9cbf0fb293cb2f81a247531f93c6ff4a51cbcf50cd",
+    "evidence_ref": null
+  }
+}

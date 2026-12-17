@@ -31,6 +31,7 @@ ROWS = 48000
 CHUNK = 1024
 MIB = 1024 * 1024
 MAX_DURATION_SECONDS = 60
+SUSTAINED_WINDOWS = 10
 MAX_FAULT_MIB = 384
 MAX_FAULT_FILES = 9000
 MAX_CHILDREN = 80
@@ -146,10 +147,12 @@ def sample(duration, loaded):
             connection.close()
 
 
-def fault():
+def fault(sequence):
     connection = load_database()
     connection.execute("CREATE TABLE IF NOT EXISTS retained(value TEXT)")
-    connection.execute("INSERT INTO retained VALUES ('acknowledged')")
+    before = connection.execute("SELECT value FROM retained ORDER BY rowid").fetchall()
+    expected = [*before, (f"acknowledged-{sequence}",)]
+    connection.execute("INSERT INTO retained VALUES (?)", expected[-1])
     connection.commit()
     connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     fill = Path("/workspace/quota-fill")
@@ -170,12 +173,14 @@ def fault():
             connection.rollback()
         else:
             raise AssertionError("Saturated workspace unexpectedly accepted a large transaction")
-        assert connection.execute("SELECT value FROM retained").fetchall() == [("acknowledged",)]
+        assert (
+            connection.execute("SELECT value FROM retained ORDER BY rowid").fetchall() == expected
+        )
     finally:
         connection.close()
         fill.unlink(missing_ok=True)
     with closing(sqlite3.connect(DATABASE)) as reopened:
-        assert reopened.execute("SELECT value FROM retained").fetchall() == [("acknowledged",)]
+        assert reopened.execute("SELECT value FROM retained ORDER BY rowid").fetchall() == expected
     return dict(errno=observed, wal_failure_preserved_acknowledged_row=True)
 
 
@@ -258,8 +263,8 @@ def descriptor_fault():
     return dict(descriptors=len(descriptors), errno=observed)
 
 
-def resource_faults():
-    output = dict(workspace=fault())
+def resource_faults(sequence):
+    output = dict(workspace=fault(sequence))
     output["control_bytes"] = bounded_tree_fault(Path("/control/data"))
     output["scratch_bytes"] = bounded_tree_fault(SCRATCH)
     output["deleted_open"] = bounded_tree_fault(SCRATCH, deleted=True)
@@ -286,8 +291,14 @@ def resource_faults():
 
 
 def run_command(value):
+    if value["kind"] == "sustained":
+        if value["duration_seconds"] != SUSTAINED_WINDOWS * MAX_DURATION_SECONDS:
+            raise ValueError("Sustained qualification requires ten one-minute windows")
+        start = time.monotonic()
+        windows = [sample(MAX_DURATION_SECONDS, True) for _ in range(SUSTAINED_WINDOWS)]
+        return dict(start=start, end=time.monotonic(), windows=windows)
     if value["kind"] == "fault":
-        return resource_faults()
+        return resource_faults(value["sequence"])
     if value["kind"] in {"empty", "loaded"}:
         duration = value["duration_seconds"]
         if type(duration) is not int or not 1 <= duration <= MAX_DURATION_SECONDS:

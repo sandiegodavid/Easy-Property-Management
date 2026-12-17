@@ -4,11 +4,11 @@
 
 Part of the schema master. Proposed hosted tables are design contracts, not claims of implemented schema. Executable definitions belong exclusively under `application/database/`; see [resource ownership](overview.md#required-schema-definition-location).
 
-In this guide: [Host identity](#host_identity) · [Operator principals](#operator_principals) · [Resource bindings](#resource_bindings) · [Project assignments](#project_assignments--h02-if-project-quotas-qualify) · [Ingress authority](#ingress_bindings) · [Effect receipts](#host_receipts)
+In this guide: [Host identity](#host_identity) · [Operator principals](#operator_principals) · [Resource bindings](#resource_bindings) · [Project assignments](#project_assignments--h02-if-project-quotas-qualify) · [Ingress authority](#ingress_bindings) · [Effect receipts](#host_receipts) · [Provisioning effects](#provisioning_effects)
 
 ## Pilot 0 protected host inventory — H02/H04
 
-H02.2 delivers the [six-table current baseline](schema-resources.md#host-inventory)
+H07.1 extends H02.2 with provisioning effects in the [seven-table development baseline](schema-resources.md#host-inventory)
 and separate protected metadata binding. H02.3 adds the
 [private command/reservation boundary](../hosting/ARCHITECTURE.md#control-plane-commands--host-runtime-h01h02).
 Native verification and Docker/gateway effects remain later slices; schema creation
@@ -16,8 +16,9 @@ itself creates no operator resources.
 
 ```mermaid
 erDiagram
-    HOST_IDENTITY
+    HOST_IDENTITY ||--o{ PROVISIONING_EFFECTS : host_id
     OPERATOR_PRINCIPALS ||--o{ RESOURCE_BINDINGS : "operator_id, workspace_id"
+    OPERATOR_PRINCIPALS ||--o{ PROVISIONING_EFFECTS : "operator_id, workspace_id"
     RESOURCE_BINDINGS ||--o{ PROJECT_ASSIGNMENTS : binding_id
     RESOURCE_BINDINGS o|--o{ HOST_RECEIPTS : binding_id
     RESOURCE_BINDINGS ||--o{ INGRESS_BINDINGS : "binding_id, operator_id, workspace_id, resource_generation"
@@ -25,7 +26,7 @@ erDiagram
     HOST_RECEIPTS o|--o{ INGRESS_BINDINGS : auth_operation_id
 ```
 
-`host_identity` is a standalone singleton table (`id = 1`, no foreign keys).
+`host_identity` is a singleton table (`id = 1`) referenced by `provisioning_effects(host_id)`.
 
 ### `host_identity`
 
@@ -306,3 +307,28 @@ artifacts; production assignment/promotion requires the actual qualified Admin
 component. Shared login and Admin may use one backend artifact, but their hostname,
 route allowlists, cookies and role/session checks stay distinct. Missing/corrupt pins
 or an unverified replacement keep the affected routes closed.
+
+## H07.1 · Automatic provisioning
+
+Current greenfield baseline. Rows are retained. IDs refer to this deployment only. No tokens, credentials or provider payloads.
+
+### `provisioning_effects`
+
+Effect PK and unique operation/stage/target revision. Immutable request and scope. Host and operator/workspace FKs. Highest fence cannot decrease and original result may be recorded once.
+
+| Column | Type | Nullable |
+| --- | --- | --- |
+| `effect_id` | `ID` | No |
+| `operation_id` | `ID` | No |
+| `stage` | `CODE` | No |
+| `target_revision` | `REV` | No |
+| `fingerprint` | `HASH` | No |
+| `deployment_id` | `ID` | No |
+| `profile` | `CODE` | No |
+| `host_id` | `ID` | No |
+| `operator_id` | `ID` | No |
+| `workspace_id` | `ID` | No |
+| `highest_fence` | `REV` | No |
+| `result_ref` | `REF` | Yes |
+
+The insert guard matches host and deployment to the singleton host identity and rejects mixed profiles. Stage and profile use the [Admin vocabulary](admin-operations.md#h071-constraints-and-access-paths). The primary key and unique effect tuple are indexed. Update guards protect intent, monotonic fence and write-once result. Delete and replacement are rejected. This record supplements existing host receipts without importing Admin authority.

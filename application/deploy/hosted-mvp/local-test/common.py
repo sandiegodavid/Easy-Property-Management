@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import os
+import re
 from time import time_ns
 from urllib.parse import parse_qs, urlsplit
 
@@ -38,6 +39,20 @@ OPERATOR_ORIGIN = f"https://{OPERATOR_SLUG}.{BASE_DOMAIN}"
 MIB = 1024 * 1024
 SESSION_COOKIE_LENGTH = 43
 HTTP_OK = 200
+LOCAL_ADMIN_HOST = "localhost:18801"
+LOCAL_OPERATOR_HOST = "localhost:18802"
+LOCAL_HOST_SUFFIX = "localhost:18803"
+LOCAL_LOGIN_HOST = f"login.{LOCAL_HOST_SUFFIX}"
+LOCAL_HOST_PATTERN = re.compile(rf"[a-z0-9-]{{1,63}}\.{re.escape(LOCAL_HOST_SUFFIX)}")
+CONTAINER_NAME_PATTERN = re.compile(r"epm-[0-9a-f-]{36}")
+
+
+def is_valid_local_host(host: str) -> bool:
+    return bool(LOCAL_HOST_PATTERN.fullmatch(host))
+
+
+def is_valid_container_name(name: str) -> bool:
+    return bool(CONTAINER_NAME_PATTERN.fullmatch(name))
 
 
 def now_ms() -> int:
@@ -101,13 +116,25 @@ async def _read_json_body(receive) -> object:
 class LocalBrowserBridge:
     """Translate local HTTP localhost traffic into canonical HTTPS origin requests."""
 
-    def __init__(self, inner_app, hooks: LocalSessionHooks, *, test_controls=None) -> None:
+    def __init__(
+        self,
+        inner_app,
+        hooks: LocalSessionHooks,
+        *,
+        test_controls=None,
+        expected_browser_host: str | None = None,
+    ) -> None:
         self.inner_app = inner_app
         self.hooks = hooks
         self.test_controls = test_controls
         parsed = urlsplit(hooks.canonical_origin)
         self.canonical_host = (parsed.hostname or "").encode("ascii")
         self.canonical_origin = hooks.canonical_origin.encode("ascii")
+        browser_host = expected_browser_host or (
+            LOCAL_ADMIN_HOST if hooks.component == "admin" else LOCAL_OPERATOR_HOST
+        )
+        self.expected_browser_host = browser_host.encode("ascii")
+        self.expected_browser_origin = f"http://{browser_host}".encode("ascii")
         self.auto_login = os.environ.get("EPM_LOCAL_AUTO_LOGIN", "1") == "1"
         self.test_controls_enabled = (
             os.environ.get("EPM_LOCAL_TEST_CONTROLS", "0") == "1" and test_controls is not None
@@ -229,6 +256,27 @@ class LocalBrowserBridge:
             and _extract_cookie(headers, self.hooks.cookie_name) is None
         )
 
+    def _validate_browser_request(
+        self, scope, headers: list[tuple[bytes, bytes]]
+    ) -> JSONResponse | None:
+        hosts = [v for k, v in headers if k.lower() == b"host"]
+        if len(hosts) != 1 or hosts[0] != self.expected_browser_host:
+            return JSONResponse(
+                {"code": "invalid_host", "message": "Invalid Host header."}, status_code=403
+            )
+        origins = [v for k, v in headers if k.lower() == b"origin"]
+        if len(origins) > 1 or (origins and origins[0] != self.expected_browser_origin):
+            return JSONResponse(
+                {"code": "invalid_origin", "message": "Invalid Origin header."}, status_code=403
+            )
+        method = scope.get("method", "GET").upper()
+        if method not in {"GET", "HEAD", "OPTIONS"} and not origins:
+            return JSONResponse(
+                {"code": "origin_required", "message": "Origin header is required."},
+                status_code=403,
+            )
+        return None
+
     def _rewrite_request_headers(
         self, headers: list[tuple[bytes, bytes]]
     ) -> list[tuple[bytes, bytes]]:
@@ -241,14 +289,13 @@ class LocalBrowserBridge:
                 has_host = True
             elif lower == b"origin":
                 rewritten.append((b"origin", self.canonical_origin))
-            elif lower in {b"forwarded", b"x-forwarded-host", b"x-forwarded-for"}:
+            elif lower == b"forwarded" or lower.startswith(b"x-forwarded-"):
                 continue
-            elif lower == b"x-forwarded-proto":
-                rewritten.append((b"x-forwarded-proto", b"https"))
             else:
                 rewritten.append((key, value))
         if not has_host:
             rewritten.append((b"host", self.canonical_host))
+        rewritten.append((b"x-forwarded-proto", b"https"))
         return rewritten
 
     @staticmethod
@@ -440,6 +487,11 @@ class LocalBrowserBridge:
         direct = self._local_response(scope, headers)
         if direct is not None:
             await direct(scope, receive, send)
+            return
+
+        rejected = self._validate_browser_request(scope, headers)
+        if rejected is not None:
+            await rejected(scope, receive, send)
             return
 
         if self.test_controls_enabled and self.test_controls is not None:

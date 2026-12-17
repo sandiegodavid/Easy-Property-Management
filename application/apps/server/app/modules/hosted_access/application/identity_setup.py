@@ -74,7 +74,10 @@ class IdentityRealm(SemanticRequest):
     tenant_id: Reference | None
     issuer: str
     audience: str
-    operator_methods: tuple[Literal["google"], Literal["email_link"]] = ("google", "email_link")
+    operator_methods: tuple[Literal["google"]] | tuple[Literal["google"], Literal["email_link"]] = (
+        "google",
+        "email_link",
+    )
     admin_method: Literal["google_totp"] = "google_totp"
     email_completion: Literal["backend_sign_in_with_email_link"] = "backend_sign_in_with_email_link"
 
@@ -135,15 +138,18 @@ class IdentitySetup(SemanticRequest):
     rate_key_ref: Reference
     rate_key_rotation_ms: Annotated[int, Field(strict=True, ge=HOUR, le=DAY)]
     rate_retention_ms: Annotated[int, Field(strict=True, ge=HOUR, le=2 * DAY)]
-    deployment_sends_per_day: Annotated[int, Field(strict=True, gt=0)]
-    provider_sends_per_day: Annotated[int, Field(strict=True, gt=0)]
+    deployment_sends_per_day: Annotated[int, Field(strict=True, ge=0)]
+    provider_sends_per_day: Annotated[int, Field(strict=True, ge=0)]
     policy: IdentityPolicy = IdentityPolicy()
 
     @model_validator(mode="after")
     def bounded_mail_and_keys(self):
         if self.configuration_state == "verified" and self.provider_config_sha256 is None:
             raise ValueError("Verified setup requires its inspected provider configuration digest.")
-        if self.deployment_sends_per_day >= self.provider_sends_per_day:
+        if self.realm.operator_methods == ("google",):
+            if self.deployment_sends_per_day or self.provider_sends_per_day:
+                raise ValueError("Google-only deployments require zero mail budgets.")
+        elif not 0 < self.deployment_sends_per_day < self.provider_sends_per_day:
             raise ValueError("Deployment mail ceiling must remain below configured provider quota.")
         if self.central_signing_key_ref == self.source_signing_key_registry_ref:
             raise ValueError("Central and source signing custody must be separate.")
