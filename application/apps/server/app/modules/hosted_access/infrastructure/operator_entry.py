@@ -259,6 +259,32 @@ def validate_operator_access(engine, binding):
             raise ValueError("The retained access store does not match the protected binding.")
 
 
+def validate_active_workspace_identity(active_workspace: Path, expected_workspace_id: str) -> None:
+    """Fail fast at startup if an initialized workspace's identity disagrees with the binding."""
+    paths = WorkspacePaths(root=active_workspace)
+    if paths.manifest.exists():
+        manifest = unique_json(paths.manifest.read_text(encoding="utf-8"))
+        if manifest.get("workspaceId") != expected_workspace_id:
+            raise ValueError("The active workspace manifest does not match the protected binding.")
+    if paths.database.exists():
+        biz_engine = create_sqlite_engine(paths.database)
+        try:
+            with biz_engine.connect() as conn:
+                row = conn.execute(text("SELECT workspace_id FROM workspace_metadata")).fetchone()
+        finally:
+            biz_engine.dispose()
+        if row is not None and row[0] != expected_workspace_id:
+            raise ValueError("The active workspace database does not match the protected binding.")
+
+
+def ensure_initial_usage_state(usage_store: UsageAccountingStore, active_workspace: Path) -> None:
+    """Populate the initial logical usage row once when an initialized workspace lacks one."""
+    if not WorkspacePaths(root=active_workspace).database.exists():
+        return
+    if usage_store.read_usage() is None:
+        usage_store.refresh_usage_state()
+
+
 def validate_operator_recovery(recovery_engine, binding):
     with recovery_engine.connect() as rec_conn:
         validate_schema(rec_conn, HostedStore.RECOVERY, application_directory=application_root())
@@ -388,12 +414,14 @@ def candidate(configuration):
                             active_workspace,
                             control,
                         )
+                    validate_active_workspace_identity(active_workspace, binding.scope.workspace_id)
                     business_engine = create_sqlite_engine(
                         WorkspacePaths(root=active_workspace).database
                     )
                     live_business_engine_holder.append(business_engine)
                     try:
                         usage_store = UsageAccountingStore(engine, business_engine, clock=clock)
+                        ensure_initial_usage_state(usage_store, active_workspace)
                         storage_admission = FreeStorageAdmission(
                             usage_store,
                             physical_headroom=lambda: _read_physical_headroom(
