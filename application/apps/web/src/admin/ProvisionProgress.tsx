@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { adminFetch } from "./admin-api";
 
 type Delivery = {
@@ -35,7 +35,7 @@ export function ProvisionProgress({ id, csrf }: { id: string; csrf?: string }) {
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState("");
-  const [key, setKey] = useState(() => crypto.randomUUID());
+  const attempt = useRef<{ signature: string; key: string } | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
     let closed = false,
@@ -88,13 +88,21 @@ export function ProvisionProgress({ id, csrf }: { id: string; csrf?: string }) {
     setBusy(true);
     setError(false);
     try {
+      const signature = JSON.stringify([id, data.action, data.revision, reason.trim()]);
+      if (attempt.current?.signature !== signature) {
+        attempt.current = { signature, key: crypto.randomUUID() };
+      }
       await adminFetch(url + "/" + data.action, {
         method: "POST",
         csrf,
-        body: { reason: reason.trim(), actionKey: key, expectedRevision: data.revision },
+        body: {
+          reason: reason.trim(),
+          actionKey: attempt.current.key,
+          expectedRevision: data.revision,
+        },
       });
       setReason("");
-      setKey(crypto.randomUUID());
+      attempt.current = null;
     } catch {
       setError(true);
     } finally {
@@ -204,10 +212,7 @@ export function ProvisionProgress({ id, csrf }: { id: string; csrf?: string }) {
                   maxLength={1000}
                   value={reason}
                   disabled={busy}
-                  onChange={(e) => {
-                    setReason(e.target.value);
-                    setKey(crypto.randomUUID());
-                  }}
+                  onChange={(e) => setReason(e.target.value)}
                 />
               </label>
               <button

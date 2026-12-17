@@ -206,19 +206,21 @@ class Claims:
     def __init__(self, engine, clock, source):
         self.engine, self.clock, self.source = engine, clock, source
 
-    def reconcile(self, profile):
+    def reconcile(self, profile, *, after="", limit=-1):
         with self.engine.connect() as db:
             pending = db.scalars(
                 text("""SELECT b.invitation_id FROM invitation_outbox b
             JOIN provisioning_jobs j USING(operation_id) WHERE j.profile=:profile
-            AND b.claim_phase IN ('reserved','dispatching','unknown','bound','committed')"""),
-                dict(profile=profile),
+            AND b.claim_phase IN ('reserved','dispatching','unknown','bound','committed')
+            AND b.invitation_id > :after ORDER BY b.invitation_id LIMIT :limit"""),
+                dict(profile=profile, after=after, limit=limit),
             ).all()
         for identifier in pending:
             try:
                 self.resume(identifier)
             except ProviderDenied, ProviderUnavailable, IntegrityError:
                 continue
+        return pending[-1] if pending and len(pending) == limit else ""
 
     def start(self, proof):
         try:

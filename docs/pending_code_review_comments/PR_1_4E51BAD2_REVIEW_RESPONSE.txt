@@ -75,3 +75,36 @@ socket exchange in hosted_admin/tests/test_mail_dispatch.py. The projection
 fixture now verifies the public verify_held_source call and requires the
 business probe to run in both cases. Ruff lint, formatting and module
 complexity passed.
+
+Full re-review checkpoint — 2026-12-16 · current branch hosted_mvp_H7
+
+1, 3, 5 and 6 are resolved locally in ancestor 71f2c80b. The implementation
+references and regression cases above apply. Findings 2 and 4 were already
+resolved in the reviewed PR. These statuses describe the local branch.
+
+7. Resolved locally — local Docker claim recovery
+application/deploy/hosted-mvp/local-test/local_mail.py:132
+application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py:209
+A separate thread starts with the local sender and reconciles six claims
+per pass in invitation ID order. It continues after transient failures
+without requiring browser polling or a mail delivery. The hosted caller
+retains its existing full scan.
+application/apps/server/app/modules/hosted_admin/tests/test_automatic_claim.py:309
+The test simulates a lost binding response after startup. The next worker
+pass activates the claim with one bind and no further browser request.
+
+8. Resolved locally — Admin progress
+application/apps/web/src/admin/ProvisionProgress.tsx:91
+The pending action key is scoped to operation ID, action, revision and
+trimmed reason. A successful response clears it.
+application/apps/web/component-tests/admin-lite.spec.ts:399
+The local scenario drops the Reconcile response after committing the change.
+Polling exposes Retry on the same page. Keeping the same reason exercises
+key rotation without an input event.
+
+Validation covered 40 distinct backend cases including the separately run
+socket exchange, and seven Admin-lite Playwright component cases with mocked
+HTTP responses. Ruff lint, formatting and module complexity passed. No live
+deployment or Docker stack test was performed. Operator workspace storage
+and validation rules are unchanged, so no workspace audit update is needed.
+Frontend lint, Prettier and TypeScript checks passed.

@@ -396,14 +396,18 @@ for (const local of [true, false]) {
         ? route.abort()
         : route.fulfill({ status: 201, json: { operatorId: OPERATOR_ID, state: "pending" } });
     });
+    let reconcileKey = "";
     let checked = false;
     let retried = false;
     let ready = false;
     await page.route("**/api/admin/operations/*/retry", (route) => {
       expect(route.request().postDataJSON()).toMatchObject({
         expectedRevision: 5,
-        reason: "Storage available",
+        reason: local ? "Verify storage" : "Storage available",
       });
+      expect((route.request().postDataJSON() as { actionKey: string }).actionKey).not.toBe(
+        reconcileKey,
+      );
       retried = true;
       return route.fulfill({ json: { queued: true } });
     });
@@ -412,7 +416,9 @@ for (const local of [true, false]) {
         expectedRevision: 3,
         reason: "Verify storage",
       });
+      reconcileKey = (route.request().postDataJSON() as { actionKey: string }).actionKey;
       checked = true;
+      if (local) return route.abort();
       return route.fulfill({ json: { queued: true } });
     });
     await page.route("**/api/admin/operations/*", (route) =>
@@ -496,8 +502,10 @@ for (const local of [true, false]) {
     await expect(page.getByText("Needs attention · Prepare storage")).toBeVisible();
     await expect(page.getByText(/Reservation · Confirmed/)).toBeVisible();
     const retry = page.getByRole("button", { name: "Retry step" });
-    await expect(retry).toBeDisabled();
-    await page.getByLabel("Reason", { exact: true }).fill("Storage available");
+    if (!local) {
+      await expect(retry).toBeDisabled();
+      await page.getByLabel("Reason", { exact: true }).fill("Storage available");
+    }
     await retry.click();
     await expect(page.getByText("Setting up · Prepare storage")).toBeVisible();
     ready = true;

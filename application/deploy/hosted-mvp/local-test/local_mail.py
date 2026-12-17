@@ -129,7 +129,17 @@ def serve(worker):
     server.worker = worker
     server.login = Login(worker, redeem)
     Thread(target=server.serve_forever, daemon=True).start()
-    server.login.claims.reconcile("local_docker")
+    Thread(target=reconcile_claims, args=(server.login.claims,), daemon=True).start()
+
+
+def reconcile_claims(claims):
+    after = ""
+    while True:
+        try:
+            after = claims.reconcile("local_docker", after=after, limit=6)
+        except Exception:
+            print("Local claim reconciliation paused. Retrying.", flush=True)
+        sleep(3)
 
 
 class Inbox:

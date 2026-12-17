@@ -304,3 +304,28 @@ def test_interrupted_dispatch_expiry(fixture, env, bound, monkeypatch):
             dict(expectedRevision=row.rev, idempotencyKey=str(uuid4())),
         )
         assert read().generation == 2
+
+
+def test_local_background_claim_recovers_without_browser(fixture, monkeypatch):
+    import local_mail
+
+    service, read, proof = fixture
+    service.source.lost = True
+    ticks = []
+
+    class Finished(Exception):
+        pass
+
+    def tick(seconds):
+        assert seconds == 3
+        ticks.append(read().claim_phase)
+        if len(ticks) == 1:
+            assert service.start(proof) == WAIT
+        elif len(ticks) == 2:
+            raise Finished
+
+    monkeypatch.setattr(local_mail, "sleep", tick)
+    with pytest.raises(Finished):
+        local_mail.reconcile_claims(service)
+    assert ticks == [None, "active"]
+    assert service.source.count == 1
