@@ -744,7 +744,9 @@ def main() -> int:
 
         def _sync_after_ready(operator_id: str, slug: str) -> None:
             # Capture a fresh backup before recreating the operator container at the
-            # post-ready assignment_revision (typically 2), then refresh Central routes.
+            # post-ready assignment_revision (typically 2), reload Central so its
+            # registry.json and gateway routes match, then verify recovery status
+            # into the live recovery-status relay so claim eligibility sees 'healthy'.
             subprocess.run(
                 ["/opt/epm/python/bin/python3", "-B", cfg.backup_runner, "--slug", slug],
                 check=False,
@@ -756,6 +758,22 @@ def main() -> int:
                 timeout=90,
             )
             runtime._refresh_routes()
+            subprocess.run(
+                ["systemctl", "restart", "epm-ingress-projection.service"],
+                check=False,
+                timeout=60,
+            )
+            subprocess.run(
+                ["systemctl", "restart", "epm-h03-identity.service"],
+                check=False,
+                timeout=90,
+            )
+            time.sleep(25)
+            subprocess.run(
+                ["/opt/epm/python/bin/python3", "-B", cfg.backup_runner, "--slug", slug],
+                check=False,
+                timeout=90,
+            )
 
         while not stop.is_set():
             if not process_test_inbox_once(
