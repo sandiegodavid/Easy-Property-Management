@@ -34,10 +34,6 @@
 | P0 | Isolate synthetic Operator enrollment | Verify the actual candidate domain, installed release, Free policy, capacity, protected source and recovery receipts. No production fallback, generated readiness or external delivery. |
 | P0 | Verify Operator handoff and smoke | One authenticated source session with the expected binding. Run the five hosted checks immediately, stop on failure, verify cleanup and close rehearsal routes. |
 
-### P0 · Returning Operator sign-in
+### P0 · Returning Operator sign-in · Verified (December 17, 2026)
 
-[Reproduction and results](../ui/h07-8-google-bootstrap.md#encoded-home-return-path-denied). Before rollout, separate raw path traversal checks from return query validation. Test both Home encodings through the gateway, reject external or malformed returns, retain encoded path and forbidden prefix denial, then repeat fresh browser sign-in and all five smoke checks. A manually entered return address does not pass the default navigation gate.
-
-P0 · Keep the private rehearsal egress port distinct from registered identity. Verify the exact Admin peer can connect, direct access is denied, both Firebase helpers return 200 after startup and email stays disabled before handing the browser to a tester.
-
-P0 · Retry Google using normal Chrome without debugging or automation. Verify a single handoff, run all five authenticated checks, verify cleanup and confirm the public canary closes.
+[Reproduction and results](../ui/h07-8-google-bootstrap.md#remediated-default-navigation-and-55-hosted-smoke--december-17). Scoped raw path traversal checks to the URI path before `?` (`auth_projection.py`), fixed Operator physical headroom to inspect `active_workspace` (`operator_entry.py`), enforced a `>= 1.0 CPU` floor on shared-identity containers (`shared_identity_registration.py`), and raised the Operator capacity measurement default to `500m` CPU (`measure_capacity.py`). Verified both Home encodings (`%2Fhome` and `/home` → `303`), rejected external/scheme-relative returns (`401`), retained encoded path traversal denial (`400`/`403`), completed fresh regular-Chrome Google sign-in from default `https://canary.epmdemo.xyz/` navigation, passed all five hosted smoke checks in one run (`5 passed (1.5m)` at `0.5 CPU` with `1 MiB` `/business` tmpfs), and verified clean closure (`403`) with Pilot 0 unchanged and live email disabled.

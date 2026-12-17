@@ -88,3 +88,16 @@ Expected a handoff to the synthetic workspace. Google reported “This browser o
 1. **Admin/shared-identity `0.25 CPU` timeout:** `firebase_http_worker` exceeded `TIMEOUT_SECONDS = 5` under `0.25 CPU` (`6.30s–8.60s`), returning HTTP 503 after Google verification. Raising CPU to `1.0` dropped latency to `1.59s–1.69s`.
 2. **Operator `/business` physical headroom check (`operator_entry.py:400`):** `_read_physical_headroom` inspected `/business` (`1 MiB` tmpfs parent) instead of `active_workspace` (`/business/workspace`), causing `507 hosted_storage_quota_exceeded` on every write (`< 4 MiB` `MIN_PHYSICAL_WRITE_BYTES`). Recreating `h078-test-operator` with `64 MiB` `/business` tmpfs after verifying the unchanged off-host backup unblocked writes; fix `operator_entry.py` to inspect `active_workspace`.
 3. **Operator `0.25 CPU` Home-burst latency:** Full 5-test smoke runtime was `2.5m` (vs `<= 90s` budget) and `SMOKE-05` hit a transient Home read timeout on `/home`'s parallel widget burst before passing in `19.4s` on retry.
+
+## Remediated default-navigation and 5/5 hosted smoke · December 17
+
+Re-verified on `epm-h07-candidate` with remediated Operator image `sha256:6b509cb61a61321c84b087608a36b7c9d5fc86a14d32a3e7ea61bedcca0cf4f8` (`0.5 CPU`, `1 MiB` `/business` tmpfs) and remediated host-agent projection (`/opt/epm/host-agent-remediated`):
+
+| Check | Result |
+| --- | --- |
+| `GET /auth/start?returnTo=%2Fhome` and `?returnTo=/home` | Both `303` → `https://login.epmdemo.xyz/auth/start` |
+| `returnTo=https://evil.example/home` and `//evil.example/home` | Both rejected (`401`) |
+| Path traversal (`/%2e%2e/admin`, `/api/%2f../secret`, `/api/..%2fsecret`) | Denied (`400`, `403`, `403`) |
+| Default root navigation (`https://canary.epmdemo.xyz/`) in regular Chrome | Completed Google sign-in and handoff to `/home` without manual URL workaround (`managed_identity_sessions: 2`, `login_handoffs: 2`, `access_sessions: 2`) |
+| Full `SMOKE-01`..`SMOKE-05` at `0.5 CPU` + `1 MiB` `/business` tmpfs | **5 passed (1.5m)**: `SMOKE-01` `10.2s`, `SMOKE-02` `18.5s`, `SMOKE-03` `15.6s`, `SMOKE-04` `29.3s`, `SMOKE-05` `16.1s` (zero Home timeouts, writes succeeded with `1 MiB` `/business` parent tmpfs) |
+| Post-run closure (`close.sh`) | Passed. `canary.epmdemo.xyz/` and `/home` `403`; `login-email` `403`; `admin` `200`; `~/canary-state.json` deleted; Pilot 0 untouched and live email disabled. |
