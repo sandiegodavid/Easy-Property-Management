@@ -588,7 +588,7 @@ from app.platform.sqlite_engine import create_sqlite_engine
 clock = lambda: time.time_ns() // 1_000_000
 engine = create_sqlite_engine(Path("/admin/admin.sqlite"))
 access_engine = create_sqlite_engine(Path("/data/control/access.sqlite"))
-business_engine = create_sqlite_engine(Path("/data/workspace/active/property-management.sqlite"))
+business_engine = create_sqlite_engine(Path("/data/workspace/active/database/property-management.sqlite"))
 try:
     admission = AdminEffectAdmission(engine, clock=clock)
     cfg = ManualProvisionConfig(

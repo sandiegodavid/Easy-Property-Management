@@ -10,8 +10,8 @@ All 21 actionable findings across all 5 boundaries have been addressed.
 
 [P1 High] ManualProvisioner absent-hook fallback / Pilot 0 admission compatibility
 - Fixed:
-  - application/scripts/epm-pilot0-add-operator.sh:351-352, 553-615: Updated Step 2b to call ManualProvisioner.prepare() for offline workspace/access initialization and seeding, and added Step 3.4 to run ManualProvisioner.finalize() with the verified manifest:<point_id> recovery receipt and UsageAccountingStore snapshot after container health, Admin recovery-status projection, and public HTTPS ingress checks succeed.
-  - docs/hosting/operations/pilot0-admission-and-incidents.md:129-130, 298-356: Updated manual Step 2 to call ManualProvisioner.prepare() and added Step 3.4 documenting ManualProvisioner.finalize() with the verified recovery receipt.
+  - application/scripts/epm-pilot0-add-operator.sh:351-352, 553-615: Updated Step 2b to call ManualProvisioner.prepare() for offline workspace/access initialization and seeding, and added Step 3.4 to run ManualProvisioner.finalize() with the verified manifest:<point_id> recovery receipt and UsageAccountingStore snapshot after container health, Admin recovery-status projection, and public HTTPS ingress checks succeed. (Follow-up 2026-12-17: corrected business_engine path at line 591 to /data/workspace/active/database/property-management.sqlite.)
+  - docs/hosting/operations/pilot0-admission-and-incidents.md:129-130, 298-356: Updated manual Step 2 to call ManualProvisioner.prepare() and added Step 3.4 documenting ManualProvisioner.finalize() with the verified recovery receipt. (Follow-up 2026-12-17: corrected business_engine path at line 332 to /data/workspace/active/database/property-management.sqlite.)
   - application/deploy/hosted-mvp/gcp/qualify_h04_handoff.py:1001-1003: Supplied an explicit host_effect_hook in ManualProvisionConfig.
 
 [P2 Medium] Claims._effect() returned WAIT instead of CLOSED on mid-flight authorization failure
