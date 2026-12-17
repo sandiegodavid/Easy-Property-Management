@@ -1,49 +1,22 @@
-PR #1 — Automated Add Operator | Full re-review 2026-12-16
-GitHub 891383ed...99b4cab9 (141 files). Local HEAD matches the published head.
+PR #1 — Automated Add Operator | Re-review 2026-12-16
+GitHub 891383ed...0949a4a1 (141 files). Local HEAD matches the published head.
 
-LOCAL DOCKER GATEWAY
+LOCAL DOCKER AVAILABILITY
 
-11. [P1] One unavailable child blocks every healthy workspace after gateway restart.
-application/deploy/hosted-mvp/local-test/provision_controller.py:56–62,73–77
-application/deploy/hosted-mvp/local-test/assignment_docker.py:149–150,178–191
-application/deploy/hosted-mvp/local-test/held_gateway.py:151–161
+14. [P2] A sender crash leaves all assigned workspaces offline.
+application/deploy/hosted-mvp/local-test/compose.yaml:137–157
+application/deploy/hosted-mvp/local-test/assigned_gateway.py:76–78
+application/deploy/hosted-mvp/local-test/local_mail.py:125–132
 
-Stop one of two active children and recreate the gateway. The stopped child's
-inspection raises Uncertain. The controller catches it outside the entire loop
-and never acknowledges the new generation. The browser listener waits for that
-acknowledgement indefinitely, including for the healthy operator.
+Every business request calls the local sender's private identity service to
+confirm active access. Unlike the gateway, controller and worker, local-sender
+has no restart policy. If the sender exits unexpectedly, even established
+sessions lose access to healthy operators until someone restarts the service.
 
-Track verification per route and gateway generation. Serve verified routes
-while denying and retrying failed ones. Test that the healthy operator stays
-reachable and the stopped one recovers independently when restarted.
-
-12. [P2] Gateway replacement between verification and backup strands setup.
-application/deploy/hosted-mvp/local-test/provision_controller.py:43–49
-application/deploy/hosted-mvp/local-test/assignment_docker.py:163–168,211–222
-application/apps/server/app/modules/host_agent/infrastructure/assignment_controller.py:131–140
-application/apps/server/app/modules/hosted_admin/infrastructure/provision_progress.py:26–36
-
-Pause after verify commits, recreate the gateway, then resume the protect
-stage. The controller restores only succeeded jobs. The new gateway has lost
-the pending child's private network. Protect always observes with create=False,
-so even apply cannot reattach it. The controller reports Disagreement and
-Admin offers no retry for the resulting ownership_mismatch.
-
-Restore the private attachment for owned in-flight assignments with verified
-initialization evidence before resuming protection. Keep business access closed.
-Test that protection and one invitation complete without reseeding or replaying
-the assignment after gateway replacement.
-
-13. [P2] The documented restart check runs before the HTTP listener exists.
-application/deploy/hosted-mvp/local-test/README.md:38
-application/deploy/hosted-mvp/local-test/held_gateway.py:151–161
-application/deploy/hosted-mvp/local-test/provision_controller.py:33–38,61–62
-
-The runbook asks the Admin to verify denial before starting the controller.
-Only the controller acknowledges the fresh generation that starts HTTP.
-Start the controller with the worker still stopped, wait for gateway readiness,
-verify actual HTTP denial on held routes, then start the worker. A connection
-failure cannot establish that the gateway is enforcing access rules.
+Set restart: unless-stopped for local-sender and check private socket readiness.
+Keep access closed during the outage. Test an unexpected sender exit after
+activating two children and verify automatic recovery for both without
+reprovisioning, reissuing invitations or manually restarting the sender.
 
 RESOLVED — 2026-12-16
 
@@ -76,12 +49,22 @@ application/apps/web/src/admin/ProvisionProgress.tsx:86–108
 9. resolved — Gateway replacement restores healthy completed assignments.
 application/deploy/hosted-mvp/local-test/provision_controller.py:33–62
 application/deploy/hosted-mvp/local-test/assignment_docker.py:178–193
-Findings 11 and 12 cover separate failure scenarios.
 
 10. resolved — Assigned workspaces now receive the reviewed support contact.
 application/deploy/hosted-mvp/local-test/held_operator.py:78
 application/deploy/hosted-mvp/local-test/assigned_app.py:31–32,71
 
-Validation at 99b4cab9
-49 focused backend tests passed. Gateway replacement scenarios were traced
-statically. No live Docker, browser or hosted deployment test was run.
+11. resolved — Listener startup is independent of verification for individual routes.
+application/deploy/hosted-mvp/local-test/provision_controller.py:33–38,68–83
+application/deploy/hosted-mvp/local-test/assigned_gateway.py:124–126
+
+12. resolved — Verified initialization evidence permits in-flight route recovery.
+application/deploy/hosted-mvp/local-test/provision_controller.py:56–93
+application/deploy/hosted-mvp/local-test/assignment_docker.py:186–204,231–236
+
+13. resolved — The controller starts before the runbook tests HTTP denial.
+application/deploy/hosted-mvp/local-test/README.md:38–40
+
+Validation at 0949a4a1
+49 focused backend tests passed. Static Docker and UI review only.
+The parallel standards pass ended early due to workspace credit exhaustion.
