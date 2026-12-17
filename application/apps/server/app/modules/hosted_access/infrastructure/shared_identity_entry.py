@@ -552,7 +552,10 @@ def _central_services(context: _CentralRuntime):
     from app.modules.hosted_access.infrastructure.automatic_claim import Claims
 
     invitations.automatic = Claims(
-        context.engine, context.clock, ManagedSource(context.source, context.signer, context.clock)
+        context.engine,
+        context.clock,
+        ManagedSource(context.source, context.signer, context.clock),
+        hosted_domain=context.setup.origins.central.removeprefix("https://login."),
     )
     login = CentralLogin(
         attempts,

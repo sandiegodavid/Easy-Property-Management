@@ -422,7 +422,7 @@ class CandidateRuntime:
 
     def paths_for(self, operator_id: str) -> ProvisionPaths:
         return ProvisionPaths(
-            workspace_root=self.config.data_root / "workspace" / operator_id,
+            workspace_root=self.config.data_root / "workspace" / operator_id / "workspace",
             control_root=self.config.data_root / "control" / operator_id,
             scratch_root=self.config.data_root / "scratch" / operator_id,
         )
@@ -479,7 +479,12 @@ class CandidateRuntime:
 
     def _observe_prepare(self, paths: ProvisionPaths, create: bool) -> bool:
         if create:
-            for directory in (paths.workspace_root, paths.control_root, paths.scratch_root):
+            for directory in (
+                paths.workspace_root.parent,
+                paths.workspace_root,
+                paths.control_root,
+                paths.scratch_root,
+            ):
                 directory.mkdir(mode=0o700, parents=True, exist_ok=True)
                 self._chown_tree(directory)
         return all(
@@ -493,14 +498,23 @@ class CandidateRuntime:
         if create and not init_marker.is_file():
             # initialize_store requires parent directories to be owned by os.geteuid().
             euid, egid = os.geteuid(), os.getegid()
-            for directory in (paths.workspace_root, paths.control_root, paths.scratch_root):
+            for directory in (
+                paths.workspace_root.parent,
+                paths.workspace_root,
+                paths.control_root,
+                paths.scratch_root,
+            ):
                 directory.mkdir(mode=0o700, parents=True, exist_ok=True)
                 if self.chown_uid is not None:
                     os.chown(directory, euid, egid)
             kms_key = read_operator_kms_key(self.config.backup_proxy_config)
             ws = AssignmentWorkspace(paths, self.config.application_dir, kms_key, now_ms)
             ws.prepare(assignment, create=True)
-            for directory in (paths.workspace_root, paths.control_root, paths.scratch_root):
+            for directory in (
+                paths.workspace_root.parent,
+                paths.control_root,
+                paths.scratch_root,
+            ):
                 self._chown_tree(directory)
         return init_marker.is_file()
 
@@ -613,6 +627,7 @@ class CandidateRecovery:
             self.config.data_root
             / "workspace"
             / assignment.operator_id
+            / "workspace"
             / "database"
             / "property-management.sqlite"
         )

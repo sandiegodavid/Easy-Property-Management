@@ -13,7 +13,8 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderUnavailable,
 )
 from app.modules.hosted_access.infrastructure.central_attempts import digest
-from app.modules.hosted_admin.infrastructure.invitation_delivery import MAIL, audit
+from app.modules.hosted_admin.infrastructure.automation import PROFILE_DOMAINS, Profile
+from app.modules.hosted_admin.infrastructure.invitation_delivery import audit, mail_query
 from app.platform.hosted_contracts.operations import SemanticConflict
 from app.platform.sqlite_engine import immediate_transaction
 
@@ -32,9 +33,11 @@ class VerifiedClaim:
     profile: str
 
 
-def read(db, invitation):
+def read(db, invitation, *, hosted_domain: str = PROFILE_DOMAINS[Profile.HOSTED]):
     row = (
-        db.execute(text(MAIL + " WHERE i.invitation_id=:id"), dict(id=invitation))
+        db.execute(
+            text(mail_query(hosted_domain) + " WHERE i.invitation_id=:id"), dict(id=invitation)
+        )
         .mappings()
         .one_or_none()
     )
@@ -64,8 +67,8 @@ def fingerprint(row, subject):
     )
 
 
-def reserve(db, proof, now):
-    row = read(db, proof.invitation)
+def reserve(db, proof, now, *, hosted_domain: str = PROFILE_DOMAINS[Profile.HOSTED]):
+    row = read(db, proof.invitation, hosted_domain=hosted_domain)
     if (
         not proof.subject
         or not compare_digest(row.token_hash, proof.token_hash)
@@ -96,7 +99,7 @@ def reserve(db, proof, now):
         dict(command=str(uuid4()), hash=signature, subject=proof.subject, id=row.invitation),
     )
     audit(db, row, "claim_reserved", now, "central-identity")
-    return read(db, row.invitation)
+    return read(db, row.invitation, hosted_domain=hosted_domain)
 
 
 def authorized(db, row, now):
@@ -203,8 +206,11 @@ class Receipt:
 
 
 class Claims:
-    def __init__(self, engine, clock, source):
+    def __init__(
+        self, engine, clock, source, *, hosted_domain: str = PROFILE_DOMAINS[Profile.HOSTED]
+    ):
         self.engine, self.clock, self.source = engine, clock, source
+        self.hosted_domain = hosted_domain
 
     def reconcile(self, profile, *, after="", limit=-1):
         with self.engine.connect() as db:
@@ -225,7 +231,7 @@ class Claims:
     def start(self, proof):
         try:
             with immediate_transaction(self.engine) as db:
-                row = reserve(db, proof, self.clock())
+                row = reserve(db, proof, self.clock(), hosted_domain=self.hosted_domain)
         except IntegrityError:
             raise ProviderDenied() from None
         return self.resume(row.invitation)
@@ -233,7 +239,7 @@ class Claims:
     def resume(self, identifier):
         for _ in range(6):
             with immediate_transaction(self.engine) as db:
-                row = read(db, identifier)
+                row = read(db, identifier, hosted_domain=self.hosted_domain)
                 now = self.clock()
                 phase = row.claim_phase
                 if phase not in (
@@ -270,7 +276,7 @@ class Claims:
         except ProviderDenied, SemanticConflict:
             receipt = False
         with immediate_transaction(self.engine) as db:
-            live = read(db, row.invitation)
+            live = read(db, row.invitation, hosted_domain=self.hosted_domain)
             now = self.clock()
             if live.revision != row.revision or live.claim_id != row.claim_id or now < live.expires:
                 return WAIT
@@ -297,7 +303,7 @@ class Claims:
         enabling = row.claim_phase == "committed"
         receipt = self._request(row, enabling)
         with immediate_transaction(self.engine) as db:
-            live = read(db, row.invitation)
+            live = read(db, row.invitation, hosted_domain=self.hosted_domain)
             now = self.clock()
             expected = ("committed",) if enabling else ("dispatching", "unknown")
             if live.claim_phase not in expected:

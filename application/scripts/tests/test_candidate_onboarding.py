@@ -184,6 +184,7 @@ def test_candidate_runtime_prepare_then_initialize_succeeds(tmp_path: Path):
     assert runtime.observe(assignment, "prepare", True) is True
     assert runtime.observe(assignment, "initialize", True) is True
     paths = runtime.paths_for(op_id)
+    assert paths.workspace_root == tmp_path / "workspace" / op_id / "workspace"
     assert (paths.control_root / "initialized.sha256").is_file()
     assert (paths.control_root / "access.sqlite").is_file()
     assert (paths.control_root / "recovery.sqlite").is_file()
