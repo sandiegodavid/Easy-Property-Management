@@ -1,22 +1,80 @@
-PR #1 — Automated Add Operator | Re-review 2026-12-16
-GitHub 891383ed...0949a4a1 (141 files). Local HEAD matches the published head.
+PR #1 — Automated Add Operator | Full re-review 2026-12-19
+GitHub 891383ed...a9e8b9f3 (172 files). Local HEAD matches the published head.
+Findings 15–19 concern the GCP candidate workflow.
 
-LOCAL DOCKER AVAILABILITY
+RECOVERY AND READINESS
 
-14. [P2] A sender crash leaves all assigned workspaces offline.
-application/deploy/hosted-mvp/local-test/compose.yaml:137–157
-application/deploy/hosted-mvp/local-test/assigned_gateway.py:76–78
-application/deploy/hosted-mvp/local-test/local_mail.py:125–132
+15. [P1] Candidate protection succeeds without any backup.
+application/deploy/hosted-mvp/gcp/candidate_onboarding.py:594–651
+application/apps/server/app/modules/host_agent/infrastructure/assignment_controller.py:180–195
+application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:433–447
 
-Every business request calls the local sender's private identity service to
-confirm active access. Unlike the gateway, controller and worker, local-sender
-has no restart policy. If the sender exits unexpectedly, even established
-sessions lose access to healthy operators until someone restarts the service.
+An isolated inspection against an empty directory returned two recovery point
+IDs and 2,347,008 bytes of usage. The worker inspects before applying, so a
+fabricated proof can skip backup creation entirely and advance to Ready.
+Existing IDs also use last_checked_at as capture time without verifying content.
+Return absence on inspection when no point exists. Require verified operator
+and control points covering this assignment and real usage before success.
+Test absent, stale, mismatched and unreadable points.
 
-Set restart: unless-stopped for local-sender and check private socket readiness.
-Keep access closed during the outage. Test an unexpected sender exit after
-activating two children and verify automatic recovery for both without
-reprovisioning, reissuing invitations or manually restarting the sender.
+16. [P1] A failed pre-recreation backup still allows operator replacement.
+application/deploy/hosted-mvp/gcp/candidate_onboarding.py:745–759
+application/deploy/hosted-mvp/gcp/operator_backup_runner.py:457–462
+
+The callback ignores the backup runner exit status and invokes the launcher
+even if another backup holds the lock. Require fresh verified off-host evidence
+for this operator before recreation. On contention defer and retry. Assert
+that a failed or skipped backup never invokes the launcher.
+
+17. [P1] A running container alone passes service verification.
+application/deploy/hosted-mvp/gcp/candidate_onboarding.py:446–456,470–484,552–577
+
+Route publication ignores failure. An interrupted launch that leaves Docker
+running skips publication on retry. Even if the startup log check times out,
+the final return tests only the running flag. Verify actual source identity,
+release, readiness, exact routing and pre-claim denial. Reconcile missing
+projections independently of launch. Test a running container with failed
+route publication and a retry without recreating the container.
+
+INVITATION DELIVERY
+
+18. [P1] Test-inbox delivery becomes final before the assignment is usable.
+application/deploy/hosted-mvp/gcp/candidate_onboarding.py:354–360,390–421,745–782
+
+The sender exposes the link and commits delivered/sent before invoking the
+post-Ready synchronization callback. A failed launch or crash then leaves no
+pending row to retry. The link can remain unusable indefinitely. Persist a
+resumable preparation step, verify revision, routing and recovery first, and
+only then publish the link and finalize delivery. Test a crash between each
+step and require a single usable generation after restart.
+
+19. [P2] Admin cannot reissue expired invitations on the custom candidate domain.
+application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py:19–36,57,73–77,104–110,140–165
+application/apps/server/app/modules/hosted_admin/infrastructure/automation.py:28–31
+
+Claims use the configured domain, but the Admin summary and reissue lookup
+still use MAIL pinned to stedana.com. On epmdemo.xyz the eligibility expression
+is false, hiding Reissue and rejecting the command. Pass the trusted deployment
+domain to both Admin reads and reissue validation. Keep production delivery
+pinned. Test expired candidate reissue and rejection of mismatched origins.
+
+PROVISIONING MONITORING
+
+20. [P2] Worker takeover can erase the stale-lease alert before evaluation.
+application/apps/server/app/modules/hosted_admin/infrastructure/provision_service.py:58–68
+application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:191–196,285–296
+application/apps/server/app/modules/hosted_admin/infrastructure/h07_alerts.py:83–93
+
+Restart with one running job whose lease is past the alert grace period.
+The supervisor runs the worker before evaluating alerts. Reclaiming the job
+replaces the expired deadline, so the alert tracker never sees the outage.
+Record overdue takeover before renewal and monitor independently of blocking
+worker calls. Test the supervisor restart path with an expired job.
+
+RESOLVED — 2026-12-19
+
+14. resolved — Local sender now restarts after unexpected exit and checks socket health.
+application/deploy/hosted-mvp/local-test/compose.yaml:137–145
 
 RESOLVED — 2026-12-16
 
@@ -65,6 +123,6 @@ application/deploy/hosted-mvp/local-test/assignment_docker.py:186–204,231–23
 13. resolved — The controller starts before the runbook tests HTTP denial.
 application/deploy/hosted-mvp/local-test/README.md:38–40
 
-Validation at 0949a4a1
-49 focused backend tests passed. Static Docker and UI review only.
-The parallel standards pass ended early due to workspace credit exhaustion.
+Validation at a9e8b9f3
+87 focused backend tests passed. Finding 15 reproduced separately using an
+empty temporary directory. No live GCP, Docker or browser tests performed.
