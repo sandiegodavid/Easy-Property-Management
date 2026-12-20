@@ -2,6 +2,7 @@
 
 import logging
 from pathlib import Path
+from threading import Event, Thread, Lock
 from time import sleep, time_ns
 
 from sqlalchemy import text
@@ -58,11 +59,28 @@ def evaluate_alerts(worker: Worker, tracker: H07AlertTracker):
 def supervise(worker: Worker, *, tracker: H07AlertTracker | None = None):
     """Compose or the host supervisor restarts on fatal registry failure."""
     active_tracker = tracker or H07AlertTracker()
-    while True:
-        did_work = worker.once()
-        try:
-            evaluate_alerts(worker, active_tracker)
-        except Exception as exc:
-            LOG.warning("H07 alert evaluation failed (%s)", type(exc).__name__)
-        if not did_work:
-            sleep(2)
+    stop = Event()
+    lock = Lock()
+
+    def sample():
+        with lock:
+            try:
+                evaluate_alerts(worker, active_tracker)
+            except Exception as exc:
+                LOG.warning("H07 alert evaluation failed (%s)", type(exc).__name__)
+
+    def monitor():
+        while not stop.wait(2):
+            sample()
+
+    thread = Thread(target=monitor, daemon=True, name="provision-alerts")
+    thread.start()
+    try:
+        while True:
+            # Observe expired leases before claim replaces their deadlines.
+            sample()
+            if not worker.once():
+                sleep(2)
+    finally:
+        stop.set()
+        thread.join()

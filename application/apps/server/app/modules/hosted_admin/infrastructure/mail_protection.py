@@ -4,16 +4,17 @@ from contextlib import closing
 import sqlite3
 
 from app.modules.hosted_admin.infrastructure.automation import Deployment, Profile
-from app.modules.hosted_admin.infrastructure.invitation_delivery import MAIL
+from app.modules.hosted_admin.infrastructure.invitation_delivery import MAIL, mail_query
 
 
-def covers(path, row):
+def covers(path, row, *, hosted_domain=None):
+    query = mail_query(hosted_domain) if hosted_domain else MAIL
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             return False
         db.row_factory = sqlite3.Row
         saved = db.execute(
-            MAIL + " WHERE b.invitation_id=:id AND m.registry_generation>=b.registry_watermark",
+            query + " WHERE b.invitation_id=:id AND m.registry_generation>=b.registry_watermark",
             dict(id=row.invitation),
         ).fetchone()
         fields = (

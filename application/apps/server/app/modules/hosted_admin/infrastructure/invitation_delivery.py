@@ -70,10 +70,25 @@ LABELS = dict(
 )
 
 
-def latest(db, op):
+def latest(db, op, deployment=None):
+    query = (
+        mail_query(deployment.domain)
+        if deployment and deployment.profile == Profile.HOSTED
+        else MAIL
+    )
     return (
         db.execute(
-            text(MAIL + " WHERE b.operation_id=:op ORDER BY b.generation DESC LIMIT 1"), {"op": op}
+            text(
+                query
+                + " WHERE b.operation_id=:op"
+                + (" AND j.deployment_id=:dep AND j.profile=:profile" if deployment else "")
+                + " ORDER BY b.generation DESC LIMIT 1"
+            ),
+            {
+                "op": op,
+                "dep": deployment.deployment_id if deployment else None,
+                "profile": deployment.profile if deployment else None,
+            },
         )
         .mappings()
         .first()
@@ -137,7 +152,7 @@ def reissue(control, actor, operator, data):
         WHERE j.operator_id=:id AND j.deployment_id=:deployment AND a.state='committed' AND j.state='succeeded'"""),
             dict(id=operator, deployment=actor.deployment_id),
         )
-        row = latest(db, op)
+        row = latest(db, op, control.provisioning)
         revision = data.get("expectedRevision")
         key = data.get("idempotencyKey")
         if (

@@ -161,3 +161,42 @@ def test_evaluate_alerts_logs_activation_and_recovery(env, caplog):
 
     assert any("H07 alert stale_worker" in rec.message for rec in caplog.records)
     assert any("H07 alert recovered stale_worker" in rec.message for rec in caplog.records)
+
+
+def test_supervisor_samples_expired_lease_before_takeover(env, caplog, monkeypatch):
+    from app.modules.hosted_admin.infrastructure.provision_service import supervise
+
+    worker, _, _ = protection_job(env)
+    env["clock"].value += 1_000_000
+
+    def takeover():
+        assert "H07 alert stale_worker" in caplog.text
+        assert worker.claim()
+        raise InterruptedError
+
+    monkeypatch.setattr(worker, "once", takeover)
+    with pytest.raises(InterruptedError):
+        supervise(worker)
+
+
+def test_alert_monitor_continues_while_worker_is_blocked(env, monkeypatch):
+    from threading import Event
+    from app.modules.hosted_admin.infrastructure import provision_service
+
+    worker, _, _ = protection_job(env)
+    blocked = Event()
+    sampled = Event()
+
+    def evaluate(worker, tracker):
+        if blocked.is_set():
+            sampled.set()
+
+    def once():
+        blocked.set()
+        assert sampled.wait(5)
+        raise InterruptedError
+
+    monkeypatch.setattr(provision_service, "evaluate_alerts", evaluate)
+    monkeypatch.setattr(worker, "once", once)
+    with pytest.raises(InterruptedError):
+        provision_service.supervise(worker)

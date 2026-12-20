@@ -526,7 +526,7 @@ def reviewed_result(control, actor, op):
             result = _result(db, op)
             from app.modules.hosted_admin.infrastructure.invitation_delivery import latest, summary
 
-            mail = latest(db, op)
+            mail = latest(db, op, control.provisioning)
             if mail:
                 delivery = summary(mail, control.clock())
                 delivery["reissue"] = delivery["reissue"] and control.sender_key is not None

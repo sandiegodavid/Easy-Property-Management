@@ -7,29 +7,24 @@ Never sends real email. Intended only for isolated candidate VMs such as epm-h07
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
-from datetime import UTC, datetime
 import fcntl
 import json
+import logging
 import os
-from pathlib import Path
 import signal
 import socket
 import sqlite3
 import subprocess
-from threading import Event
 import time
-from uuid import uuid4
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from http import HTTPStatus
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from pathlib import Path
+from threading import Event
 
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
-from cryptography.hazmat.primitives.serialization import (
-    Encoding,
-    NoEncryption,
-    PrivateFormat,
-    PublicFormat,
-)
-from sqlalchemy import create_engine, text
-
+import candidate_protection as protection
 from app.modules.host_agent.application.capacity import (
     CandidateCapacityProfile,
     CapacitySnapshot,
@@ -37,14 +32,21 @@ from app.modules.host_agent.application.capacity import (
     OperatorBudget,
     Resources,
 )
-from app.modules.host_agent.application.dispatch import ResourceLimits, TreeLimits
+from app.modules.host_agent.application.dispatch import (
+    HostAgentDenied,
+    HostAgentUnavailable,
+    ResourceLimits,
+    TreeLimits,
+)
 from app.modules.host_agent.infrastructure.assignment_controller import Controller
 from app.modules.host_agent.infrastructure.assignment_workspace import (
     Assignment,
     AssignmentWorkspace,
 )
+from app.modules.host_agent.infrastructure.gateway import CaddyAdmin, GatewaySettings
 from app.modules.host_agent.infrastructure.manual_provision import ProvisionPaths
 from app.modules.host_agent.infrastructure.schema_store import HostMetadata, bind_host
+from app.modules.host_agent.infrastructure.service_config import ServiceInputs
 from app.modules.hosted_admin.infrastructure.automation import (
     Deployment,
     InstalledRelease,
@@ -56,14 +58,25 @@ from app.modules.hosted_admin.infrastructure.capacity_store import (
     record_capacity_snapshot,
     register_capacity_profile,
 )
-from app.modules.hosted_admin.infrastructure.invitation_delivery import MAIL
+from app.modules.hosted_admin.infrastructure.invitation_delivery import latest, mail_query
+from app.modules.hosted_admin.infrastructure.mail_protection import covers
 from app.modules.hosted_admin.infrastructure.mail_provider import unseal
 from app.modules.hosted_admin.infrastructure.provision_channel import Channel, handle
 from app.modules.hosted_admin.infrastructure.provision_service import open_worker, supervise
-from app.modules.hosted_admin.infrastructure.provision_worker import Host
+from app.modules.hosted_admin.infrastructure.provision_worker import ASSIGNMENTS, Host, Retryable
+from app.modules.workspace.infrastructure.hosted_recovery import manifest_ref_for_point
 from app.platform.hosted_schema import initialize_store
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
 
 MIB = 1024 * 1024
 CENTRAL_UID = 65532
@@ -343,83 +356,178 @@ def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> i
     return rev
 
 
+def _publish(inbox_file, row, token):
+    items = json.loads(inbox_file.read_bytes()) if inbox_file.exists() else []
+    url = f"{row.origin}/auth/start#invitation={row.invitation}&token={token}"
+    for item in items:
+        if item["invitation_id"] == row.invitation:
+            if item["claim_url"] != url:
+                raise ValueError("Invitation mismatch")
+            return
+    items.append(
+        dict(
+            invitation_id=row.invitation,
+            operation_id=row.operation_id,
+            operator_id=row.operator,
+            workspace_slug=row.slug,
+            email=row.email,
+            claim_url=url,
+            expires_at_utc=datetime.fromtimestamp(row.expires / 1000, UTC).isoformat(),
+            recorded_at_utc=datetime.now(UTC).isoformat(),
+        )
+    )
+    inbox_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = inbox_file.with_suffix(".tmp")
+    with os.fdopen(
+        os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w"
+    ) as out:
+        json.dump(items, out, indent=2)
+        out.flush()
+        os.fsync(out.fileno())
+    tmp.replace(inbox_file)
+    fd = os.open(inbox_file.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _pending(row, now):
+    return (
+        row
+        and row.eligible
+        and row.lifecycle == "pending_delivery"
+        and row.state == "pending"
+        and row.expires > now
+    )
+
+
 def process_test_inbox_once(
-    engine,
-    priv: X25519PrivateKey,
-    inbox_file: Path,
-    *,
-    clock=now_ms,
-    on_delivered=None,
+    engine, priv: X25519PrivateKey, inbox_file: Path, *, deployment, prepare
 ) -> int:
+    # The sealed pending generation is the durable work item. Retrying preparation
+    # reconciles the running revision before exposing the same link exactly once.
     with engine.connect() as db:
         rows = (
             db.execute(
                 text(
-                    MAIL + " WHERE b.state IN ('pending', 'queued', 'pending_send', 'sending') "
-                    "AND i.state = 'pending_delivery' ORDER BY b.rowid ASC"
-                )
+                    mail_query(deployment.domain)
+                    + """
+            WHERE b.state='pending' AND i.state='pending_delivery'
+            AND j.deployment_id=:dep AND j.profile=:profile ORDER BY b.rowid"""
+                ),
+                dict(dep=deployment.deployment_id, profile=deployment.profile),
             )
             .mappings()
             .all()
         )
-    if not rows:
-        return 0
-
-    items = json.loads(inbox_file.read_text(encoding="utf-8")) if inbox_file.exists() else []
-    seen = {item["invitation_id"] for item in items}
     delivered = 0
     for row in rows:
-        token = unseal(priv, row)
-        claim_url = f"{row['origin']}/auth/start#invitation={row['invitation']}&token={token}"
-        if row["invitation"] not in seen:
-            items.append(
-                {
-                    "invitation_id": row["invitation"],
-                    "operation_id": row["operation_id"],
-                    "operator_id": row["operator"],
-                    "workspace_slug": row["slug"],
-                    "email": row["email"],
-                    "claim_url": claim_url,
-                    "expires_at_utc": datetime.fromtimestamp(
-                        row["expires"] / 1000, UTC
-                    ).isoformat(),
-                    "recorded_at_utc": datetime.now(UTC).isoformat(),
-                }
-            )
-            seen.add(row["invitation"])
-            inbox_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            tmp = inbox_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(items, indent=2), encoding="utf-8")
-            tmp.chmod(0o600)
-            tmp.replace(inbox_file)
-        now = clock()
-        with immediate_transaction(engine) as db:
-            db.execute(
-                text(
-                    "UPDATE invitation_outbox SET state='delivered', provider_id=:pid, "
-                    "reserved_at=coalesce(reserved_at,:now), "
-                    "checkpoint_ref=coalesce(checkpoint_ref,:ckpt), "
-                    "sealed_payload=NULL, revision=revision+1 "
-                    "WHERE invitation_id=:id"
-                ),
-                {
-                    "pid": f"test-inbox:{row['invitation']}",
-                    "now": now,
-                    "ckpt": f"test-inbox-ckpt:{row['invitation']}",
-                    "id": row["invitation"],
-                },
-            )
-            db.execute(
-                text(
-                    "UPDATE invitations SET state='sent', revision=revision+1 "
-                    "WHERE invitation_id=:id AND state='pending_delivery'"
-                ),
-                {"id": row["invitation"]},
-            )
-        if on_delivered is not None:
-            on_delivered(row["operator"], row["slug"])
-        delivered += 1
+        if not _pending(row, now_ms()):
+            continue
+        try:
+            token = unseal(priv, row)
+            point = prepare(row)
+            if not point:
+                continue
+            with immediate_transaction(engine) as db:
+                live = latest(db, row.operation_id, deployment)
+                now = now_ms()
+                if (
+                    not _pending(live, now)
+                    or live.invitation != row.invitation
+                    or live.rev != row.rev
+                    or live.sealed_payload != row.sealed_payload
+                    or live.origin != row.origin
+                ):
+                    continue
+                _publish(inbox_file, live, token)
+                db.execute(
+                    text("""UPDATE invitation_outbox SET state='delivered', provider_id=:pid,
+                    reserved_at=:now,checkpoint_ref=:point,sealed_payload=NULL,revision=revision+1
+                    WHERE invitation_id=:id"""),
+                    dict(
+                        pid=f"test-inbox:{row.invitation}", point=point, now=now, id=row.invitation
+                    ),
+                )
+                db.execute(
+                    text(
+                        "UPDATE invitations SET state='sent', revision=revision+1 "
+                        "WHERE invitation_id=:id"
+                    ),
+                    dict(id=row.invitation),
+                )
+            delivered += 1
+        except Exception as exc:
+            logging.warning("Candidate invitation deferred (%s)", type(exc).__name__)
     return delivered
+
+
+def _routes_match(op):
+    inputs = ServiceInputs.model_validate_json(Path("/etc/epm/host-services.json").read_bytes())
+    settings = GatewaySettings(
+        Path(inputs.layout.gateway_runtime) / "admin.sock",
+        inputs.network.gateway_uid,
+        inputs.network.gateway_port,
+    )
+    routes = CaddyAdmin(settings).inspect()["apps"]["http"]["servers"]["gateway"]["routes"]
+    host = op["host"]
+    matches = [route for route in routes if route.get("match") == [{"host": [host]}]]
+    if len(matches) != 1 or not matches[0].get("terminal"):
+        return False
+    handlers = matches[0]["handle"]
+    ingress = json.loads(Path("/run/epm-h0312-identity/tunnel/config.json").read_bytes())["ingress"]
+    return (
+        len(handlers) == 1
+        and handlers[0]["handler"] == "reverse_proxy"
+        and handlers[0]["upstreams"] == [{"dial": op["ip"] + ":8000"}]
+        and handlers[0]["transport"]["tls"]["server_name"] == host
+        and [r for r in ingress if r.get("hostname") == host]
+        == [{"hostname": host, "service": "http://127.0.0.1:8080"}]
+    )
+
+
+def _healthy(container):
+    result = subprocess.run(
+        [
+            "docker",
+            "exec",
+            container,
+            "/opt/epm/venv/bin/python",
+            "-I",
+            "-c",
+            "import http.client,json,sys; "
+            "c=http.client.HTTPConnection('127.0.0.1',8081,timeout=2); "
+            "c.request('GET','/health/ready'); r=c.getresponse(); "
+            "sys.exit(0 if r.status==200 and json.load(r)['status']=='ready' else 1)",
+        ],
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    return result.returncode == 0
+
+
+def _probe(host, public):
+    connection = (
+        HTTPSConnection(host, timeout=5) if public else HTTPConnection("127.0.0.1", 8080, timeout=5)
+    )
+    with closing(connection):
+        connection.request(
+            "GET", "/api/properties", headers={"Host": host, "X-Forwarded-Proto": "https"}
+        )
+        response = connection.getresponse()
+        if response.status != HTTPStatus.UNAUTHORIZED:
+            return False
+        response.read()
+        connection.request("GET", "/", headers={"Host": host, "X-Forwarded-Proto": "https"})
+        response = connection.getresponse()
+        return response.status == HTTPStatus.TEMPORARY_REDIRECT and response.getheader(
+            "Location"
+        ) in (
+            "/home",
+            f"https://{host}/home",
+        )
 
 
 class CandidateRuntime:
@@ -450,11 +558,15 @@ class CandidateRuntime:
             text=True,
             check=False,
         )
-        return res.returncode == 0 and res.stdout.strip() == "true"
+        if res.returncode and "No such object" in res.stderr:
+            return False
+        if res.returncode or res.stdout.strip() != "true":
+            raise Retryable()
+        return True
 
     def _refresh_routes(self) -> None:
         if not self.config.pilot0_registry.exists():
-            return
+            raise Retryable()
         ops = list(
             json.loads(self.config.pilot0_registry.read_text()).get("operators", {}).values()
         )
@@ -472,15 +584,17 @@ class CandidateRuntime:
                 self.config.host_python,
                 "-B",
                 "-c",
-                "import sys; from pathlib import Path; sys.path.insert(0, '/opt/epm/h0312'); "
+                "import sys; from pathlib import Path; "
+                "sys.path.insert(0, '/opt/epm/h07-onboarding'); "
                 "import run_identity as r; "
                 "from app.modules.host_agent.infrastructure.service_config import ServiceInputs; "
                 "from app.modules.host_agent.infrastructure.service_runtime import ServiceRuntime; "
                 "rt = ServiceRuntime(ServiceInputs.model_validate_json("
                 "Path('/etc/epm/host-services.json').read_bytes())); "
-                "r.activate(rt)",
+                "r.activate(rt,domain=sys.argv[1])",
+                self.config.domain,
             ],
-            check=False,
+            check=True,
             timeout=60,
         )
 
@@ -549,32 +663,189 @@ class CandidateRuntime:
         finally:
             eng.dispose()
 
-    def _observe_verify(self, assignment: Assignment, create: bool) -> bool:
-        if create and not self._container_running(assignment.workspace_slug):
-            self._ensure_host_principal(assignment)
-            subprocess.run(
-                [
-                    self.config.host_python,
-                    "-B",
-                    self.config.launch_script,
-                    assignment.operator_id,
-                ],
-                check=True,
-                timeout=90,
+    def _source(self, a, revision):
+        cfg = self.config
+        op = json.loads(cfg.pilot0_registry.read_bytes())["operators"][a.operator_id]
+        peer = op["source_peer"]
+        binding = peer["binding"]
+        host = f"{a.workspace_slug}.{cfg.domain}"
+        deployment = json.loads(
+            (cfg.pilot0_registry.parent / a.operator_id / "deployment.json").read_bytes()
+        )
+        with closing(sqlite3.connect(cfg.admin_db.as_uri() + "?mode=ro", uri=True)) as db:
+            live = db.execute(
+                "SELECT revision FROM operators WHERE operator_id=? AND workspace_id=? "
+                "AND subject IS NULL AND access_epoch=? AND desired_access='enabled'",
+                (a.operator_id, a.workspace_id, a.access_epoch),
+            ).fetchone()
+        access = self.paths_for(a.operator_id).control_root / "access.sqlite"
+        with closing(sqlite3.connect(access.as_uri() + "?mode=ro", uri=True)) as db:
+            source = db.execute(
+                """SELECT binding_id,resource_generation FROM access_meta WHERE deployment_id=?
+                AND operator_id=? AND workspace_id=? AND effective_access='disabled'
+                AND subject IS NULL AND access_epoch=? AND email_key=? AND issuer=?""",
+                (
+                    a.deployment_id,
+                    a.operator_id,
+                    a.workspace_id,
+                    a.access_epoch,
+                    a.email_key,
+                    a.issuer,
+                ),
+            ).fetchone()
+        if not (
+            live
+            and source
+            and (revision is None or live[0] == revision)
+            and (
+                op["operator_id"],
+                op["workspace_id"],
+                op["workspace_slug"],
+                op["host"],
+                op["target_origin"],
             )
+            == (a.operator_id, a.workspace_id, a.workspace_slug, host, a.public_origin)
+            and binding["scope"]
+            == dict(kind="workspace", operator_id=a.operator_id, workspace_id=a.workspace_id)
+            and binding["deployment_id"] == cfg.deployment_id == a.deployment_id
+            and binding["target_origin"] == a.public_origin
+            and binding["issuer"] == a.issuer
+            and binding["subject"] == a.email_key
+            and binding["registered_origin_id"] == source[0]
+            and binding["assignment_revision"] == live[0]
+            and binding["access_epoch"] == a.access_epoch
+            and (binding["binding_id"], binding["resource_generation"]) == source
+            and deployment["binding"] == binding
+            and deployment["release_ref"] == "rel:" + a.release_id
+        ):
+            return False
+        state = json.loads(
+            subprocess.check_output(["docker", "inspect", "epm-op-" + a.workspace_slug], timeout=5)
+        )[0]
+        return (
+            state["State"]["Running"]
+            and state["State"]["Health"]["Status"] == "healthy"
+            and state["Image"] == "sha256:" + a.artifact_digest
+            and any(
+                m["Destination"] == "/data/control" and m["Source"] == str(access.parent)
+                for m in state["Mounts"]
+            )
+            and any(
+                m["Destination"] == "/data/workspace"
+                and m["Source"] == str(self.paths_for(a.operator_id).workspace_root.parent)
+                for m in state["Mounts"]
+            )
+            and state["NetworkSettings"]["Networks"]["epm-op-" + a.workspace_slug]["IPAddress"]
+            == op["ip"]
+            == deployment["listen_address"]
+            and any(
+                m["Destination"] == "/control"
+                and m["Source"] == str(cfg.pilot0_registry.parent / a.operator_id)
+                and not m["RW"]
+                for m in state["Mounts"]
+            )
+        )
+
+    def _ready(self, a, revision):
+        try:
+            if not self._source(a, revision):
+                return False
+            op = json.loads(self.config.pilot0_registry.read_bytes())["operators"][a.operator_id]
+            peer = op["source_peer"]
+            peers = json.loads(self.config.central_registry.read_bytes())["sources"]
+            host = f"{a.workspace_slug}.{self.config.domain}"
+            return (
+                peers.count(peer) == 1
+                and _routes_match(op)
+                and _healthy("epm-op-" + a.workspace_slug)
+                and _probe(host, False)
+                and _probe(host, True)
+            )
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            sqlite3.Error,
+            subprocess.SubprocessError,
+            HTTPException,
+            HostAgentUnavailable,
+            HostAgentDenied,
+        ):
+            return False
+
+    def _launch(self, a):
+        subprocess.run(
+            [self.config.host_python, "-B", self.config.launch_script, a.operator_id],
+            check=True,
+            timeout=90,
+        )
+
+    def _observe_verify(self, assignment, create, revision=None):
+        if self._ready(assignment, revision):
+            return True
+        if not create:
+            return False
+        if not self._container_running(assignment.workspace_slug):
+            self._ensure_host_principal(assignment)
+            self._launch(assignment)
+        try:
             self._refresh_routes()
-            for _ in range(20):
-                if self._container_running(assignment.workspace_slug):
-                    logs = subprocess.run(
-                        ["docker", "logs", "--tail", "20", f"epm-op-{assignment.workspace_slug}"],
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    if "Uvicorn running" in (logs.stdout + logs.stderr):
-                        break
-                time.sleep(2)
-        return self._container_running(assignment.workspace_slug)
+        except subprocess.SubprocessError as exc:
+            raise Retryable() from exc
+        for _ in range(20):
+            if self._ready(assignment, revision):
+                return True
+            time.sleep(2)
+        raise Retryable()
+
+    def prepare_delivery(self, engine, row):
+        cfg = self.config
+        with engine.connect() as db:
+            record = (
+                db.execute(
+                    text(ASSIGNMENTS + " AND j.operation_id=:op AND j.state='succeeded'"),
+                    dict(profile=Profile.HOSTED, deployment=cfg.deployment_id, op=row.operation_id),
+                )
+                .mappings()
+                .one()
+            )
+            a = Assignment.from_registry(record, cfg.domain)
+        if not self._source(a, row.rev):
+            protection.backup(cfg, a, now_ms)
+            with engine.connect() as db:
+                current = latest(db, row.operation_id, cfg.deployment())
+                if not _pending(current, now_ms()) or current.invitation != row.invitation:
+                    raise Retryable()
+            self._launch(a)
+        self._observe_verify(a, True, row.rev)
+        with protection.operator_service(cfg, a, now_ms) as svc:
+            recovered = protection.operator_point(svc, a, False) if svc else None
+        if not recovered:
+            recovered = protection.backup(cfg, a, now_ms)
+        with engine.connect() as db:
+            if not db.scalar(
+                text("""SELECT 1 FROM workspace_recovery_status
+                WHERE operator_id=:op AND workspace_id=:ws AND source_epoch=:epoch
+                AND latest_point_ref=:point AND captured_at=:captured
+                AND protection_state IN ('healthy','unchanged') AND dirty_since IS NULL"""),
+                dict(
+                    op=a.operator_id,
+                    ws=a.workspace_id,
+                    epoch=a.access_epoch,
+                    point=manifest_ref_for_point(recovered.point),
+                    captured=recovered.captured,
+                ),
+            ):
+                raise Retryable()
+        with protection.control_service(cfg, now_ms, create=True) as control:
+            point = control.ensure_verified_control_point(
+                row.invitation, lambda admin, _: covers(admin, row, hosted_domain=cfg.domain)
+            )
+            if not point:
+                raise Retryable()
+        if not self._ready(a, row.rev):
+            raise Retryable()
+        return point["point_id"]
 
     def observe(self, assignment: Assignment, stage: str, create: bool) -> bool:
         paths = self.paths_for(assignment.operator_id)
@@ -592,63 +863,18 @@ class CandidateRecovery:
         self.config = config
 
     def verify(self, assignment: Assignment, create: bool, guard) -> ProtectionProof | None:
-        guard()
-        rec_db = self.config.data_root / "control" / assignment.operator_id / "recovery.sqlite"
-        if create:
-            subprocess.run(
-                [
-                    "/opt/epm/python/bin/python3",
-                    "-B",
-                    self.config.backup_runner,
-                    "--slug",
-                    assignment.workspace_slug,
-                ],
-                check=False,
-                timeout=90,
-            )
-        guard()
-        op_point = None
-        op_captured = now_ms()
-        if rec_db.is_file():
-            conn = sqlite3.connect(f"file:{rec_db}?mode=ro", uri=True)
-            row = conn.execute(
-                "SELECT last_point_id, last_checked_at FROM backup_state WHERE id=1"
-            ).fetchone()
-            conn.close()
-            if row and row[0]:
-                op_point = row[0]
-                op_captured = int(row[1] or op_captured)
-        ctrl_point = None
-        ctrl_captured = now_ms()
-        if self.config.admin_recovery_db.is_file():
-            conn = sqlite3.connect(f"file:{self.config.admin_recovery_db}?mode=ro", uri=True)
-            row = conn.execute(
-                "SELECT last_point_id, last_checked_at FROM control_backup_state WHERE id=1"
-            ).fetchone()
-            conn.close()
-            if row and row[0]:
-                ctrl_point = row[0]
-                ctrl_captured = int(row[1] or ctrl_captured)
-
-        db_file = (
-            self.config.data_root
-            / "workspace"
-            / assignment.operator_id
-            / "workspace"
-            / "database"
-            / "property-management.sqlite"
-        )
-        usage_bytes = db_file.stat().st_size if db_file.is_file() else 2_347_008
-        return ProtectionProof(
-            assignment=assignment.digest,
-            profile=Profile.HOSTED,
-            operator_point=op_point or str(uuid4()),
-            control_point=ctrl_point or str(uuid4()),
-            captured=op_captured,
-            control_captured=ctrl_captured,
-            verified=now_ms(),
-            usage=usage_bytes,
-        )
+        try:
+            return protection.verify_points(self.config, assignment, create, guard, now_ms)
+        except (
+            OSError,
+            sqlite3.Error,
+            SQLAlchemyError,
+            subprocess.SubprocessError,
+            ValueError,
+        ) as exc:
+            if create:
+                raise Retryable() from exc
+            return None
 
 
 def serve_controller(config: CandidateOnboardingConfig) -> None:
@@ -742,42 +968,13 @@ def main() -> int:
         engine = create_sqlite_engine(cfg.admin_db)
         runtime = CandidateRuntime(cfg)
 
-        def _sync_after_ready(operator_id: str, slug: str) -> None:
-            # Capture a fresh backup before recreating the operator container at the
-            # post-ready assignment_revision (typically 2), reload Central so its
-            # registry.json and gateway routes match, then verify recovery status
-            # into the live recovery-status relay so claim eligibility sees 'healthy'.
-            subprocess.run(
-                ["/opt/epm/python/bin/python3", "-B", cfg.backup_runner, "--slug", slug],
-                check=False,
-                timeout=90,
-            )
-            subprocess.run(
-                [cfg.host_python, "-B", cfg.launch_script, operator_id],
-                check=True,
-                timeout=90,
-            )
-            runtime._refresh_routes()
-            subprocess.run(
-                ["systemctl", "restart", "epm-ingress-projection.service"],
-                check=False,
-                timeout=60,
-            )
-            subprocess.run(
-                ["systemctl", "restart", "epm-h03-identity.service"],
-                check=False,
-                timeout=90,
-            )
-            time.sleep(25)
-            subprocess.run(
-                ["/opt/epm/python/bin/python3", "-B", cfg.backup_runner, "--slug", slug],
-                check=False,
-                timeout=90,
-            )
-
         while not stop.is_set():
             if not process_test_inbox_once(
-                engine, priv, cfg.inbox_file, on_delivered=_sync_after_ready
+                engine,
+                priv,
+                cfg.inbox_file,
+                deployment=cfg.deployment(),
+                prepare=lambda row: runtime.prepare_delivery(engine, row),
             ):
                 stop.wait(2)
     return 0

@@ -3,18 +3,36 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from importlib import import_module
+from contextlib import nullcontext
+from app.modules.host_agent.tests.test_assignment_workspace import assignment
+from app.modules.host_agent.infrastructure.assignment_recovery import capture
+from app.modules.hosted_admin.infrastructure.provision_worker import Disagreement
 import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
+from app.modules.host_agent.tests.test_assignment_host import held_worker
+from app.modules.hosted_admin.application.errors import AdminConflictError
+from app.modules.hosted_admin.infrastructure.automation import ProtectionProof, Receipt
+from app.modules.hosted_admin.infrastructure.invitation_delivery import reissue
+from app.modules.hosted_admin.infrastructure.reviewed_admission import reviewed_result
+from app.modules.hosted_admin.tests import test_admin_control
+from app.modules.hosted_admin.tests.test_admin_control import actor
 from sqlalchemy import text
+
+env = test_admin_control.env
 
 APPLICATION_DIR = Path(__file__).resolve().parents[2]
 GCP_DIR = APPLICATION_DIR / "deploy/hosted-mvp/gcp"
 if str(GCP_DIR) not in sys.path:
     sys.path.insert(0, str(GCP_DIR))
 
+import candidate_onboarding as co  # noqa: E402
+import launch_operator as lo  # noqa: E402
 from app.modules.host_agent.application.assignment_contracts import Assignment  # noqa: E402
 from app.modules.host_agent.application.auth_routes import ADMIN_H07_ROUTES  # noqa: E402
 from app.modules.hosted_admin.infrastructure.automation import (  # noqa: E402
@@ -32,8 +50,6 @@ from app.modules.hosted_admin.infrastructure.schema_store import (  # noqa: E402
 from app.platform.hosted_schema import initialize_store  # noqa: E402
 from app.platform.schema_resources import HostedStore  # noqa: E402
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction  # noqa: E402
-import candidate_onboarding as co  # noqa: E402
-import launch_operator as lo  # noqa: E402
 
 
 def test_run_identity_publishes_h07_admin_routes_including_onboarding_endpoints():
@@ -182,6 +198,8 @@ def test_candidate_runtime_prepare_then_initialize_succeeds(tmp_path: Path):
         support_contact="dctech92130@gmail.com",
     )
 
+    recovery = co.CandidateRecovery(cfg)
+    assert recovery.verify(assignment, False, lambda: None) is None
     assert runtime.observe(assignment, "prepare", True) is True
     assert runtime.observe(assignment, "initialize", True) is True
     paths = runtime.paths_for(op_id)
@@ -189,6 +207,9 @@ def test_candidate_runtime_prepare_then_initialize_succeeds(tmp_path: Path):
     assert (paths.control_root / "initialized.sha256").is_file()
     assert (paths.control_root / "access.sqlite").is_file()
     assert (paths.control_root / "recovery.sqlite").is_file()
+    assert recovery.verify(assignment, False, lambda: None) is None
+    (paths.control_root / "recovery.sqlite").write_bytes(b"unreadable")
+    assert recovery.verify(assignment, False, lambda: None) is None
     assert (paths.workspace_root / "database" / "property-management.sqlite").is_file()
 
 
@@ -230,3 +251,217 @@ def test_launch_operator_cleans_up_created_container_when_register_service_fails
 def test_mail_query_rejects_invalid_hosted_domain():
     with pytest.raises(ValueError, match="Invalid hosted domain"):
         mail_query("bad' OR '1'='1")
+
+
+def test_running_operator_retries_route_without_launch(monkeypatch):
+    runtime = co.CandidateRuntime(None)
+
+    assignment = SimpleNamespace(workspace_slug="oak")
+    monkeypatch.setattr(runtime, "_container_running", lambda slug: True)
+    monkeypatch.setattr(runtime, "_launch", lambda a: pytest.fail("unexpected recreation"))
+    published = []
+
+    def refresh():
+        published.append(True)
+        if len(published) == 1:
+            raise subprocess.CalledProcessError(1, "publish")
+
+    monkeypatch.setattr(runtime, "_refresh_routes", refresh)
+    monkeypatch.setattr(runtime, "_ready", lambda *_: len(published) > 1)
+    assert not runtime._observe_verify(assignment, False)
+    with pytest.raises(co.Retryable):
+        runtime._observe_verify(assignment, True)
+    assert runtime._observe_verify(assignment, True)
+
+
+@pytest.mark.parametrize("env", ["stedana.com"], indirect=True)
+def test_candidate_reissue_and_inbox_recovery(env, tmp_path, monkeypatch):
+
+    worker, controller, _ = held_worker(env, tmp_path)
+    key = co.X25519PrivateKey.generate()
+    control = env["service"]
+    control.sender_key = worker.sender_key = key.public_key()
+    job = worker.claim()
+    a = controller.authorize(job.effect)
+    proof = ProtectionProof(
+        profile=co.Profile.HOSTED,
+        assignment=a.digest,
+        operator_point=str(uuid4()),
+        control_point=str(uuid4()),
+        captured=worker.clock(),
+        control_captured=worker.clock(),
+        verified=worker.clock(),
+        usage=2500000,
+    )
+    assert worker.publish(
+        job, Receipt(effect=job.effect, evidence_ref=proof.reference, protection=proof)
+    )
+    with worker.engine.begin() as db:
+        db.execute(
+            text(
+                "UPDATE control_meta SET public_base_domain='epmdemo.xyz', login_origin='https://login.epmdemo.xyz'"
+            )
+        )
+        row = co.latest(db, a.operation_id)
+        assert not row.eligible
+    env["clock"].value = row.expires + 1
+    user = actor(mfa_verified_at=worker.clock())
+    data = dict(expectedRevision=row.rev, idempotencyKey=str(uuid4()))
+    with pytest.raises(AdminConflictError):
+        reissue(control, user, row.operator, data)
+    dep = control.provisioning = control.provisioning.model_copy(
+        update={"custom_domain": "epmdemo.xyz"}
+    )
+    assert reviewed_result(control, user, a.operation_id)["progress"]["delivery"]["reissue"]
+    reissue(control, user, row.operator, data)
+    monkeypatch.setattr(co, "now_ms", worker.clock)
+    path = tmp_path / "inbox.json"
+
+    def send(prepare):
+        return co.process_test_inbox_once(worker.engine, key, path, deployment=dep, prepare=prepare)
+
+    def unavailable(row):
+        raise co.Retryable()
+
+    assert not send(unavailable)
+    assert not path.exists()
+    _check_busy_backup(worker, dep, send, path, monkeypatch)
+    original = co._publish
+
+    def crash(*args):
+        original(*args)
+        raise InterruptedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(co, "_publish", crash)
+        assert not send(lambda row: "point")
+        assert path.exists()
+    assert send(lambda row: "point") == 1
+    assert not send(lambda row: "point")
+    (item,) = json.loads(path.read_bytes())
+    assert item["claim_url"].startswith("https://oak.epmdemo.xyz/")
+    with worker.engine.connect() as db:
+        live = co.latest(db, a.operation_id, dep)
+        assert (
+            live.generation == row.generation + 1
+            and live.state == "delivered"
+            and live.lifecycle == "sent"
+        )
+
+
+def _check_busy_backup(worker, dep, send, path, monkeypatch):
+    runtime = co.CandidateRuntime(
+        SimpleNamespace(
+            domain=dep.domain,
+            deployment_id=dep.deployment_id,
+            backup_runner="backup",
+            deployment=lambda: dep,
+        )
+    )
+    monkeypatch.setattr(runtime, "_source", lambda *_: False)
+    monkeypatch.setattr(runtime, "_launch", lambda *_: pytest.fail("unguarded launch"))
+    attempts = []
+
+    def busy(command, **kwargs):
+        attempts.append(command)
+        assert kwargs["check"]
+        raise subprocess.CalledProcessError(1, command)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", busy)
+        assert not send(lambda live: runtime.prepare_delivery(worker.engine, live))
+    assert attempts and not path.exists()
+
+
+def test_operator_point_restores_live_content_and_rejects_stale_or_wrong_release(
+    tmp_path, monkeypatch
+):
+    monkeypatch.syspath_prepend(str(APPLICATION_DIR / "deploy/hosted-mvp/local-test"))
+    local = import_module("local_recovery")
+    a = assignment(False)
+    cfg = SimpleNamespace(data_root=tmp_path, deployment_id=a.deployment_id)
+    runtime = co.CandidateRuntime(cfg, chown_uid=None)
+    paths = runtime.paths_for(a.operator_id)
+    assert runtime.observe(a, "prepare", True)
+    co.AssignmentWorkspace(paths, APPLICATION_DIR, local.LOCAL_KMS_KEY, co.now_ms).prepare(
+        a, create=True
+    )
+    access = create_sqlite_engine(paths.control_root / "access.sqlite")
+    service, db = local.build_local_recovery_service(
+        control_root=paths.control_root,
+        workspace_root=paths.workspace_root,
+        scratch_root=paths.scratch_root,
+        access_engine=access,
+        application_dir=APPLICATION_DIR,
+        assignment=a,
+        backup_root=tmp_path / "remote",
+    )
+    service.release_ref = "rel:" + a.release_id
+    service.business_schema_revision = "0001_initial_schema"
+    monkeypatch.setattr(co.protection, "_operator_uid", lambda *_: 100001)
+    monkeypatch.setattr(co.protection, "ScopedProxy", lambda uid: None)
+    monkeypatch.setattr(
+        co.protection, "ChunkedAeadBackupEngine", lambda client: service.backup_engine
+    )
+    try:
+        capture(a, service, control=False)
+        with co.protection.operator_service(cfg, a, co.now_ms) as svc:
+            point = co.protection.operator_point(svc, a, False)
+            assert point.usage > 0
+        with db.connect() as conn:
+            expiry = conn.scalar(text("SELECT retain_until FROM recovery_points"))
+        with co.protection.operator_service(cfg, a, lambda: expiry) as expired:
+            assert expired is None
+        with (
+            co.protection.operator_service(
+                cfg, a.model_copy(update=dict(release_id=str(uuid4()))), co.now_ms
+            ) as wrong,
+            pytest.raises(Disagreement),
+        ):
+            co.protection.operator_point(wrong, a, False)
+    finally:
+        db.dispose()
+        access.dispose()
+
+
+def test_candidate_control_restores_exact_snapshot(tmp_path, monkeypatch):
+    fixtures = import_module("app.modules.hosted_recovery.tests.test_h05_admin_control_recovery")
+    target = fixtures._setup_control_fixture(tmp_path)
+    target["admin_rec_engine"].dispose()
+    svc = target["service"]
+    admin = target["admin_db"]
+    proxy = tmp_path / "proxy.json"
+    proxy.write_text(json.dumps(dict(admin_uid=65532)))
+    (tmp_path / "admin.json").write_text(json.dumps(dict(release_ref=svc.release_ref)))
+    cfg = SimpleNamespace(
+        deployment_id=svc.deployment_id,
+        admin_db=admin,
+        inventory_db=admin.parent / "host_inventory.sqlite",
+        application_dir=APPLICATION_DIR,
+        admin_recovery_db=target["admin_rec_db"],
+        data_root=tmp_path,
+        central_registry=tmp_path / "registry.json",
+        backup_proxy_config=proxy,
+    )
+    monkeypatch.setattr(co.protection, "ChunkedAeadBackupEngine", lambda client: svc.backup_engine)
+    op = str(uuid4())
+    with co.protection.control_service(cfg, svc.clock, create=True) as control:
+        assert control.latest_verified_control_point() is None
+        point = control.ensure_verified_control_point(
+            op, lambda *files: all(f.is_file() for f in files)
+        )
+        assert point
+    with co.protection.control_service(cfg, svc.clock, create=False) as control:
+        assert not control.ensure_verified_control_point(op, lambda *_: False, create=False)
+        assert control.latest_verified_control_point().point_id == point.point_id
+
+
+def test_success_exit_without_new_backup_is_not_proof(monkeypatch):
+    a = assignment(False)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kw: None)
+    monkeypatch.setattr(co.protection, "operator_service", lambda *_: nullcontext(object()))
+    monkeypatch.setattr(
+        co.protection, "operator_point", lambda *_: SimpleNamespace(captured=1, usage=1)
+    )
+    with pytest.raises(co.Retryable):
+        co.protection.backup(SimpleNamespace(backup_runner="backup"), a, lambda: 2)

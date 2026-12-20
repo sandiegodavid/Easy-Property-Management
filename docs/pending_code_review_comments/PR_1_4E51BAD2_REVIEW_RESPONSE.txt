@@ -168,3 +168,57 @@ after recovery passed. Both child IDs and invitation counts were preserved.
 The isolated Docker test passed in 76.06 seconds. Ruff lint, formatting and
 module complexity passed. No workspace validation or schema changes required
 an audit update. No hosted deployment.
+
+2026-12-19 re-review, findings 15–20. Paths relative to application/.
+GCP means deploy/hosted-mvp/gcp. Admin means apps/server/app/modules/hosted_admin.
+
+15. Addressed locally. GCP/candidate_onboarding.py:865 and
+GCP/candidate_protection.py:61,117,153,205 replace invented IDs, timestamps
+and usage with the shared HostedProtection restore checks. Inspection opens
+existing stores read-only. The Operator restore must match live business and
+file revisions. The control restore must contain the authorized assignment
+and its verified inventory effect. Missing evidence cannot advance Ready.
+Tests in scripts/tests/test_candidate_onboarding.py:156,376,427.
+
+16. Addressed locally. GCP/candidate_protection.py:183 and
+GCP/candidate_onboarding.py:801 require a successful targeted backup and a
+restored point captured since the attempt began before relaunch. A busy
+runner, failed capture or old point leaves the generation pending. Tests in
+scripts/tests/test_candidate_onboarding.py:352,459.
+
+17. Addressed locally. GCP/candidate_onboarding.py:466–531,566–599,666–800
+checks disabled access, source binding, image, mounts, Docker health,
+loopback readiness, Central registration, exact gateway and tunnel routes,
+and anonymous API denial and redirect through both paths. Publication errors
+are retryable independently of container launch. GCP/run_identity.py:269,386
+allows repeated publication with checked identity origins. The candidate
+sync at scripts/epm-candidate-add-operator.sh:242 includes both helper files.
+Retry test in scripts/tests/test_candidate_onboarding.py:256.
+
+18. Addressed locally. GCP/candidate_onboarding.py:405,801 keeps the sealed
+pending row as the durable preparation request. Verify the current revision,
+routes, restored backup and relayed status before writing the private inbox.
+Recheck eligibility under the writer and reuse the identical invitation on
+retry after file replacement. Admin/infrastructure/mail_protection.py:10
+checks the restored invitation generation. Crash and retry coverage in
+scripts/tests/test_candidate_onboarding.py:278.
+
+19. Addressed locally. Admin/infrastructure/reviewed_admission.py:529 and
+Admin/infrastructure/invitation_delivery.py:73,155 use the configured
+deployment for summary and reissue. Default outbound dispatch stays pinned.
+scripts/tests/test_candidate_onboarding.py:278 exercises mismatched origins
+and expired candidate reissue.
+
+20. Addressed locally. Admin/infrastructure/provision_service.py:59 samples
+before takeover and on an independent timer while work blocks. Both use the
+same serialized alert tracker. Admin/tests/test_h07_alerts.py:166,182 cover
+restart with an expired lease and monitoring during a blocked worker call.
+
+Validation. 62 focused tests passed in 35.28 seconds across candidate
+onboarding, Operator backup runner, H07 alerts, mail dispatch and assignment
+host tests. Ruff check and format checks passed for all nine changed Python
+files. Module complexity reported zero findings. Shell syntax and git diff
+checks passed. No Operator data schema or stored-data validation changed,
+so workspace audit coverage is unchanged. Local restore tests used isolated
+storage. Actual GCP peer credentials, Docker, tunnel routing and live recovery
+remain unqualified for this change. No hosted deployment or live email.

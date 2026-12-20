@@ -239,7 +239,7 @@ stage "Sync candidate onboarding services on $CANDIDATE_VM"
 say "Deploying checked-in candidate_onboarding.py so workspace layout and"
 say "post-ready assignment_revision sync run automatically."
 if confirm "Deploy/update candidate_onboarding.py and restart onboarding services on $CANDIDATE_VM?"; then
-  COPYFILE_DISABLE=1 tar -C "$(dirname "$CANDIDATE_ONBOARDING_PY")" -cf - "$(basename "$CANDIDATE_ONBOARDING_PY")" \
+  COPYFILE_DISABLE=1 tar -C "$(dirname "$CANDIDATE_ONBOARDING_PY")" -cf - "$(basename "$CANDIDATE_ONBOARDING_PY")" candidate_protection.py run_identity.py \
     | _ssh_candidate 'sudo bash -lc "
 set -eu
 mkdir -p /opt/epm/h07-onboarding

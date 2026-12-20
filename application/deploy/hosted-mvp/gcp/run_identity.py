@@ -266,7 +266,7 @@ def hide_email_send(config, shared, origin):
     )
 
 
-def activate(runtime):
+def activate(runtime, *, domain="stedana.com"):
     settings = gateway_settings(runtime.inputs)
     admin = CaddyAdmin(settings)
     inv = runtime.inventory()
@@ -278,10 +278,10 @@ def activate(runtime):
         app_cfg = auth_config(snapshot, settings, shared=shared, login_origin=origin)
         tunnel_cfg = tunnel_config(snapshot, runtime.inputs.tunnel, shared=shared.manifest)
     assert tunnel_cfg["ingress"][-1] == {"service": "http_status:403"}
-    assert {row["hostname"] for row in tunnel_cfg["ingress"][:-1]} == {
-        "admin.stedana.com",
-        "login.stedana.com",
-    }
+    if origin != f"https://login.{domain}" or {
+        row["hostname"] for row in tunnel_cfg["ingress"][:-1]
+    } != {f"admin.{domain}", f"login.{domain}"}:
+        raise ValueError("Unexpected identity origins")
     for op in pilot0_operators():
         gw = f"10.248.{op['slot']}.1"
         ip = op["ip"]
@@ -384,7 +384,7 @@ def activate(runtime):
 
     assert not STOP.is_set()
     projection_dir = ROOT / "tunnel"
-    projection_dir.mkdir(mode=0o700)
+    projection_dir.mkdir(mode=0o700, exist_ok=True)
     tunnel_gid = pwd.getpwnam("epm-tunnel").pw_gid
     os.chown(projection_dir, 0, tunnel_gid)
     projection_dir.chmod(0o750)
@@ -810,7 +810,7 @@ def qualify(stage, *, private_only):
         print("private shared registration verified", flush=True)
         if not private_only:
             publication_attempted = True
-            activate(runtime)
+            activate(runtime, domain=origins["central"].removeprefix("https://login."))
         else:
             public_closed()
             print("public deny-only projection retained", flush=True)
