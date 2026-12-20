@@ -26,6 +26,14 @@ type Progress = {
   completed: { label: string; at: number }[];
   events: { sequence: number; safe_summary: string; recorded_at: number }[];
 };
+const PROVISIONING_STAGES = [
+  "Verify reservation",
+  "Prepare storage",
+  "Initialize workspace",
+  "Verify service",
+  "Verify recovery",
+] as const;
+
 function formatProgressLabel(data: Progress | undefined): string {
   if (data?.state === "disabled") return "Access disabled";
   const claim = data?.delivery?.claim;
@@ -164,6 +172,24 @@ export function ProvisionProgress({
     }
   }
   const label = formatProgressLabel(data);
+  const completedLabels = new Set(data?.completed.map((step) => step.label) ?? []);
+  const remainingSteps =
+    data && data.state !== "succeeded" && data.state !== "failed" && data.state !== "disabled"
+      ? PROVISIONING_STAGES.filter((step) => !completedLabels.has(step))
+      : [];
+  const sortedEvents = data
+    ? [...data.events].sort((a, b) => b.recorded_at - a.recorded_at || b.sequence - a.sequence)
+    : [];
+  const latestEvent = sortedEvents[0] ?? null;
+  const waitingOnDelivery =
+    data?.state === "succeeded" &&
+    data.delivery?.claim !== "active" &&
+    (!data.delivery || data.delivery.status === "Queued" || data.delivery.status === "Sending");
+  const waitingOnClaim =
+    data?.state === "succeeded" &&
+    data.delivery &&
+    data.delivery.claim !== "active" &&
+    !waitingOnDelivery;
   return (
     <article className="card">
       <h3>Setup progress</h3>
@@ -191,6 +217,34 @@ export function ProvisionProgress({
             )}{" "}
             min elapsed
           </p>
+          {latestEvent && data.delivery?.claim !== "active" && (
+            <p className="field-hint">
+              <strong>Latest:</strong> {latestEvent.safe_summary} ·{" "}
+              {formatTimestamp(latestEvent.recorded_at)}
+            </p>
+          )}
+          {remainingSteps.length > 0 && (
+            <p className="field-hint">
+              <strong>Pending steps:</strong> {remainingSteps.join(" → ")}
+            </p>
+          )}
+          {waitingOnDelivery && (
+            <p className="field-hint">
+              <strong>Pending:</strong> Invitation delivery
+              {data.delivery?.recipient ? ` to ${data.delivery.recipient}` : ""} (preparing
+              workspace sync &amp; dispatch)
+            </p>
+          )}
+          {waitingOnClaim && data.delivery && (
+            <p className="field-hint">
+              <strong>Pending:</strong>{" "}
+              {data.delivery.claim
+                ? `Claim activation (${data.delivery.claim})`
+                : `First sign-in by ${data.delivery.recipient}`}{" "}
+              · Invitation #{data.delivery.generation} expires{" "}
+              {formatTimestamp(data.delivery.expires)}
+            </p>
+          )}
           {data.delivery ? (
             <Invitation
               key={data.delivery.operator + data.delivery.generation}
@@ -269,13 +323,11 @@ export function ProvisionProgress({
           <details>
             <summary>Recent setup activity</summary>
             <ol reversed>
-              {[...data.events]
-                .sort((a, b) => b.recorded_at - a.recorded_at || b.sequence - a.sequence)
-                .map((e) => (
-                  <li key={e.sequence}>
-                    {e.safe_summary} · {formatTimestamp(e.recorded_at)}
-                  </li>
-                ))}
+              {sortedEvents.map((e) => (
+                <li key={e.sequence}>
+                  {e.safe_summary} · {formatTimestamp(e.recorded_at)}
+                </li>
+              ))}
             </ol>
           </details>
         </>

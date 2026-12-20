@@ -362,24 +362,55 @@ pause "Press Enter after submitting 'Create and invite' in Admin"
 
 # ── Stage 5: Wait for test-inbox claim URL & verify first claim ───────────
 stage "Retrieve claim URL & verify first login"
-say "Waiting for provisioning and test-inbox delivery for ${OPERATOR_SLUG} (${OPERATOR_EMAIL})..."
+say "Waiting for provisioning, off-host recovery verification, and test-inbox delivery for ${OPERATOR_SLUG} (${OPERATOR_EMAIL}) (up to ~6 min)..."
 CLAIM_URL=""
-for _ in $(seq 1 30); do
-  CLAIM_URL=$(_ssh_candidate "sudo OPERATOR_SLUG='${OPERATOR_SLUG}' /opt/epm/python/bin/python3 -c '
-import json, os
+LAST_STATUS=""
+for attempt in $(seq 1 75); do
+  POLL_OUT=$(_ssh_candidate "sudo OPERATOR_SLUG='${OPERATOR_SLUG}' /opt/epm/python/bin/python3 -c '
+import json, os, sqlite3
 from pathlib import Path
+slug = os.environ[\"OPERATOR_SLUG\"]
 p = Path(\"/srv/epm/data/host/h07-test-inbox/invitations.json\")
 if p.is_file():
-    items = json.loads(p.read_text(encoding=\"utf-8\"))
-    for item in reversed(items):
-        if item.get(\"workspace_slug\") == os.environ[\"OPERATOR_SLUG\"]:
-            print(item.get(\"claim_url\", \"\"))
-            break
-'" 2>/dev/null | tail -n 1 || true)
-  if [[ -n "$CLAIM_URL" ]]; then
+    for item in reversed(json.loads(p.read_text(encoding=\"utf-8\"))):
+        if item.get(\"workspace_slug\") == slug and item.get(\"claim_url\"):
+            print(\"URL:\" + item[\"claim_url\"])
+            raise SystemExit(0)
+db = sqlite3.connect(\"file:/srv/epm/data/host/h0312-identity/admin.sqlite?mode=ro\", uri=True)
+db.row_factory = sqlite3.Row
+op = db.execute(\"SELECT operator_id, setup_state FROM operators WHERE workspace_slug=?\", (slug,)).fetchone()
+if not op:
+    print(\"STATUS:Waiting for operator record in admin.sqlite...\")
+    raise SystemExit(0)
+job = db.execute(\"SELECT operation_id, state, stage FROM provisioning_jobs WHERE operator_id=? ORDER BY rowid DESC LIMIT 1\", (op[\"operator_id\"],)).fetchone()
+ev = db.execute(\"SELECT safe_summary FROM operation_events WHERE operation_id=? ORDER BY sequence DESC LIMIT 1\", (job[\"operation_id\"],)).fetchone() if job else None
+out = db.execute(\"SELECT state, claim_phase FROM invitation_outbox WHERE operator_id=? ORDER BY rowid DESC LIMIT 1\", (op[\"operator_id\"],)).fetchone()
+stages = [\"reserve\", \"prepare\", \"initialize\", \"verify\", \"protect\"]
+stage = job[\"stage\"] if job else \"queued\"
+state = job[\"state\"] if job else op[\"setup_state\"]
+pending = stages[stages.index(stage):] if stage in stages and state != \"succeeded\" else []
+if state == \"succeeded\":
+    out_state = out[\"state\"] if out else \"queued\"
+    pending_desc = f\"Invitation delivery ({out_state})\"
+else:
+    pending_desc = \" -> \".join(pending) if pending else stage
+summary = ev[\"safe_summary\"] if ev else op[\"setup_state\"]
+print(f\"STATUS:[{stage} · {state}] Latest: {summary} | Pending: {pending_desc}\")
+'" 2>/dev/null | grep -E '^(URL|STATUS):' | tail -n 1 || true)
+  if [[ "$POLL_OUT" == URL:* ]]; then
+    CLAIM_URL="${POLL_OUT#URL:}"
     break
   fi
-  sleep 4
+  if [[ "$POLL_OUT" == STATUS:* ]]; then
+    CUR_STATUS="${POLL_OUT#STATUS:}"
+    if [[ "$CUR_STATUS" != "$LAST_STATUS" ]] || (( attempt % 6 == 0 )); then
+      say "  ${CUR_STATUS}"
+      LAST_STATUS="$CUR_STATUS"
+    fi
+  elif (( attempt % 6 == 0 )); then
+    say "  Still waiting for ${OPERATOR_SLUG} (${attempt}/75)..."
+  fi
+  sleep 5
 done
 
 if [[ -z "$CLAIM_URL" ]]; then
