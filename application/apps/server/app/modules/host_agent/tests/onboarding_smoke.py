@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 from time import time, sleep
 from uuid import UUID, uuid4
@@ -20,9 +21,19 @@ from app.modules.hosted_admin.infrastructure.automation import (
 LOCAL = APPLICATION / "deploy/hosted-mvp/local-test"
 
 
+def _free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
 def prepare(root, project, image):
     pin = run("image", "inspect", image, "--format", "{{.Id}}")
     seed = (APPLICATION / "demo/dataset.json").read_bytes()
+    admin_port = _free_loopback_port()
+    operator_port = _free_loopback_port()
+    while operator_port == admin_port:
+        operator_port = _free_loopback_port()
     # Synthetic local qualification fixture. Never reused as hosted evidence.
     qualification = Qualification(
         deployment=Deployment(profile=Profile.LOCAL, deployment_id=DEPLOYMENT_ID),
@@ -51,14 +62,17 @@ def prepare(root, project, image):
     override.write_text(f"""services:
   admin:
     container_name: {project}-admin
-    ports: !override ["127.0.0.1::8000"]
+    ports: !override ["127.0.0.1:{admin_port}:8000"]
     environment:
       EPM_LOCAL_IMAGE_ID: "{pin}"
+      EPM_LOCAL_BROWSER_HOST: "localhost:{admin_port}"
     volumes:
       - "{path}:/run/epm/qualification.json:ro"
   operator:
     container_name: {project}-operator
-    ports: !override ["127.0.0.1::8000"]
+    ports: !override ["127.0.0.1:{operator_port}:8000"]
+    environment:
+      EPM_LOCAL_BROWSER_HOST: "localhost:{operator_port}"
   provision-controller:
     environment:
       EPM_LOCAL_GATEWAY: {project}-gateway
@@ -140,7 +154,15 @@ def restart(project, expected):
             *services,
             *children,
         ).splitlines()
-        if states == ["healthy", "healthy"] + ["running"] * (len(services) + len(children) - 2):
+        if states == [
+            "healthy",
+            "healthy",
+            "running",
+            "running",
+            "running",
+            "healthy",
+            *["running"] * len(children),
+        ]:
             break
         sleep(1)
     else:

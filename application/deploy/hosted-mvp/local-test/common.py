@@ -41,6 +41,7 @@ SESSION_COOKIE_LENGTH = 43
 HTTP_OK = 200
 LOCAL_ADMIN_HOST = "localhost:18801"
 LOCAL_OPERATOR_HOST = "localhost:18802"
+LOCAL_BROWSER_HOST_PATTERN = re.compile(r"localhost:[1-9][0-9]{0,4}")
 LOCAL_HOST_SUFFIX = "localhost:18803"
 LOCAL_LOGIN_HOST = f"login.{LOCAL_HOST_SUFFIX}"
 LOCAL_HOST_PATTERN = re.compile(rf"[a-z0-9-]{{1,63}}\.{re.escape(LOCAL_HOST_SUFFIX)}")
@@ -130,9 +131,15 @@ class LocalBrowserBridge:
         parsed = urlsplit(hooks.canonical_origin)
         self.canonical_host = (parsed.hostname or "").encode("ascii")
         self.canonical_origin = hooks.canonical_origin.encode("ascii")
-        browser_host = expected_browser_host or (
-            LOCAL_ADMIN_HOST if hooks.component == "admin" else LOCAL_OPERATOR_HOST
-        )
+        env_host = os.environ.get("EPM_LOCAL_BROWSER_HOST", "").strip()
+        if env_host:
+            if not LOCAL_BROWSER_HOST_PATTERN.fullmatch(env_host):
+                raise ValueError(f"Invalid EPM_LOCAL_BROWSER_HOST: {env_host!r}")
+            browser_host = env_host
+        else:
+            browser_host = expected_browser_host or (
+                LOCAL_ADMIN_HOST if hooks.component == "admin" else LOCAL_OPERATOR_HOST
+            )
         self.expected_browser_host = browser_host.encode("ascii")
         self.expected_browser_origin = f"http://{browser_host}".encode("ascii")
         self.auto_login = os.environ.get("EPM_LOCAL_AUTO_LOGIN", "1") == "1"

@@ -155,16 +155,124 @@ curl -s -X POST http://localhost:18802/__local__/test/state \
   }'
 ```
 
-## Isolated onboarding rehearsal
+## Testing Add Operator Locally
 
-Run from `application/` with Docker Desktop, Compose supporting `!override`, Python development dependencies, npm dependencies and Playwright Chromium installed. Leave the ordinary stack alone.
+By design, `compose.yaml` (even with `--profile provisioning`) does **not** mount `/run/epm/qualification.json`, so Admin stays in **Automatic onboarding disabled · 3 setup checks** on ordinary local stacks. Use one of the two workflows below to test **Add operator** (including **Empty workspace** and **Sample portfolio**) locally.
+
+### Option A — Automated End-to-End Rehearsal (Recommended)
+
+Run from `application/` with Docker Desktop, Compose supporting `!override`, Python development dependencies, npm dependencies, and Playwright Chromium installed. This leaves your ordinary local stack untouched, creates a disposable Compose project on free ephemeral loopback ports, mounts a short-lived local `qualification.json` for two synthetic inboxes (`oak@example.invalid` Empty workspace and `ash@example.invalid` Sample portfolio), verifies test-inbox claim, login, cross-workspace cookie isolation, draft continuity, and stack restarts, and removes all disposable resources on exit.
 
 ```bash
+cd application
 docker build -f deploy/hosted-mvp/local-test/Dockerfile -t epm-h078:check .
 EPM_LOCAL_IMAGE_ID=epm-h078:check PYTHONPATH=apps/server:deploy/hosted-mvp/local-test \
   .venv/bin/python -m pytest -q apps/server/app/modules/host_agent/tests/onboarding_smoke.py
 ```
 
-The test creates a random Compose project, maps random loopback ports, and mounts a short-lived local qualification for two synthetic inboxes. The browser maps the assigned hostnames to that gateway. Never mount this fixture in an existing stack. Admin reads the fixture and assigned sources through separate read-only observation sockets.
+Child cleanup compares the deployment, project, operator, workspace, and operation labels with the temporary registry. If interrupted, retain the registry, compare those labels before retiring any child, and stop on discrepancies. Never prune Docker globally. The `epm-h078:check` image remains available for repeat runs.
 
-The test owns its Compose project and removes its disposable volumes on exit. Child cleanup compares the deployment, project, operator, workspace and operation labels with the temporary registry. If interrupted, retain the registry, compare those labels before retiring any child and stop on discrepancies. Never prune Docker globally. The test image remains available for repeat runs.
+### Option B — Interactive Browser Test (`http://localhost:18801`)
+
+Use this when you want to click through **Add operator**, **Setup progress**, **Open test inbox**, and the newly provisioned workspace (`http://<slug>.localhost:18803`) manually in your browser.
+
+> **Do not rebuild after initializing volumes:** `admin_server.py` pins `EPM_LOCAL_IMAGE_ID` into `admin.sqlite` on first boot and exits with `ValueError: Local fixture or image changed` if the image digest changes against existing volumes. Always reset volumes (`down -v`) before rebuilding, or keep the original image ID.
+
+#### 1. Reset any old local-test stack and build once
+
+```bash
+cd application/deploy/hosted-mvp/local-test
+docker compose --profile provisioning down -v
+docker compose build admin
+export EPM_LOCAL_IMAGE_ID="$(docker image inspect epm-local-hosting-test:dev --format '{{.Id}}')"
+```
+
+#### 2. Generate a short-lived local `qualification.json` and Compose override
+
+Run from `application/deploy/hosted-mvp/local-test` (valid for 2 hours, allows `oak@example.invalid` and `ash@example.invalid`, and pins `demo/dataset.json` so **Sample portfolio** is selectable):
+
+```bash
+../../../.venv/bin/python - <<'PY'
+from hashlib import sha256
+import os
+from pathlib import Path
+from time import time
+import sys
+
+sys.path.insert(0, "../../../apps/server")
+sys.path.insert(0, ".")
+from common import DEPLOYMENT_ID, RELEASE_ID
+from app.modules.hosted_admin.infrastructure.automation import (
+    Deployment, InstalledRelease, Profile, Qualification,
+)
+
+pin = os.environ["EPM_LOCAL_IMAGE_ID"]
+seed = Path("../../../demo/dataset.json").read_bytes()
+q = Qualification(
+    deployment=Deployment(profile=Profile.LOCAL, deployment_id=DEPLOYMENT_ID),
+    host_id=DEPLOYMENT_ID,
+    revision=1,
+    valid_until=int(time() * 1000) + 7_200_000,
+    route_slots=3,
+    worker_verified=True,
+    recovery_verified=True,
+    delivery_verified=True,
+    routes_verified=True,
+    rollout_verified=True,
+    eligible_emails=("oak@example.invalid", "ash@example.invalid"),
+    releases=(
+        InstalledRelease(
+            release_id=RELEASE_ID,
+            digest=pin.removeprefix("sha256:"),
+            seed_digest=sha256(seed).hexdigest(),
+            seed_bytes=len(seed),
+        ),
+    ),
+)
+Path("/tmp/epm-local-qualification.json").write_text(q.model_dump_json(indent=2))
+Path("/tmp/epm-local-qual-override.yaml").write_text(
+    "services:\n"
+    "  admin:\n"
+    "    volumes:\n"
+    "      - /tmp/epm-local-qualification.json:/run/epm/qualification.json:ro\n"
+)
+print("Wrote /tmp/epm-local-qualification.json and /tmp/epm-local-qual-override.yaml")
+PY
+```
+
+#### 3. Start the provisioning stack (without rebuilding)
+
+```bash
+docker compose --profile provisioning \
+  -f compose.yaml \
+  -f /tmp/epm-local-qual-override.yaml \
+  up --no-build -d
+
+docker compose --profile provisioning ps
+```
+
+Confirm `epm-local-admin`, `epm-local-operator`, and `epm-local-hosting-test-local-sender-1` are `healthy` and `epm-local-provision-gateway`, `provision-controller`, and `provision-worker` are `Up`.
+
+#### 4. Walk through Add Operator in the browser
+
+1. Open `http://localhost:18801` (auto-signed-in local Admin).
+2. Click **Add operator** and enter:
+   - **Display name:** `Oak` (or `Ash`)
+   - **Invited email:** `oak@example.invalid` (or `ash@example.invalid`)
+   - **Workspace slug:** `oak` (or `ash`)
+   - **Support contact:** `help@example.invalid`
+   - **Initial workspace data:** **Empty workspace** or **Sample portfolio**
+3. Click **Review assignment**, check **Confirm this local test assignment**, and click **Create and invite**.
+4. Wait on **Setup progress** until all steps complete and **Open test inbox** appears.
+5. Click **Open test inbox → Open invitation**.
+6. In the new tab, click **Continue as invited test user** to land on `http://oak.localhost:18803/home` (or `http://ash.localhost:18803/home`), then verify Admin shows the operator as **Active**.
+
+#### 5. Tear down when finished
+
+Dynamic child containers (`epm-<workspace-id>`) are created outside Compose, so remove verified local-test children before `down -v`:
+
+```bash
+docker ps -aq --filter label=project=epm-local-test | xargs -r docker rm -f
+docker compose --profile provisioning down -v
+rm -f /tmp/epm-local-qualification.json /tmp/epm-local-qual-override.yaml
+```
