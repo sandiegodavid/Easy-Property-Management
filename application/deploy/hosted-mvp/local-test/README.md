@@ -189,7 +189,9 @@ export EPM_LOCAL_IMAGE_ID="$(docker image inspect epm-local-hosting-test:dev --f
 
 #### 2. Generate a short-lived local `qualification.json` and Compose override
 
-Run from `application/deploy/hosted-mvp/local-test` (valid for 2 hours, allows `oak@example.invalid` and `ash@example.invalid`, and pins `demo/dataset.json` so **Sample portfolio** is selectable):
+`Qualification` is the same contract in Hosted and Local Docker (`available()` enforces `now < valid_until` in `automation.py`). Keeping the local file short-lived and unmounted by default ensures qualification evidence fails closed when stale and prevents a synthetic local fixture from staying permanently active or being mistaken for hosted evidence. For longer local sessions, you can increase the `valid_until` offset (default below is 2 hours).
+
+Run from `application/deploy/hosted-mvp/local-test` (allows `oak@example.invalid` and `ash@example.invalid`, and pins `demo/dataset.json` so **Sample portfolio** is selectable):
 
 ```bash
 ../../../.venv/bin/python - <<'PY'
@@ -274,5 +276,7 @@ Dynamic child containers (`epm-<workspace-id>`) are created outside Compose, so 
 ```bash
 docker ps -aq --filter label=project=epm-local-test | xargs -r docker rm -f
 docker compose --profile provisioning down -v
+docker network ls -q --filter label=project=epm-local-test | xargs -r docker network rm
+docker volume ls -q --filter label=project=epm-local-test | xargs -r docker volume rm
 rm -f /tmp/epm-local-qualification.json /tmp/epm-local-qual-override.yaml
 ```

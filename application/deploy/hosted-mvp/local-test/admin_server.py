@@ -133,7 +133,7 @@ class SyntheticAdminProvider:
     def __init__(self, setup: IdentitySetup) -> None:
         self.setup = setup
         self.status_cache = RevocationCache(
-            lambda subject: UserStatus(subject, False, 0),
+            lambda identity: UserStatus(identity.subject, False, 0),
             clock=lambda: now_ms() / 1000.0,
         )
 
