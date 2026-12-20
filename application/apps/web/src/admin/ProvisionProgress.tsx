@@ -214,12 +214,15 @@ export function ProvisionProgress({
             )
           )}
           {data.completed.length > 0 && (
-            <ol>
-              {data.completed.map((step) => (
-                <li key={step.label}>
-                  {step.label} · Confirmed {formatTimestamp(step.at)}
-                </li>
-              ))}
+            <ol reversed>
+              {data.completed
+                .map((step, index) => ({ step, index }))
+                .sort((a, b) => b.step.at - a.step.at || b.index - a.index)
+                .map(({ step }) => (
+                  <li key={step.label}>
+                    {step.label} · Confirmed {formatTimestamp(step.at)}
+                  </li>
+                ))}
             </ol>
           )}
           {data.nextDue !== null && data.nextDue > data.updated && (
@@ -265,12 +268,14 @@ export function ProvisionProgress({
           )}
           <details>
             <summary>Recent setup activity</summary>
-            <ol>
-              {data.events.map((e) => (
-                <li key={e.sequence}>
-                  {e.safe_summary} · {formatTimestamp(e.recorded_at)}
-                </li>
-              ))}
+            <ol reversed>
+              {[...data.events]
+                .sort((a, b) => b.recorded_at - a.recorded_at || b.sequence - a.sequence)
+                .map((e) => (
+                  <li key={e.sequence}>
+                    {e.safe_summary} · {formatTimestamp(e.recorded_at)}
+                  </li>
+                ))}
             </ol>
           </details>
         </>

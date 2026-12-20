@@ -239,15 +239,17 @@ stage "Sync candidate onboarding services on $CANDIDATE_VM"
 say "Deploying checked-in candidate_onboarding.py so workspace layout and"
 say "post-ready assignment_revision sync run automatically."
 if confirm "Deploy/update candidate_onboarding.py and restart onboarding services on $CANDIDATE_VM?"; then
-  COPYFILE_DISABLE=1 tar -C "$(dirname "$CANDIDATE_ONBOARDING_PY")" -cf - "$(basename "$CANDIDATE_ONBOARDING_PY")" candidate_protection.py run_identity.py -C "$APP_DIR" demo/dataset.json \
+  COPYFILE_DISABLE=1 tar -C "$(dirname "$CANDIDATE_ONBOARDING_PY")" -cf - "$(basename "$CANDIDATE_ONBOARDING_PY")" candidate_protection.py run_identity.py -C "$APP_DIR" demo/dataset.json demo/seed.py \
     | _ssh_candidate 'sudo bash -lc "
 set -eu
 mkdir -p /opt/epm/h07-onboarding /opt/epm/h07-onboarding/schema-lib/demo
 tar -xf - -C /opt/epm/h07-onboarding
-if [ -f /opt/epm/h07-onboarding/demo/dataset.json ]; then
-  mv -f /opt/epm/h07-onboarding/demo/dataset.json /opt/epm/h07-onboarding/schema-lib/demo/dataset.json
-  rmdir /opt/epm/h07-onboarding/demo 2>/dev/null || true
-fi
+for f in dataset.json seed.py; do
+  if [ -f \"/opt/epm/h07-onboarding/demo/\$f\" ]; then
+    mv -f \"/opt/epm/h07-onboarding/demo/\$f\" \"/opt/epm/h07-onboarding/schema-lib/demo/\$f\"
+  fi
+done
+rmdir /opt/epm/h07-onboarding/demo 2>/dev/null || true
 chmod 0755 /opt/epm/h07-onboarding/candidate_onboarding.py
 /opt/epm/python/bin/python3 - << \"PY\"
 import json

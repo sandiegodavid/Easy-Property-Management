@@ -102,7 +102,10 @@ def _open(stack, path, *, write=False):
 
 
 def _operator_uid(stack, cfg, a):
-    inventory = _open(stack, cfg.data_root / "host/backup-proxy/inventory.sqlite")
+    inv_path = cfg.data_root / "host/backup-proxy/inventory.sqlite"
+    if not inv_path.is_file():
+        inv_path = cfg.host_inventory_db
+    inventory = _open(stack, inv_path)
     with inventory.connect() as db:
         return db.scalar(
             text(

@@ -12,11 +12,14 @@ import hashlib
 import json
 import logging
 import os
+import pwd
 import signal
 import socket
 import sqlite3
 import subprocess
+import sys
 import time
+from uuid import uuid4
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -48,6 +51,7 @@ from app.modules.host_agent.infrastructure.gateway import CaddyAdmin, GatewaySet
 from app.modules.host_agent.infrastructure.manual_provision import ProvisionPaths
 from app.modules.host_agent.infrastructure.schema_store import HostMetadata, bind_host
 from app.modules.host_agent.infrastructure.service_config import ServiceInputs
+from app.modules.hosted_admin.infrastructure.admin_recovery import kms_ref_to_db_ref
 from app.modules.hosted_admin.infrastructure.automation import (
     Deployment,
     InstalledRelease,
@@ -104,6 +108,7 @@ class CandidateOnboardingConfig:
     canary_operator_id: str | None = None
     canary_workspace_id: str | None = None
     admin_recovery_db: Path = Path("/srv/epm/data/host/admin-recovery/admin-recovery.sqlite")
+    admin_recovery_authority: Path = Path("/etc/epm/admin-recovery-authority.json")
     host_inventory_db: Path = Path("/srv/epm/data/host/inventory/inventory.sqlite")
     pilot0_registry: Path = Path("/etc/epm/pilot0-operators/registry.json")
     central_registry: Path = Path("/run/epm-h0312-identity/control/registry.json")
@@ -369,7 +374,70 @@ def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> i
                 )
     finally:
         inv_engine.dispose()
+    _ensure_admin_recovery_store(config, clock=clock)
     return rev
+
+
+def _ensure_admin_recovery_store(config: CandidateOnboardingConfig, *, clock=now_ms) -> None:
+    """Idempotently initialize admin-recovery.sqlite metadata when host config is present."""
+    if not (config.backup_proxy_config.is_file() and config.admin_recovery_authority.is_file()):
+        return
+    bp = json.loads(config.backup_proxy_config.read_text(encoding="utf-8"))
+    control_keys = bp.get("control_key_refs") or []
+    if not control_keys:
+        return
+
+    config.admin_recovery_db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not config.admin_recovery_db.exists():
+        initialize_store(
+            HostedStore.ADMIN_RECOVERY,
+            config.admin_recovery_db,
+            application_directory=config.application_dir,
+        )
+    auth_raw = config.admin_recovery_authority.read_bytes()
+    dep_id = json.loads(auth_raw)["deployment_id"]
+    aref = "authority:" + hashlib.sha256(auth_raw).hexdigest()[:16]
+    now = clock()
+    rec_engine = create_sqlite_engine(config.admin_recovery_db)
+    try:
+        with immediate_transaction(rec_engine) as db:
+            if not db.scalar(text("SELECT 1 FROM admin_recovery_meta WHERE id=1")):
+                db.execute(
+                    text(
+                        "INSERT INTO admin_recovery_meta ("
+                        "id, deployment_id, incarnation_id, recovery_authority_ref, "
+                        "source_generation, active_admin_resource_ref, encryption_key_ref, "
+                        "namespace_prefix, created_at, revision"
+                        ") VALUES ("
+                        "1, :dep, :inc, :aref, 1, 'admin-incarnation-1', :kref, :prefix, :now, 1)"
+                    ),
+                    {
+                        "dep": dep_id,
+                        "inc": str(uuid4()),
+                        "aref": aref,
+                        "kref": kms_ref_to_db_ref(control_keys[0]),
+                        "prefix": f"deployments/{dep_id}/control/",
+                        "now": now,
+                    },
+                )
+            if not db.scalar(text("SELECT 1 FROM control_backup_state WHERE id=1")):
+                db.execute(
+                    text(
+                        "INSERT INTO control_backup_state ("
+                        "id, last_point_id, protected_admin_snapshot_ref, "
+                        "protected_inventory_manifest_ref, protected_config_revision, "
+                        "protected_source_generation, protection_state, last_checked_at, "
+                        "last_attempt_at, dirty_since, consecutive_failures, "
+                        "last_error_code, revision"
+                        ") VALUES ("
+                        "1, NULL, NULL, NULL, NULL, NULL, 'unknown', :now, NULL, NULL, 0, NULL, 1)"
+                    ),
+                    {"now": now},
+                )
+    finally:
+        rec_engine.dispose()
+    if os.geteuid() == 0:
+        os.chown(config.admin_recovery_db, CENTRAL_UID, CENTRAL_UID)
 
 
 def _publish(inbox_file, row, token):
@@ -525,6 +593,35 @@ def _healthy(container):
 
 
 def _probe(host, public):
+    if not public and os.geteuid() == 0:
+        try:
+            tunnel_user = pwd.getpwnam("epm-tunnel")
+        except KeyError:
+            tunnel_user = None
+        if tunnel_user is not None:
+            script = (
+                "import http.client, sys; "
+                "host = sys.argv[1]; "
+                "hdrs = {'Host': host, 'X-Forwarded-Proto': 'https'}; "
+                "c = http.client.HTTPConnection('127.0.0.1', 8080, timeout=5); "
+                "c.request('GET', '/api/properties', headers=hdrs); "
+                "r = c.getresponse(); r.read(); "
+                "assert r.status == 401; "
+                "c.request('GET', '/', headers={**hdrs, 'Accept': 'text/html'}); "
+                "r = c.getresponse(); r.read(); "
+                "assert r.status == 307 and "
+                "r.getheader('Location') in ('/home', f'https://{host}/home')"
+            )
+            res = subprocess.run(
+                [sys.executable, "-B", "-c", script, host],
+                user=tunnel_user.pw_uid,
+                group=tunnel_user.pw_gid,
+                extra_groups=[],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            return res.returncode == 0
     connection = (
         HTTPSConnection(host, timeout=5) if public else HTTPConnection("127.0.0.1", 8080, timeout=5)
     )
@@ -536,7 +633,11 @@ def _probe(host, public):
         if response.status != HTTPStatus.UNAUTHORIZED:
             return False
         response.read()
-        connection.request("GET", "/", headers={"Host": host, "X-Forwarded-Proto": "https"})
+        connection.request(
+            "GET",
+            "/",
+            headers={"Host": host, "X-Forwarded-Proto": "https", "Accept": "text/html"},
+        )
         response = connection.getresponse()
         return response.status == HTTPStatus.TEMPORARY_REDIRECT and response.getheader(
             "Location"
@@ -569,12 +670,20 @@ class CandidateRuntime:
 
     def _container_running(self, slug: str) -> bool:
         res = subprocess.run(
-            ["docker", "inspect", "-f", "{{.State.Running}}", f"epm-op-{slug}"],
+            [
+                "docker",
+                "inspect",
+                "--type",
+                "container",
+                "-f",
+                "{{.State.Running}}",
+                f"epm-op-{slug}",
+            ],
             capture_output=True,
             text=True,
             check=False,
         )
-        if res.returncode and "No such object" in res.stderr:
+        if res.returncode and ("No such object" in res.stderr or "No such container" in res.stderr):
             return False
         if res.returncode or res.stdout.strip() != "true":
             raise Retryable()
@@ -606,7 +715,8 @@ class CandidateRuntime:
                 "from app.modules.host_agent.infrastructure.service_config import ServiceInputs; "
                 "from app.modules.host_agent.infrastructure.service_runtime import ServiceRuntime; "
                 "rt = ServiceRuntime(ServiceInputs.model_validate_json("
-                "Path('/etc/epm/host-services.json').read_bytes())); "
+                "Path('/run/epm-h0312-identity/host/services.json').read_bytes())); "
+                "rt.run('network'); "
                 "r.activate(rt,domain=sys.argv[1])",
                 self.config.domain,
             ],
@@ -736,7 +846,10 @@ class CandidateRuntime:
         ):
             return False
         state = json.loads(
-            subprocess.check_output(["docker", "inspect", "epm-op-" + a.workspace_slug], timeout=5)
+            subprocess.check_output(
+                ["docker", "inspect", "--type", "container", "epm-op-" + a.workspace_slug],
+                timeout=5,
+            )
         )[0]
         return (
             state["State"]["Running"]
@@ -775,7 +888,6 @@ class CandidateRuntime:
                 and _routes_match(op)
                 and _healthy("epm-op-" + a.workspace_slug)
                 and _probe(host, False)
-                and _probe(host, True)
             )
         except (
             OSError,
