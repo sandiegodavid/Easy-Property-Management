@@ -35,8 +35,8 @@ from app.modules.host_agent.infrastructure.host_services import tunnel_config
 from app.platform.hosted_contracts.semantic import semantic_hash
 
 P = "project-47b72bb7-ba90-42c9-910"
-ACCOUNT = f"epm-h03-central@{P}.iam.gserviceaccount.com"
-HOST = f"epm-h02-host@{P}.iam.gserviceaccount.com"
+ACCOUNT = os.environ.get("EPM_CENTRAL_ACCOUNT", f"epm-h03-central@{P}.iam.gserviceaccount.com")
+HOST = os.environ.get("EPM_HOST_ACCOUNT", "default")
 ROOT = Path("/run/epm-h0312-identity")
 STORE = Path("/srv/epm/data/host/h0312-identity")
 STOP = Event()
@@ -44,7 +44,10 @@ EMAIL_PATH = "/auth/email-link"
 RELAY = Path("/run/epm-identity-relay")
 ACTIVE_CONFIG = Path("/etc/epm/host-services.json")
 TUNNEL = Path("/run/epm-projections/tunnel/config.json")
-MANIFEST = "fbd748d8c3ffbbb230337f27672b8479bb841ce2dc8ff4f5772144816c9ea7f8"
+MANIFEST = os.environ.get(
+    "EPM_ADMIN_IMAGE_SHA",
+    "fbd748d8c3ffbbb230337f27672b8479bb841ce2dc8ff4f5772144816c9ea7f8",
+)
 IMAGE = "sha256:" + MANIFEST
 CENTRAL = 65532
 SNI = "shared.h03.internal"
@@ -87,7 +90,15 @@ def write(path, data, uid=0, mode=0o600):
     tmp.replace(path)
 
 
-def mint(path):
+def _central_account(firebase_project: str) -> str:
+    if "EPM_CENTRAL_ACCOUNT" in os.environ:
+        return os.environ["EPM_CENTRAL_ACCOUNT"]
+    if firebase_project != P:
+        return f"epm-h07-central@{firebase_project}.iam.gserviceaccount.com"
+    return ACCOUNT
+
+
+def mint(path, *, account: str = ACCOUNT):
     opener = build_opener(ProxyHandler({}))
 
     def read(url, headers, body=None):
@@ -116,7 +127,7 @@ def mint(path):
         {"Metadata-Flavor": "Google"},
     )["access_token"]
     reply = read(
-        f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{ACCOUNT}:generateAccessToken",
+        f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{account}:generateAccessToken",
         {"Authorization": "Bearer " + vm_token, "Content-Type": "application/json"},
         json.dumps(
             {"scope": ["https://www.googleapis.com/auth/identitytoolkit"], "lifetime": "600s"}
@@ -287,7 +298,8 @@ def activate(runtime, *, domain="stedana.com"):
         ip = op["ip"]
         host = op["host"]
         pem = op["tls_pem"]
-        # Allow epm-caddy (UID 995) <-> operator container port 8000 in inet epm_h02
+        caddy_uid = str(pwd.getpwnam("epm-caddy").pw_uid)
+        # Allow epm-caddy <-> operator container port 8000 in inet epm_h02
         run(
             "nft",
             "insert",
@@ -297,7 +309,7 @@ def activate(runtime, *, domain="stedana.com"):
             "output",
             "meta",
             "skuid",
-            "995",
+            caddy_uid,
             "ip",
             "saddr",
             gw,
@@ -395,7 +407,7 @@ def activate(runtime, *, domain="stedana.com"):
     print("shared routes active; email send route omitted", flush=True)
 
 
-def refresh_while_running(runtime, processes, container, control):
+def refresh_while_running(runtime, processes, container, control, *, account: str = ACCOUNT):
     last_refresh = time.monotonic()
     last_success = last_refresh
     interval = 15
@@ -405,7 +417,7 @@ def refresh_while_running(runtime, processes, container, control):
         if time.monotonic() - last_refresh >= interval:
             try:
                 prior = (control / "bearer").stat().st_ino
-                mint(control / "bearer")
+                mint(control / "bearer", account=account)
                 assert (control / "bearer").stat().st_ino != prior
                 print("automatic credential rotation verified", flush=True)
                 last_refresh = time.monotonic()
@@ -442,7 +454,10 @@ def _stage_candidate_onboarding(stage: Path, control: Path, admin_cfg: dict[str,
 
 
 def _prepare_control_dir(stage, control, deployment, assets, target):
-    origins = json.loads((stage / "setup.json").read_bytes())["origins"]
+    setup_data = json.loads((stage / "setup.json").read_bytes())
+    origins = setup_data["origins"]
+    firebase_project = setup_data["realm"]["project_id"]
+    account = _central_account(firebase_project)
     control.mkdir(mode=PRIVATE_DIR_MODE)
     os.chown(control, CENTRAL, CENTRAL)
     for name in ("setup.json", "provider.json"):
@@ -493,7 +508,7 @@ def _prepare_control_dir(stage, control, deployment, assets, target):
         ),
     }.items():
         write(control / filename, data, CENTRAL)
-    mint(control / "bearer")
+    mint(control / "bearer", account=account)
     admin_cfg: dict[str, object] = {
         "database": "/control/store/admin.sqlite",
         "writer_lock": "/control/store/writer.lock",
@@ -535,10 +550,10 @@ def _prepare_control_dir(stage, control, deployment, assets, target):
         },
         CENTRAL,
     )
-    return trust, origins
+    return trust, origins, firebase_project, account
 
 
-def _start_identity_proxy(proxy_user, target):
+def _start_identity_proxy(proxy_user, target, firebase_project):
     proxy_dir = ROOT / "proxy"
     proxy_dir.mkdir(mode=PRIVATE_DIR_MODE)
     os.chown(proxy_dir, proxy_user.pw_uid, proxy_user.pw_gid)
@@ -548,7 +563,7 @@ def _start_identity_proxy(proxy_user, target):
             "address": target.gateway4,
             "central_address": target.address4,
             "port": target.proxy_port,
-            "firebase_project": P,
+            "firebase_project": firebase_project,
         },
         proxy_user.pw_uid,
     )
@@ -572,9 +587,10 @@ def _sync_admin_incarnation():
     inc_dir.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
     os.chown(inc_dir, CENTRAL, CENTRAL)
     inv_tmp = inc_dir / "host_inventory.sqlite.tmp"
-    inv_src = sqlite3.connect(
-        "file:/srv/epm/data/host/backup-proxy/inventory.sqlite?mode=ro", uri=True
-    )
+    inv_path = Path("/srv/epm/data/host/backup-proxy/inventory.sqlite")
+    if not inv_path.is_file():
+        inv_path = Path("/srv/epm/data/host/inventory/inventory.sqlite")
+    inv_src = sqlite3.connect(f"file:{inv_path}?mode=ro", uri=True)
     try:
         inv_dst = sqlite3.connect(inv_tmp)
         try:
@@ -764,14 +780,14 @@ def qualify(stage, *, private_only):
     try:
         assets = image_inventory()
         control = ROOT / "control"
-        trust, origins = _prepare_control_dir(
+        trust, origins, firebase_project, account = _prepare_control_dir(
             stage, control, inputs.metadata.deployment_id, assets, target
         )
         assert runtime.engine.inspect_network(target.name) is None
         target_to_remove = target
         network_changed = True
         runtime.run("network")
-        proxy = _start_identity_proxy(proxy_user, target)
+        proxy = _start_identity_proxy(proxy_user, target, firebase_project)
         processes.append(proxy)
         manifest = SharedIdentityManifest(
             component_id=str(uuid4()),
@@ -793,7 +809,7 @@ def qualify(stage, *, private_only):
             runtime_uid=CENTRAL,
             runtime_gid=CENTRAL,
             admin_database=STORE / "admin.sqlite",
-            firebase_project=P,
+            firebase_project=firebase_project,
             tls_name=SNI,
             trust_pem=trust.decode(),
             admin_index_sha256=assets["index"],
@@ -814,7 +830,7 @@ def qualify(stage, *, private_only):
         else:
             public_closed()
             print("public deny-only projection retained", flush=True)
-        refresh_while_running(runtime, processes, container, control)
+        refresh_while_running(runtime, processes, container, control, account=account)
     finally:
         try:
             if publication_attempted:

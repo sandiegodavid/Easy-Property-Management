@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -265,12 +266,27 @@ def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> i
         pub_path.write_bytes(key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
         pub_path.chmod(0o600)
 
+    seed_path = config.application_dir / "demo/dataset.json"
+    seed_digest: str | None = None
+    seed_bytes: int | None = None
+    if seed_path.is_file():
+        seed_raw = seed_path.read_bytes()
+        seed_digest = hashlib.sha256(seed_raw).hexdigest()
+        seed_bytes = len(seed_raw)
+
     qual = Qualification(
         deployment=config.deployment(),
         host_id=config.host_id,
         valid_until=clock() + 7 * 86_400_000,
         revision=1,
-        releases=(InstalledRelease(release_id=config.release_id, digest=config.release_digest),),
+        releases=(
+            InstalledRelease(
+                release_id=config.release_id,
+                digest=config.release_digest,
+                seed_digest=seed_digest,
+                seed_bytes=seed_bytes,
+            ),
+        ),
         eligible_emails=config.eligible_emails,
         route_slots=4,
         worker_verified=True,
