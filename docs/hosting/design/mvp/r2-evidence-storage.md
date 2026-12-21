@@ -186,9 +186,25 @@ Host-Only Privileged Job (epm-evidence-gc / retirement-erasure, separate R2 dele
 - **Retire user-facing storage quotas in this design (`Q1: Option B`):**
   - Remove `50 MB / 200 MB / 1 GB` logical storage quota enforcement, logical storage quota refusal errors on uploads/writes, and the Settings storage-quota usage bar (`50 MB` meter).
   - Update `access_meta` / `storage_policies` semantics: deprecate `usable_bytes` as a user-facing billing limit and keep `effective_policy_id` / policy metadata extensible for future **unit-count-based pricing tiers** (not implemented here).
-- **Internal SQLite-only host disk safety cap (config-file driven):**
-  - Retain per-operator `ext4 prjquota` strictly as an **internal infrastructure safety ceiling** for SQLite + WAL + temporary upload staging (`scratch`), configured via host config file (default e.g. **1 GB** physical `prjquota` per operator for SQLite/control/scratch — sufficient for tens of thousands of business records while protecting host disk from runaway DB growth or temp-file exhaustion).
-  - Simplifies `H04` / `H08` physical capacity qualification: host disk sizing only needs to qualify SQLite + WAL + scratch + container overhead, completely decoupled from photo/video volume.
+- **Internal SQLite-only host disk safety cap (`ext4 prjquota`):**
+  - Retain per-operator `ext4 prjquota` strictly as an **internal kernel-enforced infrastructure safety ceiling** for SQLite + WAL + temporary upload staging (`scratch`) so a single container can never exhaust the shared GCE host disk.
+  - Simplifies `H04` / `H08` physical capacity qualification: host disk sizing only needs to qualify one flat SQLite + scratch profile per host generation rather than separate `50 MB / 200 MB / 1 GB` tier profiles (and eliminates `prjquota` resizing on plan changes).
+  - **Baseline per-tree `ext4 prjquota` comparison (flat across all tiers after `STORAGE-001`):**
+
+    | `ext4 prjquota` tree | Before (Pilot 0 `H05.9`, 50 MB incl. blobs) | After `STORAGE-001` (blobs in R2, flat profile) | Contents |
+    | --- | --- | --- | --- |
+    | **`workspace`** | 185 MiB (`193,986,560` B) · `6,400` inodes | **512 MiB** (`536,870,912` B) · `2,048` inodes | `property-management.sqlite`, WAL/SHM, `workspace.json`, 7-day `prior-N` restore copy (zero blob files) |
+    | **`control`** | 17 MiB (`17,825,792` B) · `768` inodes | **32 MiB** (`33,554,432` B) · `768` inodes | `access.sqlite`, `recovery.sqlite` (incl. wrapped workspace KEK), writer locks |
+    | **`scratch`** | 109 MiB (`114,294,784` B) · `3,328` inodes | **512 MiB** (`536,870,912` B) · `1,024` inodes | Temp upload staging (sized for up to 4 concurrent uploads / 100 MB video verification) + SQLite backup/restore staging |
+    | **Total / operator** | ~311 MiB · `10,496` inodes *(~3–4 GB on old 1 GB tier)* | **~1.03 GiB (~1 GB)** · `3,840` inodes | Flat for all tiers regardless of R2 blob volume (~100 GB host disk for 100 operators) |
+
+  - **Where each limit is stored & configurability:**
+    - **`ext4 prjquota` byte/inode ceilings (configurable via versioned profiles, NOT an unguarded flat file):**
+      1. **Cluster/default definition:** Stored as an immutable versioned row in `admin.sqlite` → `capacity_profiles` (e.g., `r2-sqlite-v1`, replacing `pilot0-free-v1`) so Admin capacity-headroom math (`capacity_commitments`) always reconciles against exact qualified ceilings. To change defaults for future operators, register a new profile version (`r2-sqlite-v2`) rather than mutating old rows in place.
+      2. **Per-operator live enforcement:** Stored in `host-inventory` (`inventory.sqlite`) → `resource_bindings` (`workspace_byte_ceiling`, `control_byte_ceiling`, `scratch_byte_ceiling` and matching inode ceilings), applied to the kernel via `ext4 prjquota` and drift-checked by `epm-host-guardian`. Individual operators with unusually large SQLite portfolios can be bumped explicitly via an audited Host Agent `resource_bindings` update without changing the global profile.
+      3. *Why not a plain reloadable JSON file for `prjquota`?* Letting a flat config file silently change kernel disk ceilings would drift from `admin.sqlite` capacity commitments and break `epm-host-guardian`'s fail-closed drift detection.
+    - **R2 hot-path policies (configurable via reloadable host config file):**
+      - Stored in a root-owned host config file (e.g., `/etc/epm/blob-proxy-policy.json`, with optional per-operator override map): upload/download rate limits, concurrency cap, category max file sizes (`50 MB` / `25 MB` / `100 MB`), orphan grace window (`7 days`), and internal R2 alert thresholds (`100 GB` / `500 GB`). These do not affect host disk capacity math and should be tunable via config reload without a code deploy or schema change.
 - **Internal per-operator R2 storage & operation metrics + alerts (config-file driven):**
   - `epm-blob-proxy` and a periodic host-side metrics job track per-operator:
     - `dedup_bytes` (sum of distinct `content_sha256` bytes in `epm-evidence`),
