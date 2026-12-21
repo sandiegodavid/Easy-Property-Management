@@ -1,10 +1,14 @@
-# Local transport, secrets and disclosure
+# Transport, secrets and disclosure
 
-## Access model
+## Hosted production security boundary
 
-The current product is a local single-operator application with no app login or tenant ACL. Bind HTTP only to loopback. This does not make browser-origin protection optional: a foreign website must not be able to drive local writes or read sensitive workspace content.
+Stedana is **hosted-first**. In production, [Hosted Live Architecture](../hosting/ARCHITECTURE.md) and [HOSTED-001](../hosting/design/mvp/delivery-plan.md#implementation-slices) enforce registered-origin routing behind Cloudflare Tunnel + Caddy, central managed login with host-only sessions, MFA Admin, and restricted container/host authority (`SO_PEERCRED` proxies, zero cloud credentials inside containers). Tenant/owner actors require separate source-validated grants in [PORTAL-001/002](../active/PORTALS_IMPLEMENTATION_PLAN.md). Do not treat the local-client header or a hidden navigation item as hosted authorization. Hosted scheduled backups use platform-managed GCP Cloud KMS envelope encryption and Cloudflare R2 outside business archives, not an operator-entered portable-backup passphrase.
 
-[Browser transport middleware](../../application/apps/server/app/platform/browser_transport.py) validates loopback Host and exact Origin before routes. Production uses same-origin browser requests; explicit loopback development origins are an opt-in host configuration. Null/foreign origins fail closed. Forwarded headers are not trusted.
+## Local development & demo loopback transport
+
+When running locally for development, testing, or synthetic demos (without hosted login or tenant ACL), bind HTTP only to loopback. This does not make browser-origin protection optional: a foreign website must not be able to drive local writes or read sensitive workspace content.
+
+[Browser transport middleware](../../application/apps/server/app/platform/browser_transport.py) validates loopback Host and exact Origin before routes. Same-origin browser requests are allowed; explicit loopback development origins are an opt-in host configuration. Null/foreign origins fail closed. Forwarded headers are not trusted.
 
 CLI HTTP writes without Origin require `X-EPM-Local-Client: 1` and no browser Fetch Metadata/Referer. The marker is intent, not authentication, and never overrides a bad Origin. Browser requests use relative API paths and never add it.
 
@@ -32,8 +36,4 @@ AI calls require explicit capabilities, redacted governed inputs and destination
 - [File tests](../../application/apps/server/app/modules/files/tests).
 - [Intake tests](../../application/apps/server/app/modules/intake/tests).
 
-These are executable validation entry points; consult active UI acceptance for outstanding real-browser security/recovery proof.
-
-## Planned hosted security boundary
-
-This guide describes current local transport, not a recipe for publicly exposing a loopback server. [HOSTED-001](../hosting/design/mvp/delivery-plan.md#implementation-slices) adds registered-origin routing, central managed login/host-only sessions, MFA Admin and restricted container/host authority. Pilot 0 still requires these isolation/authentication proofs; manual operations waive no security gates. Tenant/owner actors require separate source-validated grants in [PORTAL-001/002](../active/PORTALS_IMPLEMENTATION_PLAN.md). Do not treat the local-client header or a hidden navigation item as hosted authorization. Hosted scheduled protection uses platform-managed keys outside business archives, not an operator-entered portable-backup passphrase.
+These are executable validation entry points; consult active UI acceptance and [Hosted MVP acceptance](../hosting/qualification/HOSTED_MVP_ACCEPTANCE.md) for browser and hosted security/recovery proof.

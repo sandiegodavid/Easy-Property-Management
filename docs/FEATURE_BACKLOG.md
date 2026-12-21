@@ -33,7 +33,7 @@ table td:nth-child(5) {
 
 ## How to use this backlog
 
-Immediate delivery priority is [HOSTED-001](hosting/design/mvp/delivery-plan.md#implementation-slices): implement the hosted foundation and run the capacity-qualified, Free-only Pilot 0 before paid billing and wider automation. PORTAL-001 (tenant) and PORTAL-002 (owner) follow directly in the priority list below, with their required source features completed before acceptance. Pilot 0 includes neither portals nor Stripe. Later portal delivery does not hold up that pilot. Existing local functionality stays free; the hosted catalog and rollout follow the hosted design.
+Immediate delivery priority is [HOSTED-001](hosting/design/mvp/delivery-plan.md#implementation-slices): Stedana is **hosted-first** (December 11, 2026), delivering isolated hosted operator workspaces (Pilot 0 `H01–H06` LIVE / GO; `H07–H12` adding automation, paid tiers, and billing). PORTAL-001 (tenant) and PORTAL-002 (owner) follow directly in the priority list below, with their required source features completed before acceptance. Pilot 0 includes neither portals nor Stripe. Local single-operator mode remains supported for development, testing, and synthetic demos rather than as a customer-facing production offering.
 
 For current implementation, start with [module guides](README.md#current-modules). Feature links point to remaining acceptance or the current guide; historical design sources are in [the archive](archive/README.md).
 
@@ -49,7 +49,7 @@ Superseded rows preserve historical sequence IDs and are not active implementati
 
 The status column shows delivery progress. `✅ Done` means the item is implemented and verified; `🟡 In progress` means implementation is underway but acceptance criteria remain; a blank status means it has not yet been completed. Completed dependencies appear as green badges in the dependency column. `⏭️ Superseded by X` retains a retired feature's historical sequence ID while pointing to its replacement path; that path is not proof that any assistant is qualified today.
 
-The local offering remains single-operator without required authentication or a cloud account. The immediate hosted track adds managed operator access, followed by the scoped portals below; it does not add shared-portfolio staff collaboration. The product owner runs setup scripts for each MVP user; self-service installation and update flows are out of scope. Read-only Google Sheets authorization is used only to acquire a selected snapshot during a new workspace's onboarding import; it does not create an application user or an ongoing connection. Inbound messages may arrive through a separately authorized, qualified assistant under ASST-INTAKE-001 or by manual import; EPM holds no mail or SMS-provider credentials. A model call is not a mailbox connection. Standalone voice-note recording, transcription, and voice-based issue proposals are later local product extensions, not MVP prerequisites; they do not require an external account.
+Production delivery is **hosted-first** with one verified operator per isolated workspace, followed by the scoped portals below; it does not add shared-portfolio staff collaboration. Local single-operator mode remains available for development, testing, and synthetic demos without login. Read-only Google Sheets authorization is used only to acquire a selected snapshot during a new workspace's onboarding import; it does not create an application user or an ongoing connection. Under the [hosted-first addendum](active/agent-triage-design.md#15-hosted-first-addendum-2026-12-11), inbound mail/channel intake runs as a hosted service inside Stedana's boundary (with least-privilege credentials kept outside portable data), while external assistants remain an optional interoperability channel. Standalone voice-note recording, transcription, and voice-based issue proposals are later product extensions, not MVP prerequisites.
 
 ## Now — Hosted MVP, then tenant and owner portals
 
@@ -75,9 +75,9 @@ HOSTED-001 absorbs the initial dedicated-workspace and operator-identity deliver
 
 Payment execution stays in PAY-001/002, with no duplicate processor or ledger inside a portal. Reuse the GA FIN-009 contracts and qualify the PAY-001 integration before tenant portal acceptance; complete OWNER-002/001 and PAY-002 before owner portal acceptance. Published owner reports are part of PORTAL-002; RPT-005 remains advanced dashboard presentation. General messaging and unrestricted document libraries remain later extensions rather than hidden first-portal prerequisites. Owner portal is provisionally included on both paid tiers with no separate owner subscription; confirm its commercial entitlement before launch. Imports remain all-tier future functional work.
 
-## MVP — Local single-user
+## MVP — Core single-operator workflows
 
-Current module guides describe implemented backend behavior. Some operator workflows are delivered; others remain pending UI acceptance. Status below records feature completion, independently of design approval or backend availability.
+These core business workflows run in hosted operator workspaces (and in local dev/test/demo mode). Current module guides describe implemented behavior. Status below records feature completion, independently of design approval or backend availability.
 
 <div style="max-width: 100%; max-height: none; overflow-x: auto; overflow-y: hidden;">
 

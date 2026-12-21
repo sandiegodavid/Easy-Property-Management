@@ -10,7 +10,7 @@ Scope agreement, October 13, 2026: AI-GOV-001 completes the existing single-effe
 
 ## Outcome
 
-`INGEST-002` lets the local operator compare an issue proposal with the exact retained source revision on which it was based, edit the proposed issue facts, resolve authoritative property, space, and reporter context, and then choose one explicit terminal consequence:
+`INGEST-002` lets the operator compare an issue proposal with the exact retained source revision on which it was based, edit the proposed issue facts, resolve authoritative property, space, and reporter context, and then choose one explicit terminal consequence:
 
 - create one official Maintenance issue;
 - link the retained source and reviewed proposal to an existing issue without changing that issue;

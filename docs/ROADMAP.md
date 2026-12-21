@@ -10,15 +10,13 @@ Use observed repeat use, support time and before-credit spend to decide further 
 
 PORTAL-001 and PORTAL-002 follow HOSTED-001 in priority. [Their plan](active/PORTALS_IMPLEMENTATION_PLAN.md) includes rent, late-fee calculations/explanations, published lease terms and payments across operator/tenant/owner workflows, tenant issue reporting, and owner concerns/reports. Reuse [GA Finance late-fee assessment](modules/late-fees.md) and qualify PAY-001/002 payment execution before portal acceptance. Portals are hosted paid features after qualification, not Pilot 0 work. Owner-tier inclusion remains provisional until commercial confirmation.
 
-## Local product scope and other functional work
+## Core product scope and other functional work
 
-Current module/UI guides describe delivered local behavior. The following product areas retain the status and phase recorded in the backlog; this list is not a claim that they are all implemented or immediate prerequisites to hosting. Local operation remains free with no required hosted identity or synchronization.
+Stedana is **hosted-first** (December 11, 2026): production customers run in isolated hosted workspaces, while local single-operator mode remains a development, test, and synthetic-demo mode. Current module/UI guides describe delivered operator workflows. The following product areas retain the status and phase recorded in the backlog; this list is not a claim that they are all implemented or immediate prerequisites to hosting.
 
 Deliver complete, understandable workflows for:
 
-- A single local operator with no account or login.
-- A configurable external local workspace for records and attachments, separate from Git-maintained application code, with backup/export and restore.
-- Operator-run setup scripts to initialize or restore each user's local workspace, select data and backup locations, record its machine-local locator, and verify readiness.
+- One verified operator per isolated hosted workspace with managed sign-in, off-host encrypted recovery, and portable encrypted export (with local external-workspace mode retained for development, testing, and demos).
 - Portfolio setup for self-owned and client-managed properties.
 - Reviewed Excel and read-only Google Sheets snapshot imports for properties, owners, and providers, with explicit create/link/skip and duplicate-safe retries.
 - The confirmed [operator experience](ui/operator-experience.md): configurable navigation, property/owner directories, Providers, Light/Dark Settings, full-summary-bar inline expansion, drafts, information reviews, and visible waiting/follow-up work.
@@ -28,9 +26,9 @@ Deliver complete, understandable workflows for:
 - Jurisdiction-sourced notice-deadline alerts and effective-dated rent adjustments with operator confirmation.
 - Owner-reported rent receipts, client-owner concern tracking, owner balances, and manual owner-disbursement tracking.
 - Operator-recorded owner/tenant reports with clear attribution for rental and property issues.
-- Local ingestion of issue messages and attachments from connected Gmail, Outlook.com/Hotmail, and SMS sources.
+- Hosted ingestion of issue messages and attachments from connected Gmail, Outlook.com/Hotmail, and SMS sources, plus voice notes, into the operator review queue.
 - AI-assisted issue detection, structured field extraction, property/reporter matching, urgency suggestions, duplicate detection, advisory diagnosis, maintenance triage, and provider recommendations informed by internal history, outcomes, response times, costs, and recorded reputation data.
-- Local voice-note recording/import with AI transcription, concise issue summaries, editable results, and review history.
+- Voice-note recording/import with AI transcription, concise issue summaries, editable results, and review history.
 - Listing, lead, showing, offer, application, applicant-financial, and human lease-approval tracking.
 - Approved document templates plus AI-assisted document drafting, summarization, comparison, and rental-listing drafts with operator approval.
 - Repair intake, quotes, configurable provider categories, vendor history, and work journals.
@@ -43,7 +41,7 @@ Success means a small operator can complete monthly rent, vacancy-to-lease, and 
 - Broader HOA profiles, standing rules management, architectural approvals, assessments, and board administration; MVP includes violation notices and narrow coordination of HOA-covered common-element repairs.
 
 - Online payments, autopay, bank feeds, and recurring expenses.
-- Connected-account email/SMS reminders and two-way communication, plus calendar connections. The manual COM-001 ledger remains local MVP scope.
+- Connected-account email/SMS reminders and two-way communication, plus calendar connections. The manual COM-001 ledger remains MVP scope.
 - Owner statements and management fees.
 - Listing syndication, third-party tenant-screening integrations, and e-signatures.
 - AI-assisted showing coordination and negotiation drafting with user approval.
@@ -58,12 +56,11 @@ Success means a small operator can complete monthly rent, vacancy-to-lease, and 
 - Live reputation integrations and vendor monitoring.
 - Custom reports, scheduled exports, advanced permissions, public API, and advanced lease/balance/history migration or update imports. Initial property/owner/provider create/link/skip intake is MVP scope.
 
-## Later hosted extensions — Migration and collaboration
+## Later hosted extensions — Collaboration and interoperability
 
-- Advanced staff roles and collaboration beyond the immediate single-operator hosted foundation.
-- A guided migration that moves local records and attachments to the cloud while preserving stable IDs, history, and financial totals.
-- Migration of ingested-message history, voice-note transcripts and summaries, and AI review decisions, followed by explicit reauthorization of external accounts.
-- Migration validation, retry, and rollback safeguards.
+- Advanced staff roles and collaboration beyond the single-operator hosted foundation.
+- Remote hosted MCP gateway (Streamable HTTP + per-workspace OAuth) for external-agent interoperability if requested by operators.
+- Portable workspace export and import safeguards preserving stable IDs, history, attachments, and financial totals without lock-in.
 - Secure direct intake from owners and tenants.
 - General messaging, unrestricted document libraries and advanced portal dashboards beyond the initial scoped portals.
 - Advanced approval workflows, public API access, and event webhooks.

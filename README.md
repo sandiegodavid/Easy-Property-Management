@@ -1,6 +1,8 @@
 # Easy Property Management
 
-Easy Property Management is a local-first, AI-assisted application for independent landlords and managers with roughly 1–50 rentable spaces. The MVP supports US properties, property-local dates in US IANA time zones, and USD monetary workflows.
+Easy Property Management (Stedana) is a hosted-first, AI-assisted application for independent landlords and managers with roughly 1–50 rentable spaces. The MVP supports US properties, property-local dates in US IANA time zones, and USD monetary workflows.
+
+Each customer runs in a dedicated, isolated hosted Operator container with private SQLite storage, managed identity, Admin provisioning, and off-host encrypted recovery. Local single-operator mode remains available for development, testing, and synthetic demos rather than as a customer-facing production offering.
 
 Delivered workflows cover portfolio and people, leases and inspections, maintenance, money, communications, Tasks, retained evidence, and live Home aggregation. Optional AI governance is implemented; available AI actions depend on registered capabilities. See the [feature backlog](docs/FEATURE_BACKLOG.md) for delivery status and planned integrations.
 
@@ -10,22 +12,21 @@ The [backlog](docs/FEATURE_BACKLOG.md#now--hosted-mvp-then-tenant-and-owner-port
 
 The first release milestone is **Pilot 0 at H06**: invited operators within qualified capacity, Free 50 MB workspaces, Admin-lite provisioning, nightly verified off-host backups and rehearsed restore. Keep containers running, use one announced maintenance window, and record manual operational time and gross cost. No Stripe, idle-wake automation or per-operator update scheduling in this pilot.
 
-Later slices deliver automated provisioning, the provisional 50 MB / 200 MB / 1 GB freemium catalog, paid recovery, Stripe operator subscriptions and independent updates. Tenant/owner portals then add scoped rent, late-fee explanations, lease terms and payments; tenants report issues, and owners report concerns and view reports. [Portal delivery](docs/active/PORTALS_IMPLEMENTATION_PLAN.md) reuses [GA lease late fees](docs/modules/late-fees.md) and PAY-001/002 for payment execution. Local single-operator use stays free and requires no hosted account or synchronization.
+Later slices deliver automated provisioning, the provisional 50 MB / 200 MB / 1 GB freemium catalog, paid recovery, Stripe operator subscriptions and independent updates. Tenant/owner portals then add scoped rent, late-fee explanations, lease terms and payments; tenants report issues, and owners report concerns and view reports. [Portal delivery](docs/active/PORTALS_IMPLEMENTATION_PLAN.md) reuses [GA lease late fees](docs/modules/late-fees.md) and PAY-001/002 for payment execution.
 
-All four portals support local development. In production, Admin/Tenant/Owner are hosted-only; Operator supports both hosted and local use. Local development support does not make unimplemented portals available to customers. See the [deployment matrix](docs/hosting/design/mvp/scope.md#development-and-production-deployment-boundary).
+All four portals (Admin, Operator, Tenant, Owner) are **hosted-only in production** and support local development and testing. Local development support does not make unimplemented portals available to customers. See the [deployment matrix](docs/hosting/design/mvp/scope.md#development-and-production-deployment-boundary).
 
 ## Start here
 
 | Your goal | Read |
 | --- | --- |
-| Install or use the application | [Operator manual](manual/README.md) |
-| Install an existing wheel on a new VM (not the fresh hosted rollout) | [VM deployment guide](manual/deployment.md) |
-| Develop or build from this checkout | Continue below, then use the [developer documentation](docs/README.md) |
-| Operate or deploy Pilot 0 | [Hosting operations handbook](docs/hosting/operations/README.md) |
+| Operate or deploy the hosted platform | [Hosting hub](docs/hosting/README.md) and [operations handbook](docs/hosting/operations/README.md) |
 | Implement the hosted MVP | [Hosted delivery plan](docs/hosting/design/mvp/delivery-plan.md), [acceptance register](docs/hosting/qualification/HOSTED_MVP_ACCEPTANCE.md) |
+| Develop or build from this checkout | Continue below, then use the [developer documentation](docs/README.md) |
 | Explore synthetic data | [Demo workspace](docs/development/demo-workspace.md) |
+| Use operator workflows | [Operator manual](manual/README.md) |
 
-The application uses React, Vite and TypeScript in the browser, with Python, FastAPI, SQLAlchemy, Alembic and SQLite on the server. [Architecture](docs/ARCHITECTURE.md) describes module boundaries, the local workspace, AI governance and the shared business core. The [hosted MVP design](docs/hosting/design/HOSTED_MVP_DESIGN.md) specifies the immediate hosted direction with dedicated containers and private SQLite; PostgreSQL is not a hosting prerequisite.
+The application uses React, Vite and TypeScript in the browser, with Python, FastAPI, SQLAlchemy, Alembic and SQLite on the server. [Hosted Live Architecture](docs/hosting/ARCHITECTURE.md) and [Hosted MVP design](docs/hosting/design/HOSTED_MVP_DESIGN.md) specify the hosted-first platform with dedicated containers, private SQLite, and off-host encrypted recovery; PostgreSQL is not a hosting prerequisite. [Application architecture](docs/ARCHITECTURE.md) describes module boundaries, the workspace foundation, AI governance, and the shared business core.
 
 ## Repository layout
 
@@ -71,9 +72,9 @@ or changing its environment, and requalify the new setup. Docker Desktop integra
 tests do not establish native quota or Google Cloud acceptance. See the [environment
 and qualification guide](docs/hosting/operations/local-dev-and-qualification.md).
 
-### Configure and initialize a workspace
+### Configure and initialize a local development workspace
 
-Application code lives in Git; live user data belongs in an external workspace. Copy the configuration template and edit its paths:
+Application code lives in Git; local development and demo workspace data belongs in an external directory. Copy the configuration template and edit its paths:
 
 ```bash
 cp -n config.example.json config.local.json
@@ -191,15 +192,17 @@ npm run test:demo
 
 See [demo Playwright tests](docs/development/demo-browser-tests.md) for prerequisites, the full suite list, and conventions.
 
-## Local HTTP transport
+## Local development HTTP transport
 
-`python -m app serve` binds only to `127.0.0.1:8000`; `--port` selects another port. Production browser requests use the same origin. Null/foreign origins and non-loopback Host headers are rejected before route handling; forwarded headers are not trusted. Development can explicitly allow an exact loopback frontend origin with the repeatable `--development-origin` flag.
+In local development and demo mode, `python -m app serve` binds only to `127.0.0.1:8000`; `--port` selects another port. Production hosted deployments run behind the Cloudflare Tunnel + Caddy gateway with registered subdomains and managed identity (see [Hosted Live Architecture](docs/hosting/ARCHITECTURE.md)). Local browser requests use the same origin. Null/foreign origins and non-loopback Host headers are rejected before route handling; forwarded headers are not trusted. Development can explicitly allow an exact loopback frontend origin with the repeatable `--development-origin` flag.
 
 CLI HTTP mutations without an Origin header require `X-EPM-Local-Client: 1` and no browser Fetch Metadata/Referer headers. This public intent marker is not authentication and cannot override an invalid Origin. Browser clients use relative API paths without the marker; ordinary CLI reads need none. Direct application CLI commands are unaffected. See [local transport and security](docs/platform/security-and-audit.md) for the full contract.
 
-## Backups and optional remote storage
+## Backups and managed file storage
 
-### Encrypted backup and restore
+Production hosted workspaces use unattended off-host encrypted backups to Cloudflare R2 with GCP Cloud KMS envelope encryption and operator-authorized self-service restore (see [Backup, restore and maintenance](docs/hosting/operations/backup-restore-and-maintenance.md)).
+
+### Portable encrypted backup and restore (dev/export CLI)
 
 From `application/`, with the configured environment active:
 

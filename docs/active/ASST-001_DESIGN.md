@@ -2,6 +2,8 @@
 
 ## Status and ownership
 
+> **Hosted-first update (2026-12-11):** Stedana is hosted-first (see [agent triage addendum](agent-triage-design.md#15-hosted-first-addendum-2026-12-11)). Internal hosted AI features do not require external assistant pairing; `ASST-001` now serves as the external-agent interoperability contract (e.g., via a future remote hosted MCP gateway), while local transports remain dev/demo scope.
+
 Proposed technical design, reviewed October 23, 2026, based on the [agent triage design](agent-triage-design.md). This is the application contract for qualified connected assistants. [MCP-001](MCP-001_DESIGN.md) and [ASST-FILE-001](ASST-FILE-001_DESIGN.md) are alternative transports. A model API connection remains separate under AI-GOV-001. No assistant product is presumed available or required for manual EPM use.
 
 ASST-001 establishes the shared boundary independently of the business actions that use it. The first proposed connected action is a bounded EPM-initiated request for the registered AI-DRAFT-001 follow-up action, once that action exists. Scheduled channel discovery and retained-source issue proposals are gated behind [ASST-INTAKE-001](ASST-INTAKE-001_DESIGN.md) and INGEST-002. Either capability can qualify independently. No agent receives direct create, assignment, payment, sending, signing, or approval commands.

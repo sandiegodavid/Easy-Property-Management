@@ -1,8 +1,8 @@
-# Local workspace, backup and restore
+# Workspace storage, portable export, and local dev recovery
 
 ## Workspace boundary
 
-The operator's data lives in one configurable external folder, outside the Git checkout. The non-secret manifest carries stable workspace identity/version. SQLite is under `database/`; retained files are under `files/`; exports/backups have separate locations. Machine-local configuration points to the workspace; opening never silently initializes a replacement empty database.
+Each operator's data lives in one isolated workspace directory outside the Git checkout. In **hosted production**, the platform provisions a private persistent mount per operator container with off-host encrypted Cloudflare R2 + GCP Cloud KMS backups and operator-authorized self-service restore (see [Hosted Live Architecture](../hosting/ARCHITECTURE.md)). In **local development, testing, and demo mode**, the workspace is a configurable external folder pointed to by a Git-ignored machine-local locator. The non-secret manifest carries stable workspace identity/version. SQLite is under `database/`; retained files are under `files/`; exports/backups have separate locations. Opening never silently initializes a replacement empty database.
 
 Initialization/open checks paths, private permissions, exact current schema, retained records and runtime writer ownership. New workspaces initialize at the latest schema; during the greenfield phase, workspaces use the latest schema under the [project lifecycle guide](../PROJECT_LIFECYCLE.md). A server-lifetime writer lock and runtime readiness protect writes. Reopen/restore changes runtime epoch so old continuations cannot cross runtime boundaries.
 

@@ -14,9 +14,9 @@ bounded reserve and schema resources under `application/database/recovery-migrat
 (revision `recovery_0001_initial`, six tables, greenfield no-downgrade).
 The operator service owns it in normal and authenticated minimal recovery mode. No
 offline customer restore/decrypt tool or alternate executor is included; never run a
-second recovery executor against the same workspace. Local production uses
-its supported loopback/OS-owner boundary; hosted mode requires current identity/access
-checks from the separate auth store. No new hosted login is imposed on local use.
+second recovery executor against the same workspace. Hosted production requires
+current identity/access checks from the separate auth store; local dev/test mode
+uses its loopback/OS-owner boundary without hosted login.
 
 ```mermaid
 erDiagram

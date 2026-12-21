@@ -4,15 +4,16 @@ Operators should start with the separate [operator manual](../manual/README.md),
 
 ## Start here
 
-Read these in order for the whole project. Core UI-001 and DASH-001 Home delivery are complete; hosted and portal delivery is now the immediate priority:
+Read these in order for the whole project. Easy Property Management (Stedana) is **hosted-first**: production runs as dedicated hosted Operator containers with managed identity, Admin provisioning, and off-host encrypted recovery, while local mode remains a development, test, and demo workflow:
 
-1. [Repository README](../README.md): setup, local workspace and development commands.
-2. [Product brief](PRODUCT_BRIEF.md): intended users, operating vocabulary and product scope.
-3. [Architecture](ARCHITECTURE.md): current module/data boundaries and composition.
-4. [Current modules](#current-modules): implementation guides and code/test entry points.
-5. [Hosted implementation slices](hosting/design/mvp/delivery-plan.md#implementation-slices): HOSTED-001 H01–H12, with capacity-qualified Free Pilot 0 at H06.
-6. [Portal plan](active/PORTALS_IMPLEMENTATION_PLAN.md) and [backlog](FEATURE_BACKLOG.md): tenant/owner follow-up, FIN-009 late fees and PAY-001/002 payment ownership.
-7. [Active work](active/README.md): other remaining delivery and proposed changes.
+1. [Repository README](../README.md): hosted-first overview, container/local development setup, and test commands.
+2. [Hosting hub](hosting/README.md) and [Hosted Live Architecture](hosting/ARCHITECTURE.md): production topology, 6-store ownership, identity/session security, and off-host recovery.
+3. [Product brief](PRODUCT_BRIEF.md): intended users, operating vocabulary, and hosted-first product scope.
+4. [Architecture](ARCHITECTURE.md): module/data boundaries, shared business core, and hosted composition.
+5. [Current modules](#current-modules): implementation guides and code/test entry points.
+6. [Hosted implementation slices](hosting/design/mvp/delivery-plan.md#implementation-slices): HOSTED-001 H01–H12, with capacity-qualified Free Pilot 0 at H06.
+7. [Portal plan](active/PORTALS_IMPLEMENTATION_PLAN.md) and [backlog](FEATURE_BACKLOG.md): tenant/owner follow-up, FIN-009 late fees, and PAY-001/002 payment ownership.
+8. [Active work](active/README.md): other remaining delivery and proposed changes.
 
 See the [Pilot 0 operating boundaries](hosting/README.md#pilot-0-boundaries) and [operations handbook](hosting/operations/README.md) for what the hosted pilot supports today.
 
@@ -22,7 +23,7 @@ For a specific change, read its owning module, relevant shared platform contract
 
 | Area | Read first | Common deep dive |
 | --- | --- | --- |
-| Local data | [Workspace](modules/workspace.md) | Backup, restore, readiness and portable identity |
+| Workspace data | [Workspace](modules/workspace.md) | Workspace identity, readiness, portable export/backup and dev/test local restore |
 | History | [Audit](modules/audit.md) | Fail-closed events, privacy policies and read markers |
 | Evidence | [Files](modules/files.md) | Publish/rollback, owning links, local file integrity |
 | People | [Parties](modules/parties.md), [Tenants](modules/tenants.md) | Identity, contacts, role guards and participants |
@@ -51,7 +52,7 @@ For a specific change, read its owning module, relevant shared platform contract
 
 - [Persistence, transactions and validation](platform/persistence.md).
 - [API errors, reads and original-result recovery](platform/api-contracts.md).
-- [Local transport, secrets and audit disclosure](platform/security-and-audit.md).
+- [Transport, secrets and audit disclosure](platform/security-and-audit.md) (hosted gateway boundaries and local development loopback policy).
 - [Code quality and validation commands](CODE_QUALITY.md).
 
 ## Delivery, decisions and research

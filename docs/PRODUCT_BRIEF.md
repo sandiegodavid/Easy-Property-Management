@@ -27,11 +27,11 @@ They may manage:
 
 From one dashboard, a user can see what money is due, what is vacant, what needs attention, and drill into the underlying property, tenant, transaction, lead, or repair.
 
-The implemented core is a local, single-operator application with no required cloud account or login, local records and attachments, and backup/export and restore. Product-owner setup scripts remain available. Preserve this free local offering without requiring hosted billing or adding local/cloud synchronization.
+**Stedana is hosted-first** (product decision, December 11, 2026): customers use an ordinary browser application hosted in dedicated, isolated single-operator containers with private SQLite storage, managed identity, Admin provisioning, and off-host encrypted recovery. Local-first distribution carries too much customer friction (installation, uncontrolled version upgrades, customer-disk backups, keeping a home computer awake for agents, and inability to host tenant/owner portals or payment webhooks). **Local single-operator mode remains supported for development, testing, and synthetic demos**, not as a customer-facing production offering.
 
-The [hosted MVP design](hosting/design/HOSTED_MVP_DESIGN.md) defines the fresh hosted direction: an Admin portal, automated operator onboarding, subscriptions, backups and independently scheduled releases, initially on Google Cloud with Cloudflare. It is a design and qualification target, not a claim that these services are deployed or that planned services are already implemented. The backlog now schedules HOSTED-001, then PORTAL-001/002.
+The [hosted MVP design](hosting/design/HOSTED_MVP_DESIGN.md) and [Hosted Live Architecture](hosting/ARCHITECTURE.md) define the hosted platform on Google Cloud and Cloudflare: Admin portal, operator onboarding, subscriptions, off-host backups, and independently scheduled releases. Delivery starts with Pilot 0 (`H01–H06`, LIVE / GO) and continues through `H07–H12`, followed by tenant `PORTAL-001` and owner `PORTAL-002`. Planned services remain gated on their qualification milestones rather than being claimed as deployed.
 
-All portals support local development. Production Admin, Tenant and Owner portals are hosted-only; the Operator portal supports hosted and local production. Development fixtures do not enable customer access to unfinished features.
+All four portals (Admin, Operator, Tenant, Owner) are **hosted-only in production** and support local development and testing. Development fixtures do not enable customer access to unfinished features.
 
 ## First hosted release — Pilot 0
 
@@ -62,13 +62,13 @@ Settings shows workspace usage and subscription controls; Stripe Checkout/Billin
 
 Tenant payments and the tenant/owner portals follow the hosting task in the immediate backlog order, rather than gating Pilot 0. PAY-001 must consume the hosted identity and effective subscription capabilities rather than create a separate manual pilot-entitlement system. Tenant grants, payment authorization, reconciliation and recovery safeguards still require payment-specific implementation and acceptance. No design here authorizes real funds or claims deployed payment capability.
 
-## Local workspace design
+## Workspace storage layout (hosted and local dev/demo)
 
-Application code is Git-maintained separately from each user's workspace. A workspace is an operator-selected external folder, never a subfolder of the application checkout, that contains the SQLite database, attachments, exports, and backups. This keeps real records out of Git while allowing the application, migrations, templates, and setup tools to be versioned normally.
+Application code is Git-maintained separately from workspace data. In **hosted production**, each operator receives a platform-assigned private persistent mount outside the container image, with protected platform secret/key custody and unattended encrypted off-host recovery to Cloudflare R2 + GCP Cloud KMS; operators do not choose server paths or supply a passphrase for scheduled hosted backups.
 
-The application stores only a small machine-local workspace locator in the operating system's application-settings location. It records the selected workspace path and recent workspaces; it does not contain the user's operating records. On first launch, or when the configured workspace is unavailable, the application offers **Create workspace** or **Open workspace** with an operating-system folder picker rather than silently creating a new empty database.
+In **local development, testing, and demo mode**, a workspace is an external folder outside the application checkout containing the SQLite database, attachments, exports, and portable backups. A small Git-ignored machine-local locator records the selected path without storing operating records.
 
-Each workspace has a small non-secret manifest and a portable layout:
+Each workspace shares a small non-secret manifest and portable layout:
 
 ```text
 chosen-workspace/
@@ -79,11 +79,7 @@ chosen-workspace/
 └── backups/
 ```
 
-Database references to attachments use workspace-relative paths so the whole workspace can be moved, restored, exported, or later migrated to SaaS without rewriting machine-specific absolute paths. For local use, provider credentials and tokens remain in the operating system credential store, keyed to the workspace ID; they are not written to the manifest, database export, or backup. Hosted deployments instead use protected platform secret/key custody, persistent private mounts and unattended encrypted off-host recovery under the hosted design; operators do not choose server paths or supply a passphrase for scheduled hosted backups.
-
-The product-owner setup workflow selects the external location, validates that it is writable and not inside the Git checkout, initializes or restores the workspace, and records the selected path in the machine-local locator. It should warn against using a cloud-sync folder for a live SQLite database unless that configuration has been explicitly supported and tested.
-
-Users can inspect, back up, open, or move the workspace through **Settings → Data & Backup**. Moving it is a guided copy-and-verify operation: pause writes, make a consistent backup, copy database and files, validate the new location, update the locator, reopen, and retain the old copy until the operator confirms it may be removed. While the database is live, backups use SQLite's consistent-backup mechanism rather than copying only the main database file.
+Database references to attachments use workspace-relative paths so the whole workspace can be exported, backed up, or restored cleanly without rewriting machine-specific absolute paths. In hosted deployments, provider credentials and encryption keys remain in protected platform custody outside portable data; in local dev/demo mode, optional credentials remain in the OS credential store. While the database is live, backups use SQLite's consistent-backup mechanism rather than copying only the main database file.
 
 ## Design principles
 
@@ -95,7 +91,7 @@ Users can inspect, back up, open, or move the workspace through **Settings → D
 - Pair every status color with clear text and an icon where useful.
 - Every aggregate report must open the records behind the number.
 - AI may draft and summarize, but users must approve anything sent, signed, or committed.
-- AI-created issue records remain drafts until the local operator reviews and approves them against the original message.
+- AI-created issue records remain drafts until the operator reviews and approves them against the original message.
 - The post-MVP voice-note extension treats audio as an input to transcription rather than a required permanent record; it retains the editable transcript, AI summary, and operator review history.
 - Residential lease decisions use consistent, documented criteria and must not use familial status or another protected characteristic. Household information is limited to lawful occupancy and lease-administration needs.
 - Applicant credit and financial evidence is collected for a stated purpose with consent, redacted where practical, and assigned a retention or deletion date.
@@ -134,21 +130,21 @@ This catalog describes business areas, not a claim that every workflow is delive
 12. **Reports** — occupancy, rent roll, delinquency, income/expenses, owner balances/disbursements, leasing funnel, and repair cost, all with drill-down.
 13. **AI-assisted documents and marketing** — maintain approved document templates; draft leases, addenda, notices, and listing copy; summarize obligations and missing information; and compare document versions, always subject to operator review.
 
-In the local single-operator application, the operator records or approves rent receipts and rental/property issues reported by owners or tenants and identifies who raised each item. Owners and tenants do not sign in to the local application. The hosted MVP adds managed operator access; tenant access remains deferred. PAY-001 supplies the paid payment engine for PORTAL-001; PORTAL-002 supplies owner access. The initial portal plan includes their required workflows and source prerequisites after hosting.
+In the single-operator hosted MVP (and local dev/demo mode), the operator records or approves rent receipts and rental/property issues reported by owners or tenants and identifies who raised each item. Direct tenant and owner sign-in follow immediately after hosting: PAY-001 supplies the paid payment engine for PORTAL-001, and PORTAL-002 supplies owner access. The initial portal plan includes their required workflows and source prerequisites after hosting.
 
-Connecting Gmail, Outlook.com/Hotmail, or an SMS provider uses that provider's authorization and does not create application user accounts. Connection credentials remain local, are excluded from portable backups, and must be reauthorized after restore or migration.
+Under the hosted-first architecture, future mailbox/SMS intake runs as a hosted service within Stedana's security boundary using least-privilege credentials kept outside portable business data and reauthorized after restore (see the [hosted-first addendum](active/agent-triage-design.md#15-hosted-first-addendum-2026-12-11)).
 
 Standalone voice notes may be recorded in the application or imported as audio files. The MVP does not record phone calls. After successful transcription, the source audio does not need to be retained. The application keeps the recording or import metadata, editable transcript, AI summary, confidence information, and operator decision.
 
 The current operator application records payment methods, including externally arranged automatic bank payments, without initiating transfers or storing online-banking credentials. Planned hosted PAY-001 adds processor-mediated collection through its separate tenant authorization boundary. A future-dated prepaid check covers one complete rent-expectation period, creates a property-local deposit reminder, and is not counted as received income until a confirmed correlated receipt/allocation handoff. Returned, voided, and replacement checks retain history without storing raw check or bank data.
 
-## Local offering boundaries
+## MVP scope boundaries
 
-These boundaries apply to the local operator offering. The hosted design separately includes managed operator identity, subscriptions, automated provisioning/recovery and operational email. PAY-001 defines deferred hosted tenant rent payments, individual tenant access and payment-specific transactional email; FIN-004 separately owns planned bank feeds/reconciliation. The backlog schedules hosted and portal delivery explicitly; design approval alone does not establish payment availability.
+These boundaries apply to the initial hosted MVP (Pilot 0 and core operator workflows). The hosted platform includes managed operator identity, subscriptions, automated provisioning/recovery, and operational email. PAY-001 defines planned hosted tenant rent payments, individual tenant access, and payment-specific transactional email; PORTAL-001/002 define scoped tenant/owner portals; NOTIFY-001 and RENT-NOTICE-001 define paid automated notices; FIN-004 separately owns planned bank feeds/reconciliation. The backlog schedules hosted and portal delivery explicitly; design approval alone does not establish payment or portal availability.
 
-- Initiating online rent payments or autopay, bank feeds, or reconciliation. The MVP may record an externally arranged automatic-payment method.
-- Application authentication, multiple application users, shared cloud workspaces, application-hosted remote intake, or tenant/owner portals. External mailbox and SMS-provider authorization is permitted for ingestion.
-- Automated email/SMS sending.
+- Initiating online rent payments or autopay, bank feeds, or reconciliation (planned in PAY-001 and FIN-004). The current operator app may record an externally arranged automatic-payment method.
+- Multi-user staff roles, shared-portfolio collaboration, or unscheduled public intake (deferred beyond the single-operator hosted MVP). Tenant and owner portals follow in PORTAL-001/002.
+- Unqualified automated email/SMS sending (planned in NOTIFY-001 and RENT-NOTICE-001).
 - Listing syndication, automated or third-party tenant-screening integrations, or e-signature. Manual application and approval records are included.
 - AI-assisted showing coordination, negotiation drafting, rent or renewal recommendations, and vacancy or delinquency risk scoring. AI-assisted documents and listing drafts are included with operator approval.
 - Live reputation aggregation from Google, Yelp, Angi, or other third parties.
@@ -158,9 +154,8 @@ These boundaries apply to the local operator offering. The hosted design separat
 ## Core data-model decisions
 
 - A property may be self-owned, client-managed, or both through an explicit relationship record.
-- Local use has one workspace and one operator, with no required authentication or cloud dependency. Hosted use assigns one verified operator identity to one private workspace/subscription; multiple devices share full business permissions with revision conflicts rather than silent last-writer-wins saves.
-- The selected workspace path lives in a machine-local locator outside both Git and the workspace; the workspace itself has a stable ID and versioned, non-secret manifest.
-- Local user data is stored in a configurable external workspace, with the SQLite database, its live journal files, attachments, exports, and backups kept together; application code must not infer this path from its Git checkout. Hosted workspaces use platform-assigned private persistent directories outside container images, with separately reserved control/scratch capacity and verified encrypted off-host recovery. Replacing a container does not delete its workspace.
+- Hosted production assigns one verified operator identity to one private workspace and subscription; multiple devices share full business permissions with revision conflicts rather than silent last-writer-wins saves. Local dev/demo mode runs one workspace without login.
+- Hosted workspaces use platform-assigned private persistent directories outside container images, with separately reserved control/scratch capacity and verified encrypted off-host recovery; replacing a container does not delete its workspace. In local dev/demo mode, the selected workspace path lives in a machine-local locator outside both Git and the workspace, and the workspace itself has a stable ID and versioned, non-secret manifest.
 - Attachment references are workspace-relative. Workspace relocation and restore verify the complete database-and-files set before switching the locator.
 - A shared “space” concept supports homes, condos, townhomes, office suites, and later apartment units.
 - The US-only MVP requires US property addresses and stores one canonical US IANA time zone inferred locally from each structured address; date-relative lease, finance, task, and reporting behavior uses that property zone rather than the server process's ambient time zone. International addresses, time zones, and currencies are deferred.
@@ -181,4 +176,4 @@ These boundaries apply to the local operator offering. The hosted design separat
 - Voice-note intake retains the recorder, recorded or imported time, processing status, and editable transcript without requiring the source audio to remain after successful transcription.
 - AI issue suggestions retain their transcript when applicable, concise summary, extracted fields, confidence, source message when applicable, possible matches, duplicate candidates, and the operator's approve/edit/dismiss decision.
 - Work journals and key communication events are append-only history.
-- Records use stable identifiers and portable formats so a future migration can preserve relationships, financial totals, attachments, ingested-message history, voice-note transcripts and AI output, and review decisions when moving a local workspace to the SaaS offering. External account credentials are never migrated and must be reauthorized.
+- Records use stable identifiers and portable formats so workspaces can be exported cleanly without lock-in, preserving relationships, financial totals, attachments, ingested-message history, voice-note transcripts and AI output, and review decisions. External account credentials are never included in portable exports and must be reauthorized after restore.

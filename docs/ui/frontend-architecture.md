@@ -36,9 +36,9 @@ Shared async regions distinguish loading, successful empty, unavailable, partial
 - **Dates and timezones:** Use ISO 8601 instants with an offset on the wire, rendering operational dates in the property's timezone when context exists and labeling the zone where ambiguity matters. Keep calendar dates (`YYYY-MM-DD`) distinct from instants—never round-trip an all-day due date through browser-local midnight. Task display uses its stored due timezone.
 - **Money precision:** Store and calculate money on the server in its declared decimal/minor-unit representation. The browser formats returned amounts with `Intl.NumberFormat`, keeps entered monetary values as decimal strings without lossy JavaScript `Number` conversion, never computes authoritative floating-point totals and validates precision/currency through the domain API.
 
-## Build and local delivery
+## Build and delivery
 
-Browser API calls use relative `/api`; Vite's explicit loopback dev origin proxies to local FastAPI. `npm run package:web` stages trusted compiled assets into the Python wheel. Entry HTML is not cached; fingerprint assets are immutable. Restricted SPA serving and CSP keep API/errors/assets distinct. See [local security](../platform/security-and-audit.md).
+Browser API calls use relative `/api`. In hosted production, each container serves the packaged React assets behind the Cloudflare Tunnel + Caddy gateway with registered origins and managed sessions; in local development, Vite's explicit loopback dev origin proxies to local FastAPI. `npm run package:web` stages trusted compiled assets into the Python wheel. Entry HTML is not cached; fingerprint assets are immutable. Restricted SPA serving and CSP keep API/errors/assets distinct. See [transport and security](../platform/security-and-audit.md).
 
 The Operator loads the common shell and Home code with the entry page. Identity, Providers, Leasing, Inspections, Money, Work, and AI governance load when their routes render. These chunks use the same fingerprinted asset URLs as the entry bundle and ship in the same wheel.
 

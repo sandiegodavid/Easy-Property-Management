@@ -2,6 +2,8 @@
 
 ## Status and delivery boundary
 
+> **Hosted-first update (2026-12-11):** Under the hosted-first decision (see [agent triage addendum](agent-triage-design.md#15-hosted-first-addendum-2026-12-11)), the local file bridge is demoted from a primary product transport to an optional local development and demo intake channel. Production intake runs as a hosted service within Stedana's boundary.
+
 Proposed technical design, October 23, 2026. The [agent triage design](agent-triage-design.md) supplies the accepted direction: one managed exchange inside the workspace, operator review, one encrypted backup, and automatic exchange only after isolation and identity qualification. The recommendations under **Contradictions and missing decisions** remain proposed. This document does not claim a working Muse integration or change application code.
 
 ASST-FILE-001 owns the file transport, its qualification and operator workflow, and its workspace/archive extensions. [ASST-001](ASST-001_DESIGN.md) owns connections, grants, requests, authenticated admission, immutable receipts and policy. AI Governance owns the draft and review. Files never authorize official writes, approvals, sending, or external account access. MCP is an alternative transport, not a dependency.

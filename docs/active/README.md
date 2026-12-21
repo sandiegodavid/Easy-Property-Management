@@ -30,7 +30,7 @@ Each functional backlog includes its own UI and browser acceptance. The former U
 
 ## Proposed domain and integration changes
 
-These retain their domain contracts. HOSTED-001 and the portals above have immediate priority; other statuses/dependencies remain in the backlog. Local-only assumptions in older designs describe their original composition, not permission to expose their routes or file/credential paths in hosting. A feature needs explicit hosted actor, secret/storage, source-fence and recovery qualification before availability there; imports remain all-tier when delivered. Older baseline observations are design-time context.
+These retain their domain contracts. Stedana is **hosted-first** (December 11, 2026; see [agent triage addendum](agent-triage-design.md#15-hosted-first-addendum-2026-12-11)): HOSTED-001 and the portals above have immediate priority; other statuses/dependencies remain in the backlog. Local-first transport, file-bridge, and local-installation assumptions in October 2026 designs are superseded for production; any feature requires explicit hosted actor, secret/storage, source-fence, and recovery qualification before availability there. Imports remain all-tier when delivered. Older baseline observations are design-time context.
 
 - [PAY-001](PAY-001_DESIGN.md): accepted hosted premium tenant rent-payment design; tenant/operator UI, identity and entitlement, processor qualification, Finance extensions, lifecycle/recovery and nine ordered slices. Design only.
 - [Shared notification service and delivery plan](NOTIFY-001_DESIGN.md) and [automated rent notices](RENT_NOTICES_DESIGN.md) cover planned paid hosted delivery and lease workflows.
@@ -41,11 +41,11 @@ These retain their domain contracts. HOSTED-001 and the portals above have immed
 - [INGEST-002](INGEST-002_DESIGN.md).
 - [LEGAL-001](LEGAL-001_DESIGN.md).
 - [AI-DRAFT-001](AI-DRAFT-001_DESIGN.md): contextual draft from an EPM-invoked model, without assistant pairing.
-- [ASST-001](ASST-001_DESIGN.md): shared connected-assistant technical design and included UI, seven ordered slices and fourteen proposed decisions; real-client qualification remains transport-owned.
-- [MCP-001](MCP-001_DESIGN.md): local MCP transport.
-- [ASST-FILE-001](ASST-FILE-001_DESIGN.md): proposed file transport and operator workflow, isolation/identity qualification, consistent exchange backup/restore, seven sequential slices and twelve open decisions.
-- [ASST-INTAKE-001](ASST-INTAKE-001_DESIGN.md): separately qualified scheduled source discovery and proposal admission.
-- [OBS-001](OBS-001_DESIGN.md): local diagnostics and opt-in, privacy-bounded product usage aggregation.
+- [ASST-001](ASST-001_DESIGN.md): shared connected-assistant technical design and included UI (external-agent interoperability contract; hosted-first note added).
+- [MCP-001](MCP-001_DESIGN.md): local MCP transport (demoted to dev/showcase under hosted-first; product MCP would be a remote Streamable HTTP gateway).
+- [ASST-FILE-001](ASST-FILE-001_DESIGN.md): proposed file transport (demoted to local/demo intake channel under hosted-first).
+- [ASST-INTAKE-001](ASST-INTAKE-001_DESIGN.md): scheduled source discovery and proposal admission (superseded in part by hosted-first native intake; proposal/ack semantics remain).
+- [OBS-001](OBS-001_DESIGN.md): local diagnostics and opt-in usage aggregation (hosted operational observability is owned by HOSTED-001).
 
 Universal Reader has a [UR-001 baseline technical design](UR-001_DESIGN.md), with seven implementation slices and twelve proposed decisions, supported by [research](../research/universal-reader/UNIVERSAL_READER_RESEARCH.md); its parallel work does not replace DATA scopes/dependencies. See [backlog](../FEATURE_BACKLOG.md) for all undesigned/planned features and hard dependencies.
 
