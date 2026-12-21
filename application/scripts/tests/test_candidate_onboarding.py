@@ -527,3 +527,42 @@ def test_verify_admin_control_point_raises_when_missing(monkeypatch):
         ),
     )
     assert co.protection.verify_admin_control_point(SimpleNamespace(), lambda: 1) == ("pt-1", 1234)
+
+
+def test_scoped_proxy_reuses_single_worker_across_requests(monkeypatch):
+    echo_worker = (
+        "import json, sys\n"
+        "inp, out = sys.stdin.buffer, sys.stdout.buffer\n"
+        "while line := inp.readline():\n"
+        "    req = json.loads(line)\n"
+        "    body = inp.read(req['n']) if req['n'] else b''\n"
+        "    resp_data = body[::-1]\n"
+        "    out.write(json.dumps({'m': {'ok': req['h']['op']}, 'n': len(resp_data)}).encode() "
+        "+ b'\\n' + resp_data)\n"
+        "    out.flush()\n"
+    )
+    spawns: list[int] = []
+
+    def fake_spawn(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", echo_worker],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+        )
+        spawns.append(proc.pid)
+        return proc
+
+    monkeypatch.setattr(co.protection.ScopedProxy, "_spawn", fake_spawn)
+    with co.protection.ScopedProxy(65532) as proxy:
+        meta1, data1 = proxy._request({"op": "put"}, b"hello\nworld\x00!")
+        meta2, data2 = proxy._request({"op": "get"}, b"")
+        assert meta1 == {"ok": "put"}
+        assert data1 == b"hello\nworld\x00!"[::-1]
+        assert meta2 == {"ok": "get"}
+        assert data2 == b""
+        assert len(spawns) == 1
+        pid = proxy._proc.pid
+        assert pid == spawns[0]
+    assert proxy._proc is None

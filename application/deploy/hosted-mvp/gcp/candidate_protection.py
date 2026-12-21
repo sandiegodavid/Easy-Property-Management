@@ -1,9 +1,12 @@
 """Restore assignment evidence through the host's existing peer-scoped backup proxy."""
 
 import json
+import os
+import selectors
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,41 +24,136 @@ from app.platform.sqlite_engine import create_sqlite_engine
 from sqlalchemy import create_engine, text
 
 
+_SCOPED_PROXY_WORKER = """
+import json, sys
+from pathlib import Path
+from app.modules.host_agent.infrastructure.backup_proxy import UnixBackupProxyClient
+
+client = UnixBackupProxyClient(
+    Path("/run/epm-backup-proxy/backup-proxy.sock"), expected_proxy_uid=940
+)
+inp, out = sys.stdin.buffer, sys.stdout.buffer
+while True:
+    line = inp.readline()
+    if not line:
+        break
+    req = json.loads(line)
+    n = req["n"]
+    body = inp.read(n) if n else b""
+    if len(body) != n:
+        raise EOFError("Truncated request body")
+    meta, data = client._request(req["h"], body)
+    out.write(json.dumps({"m": meta, "n": len(data)}).encode() + b"\\n" + data)
+    out.flush()
+"""
+
+
 class ScopedProxy(UnixBackupProxyClient):
-    """Only the proxy call runs under the registered UID. Keep keys off argv and logs."""
+    """Persistent UID-scoped proxy helper. Only the proxy call runs under the registered UID."""
+
+    REQUEST_TIMEOUT_SECONDS = 25.0
 
     def __init__(self, uid):
         super().__init__(Path("/run/epm-backup-proxy/backup-proxy.sock"), expected_proxy_uid=940)
         if type(uid) is not int or uid <= 0:
             raise ValueError("Invalid backup principal")
         self.uid = uid
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._rx = bytearray()
 
-    def _request(self, header, body=b""):
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                "-c",
-                """
-import json,sys
-from pathlib import Path
-from app.modules.host_agent.infrastructure.backup_proxy import UnixBackupProxyClient
-client=UnixBackupProxyClient(Path("/run/epm-backup-proxy/backup-proxy.sock"),expected_proxy_uid=940)
-meta,data=client._request(json.loads(sys.stdin.buffer.readline()),sys.stdin.buffer.read())
-sys.stdout.buffer.write(json.dumps(meta).encode()+b'\\n'+data)
-""",
-            ],
-            input=json.dumps(header).encode() + b"\n" + body,
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+    def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._rx.clear()
+        if proc is None:
+            return
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            if proc.poll() is None:
+                proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=3)
+        finally:
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
+    def _spawn(self) -> subprocess.Popen[bytes]:
+        return subprocess.Popen(
+            [sys.executable, "-I", "-c", _SCOPED_PROXY_WORKER],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
             user=self.uid,
             group=self.uid,
             extra_groups=[],
-            capture_output=True,
-            check=True,
-            timeout=25,
             cwd="/",
         )
-        meta, data = result.stdout.split(b"\n", 1)
-        return json.loads(meta), data
+
+    def _ensure_proc(self) -> subprocess.Popen[bytes]:
+        if self._proc is None or self._proc.poll() is not None:
+            self.close()
+            self._proc = self._spawn()
+        return self._proc
+
+    def _read_more(self, fd: int, deadline: float) -> None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Scoped backup proxy request timed out")
+        with selectors.DefaultSelector() as sel:
+            sel.register(fd, selectors.EVENT_READ)
+            if not sel.select(timeout=remaining):
+                raise TimeoutError("Scoped backup proxy request timed out")
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            raise EOFError("Scoped backup proxy worker exited unexpectedly")
+        self._rx.extend(chunk)
+
+    def _read_line(self, fd: int, deadline: float) -> bytes:
+        while True:
+            idx = self._rx.find(b"\n")
+            if idx != -1:
+                line = bytes(self._rx[:idx])
+                del self._rx[: idx + 1]
+                return line
+            self._read_more(fd, deadline)
+
+    def _read_exact(self, fd: int, size: int, deadline: float) -> bytes:
+        while len(self._rx) < size:
+            self._read_more(fd, deadline)
+        data = bytes(self._rx[:size])
+        del self._rx[:size]
+        return data
+
+    def _request(self, header, body=b""):
+        proc = self._ensure_proc()
+        assert proc.stdin is not None and proc.stdout is not None
+        deadline = time.monotonic() + self.REQUEST_TIMEOUT_SECONDS
+        payload = json.dumps({"h": header, "n": len(body)}).encode() + b"\n" + body
+        try:
+            proc.stdin.write(payload)
+            fd = proc.stdout.fileno()
+            resp = json.loads(self._read_line(fd, deadline))
+            data = self._read_exact(fd, int(resp["n"]), deadline) if resp["n"] else b""
+            return resp["m"], data
+        except Exception:
+            self.close()
+            raise
 
 
 class Control(AdminControlRecoveryService):
@@ -136,10 +234,13 @@ def operator_service(cfg, a, clock):
         if not valid:
             yield None
             return
+        proxy = ScopedProxy(_operator_uid(stack, cfg, a))
+        if hasattr(proxy, "close"):
+            stack.callback(proxy.close)
         yield HostedWorkspaceRecoveryService(
             recovery_engine=recovery,
             access_engine=_open(stack, root / "access.sqlite"),
-            backup_engine=ChunkedAeadBackupEngine(ScopedProxy(_operator_uid(stack, cfg, a))),
+            backup_engine=ChunkedAeadBackupEngine(proxy),
             operator_id=a.operator_id,
             workspace_id=a.workspace_id,
             deployment_id=a.deployment_id,
@@ -164,11 +265,14 @@ def control_service(cfg, clock, *, create):
                 raise ValueError("Wrong control deployment")
         uid = json.loads(cfg.backup_proxy_config.read_bytes())["admin_uid"]
         scratch = Path(stack.enter_context(TemporaryDirectory()))
+        proxy = ScopedProxy(uid)
+        if hasattr(proxy, "close"):
+            stack.callback(proxy.close)
         service = Control(
             deployment_id=cfg.deployment_id,
             clock=clock,
             admin_recovery_engine=recovery,
-            backup_engine=ChunkedAeadBackupEngine(ScopedProxy(uid)),
+            backup_engine=ChunkedAeadBackupEngine(proxy),
             bootstrap_authority_path=getattr(
                 cfg, "admin_recovery_authority", Path("/etc/epm/admin-recovery-authority.json")
             ),
