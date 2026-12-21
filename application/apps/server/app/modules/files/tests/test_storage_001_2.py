@@ -876,55 +876,223 @@ def test_gated_bootstrap_composition_direct_add_batch_fence_and_mode_limits(tmp_
     asyncio.run(_check_streaming_body())
 
 
-def test_operator_entry_r2_opt_in_and_zero_second_copy_staged_upload_source(tmp_path):
-    """Findings #6 & #7: operator_entry R2 opt-in helper + zero-second-copy StagedUploadSource."""
-    from types import SimpleNamespace
-    from app.modules.hosted_access.infrastructure.operator_entry import _r2_evidence_config
+def test_operator_entry_r2_opt_in_and_zero_second_copy_staged_upload_source(tmp_path, monkeypatch):
+    """Findings #6 & #7: operator_entry R2 opt-in with real binding types + launcher startup + StagedUploadSource."""
+    from contextlib import nullcontext
+    from ipaddress import IPv4Address
+    import json
+    import os
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding,
+        NoEncryption,
+        PrivateFormat,
+        PublicFormat,
+    )
+    from sqlalchemy import text
+    from app.modules.hosted_access.application.identity_evidence import IdentityBinding
+    from app.modules.hosted_access.infrastructure import operator_entry
+    from app.modules.hosted_access.infrastructure.operator_entry import (
+        OperatorDeployment,
+        _r2_evidence_config,
+        candidate,
+    )
+    from app.platform.hosted_contracts.values import WorkspaceScope
+    from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
     dep_id, op_id, ws_id = str(uuid4()), str(uuid4()), str(uuid4())
-    binding = SimpleNamespace(
-        scope=SimpleNamespace(deployment_id=dep_id, operator_id=op_id, workspace_id=ws_id)
+    binding = IdentityBinding(
+        deployment_id=dep_id,
+        scope=WorkspaceScope(operator_id=op_id, workspace_id=ws_id),
+        binding_id=str(uuid4()),
+        resource_generation=1,
+        access_epoch=1,
+        assignment_revision=1,
+        registered_origin_id=str(uuid4()),
+        target_origin="https://demo-a.example.invalid",
+        issuer="identity-epmdemo-v1",
+        subject="sub-operator-1",
     )
-    rec_db = (tmp_path / "recovery.sqlite").resolve()
+
+    control_dir = (tmp_path / "control").resolve()
+    control_dir.mkdir(mode=0o700)
+    ws_root = (tmp_path / "workspace").resolve()
+    ws_root.mkdir(mode=0o700)
+    ws_config_path = control_dir / "workspace-config.json"
+    ws_config_path.write_text(json.dumps({"localWorkspacePath": str(ws_root)}), encoding="utf-8")
+    os.chmod(ws_config_path, 0o600)
+
+    ws_service = WorkspaceService.from_local_config(ws_config_path)
+    ws_service.initialize()
+    ws_manifest = json.loads(ws_service.paths.manifest.read_text(encoding="utf-8"))
+    ws_manifest["workspaceId"] = ws_id
+    ws_service.paths.manifest.write_text(json.dumps(ws_manifest), encoding="utf-8")
+    biz_engine = create_sqlite_engine(ws_service.paths.database)
+    with immediate_transaction(biz_engine) as conn:
+        conn.execute(text("UPDATE workspace_metadata SET workspace_id = :w"), {"w": ws_id})
+    biz_engine.dispose()
+
+    access_db = control_dir / "access.sqlite"
+    initialize_store(HostedStore.HOSTED_ACCESS, access_db, application_directory=application_root())
+    os.chmod(access_db, 0o600)
+    access_engine = create_sqlite_engine(access_db)
+    with immediate_transaction(access_engine) as conn:
+        conn.execute(
+            text(
+                "INSERT INTO access_meta "
+                "(id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
+                "claim_assignment_revision, issuer, subject, email_key, effective_access, "
+                "access_epoch, session_generation, not_before, effective_policy_id, usable_bytes, "
+                "policy_revision, maintenance_operation_id, restore_generation, revision) "
+                "VALUES (1, :d, :o, :w, :b, 1, NULL, :i, NULL, :e, 'disabled', 1, 1, 0, :p, "
+                "50000000, 1, NULL, 1, 1)"
+            ),
+            {
+                "d": dep_id,
+                "o": op_id,
+                "w": ws_id,
+                "b": binding.binding_id,
+                "i": binding.issuer,
+                "e": f"{binding.issuer}:demo@example.invalid",
+                "p": str(uuid4()),
+            },
+        )
+    access_engine.dispose()
+
+    rec_db = control_dir / "recovery.sqlite"
     initialize_store(HostedStore.RECOVERY, rec_db, application_directory=application_root())
-    sock_path = (tmp_path / "blob-proxy.sock").resolve()
+    os.chmod(rec_db, 0o600)
+    rec_engine = create_sqlite_engine(rec_db)
+    with immediate_transaction(rec_engine) as conn:
+        conn.execute(
+            text(
+                "INSERT INTO recovery_meta "
+                "(id, workspace_id, deployment_ref, source_generation, restore_generation, "
+                "active_business_ref, encryption_key_ref, namespace_prefix, revision) "
+                "VALUES (1, :w, :dref, 1, 1, 'live', 'kms-key-1', 'epm/demo', 1)"
+            ),
+            {"w": ws_id, "dref": f"dep:{dep_id}"},
+        )
+    rec_engine.dispose()
+
+    signing_key = Ed25519PrivateKey.generate()
+    signing_key_path = control_dir / "signing.key"
+    signing_key_path.write_bytes(
+        signing_key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+    )
+    os.chmod(signing_key_path, 0o600)
+    central_pub_hex = (
+        Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+    )
+    sock_path = control_dir / "blob-proxy.sock"
+    kms_ref = "projects/epm/locations/us-west1/keyRings/epm/cryptoKeys/op-kek"
+
+    base_kwargs = dict(
+        binding=binding,
+        workspace_configuration=ws_config_path,
+        writer_lock=control_dir / "writer.lock",
+        access_database=access_db,
+        signing_key=signing_key_path,
+        signing_key_id="op-key-1",
+        central_origin="https://auth.example.invalid",
+        central_key=central_pub_hex,
+        central_key_id="central-key-1",
+        central_relay=control_dir / "relay.sock",
+        relay_uid=1000,
+        socket_directory=control_dir,
+        gateway_address=IPv4Address("127.0.0.1"),
+        listen_address=IPv4Address("127.0.0.1"),
+        scratch_directory=control_dir,
+        recovery_database=rec_db,
+    )
 
     # Default local mode stays off.
-    local_cfg = SimpleNamespace(
-        evidence_storage_provider="local",
-        recovery_database=rec_db,
-        evidence_kms_key_ref=None,
-        container_instance_id=None,
-        blob_proxy_socket=None,
-        blob_proxy_uid=None,
-    )
-    assert _r2_evidence_config(local_cfg, binding) is None  # type: ignore[arg-type]
+    local_cfg = OperatorDeployment(**base_kwargs, evidence_storage_provider="local")
+    assert _r2_evidence_config(local_cfg, binding) is None
 
-    # Opt-in R2 mode builds a valid HostedR2EvidenceConfig that boots R2ProxyContentStore.
-    r2_cfg = SimpleNamespace(
+    # Opt-in R2 mode builds a valid HostedR2EvidenceConfig using binding.deployment_id.
+    r2_cfg = OperatorDeployment(
+        **base_kwargs,
         evidence_storage_provider="r2",
-        recovery_database=rec_db,
-        evidence_kms_key_ref="projects/epm/locations/us-west1/keyRings/epm/cryptoKeys/op-kek",
+        evidence_kms_key_ref=kms_ref,
         container_instance_id="ctr-live-1",
         blob_proxy_socket=sock_path,
         blob_proxy_uid=1001,
     )
-    built = _r2_evidence_config(r2_cfg, binding)  # type: ignore[arg-type]
+    built = _r2_evidence_config(r2_cfg, binding)
     assert built is not None and built.enabled is True
-    primary, additional = build_content_stores(tmp_path / "files", built)
-    assert primary.storage_provider == "r2" and "local" in additional
+    assert built.deployment_id == dep_id
+    assert built.operator_id == op_id
+    assert built.workspace_id == ws_id
 
     # Invalid enabled R2 config (missing socket) stops startup fail-closed.
-    bad_r2_cfg = SimpleNamespace(
+    bad_r2_cfg = OperatorDeployment(
+        **base_kwargs,
         evidence_storage_provider="r2",
-        recovery_database=rec_db,
-        evidence_kms_key_ref="projects/epm/locations/us-west1/keyRings/epm/cryptoKeys/op-kek",
+        evidence_kms_key_ref=kms_ref,
         container_instance_id="ctr-live-1",
         blob_proxy_socket=None,
         blob_proxy_uid=None,
     )
     with pytest.raises(HostedConfigurationError):
-        build_content_stores(tmp_path / "files", _r2_evidence_config(bad_r2_cfg, binding))  # type: ignore[arg-type]
+        build_content_stores(tmp_path / "files", _r2_evidence_config(bad_r2_cfg, binding))
+
+    # Full enabled startup through the normal operator_entry.candidate() launcher with a proxy substitute.
+    class _LauncherProxySubstitute(_InMemoryBlobProxy, _FakeKmsProxy):
+        def __init__(self) -> None:
+            _InMemoryBlobProxy.__init__(self, dep_id, op_id)
+            _FakeKmsProxy.__init__(self)
+
+    proxy_substitute = _LauncherProxySubstitute()
+    captured_proxy_args: list[tuple[Path, int]] = []
+
+    def _fake_unix_proxy(socket_path: Path, *, expected_proxy_uid: int):
+        captured_proxy_args.append((socket_path, expected_proxy_uid))
+        return proxy_substitute
+
+    import socket
+    from types import SimpleNamespace
+
+    fake_listener = SimpleNamespace(
+        family=socket.AF_UNIX,
+        getsockname=lambda: str(control_dir / "identity.sock"),
+        listen=lambda _backlog: None,
+        setblocking=lambda _flag: None,
+    )
+    monkeypatch.setattr("app.bootstrap.r2_evidence.UnixBlobProxyClient", _fake_unix_proxy)
+    monkeypatch.setattr(
+        operator_entry, "owned_identity_socket", lambda _dir, _op: nullcontext(fake_listener)
+    )
+    with candidate(r2_cfg) as wrapped_app:
+        inner_app = wrapped_app.app
+        booted_files = inner_app.state.file_service
+        assert captured_proxy_args == [(sock_path, 1001)]
+        assert booted_files.content_store.storage_provider == "r2"
+        assert "local" in booted_files.content_stores
+        assert booted_files.max_upload_bytes == HOSTED_MAX_FILE_BYTES
+        assert booted_files.content_store.context == CseContext(
+            deployment_id=dep_id, operator_id=op_id, workspace_id=ws_id
+        )
+        # Prove the booted R2 store round-trips encrypted evidence through the proxy substitute.
+        sample_bytes = b"%PDF-1.7\nlauncher-ok"
+        sample = tmp_path / "launcher-proof.pdf"
+        sample.write_bytes(sample_bytes)
+        stored = booted_files.content_store.store(sample)
+        stored.confirm_for_commit()
+        assert stored.r2_object_key == (
+            f"deployments/{dep_id}/operators/{op_id}/blobs/{stored.content_sha256}"
+        )
+        assert stored.content_sha256 in proxy_substitute.objects
+        recovered = b"".join(
+            decrypt_and_verify_full(
+                iter((proxy_substitute.objects[stored.content_sha256],)),
+                context=booted_files.content_store.context,
+                kek_resolver=booted_files.content_store.key_store.unwrap_key,
+                expected_sha256_hex=stored.content_sha256,
+                expected_plaintext_bytes=len(sample_bytes),
+            )
+        )
+        assert recovered == sample_bytes
 
     # Finding #7: StagedUploadSource wraps a rolled SpooledTemporaryFile (>1 MiB) with ZERO second copy.
     tmp_dir = Path(tempfile.gettempdir())

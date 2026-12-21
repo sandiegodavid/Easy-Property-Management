@@ -44,12 +44,12 @@ All 9 actionable findings (5 P1, 4 P2) have been addressed:
    - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 676–690):
      Added regression tests rejecting missing operator segments (`deployments/invalid/blobs/<sha>`) and extra segments (`deployments/<uuid>/operators/<uuid>/extra/blobs/<sha>`).
 
-6. [P1] The hosted runtime cannot select the new store (follow-up at 02e01530).
+6. [P1] The hosted runtime cannot select the new store / R2 opt-in fails during hosted startup (follow-up at b5de7dc9).
    Changes:
-   - application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py (lines 116–150, 455–465):
-     Added opt-in `evidence_storage_provider: Literal["local", "r2"] = "local"`, `blob_proxy_socket`, `blob_proxy_uid`, `evidence_kms_key_ref`, and `container_instance_id` fields on `OperatorDeployment`, added `_r2_evidence_config(configuration, binding)` (returns `None` by default so activation stays off until qualification), and passed it into `OperatorIdentityInputs.r2_evidence_config`. Invalid enabled R2 configurations fail closed with `HostedConfigurationError` at startup.
-   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 803–850):
-     Added `test_operator_entry_r2_opt_in_and_zero_second_copy_staged_upload_source` verifying default local mode, valid opt-in R2 composition via `_r2_evidence_config()`, and fail-closed startup rejection on missing socket config.
+   - application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py (lines 116–148, 496):
+     Added opt-in `evidence_storage_provider: Literal["local", "r2"] = "local"`, `blob_proxy_socket`, `blob_proxy_uid`, `evidence_kms_key_ref`, and `container_instance_id` fields on `OperatorDeployment`, added `_r2_evidence_config(configuration, binding)` reading `binding.deployment_id` (not `binding.scope.deployment_id`) alongside `binding.scope.operator_id` and `binding.scope.workspace_id`, and passed it into `OperatorIdentityInputs.r2_evidence_config`. Invalid enabled R2 configurations fail closed with `HostedConfigurationError` at startup.
+   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 879–1095):
+     Replaced the `SimpleNamespace` binding/config fixture with real `WorkspaceScope`, `IdentityBinding`, and `OperatorDeployment` instances. Verified default local mode, valid opt-in R2 config construction, fail-closed startup rejection on missing socket config, and full enabled startup through `operator_entry.candidate(r2_cfg)` with an in-memory proxy substitute (`_LauncherProxySubstitute`) including an encrypted store/confirm/decrypt round-trip on the booted `app.state.file_service.content_store`.
 
 7. [P1] Upload staging still uses multiple copies outside the new reservation pool (follow-up at 02e01530).
    Changes:
@@ -68,9 +68,10 @@ All 9 actionable findings (5 P1, 4 P2) have been addressed:
      Added pre-I/O `self.unit_of_work.command_lookup(idempotency_key=idempotency_key)` + `prior.replay("evidence.attach", normalized_request)` BEFORE `validate_upload_content()` and `content_store.store(source)` so exact replays and conflicting retries return/reject with zero provider calls (even offline), while retaining the in-TX `command_by_key` recheck for races.
    - Verified `inspections/tests/test_command_readiness.py::test_attachment_replay_and_transaction_failure_roll_back_publication` now passes.
 
-Validation Results (re-review follow-up):
-- pytest apps/server/app/modules/files/tests/test_storage_001_2.py apps/server/app/modules/inspections/tests/test_command_readiness.py apps/server/app/modules/files/tests/test_verification_and_replay.py -q: 27 passed
-- ruff check & ruff format --check (all 7 modified Python files): All checks passed / 7 files already formatted
+Validation Results (re-review follow-up at b5de7dc9):
+- pytest apps/server/app/modules/files/tests/test_storage_001_2.py apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py -q: 20 passed
+- pytest apps/server/app/modules/files/tests/test_storage_001_2.py -q (post-format): 9 passed
+- ruff check & ruff format --check (operator_entry.py, test_storage_001_2.py): All checks passed / 2 files already formatted
 - python scripts/check_module_complexity.py: Module findings {} (0 findings)
 
 9. [P2] Local and demo uploads inherit the hosted 100 MB limit.

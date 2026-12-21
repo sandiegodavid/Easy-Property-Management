@@ -134,7 +134,7 @@ def _r2_evidence_config(
         return None
     return HostedR2EvidenceConfig(
         enabled=True,
-        deployment_id=binding.scope.deployment_id,
+        deployment_id=binding.deployment_id,
         operator_id=binding.scope.operator_id,
         workspace_id=binding.scope.workspace_id,
         recovery_db_path=configuration.recovery_database,
