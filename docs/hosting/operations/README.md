@@ -2,7 +2,7 @@
 
 This directory is the runbook for provisioning, deploying, monitoring and recovering the Pilot 0 environment (`epm-h02-host` / `stedana.com`).
 
-**Replacement under qualification.** Keep release commands pointed at the approved pilot inventory. [epm-h07-candidate](../design/mvp/h07-8-checkpoint.md#isolated-gcp-replacement) is isolated and has no serving roles. See [candidate rechecks](pilot0-release-rollout.md#isolated-h07-candidate-rechecks).
+**Isolated H07 candidate.** Keep Pilot 0 release commands pointed at `epm-h02-host`. [epm-h07-candidate](../design/mvp/h07-8-checkpoint.md#isolated-gcp-replacement) is an isolated qualification host (`epmdemo.xyz`) with live email disabled and no Pilot 0 serving role. See [candidate rechecks](pilot0-release-rollout.md#isolated-h07-candidate-rechecks).
 
 ## Handbook Index
 

@@ -221,7 +221,7 @@ Append-only effect PK, unique operation/stage/target revision. Job FK supplies p
 
 ### `invitation_outbox`
 
-[H07.6 development baseline](../hosting/design/mvp/h07-6-checkpoint.md). One row per generation. The immutable fields are invitation_id (PK and invitations FK), operation_id (provisioning_jobs FK), generation (unique with operation_id), registry_watermark, unique provider_key and nullable unique reissue_key (hash of operation and request key).
+[H07.6 invitation delivery](../hosting/design/mvp/automated-provisioning.md). One row per generation. The immutable fields are invitation_id (PK and invitations FK), operation_id (provisioning_jobs FK), generation (unique with operation_id), registry_watermark, unique provider_key and nullable unique reissue_key (hash of operation and request key).
 
 Mutable fields include revision, state, sealed_payload, reserved_at (rolling budget), checkpoint_ref, retry_at and unique provider_id. All except revision and state are nullable. Pending requires ciphertext. Sending, uncertain, accepted, delivered and bounced require a reservation and checkpoint. Accepted, delivered, bounced and suppressed forbid ciphertext. Failed is also supported. The outbox_owner trigger checks assignment ownership on insert. The outbox_suppress trigger clears ciphertext and suppresses the generation on invitation expiry, revocation or claim. The outbox_due index covers state, retry_at and invitation_id. The outbox_budget index covers reserved_at. Dispatch evidence lives in the separate recovery journal.
 
@@ -247,7 +247,7 @@ Mutable fields include revision, state, sealed_payload, reserved_at (rolling bud
 | `binding_receipt` | `REF` | Yes |
 | `activation_receipt` | `REF` | Yes |
 
-[H07.7](../hosting/design/mvp/h07-7-checkpoint.md) reserves a unique command ID, fingerprint, subject and phase together. The five `_once` update guards freeze the ID, hash, subject and both receipts once recorded. Phases are reserved, dispatching, unknown, bound, committed, active, attention, refused, expired and revoked. Bound, committed and active require a binding receipt. Only active requires and permits an activation receipt. Partial unique indexes `live_claim_claim_subject` and `live_claim_operation_id` exclude expired, revoked and refused generations. Attention retains both reservations.
+[H07.7 claim reservation and activation](../hosting/design/mvp/automated-provisioning.md#claim-reservation-and-recovery) reserves a unique command ID, fingerprint, subject and phase together. The five `_once` update guards freeze the ID, hash, subject and both receipts once recorded. Phases are reserved, dispatching, unknown, bound, committed, active, attention, refused, expired and revoked. Bound, committed and active require a binding receipt. Only active requires and permits an activation receipt. Partial unique indexes `live_claim_claim_subject` and `live_claim_operation_id` exclude expired, revoked and refused generations. Attention retains both reservations.
 
 ### H07.1 constraints and access paths
 

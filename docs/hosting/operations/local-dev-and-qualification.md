@@ -127,7 +127,7 @@ Always upload clean macOS-safe tarballs (`COPYFILE_DISABLE=1 tar --no-xattrs --e
 
 ### Isolated H07 service and capacity checks
 
-Use the [candidate inventory and measured pins](../design/mvp/h07-8-checkpoint.md#isolated-gcp-replacement). Keep ingress deny-only throughout. Do not provision live destinations, email, backup credentials or DNS records.
+Use the [candidate inventory and measured pins](../design/mvp/h07-8-checkpoint.md#isolated-gcp-replacement). For end-to-end Add Operator testing on `epm-h07-candidate` (`epmdemo.xyz`), run `application/scripts/epm-candidate-add-operator.sh`. For isolated host/capacity qualification, keep ingress deny-only throughout and do not provision live destinations, email, backup credentials or DNS records.
 
 1. On a fresh candidate verify OS Login, the mounted project-quota disk, the installed host agent, the signed-off local Linux AMD64 Operator image ID and the runtime profile. Install verified Caddy and cloudflared binaries under `/opt/epm/tools`. Stage only the dedicated candidate tunnel credential as root with mode 0600 via `publish_credential`. Never pass a tunnel secret as a command argument.
 2. On first installation only, use `EPM_H02_QUALIFICATION=1 /opt/epm/host-agent/bin/python -B gcp/install_services.py --isolated --domain h07.invalid --tunnel-id <candidate UUID>` from the uploaded deployment directory. This mode requires a fresh host inventory and never fetches provider secrets. If setup is interrupted, inspect retained state. Do not delete the inventory to retry.
