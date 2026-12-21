@@ -107,3 +107,56 @@ Validation
 ================================================================================
 - Design/documentation-only change: verified exact section/line references across `docs/hosting/design/mvp/r2-evidence-storage.md` and `docs/FEATURE_BACKLOG.md`.
 - No Python or TypeScript code files modified.
+
+
+================================================================================
+Re-Review Pass 2 Response (2026-12-21)
+Addresses all 7 still-open findings from STORAGE-001 design re-review: #2, #3, #6, #7, #9, #10, #12
+(Findings #1, #4, #5, #8, #11, #13 confirmed resolved in re-review.)
+================================================================================
+
+2. [P1] A timed-out publisher can commit after GC deletes its object. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 5 (lines 279–299) & Decision 7 (lines 382–384): Replaced timeout-only leases with a durable two-phase commit fence persisted in host-side `blob-reservations.sqlite` (survives `epm-blob-proxy` restart):
+       - Publishers acquire a durable `active` lease (`lease_id`, `expires_at`, `owner_container_instance_id`) before publishing/reusing.
+       - Inside the SQLite `IMMEDIATE` transaction (after the in-TX `file_command_operations` check and BEFORE `COMMIT`), the Operator calls local `AF_UNIX` `epm-blob-proxy.confirm_lease_for_commit(lease_id, content_sha256)`. If expired, fenced by GC, or proxy unavailable, the Operator rolls back fail-closed (`LEASE_EXPIRED`). Otherwise the lease transitions atomically to `committing`.
+       - A `committing` lease is NEVER expired by wall-clock timer while the owning container instance is alive (cleared only on post-commit `release_lease` or after container stop/restart + live-SQLite recheck).
+       - GC acquires the exclusive deletion fence in `blob-reservations.sqlite` only when zero non-expired `active` and zero `committing` leases exist.
+     * Section 6 Validation Matrix (line 503): Added tests for publisher pause past expiry + GC delete + resume rollback (zero `available` row pointing at deleted object), proxy restart persistence, and pause while `committing`.
+
+3. [P1] A signed inventory can be fresh but superseded. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 4.2 (lines 227–238): Added authoritative durable singleton `recovery.sqlite` -> `evidence_ref_publication_state` (`deployment_id`, `operator_id`, `workspace_id`, `committed_generation`, `published_generation`, `reconciliation_required`). `committed_generation` increments inside the same SQLite transaction as every backup/restore/`prior-N` transition; `published_generation` updates ONLY after `evidence-refs.json` is written, `fsync`ed, atomically replaced, and directory-`fsync`ed; `reconciliation_required` is set to `1` on control-store recovery until reconciled against live manifests and `prior-N` copies.
+     * Decision 5 (lines 289–295): Under the exclusive deletion fence, GC reads BOTH `recovery.sqlite` and `evidence-refs.json` and requires exact `(deployment_id, operator_id, workspace_id)` match, `inventory_generation == committed_generation == published_generation`, and `reconciliation_required == 0` (failing closed on any mismatch).
+     * Section 6 Validation Matrix (line 503): Added test with a valid older signed snapshot within `max_inventory_age` whose generation trails `committed_generation`, plus `reconciliation_required == 1` after control-store recovery.
+
+6. [P1] Partial reads must not promote a whole restored object. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 3.1 (line 185), Decision 4.3 (lines 248–250), and Decision 9 (lines 414–416): Froze the strict full-object promotion rule: `verification_pending` transitions to `verified` ONLY after an uninterrupted full-object read across all `total_chunks` (`0 .. total_chunks - 1`) authenticating `header_mac`, every chunk GCM tag + AAD, full plaintext SHA-256, and exact length. Partial (`Range`) and client-cancelled reads MUST keep `verification_pending` (never unlocking verified reuse), while any chunk auth failure during a partial read immediately transitions the file to `quarantined`.
+     * Section 6 Validation Matrix (line 501): Added required test for a good first `Range` with a damaged final chunk verifying it remains `verification_pending` and transitions to `quarantined` on full verification or final-chunk read.
+
+7. [P2] Specify the bytes used by independent envelope readers. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 3.1 (lines 154–180): Froze exact byte encodings and lengths for every field:
+       - `context_binding` (`48 B` exact): `UUID(deployment_id).bytes [16 B] || UUID(operator_id).bytes [16 B] || UUID(workspace_id).bytes [16 B]` (raw RFC 4122 big-endian UUID bytes, never UTF-8 text).
+       - `kek_id` (`16 B` raw RFC 4122 UUID), `content_sha256` (`32 B` raw digest), `envelope_salt` (`32 B`), unsigned big-endian integers, exact byte offsets `[0..144]` in the header, exact ASCII domain-separation literals, exact `93 B` HKDF `info` for header MAC and DEK, `160 B` header MAC input, `19 B` chunk nonce HKDF `info`, and `130 B` exact chunk AAD.
+     * Section 6 Validation Matrix (line 499): Added shared cross-implementation golden fixture with expected 144-byte header, partial final chunk, 0-byte file, and cross-chunk `Range` outputs verified by a fresh independent reader.
+
+9. [P1] The inspection upload exception targets the wrong route. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 10.1 (lines 438–441): Replaced `POST /api/inspections/.../evidence` with the exact registered route `POST /api/condition-observations/{observation_id}/evidence` (`inspections/api/router.py:706–707`) alongside `POST /api/files` (`files/api/router.py:143`) across Cloudflare Tunnel, Caddy, `hosted_access/api/managed_business.py`, `hosted_access/api/request_body.py`, and module routers, while explicitly retaining existing tighter limits on `POST /api/intake/import` (`50 MiB + 64 KiB`) and `SMALL_BODY` on unrelated routes.
+     * Section 6 Validation Matrix (lines 499, 501): Added exact-limit and one-byte-over ingress tests for BOTH `POST /api/files` and `POST /api/condition-observations/{observation_id}/evidence`, plus verifying unrelated routes retain existing limits.
+
+10. [P1] Restore preflight double-counts the live database. -> ADDRESSED
+    - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+      * Decision 6.2 (lines 336–352):
+        - Set hard active SQLite DB cap to `320 MiB` (soft alert `256 MiB`) inside `workspace = 1,024 MiB` and expanded `scratch = 1,280 MiB` (`768 MiB` non-evictable recovery lane + `512 MiB` upload pool; ~2.31 GiB total/operator).
+        - Separated incremental preflight formulas per tree and per phase, counting existing files ONCE:
+          - `scratch` Phase 1 (download + extract + validate): `required_incremental_scratch = backup_archive_bytes + restored_db_bytes + 64 MiB` (`<= 704 MiB <= 768 MiB` reserved recovery lane, completely isolated from the `512 MiB` upload pool).
+          - `workspace` Phase 2 (unpack `incarnation-N`): `required_incremental_workspace = restored_db_bytes + 128 MiB` checked against `workspace_free_bytes` (so `320 MiB` live DB already counted in `workspace_used_bytes` leaves `704 MiB` free >= `448 MiB` needed!).
+      * Section 6 Validation Matrix (lines 505–506): Added qualification proof for near-cap `320 MiB` live DB restoring a `320 MiB` backup while the `512 MiB` upload pool is fully occupied.
+
+12. [P2] Offline export requires staging the entire evidence collection. -> ADDRESSED
+    - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+      * Decision 4.4 (lines 255–269): Replaced full-collection `scratch` staging with a **streamed detached portable export**: only the detached rewritten SQLite snapshot (`<= 320 MiB`, 3 inodes) lives in `scratch`; verified blobs stream one at a time (`O(1)` inodes, `<= 4 MiB` RAM) from `epm-blob-proxy` -> container decrypt/hash verify -> temporary encrypted archive on an independently sized host export spool outside `scratch`, followed by streamed archive validation and atomic publication (with full temp-artifact cleanup on any late failure).
+      * Section 6 Validation Matrix (line 505): Added required offline restore test for an export exceeding BOTH `scratch` limits (`> 768 MiB` total evidence AND `> 1,200` distinct small files) plus cleanup verification after an injected late failure.
