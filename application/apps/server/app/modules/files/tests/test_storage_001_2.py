@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import sqlite3
+import tempfile
 import zipfile
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from app.bootstrap.r2_evidence import HostedR2EvidenceConfig, build_content_stores
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
-from app.modules.files.application.errors import FileError
+from app.modules.files.application.errors import (
+    HOSTED_MAX_FILE_BYTES,
+    LOCAL_MAX_FILE_BYTES,
+    FileError,
+)
 from app.modules.files.application.ports import FileLink
 from app.modules.files.application.service import FileService
+from app.modules.files.application.verification import FileStorageVerificationService
+from app.modules.files.infrastructure.content_store import FilesystemContentStore
 from app.modules.files.application.upload_verifier import (
     CATEGORY_EMAIL,
     verify_upload_file,
@@ -54,10 +64,18 @@ from app.modules.host_agent.infrastructure.blob_contracts import (
     BlobNotFound,
     BlobObjectMetadata,
     BlobProxyUnavailable,
+    BlobRateLimited,
 )
 from app.modules.host_agent.infrastructure.blob_reservations import LeaseRecord
 from app.modules.host_agent.infrastructure.blob_transport import ByteRange
-from app.modules.hosted_access.api.request_body import HOSTED_UPLOAD_MAX_BODY_BYTES, MAX_BODY_BYTES
+from app.modules.hosted_access.api.request_body import (
+    HOSTED_UPLOAD_MAX_BODY_BYTES,
+    MAX_BODY_BYTES,
+    bounded_body,
+)
+from app.modules.hosted_access.application.configuration import HostedConfigurationError
+from app.modules.hosted_access.domain.models import HostedAccessError
+from app.platform.migration_errors import MigrationSchemaError
 from app.modules.workspace.application.service import WorkspaceService
 from app.platform.config import LocalConfig, application_root
 from app.platform.hosted_schema import initialize_store
@@ -606,3 +624,252 @@ def test_r2_content_store_end_to_end_412_offline_replay_and_workspace_audit(tmp_
     assert att_checks["r2_content"] == ("skipped", "offline_r2_unverified")
     # Also ensure VerifiedR2Record import & unused warnings stay clean.
     assert VerifiedR2Record(digest2, "k", str(uuid4()), "e").content_sha256 == digest2
+
+
+def test_r2_verification_rate_limit_zero_disk_leaks_and_pending_promotion(tmp_path):
+    """Findings #1, #2, #3: Full & single-file R2 verification, rate-limit safety & zero temp leaks."""
+    ws_dir = tmp_path / "workspace"
+    ws = WorkspaceService(LocalConfig(workspace_path=ws_dir, config_path=tmp_path / "config.json"))
+    ws.initialize()
+    db_path = ws_dir / "database" / "property-management.sqlite"
+    rec_db = (tmp_path / "recovery.sqlite").resolve()
+    initialize_store(HostedStore.RECOVERY, rec_db, application_directory=application_root())
+
+    dep_id, op_id, ws_id = str(uuid4()), str(uuid4()), str(uuid4())
+    ctx = CseContext(deployment_id=dep_id, operator_id=op_id, workspace_id=ws_id)
+    key_store = EvidenceKeyStore(
+        rec_db,
+        kms_proxy=_FakeKmsProxy(),
+        kms_key_ref="projects/epm/locations/us-west1/keyRings/epm/cryptoKeys/op-kek",
+    )
+    proxy = _InMemoryBlobProxy(dep_id, op_id)
+    r2_store = R2ProxyContentStore(
+        context=ctx, blob_proxy=proxy, key_store=key_store, owner_container_instance_id="ctr-1"
+    )
+    uow = SQLiteFileUnitOfWork(db_path, AuditRecorder(SQLiteAuditRepository(db_path)))
+    service = FileService(ws, r2_store, uow, link_validators=(_AllowAllValidator(),))
+
+    p1 = tmp_path / "a.pdf"
+    p1.write_bytes(b"%PDF-1.7\nFile A")
+    p2 = tmp_path / "b.pdf"
+    p2.write_bytes(b"%PDF-1.7\nFile B")
+    r1 = service.upload(
+        p1,
+        "a.pdf",
+        "application/pdf",
+        entity_type="property",
+        entity_id=str(uuid4()),
+        purpose="doc",
+        idempotency_key=str(uuid4()),
+    )
+    r2 = service.upload(
+        p2,
+        "b.pdf",
+        "application/pdf",
+        entity_type="property",
+        entity_id=str(uuid4()),
+        purpose="doc",
+        idempotency_key=str(uuid4()),
+    )
+
+    # Mark file 1 as verification_pending and verify single-file + full scan promote it cleanly.
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE file_content_locations SET integrity_check_state='verification_pending' WHERE file_id=?",
+            (r1["id"],),
+        )
+        conn.commit()
+
+    tmp_root = Path(tempfile.gettempdir())
+    before_temps = set(tmp_root.glob("epm-dl-*"))
+    verifier = FileStorageVerificationService(uow, service.content_stores)
+    res_single = verifier.verify(str(r1["id"]))
+    assert res_single["states"] == {"available": 1, "missing": 0, "quarantined": 0}
+    assert service.get(str(r1["id"])).integrity_check_state == "verified"
+
+    res_full = verifier.verify()
+    assert res_full["states"] == {"available": 2, "missing": 0, "quarantined": 0}
+    # Finding #3: zero plaintext snapshot temp files left behind on disk.
+    assert set(tmp_root.glob("epm-dl-*")) == before_temps
+
+    # Finding #2: rate limit midway through verification must NOT quarantine healthy evidence.
+    calls = [0]
+    orig_get = proxy.get_blob_stream
+
+    def _rate_limited_second(sha, *, byte_range=None):
+        calls[0] += 1
+        if calls[0] == 2:
+            raise BlobRateLimited("Throttled", retry_after_seconds=30)
+        return orig_get(sha, byte_range=byte_range)
+
+    proxy.get_blob_stream = _rate_limited_second  # type: ignore[method-assign]
+    with pytest.raises(FileError) as rl_err:
+        verifier.verify()
+    assert rl_err.value.code == "file_rate_limited"
+    assert service.get(str(r1["id"])).storage_state == "available"
+    assert service.get(str(r2["id"])).storage_state == "available"
+
+
+def test_schema_null_encryption_format_and_malformed_r2_locators_rejected(tmp_path):
+    """Findings #4 & #5: SQLite CHECK rejects NULL encryption_format; audit rejects malformed R2 keys."""
+    ws_dir = tmp_path / "workspace"
+    ws = WorkspaceService(LocalConfig(workspace_path=ws_dir, config_path=tmp_path / "config.json"))
+    ws.initialize()
+    db_path = ws_dir / "database" / "property-management.sqlite"
+    engine = create_sqlite_engine(db_path)
+    try:
+        with engine.begin() as conn:
+            fid = str(uuid4())
+            sha = "a" * 64
+            conn.exec_driver_sql(
+                "INSERT INTO file_records (id, original_name, media_type, size_bytes, content_sha256, created_at) "
+                "VALUES (?, 'a.pdf', 'application/pdf', 10, ?, '2026-12-21T00:00:00+00:00')",
+                (fid, sha),
+            )
+            # Finding #4: NULL encryption_format on 'r2' row MUST fail SQLite CHECK at insertion.
+            with pytest.raises(IntegrityError):
+                conn.exec_driver_sql(
+                    "INSERT INTO file_content_locations "
+                    "(file_id, storage_provider, storage_state, r2_object_key, encryption_format, kek_id, verified_at) "
+                    "VALUES (?, 'r2', 'available', ?, NULL, ?, '2026-12-21T00:00:00+00:00')",
+                    (fid, f"deployments/{uuid4()}/operators/{uuid4()}/blobs/{sha}", str(uuid4())),
+                )
+
+            # Finding #5: malformed R2 locators (missing operator segment or extra segment) fail validate_file_data.
+            for bad_key in (
+                f"deployments/invalid/blobs/{sha}",
+                f"deployments/{uuid4()}/operators/{uuid4()}/extra/blobs/{sha}",
+            ):
+                conn.exec_driver_sql("DELETE FROM file_content_locations WHERE file_id=?", (fid,))
+                conn.exec_driver_sql(
+                    "INSERT INTO file_content_locations "
+                    "(file_id, storage_provider, storage_state, r2_object_key, encryption_format, kek_id, verified_at) "
+                    "VALUES (?, 'r2', 'available', ?, 'epm-evidence-cse-v1', ?, '2026-12-21T00:00:00+00:00')",
+                    (fid, bad_key, str(uuid4())),
+                )
+                with pytest.raises(MigrationSchemaError):
+                    validate_file_data(conn, {"property": _AllowAllValidator()})
+    finally:
+        engine.dispose()
+
+
+def test_gated_bootstrap_composition_direct_add_batch_fence_and_mode_limits(tmp_path):
+    """Findings #6, #7, #8, #9: Gated bootstrap, streaming body, batch/add fence, and local 50 MiB limit."""
+    ws_dir = tmp_path / "workspace"
+    cfg_path = tmp_path / "config.json"
+    ws = WorkspaceService(LocalConfig(workspace_path=ws_dir, config_path=cfg_path))
+    ws.initialize()
+    cfg_path.write_text(f'{{"workspacePath": "{ws_dir}"}}', encoding="utf-8")
+    rec_db = (tmp_path / "recovery.sqlite").resolve()
+    initialize_store(HostedStore.RECOVERY, rec_db, application_directory=application_root())
+
+    dep_id, op_id, ws_id = str(uuid4()), str(uuid4()), str(uuid4())
+    proxy = _InMemoryBlobProxy(dep_id, op_id)
+
+    # Finding #6: Gated R2 composition selects R2ProxyContentStore when enabled and fails closed
+    # on invalid/missing config (never silently falling back to local filesystem storage).
+    primary_store, additional = build_content_stores(
+        ws.paths.files,
+        HostedR2EvidenceConfig(
+            enabled=True,
+            deployment_id=dep_id,
+            operator_id=op_id,
+            workspace_id=ws_id,
+            recovery_db_path=rec_db,
+            kms_key_ref="projects/epm/locations/us-west1/keyRings/epm/cryptoKeys/op-kek",
+            owner_container_instance_id="ctr-1",
+            blob_proxy_client=proxy,
+        ),
+    )
+    assert primary_store.storage_provider == "r2"
+    assert "local" in additional
+
+    # Default (disabled) keeps local store active until qualification.
+    default_store, default_additional = build_content_stores(ws.paths.files, None)
+    assert default_store.storage_provider == "local" and default_additional == {}
+
+    with pytest.raises(HostedConfigurationError):
+        build_content_stores(
+            ws.paths.files,
+            HostedR2EvidenceConfig(
+                enabled=True,
+                deployment_id=dep_id,
+                operator_id=op_id,
+                workspace_id=ws_id,
+                recovery_db_path=tmp_path / "missing-recovery.sqlite",
+                kms_key_ref="projects/epm/locations/us-west1/keyRings/epm/cryptoKeys/op-kek",
+                owner_container_instance_id="ctr-1",
+                blob_proxy_client=proxy,
+            ),
+        )
+
+    # Finding #8: Direct FileService.add and FileAttachmentBatch enforce verifier & in-TX lease confirm.
+    db_path = ws_dir / "database" / "property-management.sqlite"
+    key_store = EvidenceKeyStore(
+        rec_db,
+        kms_proxy=_FakeKmsProxy(),
+        kms_key_ref="projects/epm/locations/us-west1/keyRings/epm/cryptoKeys/op-kek",
+    )
+    r2_store = R2ProxyContentStore(
+        context=CseContext(deployment_id=dep_id, operator_id=op_id, workspace_id=ws_id),
+        blob_proxy=proxy,
+        key_store=key_store,
+        owner_container_instance_id="ctr-1",
+    )
+    uow = SQLiteFileUnitOfWork(db_path, AuditRecorder(SQLiteAuditRepository(db_path)))
+    r2_service = FileService(ws, r2_store, uow, link_validators=(_AllowAllValidator(),))
+
+    bad_exe = tmp_path / "malware.exe"
+    bad_exe.write_bytes(b"MZevil")
+    with pytest.raises(FileError) as exe_err:
+        r2_service.add(
+            bad_exe,
+            "malware.exe",
+            "application/x-msdownload",
+            entity_type="property",
+            entity_id=str(uuid4()),
+            purpose="doc",
+        )
+    assert exe_err.value.code == "file_type_not_allowed"
+
+    good_pdf = tmp_path / "good.pdf"
+    good_pdf.write_bytes(b"%PDF-1.7\nok")
+    proxy.expire_on_confirm = True
+    with pytest.raises(FileError) as exp_err:
+        r2_service.add(
+            good_pdf,
+            "good.pdf",
+            "application/pdf",
+            entity_type="property",
+            entity_id=str(uuid4()),
+            purpose="doc",
+        )
+    assert exp_err.value.code == "file_provider_unavailable"
+    proxy.expire_on_confirm = False
+
+    # Finding #9: Local store preserves 50 MiB limit; R2 store uses 100 MB ceiling.
+    local_service = FileService(
+        ws, FilesystemContentStore(ws.paths.files), uow, link_validators=(_AllowAllValidator(),)
+    )
+    assert local_service.max_upload_bytes == LOCAL_MAX_FILE_BYTES == 50 * 1024 * 1024
+    assert r2_service.max_upload_bytes == HOSTED_MAX_FILE_BYTES == 100_000_000
+
+    # Finding #7: Zero-copy streaming bounded_body(is_upload=True) rejects over-limit and disconnect.
+    async def _check_streaming_body():
+        chunks = iter(
+            [
+                {"type": "http.request", "body": b"abcde", "more_body": True},
+                {"type": "http.request", "body": b"fghij", "more_body": False},
+            ]
+        )
+
+        async def _recv():
+            return next(chunks)
+
+        async with bounded_body(_recv, max_bytes=8, is_upload=True) as stream_recv:
+            assert (await stream_recv())["body"] == b"abcde"
+            with pytest.raises(HostedAccessError) as over_err:
+                await stream_recv()
+            assert over_err.value.status == 413
+
+    asyncio.run(_check_streaming_body())

@@ -115,6 +115,7 @@ class OperatorIdentityInputs:
     business: ManagedBusinessInputs | None = None
     writer_lock: HostedWriterLock | None = None
     usage_reader: Callable | None = None
+    r2_evidence_config: object | None = None
     protection_reader: Callable | None = None
     maintenance_reader: Callable | None = None
     recovery_service: object | None = None

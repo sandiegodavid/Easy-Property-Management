@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import tempfile
+from contextlib import nullcontext
 from datetime import date
-from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, File, Form, Query, UploadFile, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from app.modules.files.application.errors import MAX_FILE_BYTES, FileError
+from app.modules.files.application.errors import LOCAL_MAX_FILE_BYTES, FileError
+from app.modules.files.infrastructure.upload_scratch import stage_upload_file_single_copy
 from app.modules.inspections.application.commands import InspectionRevisionConflict
 from app.modules.inspections.application.service import (
     AreaInput,
@@ -717,33 +717,36 @@ def _register_evidence(router, service, ready):
         idempotency_key: UUID = Form(...),
     ):
         ready()
+        files_svc = getattr(service, "files", None)
+        max_bytes = getattr(files_svc, "max_upload_bytes", LOCAL_MAX_FILE_BYTES)
+        pool = getattr(files_svc, "upload_scratch_pool", None)
+        declared_size = getattr(file, "size", None) or 0
         staged_path = None
         try:
-            with tempfile.NamedTemporaryFile(delete=False) as staged:
-                staged_path = Path(staged.name)
-                size = 0
-                while chunk := file.file.read(1024 * 1024):
-                    size += len(chunk)
-                    if size > MAX_FILE_BYTES:
-                        raise api_problem(
-                            413,
-                            "file_too_large",
-                            "File exceeds the 100 MB upload limit.",
-                        )
-                    staged.write(chunk)
-            return _invoke(
-                lambda: service.attach_evidence(
-                    str(observation_id),
-                    staged_path,
-                    file.filename or "evidence",
-                    file.content_type or "application/octet-stream",
-                    purpose,
-                    expected_revision=expected_revision,
-                    idempotency_key=str(idempotency_key),
+            with pool.reserve(declared_size) if pool is not None else nullcontext():
+                staged_path, _, _ = stage_upload_file_single_copy(file, max_bytes=max_bytes)
+                return _invoke(
+                    lambda: service.attach_evidence(
+                        str(observation_id),
+                        staged_path,
+                        file.filename or "evidence",
+                        file.content_type or "application/octet-stream",
+                        purpose,
+                        expected_revision=expected_revision,
+                        idempotency_key=str(idempotency_key),
+                    )
                 )
-            )
         except FileError as error:
-            raise domain_problem(error, status_code=400) from error
+            status_by_code = {
+                "file_too_large": 413,
+                "file_type_not_allowed": 415,
+                "file_type_mismatch": 422,
+                "file_rate_limited": 429,
+                "file_provider_unavailable": 503,
+            }
+            raise api_problem(
+                status_by_code.get(error.code, 400), error.code, str(error)
+            ) from error
         except OSError as error:
             raise api_problem(
                 507, "evidence_staging_failed", "Unable to stage evidence."

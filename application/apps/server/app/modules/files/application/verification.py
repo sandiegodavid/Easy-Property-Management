@@ -36,15 +36,22 @@ class FileStorageVerificationService:
                         "The configured content store is unavailable.",
                         "file_provider_unavailable",
                     )
-                store.path_for(item)
+                verifier = getattr(store, "verify_content", None)
+                if verifier is not None:
+                    verifier(item)
+                else:
+                    store.path_for(item)
                 item_state = "available"
             except FileError as error:
-                if error.code == "file_provider_unavailable":
-                    # An outage is not evidence loss and must not change state.
+                if error.code in {"file_provider_unavailable", "file_rate_limited"}:
+                    # Outages and throttling are not evidence loss and must not change state.
                     raise
-                item_state = (
-                    "missing" if error.code == "file_content_unavailable" else "quarantined"
-                )
+                if error.code == "file_content_unavailable":
+                    item_state = "missing"
+                elif error.code == "file_integrity_failed":
+                    item_state = "quarantined"
+                else:
+                    raise
             if item_state == "available":
                 verified_at = datetime.now(UTC).isoformat()
             else:

@@ -300,6 +300,22 @@ class R2ProxyContentStore:
             provider_etag=meta.etag,
         )
 
+    def verify_content(self, item: StoredFile) -> None:
+        """Stream-verify all chunks in memory without writing plaintext snapshots to disk."""
+        self._assert_r2_item(item)
+        try:
+            _, stream = self.blob_proxy.get_blob_stream(item.content_sha256)
+        except BlobProxyError as error:
+            raise _map_proxy_error(error) from error
+        for _ in decrypt_and_verify_full(
+            stream,
+            context=self.context,
+            kek_resolver=self.key_store.unwrap_key,
+            expected_sha256_hex=item.content_sha256,
+            expected_plaintext_bytes=item.size_bytes,
+        ):
+            pass
+
     def path_for(self, item: StoredFile) -> Path:
         return self.download_snapshot(item)
 

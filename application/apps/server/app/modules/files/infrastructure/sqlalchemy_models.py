@@ -70,8 +70,8 @@ class FileContentLocationModel(LocalBase):
             "(storage_provider = 'local' AND local_relative_path IS NOT NULL "
             "AND r2_object_key IS NULL AND encryption_format IS NULL AND kek_id IS NULL) "
             "OR (storage_provider = 'r2' AND local_relative_path IS NULL "
-            "AND r2_object_key IS NOT NULL AND encryption_format = 'epm-evidence-cse-v1' "
-            "AND kek_id IS NOT NULL)"
+            "AND r2_object_key IS NOT NULL AND encryption_format IS NOT NULL "
+            "AND encryption_format = 'epm-evidence-cse-v1' AND kek_id IS NOT NULL)"
         ),
         Index(
             "file_content_locations_provider",

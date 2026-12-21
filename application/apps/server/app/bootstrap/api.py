@@ -49,7 +49,8 @@ from app.modules.files.domain.audit_policy import (
     FILE_COMMAND_ACTIVITY_SNAPSHOT_POLICY,
     FILE_LINK_ACTIVITY_SNAPSHOT_POLICY,
 )
-from app.modules.files.infrastructure.content_store import FilesystemContentStore
+from app.bootstrap.r2_evidence import build_content_stores
+from app.modules.files.infrastructure.upload_scratch import UploadScratchPool
 from app.modules.files.infrastructure.file_link_reader import SQLiteFileLinkReader
 from app.modules.files.infrastructure.sqlite_repository import SQLiteFileUnitOfWork
 from app.modules.finance.api.deposit_router import build_router as build_deposit_router
@@ -264,7 +265,9 @@ def create_app(  # noqa: C901, PLR0915
         service,
         writer_lock=operator_identity_inputs.writer_lock if operator_identity_inputs else None,
     )
-    local_store = FilesystemContentStore(service.paths.files)
+    r2_cfg = getattr(operator_identity_inputs, "r2_evidence_config", None)
+    primary_store, additional_stores = build_content_stores(service.paths.files, r2_cfg)
+    upload_scratch_pool = UploadScratchPool()
     party_operations = SQLitePartyOperations(service.paths.database)
     file_link_reader = SQLiteFileLinkReader()
     task_transaction_operations = SQLiteTaskTransactionOperations()
@@ -344,10 +347,12 @@ def create_app(  # noqa: C901, PLR0915
     file_link_policies = tuple(dict.fromkeys(policy_values))
     files = FileService(
         service,
-        local_store,
+        primary_store,
         SQLiteFileUnitOfWork(service.paths.database, recorder),
+        additional_stores=additional_stores,
         link_validators=file_link_policies,
     )
+    files.upload_scratch_pool = upload_scratch_pool
     intake_source_reader = SQLiteIntakeSourceReader()
     intake_unit_of_work = SQLiteIntakeUnitOfWork(service.paths.database, recorder, file_link_reader)
     intake = IntakeService(

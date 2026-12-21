@@ -120,13 +120,18 @@ def validate_file_structure(connection) -> None:
         "storage_providerin'local','r2'",
         "storage_statein'available','missing','quarantined'",
         "integrity_check_statein'verified','verification_pending'",
-        "storage_provider='local'andlocal_relative_pathisnotnullandr2_object_keyisnullandencryption_formatisnullandkek_idisnullorstorage_provider='r2'andlocal_relative_pathisnullandr2_object_keyisnotnullandencryption_format='epm-evidence-cse-v1'andkek_idisnotnull",
+        "storage_provider='local'andlocal_relative_pathisnotnullandr2_object_keyisnullandencryption_formatisnullandkek_idisnullorstorage_provider='r2'andlocal_relative_pathisnullandr2_object_keyisnotnullandencryption_formatisnotnullandencryption_format='epm-evidence-cse-v1'andkek_idisnotnull",
     }:
         raise MigrationSchemaError("file content location constraints are incompatible.")
 
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_R2_OBJECT_KEY = re.compile(
+    r"^deployments/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})"
+    r"/operators/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})"
+    r"/blobs/([0-9a-f]{64})$"
+)
 
 
 def validate_file_data(connection, policy_registry: Mapping[str, object]) -> None:
@@ -313,12 +318,11 @@ def _validate_link_target(connection, policy_registry, row):
 
 def _validate_r2_location(row):
     r2_key = row["r2_object_key"]
-    expected_suffix = f"/blobs/{row['content_sha256']}"
+    match = _R2_OBJECT_KEY.fullmatch(r2_key) if isinstance(r2_key, str) else None
     if (
         row["local_relative_path"] is not None
-        or not isinstance(r2_key, str)
-        or not r2_key.startswith("deployments/")
-        or not r2_key.endswith(expected_suffix)
+        or match is None
+        or match.group(3) != row["content_sha256"]
         or row["encryption_format"] != "epm-evidence-cse-v1"
     ):
         raise MigrationSchemaError("A retained R2 file has an invalid location.")

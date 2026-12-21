@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
@@ -13,11 +13,12 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, St
 
 from app.modules.files.application.commands import FileRevisionConflict
 from app.modules.files.application.errors import (
-    MAX_FILE_BYTES,
+    LOCAL_MAX_FILE_BYTES,
     FileError,
     PublicationCleanupIncomplete,
 )
 from app.modules.files.application.service import FileService
+from app.modules.files.infrastructure.upload_scratch import stage_upload_file_single_copy
 from app.modules.workspace.application.runtime import WorkspaceRuntime
 
 
@@ -163,31 +164,22 @@ def _register_upload(router, service, require_ready):
         idempotency_key: UUID = Form(...),
     ) -> dict[str, object]:
         require_ready(write=True)
+        max_bytes = getattr(service, "max_upload_bytes", LOCAL_MAX_FILE_BYTES)
+        pool = getattr(service, "upload_scratch_pool", None)
+        declared_size = getattr(file, "size", None) or 0
         staged_path: Path | None = None
         try:
-            with tempfile.NamedTemporaryFile(delete=False) as staged:
-                staged_path = Path(staged.name)
-                size = 0
-                while chunk := file.file.read(1024 * 1024):
-                    size += len(chunk)
-                    if size > MAX_FILE_BYTES:
-                        raise HTTPException(
-                            status_code=413,
-                            detail={
-                                "code": "file_too_large",
-                                "message": "File exceeds the 100 MB upload limit.",
-                            },
-                        )
-                    staged.write(chunk)
-            result = service.upload(
-                staged_path,
-                file.filename or "attachment",
-                file.content_type,
-                entity_type=entity_type,
-                entity_id=str(entity_id),
-                purpose=purpose,
-                idempotency_key=str(idempotency_key),
-            )
+            with pool.reserve(declared_size) if pool is not None else nullcontext():
+                staged_path, _, _ = stage_upload_file_single_copy(file, max_bytes=max_bytes)
+                result = service.upload(
+                    staged_path,
+                    file.filename or "attachment",
+                    file.content_type,
+                    entity_type=entity_type,
+                    entity_id=str(entity_id),
+                    purpose=purpose,
+                    idempotency_key=str(idempotency_key),
+                )
         except FileError as error:
             raise _file_http_error(error) from error
         except OSError as error:

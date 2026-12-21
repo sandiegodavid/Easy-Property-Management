@@ -144,6 +144,32 @@ class SQLiteFileUnitOfWork:
                 actor_kind=change.actor_kind,
             )
 
+    @staticmethod
+    def _to_stored_file(
+        record: FileRecordModel,
+        location: FileContentLocationModel,
+        *,
+        links: tuple[dict[str, object], ...] = (),
+    ) -> StoredFile:
+        return StoredFile(
+            record.id,
+            record.original_name,
+            record.media_type,
+            record.size_bytes,
+            record.content_sha256,
+            location.storage_provider,
+            location.storage_state,
+            location.local_relative_path,
+            location.provider_etag,
+            location.verified_at,
+            record.created_at,
+            links=links,
+            r2_object_key=location.r2_object_key,
+            encryption_format=location.encryption_format,
+            kek_id=location.kek_id,
+            integrity_check_state=location.integrity_check_state,
+        )
+
     def get(self, file_id: str) -> StoredFile | None:
         with Session(self.engine) as session:
             record = session.execute(
@@ -159,18 +185,9 @@ class SQLiteFileUnitOfWork:
                 .where(FileLinkModel.file_id == file_id)
                 .order_by(FileLinkModel.created_at, FileLinkModel.id)
             ).scalars()
-            return StoredFile(
-                record.id,
-                record.original_name,
-                record.media_type,
-                record.size_bytes,
-                record.content_sha256,
-                location.storage_provider,
-                location.storage_state,
-                location.local_relative_path,
-                location.provider_etag,
-                location.verified_at,
-                record.created_at,
+            return self._to_stored_file(
+                record,
+                location,
                 links=tuple(
                     {
                         "id": link.id,
@@ -185,10 +202,6 @@ class SQLiteFileUnitOfWork:
                     }
                     for link in links
                 ),
-                r2_object_key=location.r2_object_key,
-                encryption_format=location.encryption_format,
-                kek_id=location.kek_id,
-                integrity_check_state=location.integrity_check_state,
             )
 
     def get_link(self, link_id: str) -> FileLink | None:
@@ -264,22 +277,7 @@ class SQLiteFileUnitOfWork:
                     FileContentLocationModel.file_id == FileRecordModel.id,
                 )
             ).all()
-            return [
-                StoredFile(
-                    record.id,
-                    record.original_name,
-                    record.media_type,
-                    record.size_bytes,
-                    record.content_sha256,
-                    location.storage_provider,
-                    location.storage_state,
-                    location.local_relative_path,
-                    location.provider_etag,
-                    location.verified_at,
-                    record.created_at,
-                )
-                for record, location in rows
-            ]
+            return [self._to_stored_file(record, location) for record, location in rows]
 
     def replace_storage_verification(
         self,
@@ -289,13 +287,16 @@ class SQLiteFileUnitOfWork:
         audit_change: FileAuditChange,
         consequences=None,
     ) -> None:
+        values: dict[str, object] = {"storage_state": storage_state, "verified_at": verified_at}
+        if storage_state == "available":
+            values["integrity_check_state"] = "verified"
         with immediate_transaction(self.engine) as connection:
             result = connection.execute(
                 FileContentLocationModel.__table__.update()
                 .where(
                     FileContentLocationModel.file_id == item.id,
                 )
-                .values(storage_state=storage_state, verified_at=verified_at)
+                .values(**values)
             )
             if result.rowcount != 1:
                 raise ValueError("File record was not found.")

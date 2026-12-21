@@ -1,8 +1,8 @@
 """Admission for business routes on a managed Operator source."""
 
 import re
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
 from typing import Callable
 from uuid import UUID
 
@@ -10,6 +10,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 from starlette.routing import compile_path
 
+from app.modules.files.infrastructure.upload_scratch import (
+    UploadScratchPool,
+    UploadScratchPoolExhausted,
+)
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
 from app.modules.hosted_access.api.middleware import (
     BUSINESS_ROOTS,
@@ -59,6 +63,7 @@ class ManagedBusinessInputs:
     storage: object
     files: bool = False
     maintenance_active: Callable[[], bool] | None = None
+    upload_scratch_pool: UploadScratchPool = field(default_factory=UploadScratchPool)
 
 
 class ManagedSessionLost(RuntimeError):
@@ -66,7 +71,11 @@ class ManagedSessionLost(RuntimeError):
 
 
 def business_error(error):
-    if isinstance(error, PreparedEditRequired):
+    extra_headers: dict[str, str] = {}
+    if isinstance(error, UploadScratchPoolExhausted):
+        extra_headers["Retry-After"] = str(error.retry_after_seconds)
+        error = HostedAccessError(error.code, str(error), 429)
+    elif isinstance(error, PreparedEditRequired):
         error = conflict()
     elif isinstance(error, (ProviderDenied, ManagedSessionLost)):
         error = HostedAccessError("hosted_session_expired", "Sign in again to this workspace.")
@@ -77,7 +86,7 @@ def business_error(error):
     return JSONResponse(
         {"detail": {"code": error.code, "message": str(error)}},
         status_code=error.status,
-        headers=API_SECURITY_HEADERS,
+        headers={**API_SECURITY_HEADERS, **extra_headers},
     )
 
 
@@ -221,7 +230,10 @@ class ManagedBusiness:
             else:
                 storage_context = self.inputs.storage.reserve(size, write=write)
 
-            with storage_context as outcome_handle:
+            with ExitStack() as stack:
+                if is_evidence_upload:
+                    stack.enter_context(self.inputs.upload_scratch_pool.reserve(size))
+                outcome_handle = stack.enter_context(storage_context)
                 reservation_outcome = outcome_handle
                 async with bounded_body(
                     receive, max_bytes=size, is_upload=is_evidence_upload
@@ -236,7 +248,12 @@ class ManagedBusiness:
                         ),
                     ):
                         await app(scope, replay, private_send)
-        except (ProviderDenied, ProviderUnavailable, HostedAccessError) as error:
+        except (
+            ProviderDenied,
+            ProviderUnavailable,
+            HostedAccessError,
+            UploadScratchPoolExhausted,
+        ) as error:
             if response_started:
                 raise
             await business_error(error)(scope, receive, send)

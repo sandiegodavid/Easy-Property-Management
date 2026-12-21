@@ -1,0 +1,91 @@
+STORAGE-001.2 | 0c830654 — Review Response
+Date: 2026-12-21
+Source review: docs/pending_code_review_comments/STORAGE-001.2_0c830654_REVIEW_COMMENTS.txt
+
+All 9 actionable findings (5 P1, 4 P2) have been addressed:
+
+1. [P1] Explicit verification can mark every healthy R2 file missing.
+   Changes:
+   - application/apps/server/app/modules/files/infrastructure/sqlite_repository.py (lines 147–195, 258–285):
+     Extracted `_to_stored_file(record, location, links=())` and reused it in both `get()` and `files_for_verification()` so `r2_object_key`, `encryption_format`, `kek_id`, and `integrity_check_state` are always hydrated. Updated `replace_storage_verification()` to promote `integrity_check_state = 'verified'` when full verification succeeds (`storage_state == 'available'`).
+   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 586–650):
+     Added `test_r2_verification_rate_limit_zero_disk_leaks_and_pending_promotion` covering single-file and full verification of available and `verification_pending` R2 records.
+
+2. [P1] Throttling can quarantine healthy evidence.
+   Changes:
+   - application/apps/server/app/modules/files/application/verification.py (lines 39–55):
+     Restricted quarantine strictly to `error.code == 'file_integrity_failed'`, missing strictly to `error.code == 'file_content_unavailable'`, and re-raised transient `file_provider_unavailable` and `file_rate_limited` errors without mutating any affected rows.
+   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 636–650):
+     Verified a rate limit midway through `verify()` raises `file_rate_limited` and leaves all rows `available`.
+
+3. [P2] Verification leaves decrypted snapshots on disk.
+   Changes:
+   - application/apps/server/app/modules/files/infrastructure/r2_content_store.py (lines 303–319):
+     Added `verify_content(item)` to stream-decrypt and authenticate all chunks in memory without writing any temporary file to disk.
+   - application/apps/server/app/modules/files/application/verification.py (lines 39–43):
+     Updated `_verify_candidates()` to call `store.verify_content(item)` when available.
+   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 625–634):
+     Verified zero `epm-dl-*` temporary files are created across repeated single-file and full verification scans.
+
+4. [P2] The schema accepts a missing R2 encryption format.
+   Changes:
+   - application/database/sqlite-migrations/versions/0001_initial_schema.py (lines 240–247),
+     application/apps/server/app/modules/files/infrastructure/sqlalchemy_models.py (lines 69–76),
+     application/apps/server/app/modules/files/infrastructure/schema_validation.py (lines 120–125),
+     and docs/database/operator-business/files-intake-ai-and-platform.md (line 81):
+     Added explicit `encryption_format IS NOT NULL` to the `'r2'` branch of the `file_content_locations` CHECK constraint so SQLite rejects NULL `encryption_format` at insertion.
+   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 667–674):
+     Added insertion test verifying `IntegrityError` when `encryption_format IS NULL` on an `'r2'` row.
+
+5. [P2] Offline audit accepts malformed R2 locators.
+   Changes:
+   - application/apps/server/app/modules/files/infrastructure/schema_validation.py (lines 128–133, 315–325):
+     Replaced prefix/suffix checks in `_validate_r2_location()` with strict regex validation of `deployments/<canonical-uuid>/operators/<canonical-uuid>/blobs/<64-hex-sha256>` matching `content_sha256`.
+   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 676–690):
+     Added regression tests rejecting missing operator segments (`deployments/invalid/blobs/<sha>`) and extra segments (`deployments/<uuid>/operators/<uuid>/extra/blobs/<sha>`).
+
+6. [P1] The hosted runtime cannot select the new store.
+   Changes:
+   - application/apps/server/app/bootstrap/r2_evidence.py (lines 1–88),
+     application/apps/server/app/bootstrap/api.py (lines 268–272, 345–353),
+     and application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py (line 118):
+     Added explicit opt-in `HostedR2EvidenceConfig` + `build_content_stores()` wired through `OperatorIdentityInputs.r2_evidence_config` in `create_app()`. Remains disabled by default until qualification; when enabled, fails closed with `HostedConfigurationError` on invalid/missing configuration and never silently falls back to local filesystem storage.
+   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 702–736):
+     Added tests verifying enabled R2 composition, default local mode, and fail-closed refusal to fall back to local on missing `recovery.sqlite`.
+
+7. [P1] Upload staging still uses multiple copies outside the new reservation pool.
+   Changes:
+   - application/apps/server/app/modules/hosted_access/api/request_body.py (lines 33–118):
+     Replaced full-body middleware spooling for `is_upload=True` routes with `_streaming_bounded_body`, a zero-copy ASGI `receive` pass-through enforcing `HOSTED_UPLOAD_MAX_BODY_BYTES`, 30s idle timeout, and 300s total timeout in-flight.
+   - application/apps/server/app/modules/hosted_access/api/managed_business.py (lines 55–85, 210–235):
+     Wired `UploadScratchPool` reservation before receiving upload bytes on `POST /api/files` and `POST /api/condition-observations/{observation_id}/evidence`, releasing automatically on errors/disconnects and returning HTTP `429` with `Retry-After` on exhaustion.
+   - application/apps/server/app/modules/files/infrastructure/upload_scratch.py (lines 136–150),
+     application/apps/server/app/modules/files/api/router.py (lines 160–185),
+     and application/apps/server/app/modules/inspections/api/router.py (lines 715–755):
+     Added `stage_upload_file_single_copy()` to stage once and immediately close/release the multipart spool, wired with `upload_scratch_pool.reserve(...)`.
+
+8. [P1] Inspection attachments bypass verification and the publication fence.
+   Changes:
+   - application/apps/server/app/modules/files/application/service.py (lines 65–125, 490–530):
+     Added `FileAttachmentBatch.reserve_prepared()`, enforced `validate_upload_content()` and in-TX `_confirm_lease_if_supported()` (once per distinct digest) in both `FileAttachmentBatch.add()` and direct `FileService.add()`.
+   - application/apps/server/app/modules/inspections/application/service.py (lines 1165–1250):
+     Updated `attach_evidence()` to validate and publish content outside SQLite's writer lock, pass the prepared lease into `batch.reserve_prepared()`, confirm inside the inspection transaction, and release on commit/rollback.
+   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 750–775):
+     Added tests verifying disallowed `.exe` rejection and `BlobLeaseExpired` rollback on `FileService.add()`.
+
+9. [P2] Local and demo uploads inherit the hosted 100 MB limit.
+   Changes:
+   - application/apps/server/app/modules/files/application/errors.py (lines 8–16),
+     application/apps/server/app/modules/files/application/service.py (lines 222–225, 760–775),
+     application/apps/server/app/modules/files/api/router.py (line 161),
+     application/apps/server/app/modules/inspections/api/router.py (line 720),
+     and application/apps/server/app/modules/inspections/application/service.py (lines 1605–1625):
+     Restored `LOCAL_MAX_FILE_BYTES = MAX_FILE_BYTES = 50 * 1024 * 1024` (50 MiB) for local/demo mode and selected `HOSTED_MAX_FILE_BYTES = 100_000_000` (100 MB) only for `'r2'` via `max_upload_bytes_for_provider()`.
+   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 777–782):
+     Verified `local_service.max_upload_bytes == 50 * 1024 * 1024` and `r2_service.max_upload_bytes == 100_000_000`.
+
+Validation Results:
+- pytest apps/server/app/modules/files/tests/test_storage_001_2.py apps/server/app/modules/files/tests/test_verification_and_replay.py apps/server/app/platform/tests/test_workspace_audit.py -q: 22 passed
+- ruff check (all 18 modified Python files): All checks passed
+- ruff format --check (all 18 modified Python files): 18 files already formatted
+- python scripts/check_module_complexity.py: Module findings {} (0 findings)

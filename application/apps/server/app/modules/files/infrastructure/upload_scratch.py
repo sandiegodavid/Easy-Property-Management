@@ -136,3 +136,20 @@ def stage_single_copy(
         if staged_path is not None:
             staged_path.unlink(missing_ok=True)
         raise
+
+
+def stage_upload_file_single_copy(
+    upload_file,
+    *,
+    max_bytes: int,
+    scratch_dir: Path | None = None,
+) -> tuple[Path, str, int]:
+    """Stage a FastAPI UploadFile into one scratch file and immediately release its spool."""
+    staged_path, digest_hex, size = stage_single_copy(
+        upload_file.file, max_bytes=max_bytes, scratch_dir=scratch_dir
+    )
+    try:
+        upload_file.file.close()
+    except OSError:
+        pass
+    return staged_path, digest_hex, size
