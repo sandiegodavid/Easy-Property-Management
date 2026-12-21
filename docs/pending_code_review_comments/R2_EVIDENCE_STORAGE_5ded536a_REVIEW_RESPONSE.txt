@@ -1,0 +1,75 @@
+R2 Evidence Storage Design Review Response (Commit 5ded536a)
+Date: 2026-12-21
+Reviewed Document: docs/hosting/design/mvp/r2-evidence-storage.md
+Source Comments: docs/pending_code_review_comments/R2_EVIDENCE_STORAGE_5ded536a_REVIEW_COMMENTS.txt
+
+================================================================================
+Summary of Findings & Changes Applied
+================================================================================
+
+All 3 findings are valid and were accepted and addressed without disagreement.
+
+Standards
+
+1. [P2] Account budget alerts — Include separately billed services. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 6.3 (lines 393–397): Replaced the GCP-only budget description
+       with two complementary gross (before-credits) controls:
+       1. Native GCP Cloud Billing Budgets & Alerts configured on gross spend
+          before credits at 80% / 100% of the GCP sub-budget reserving
+          separately billed Cloudflare spend ($240 GCP sub-budget for Pilot 0
+          reserving $10; $275 GCP sub-budget for the $300 100-op growth
+          envelope reserving $25 for Cloudflare $5 Workers + ~$20 R2).
+       2. Combined Admin account budget check & badge summing GCP gross spend
+          before credits plus separately billed Cloudflare gross spend ($5.00
+          Workers Paid + R2 ceil(total_GB) storage bill + any overage),
+          alerting at 80% / 100% of the full monthly envelope ($250 / $300) —
+          explicitly illustrating the $304.68 case ($280.00 GCP + $19.68 R2 +
+          $5.00 Workers > $300).
+     * Section 6 Validation Matrix (line 538): Added explicit test requirement
+       verifying gross before-credits GCP sub-budgets ($240 / $275) AND proving
+       the combined Admin account budget check/badge fires at 100% on
+       $280.00 gross GCP + $19.68 R2 + $5.00 Workers = $304.68 against the
+       $300.00 growth envelope even while GCP alone stays below $300.
+
+2. [P3] Worker usage — Correct the summary percentage. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Section 7.2 (line 595): Reported Worker request, Worker CPU-ms, R2 Class
+       A, and R2 Class B percentages separately and accurately:
+       <= 0.21% of 10M Worker requests, <= 0.35% of 30M CPU-ms
+       (102.2k / 30M = 0.341%), <= 3.6% of 1M R2 Class A ops, and <= 2.1% of
+       10M R2 Class B ops.
+
+Spec
+
+3. [P1] Create-only writes — Translate a failed conditional put into HTTP 412. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 2.2 (lines 120–127): Explicitly specified the native Cloudflare
+       Workers R2 binding contract (`const obj = await env.EVIDENCE_BUCKET.put(...)`):
+       - Return HTTP 201 Created (with `obj.etag` and `obj.size`) ONLY when
+         `obj !== null` (a valid `R2Object` is returned);
+       - Explicitly map `obj === null` (failed `onlyIf` precondition) to HTTP
+         412 Precondition Failed (`{ "code": "blob_already_exists" }`) and
+         never treat a fulfilled `null` promise as upload success;
+       - Catch provider/runtime exceptions separately and return HTTP 503
+         Service Unavailable (never misclassified as 201 or 412);
+       - Require `epm-blob-proxy` to accept only 201 with valid object metadata
+         as a fresh write, forward 412 to trigger mandatory full-object
+         cryptographic verification (Decision 3.1(4) & Decision 9), and fail
+         closed (503) on any unexpected response.
+     * Section 6 Validation Matrix (line 532): Added explicit qualification
+       requirement proving the Worker returns 201 only for a non-null R2Object,
+       maps `null` to HTTP 412 and exceptions to 503, and when an existing
+       invalid/corrupt object is already present at `key`, the proxy receives
+       412, full-object cryptographic verification fails closed
+       (`file_integrity_failed`), original object bytes remain untouched, and
+       zero SQLite metadata commits.
+
+================================================================================
+Validation
+================================================================================
+- Design-only documentation update (no code, schema, or migration changes).
+- Verified Cloudflare Workers R2Bucket.put() documentation confirms `onlyIf`
+  precondition failure resolves to `null` (not an HTTP 412 error).
+- Re-verified line references and arithmetic across Sections 2.2, 6.3, 6, and
+  7.2 of docs/hosting/design/mvp/r2-evidence-storage.md.
