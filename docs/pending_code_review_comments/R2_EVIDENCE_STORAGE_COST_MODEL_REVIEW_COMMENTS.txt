@@ -1,0 +1,43 @@
+STORAGE-001 Section 7 cost model review | 2026-12-21
+References are to docs/hosting/design/mvp/r2-evidence-storage.md unless otherwise indicated.
+Illustrations below isolate each issue and are not additive.
+
+Network and recovery
+
+1. [P1] Convert decimal transfer volumes to billable GiB before applying either tier.
+Lines 524, 528, 535–538, 541, 546–548.
+600 decimal GB is 558.79 GiB. With the entire 200 GiB allowance available, Standard costs $30.50 rather than $34. At the stated North America Premium rate with its first free GiB already consumed, the same volume costs $67.06 rather than $72. Holding all other displayed rows fixed gives $84.25 and $120.81 respectively. Calculate from transferred bytes, document the Premium destination and remaining allowance, and recalculate all scenarios, outliers and savings. Keep R2 storage in GB-months. [1]
+
+2. [P1] Include nightly backup uploads in the shared egress calculation.
+Lines 215–218, 339, 524–541. docs/hosting/design/mvp/plans-and-budgets.md:19–20.
+The $1–$3 backup estimate has no archive-size or retention assumption. With 100 operators, 100 MiB transferred per nightly archive and 30 nights, backups alone transfer 292.97 GiB. Combined with 120 GB of typical evidence traffic, Standard costs about $17.40 even if the whole account allowance is available. Seven retained points occupy about 73.4 GB before billing-unit rounding. Model transferred archive size separately from retained bytes. If backups are charged to another budget, show the incremental evidence cost as the combined bill less the baseline bill, applying each account allowance only once. Include a sensitivity case for already exhausted allowances. [1, 2]
+
+3. [P2] Treat Standard Tier savings as conditional on deployment configuration.
+Lines 524, 548.
+Cloudflare Tunnel does not determine the GCE outbound billing tier. Changing an instance's tier changes its ephemeral external address. Identify the current egress path and address tier, verify address dependencies and tunnel reconnection, and confirm the billed SKU before counting savings. Label 29% as the difference in the quoted first-band rates only. [1, 3]
+
+Capacity and unit economics
+
+4. [P2] Separate average cost from marginal cost.
+Lines 532–539. docs/hosting/qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md:21.
+The two 100-operator figures divide total spend by operator count, including fixed costs. The pilot uses a different basis. $10.05 divided by 10 is $1.005, or $0.505 excluding the Worker, neither of which yields $0.25. Use one fully allocated average across columns. Calculate the next operator's cost separately from the actual disk expansion step, remaining allowances and incremental traffic. Avoid charging the existing 50 GB disk again when adding this model to Pilot 0.
+
+5. [P2] Do not present a single download as an outlier spending bound.
+Lines 420–424, 546–547.
+The upload limit controls new content. Request count and concurrency do not cap monthly download bytes at one copy of stored content. Ten full downloads of a 500 GB collection in one month would cost about $396 in Standard egress once the allowance is exhausted. Label the examples as one-pass scenarios and add a repeated-download case with a monthly outbound-byte alert or explicit budget response.
+
+Provider pricing
+
+6. [P2] Separate the current R2 rate from the forward budget.
+Lines 513, 519, 530, 546–547. docs/hosting/qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md:25.
+The dated worksheet uses $0.015/GB-month. The new $0.0185 price applies to new subscriptions from January 1, 2027 and existing subscriptions from March 15, 2027. Label the table as a forward run rate and show the current baseline. With 10 GB free and 1,000 GB stored, the respective storage charges are $14.85 and $18.32. [2]
+
+7. [P2] Distinguish Worker requests from CPU usage.
+Lines 119, 521, 531–532.
+The single $0.30/M overage describes requests only. CPU overage is $0.02 per million CPU-ms. Show both meters and estimate Worker calls separately from R2 operations, counting multipart creation, each part, completion and retries. Validate peak daily calls and CPU per invocation before assuming Free is viable. [4]
+
+Sources
+[1] https://cloud.google.com/vpc/network-pricing
+[2] https://developers.cloudflare.com/r2/pricing/
+[3] https://docs.cloud.google.com/network-tiers/docs/overview
+[4] https://developers.cloudflare.com/workers/platform/pricing/
