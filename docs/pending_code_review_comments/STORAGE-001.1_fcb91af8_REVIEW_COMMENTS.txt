@@ -1,18 +1,12 @@
-STORAGE-001.1 | fcb91af8 re-reviewed at 9b3f52f5 | 2026-12-21
+STORAGE-001.1 | fcb91af8 re-reviewed at 9f2de547 | 2026-12-21
 Module references are relative to application/apps/server/app/modules/host_agent/infrastructure/.
-
-Standards — Live qualification
-
-2. [P1] still open — Unrelated failures can still pass permission checks.
-application/deploy/hosted-mvp/gcp/qualify_storage_001_1_live.py:130–147
-application/apps/server/app/modules/host_agent/tests/test_blob_storage_001_1.py:762–792
-The positive reads and new isolation checks address the missing-object problem. The helper still accepts either HTTP 403 or an authorization error code independently. Local probes confirmed that both 403 SignatureDoesNotMatch and 500 AccessDenied return True. A signing failure on a forbidden operation can therefore count as proof of isolation even after a successful authorized read.
-Require HTTP 403 and AccessDenied for structured errors. Allow a bare 403 only for HEAD when the SDK supplies no specific error code. Add regression cases for the two probes, 403 InvalidAccessKeyId, and HEAD with a generic 403.
 
 Standards — resolved 2026-12-21
 
 1. [P1] resolved — host_services.py:240–248, 303–314. Both units supply configuration paths. Rendered commands are tested against their parsers and settings resolvers.
 3. [P2] resolved — blob_proxy.py:324–336, 368–395, 559–561. Transfer slots are released independently of telemetry and on disconnect before the first chunk.
+
+2. [P1] resolved — 2026-12-21 at 9f2de547. application/deploy/hosted-mvp/gcp/qualify_storage_001_1_live.py:130–148, 182–186, 227–231 now requires HTTP 403 with AccessDenied and restricts generic 403 responses to HEAD checks.
 
 Spec — resolved 2026-12-21
 
@@ -20,4 +14,4 @@ Spec — resolved 2026-12-21
 5. [P1] resolved in code — r2_cred_issuer.py:206–243. Locally signed credentials now specify explicit actions and operator prefixes. Live provider enforcement remains unverified.
 https://developers.cloudflare.com/r2/examples/authenticate-r2-temp-credentials/
 
-Validation — 9 storage tests, 11 host-service tests and 4 Worker tests passed. The two additional local probes reproduced finding 2. No live cloud qualification was run.
+Validation at 9f2de547 — The focused qualification regression test passed. Independent local probes confirmed that both HEAD and non-HEAD checks reject 403 SignatureDoesNotMatch and 500 AccessDenied. No live cloud qualification was run.
