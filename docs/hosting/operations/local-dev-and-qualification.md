@@ -83,7 +83,7 @@ Runs interactive local Docker containers for **Admin** and **Operator** with the
    - `GET /health/live` and `GET /health/ready` — Liveness and readiness probes.
 5. **Testing Add Operator locally (Empty workspace & Sample portfolio):**
    - By default, the local stack keeps **Automatic onboarding disabled** (3 setup checks) because `/run/epm/qualification.json` is not mounted.
-   - See [Testing Add Operator Locally](../../../application/deploy/hosted-mvp/local-test/README.md#testing-add-operator-locally) for both **Option A** (automated disposable rehearsal via `onboarding_smoke.py`) and **Option B** (interactive browser walkthrough on `http://localhost:18801` with a short-lived local `qualification.json`).
+   - See [Testing Add Operator Locally](local-docker-test-stack.md#testing-add-operator-locally) for both **Option A** (automated disposable rehearsal via `onboarding_smoke.py`) and **Option B** (interactive browser walkthrough on `http://localhost:18801` with a short-lived local `qualification.json`).
 
 ---
 

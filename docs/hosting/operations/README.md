@@ -16,6 +16,8 @@ This directory is the runbook for provisioning, deploying, monitoring and recove
 | [pilot0-admission-and-incidents.md](pilot0-admission-and-incidents.md) | Interactive add-operator wizard & manual admission flow, capacity snapshot refresh, safe retry/seed failure handling, alert triage matrix, runtime repair, audited break-glass policy, and 7-day retirement window. |
 | [pilot0-release-rollout.md](pilot0-release-rollout.md) | Interactive rollout wizard & command-by-command cross-host macOS → VM offline packaging, immutable AMD64 OCI image builds, live Pilot 0 Operator rollout (canary-first + `SMOKE-01`..`05` gate + schema compatibility checks), Admin (`epm-h03-identity.service`) rollout, and the [December 2 host cleanup record](pilot0-release-rollout.md#7-december-2-2026-host-cleanup-record). |
 | [local-dev-and-qualification.md](local-dev-and-qualification.md) | Local pre-release gates, Mac Docker Desktop lab & interactive local test stack, Lima native Linux qualification, native GCP qualification runners, and post-deploy smoke gate ([HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md)). |
+| [local-docker-test-stack.md](local-docker-test-stack.md) | Local Docker Compose test stack (`http://localhost:18801` / `18802`), provisioning profile, local fault/state control `curl` recipes, and **Add Operator** Option A & Option B walkthroughs. |
+| [google-forms-setup.md](google-forms-setup.md) | Product-owned Google Forms ("Send feedback" and "Request invite") Apps Script deployment and operator workspace URL configuration. |
 
 ---
 

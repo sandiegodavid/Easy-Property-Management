@@ -4,7 +4,7 @@
 
 - **Design & architecture:** [automated-provisioning.md](automated-provisioning.md)
 - **Remaining production rollout gates:** [h07-8-qualification.md](../../../active/h07-8-qualification.md)
-- **Local Docker & GCP qualification runbooks:** [local-dev-and-qualification.md](../../operations/local-dev-and-qualification.md) · [local-test/README.md](../../../../application/deploy/hosted-mvp/local-test/README.md)
+- **Local Docker & GCP qualification runbooks:** [local-dev-and-qualification.md](../../operations/local-dev-and-qualification.md) · [local-docker-test-stack.md](../../operations/local-docker-test-stack.md)
 - **Pilot 0 preflight & rollout gates:** [pilot0-release-rollout.md](../../operations/pilot0-release-rollout.md#h07-read-only-qualification-and-canary)
 
 ---
@@ -44,7 +44,7 @@ Use `application/scripts/epm-candidate-add-operator.sh` to add a test operator o
 ### 1. Local Docker qualification (`local-test/`)
 
 - **Option A — Automated end-to-end smoke (`onboarding_smoke.py`):** Passed end to end (`1 passed in 2m19s`) covering Admin review/authorization, two dynamic operators (`oak` and `ash`), local test-inbox handoff, wrong-account switch, cross-workspace cookie/origin denial (`401`/`403`/`404`), container restarts, independent source observations, and isolated local backup/restore.
-- **Option B — Interactive Compose provisioning stack:** Verified with `docker compose --profile provisioning`, loopback Admin (`http://localhost:18801`), fixture (`http://localhost:18802`), and dynamic workspaces (`http://<slug>.localhost:18803`). See [local-test/README.md](../../../../application/deploy/hosted-mvp/local-test/README.md) for step-by-step instructions.
+- **Option B — Interactive Compose provisioning stack:** Verified with `docker compose --profile provisioning`, loopback Admin (`http://localhost:18801`), fixture (`http://localhost:18802`), and dynamic workspaces (`http://<slug>.localhost:18803`). See [local-docker-test-stack.md](../../operations/local-docker-test-stack.md) for step-by-step instructions.
 
 ### 2. Hosted candidate end-to-end verification (`epm-h07-candidate`)
 

@@ -285,4 +285,4 @@ Deliver each slice in both environments. Each slice includes its Admin or operat
 
 ## Local sender recovery checkpoint
 
-[Finding 14 passed isolated Docker verification](../../../ui/local-gateway-2026-12-16.md#sender-crash-recovery). Local Docker restarts the sender on unexpected exit and respects deliberate stops. The health check requires HTTP 204 over the private identity socket. The gateway continues to require an active assignment response on each business request. See the [local runbook](../../../../application/deploy/hosted-mvp/local-test/README.md#check-the-local-sender).
+[Finding 14 passed isolated Docker verification](../../../ui/local-gateway-2026-12-16.md#sender-crash-recovery). Local Docker restarts the sender on unexpected exit and respects deliberate stops. The health check requires HTTP 204 over the private identity socket. The gateway continues to require an active assignment response on each business request. See the [local runbook](../../operations/local-docker-test-stack.md#check-the-local-sender).
