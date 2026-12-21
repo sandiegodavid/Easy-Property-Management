@@ -1,66 +1,51 @@
-STORAGE-001 design review
-All design references below refer to docs/hosting/design/mvp/r2-evidence-storage.md.
-Application references are relative to application/apps/server/app/modules/.
+STORAGE-001 design re-review | 2026-12-21
+Scope limited to the previous 13 findings. References are to
+docs/hosting/design/mvp/r2-evidence-storage.md unless otherwise stated.
+Status reflects design decisions only. No runtime qualification was performed.
 
-Retention and erasure
+Publication and retention
 
-1. [P1] Erasure can certify success while every hosted backup remains.
-Design lines 173–178. host_agent/application/assignment_contracts.py:40 and host_agent/infrastructure/backup_proxy.py:195.
-The procedure deletes and verifies operators/<operator_id>/ in epm-backups. The host writes under deployments/<deployment_id>/operators/<operator_id>/. Listing the proposed empty prefix twice gives a false receipt. Resolve the registered backup namespace before removing the assignment, drain accepted writes, and verify the actual prefixes before issuing a receipt. Test with a real backup key and a neighboring deployment that must survive.
+2. [P1] still open — A timed-out publisher can commit after GC deletes its object.
+Lines 263–272, 348–350, 469.
+The proxy may release the lease on timeout while the Operator process is paused after verifying an old orphan but before beginning its SQLite transaction. GC can then delete it. The resumed transaction checks only the receipt. Require the publisher to hold a commit fence through transaction completion, including proxy restart, or serialize GC with the SQLite writer and validate the current reservation inside that transaction. Test a pause past expiry followed by GC and resume. No available row may point at the deleted object.
 
-2. [P1] A sweep can delete a newly committed upload.
-Design lines 165–171, 231–238, 266–267.
-An old orphan passes the live and backup checks. A retry then sees the object, skips PUT and commits a reference before GC deletes it. Reuse does not reset object age. Coordinate GC and publishers with a shared per-digest reservation or an exclusive workspace maintenance fence. Recheck references under the fence and hold it through deletion. Test both interleavings with an orphan older than seven days.
+3. [P1] still open — A signed inventory can be fresh but superseded.
+Lines 219–227, 266–271, 469.
+The design names inventory_generation but does not compare it to an authoritative committed generation. A crash between updating recovery.sqlite and replacing evidence-refs.json can leave a valid, recent JSON snapshot missing a retained point. Once the live and prior copies no longer reference that digest, the collector can remove the point's only copy. Require a durable publication marker and matching workspace and generation under the collection fence. Block GC during interrupted updates and after control-store recovery until reconciled. Test a valid older signed snapshot within max_inventory_age.
 
-3. [P1] GC has no defined way to prove that all recovery points released a blob.
-Design lines 108–109, 140–143, 164–170, 196.
-The collector has list/delete access to evidence, while backup reference lists belong to recovery points and the seven-day prior-N database can hold unique references after a restore. A digest absent from live SQLite and retained nightly points can still be needed for rollback. Define an authenticated reference inventory published by the authorized backup process, tied to point creation and expiry. Include pending captures, restores and prior-N copies. Skip deletion on missing, unreadable or stale inventories. Test rollback after a sweep.
+Restore and portable export
 
-Proxy permissions and recovery
+6. [P1] still open — Partial reads must not promote a whole restored object.
+Lines 171–173, 237–239, 380–382.
+The range reader authenticates only touched chunks, while a successful on-demand download promotes pending evidence. A successful first video range could hide damage later in the file and enable verified reuse. Require a full authenticated length and digest check before promotion. Keep partial or cancelled reads pending. Test a good first range with a damaged final chunk.
 
-4. [P1] Specify how the two restricted credentials are issued.
-Design lines 163–164, 330.
-Ordinary R2 bucket read/write tokens grant broader access than the specified actions. Giving the proxy a parent secret also lets it issue broader credentials. Keep parent credentials outside both consumers and supply separately scoped short-lived credentials through a trusted issuer. Define renewal and fail-closed expiry. Qualify the exact allowed and denied operations against a disposable bucket, including proxy delete and collector write denial.
-Cloudflare references
-https://developers.cloudflare.com/r2/api/tokens/
+7. [P2] still open — Specify the bytes used by independent envelope readers.
+Lines 154–168, 172–176.
+The format uses deployment_id || operator_id || workspace_id without specifying encoding or field boundaries. A writer using UUID text and a reader using raw UUIDs will disagree even with the same restored key. Freeze the exact representation for each identifier and add a shared fixture with expected header and range results for a fresh reader.
+
+10. [P1] still open — Restore preflight double-counts the live database.
+Lines 311–318, 472.
+For a 384 MiB live database and a 384 MiB restore, the proposed free-space test requires at least 768 MiB plus margin in each tree. Only 640 MiB remains in workspace even before WAL, and the recovery scratch lane is 512 MiB. The advertised maximum therefore cannot be restored even without a prior copy. Calculate incremental peak allocations separately per tree and phase. Count existing files once, include simultaneous archive and extracted copies, and prove a near-cap restore while the upload pool is occupied.
+
+12. [P2] still open — Offline export requires staging the entire evidence collection.
+Lines 245–252, 313–317, 471.
+The locator rewrite is correct, but six distinct 100 MB videos exceed the 512 MiB maintenance lane before the database or archive is counted. The 1,024-inode scratch ceiling can also exclude many small files. Stream verified entries into a temporary encrypted archive on a separately budgeted destination, or provide an independently sized staging target. Publish only after complete validation. Test offline restoration of an export exceeding both scratch limits and cleanup after a late failure.
+
+Hosted ingress
+
+9. [P1] still open — The inspection upload exception targets the wrong route.
+Lines 405–407, 465–467. application/apps/server/app/modules/inspections/api/router.py:706–707.
+POST /api/inspections/.../evidence does not match the registered POST /api/condition-observations/{observation_id}/evidence. Use the registered path at every admission layer. Exercise both it and POST /api/files through ingress at the permitted limit and one byte over, with unrelated routes retaining their existing limits.
+
+Resolved findings — 2026-12-21
+
+1. [P1] resolved — Lines 275–281, 471. Erasure resolves and verifies both deployment-scoped prefixes after draining writes.
+4. [P1] resolved — Lines 101–109, 466. A separate issuer supplies short-lived action-scoped credentials with expiry and denial tests.
+5. [P1] resolved — Lines 116–122, 466. A separate Worker enforces conditional creation on single and multipart writes. The proxy lacks direct write permission.
+8. [P1] resolved — Lines 207–211, 471. Reference-only capture requires complete R2 coverage and preserves existing backup protection.
+11. [P2] resolved — Lines 293–300, 470. The replacement policy covers provisioning, admission, persistence and recovery.
+13. [P2] resolved — Lines 343–350, 468. The receipt lookup precedes remote calls and repeats inside the transaction.
+
+Provider references for findings 4 and 5
 https://developers.cloudflare.com/r2/api/s3/temporary-credentials/
-
-5. [P1] No-delete access still permits replacement of the only recovery copy.
-Design lines 142–146, 163, 179–180.
-If-None-Match protects requests that include it. A writer authorized for unconditional PUT can replace a committed object, breaking every reference-only backup simultaneously. Require an independently enforced create-only write path or a separately protected recoverable copy with explicit erasure handling. Verify that a second unconditional write cannot destroy the original recoverable bytes.
-
-6. [P1] Restore and deduplication confuse existence with integrity.
-Design lines 149–150, 229, 250–251, 267, 347.
-HEAD can succeed for same-length damaged ciphertext or an object encrypted with a different key. Reusing it can discard the operator's good replacement upload. Separate confirmed absence, verification pending, authenticated corruption and temporary unavailability. Authenticate and hash the payload before declaring integrity or accepting unverified reuse. Allow business restore to finish with visible pending verification and resumable checks. Test wrong-key and same-length corruption plus 403, timeout, throttling and service outages without mass missing-file updates.
-
-7. [P1] Define the durable encryption format before implementing independent readers and writers.
-Design lines 102–114, 231, 250–251, 267, 272, 331.
-A digest alone does not tell a reader how to locate and authenticate a range or recover the winning envelope after concurrent conditional uploads. Specify durable key creation before first publication, key version recovery, versioned framing, nonce handling across retries, authenticated chunk order and total length, and handling of a conditional-write loser. Require round-trip fixtures for partial final chunks, cross-chunk ranges, interrupted publish and a fresh-container restore using only the retained point and authorized key service.
-
-Rollout and capacity
-
-8. [P1] Gate reference-only backups on complete R2 coverage.
-Design lines 140–146, 271–273, 330–334.
-Enabling the new backup format on a hosted workspace with local managed files would omit their bytes without a recoverable R2 object. Restrict initial activation to fresh or verified R2-only workspaces. Keep existing local backup protection until a separately approved cutover. Test refusal with a single local-only attachment and verify that the last usable backup remains available.
-
-9. [P1] The proposed 100 MB upload fails before reaching the verifier.
-Design lines 198, 331, 342. hosted_access/api/request_body.py:12, hosted_access/application/configuration.py:14 and files/application/errors.py:8.
-Hosted request admission caps bodies at 50 MiB plus 64 KiB and file validation caps content at 50 MiB. Define a hosted upload-specific whole-request budget including multipart overhead, align ingress and application limits, and preserve local and unrelated request limits. Exercise exact-limit and one-byte-over uploads through the deployed ingress.
-
-10. [P1] Flat disk ceilings leave no guaranteed recovery headroom.
-Design lines 187–199.
-A 300 MiB live database and a similarly sized prior-N copy exceed 512 MiB before WAL growth. Four 100 MB uploads also leave less than 140 MB of scratch for snapshots and staging. Define admission reservations for overlapping operations, account for duplicate spooling, and serialize work when necessary. Preflight restore before displacing live data. Qualify backup, restore and rollback under peak upload load.
-
-11. [P2] Retiring the quota needs a replacement hosted policy contract.
-Design lines 187–191, 333. hosted_access/application/source_contracts.py:39, hosted_access/infrastructure/schema_store.py:31 and hosted_access/infrastructure/source_lifecycle.py:46.
-The source contract and persisted policy require exactly 50,000,000 usable bytes. Hiding the meter leaves that value active, while omitting it breaks validation. Specify one consistent representation for a workspace without a logical quota across provisioning, storage, admission and recovery. Verify a workspace above 50 MB can restart, write and restore while physical safety limits remain effective.
-
-File portability and retry
-
-12. [P2] A portable export needs locally resolvable metadata.
-Design lines 152, 271–273, 332, 346. files/infrastructure/schema_validation.py:137–139, 248.
-Embedding plaintext bytes leaves the snapshot pointing at R2 unless export also rewrites its locations. Build a detached export snapshot, join file_records for digest and size, materialize verified managed/<sha256> files and replace remote locators with local ones. Fail explicitly on unavailable required content. Test offline restore without proxy or KMS and verify the hosted source remains unchanged.
-
-13. [P2] A committed retry can return a provider outage instead of its receipt.
-Design lines 231–238, 267, 344.
-Following the stated publish-first order, a lost-response retry can reach HEAD or PUT while R2 is down before discovering the committed operation. After authorization and local fingerprint validation, check the operation before remote I/O, then recheck in the commit transaction to handle races. Test an identical replay and a changed payload with the proxy offline, expecting the original receipt and a conflict respectively.
+https://developers.cloudflare.com/r2/api/s3/api/
