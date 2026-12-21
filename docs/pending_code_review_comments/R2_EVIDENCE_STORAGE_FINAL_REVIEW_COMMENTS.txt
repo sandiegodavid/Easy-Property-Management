@@ -1,0 +1,17 @@
+Reviewed the full doc. Overall: this is a strong design. That said, I found issues worth fixing before approval, roughly in severity order:
+
+1.  The Worker write token isn't bound to an operator. Section 2.1 binds it to deployment_id + scope only, and the Worker validates key format. So a compromised epm-blob-proxy can create-only-write into any operator's prefix — it can't overwrite or read plaintext, but it can plant garbage blobs under another operator's digests, and worse, pre-plant a corrupt object at a digest that operator will later upload, turning their legitimate upload into a permanent file_integrity_failed (the 412-loser path verifies the winner and fails closed). That's a cross-tenant denial-of-service the design claims to prevent. Fix: bind operator_id into the token, or have the issuer mint per-operator tokens.
+
+2.  Similar over-breadth in read/GC credentials. Proxy read creds and GC delete creds are scoped to deployments/<id>/operators/ — all operators. A compromised GC can delete every operator's evidence; the fencing is in GC's own logic, not the credential. The doc's blast-radius claims ("cannot list operators") sit awkwardly next to a ListObjectsV2 credential covering all operators. Per-operator-prefix temp creds are supported by R2; the design should either use them or explicitly accept the wider blast radius.
+
+3.  The multipart Worker path is underspecified at the credential seam. The Workers binding put() supports onlyIf, but multipart complete() via binding has no documented conditional option — the doc says the Worker "signs and issues R2 S3 CompleteMultipartUpload," which means the Worker holds S3 credentials for the bucket. That credential's scope is never stated, and it's a new high-value secret in Cloudflare. Needs one paragraph: what credential, what scope, why it can't be abused to overwrite (it could, if leaked — the create-only property then rests on Worker code + secret custody, not R2).
+
+4. Scope is doing a lot at once. R2 migration + quota retirement + unit-tier groundwork + 100 MB video + file-type allowlist + exact 720-hour metering with crash-gap latching. The metering section in particular (minute-exact rolling windows, hysteresis, coverage gaps) is billing-grade precision for what are only ops alerts — that's real implementation and test burden for a fair-use warning. I'd cut metering to daily rollups with approximate windows, and consider whether 100 MB video and the allowlist belong in this slice or the next.
+
+5. Smaller items:
+   
+   - KEK unwrap: "only the Operator container's UID can ask the proxy to unwrap" — but the proxy itself holds KMS access, so a compromised proxy can unwrap any workspace KEK and, with its read creds, decrypt everything. The doc acknowledges root/GCP-admin risk but not proxy-compromise equivalence. Worth one honest sentence, since Decision 2's blast-radius section claims ciphertext-only exposure.
+   - Dedup reuse check compares etag/header_mac — etag of a multipart object isn't a content hash; fine as a change detector, but say so.
+   - Cost model is unusually rigorous; the one assumption I'd flag is 2 GB/day upload rate limit vs. Heavy Media cohort at ~1 GB/month — the limit binds only abusers, which is the intent, but then the 100/500 GB alerts are doing the real work. Consistent, just worth stating.
+
+None of these invalidate the architecture. Items 1–3 are credential-scoping fixes,
