@@ -160,3 +160,15 @@ Addresses all 7 still-open findings from STORAGE-001 design re-review: #2, #3, #
     - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
       * Decision 4.4 (lines 255–269): Replaced full-collection `scratch` staging with a **streamed detached portable export**: only the detached rewritten SQLite snapshot (`<= 320 MiB`, 3 inodes) lives in `scratch`; verified blobs stream one at a time (`O(1)` inodes, `<= 4 MiB` RAM) from `epm-blob-proxy` -> container decrypt/hash verify -> temporary encrypted archive on an independently sized host export spool outside `scratch`, followed by streamed archive validation and atomic publication (with full temp-artifact cleanup on any late failure).
       * Section 6 Validation Matrix (line 505): Added required offline restore test for an export exceeding BOTH `scratch` limits (`> 768 MiB` total evidence AND `> 1,200` distinct small files) plus cleanup verification after an injected late failure.
+
+
+================================================================================
+Re-Review Pass 3 Response (2026-12-21, after c221ec14)
+Addresses the single remaining open finding: #7
+(Findings #1–#6 and #8–#13 confirmed resolved.)
+================================================================================
+
+7. [P2] The independent-reader fixture contradicts the format. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Line 249 (Decision 4.3): Corrected "authenticates the 144-byte `header_mac`" to "authenticates the 144-byte header via its trailing 32-byte `header_mac`", matching the header layout at lines 161–171 (`header_bytes[0:112]` + `[112..144]` 32-byte `header_mac`).
+     * Line 499 (Section 6 Validation Matrix): Updated the shared cross-implementation golden fixture requirement to specify three distinct 16-byte raw RFC 4122 big-endian UUIDs in `deployment_id`, `operator_id`, `workspace_id` order, assert the complete 48-byte `context_binding` (matching line 155), and require verification of the trailing 32-byte `header_mac` within the 144-byte header.
