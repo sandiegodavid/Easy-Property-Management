@@ -141,6 +141,10 @@ With reference-only nightly backups, every retained backup point depends on comm
    - *Why rejected:* Violates the requirement not to duplicate every blob across backups and doubles R2 storage cost.
 3. **Temporary prefix-scoped credentials or long-lived R2 tokens mounted inside containers:**
    - *Why rejected:* Violates the zero-credentials-in-container invariant, requires opening container outbound internet egress to R2, and bypasses centralized host rate limiting and reservation fencing.
+4. **One `epm-blob-proxy` daemon per operator (instead of one shared host proxy):**
+   - *Why rejected:* Running ~100 separate host proxy daemons adds systemd, memory, and Cloud KMS connection overhead disproportionate to Pilot 0 / 100-op scale, while host root / GCP IAM already holds equivalent host access. Per-operator temp credentials still isolate single-credential leaks, path bugs, and future multi-host boundaries cleanly.
+5. **Conditional multipart uploads (`CompleteMultipartUpload`) inside the Worker for `> 50 MiB` files:**
+   - *Why rejected for `STORAGE-001`:* Cloudflare Workers' native R2 binding (`R2MultipartUpload.complete()`) does not accept conditional `onlyIf`, so conditional multipart would require placing a bucket-wide R2 S3 API secret in Cloudflare Worker Secrets plus a 4-route multipart state machine (`create`/`uploadPart`/`abort`/`complete`). Because the max `100,000,000`-byte encrypted video (`95.37 MiB`) fits inside Workers' `100 MiB` single-request body limit, single-shot native `put(onlyIf)` eliminates both the S3 secret and multipart complexity until file caps ever exceed `100 MiB`.
 
 ---
 
@@ -164,6 +168,7 @@ To guarantee that independent readers, HTTP `Range` requests, concurrent conditi
    - Before any R2 blob may be published for a workspace (during provisioning or R2 enablement), the operator runtime generates a 256-bit CSPRNG `evidence_kek`, wraps it via Cloud KMS (`operator-workspace-kek`), and **durably commits** a row in `recovery.sqlite` → `evidence_keys` (`kek_id` UUID, `kms_key_ref`, `kms_key_version_uri`, `wrapped_kek_ciphertext`, `created_at`, `state IN ('active', 'retired')`) **before** any upload proceeds.
    - All `evidence_keys` rows (active and retired) are embedded inside every hosted backup manifest header so a fresh container restore can unwrap any historical `kek_id` via Cloud KMS without external state. Key rotation adds a new `active` `kek_id` row without deleting prior wrapped KEKs (until true erasure).
 2. **Self-describing fixed-header binary envelope (`144-byte` header + fixed-stride authenticated chunks):**
+   - **Format rationale:** `1 MiB` fixed chunks give `O(1)` HTTP `Range` scrubbing for audio/video while bounding streaming RAM to `<= 4 MiB` per transfer and adding only `16 B / MiB` (`0.0015%`) tag overhead; raw 16-byte RFC 4122 UUIDs eliminate string-casing/delimiter ambiguity across independent readers; per-publication CSPRNG `envelope_salt` guarantees fresh derived DEKs/nonces across retries and concurrent `412` races with zero AES-GCM nonce-reuse risk.
    - **Canonical binary encoding (frozen byte representations for independent readers and writers):**
      - **`context_binding` (`48 bytes`, exact, fixed-width):** `UUID(deployment_id).bytes [16 B, RFC 4122 big-endian] || UUID(operator_id).bytes [16 B, RFC 4122 big-endian] || UUID(workspace_id).bytes [16 B, RFC 4122 big-endian]`. All three identifiers are canonical UUIDs encoded strictly as raw 16-byte network-order values (never UTF-8 text), eliminating casing and delimiter ambiguity.
      - **`kek_id` (`16 bytes`):** `UUID(kek_id).bytes` (raw RFC 4122 big-endian UUID).
@@ -320,8 +325,10 @@ Portable exports must produce a self-contained, locally restorable archive with 
     5. **Purge host storage:** Delete host `workspace` (including all `prior-N` incarnations), `control` (including `recovery.sqlite` / `evidence_keys` wrapped KEKs and `evidence-refs.json`), and `scratch` trees.
     6. **Post-delete verification:** Perform a fresh paginated `ListObjectsV2` on BOTH exact deployment-scoped prefixes (and verify local host trees are absent) and assert **0 remaining objects** before issuing any receipt.
     7. **Record tamper-evident erasure receipt:** Persist `cleanup_verified_at` / `erasure_verified_at` (with verified prefix names and `0` object counts, zero PII or file contents) in `host-inventory` and `admin_audit`.
-- **Bucket Lock tradeoff (explicitly decided):**
-  - **No hard Compliance-mode R2 Bucket Lock (WORM).** Compliance-mode locks prevent honoring immediate operator erasure requests. Instead, hot-path immutability is independently enforced by the **Create-Only Worker** + **read-only proxy R2 credentials** (`epm-r2-cred-issuer`), while deletion is restricted exclusively to the privileged fenced GC and erasure runners.
+- **Bucket Lock & GC/lifecycle tradeoffs (explicitly decided):**
+  - **No hard Compliance-mode R2 Bucket Lock (WORM):** Compliance-mode locks prevent honoring immediate operator erasure requests. Instead, hot-path immutability is independently enforced by the **Create-Only Worker** + **read-only proxy R2 credentials** (`epm-r2-cred-issuer`), while deletion is restricted exclusively to the privileged fenced GC and erasure runners.
+  - **Why durable two-phase `committing` leases instead of in-memory locks or pure wall-clock TTL leases:** In-memory proxy locks are lost across `epm-blob-proxy` restarts, and pure wall-clock leases leave a TOCTOU window if an Operator container pauses (CPU/GC stall) between uploading to R2 and committing SQLite — allowing GC to delete the object just before SQLite commits an `available` row pointing at it.
+  - **Why unsubscribe never deletes blobs:** Prevents irreversible accidental evidence loss on billing lapse, pause, or plan downgrade; physical + cryptographic erasure is reserved strictly for explicit operator data-cleanup requests or explicit Day-7+ workspace retirement.
 
 ---
 
@@ -342,7 +349,7 @@ Currently, `hosted_access/application/source_contracts.py:39` (`AdmittedFreePoli
 
 #### 6.2 Internal SQLite-Only `ext4 prjquota` Ceilings, Reservations & Recovery Headroom
 
-To guarantee that a large active SQLite DB + its 7-day `prior-N` copy + WAL growth never exhaust `workspace`, and that concurrent 100 MB video uploads never starve backup/restore staging in `scratch`:
+Moving evidence blobs to R2 retires `ext4 prjquota` as a customer-facing storage tier meter, but **`ext4 prjquota` is intentionally retained as a kernel-enforced host-disk safety fence** so runaway SQLite/WAL growth or concurrent upload staging in one workspace can never exhaust shared GCE host disk for neighboring operators. To guarantee that a large active SQLite DB + its 7-day `prior-N` copy + WAL growth never exhaust `workspace`, and that concurrent 100 MB video uploads never starve backup/restore staging in `scratch`:
 
 - **Single-copy upload streaming:** Eliminate redundant on-disk upload spooling (`bounded_body()` + Starlette `UploadFile` + router temp file) so an in-flight upload holds **at most 1× payload size on disk in `scratch`** (plus `<= 4 MiB` in-memory crypto chunk buffers).
 - **Right-sized flat `ext4 prjquota` profile (`r2-sqlite-v1`) with phase-separated incremental headroom reserves:**
@@ -398,6 +405,9 @@ To guarantee that a large active SQLite DB + its 7-day `prior-N` copy + WAL grow
 - **Settings & Admin reporting:**
   - **Operator Settings:** Displays plan status (`Free pilot`), approved Pilot 0 disclosure + fair-use notice, backup protection freshness, and restore/export controls — **no** `50 MB` storage quota bar.
   - **Admin portal:** Displays internal SQLite bytes + R2 deduplicated blob bytes/object count + per-operator and account-level alert badges.
+- **Metering alternatives considered and rejected:**
+  - *Minute-exact 720-hour sliding-window delta ledgers with crash-gap latching:* Rejected as billing-grade engineering overhead disproportionate to internal ops fair-use warnings (`250 GiB` / `1,000 GiB`); 30-day UTC daily rollups keep the high-value 4-leg outbound-vs-inbound separation (so `$0` R2 restore scans never trigger outbound alerts) at a fraction of the implementation and test surface.
+  - *Relying solely on a GCP Cloud Billing Budget set to the full `$250`/`$300` envelope (or net-of-credits spend):* Rejected because Google Cloud Budgets cannot see separately billed Cloudflare charges (`Workers` + `R2`) and credits can mask true run-rate overrun; reserving Cloudflare spend in the gross GCP sub-budget plus evaluating combined gross spend in Admin closes both blind spots.
 
 ---
 
@@ -408,7 +418,7 @@ To guarantee that a large active SQLite DB + its 7-day `prior-N` copy + WAL grow
   - Downloads/previews return **`503 Service Unavailable`** (`code: "file_provider_unavailable"`) with an inline **"Evidence temporarily unavailable — retry later"** notice (never triggering the workspace gate, never showing an empty list, and **never mutating `storage_state` to `missing`**).
 - **Pre-I/O idempotency & retry order (`file_command_operations`):**
   1. Authenticate caller, enforce rate limits & upload scratch reservation, validate owning record via `FileLinkPolicyRegistry`, stream-validate (MIME/magic bytes/OOXML/category cap), and compute plaintext SHA-256 + canonical `request_fingerprint` locally.
-  2. **Pre-I/O receipt check (BEFORE any `epm-blob-proxy`, Worker, R2, or KMS call):** Query `file_command_operations` by `idempotency_key`:
+  2. **Pre-I/O receipt check (BEFORE any `epm-blob-proxy`, Worker, R2, or KMS call):** Query `file_command_operations` by `idempotency_key` *(checked before external I/O so retries return the original committed receipt and payload mismatches return `409` even during a complete R2/`epm-blob-proxy`/KMS outage, rather than falsely failing with `503`)*:
      - Exact `request_fingerprint` match → **immediately return the original stored receipt** (succeeds even while R2/`epm-blob-proxy`/KMS is completely offline).
      - Different `request_fingerprint` → **immediately fail closed with `409 file_command_conflict`** (even while R2 is offline).
   3. Only if no committed receipt exists: acquire a durable `active` per-`(operator_id, content_sha256)` reservation lease from `epm-blob-proxy`, perform encrypted create-only upload (or cryptographically verified full-object reuse on existing blob / `412`), then open the SQLite `IMMEDIATE` transaction.
@@ -488,6 +498,9 @@ Currently `hosted_access/api/request_body.py:12` caps `MAX_BODY_BYTES = 50 MiB +
   - **MIME/content mismatch:** Any upload whose declared extension/MIME category disagrees with detected magic bytes fails closed (`422 file_type_mismatch`).
 - **Oversized uploads:** Hard byte counter aborts immediately upon exceeding the detected category limit with `413 Payload Too Large` and structured `code: "file_too_large"` naming the category limit.
 - **Malware / AV scanning:** Explicitly deferred from initial `STORAGE-001` rollout (operator-only uploads); required gate before opening untrusted tenant uploads in `PORTAL-001`.
+- **Scope rationale (why allowlist & 100 MB video stay in `STORAGE-001`):**
+  - *Why the allowlist is not deferred:* Retiring the `50 MB` workspace storage quota (`unmetered_fair_use`) without blocking raw archives (`.zip`/`.7z`), executables, and active web content (`.svg`/`.html`) would create an immediate abuse and security gap upon cutover.
+  - *Why `100 MB` video is included now:* Single-shot native Workers R2 binding `put()` handles max `95.37 MiB` encrypted video cleanly without multipart complexity, and aligning `MAX_FILE_BYTES`, single-copy upload streaming, and `scratch` sizing once avoids revisiting the upload pipeline twice.
 
 ---
 
