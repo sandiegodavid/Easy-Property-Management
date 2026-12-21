@@ -1,40 +1,31 @@
-STORAGE-001 cost model and monitoring review | 2026-12-21 | ecf9a3f6
+STORAGE-001 cost model and monitoring re-review | 2026-12-21 | a9e97ee0
 References are to docs/hosting/design/mvp/r2-evidence-storage.md.
-Previous findings 1–7 are tracked below. Findings 8–13 cover the revised design.
+Scope covers the seven previously open findings. Design and arithmetic review only.
 
-Decision 6.3 — Transfer measurement and alerts
+Decision 6.3 — Account forecast and rolling telemetry
 
-8. [P1] open — Meter outgoing traffic at the boundaries that incur charges.
-Lines 249–250, 267, 362–369, 409, 533.
-A proxy GET during restore verification transfers data into GCE without a browser download. Conversely, a cached response can leave GCE without a proxy GET. The proposed counters can trigger a throttle during recovery and miss repeated streaming. Count outgoing Worker upload attempts, bytes actually served to the tunnel (including ranges, cached responses and partial transfers), and backup sends separately. Keep internal reads separate. Reconcile estimates against billed network usage. Test a full verification scan with no browser traffic and repeated cached downloads.
+10. [P2] still open — The forecast can miss a launch budget overrun.
+Lines 382–384, 549, 589–592. docs/hosting/qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md:6, 20–28, 34.
+The forecast always subtracts the Standard 200 GiB allowance even though Premium is the default. For heavy media that yields $55.38 in egress instead of $102.18. It also compares selected storage costs with the whole launch budget, omitting compute, logging and other baseline costs. Project each active tier separately using account-wide usage. Combine projected storage spend with the remaining non-overlapping baseline costs before evaluating thresholds. Test $210 projected storage plus $50 other spend against the $250 budget. It must trigger the overrun alert even when every operator is below the individual warning.
 
-9. [P2] open — Define how rolling alerts survive restarts and expire.
-Lines 362–372, 584.
-Only 24-hour counters are specified. Summing overlapping periodic samples double-counts traffic. Persist timestamped usage deltas or non-overlapping buckets keyed by operator and transfer leg. Define sample cadence, replay deduplication, missing-data handling and alert clearing. Test both thresholds, a host restart, duplicate delivery and traffic aging out of the window.
+9. [P2] still open — Hourly boundaries and crash recovery leave gaps in rolling totals.
+Lines 370–374, 379–381.
+At an hour boundary the inclusive interval [now - 720h, now] matches 721 hourly bucket starts. A hard restart before the next 60-second flush also loses unpersisted bytes without triggering the 15-minute stale alarm. Use the last 720 completed buckets [hour_start - 720h, hour_start), or explicitly define the current partial hour. Persist replayable deltas before acknowledgement or flag gaps and prevent automatic alert clearing until coverage recovers. Test both endpoint buckets and a forced restart immediately before flush.
 
-10. [P2] open — Add account-level budget monitoring alongside operator alerts.
-Lines 367–372, 522, 555–557.
-The heavy cohort generates 851.76 GiB per month, about 8.52 GiB per operator. No operator approaches the 250 GiB warning even as Standard egress reaches $55.40. Add a billing-month account forecast including backups and other consumers of the shared allowance. Alert ops on projected budget overrun independently of rolling fair-use checks. Test aggregate overrun with every operator below threshold.
+Section 7.2 — Workload accounting
 
-Section 7 — Usage and pricing
+11. [P2] still open — Class B estimates cannot be reproduced from the workload.
+Lines 553–566, 569–572. Downgraded from P1 because the upload volumes and Worker request counts now agree.
+The typical operator has 250 downloads and 50.5 uploads. Assuming one GET for the header and one for content per download plus the documented 5% dedup HEADs gives 502.525 Class B operations. A HEAD on every upload instead gives 550.5, matching the displayed 551 after rounding. State which uploads actually issue HEAD, how many GETs a download generates and how cache hits, ranges and dedup checks affect counts. Recompute the per-operator and cohort figures from those assumptions before rounding.
 
-11. [P1] open — Derive request counts and traffic from one workload.
-Lines 118–119, 539–545, 555–559.
-The heavy cohort implies 12,500 multipart videos. At the example 100 MB each these uploads alone total 1,250 GB, more than twice the 600 GB combined evidence traffic budget. Even at the 50 MiB multipart boundary they total about 655 GB before other uploads or downloads. The typical cohort's 1,250 example videos alone total 125 GB against 120 GB. Specify successful uploads by size band, deduplication and retry rates, downloads and parts per upload. Derive Worker calls, R2 operations, CPU and egress from those same inputs. Recalculate costs before using these totals for budgeting.
+Resolved in a9e97ee0 — 2026-12-21
 
-12. [P2] open — Apply the Premium volume bands to the repeated-download case.
-Lines 533, 580–584.
-The $558.79 figure extends the first-band rate beyond 1,024 GiB. With only the first free GiB consumed, the 4,656.61 GiB scenario costs approximately $522.46 (1,023 GiB at $0.12 and the balance at $0.11). Calculate the difference between bills before and after the traffic for the specified prior usage. [1]
+8. [P1] resolved — Lines 362–369. The three outgoing legs are metered separately from internal reads, including cached and partial responses.
+12. [P2] resolved — Lines 609–615. Premium pricing applies successive bands to both prior-usage cases. [1]
+4. [P2] resolved — Lines 548, 587, 600–605. Disk allocation uses GiB and separates amortized capacity from the discrete expansion step. [5]
+13. [P2] resolved — Lines 576–582, 602–604. Storage rounds up once per account scenario before calculating billable units. [2]
 
-4. [P2] still open — Correct the disk unit in the new marginal calculation.
-Lines 339–342, 532, 554, 569–574.
-The revised model separates average and marginal costs, but charges $0.10 per decimal GB for a GiB-priced disk. At 730 hours, 2.3125 GiB costs about $0.2313 in amortized provisioned capacity. Use GiB for disk sizes and recalculate the amortized rows. Keep the actual 50-to-300 GiB expansion as a separate $25 step. [5]
-
-13. [P2] open — Apply R2 billing-unit rounding consistently.
-Lines 520–522, 547–549, 558–562, 569–571.
-Cloudflare rounds fractional GB-months up. With the stated steady-state Pilot usage, 11.47 GB-months less 10 free leaves two billed units, or $0.037 forward ($0.04 displayed). Apply rounding once to each account scenario before computing deltas. For example, adding operator 11 increases 11.47 to about 12.61 GB-months, crossing another whole billing unit. Label averages separately if using smoothed estimates. [2]
-
-Resolved findings — 2026-12-21
+Previously resolved in ecf9a3f6 — 2026-12-21 (line references at that revision)
 
 1. [P1] resolved — Lines 519–522, 555–557. Decimal traffic converts to GiB before pricing.
 2. [P1] resolved — Lines 537, 547, 555–563. Nightly transfers and retained backup storage share account allowances.
