@@ -1,20 +1,13 @@
-Commit 5ded536a | 2026-12-21
+Commit 5ded536a | Re-reviewed at 1ca92dfb on 2026-12-21
 All line references are to docs/hosting/design/mvp/r2-evidence-storage.md.
+Design review only. No runtime qualification performed.
 
-Standards
+Standards — resolved 2026-12-21
 
-1. [P2] Account budget alerts — Include separately billed services.
-Lines 388–393, 531, 550–552.
-A Google Cloud budget cannot account for separately billed Cloudflare services. With $280 in Google charges plus $19.68 R2 and $5 Workers, the growth cohort exceeds $300 while the native budget remains below 100%. Reserve the non-Google spend when setting Google thresholds or evaluate a combined amount for the Admin badge and alert. Configure gross spend before credits. Test the $304.68 case.
-https://docs.cloud.google.com/billing/docs/how-to/budgets
+1. [P2] resolved — Lines 393–396, 538. The GCP sub-budget reserves Cloudflare spending. The combined Admin check includes both providers before credits and tests the $304.68 overrun against the $300 budget.
 
-2. [P3] Worker usage — Correct the summary percentage.
-Lines 552, 587–588.
-102,200 CPU-ms divided by 30 million is 0.341%, above the stated 0.3% ceiling. Report request and CPU percentages separately or use a common bound of 0.35%.
+2. [P3] resolved — Lines 594–595. The separate CPU estimate of 0.341% fits the revised 0.35% bound. The request estimate fits its 0.21% bound.
 
-Spec
+Spec — resolved 2026-12-21
 
-3. [P1] Create-only writes — Translate a failed conditional put into HTTP 412.
-Lines 120–122, 190–192, 441.
-The native Worker R2 binding resolves put() with null when the condition fails. It does not return an HTTP 412 response. If the Worker treats promise fulfillment as success, the losing upload can commit a pointer to an existing object without verifying it. Require an explicit null-to-412 mapping, return success only for an R2Object and handle provider exceptions separately. Test an existing invalid object and verify that the proxy receives 412, verification fails and no metadata commits.
-https://developers.cloudflare.com/r2/api/workers/workers-api-reference/
+3. [P1] resolved — Lines 124–126, 532. The Worker maps a successful object to 201, null to 412 and provider exceptions to 503. The validation matrix requires a corrupt existing object to fail verification without committing metadata.
