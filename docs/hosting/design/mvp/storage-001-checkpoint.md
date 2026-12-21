@@ -9,7 +9,7 @@
 | Slice | Status | Summary |
 | --- | --- | --- |
 | **`STORAGE-001.1`** | **Implemented & locally verified** *(live GCP disposable-bucket run pending deployment of Worker + parent R2 secret)* | `epm-r2-cred-issuer.service`, Cloudflare Create-Only Evidence Worker (`onlyIf: { etagDoesNotMatch: "*" }`, zero S3 secrets), `epm-blob-proxy.service` (`SO_PEERCRED` prefix confinement, durable two-phase `blob-reservations.sqlite`, Cloud KMS wrap/unwrap, reloadable rate limits, 4-leg UTC daily-rollup `transfer-metrics.sqlite`), hardened systemd unit renderers, local-test harness, and live disposable-bucket qualification script. |
-| **`STORAGE-001.2`** | Planned | Container-side `epm-evidence-cse-v1` store, `evidence_keys`, single-copy `scratch` streaming, aligned `100 MB + 256 KiB` upload budget, magic-byte/OOXML verifier, pre-I/O + in-TX idempotency, schema & `workspace_audit` updates. |
+| **`STORAGE-001.2`** | **Implemented & locally verified** | Container-side `epm-evidence-cse-v1` chunked `AES-256-GCM` crypto, durable `evidence_keys` in `recovery.sqlite` + 30-min KEK cache, `R2ProxyContentStore` (two-phase in-TX lease fence, verified dedup, `412` full-decrypt recovery, `O(1)` `Range`), magic-byte/OOXML upload verifier + category caps, `512 MiB` `UploadScratchPool` + single-copy staging, aligned `100 MB + 256 KiB` hosted upload budget + 30s idle / 300s total timeout, `file_content_locations` `'r2'` schema, `workspace_audit` R2 reporting, and `docs/database/` updates. |
 | **`STORAGE-001.3`** | Planned | Complete-R2 backup gate, reference-only backups + signed `evidence-refs.json`, 4-state restore verification, detached portable export. |
 | **`STORAGE-001.4`** | Planned | Fenced `epm-evidence-gc`, verified deployment-scoped erasure, `AdmittedWorkspacePolicy` (`unmetered_fair_use`), flat `r2-sqlite-v1` `ext4 prjquota` qualification, internal ops alerts. |
 | **`STORAGE-001.5`** | Planned | Operator/Admin UI updates, Pilot 0 disclosure & fair-use notice, SPA preview cache, live qualification. |
@@ -28,8 +28,20 @@
 - **Live disposable-bucket permission qualification script:** `application/deploy/hosted-mvp/gcp/qualify_storage_001_1_live.py`
 - **Focused unit & integration tests:** `application/apps/server/app/modules/host_agent/tests/test_blob_storage_001_1.py`
 
+## `STORAGE-001.2` Deliverables
+
+- **Chunked CSE crypto (`epm-evidence-cse-v1`):** `application/apps/server/app/modules/files/infrastructure/cse_crypto.py`
+- **Durable `evidence_keys` store + 30-min KEK cache:** `application/apps/server/app/modules/files/infrastructure/evidence_keys.py` and `application/database/recovery-migrations/versions/recovery_0001_initial.py`
+- **Hosted R2 `FileContentStore`:** `application/apps/server/app/modules/files/infrastructure/r2_content_store.py`
+- **Upload verifier (allowlist, magic bytes, OOXML zip-bomb defense, category limits):** `application/apps/server/app/modules/files/application/upload_verifier.py`
+- **Single-copy `scratch` streaming & `512 MiB` upload reservation pool:** `application/apps/server/app/modules/files/infrastructure/upload_scratch.py`
+- **Aligned `100 MB + 256 KiB` upload budgets & `no-store` serving:** `application/apps/server/app/modules/hosted_access/api/request_body.py`, `managed_business.py`, `configuration.py`, `files/api/router.py`, `files/application/service.py`, `inspections/api/router.py`, `inspections/application/service.py`
+- **Schema, `workspace_audit` & DB dictionaries:** `application/database/sqlite-migrations/versions/0001_initial_schema.py`, `files/infrastructure/sqlalchemy_models.py`, `sqlite_repository.py`, `schema_validation.py`, `app/workspace_audit.py`, `docs/database/operator-business/files-intake-ai-and-platform.md`, `docs/database/operator-recovery.md`, `docs/database/overview.md`, `docs/database/schema-resources.md`
+- **Focused tests:** `application/apps/server/app/modules/files/tests/test_storage_001_2.py`
+
 ## Verification Evidence (2026-12-21)
 
+- `pytest apps/server/app/modules/files/tests/ apps/server/app/platform/tests/test_workspace_audit.py -q` → **54 passed** (`42` files module tests incl. `STORAGE-001.2` + `12` workspace audit tests)
 - `pytest apps/server/app/modules/host_agent/tests/test_blob_storage_001_1.py apps/server/app/modules/host_agent/tests/test_host_services.py -q` → **20 passed** (includes regression coverage for all 5 findings in [STORAGE-001.1_fcb91af8_REVIEW_COMMENTS.txt](../../../pending_code_review_comments/STORAGE-001.1_fcb91af8_REVIEW_COMMENTS.txt); see [STORAGE-001.1_fcb91af8_REVIEW_RESPONSE.txt](../../../pending_code_review_comments/STORAGE-001.1_fcb91af8_REVIEW_RESPONSE.txt))
 - `node --test deploy/hosted-mvp/cloudflare/evidence-worker/test/worker.test.mjs` → **4/4 passed**
 - `ruff check` and `ruff format --check` on all new/modified Python files → **All checks passed / already formatted**

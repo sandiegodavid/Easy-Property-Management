@@ -213,9 +213,9 @@ and duplicate-key-free JSON validation.
 
 [Resources](../../application/database/recovery-migrations/) · [Dictionary](operator-recovery.md)
 
-`recovery_0001_initial` (implemented in H05.1) contains six initially empty tables in
+`recovery_0001_initial` (implemented in H05.1, extended in STORAGE-001.2) contains seven initially empty tables in
 the `recovery_` revision namespace: `recovery_meta`, `recovery_operations`,
-`recovery_points`, `backup_state`, `restore_operations` and `recovery_audit`. The owning
+`recovery_points`, `backup_state`, `restore_operations`, `recovery_audit` and `evidence_keys`. The owning
 revision and [shared column helper](../../application/database/hosted_ddl.py) define all
 DDL separately from business and hosted-access data. Schema creation seeds no workspace
 binding, encryption key reference, recovery points or operations. Triggers enforce

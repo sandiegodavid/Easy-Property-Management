@@ -55,8 +55,9 @@ class FileMetadataResponse(BaseModel):
     mediaType: str
     sizeBytes: StrictInt = Field(ge=0)
     contentSha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    storageProvider: Literal["local"]
+    storageProvider: Literal["local", "r2"]
     storageState: Literal["available", "missing", "quarantined"]
+    integrityCheckState: Literal["verified", "verification_pending"] = "verified"
     verifiedAt: AwareDatetime
     createdAt: AwareDatetime
     links: list[FileLinkResponse]
@@ -83,7 +84,7 @@ class FileConflictResponse(BaseModel):
 class CleanupAttentionResponse(BaseModel):
     # Local publications use a content digest.
     publicationId: str = Field(min_length=1, max_length=200)
-    provider: Literal["local"]
+    provider: Literal["local", "r2"]
     openedAt: AwareDatetime
 
 
@@ -103,8 +104,15 @@ def _file_http_error(error: FileError) -> HTTPException:
         "file_command_conflict": 409,
         "file_revision_conflict": 409,
         "file_too_large": 413,
+        "file_type_not_allowed": 415,
+        "file_type_mismatch": 422,
+        "file_rate_limited": 429,
     }
     detail: dict[str, object] = {"code": error.code, "message": str(error)}
+    headers: dict[str, str] | None = None
+    retry_after = getattr(error, "retry_after_seconds", None)
+    if retry_after is not None:
+        headers = {"Retry-After": str(int(retry_after))}
     if isinstance(error, FileRevisionConflict):
         detail["current"] = error.current
     if isinstance(error, PublicationCleanupIncomplete):
@@ -113,7 +121,9 @@ def _file_http_error(error: FileError) -> HTTPException:
         # needs repair after the owning transaction has released its lock.
         detail["repairRequired"] = True
         detail["attentionRecorded"] = error.attention_recording_failure is None
-    return HTTPException(status_code=status_by_code.get(error.code, 400), detail=detail)
+    return HTTPException(
+        status_code=status_by_code.get(error.code, 400), detail=detail, headers=headers
+    )
 
 
 def build_router(
@@ -162,7 +172,11 @@ def _register_upload(router, service, require_ready):
                     size += len(chunk)
                     if size > MAX_FILE_BYTES:
                         raise HTTPException(
-                            status_code=413, detail="File exceeds the 50 MiB local upload limit."
+                            status_code=413,
+                            detail={
+                                "code": "file_too_large",
+                                "message": "File exceeds the 100 MB upload limit.",
+                            },
                         )
                     staged.write(chunk)
             result = service.upload(
@@ -270,7 +284,10 @@ def _register_content(router, service, require_ready):
                 path,
                 media_type=item.media_type,
                 filename=item.original_name,
-                headers={"X-Content-Type-Options": "nosniff"},
+                headers={
+                    "X-Content-Type-Options": "nosniff",
+                    "Cache-Control": "no-store",
+                },
             )
         except FileError as error:
             raise _file_http_error(error) from error

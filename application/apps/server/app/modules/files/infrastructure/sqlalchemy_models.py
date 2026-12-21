@@ -54,12 +54,25 @@ class FileContentLocationModel(LocalBase):
     storage_provider: Mapped[str] = mapped_column(String, nullable=False)
     storage_state: Mapped[str] = mapped_column(String, nullable=False)
     local_relative_path: Mapped[str | None] = mapped_column(String)
+    r2_object_key: Mapped[str | None] = mapped_column(String)
+    encryption_format: Mapped[str | None] = mapped_column(String)
+    kek_id: Mapped[str | None] = mapped_column(String)
+    integrity_check_state: Mapped[str] = mapped_column(
+        String, nullable=False, server_default="verified"
+    )
     provider_etag: Mapped[str | None] = mapped_column(String)
     verified_at: Mapped[str] = mapped_column(String, nullable=False)
     __table_args__ = (
-        CheckConstraint("storage_provider = 'local'"),
+        CheckConstraint("storage_provider IN ('local', 'r2')"),
         CheckConstraint("storage_state IN ('available', 'missing', 'quarantined')"),
-        CheckConstraint("storage_provider = 'local' AND local_relative_path IS NOT NULL"),
+        CheckConstraint("integrity_check_state IN ('verified', 'verification_pending')"),
+        CheckConstraint(
+            "(storage_provider = 'local' AND local_relative_path IS NOT NULL "
+            "AND r2_object_key IS NULL AND encryption_format IS NULL AND kek_id IS NULL) "
+            "OR (storage_provider = 'r2' AND local_relative_path IS NULL "
+            "AND r2_object_key IS NOT NULL AND encryption_format = 'epm-evidence-cse-v1' "
+            "AND kek_id IS NOT NULL)"
+        ),
         Index(
             "file_content_locations_provider",
             "storage_provider",

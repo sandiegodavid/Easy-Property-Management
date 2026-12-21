@@ -17,6 +17,7 @@ TABLES = (
     "backup_state",
     "restore_operations",
     "recovery_audit",
+    "evidence_keys",
 )
 helpers = runpy.run_path(str(Path(__file__).resolve().parents[2] / "hosted_ddl.py"))
 f = helpers["field"]
@@ -31,6 +32,7 @@ def upgrade():
     _backup_state()
     _restore_operations()
     _audit()
+    _evidence_keys()
     _guards()
 
 
@@ -255,6 +257,39 @@ def _audit():
     op.create_index("recovery_audit_recorded", "recovery_audit", ["recorded_at", "audit_id"])
 
 
+def _evidence_keys():
+    op.create_table(
+        "evidence_keys",
+        f("kek_id", "ID", primary=True),
+        sa.Column("kms_key_ref", sa.Text(), nullable=False),
+        sa.Column("kms_key_version_uri", sa.Text(), nullable=False),
+        sa.Column("wrapped_kek_ciphertext", sa.Text(), nullable=False),
+        f("created_at", "TIME"),
+        f("state", "CODE"),
+        c("state", "active retired"),
+        sa.CheckConstraint(
+            "typeof(kms_key_ref)='text' AND length(kms_key_ref) BETWEEN 1 AND 512 "
+            "AND substr(kms_key_ref,1,1) GLOB '[A-Za-z0-9]' "
+            "AND kms_key_ref NOT GLOB '*[^A-Za-z0-9._:/-]*' "
+            "AND instr(kms_key_ref,'..')=0",
+            name="ck_kms_key_ref",
+        ),
+        sa.CheckConstraint(
+            "typeof(kms_key_version_uri)='text' AND length(kms_key_version_uri) BETWEEN 1 AND 512 "
+            "AND substr(kms_key_version_uri,1,1) GLOB '[A-Za-z0-9]' "
+            "AND kms_key_version_uri NOT GLOB '*[^A-Za-z0-9._:/-]*' "
+            "AND instr(kms_key_version_uri,'..')=0",
+            name="ck_kms_key_version_uri",
+        ),
+        sa.CheckConstraint(
+            "typeof(wrapped_kek_ciphertext)='text' "
+            "AND length(wrapped_kek_ciphertext) BETWEEN 1 AND 8192",
+            name="ck_wrapped_kek_ciphertext",
+        ),
+    )
+    op.create_index("evidence_keys_state", "evidence_keys", ["state", "created_at"])
+
+
 def _guards():
     helpers["immutable"](
         op,
@@ -306,6 +341,12 @@ def _guards():
     )
     _guard("restore_operations", "terminal", "OLD.phase='accepted'")
     helpers["immutable"](op, "recovery_audit")
+    helpers["immutable"](
+        op,
+        "evidence_keys",
+        "kek_id kms_key_ref kms_key_version_uri wrapped_kek_ciphertext created_at",
+        retain=True,
+    )
 
 
 def downgrade():

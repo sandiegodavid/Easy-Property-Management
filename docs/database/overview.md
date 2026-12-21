@@ -244,6 +244,7 @@ in the owning dictionaries rather than being repeated here.
 - <a id="backup_state--h05"></a>[`backup_state` — H05](operator-recovery.md#backup_state--h05)
 - <a id="restore_operations--h05"></a>[`restore_operations` — H05](operator-recovery.md#restore_operations--h05)
 - <a id="recovery_audit--h05"></a>[`recovery_audit` — H05](operator-recovery.md#recovery_audit--h05)
+- <a id="evidence_keys--storage-001"></a>[`evidence_keys` — STORAGE-001](operator-recovery.md#evidence_keys--storage-001)
 - <a id="initialization-recovery-and-retention"></a>[Initialization, recovery and retention](lifecycle-and-validation.md#initialization-recovery-and-retention)
 - <a id="later-slice-schema-additions--not-pilot-0-tables"></a>[Later-slice schema additions — not Pilot 0 tables](lifecycle-and-validation.md#later-slice-schema-additions--not-pilot-0-tables)
 - <a id="schema-validation-matrix"></a>[Schema validation matrix](lifecycle-and-validation.md#schema-validation-matrix)

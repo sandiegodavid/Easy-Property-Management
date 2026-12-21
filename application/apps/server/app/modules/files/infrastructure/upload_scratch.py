@@ -1,0 +1,138 @@
+"""Single-copy upload scratch streaming & 512 MiB upload reservation pool (STORAGE-001.2).
+
+Implements Decision 6.2 of STORAGE-001:
+- Reserves bytes and concurrency inside a dedicated 512 MiB upload staging pool BEFORE
+  accepting upload body bytes (max 4 concurrent uploads, max 2 concurrent >50 MB videos),
+  leaving the separate 768 MiB recovery lane in `scratch` untouched.
+- Streams upload bytes into a single temporary file in `scratch` while computing SHA-256
+  and enforcing the hard byte ceiling in one pass (at most 1x payload on disk).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import tempfile
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from app.modules.files.application.errors import FileError
+
+UPLOAD_POOL_MAX_BYTES = 512 * 1024 * 1024  # 512 MiB
+UPLOAD_MAX_CONCURRENT = 4
+UPLOAD_MAX_CONCURRENT_LARGE_VIDEOS = 2
+LARGE_VIDEO_THRESHOLD_BYTES = 50_000_000
+
+
+class UploadScratchPoolExhausted(FileError):
+    """Upload scratch pool capacity or concurrency cap reached (429 / 503 Retry-After)."""
+
+    def __init__(self, message: str, *, retry_after_seconds: int = 10) -> None:
+        super().__init__(message, "file_rate_limited")
+        self.retry_after_seconds = retry_after_seconds
+
+
+@dataclass(frozen=True)
+class ScratchReservation:
+    """Active upload scratch pool reservation."""
+
+    reserved_bytes: int
+    is_large_video: bool
+
+
+class UploadScratchPool:
+    """Thread-safe admission controller for the 512 MiB upload staging pool in `scratch`."""
+
+    def __init__(
+        self,
+        *,
+        max_bytes: int = UPLOAD_POOL_MAX_BYTES,
+        max_concurrent: int = UPLOAD_MAX_CONCURRENT,
+        max_large_videos: int = UPLOAD_MAX_CONCURRENT_LARGE_VIDEOS,
+        large_video_threshold_bytes: int = LARGE_VIDEO_THRESHOLD_BYTES,
+    ) -> None:
+        self.max_bytes = max_bytes
+        self.max_concurrent = max_concurrent
+        self.max_large_videos = max_large_videos
+        self.large_video_threshold_bytes = large_video_threshold_bytes
+        self._lock = threading.Lock()
+        self._used_bytes = 0
+        self._active = 0
+        self._active_large = 0
+
+    @contextmanager
+    def reserve(self, declared_bytes: int) -> Iterator[ScratchReservation]:
+        size = max(0, int(declared_bytes))
+        is_large = size > self.large_video_threshold_bytes
+        with self._lock:
+            if self._active >= self.max_concurrent:
+                raise UploadScratchPoolExhausted(
+                    "Too many concurrent uploads in progress; retry shortly.",
+                    retry_after_seconds=5,
+                )
+            if is_large and self._active_large >= self.max_large_videos:
+                raise UploadScratchPoolExhausted(
+                    "Too many concurrent large video uploads in progress; retry shortly.",
+                    retry_after_seconds=15,
+                )
+            if self._used_bytes + size > self.max_bytes:
+                raise UploadScratchPoolExhausted(
+                    "Upload staging pool is temporarily full; retry shortly.",
+                    retry_after_seconds=10,
+                )
+            self._used_bytes += size
+            self._active += 1
+            if is_large:
+                self._active_large += 1
+        try:
+            yield ScratchReservation(reserved_bytes=size, is_large_video=is_large)
+        finally:
+            with self._lock:
+                self._used_bytes = max(0, self._used_bytes - size)
+                self._active = max(0, self._active - 1)
+                if is_large:
+                    self._active_large = max(0, self._active_large - 1)
+
+    def snapshot(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "used_bytes": self._used_bytes,
+                "active": self._active,
+                "active_large": self._active_large,
+            }
+
+
+def stage_single_copy(
+    source_stream,
+    *,
+    max_bytes: int,
+    scratch_dir: Path | None = None,
+    chunk_size: int = 256 * 1024,
+) -> tuple[Path, str, int]:
+    """Stream incoming bytes to one scratch file while hashing and enforcing max_bytes."""
+    if scratch_dir is not None:
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+    staged_path: Path | None = None
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with tempfile.NamedTemporaryFile(
+            delete=False, dir=str(scratch_dir) if scratch_dir else None, prefix="epm-up-"
+        ) as staged:
+            staged_path = Path(staged.name)
+            while chunk := source_stream.read(chunk_size):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise FileError(
+                        f"File exceeds the {max_bytes // 1_000_000} MB upload limit.",
+                        "file_too_large",
+                    )
+                digest.update(chunk)
+                staged.write(chunk)
+        return staged_path, digest.hexdigest(), size
+    except BaseException:
+        if staged_path is not None:
+            staged_path.unlink(missing_ok=True)
+        raise

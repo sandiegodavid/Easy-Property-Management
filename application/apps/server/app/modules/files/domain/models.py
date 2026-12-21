@@ -17,6 +17,10 @@ class StoredFile:
     verified_at: str
     created_at: str
     links: tuple[dict[str, str], ...] = ()
+    r2_object_key: str | None = None
+    encryption_format: str | None = None
+    kek_id: str | None = None
+    integrity_check_state: str = "verified"
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -27,6 +31,7 @@ class StoredFile:
             "contentSha256": self.content_sha256,
             "storageProvider": self.storage_provider,
             "storageState": self.storage_state,
+            "integrityCheckState": self.integrity_check_state,
             "verifiedAt": self.verified_at,
             "createdAt": self.created_at,
             "links": list(self.links),

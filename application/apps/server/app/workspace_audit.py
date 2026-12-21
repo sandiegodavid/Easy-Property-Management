@@ -95,24 +95,36 @@ def _manifest(manifest: Path, identity: WorkspaceManifest) -> Check:
     return Check("identity", "passed")
 
 
+_ATTACHMENT_ROW_WITH_PROVIDER = 4
+
+
 def _attachments(connection, root: Path | None) -> list[Check]:
     rows = connection.exec_driver_sql("""
-        SELECT DISTINCT storage_state, content_sha256, size_bytes
+        SELECT DISTINCT storage_provider, storage_state, content_sha256, size_bytes
         FROM file_content_locations JOIN file_records ON file_records.id=file_id
     """)
     checks = []
-    retained = set()
-    available = set()
-    for state, digest, size in rows:
-        retained.add(f"managed/{digest}")
-        if state == "available":
-            available.add((digest, size))
+    retained_local = set()
+    available_local = set()
+    has_r2 = False
+    for row in rows:
+        provider, state, digest, size = (
+            row if len(row) == _ATTACHMENT_ROW_WITH_PROVIDER else ("local", *row)
+        )
+        if provider == "r2":
+            has_r2 = True
+        else:
+            retained_local.add(f"managed/{digest}")
+            if state == "available":
+                available_local.add((digest, size))
         if state != "available" and not checks:
             checks.append(Check("attachments", "failed", "missing_or_quarantined"))
     if root is None:
         checks.append(Check("local_content", "skipped", "database_only"))
     else:
-        checks.append(_verify_content(root, retained, available))
+        checks.append(_verify_content(root, retained_local, available_local))
+    if has_r2:
+        checks.append(Check("r2_content", "skipped", "offline_r2_unverified"))
     return checks
 
 

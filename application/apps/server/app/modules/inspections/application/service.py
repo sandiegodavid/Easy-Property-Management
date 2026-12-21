@@ -1609,7 +1609,7 @@ def _evidence_content(source, original_name, media_type, expected_revision, idem
         while chunk := stream.read(1024 * 1024):
             size += len(chunk)
             if size > MAX_FILE_BYTES:
-                raise InspectionError("Evidence exceeds the 50 MiB limit.")
+                raise InspectionError("Evidence exceeds the 100 MB limit.")
             digest.update(chunk)
     content_hash = digest.hexdigest()
     return original_name, media_type, content_hash, size

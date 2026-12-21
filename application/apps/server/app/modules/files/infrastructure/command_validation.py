@@ -161,12 +161,14 @@ def _prove_upload(request, result, record, link, events) -> None:
     if (
         result["storageState"] != "available"
         or result["verifiedAt"] != record["created_at"]
-        or result["storageProvider"] != "local"
+        or result["storageProvider"] not in {"local", "r2"}
+        or result.get("integrityCheckState") != "verified"
     ):
         raise ValueError("Invalid original publication state")
     if set(result) != set(expected) | {
         "storageProvider",
         "storageState",
+        "integrityCheckState",
         "verifiedAt",
         "links",
         "operationId",

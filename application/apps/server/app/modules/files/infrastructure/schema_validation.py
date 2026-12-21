@@ -39,6 +39,10 @@ def validate_file_structure(connection) -> None:
             "storage_provider",
             "storage_state",
             "local_relative_path",
+            "r2_object_key",
+            "encryption_format",
+            "kek_id",
+            "integrity_check_state",
             "provider_etag",
             "verified_at",
         },
@@ -113,9 +117,10 @@ def validate_file_structure(connection) -> None:
         for item in inspector.get_check_constraints("file_content_locations")
     }
     if location_checks != {
-        "storage_provider='local'",
+        "storage_providerin'local','r2'",
         "storage_statein'available','missing','quarantined'",
-        "storage_provider='local'andlocal_relative_pathisnotnull",
+        "integrity_check_statein'verified','verification_pending'",
+        "storage_provider='local'andlocal_relative_pathisnotnullandr2_object_keyisnullandencryption_formatisnullandkek_idisnullorstorage_provider='r2'andlocal_relative_pathisnullandr2_object_keyisnotnullandencryption_format='epm-evidence-cse-v1'andkek_idisnotnull",
     }:
         raise MigrationSchemaError("file content location constraints are incompatible.")
 
@@ -135,7 +140,8 @@ def validate_file_data(connection, policy_registry: Mapping[str, object]) -> Non
         connection.execute(
             text(
                 "SELECT r.id, r.original_name, r.media_type, r.size_bytes, r.content_sha256, r.created_at, "
-                "l.storage_provider, l.storage_state, l.local_relative_path, l.verified_at "
+                "l.storage_provider, l.storage_state, l.local_relative_path, l.r2_object_key, "
+                "l.encryption_format, l.kek_id, l.integrity_check_state, l.verified_at "
                 "FROM file_records r LEFT JOIN file_content_locations l ON l.file_id=r.id"
             )
         )
@@ -218,6 +224,9 @@ def _validate_file_column_types(table, actual_columns):
                 and column["name"]
                 in {
                     "local_relative_path",
+                    "r2_object_key",
+                    "encryption_format",
+                    "kek_id",
                     "provider_etag",
                 }
             )
@@ -243,10 +252,20 @@ def _validate_retained_file(row):
     _utc(row["created_at"], "file created_at")
     _utc(row["verified_at"], "file verified_at")
     provider, state = row["storage_provider"], row["storage_state"]
-    if provider != "local" or state not in {"available", "missing", "quarantined"}:
+    if provider not in {"local", "r2"} or state not in {"available", "missing", "quarantined"}:
         raise MigrationSchemaError("A retained file has unsupported storage state.")
-    if row["local_relative_path"] != f"managed/{row['content_sha256']}":
-        raise MigrationSchemaError("A retained local file has an invalid location.")
+    if row["integrity_check_state"] not in {"verified", "verification_pending"}:
+        raise MigrationSchemaError("A retained file has unsupported integrity check state.")
+    if provider == "local":
+        if (
+            row["local_relative_path"] != f"managed/{row['content_sha256']}"
+            or row["r2_object_key"] is not None
+            or row["encryption_format"] is not None
+            or row["kek_id"] is not None
+        ):
+            raise MigrationSchemaError("A retained local file has an invalid location.")
+    else:
+        _validate_r2_location(row)
 
 
 def _validate_link_fields(row, seen_active):
@@ -292,6 +311,20 @@ def _validate_link_target(connection, policy_registry, row):
         ) from error
 
 
+def _validate_r2_location(row):
+    r2_key = row["r2_object_key"]
+    expected_suffix = f"/blobs/{row['content_sha256']}"
+    if (
+        row["local_relative_path"] is not None
+        or not isinstance(r2_key, str)
+        or not r2_key.startswith("deployments/")
+        or not r2_key.endswith(expected_suffix)
+        or row["encryption_format"] != "epm-evidence-cse-v1"
+    ):
+        raise MigrationSchemaError("A retained R2 file has an invalid location.")
+    _uuid(row["kek_id"], "evidence kek_id")
+
+
 def _validate_cleanup_records(connection):
     for row in connection.execute(
         text(
@@ -301,7 +334,7 @@ def _validate_cleanup_records(connection):
         if (
             not isinstance(row["publication_id"], str)
             or not row["publication_id"].strip()
-            or row["provider"] != "local"
+            or row["provider"] not in {"local", "r2"}
         ):
             raise MigrationSchemaError("A retained file cleanup attention is invalid.")
         _utc(row["opened_at"], "cleanup attention opened_at")

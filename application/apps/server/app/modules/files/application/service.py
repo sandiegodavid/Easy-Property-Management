@@ -40,6 +40,7 @@ from app.modules.files.application.ports import (
     FileLinkValidator,
     FileUnitOfWork,
 )
+from app.modules.files.application.upload_verifier import verify_upload_file
 from app.modules.files.domain.models import StoredFile
 from app.modules.workspace.application.service import WorkspaceService
 from app.platform.command_history import EmittedAudit, SpecAuditScope, VariantContext
@@ -282,6 +283,20 @@ class FileService:
     def attachment_batch(self, connection: Any) -> FileAttachmentBatch:
         return FileAttachmentBatch(self, connection)
 
+    def _validate_upload_preconditions(self, source: Path, name: str, mime: str) -> None:
+        if len(name.encode("utf-8")) > 180 or "#" in name or "%" in name:
+            raise FileError(
+                "Filename must be at most 180 bytes and cannot contain #, %, slashes, or control characters."
+            )
+        if getattr(self.content_store, "storage_provider", "local") == "r2":
+            verify_upload_file(source, original_name=name, declared_media_type=mime)
+
+    @staticmethod
+    def _confirm_lease_if_supported(content: Any) -> None:
+        confirm = getattr(content, "confirm_for_commit", None)
+        if confirm is not None:
+            confirm()
+
     def upload(
         self,
         source: Path,
@@ -304,10 +319,7 @@ class FileService:
         prior = self.unit_of_work.command_receipt(key=key)
         if prior is not None:
             return prior.replay("upload", request)
-        if len(name.encode("utf-8")) > 180 or "#" in name or "%" in name:
-            raise FileError(
-                "Filename must be at most 180 bytes and cannot contain #, %, slashes, or control characters."
-            )
+        self._validate_upload_preconditions(source, name, mime)
         validator = self._validator(entity_type, generic_upload=True)
         link = self._new_link(entity_type, entity_id, purpose)
         correlation = str(uuid4())
@@ -328,6 +340,7 @@ class FileService:
                     result = existing.replay("upload", request)
                     replayed = True
                     return result
+                self._confirm_lease_if_supported(content)
                 return self._persist_upload(
                     tx, item, linked, (key, request, correlation, validator)
                 )
@@ -669,6 +682,10 @@ class FileService:
             content.provider_etag,
             now,
             now,
+            r2_object_key=getattr(content, "r2_object_key", None),
+            encryption_format=getattr(content, "encryption_format", None),
+            kek_id=getattr(content, "kek_id", None),
+            integrity_check_state=getattr(content, "integrity_check_state", "verified"),
         )
 
     def _audit_changes(

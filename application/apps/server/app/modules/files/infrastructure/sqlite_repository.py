@@ -109,6 +109,10 @@ class SQLiteFileUnitOfWork:
                 storage_provider=item.storage_provider,
                 storage_state=item.storage_state,
                 local_relative_path=item.local_relative_path,
+                r2_object_key=item.r2_object_key,
+                encryption_format=item.encryption_format,
+                kek_id=item.kek_id,
+                integrity_check_state=item.integrity_check_state,
                 provider_etag=item.provider_etag,
                 verified_at=item.verified_at,
             )
@@ -181,6 +185,10 @@ class SQLiteFileUnitOfWork:
                     }
                     for link in links
                 ),
+                r2_object_key=location.r2_object_key,
+                encryption_format=location.encryption_format,
+                kek_id=location.kek_id,
+                integrity_check_state=location.integrity_check_state,
             )
 
     def get_link(self, link_id: str) -> FileLink | None:

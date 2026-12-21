@@ -17,7 +17,11 @@ from app.modules.hosted_access.api.middleware import (
     SAFE_METHODS,
     SENSITIVE_HEADERS,
 )
-from app.modules.hosted_access.api.request_body import MAX_BODY_BYTES, bounded_body
+from app.modules.hosted_access.api.request_body import (
+    HOSTED_UPLOAD_MAX_BODY_BYTES,
+    MAX_BODY_BYTES,
+    bounded_body,
+)
 from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
@@ -36,6 +40,7 @@ from app.platform.hosted_security_headers import (
 from app.platform.sqlite_engine import workspace_mutation_scope
 
 DRAFT_LEASE = re.compile(r"/api/hosted/drafts/[0-9a-f-]{36}/lease")
+EVIDENCE_UPLOAD_ROUTE = re.compile(r"^/api/condition-observations/[0-9a-f-]{36}/evidence$")
 EDIT_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 COOKIE = IdentityCookiePolicy().operator
 SMALL_BODY = 1024 * 1024
@@ -148,14 +153,34 @@ class ManagedBusiness:
                 ) from error
         multipart = headers.get("content-type", "").lower().startswith("multipart/")
         uses_files = root in {"files", "file-links"} or multipart
-        limit = MAX_BODY_BYTES if multipart else SMALL_BODY
+        is_evidence_upload = (
+            method == "POST"
+            and multipart
+            and (path == "/api/files" or bool(EVIDENCE_UPLOAD_ROUTE.fullmatch(path)))
+        )
+        limit = (
+            HOSTED_UPLOAD_MAX_BODY_BYTES
+            if is_evidence_upload
+            else (MAX_BODY_BYTES if multipart else SMALL_BODY)
+        )
         size = _body_size(headers, limit, write)
-        return matches[0], headers.get("x-epm-csrf"), write, uses_files, size, edit, prepared
+        return (
+            matches[0],
+            headers.get("x-epm-csrf"),
+            write,
+            uses_files,
+            is_evidence_upload,
+            size,
+            edit,
+            prepared,
+        )
 
     async def dispatch(self, app, scope, receive, send, origin):
         response_started = False
         try:
-            cookie, csrf, write, files, size, edit, prepared = self._request(scope, origin)
+            cookie, csrf, write, files, is_evidence_upload, size, edit, prepared = self._request(
+                scope, origin
+            )
 
             admit = self._admission(cookie, csrf, files, write)
 
@@ -198,7 +223,9 @@ class ManagedBusiness:
 
             with storage_context as outcome_handle:
                 reservation_outcome = outcome_handle
-                async with bounded_body(receive, max_bytes=size) as replay:
+                async with bounded_body(
+                    receive, max_bytes=size, is_upload=is_evidence_upload
+                ) as replay:
                     with (
                         operator_actor_scope(actor),
                         workspace_mutation_scope(

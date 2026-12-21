@@ -727,8 +727,8 @@ def _register_evidence(router, service, ready):
                     if size > MAX_FILE_BYTES:
                         raise api_problem(
                             413,
-                            "request_payload_too_large",
-                            "File exceeds the 50 MiB local upload limit.",
+                            "file_too_large",
+                            "File exceeds the 100 MB upload limit.",
                         )
                     staged.write(chunk)
             return _invoke(
