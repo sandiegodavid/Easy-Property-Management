@@ -35,7 +35,7 @@
 
 ### Hosted Add Operator workflow (without live transactional email)
 
-Use `application/scripts/epm-hosted-add-operator.sh --target candidate` (or the wrapper `epm-candidate-add-operator.sh`) to add a test operator on `epm-h07-candidate`; `--target pilot0` supports Pilot 0 (`epm-h02-host` / `stedana.com`) once H07 is enabled there, with VM/disk-UUID verification, a pre-restart Admin recovery point check, read-only service checks by default, and out-of-band claim URL printing. The 5-stage wizard reminds you to add the Gmail account to Google OAuth Audience, guides submission in Admin (**Empty workspace** or **Sample portfolio**), polls live `admin.sqlite` provisioning state, and prints the one-time claim URL once delivered.
+Use `application/scripts/epm-hosted-add-operator.sh --target candidate` to add a test operator on `epm-h07-candidate`; `--target pilot0` supports Pilot 0 (`epm-h02-host` / `stedana.com`), with VM/disk-UUID verification, a pre-restart Admin recovery point check, read-only service checks by default, and out-of-band claim URL printing. The 5-stage wizard reminds you to add the Gmail account to Google OAuth Audience, guides submission in Admin (**Empty workspace** or **Sample portfolio**), polls live `admin.sqlite` provisioning state, and prints the one-time claim URL once delivered.
 
 ---
 

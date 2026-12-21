@@ -88,7 +88,7 @@ Persists non-secret defaults and pre-rollout snapshots under
 
 ### Hosted H07 add-operator wizard (without live email)
 
-[Source](../../application/scripts/epm-hosted-add-operator.sh) (also wrapped by [epm-candidate-add-operator.sh](../../application/scripts/epm-candidate-add-operator.sh)).
+[Source](../../application/scripts/epm-hosted-add-operator.sh).
 5-stage interactive wizard for H07 Admin **Add operator** on either `epm-h07-candidate` (`--target candidate`, default) or Pilot 0 `epm-h02-host` (`--target pilot0`) with live transactional email disabled. Verifies VM instance ID and `/srv/epm/data` disk UUID over IAP SSH, checks/verifies H07 onboarding services (read-only by default on `pilot0`; pass `--sync-services` to deploy updates), verifies a clean off-host Admin control recovery point before restarting Admin on `pilot0`, allowlists the invited Gmail address in `qualification.json`, polls `admin.sqlite` provisioning progress, and prints the one-time local-inbox claim URL.
 
 ```bash

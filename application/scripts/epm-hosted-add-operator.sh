@@ -279,6 +279,9 @@ mkdir -p /opt/epm/h07-onboarding /opt/epm/h07-onboarding/schema-lib/demo
 tar -xf - -C /opt/epm/h07-onboarding
 if [ -f /opt/epm/h07-onboarding/alembic.ini ]; then
   mv -f /opt/epm/h07-onboarding/alembic.ini /opt/epm/h07-onboarding/schema-lib/alembic.ini
+  if [ -d /opt/epm/host-agent-onboarding/lib ]; then
+    cp -f /opt/epm/h07-onboarding/schema-lib/alembic.ini /opt/epm/host-agent-onboarding/lib/alembic.ini
+  fi
 fi
 for f in dataset.json seed.py; do
   if [ -f \"/opt/epm/h07-onboarding/demo/\$f\" ]; then
