@@ -1,0 +1,59 @@
+STORAGE-001.2 | 0c830654
+Module paths are relative to application/apps/server/app/modules/.
+
+Standards — Workspace integrity and verification
+
+1. [P1] Explicit verification can mark every healthy R2 file missing.
+files/infrastructure/sqlite_repository.py:167–191, 259–282
+files/infrastructure/r2_content_store.py:364–369
+files/application/verification.py:31–54, 99–104
+files_for_verification constructs StoredFile without r2_object_key, encryption_format, kek_id or integrity_check_state. The adapter rejects the incomplete item as file_content_unavailable before contacting R2. Verification persists that as missing. Reuse the complete repository mapper and test single-file and full verification against an available R2 object and a pending record.
+
+2. [P1] Throttling can quarantine healthy evidence.
+files/infrastructure/r2_content_store.py:135–142
+files/application/verification.py:40–47
+Once the locator is loaded, R2 rate limiting raises file_rate_limited. The verifier only exempts file_provider_unavailable and treats the remaining non-missing errors as corruption. A scan exceeding the request budget can therefore quarantine later files. Restrict quarantine to confirmed integrity failures. Stop or defer a throttled scan without changing the affected rows. Test a rate limit midway through verification.
+
+3. [P2] Verification leaves decrypted snapshots on disk.
+files/infrastructure/r2_content_store.py:303–325
+files/application/verification.py:39
+path_for creates a delete=False temporary file. The verifier discards the path, so each successful scan leaves another plaintext copy. After correcting finding 1, a full scan can fill temporary storage. Use a streaming verification method that discards authenticated chunks or a managed snapshot with guaranteed cleanup. Test repeated scans and interrupted verification.
+
+4. [P2] The schema accepts a missing R2 encryption format.
+application/database/sqlite-migrations/versions/0001_initial_schema.py:239–247
+files/infrastructure/sqlalchemy_models.py:69–75
+files/infrastructure/schema_validation.py:120–124, 314–325
+SQLite accepts a NULL CHECK result. An otherwise valid R2 row with NULL encryption_format passes insertion but fails retained validation. Require encryption_format IS NOT NULL in both schema definitions and update the schema validator and dictionary. Test rejection at insertion.
+
+5. [P2] Offline audit accepts malformed R2 locators.
+files/infrastructure/schema_validation.py:314–325
+application/apps/server/app/workspace_audit.py:122–124
+Checking the prefix and digest suffix accepts deployments/invalid/blobs/<digest> with no operator segment. Validate the exact path structure, canonical deployment and operator UUIDs and digest before skipping remote verification. Cover missing and extra segments in the shared audit tests.
+
+Spec — Hosted integration and upload admission
+
+6. [P1] The hosted runtime cannot select the new store.
+application/apps/server/app/bootstrap/api.py:267, 347
+files/application/service.py:286–292
+files/infrastructure/r2_content_store.py:155–173
+The application injects FilesystemContentStore even in hosted mode. Only tests construct the R2 adapter, so the hosted verifier branch is unreachable through the application. Add an explicit gated composition path for qualified R2 workspaces with the proxy and key store. Keep deployment activation disabled until qualification. Test the real application bootstrap with a local proxy substitute, including refusal to fall back to local storage on R2 configuration failure.
+
+7. [P1] Upload staging still uses multiple copies outside the new reservation pool.
+hosted_access/api/managed_business.py:214–228
+hosted_access/api/request_body.py:34–40
+files/api/router.py:169–183
+files/infrastructure/upload_scratch.py:45–81
+The middleware stages the complete multipart request, the multipart parser spools the file and the router copies it again. UploadScratchPool has no production caller. Two maximum videos can occupy about 600 MB, exceeding the 512 MiB upload lane. Reserve before receiving bytes, stream each file once into the reserved staging area, and release on errors and disconnects. Test both upload routes concurrently and measure peak scratch usage.
+
+8. [P1] Inspection attachments bypass verification and the publication fence.
+inspections/application/service.py:1175–1190
+files/application/service.py:73–89, 107–112, 286–298, 343, 494–503
+Only FileService.upload validates hosted content and confirms the lease. FileAttachmentBatch.add publishes inside the inspection transaction and writes the association without either check. Direct add also skips both. A paused writer can commit a reference after lease expiry and GC. Validate and stage before taking the writer lock, confirm each distinct lease inside the owning transaction and release after completion. Test invalid inspection content and expiry before commit.
+
+9. [P2] Local and demo uploads inherit the hosted 100 MB limit.
+files/application/errors.py:8–9
+files/infrastructure/content_store.py:83
+files/api/router.py:172–180
+inspections/api/router.py:727
+inspections/application/service.py:1611
+The shared constant increased to 100,000,000 bytes and LOCAL_LEGACY_MAX_FILE_BYTES is unused. A 60 MiB local attachment now passes the former 50 MiB boundary. Select the limit by mode and enforce it at staging and publication. Test both routes at 50 MiB and one byte over locally, plus hosted category caps.
