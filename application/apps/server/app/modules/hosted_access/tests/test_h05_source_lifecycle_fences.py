@@ -362,6 +362,8 @@ def test_admin_projection_treats_unchanged_as_protected_and_overdue_as_degraded(
         "op_updated": None,
         "op_error": None,
         "op_scope": None,
+        "delivery": None,
+        "provision_op": None,
     }
 
     summary = AdminControlService._summary_from_row(

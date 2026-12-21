@@ -348,7 +348,10 @@ def test_setup_vocabulary_follows_the_owning_dictionary_not_effective_access():
     states = set(re.findall(r"`([a-z_]+)`", row)) - {"setup_state"}
     assert set(get_args(get_type_hints(OperatorSummary)["setup_state"])) == states
     assert set(get_args(get_type_hints(admin.AdminObservation)["setup_state"])) == states
-    assert set(get_args(get_type_hints(AdminFilters)["setup_state"])) == states | {"all"}
+    assert set(get_args(get_type_hints(AdminFilters)["setup_state"])) == states | {
+        "all",
+        "in_progress",
+    }
 
 
 def test_published_action_map_tracks_typed_bindings():

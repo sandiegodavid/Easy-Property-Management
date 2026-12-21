@@ -502,7 +502,7 @@ class LeaseTerminationTests(unittest.TestCase):
         action,
         expected_revision,
         idempotency_key,
-        committed_at="2025-01-01T12:00:00+00:00",
+        committed_at: str | None = None,
     ):
         return SourceTimelineChangeSet(
             space_id=self.space_id,
@@ -514,7 +514,7 @@ class LeaseTerminationTests(unittest.TestCase):
             expected_revision=expected_revision,
             idempotency_key=idempotency_key,
             correlation_id="correlation",
-            committed_at=committed_at,
+            committed_at=committed_at or f"{date.today().isoformat()}T12:00:00+00:00",
             request_context={"action": action},
         )
 
@@ -539,9 +539,10 @@ class LeaseTerminationTests(unittest.TestCase):
                 )
             )
 
+        today = date.today().isoformat()
         first = self.service.unit_of_work.write(apply)
         self.assertEqual(first["revision"], before["revision"] + 1)
-        self.assertEqual(first["updatedAt"], "2025-01-01T12:00:00+00:00")
+        self.assertEqual(first["updatedAt"], f"{today}T12:00:00+00:00")
         replay = self.service.unit_of_work.write(apply)
         self.assertEqual(replay, first)
         self.assertEqual(
@@ -560,7 +561,7 @@ class LeaseTerminationTests(unittest.TestCase):
                     action="test",
                     expected_revision=first["revision"],
                     idempotency_key=key,
-                    committed_at="2025-01-01T12:05:00+00:00",
+                    committed_at=f"{today}T12:05:00+00:00",
                 )
             )
 
