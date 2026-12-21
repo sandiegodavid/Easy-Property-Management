@@ -35,11 +35,34 @@ import sys
 import time
 
 REGISTRY_PATH = Path("/etc/epm/pilot0-operators/registry.json")
+BACKUP_PROXY_CONFIG = Path("/etc/epm/backup-proxy.json")
 INVENTORY_DB = Path("/srv/epm/data/host/backup-proxy/inventory.sqlite")
+FALLBACK_INVENTORY_DB = Path("/srv/epm/data/host/inventory/inventory.sqlite")
 LOCK_PATH = Path("/run/epm/operator-backup.lock")
 CENTRAL_UID = 65532
 HEALTH_TIMEOUT_SECONDS = 90.0
 ADMIN_RECOVERY = Path("/srv/epm/data/host/admin-recovery/admin-recovery.sqlite")
+
+
+def resolve_inventory_db(
+    inventory_db: Path | None = None,
+    *,
+    proxy_config: Path = BACKUP_PROXY_CONFIG,
+    fallback: Path = FALLBACK_INVENTORY_DB,
+) -> Path:
+    if inventory_db is not None and inventory_db.is_file():
+        return inventory_db
+    if proxy_config.is_file():
+        configured = json.loads(proxy_config.read_text(encoding="utf-8")).get("inventory")
+        if configured:
+            configured_path = Path(configured)
+            if configured_path.is_file():
+                return configured_path
+    if INVENTORY_DB.is_file():
+        return INVENTORY_DB
+    if fallback.is_file():
+        return fallback
+    return inventory_db or INVENTORY_DB
 
 
 @dataclass(frozen=True)
@@ -74,13 +97,14 @@ def log_event(event: str, **fields: object) -> None:
 
 def load_targets(
     registry_path: Path = REGISTRY_PATH,
-    inventory_db: Path = INVENTORY_DB,
+    inventory_db: Path | None = None,
     *,
     operator_filter: str | None = None,
     slug_filter: str | None = None,
 ) -> list[OperatorTarget]:
     reg = json.loads(registry_path.read_text(encoding="utf-8"))
-    conn = sqlite3.connect(inventory_db.resolve().as_uri() + "?mode=ro", uri=True)
+    resolved_inventory = resolve_inventory_db(inventory_db)
+    conn = sqlite3.connect(resolved_inventory.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         principals = {
             row[0]: (int(row[1]), row[2])
