@@ -45,11 +45,24 @@ def service_unit(component, layout=None):
             stops="/var/lib/epm/stops",
             data="/var/lib/epm/data",
         )
-    if component not in {"gateway", "tunnel", "egress", "network", "projection", "backup_proxy"}:
+    if component not in {
+        "gateway",
+        "tunnel",
+        "egress",
+        "network",
+        "projection",
+        "backup_proxy",
+        "r2_cred_issuer",
+        "blob_proxy",
+    }:
         raise HostAgentDenied()
     python = layout.installation + "/bin/python"
     runner = python + " -B -m app.modules.host_agent.infrastructure.service_runtime"
     config = " --config " + layout.config
+    if component == "r2_cred_issuer":
+        return _r2_cred_issuer_unit(layout, python, runner, config)
+    if component == "blob_proxy":
+        return _blob_proxy_unit(layout, python, runner, config)
     containment = (
         python
         + " -B -m app.modules.host_agent.infrastructure.supervisor --registry "
@@ -212,6 +225,134 @@ ProcSubset=pid
 ProtectProc=invisible
 ReadWritePaths={runtime}
 InaccessiblePaths={layout.data} {path_parent(layout.inventory)} {layout.stops} -/run/docker.sock {path_parent(layout.tunnel_secret)} {extra_hidden}
+LimitNOFILE=1024
+TasksMax=64
+MemoryMax=256M
+CPUQuota=100%
+TimeoutStartSec=30
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def _r2_cred_issuer_unit(layout, python, runner, config):
+    command = (
+        python
+        + " -B -m app.modules.host_agent.infrastructure.r2_cred_issuer --inventory "
+        + layout.backup_proxy_projection
+        + "/inventory.sqlite"
+    )
+    return f"""[Unit]
+Description=EPM isolated R2 temporary credential & Worker token issuer
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=epm-r2-cred-issuer
+Group=epm-r2-cred-issuer
+RuntimeDirectory=epm-r2-cred-issuer
+RuntimeDirectoryMode=0711
+ExecStartPre=+{runner} backup-proxy-projection{config}
+ExecStart={command}
+LoadCredential=r2-parent.json:{layout.r2_cred_issuer_secret}
+LoadCredential=worker-signing.key:{layout.r2_worker_signing_key}
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ProcSubset=pid
+ProtectProc=invisible
+ReadWritePaths={layout.r2_cred_issuer_runtime}
+ReadOnlyPaths={layout.backup_proxy_projection}
+InaccessiblePaths={layout.data}/workspace {layout.data}/control {layout.data}/scratch {layout.stops} -/run/docker.sock {path_parent(layout.tunnel_secret)} {layout.gateway_runtime} {layout.tunnel_runtime} {layout.proxy_runtime} -/run/credentials/epm-tunnel.service
+LimitNOFILE=512
+TasksMax=32
+MemoryMax=128M
+CPUQuota=50%
+TimeoutStartSec=30
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def _blob_proxy_unit(layout, python, runner, config):
+    command = (
+        python
+        + " -B -m app.modules.host_agent.infrastructure.blob_proxy --inventory "
+        + layout.backup_proxy_projection
+        + "/inventory.sqlite --cred-issuer-socket "
+        + layout.r2_cred_issuer_runtime
+        + "/r2-cred-issuer.sock --reservations-db "
+        + layout.blob_proxy_state
+        + "/blob-reservations.sqlite --metrics-db "
+        + layout.blob_proxy_metrics
+        + "/transfer-metrics.sqlite --policy-file "
+        + layout.blob_proxy_policy
+    )
+    return f"""[Unit]
+Description=EPM private operator evidence blob & KMS proxy
+Requires=epm-r2-cred-issuer.service
+After=network-online.target epm-r2-cred-issuer.service
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=epm-blob-proxy
+Group=epm-blob-proxy
+RuntimeDirectory=epm-blob-proxy
+RuntimeDirectoryMode=0711
+ExecStartPre=+{runner} backup-proxy-projection{config}
+ExecStart={command}
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ProcSubset=pid
+ProtectProc=invisible
+ReadWritePaths={layout.blob_proxy_runtime} {layout.blob_proxy_state} {layout.blob_proxy_metrics}
+ReadOnlyPaths={layout.backup_proxy_projection} {layout.r2_cred_issuer_runtime} {path_parent(layout.blob_proxy_policy)}
+InaccessiblePaths={layout.data}/workspace {layout.data}/control {layout.data}/scratch {layout.stops} -/run/docker.sock {path_parent(layout.r2_cred_issuer_secret)} {path_parent(layout.tunnel_secret)} {layout.gateway_runtime} {layout.tunnel_runtime} {layout.proxy_runtime} -/run/credentials/epm-r2-cred-issuer.service -/run/credentials/epm-tunnel.service
 LimitNOFILE=1024
 TasksMax=64
 MemoryMax=256M

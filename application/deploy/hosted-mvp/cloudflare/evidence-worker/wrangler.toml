@@ -1,0 +1,16 @@
+name = "epm-evidence-create-only-worker"
+main = "src/index.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+# Native R2 binding scoped strictly to epm-evidence (never epm-backups).
+# Zero R2 S3 credentials are stored in Cloudflare Worker Secrets.
+[[r2_buckets]]
+binding = "EVIDENCE_BUCKET"
+bucket_name = "epm-evidence"
+
+# Public Ed25519 verification key (base64 of raw 32-byte key) matching the
+# private key held exclusively by host-side epm-r2-cred-issuer.service.
+# Set via `wrangler deploy --var WORKER_TOKEN_PUBLIC_KEY_B64:<b64>` or dashboard.
+[vars]
+WORKER_TOKEN_PUBLIC_KEY_B64 = ""
