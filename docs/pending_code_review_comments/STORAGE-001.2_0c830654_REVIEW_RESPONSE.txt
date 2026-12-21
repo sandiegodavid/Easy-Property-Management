@@ -44,34 +44,34 @@ All 9 actionable findings (5 P1, 4 P2) have been addressed:
    - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 676–690):
      Added regression tests rejecting missing operator segments (`deployments/invalid/blobs/<sha>`) and extra segments (`deployments/<uuid>/operators/<uuid>/extra/blobs/<sha>`).
 
-6. [P1] The hosted runtime cannot select the new store.
+6. [P1] The hosted runtime cannot select the new store (follow-up at 02e01530).
    Changes:
-   - application/apps/server/app/bootstrap/r2_evidence.py (lines 1–88),
-     application/apps/server/app/bootstrap/api.py (lines 268–272, 345–353),
-     and application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py (line 118):
-     Added explicit opt-in `HostedR2EvidenceConfig` + `build_content_stores()` wired through `OperatorIdentityInputs.r2_evidence_config` in `create_app()`. Remains disabled by default until qualification; when enabled, fails closed with `HostedConfigurationError` on invalid/missing configuration and never silently falls back to local filesystem storage.
-   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 702–736):
-     Added tests verifying enabled R2 composition, default local mode, and fail-closed refusal to fall back to local on missing `recovery.sqlite`.
+   - application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py (lines 116–150, 455–465):
+     Added opt-in `evidence_storage_provider: Literal["local", "r2"] = "local"`, `blob_proxy_socket`, `blob_proxy_uid`, `evidence_kms_key_ref`, and `container_instance_id` fields on `OperatorDeployment`, added `_r2_evidence_config(configuration, binding)` (returns `None` by default so activation stays off until qualification), and passed it into `OperatorIdentityInputs.r2_evidence_config`. Invalid enabled R2 configurations fail closed with `HostedConfigurationError` at startup.
+   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 803–850):
+     Added `test_operator_entry_r2_opt_in_and_zero_second_copy_staged_upload_source` verifying default local mode, valid opt-in R2 composition via `_r2_evidence_config()`, and fail-closed startup rejection on missing socket config.
 
-7. [P1] Upload staging still uses multiple copies outside the new reservation pool.
+7. [P1] Upload staging still uses multiple copies outside the new reservation pool (follow-up at 02e01530).
    Changes:
-   - application/apps/server/app/modules/hosted_access/api/request_body.py (lines 33–118):
-     Replaced full-body middleware spooling for `is_upload=True` routes with `_streaming_bounded_body`, a zero-copy ASGI `receive` pass-through enforcing `HOSTED_UPLOAD_MAX_BODY_BYTES`, 30s idle timeout, and 300s total timeout in-flight.
-   - application/apps/server/app/modules/hosted_access/api/managed_business.py (lines 55–85, 210–235):
-     Wired `UploadScratchPool` reservation before receiving upload bytes on `POST /api/files` and `POST /api/condition-observations/{observation_id}/evidence`, releasing automatically on errors/disconnects and returning HTTP `429` with `Retry-After` on exhaustion.
-   - application/apps/server/app/modules/files/infrastructure/upload_scratch.py (lines 136–150),
-     application/apps/server/app/modules/files/api/router.py (lines 160–185),
-     and application/apps/server/app/modules/inspections/api/router.py (lines 715–755):
-     Added `stage_upload_file_single_copy()` to stage once and immediately close/release the multipart spool, wired with `upload_scratch_pool.reserve(...)`.
+   - application/apps/server/app/modules/files/infrastructure/upload_scratch.py (lines 141–215):
+     Added `StagedUploadSource`, a zero-copy seekable source adapter over FastAPI's `UploadFile.file` spool that hashes and enforces `max_bytes` in place without creating a second temporary file on disk, and updated `stage_upload_file_single_copy()` to return it.
+   - application/apps/server/app/modules/files/application/upload_verifier.py (line 318),
+     application/apps/server/app/modules/files/api/router.py (lines 170–185),
+     and application/apps/server/app/modules/inspections/api/router.py (lines 724–755):
+     Updated OOXML `ZipFile` inspection to read via `source.open("rb")` and updated both upload routers to pass `StagedUploadSource` and close it in `finally:`.
+   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 851–869):
+     Verified a rolled `SpooledTemporaryFile` (> 1 MiB) wrapped by `StagedUploadSource` creates zero additional temp files on disk, passes `verify_upload_file`, and closes cleanly.
 
-8. [P1] Inspection attachments bypass verification and the publication fence.
+8. [P1] Inspection attachments bypass verification and the publication fence (follow-up at 02e01530).
    Changes:
-   - application/apps/server/app/modules/files/application/service.py (lines 65–125, 490–530):
-     Added `FileAttachmentBatch.reserve_prepared()`, enforced `validate_upload_content()` and in-TX `_confirm_lease_if_supported()` (once per distinct digest) in both `FileAttachmentBatch.add()` and direct `FileService.add()`.
-   - application/apps/server/app/modules/inspections/application/service.py (lines 1165–1250):
-     Updated `attach_evidence()` to validate and publish content outside SQLite's writer lock, pass the prepared lease into `batch.reserve_prepared()`, confirm inside the inspection transaction, and release on commit/rollback.
-   - application/apps/server/app/modules/files/tests/test_storage_001_2.py (lines 750–775):
-     Added tests verifying disallowed `.exe` rejection and `BlobLeaseExpired` rollback on `FileService.add()`.
+   - application/apps/server/app/modules/inspections/application/service.py (lines 1170–1195):
+     Added pre-I/O `self.unit_of_work.command_lookup(idempotency_key=idempotency_key)` + `prior.replay("evidence.attach", normalized_request)` BEFORE `validate_upload_content()` and `content_store.store(source)` so exact replays and conflicting retries return/reject with zero provider calls (even offline), while retaining the in-TX `command_by_key` recheck for races.
+   - Verified `inspections/tests/test_command_readiness.py::test_attachment_replay_and_transaction_failure_roll_back_publication` now passes.
+
+Validation Results (re-review follow-up):
+- pytest apps/server/app/modules/files/tests/test_storage_001_2.py apps/server/app/modules/inspections/tests/test_command_readiness.py apps/server/app/modules/files/tests/test_verification_and_replay.py -q: 27 passed
+- ruff check & ruff format --check (all 7 modified Python files): All checks passed / 7 files already formatted
+- python scripts/check_module_complexity.py: Module findings {} (0 findings)
 
 9. [P2] Local and demo uploads inherit the hosted 100 MB limit.
    Changes:

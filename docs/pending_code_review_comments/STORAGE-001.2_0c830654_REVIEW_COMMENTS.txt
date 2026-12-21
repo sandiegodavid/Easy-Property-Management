@@ -1,26 +1,20 @@
-STORAGE-001.2 | 0c830654 re-reviewed at 02e01530 | 2026-12-21
+STORAGE-001.2 | 0c830654 re-reviewed at b5de7dc9 | 2026-12-21
 Module paths are relative to application/apps/server/app/modules/.
 
 Spec — Hosted integration and upload admission
 
-6. [P1] still open — The hosted launcher never opts into R2.
-hosted_access/infrastructure/operator_entry.py:431–434
-hosted_access/infrastructure/operator_identity_runtime.py:118
-application/apps/server/app/bootstrap/api.py:268–269
-application/apps/server/app/bootstrap/r2_evidence.py:43–51
-The factory accepts an injected configuration, but the normal launcher creates OperatorIdentityInputs without it. Only tests construct HostedR2EvidenceConfig. As a result the deployed path always selects local storage. Keep activation off by default, supply a validated opt-in from the hosted configuration for qualified workspaces and test the normal entry path with a proxy substitute. Verify that invalid enabled configurations stop startup.
+6. [P1] still open — R2 opt-in fails during hosted startup.
+hosted_access/infrastructure/operator_entry.py:137, 496
+hosted_access/application/identity_evidence.py:26–28
+application/apps/server/app/platform/hosted_contracts/values.py:51–54
+files/tests/test_storage_001_2.py:884–887
+The launcher now passes the configuration, but _r2_evidence_config reads binding.scope.deployment_id. A local probe with IdentityBinding and WorkspaceScope reproduced AttributeError before the R2 store could be built. WorkspaceScope contains only the operator and workspace IDs. Read binding.deployment_id and replace the SimpleNamespace fixture, which puts the field on the wrong object, with the production binding types. Verify enabled startup through the normal launcher with a proxy substitute.
 
-7. [P1] still open — Large uploads still occupy two disk copies.
-hosted_access/api/managed_business.py:234–239
-files/infrastructure/upload_scratch.py:121–134, 141–155
-files/api/router.py:159–173 and inspections/api/router.py:719–727
-Middleware now reserves space and avoids the whole-body spool. However, the multipart parser has already spooled large UploadFile bodies to disk. The staging helper closes that spool only after writing the entire second file. Two 100 MB and two 49 MB payloads can occupy 596 MB at peak, above 512 MiB. Use the original spool through a seekable source adapter or stream multipart file bytes directly to one named file. Measure simultaneous disk allocations through both HTTP routes before cleanup.
+Spec — resolved 2026-12-21 at b5de7dc9
 
-8. [P1] still open — Inspection preparation now publishes before replay detection.
-inspections/application/service.py:210–218, 1170–1185, 1210–1243
-files/application/service.py:118–126
-Confirmed by inspections/tests/test_command_readiness.py:238–265. test_attachment_replay_and_transaction_failure_roll_back_publication failed with "must not publish again". The focused files, inspections and workspace audit run had 91 passes and this one failure.
-Validation and lease confirmation are present. Moving store() before _write_command means an exact retry after a lost response publishes again before tx.command_by_key can return the committed receipt. During an outage this fails instead of replaying, and a changed payload can reach storage before being rejected. Check the authorized command receipt against the same normalized request before publication. Retain the transaction recheck for races. Test exact and conflicting retries with the provider offline and assert zero provider calls.
+7. [P1] resolved — files/infrastructure/upload_scratch.py:160–214, files/api/router.py:172–191 and inspections/api/router.py:726–748. Both upload routes reuse the seekable multipart spool and close it after processing without creating a second staging file.
+
+8. [P1] resolved — inspections/application/service.py:1173–1193, 216–218. A matching receipt now replays before publication and a changed request conflicts before provider access. The in-transaction recheck remains in place.
 
 Spec — resolved 2026-12-21
 
