@@ -1,22 +1,18 @@
-STORAGE-001 cost model and monitoring re-review | 2026-12-21 | a9e97ee0
+STORAGE-001 cost model and monitoring re-review | 2026-12-21 | b63960ea
 References are to docs/hosting/design/mvp/r2-evidence-storage.md.
-Scope covers the seven previously open findings. Design and arithmetic review only.
+Scope covers findings 9–11. Design and arithmetic review only.
 
-Decision 6.3 — Account forecast and rolling telemetry
+Decision 6.3 — Rolling telemetry
 
-10. [P2] still open — The forecast can miss a launch budget overrun.
-Lines 382–384, 549, 589–592. docs/hosting/qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md:6, 20–28, 34.
-The forecast always subtracts the Standard 200 GiB allowance even though Premium is the default. For heavy media that yields $55.38 in egress instead of $102.18. It also compares selected storage costs with the whole launch budget, omitting compute, logging and other baseline costs. Project each active tier separately using account-wide usage. Combine projected storage spend with the remaining non-overlapping baseline costs before evaluating thresholds. Test $210 projected storage plus $50 other spend against the $250 budget. It must trigger the overrun alert even when every operator is below the individual warning.
+9. [P2] still open — The rolling window includes up to 59 minutes of expired traffic at minute-level evaluations.
+Lines 372–374, 379–381, 527.
+Crash-gap handling and exact-hour boundaries are addressed. Between boundaries, adding the current partial hour to 720 complete hours extends the window. At 12:45 UTC it still includes traffic from 12:00–12:45 thirty days ago. A 20 GiB transfer at 12:10 that day plus 235 GiB inside the actual window produces a false 255 GiB warning.
+Use only the last 720 completed buckets for hourly alert evaluation and display the cutoff time. If live evaluation is required, retain timestamped deltas to exclude the expired part of the oldest bucket. Add a 12:45 test that excludes the expired transfer while counting current-hour traffic for a live window.
 
-9. [P2] still open — Hourly boundaries and crash recovery leave gaps in rolling totals.
-Lines 370–374, 379–381.
-At an hour boundary the inclusive interval [now - 720h, now] matches 721 hourly bucket starts. A hard restart before the next 60-second flush also loses unpersisted bytes without triggering the 15-minute stale alarm. Use the last 720 completed buckets [hour_start - 720h, hour_start), or explicitly define the current partial hour. Persist replayable deltas before acknowledgement or flag gaps and prevent automatic alert clearing until coverage recovers. Test both endpoint buckets and a forced restart immediately before flush.
+Resolved in b63960ea — 2026-12-21
 
-Section 7.2 — Workload accounting
-
-11. [P2] still open — Class B estimates cannot be reproduced from the workload.
-Lines 553–566, 569–572. Downgraded from P1 because the upload volumes and Worker request counts now agree.
-The typical operator has 250 downloads and 50.5 uploads. Assuming one GET for the header and one for content per download plus the documented 5% dedup HEADs gives 502.525 Class B operations. A HEAD on every upload instead gives 550.5, matching the displayed 551 after rounding. State which uploads actually issue HEAD, how many GETs a download generates and how cache hits, ranges and dedup checks affect counts. Recompute the per-operator and cohort figures from those assumptions before rounding.
+10. [P2] resolved — Lines 382–386, 527. The forecast separates network tiers, adds non-overlapping platform costs and tests the $260 overrun against a $250 budget.
+11. [P2] resolved — Lines 561–571, 581–583. The Class B formula reproduces 5,028 pilot, 50,278 typical and 201,128 heavy-media monthly operations after cohort rounding.
 
 Resolved in a9e97ee0 — 2026-12-21
 
