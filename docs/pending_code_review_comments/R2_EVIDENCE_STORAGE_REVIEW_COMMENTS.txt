@@ -1,0 +1,66 @@
+STORAGE-001 design review
+All design references below refer to docs/hosting/design/mvp/r2-evidence-storage.md.
+Application references are relative to application/apps/server/app/modules/.
+
+Retention and erasure
+
+1. [P1] Erasure can certify success while every hosted backup remains.
+Design lines 173–178. host_agent/application/assignment_contracts.py:40 and host_agent/infrastructure/backup_proxy.py:195.
+The procedure deletes and verifies operators/<operator_id>/ in epm-backups. The host writes under deployments/<deployment_id>/operators/<operator_id>/. Listing the proposed empty prefix twice gives a false receipt. Resolve the registered backup namespace before removing the assignment, drain accepted writes, and verify the actual prefixes before issuing a receipt. Test with a real backup key and a neighboring deployment that must survive.
+
+2. [P1] A sweep can delete a newly committed upload.
+Design lines 165–171, 231–238, 266–267.
+An old orphan passes the live and backup checks. A retry then sees the object, skips PUT and commits a reference before GC deletes it. Reuse does not reset object age. Coordinate GC and publishers with a shared per-digest reservation or an exclusive workspace maintenance fence. Recheck references under the fence and hold it through deletion. Test both interleavings with an orphan older than seven days.
+
+3. [P1] GC has no defined way to prove that all recovery points released a blob.
+Design lines 108–109, 140–143, 164–170, 196.
+The collector has list/delete access to evidence, while backup reference lists belong to recovery points and the seven-day prior-N database can hold unique references after a restore. A digest absent from live SQLite and retained nightly points can still be needed for rollback. Define an authenticated reference inventory published by the authorized backup process, tied to point creation and expiry. Include pending captures, restores and prior-N copies. Skip deletion on missing, unreadable or stale inventories. Test rollback after a sweep.
+
+Proxy permissions and recovery
+
+4. [P1] Specify how the two restricted credentials are issued.
+Design lines 163–164, 330.
+Ordinary R2 bucket read/write tokens grant broader access than the specified actions. Giving the proxy a parent secret also lets it issue broader credentials. Keep parent credentials outside both consumers and supply separately scoped short-lived credentials through a trusted issuer. Define renewal and fail-closed expiry. Qualify the exact allowed and denied operations against a disposable bucket, including proxy delete and collector write denial.
+Cloudflare references
+https://developers.cloudflare.com/r2/api/tokens/
+https://developers.cloudflare.com/r2/api/s3/temporary-credentials/
+
+5. [P1] No-delete access still permits replacement of the only recovery copy.
+Design lines 142–146, 163, 179–180.
+If-None-Match protects requests that include it. A writer authorized for unconditional PUT can replace a committed object, breaking every reference-only backup simultaneously. Require an independently enforced create-only write path or a separately protected recoverable copy with explicit erasure handling. Verify that a second unconditional write cannot destroy the original recoverable bytes.
+
+6. [P1] Restore and deduplication confuse existence with integrity.
+Design lines 149–150, 229, 250–251, 267, 347.
+HEAD can succeed for same-length damaged ciphertext or an object encrypted with a different key. Reusing it can discard the operator's good replacement upload. Separate confirmed absence, verification pending, authenticated corruption and temporary unavailability. Authenticate and hash the payload before declaring integrity or accepting unverified reuse. Allow business restore to finish with visible pending verification and resumable checks. Test wrong-key and same-length corruption plus 403, timeout, throttling and service outages without mass missing-file updates.
+
+7. [P1] Define the durable encryption format before implementing independent readers and writers.
+Design lines 102–114, 231, 250–251, 267, 272, 331.
+A digest alone does not tell a reader how to locate and authenticate a range or recover the winning envelope after concurrent conditional uploads. Specify durable key creation before first publication, key version recovery, versioned framing, nonce handling across retries, authenticated chunk order and total length, and handling of a conditional-write loser. Require round-trip fixtures for partial final chunks, cross-chunk ranges, interrupted publish and a fresh-container restore using only the retained point and authorized key service.
+
+Rollout and capacity
+
+8. [P1] Gate reference-only backups on complete R2 coverage.
+Design lines 140–146, 271–273, 330–334.
+Enabling the new backup format on a hosted workspace with local managed files would omit their bytes without a recoverable R2 object. Restrict initial activation to fresh or verified R2-only workspaces. Keep existing local backup protection until a separately approved cutover. Test refusal with a single local-only attachment and verify that the last usable backup remains available.
+
+9. [P1] The proposed 100 MB upload fails before reaching the verifier.
+Design lines 198, 331, 342. hosted_access/api/request_body.py:12, hosted_access/application/configuration.py:14 and files/application/errors.py:8.
+Hosted request admission caps bodies at 50 MiB plus 64 KiB and file validation caps content at 50 MiB. Define a hosted upload-specific whole-request budget including multipart overhead, align ingress and application limits, and preserve local and unrelated request limits. Exercise exact-limit and one-byte-over uploads through the deployed ingress.
+
+10. [P1] Flat disk ceilings leave no guaranteed recovery headroom.
+Design lines 187–199.
+A 300 MiB live database and a similarly sized prior-N copy exceed 512 MiB before WAL growth. Four 100 MB uploads also leave less than 140 MB of scratch for snapshots and staging. Define admission reservations for overlapping operations, account for duplicate spooling, and serialize work when necessary. Preflight restore before displacing live data. Qualify backup, restore and rollback under peak upload load.
+
+11. [P2] Retiring the quota needs a replacement hosted policy contract.
+Design lines 187–191, 333. hosted_access/application/source_contracts.py:39, hosted_access/infrastructure/schema_store.py:31 and hosted_access/infrastructure/source_lifecycle.py:46.
+The source contract and persisted policy require exactly 50,000,000 usable bytes. Hiding the meter leaves that value active, while omitting it breaks validation. Specify one consistent representation for a workspace without a logical quota across provisioning, storage, admission and recovery. Verify a workspace above 50 MB can restart, write and restore while physical safety limits remain effective.
+
+File portability and retry
+
+12. [P2] A portable export needs locally resolvable metadata.
+Design lines 152, 271–273, 332, 346. files/infrastructure/schema_validation.py:137–139, 248.
+Embedding plaintext bytes leaves the snapshot pointing at R2 unless export also rewrites its locations. Build a detached export snapshot, join file_records for digest and size, materialize verified managed/<sha256> files and replace remote locators with local ones. Fail explicitly on unavailable required content. Test offline restore without proxy or KMS and verify the hosted source remains unchanged.
+
+13. [P2] A committed retry can return a provider outage instead of its receipt.
+Design lines 231–238, 267, 344.
+Following the stated publish-first order, a lost-response retry can reach HEAD or PUT while R2 is down before discovering the committed operation. After authorization and local fingerprint validation, check the operation before remote I/O, then recheck in the commit transaction to handle races. Test an identical replay and a changed payload with the proxy offline, expecting the original receipt and a conflict respectively.
