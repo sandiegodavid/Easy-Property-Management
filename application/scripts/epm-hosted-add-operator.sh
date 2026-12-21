@@ -361,52 +361,54 @@ if [[ "$REQUIRE_ADMIN_BACKUP" == "true" ]]; then
   note "Pilot 0 safety: a fresh Admin control recovery point will be verified before restarting Admin."
 fi
 if confirm "Update qualification.json with ${OPERATOR_EMAIL} and reload Admin?"; then
-  _ssh_host "sudo OPERATOR_EMAIL='${OPERATOR_EMAIL}' AUTH_DIR='${AUTH_DIR}' ONBOARDING_CONFIG='${ONBOARDING_CONFIG}' TARGET_DOMAIN='${TARGET_DOMAIN}' REQUIRE_ADMIN_BACKUP='${REQUIRE_ADMIN_BACKUP}' bash -lc '
+  _ssh_host "sudo OPERATOR_EMAIL='${OPERATOR_EMAIL}' AUTH_DIR='${AUTH_DIR}' ONBOARDING_CONFIG='${ONBOARDING_CONFIG}' TARGET_DOMAIN='${TARGET_DOMAIN}' REQUIRE_ADMIN_BACKUP='${REQUIRE_ADMIN_BACKUP}' bash -s" <<'REMOTE'
 set -eu
-if [[ \"\$REQUIRE_ADMIN_BACKUP\" == \"true\" ]]; then
-  echo \"Verifying fresh clean Admin control recovery point in admin-recovery.sqlite before restart...\"
-  /opt/epm/host-agent-onboarding/bin/python -B -c \"
+if [[ "$REQUIRE_ADMIN_BACKUP" == "true" ]]; then
+  echo "Verifying fresh clean Admin control recovery point in admin-recovery.sqlite before restart..."
+  /opt/epm/host-agent-onboarding/bin/python -B - << 'PY'
 import json, os, sys
 from pathlib import Path
-sys.path.insert(0, '/opt/epm/h07-onboarding')
+sys.path.insert(0, "/opt/epm/h07-onboarding")
 import candidate_onboarding as co
 import candidate_protection as cp
-cfg = co.CandidateOnboardingConfig.from_dict(json.loads(Path(os.environ['ONBOARDING_CONFIG']).read_text(encoding='utf-8')))
+cfg = co.CandidateOnboardingConfig.from_dict(
+    json.loads(Path(os.environ["ONBOARDING_CONFIG"]).read_text(encoding="utf-8"))
+)
 point_id, verified_at = cp.verify_admin_control_point(cfg, co.now_ms)
-print(f'Verified Admin control recovery point={point_id} verified_at={verified_at}')
-\"
+print(f"Verified Admin control recovery point={point_id} verified_at={verified_at}")
+PY
 fi
-/opt/epm/python/bin/python3 - << \"PY\"
+/opt/epm/python/bin/python3 - << 'PY'
 import json, os
 from pathlib import Path
-email = os.environ[\"OPERATOR_EMAIL\"].strip().lower()
-for path_str in (f\"{os.environ[\"AUTH_DIR\"]}/qualification.json\", os.environ[\"ONBOARDING_CONFIG\"]):
+email = os.environ["OPERATOR_EMAIL"].strip().lower()
+for path_str in (f"{os.environ['AUTH_DIR']}/qualification.json", os.environ["ONBOARDING_CONFIG"]):
     p = Path(path_str)
     if not p.is_file():
         continue
-    data = json.loads(p.read_text(encoding=\"utf-8\"))
-    emails = list(data.get(\"eligible_emails\", []))
+    data = json.loads(p.read_text(encoding="utf-8"))
+    emails = list(data.get("eligible_emails", []))
     if email not in emails:
         emails.append(email)
-        data[\"eligible_emails\"] = emails
-        p.write_text(json.dumps(data, indent=2) + \"\\n\", encoding=\"utf-8\")
+        data["eligible_emails"] = emails
+        p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         p.chmod(0o600)
-        print(f\"Added {email} to {path_str}\")
+        print(f"Added {email} to {path_str}")
     else:
-        print(f\"{email} already in {path_str}\")
+        print(f"{email} already in {path_str}")
 PY
 systemctl restart epm-ingress-projection.service
 systemctl restart epm-h03-identity.service
-for i in \$(seq 1 20); do
-  code=\$(curl -sk -o /dev/null -w \"%{http_code}\" \"https://admin.\${TARGET_DOMAIN}/\")
-  if [[ \"\$code\" == \"200\" ]]; then
+for i in $(seq 1 20); do
+  code=$(curl -sk -o /dev/null -w "%{http_code}" "https://admin.${TARGET_DOMAIN}/")
+  if [[ "$code" == "200" ]]; then
     break
   fi
   sleep 2
 done
-echo \"admin /: \$(curl -sk -o /dev/null -w \"%{http_code}\" \"https://admin.\${TARGET_DOMAIN}/\")\"
-echo \"email-link POST: \$(curl -sk -o /dev/null -w \"%{http_code}\" -X POST \"https://login.\${TARGET_DOMAIN}/auth/email-link\")\"
-'"
+echo "admin /: $(curl -sk -o /dev/null -w "%{http_code}" "https://admin.${TARGET_DOMAIN}/")"
+echo "email-link POST: $(curl -sk -o /dev/null -w "%{http_code}" -X POST "https://login.${TARGET_DOMAIN}/auth/email-link")"
+REMOTE
 else
   SKIPPED+=("Add ${OPERATOR_EMAIL} to qualification.json and reload Admin")
 fi
