@@ -32,12 +32,33 @@ from app.modules.hosted_admin.infrastructure.recovery_status_ingest import (
     sign_protection_summary,
 )
 from app.modules.hosted_recovery.domain.models import (
+    MANIFEST_FORMAT_VERSION,
+    MANIFEST_FORMAT_VERSION_R2_REFS,
+    BlobRefEntry,
     EnvelopeContext,
     HostedRecoveryError,
     RecoveryIntegrityError,
     canonical_json_bytes,
     validate_kms_key_ref,
     validate_relative_file_path,
+)
+from app.modules.files.infrastructure.cse_crypto import CseContext
+from app.modules.files.infrastructure.evidence_keys import EvidenceKeyStore
+from app.modules.files.infrastructure.r2_content_store import BlobProxyClientPort
+from app.modules.workspace.infrastructure.r2_recovery import (
+    EVIDENCE_REFS_FILENAME,
+    CompleteR2GateError,
+    EvidenceRefInventoryStore,
+    InventoryScope,
+    RestoreEvidenceReport,
+    RestoreHeadroomRequest,
+    RestoreReconcileInputs,
+    enforce_complete_r2_gate,
+    preflight_restore_headroom,
+    read_evidence_keys_snapshot,
+    read_r2_blob_refs,
+    reconcile_restored_r2_evidence,
+    restore_evidence_keys_snapshot,
 )
 from app.modules.hosted_recovery.infrastructure.alerting import (
     DeduplicatingAlertEmitter,
@@ -137,6 +158,24 @@ class WorkspaceRecoveryConfiguration(_RequiredWorkspaceRecoveryConfiguration, to
     overdue_threshold_ms: int
     source_lifecycle: object
     close_business_connections: Callable[[], None] | None
+    evidence_storage_provider: Literal["local", "r2"]
+    evidence_refs_path: Path | None
+    blob_proxy: BlobProxyClientPort | None
+    evidence_key_store: EvidenceKeyStore | None
+    restore_headroom_reader: Callable[[], tuple[int, int]] | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _CaptureCommit:
+    actor: ServiceAuthority
+    backup_result: object
+    captured_at: int
+    command: WorkspaceRecoveryCommand
+    kms_key_ref: str
+    op_id: str
+    point_id: str
+    snapshot_fp: LiveWorkspaceFingerprint
+    source_gen: int
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
@@ -217,6 +256,7 @@ class LiveWorkspaceFingerprint:
     business_revision: str
     files_generation: str
     file_entries: tuple[tuple[str, str, int], ...]  # (local_relative_path, content_sha256, size)
+    blob_refs: tuple[BlobRefEntry, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -398,22 +438,40 @@ def _read_retained_files(
     return f"files:{hasher.hexdigest()[:48]}", entries
 
 
+def _r2_files_generation(blob_refs: list[BlobRefEntry]) -> str:
+    hasher = hashlib.sha256()
+    for ref in blob_refs:
+        hasher.update(f"r2:{ref.content_sha256}:{ref.size_bytes}\n".encode("utf-8"))
+    return f"files:{hasher.hexdigest()[:48]}"
+
+
 def probe_live_workspace_state(
     business_db_path: Path,
     workspace_dir: Path,
+    *,
+    r2_mode: bool = False,
 ) -> LiveWorkspaceFingerprint:
     """Read consistent business_revision and files_generation from the active workspace."""
     conn = _open_readonly_sqlite(business_db_path)
     try:
         conn.execute("BEGIN DEFERRED")
         business_rev = _fingerprint_database(conn)
+        if r2_mode:
+            enforce_complete_r2_gate(conn, workspace_dir)
+            blob_refs = read_r2_blob_refs(conn)
+            return LiveWorkspaceFingerprint(
+                business_revision=business_rev,
+                files_generation=_r2_files_generation(blob_refs),
+                file_entries=(),
+                blob_refs=tuple(blob_refs),
+            )
         files_gen, entries = _read_retained_files(conn, workspace_dir)
         return LiveWorkspaceFingerprint(
             business_revision=business_rev,
             files_generation=files_gen,
             file_entries=entries,
         )
-    except WorkspaceStateUnreadable:
+    except WorkspaceStateUnreadable, CompleteR2GateError:
         raise
     except (sqlite3.Error, OSError, ValueError) as error:
         raise WorkspaceStateUnreadable("Failed to inspect live workspace state.") from error
@@ -426,6 +484,7 @@ def stage_consistent_snapshot(
     business_db_path: Path,
     workspace_dir: Path,
     staging_dir: Path,
+    r2_mode: bool = False,
 ) -> tuple[DatabaseInput, list[RetainedFileInput], LiveWorkspaceFingerprint]:
     """Use SQLite Online Backup API + consistent file staging without holding locks during upload."""
     staging_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -445,6 +504,16 @@ def stage_consistent_snapshot(
     snap_conn = _open_readonly_sqlite(staged_db)
     try:
         business_rev = _fingerprint_database(snap_conn)
+        if r2_mode:
+            enforce_complete_r2_gate(snap_conn, workspace_dir)
+            blob_refs = read_r2_blob_refs(snap_conn)
+            fingerprint = LiveWorkspaceFingerprint(
+                business_revision=business_rev,
+                files_generation=_r2_files_generation(blob_refs),
+                file_entries=(),
+                blob_refs=tuple(blob_refs),
+            )
+            return DatabaseInput("property-management.sqlite", staged_db), [], fingerprint
         files_gen, entries = _read_retained_files(snap_conn, workspace_dir)
     finally:
         snap_conn.close()
@@ -499,10 +568,118 @@ class HostedWorkspaceRecoveryService:
         self.overdue_threshold_ms = options.get("overdue_threshold_ms", OVERDUE_THRESHOLD_MS)
         self.source_lifecycle = options.get("source_lifecycle")
         self.close_business_connections = options.get("close_business_connections")
+        self.evidence_storage_provider: Literal["local", "r2"] = options.get(
+            "evidence_storage_provider", "local"
+        )
+        self.blob_proxy = options.get("blob_proxy")
+        self.evidence_key_store = options.get("evidence_key_store")
+        self.restore_headroom_reader = options.get("restore_headroom_reader")
+        self.evidence_inventory: EvidenceRefInventoryStore | None = (
+            EvidenceRefInventoryStore(
+                self.recovery_engine,
+                InventoryScope(
+                    deployment_id=self.deployment_id,
+                    operator_id=self.operator_id,
+                    workspace_id=self.workspace_id,
+                ),
+                output_path=options.get("evidence_refs_path")
+                or (self.scratch_root / EVIDENCE_REFS_FILENAME),
+                signer_key=self.summary_signer_key,
+                key_id=self.summary_key_id,
+            )
+            if self.evidence_storage_provider == "r2"
+            else None
+        )
+        self.last_restore_evidence_report: RestoreEvidenceReport | None = None
         self._op_lock = threading.Lock()
         self._last_wrapped_dek_b64: str | None = None
         self._last_wrapped_key_ref: str | None = None
         self._previews: dict[str, RestorePreview] = {}
+
+    def _publish_evidence_inventory(self, now: int) -> None:
+        if self.evidence_inventory is not None and self.summary_signer_key is not None:
+            self.evidence_inventory.publish_signed_snapshot(now)
+
+    def _r2_record_capture_pending(self, op_id: str, blob_refs: tuple[BlobRefEntry, ...]) -> None:
+        if self.evidence_inventory is None:
+            return
+        now = self.clock()
+        with immediate_transaction(self.recovery_engine) as conn:
+            self.evidence_inventory.record_capture_start(
+                conn, op_id, [r.content_sha256 for r in blob_refs], now
+            )
+        self._publish_evidence_inventory(now)
+
+    def _r2_preflight_and_record_restore_start(
+        self, op_id: str, manifest_ref: str, manifest_sha256: str, point_id: str
+    ) -> None:
+        if self.evidence_storage_provider != "r2":
+            return
+        manifest, _, _, _ = self.backup_engine.load_manifest(
+            manifest_ref=object_key_for_manifest_ref(manifest_ref),
+            expected_deployment_id=self.deployment_id,
+            expected_scope_kind="operator",
+            expected_operator_id=self.operator_id,
+            expected_workspace_id=self.workspace_id,
+            expected_point_id=point_id,
+            expected_manifest_sha256=manifest_sha256,
+        )
+        if self.restore_headroom_reader is not None:
+            scratch_free, workspace_free = self.restore_headroom_reader()
+            restored_db_bytes = sum(db.plaintext_size for db in manifest.databases)
+            backup_archive_bytes = sum(
+                chunk.ciphertext_size for db in manifest.databases for chunk in db.chunks
+            )
+            preflight_restore_headroom(
+                RestoreHeadroomRequest(
+                    scratch_recovery_free_bytes=scratch_free,
+                    workspace_free_bytes=workspace_free,
+                    backup_archive_bytes=backup_archive_bytes,
+                    restored_db_bytes=restored_db_bytes,
+                )
+            )
+        if self.evidence_inventory is not None:
+            now = self.clock()
+            with immediate_transaction(self.recovery_engine) as conn:
+                self.evidence_inventory.record_restore_start(
+                    conn, op_id, [ref.content_sha256 for ref in manifest.blob_refs], now
+                )
+            self._publish_evidence_inventory(now)
+
+    def _r2_read_incarnation_digests(self, business_ref: str) -> list[str]:
+        incarnation_dir = (self.workspace_root / business_ref).resolve()
+        db_path = _business_db_path(incarnation_dir)
+        if not db_path.is_file():
+            return []
+        conn = _open_readonly_sqlite(db_path)
+        try:
+            return [ref.content_sha256 for ref in read_r2_blob_refs(conn)]
+        finally:
+            conn.close()
+
+    def _r2_finalize_restore_inventory(
+        self, op_id: str, prior_ref: str | None, switched: bool, now: int
+    ) -> None:
+        if self.evidence_inventory is None:
+            return
+        if switched and prior_ref is not None:
+            prior_digests = self._r2_read_incarnation_digests(prior_ref)
+            with immediate_transaction(self.recovery_engine) as conn:
+                self.evidence_inventory.record_restore_complete(
+                    conn, op_id, prior_ref, prior_digests, now
+                )
+        else:
+            with immediate_transaction(self.recovery_engine) as conn:
+                self.evidence_inventory.record_restore_abort(conn, op_id, now)
+        self._publish_evidence_inventory(now)
+
+    def _r2_abort_capture_pending(self, op_id: str) -> None:
+        if self.evidence_inventory is None:
+            return
+        now = self.clock()
+        with immediate_transaction(self.recovery_engine) as conn:
+            self.evidence_inventory.record_capture_abort(conn, op_id, now)
+        self._publish_evidence_inventory(now)
 
     def _active_business_paths(self, conn) -> tuple[Path, Path, int, str]:
         meta = (
@@ -1130,8 +1307,21 @@ class HostedWorkspaceRecoveryService:
                 last_point_verified = pt_state == "verified"
 
         # Phase 2: Probe live state outside recovery.sqlite transaction.
+        is_r2 = self.evidence_storage_provider == "r2"
         try:
-            live = probe_live_workspace_state(db_path, incarnation_dir)
+            live = probe_live_workspace_state(db_path, incarnation_dir, r2_mode=is_r2)
+        except CompleteR2GateError as error:
+            failed_state: Literal["overdue", "unavailable"] = (
+                "overdue" if last_point_id is not None else "unavailable"
+            )
+            return self._fail_capture(
+                command=command,
+                op_id=op_id,
+                actor_ref=f"service:{actor.service}",
+                error_code=error.code,
+                new_protection_state=failed_state,
+                alert_kind="backup_failed",
+            )
         except WorkspaceStateUnreadable as error:
             return self._fail_capture(
                 command=command,
@@ -1161,7 +1351,9 @@ class HostedWorkspaceRecoveryService:
                 business_db_path=db_path,
                 workspace_dir=incarnation_dir,
                 staging_dir=stage_dir,
+                r2_mode=is_r2,
             )
+            self._r2_record_capture_pending(op_id, snapshot_fp.blob_refs)
             captured_at = self.clock()
             context = EnvelopeContext(
                 deployment_id=self.deployment_id,
@@ -1187,10 +1379,18 @@ class HostedWorkspaceRecoveryService:
                 files=file_inputs,
                 existing_wrapped_dek_b64=self._last_wrapped_dek_b64,
                 existing_key_ref=self._last_wrapped_key_ref,
+                manifest_format=(
+                    MANIFEST_FORMAT_VERSION_R2_REFS if is_r2 else MANIFEST_FORMAT_VERSION
+                ),
+                evidence_keys=(
+                    read_evidence_keys_snapshot(self.recovery_engine) if is_r2 else None
+                ),
+                blob_refs=list(snapshot_fp.blob_refs) if is_r2 else None,
             )
             self._last_wrapped_dek_b64 = backup_result.wrapped_dek_b64
             self._last_wrapped_key_ref = backup_result.key_ref
         except HostedRecoveryError as error:
+            self._r2_abort_capture_pending(op_id)
             failed_state: Literal["overdue", "unavailable"] = (
                 "overdue" if last_point_id is not None else "unavailable"
             )
@@ -1203,6 +1403,7 @@ class HostedWorkspaceRecoveryService:
                 alert_kind="backup_failed",
             )
         except Exception:
+            self._r2_abort_capture_pending(op_id)
             failed_state = "overdue" if last_point_id is not None else "unavailable"
             return self._fail_capture(
                 command=command,
@@ -1215,13 +1416,30 @@ class HostedWorkspaceRecoveryService:
         finally:
             shutil.rmtree(stage_dir, ignore_errors=True)
 
+        return self._commit_verified_capture(
+            _CaptureCommit(
+                actor=actor,
+                backup_result=backup_result,
+                captured_at=captured_at,
+                command=command,
+                kms_key_ref=kms_key_ref,
+                op_id=op_id,
+                point_id=point_id,
+                snapshot_fp=snapshot_fp,
+                source_gen=source_gen,
+            )
+        )
+
+    def _commit_verified_capture(
+        self, commit: _CaptureCommit
+    ) -> OperationOutcome[WorkspaceRecoveryResult]:
         # Phase 5: Commit verified point and healthy backup_state atomically.
-        verified_at = max(captured_at, self.clock())
-        retain_until = captured_at + self.retention_window_ms
+        verified_at = max(commit.captured_at, self.clock())
+        retain_until = commit.captured_at + self.retention_window_ms
         result = WorkspaceRecoveryResult(
-            point_id=point_id,
+            point_id=commit.point_id,
             phase="captured",
-            receipt_ref=f"op:{op_id}",
+            receipt_ref=f"op:{commit.op_id}",
         )
         with immediate_transaction(self.recovery_engine) as conn:
             conn.execute(
@@ -1241,23 +1459,23 @@ class HostedWorkspaceRecoveryService:
                     ")"
                 ),
                 {
-                    "point_id": point_id,
+                    "point_id": commit.point_id,
                     "workspace_id": self.workspace_id,
-                    "op_id": op_id,
-                    "manifest_ref": manifest_ref_for_point(point_id),
-                    "manifest_sha256": backup_result.manifest_sha256,
-                    "manifest_format": backup_result.manifest_format,
-                    "business_revision": snapshot_fp.business_revision,
-                    "files_generation": snapshot_fp.files_generation,
-                    "source_generation": source_gen,
+                    "op_id": commit.op_id,
+                    "manifest_ref": manifest_ref_for_point(commit.point_id),
+                    "manifest_sha256": commit.backup_result.manifest_sha256,
+                    "manifest_format": commit.backup_result.manifest_format,
+                    "business_revision": commit.snapshot_fp.business_revision,
+                    "files_generation": commit.snapshot_fp.files_generation,
+                    "source_generation": commit.source_gen,
                     "release_ref": self.release_ref,
                     "schema_revision": self.business_schema_revision,
                     "access_schema_revision": self.access_schema_revision,
-                    "captured_at": captured_at,
+                    "captured_at": commit.captured_at,
                     "verified_at": verified_at,
                     "retain_until": retain_until,
-                    "key_ref": kms_ref_to_db_ref(kms_key_ref),
-                    "stored_bytes": backup_result.stored_bytes,
+                    "key_ref": kms_ref_to_db_ref(commit.kms_key_ref),
+                    "stored_bytes": commit.backup_result.stored_bytes,
                 },
             )
             conn.execute(
@@ -1277,10 +1495,10 @@ class HostedWorkspaceRecoveryService:
                     "WHERE id = 1"
                 ),
                 {
-                    "point_id": point_id,
-                    "biz_rev": snapshot_fp.business_revision,
-                    "files_gen": snapshot_fp.files_generation,
-                    "src_gen": source_gen,
+                    "point_id": commit.point_id,
+                    "biz_rev": commit.snapshot_fp.business_revision,
+                    "files_gen": commit.snapshot_fp.files_generation,
+                    "src_gen": commit.source_gen,
                     "verified_at": verified_at,
                 },
             )
@@ -1290,30 +1508,39 @@ class HostedWorkspaceRecoveryService:
                     "result_json = :res, error_code = NULL, updated_at = :now, "
                     "revision = revision + 1 WHERE operation_id = :op_id"
                 ),
-                {"res": result.model_dump_json(), "now": verified_at, "op_id": op_id},
+                {"res": result.model_dump_json(), "now": verified_at, "op_id": commit.op_id},
             )
+            if self.evidence_inventory is not None:
+                self.evidence_inventory.record_capture_commit(
+                    conn,
+                    commit.op_id,
+                    commit.point_id,
+                    [r.content_sha256 for r in commit.snapshot_fp.blob_refs],
+                    verified_at,
+                )
             self._record_audit(
                 conn,
-                operation_id=op_id,
-                actor_ref=f"service:{actor.service}",
+                operation_id=commit.op_id,
+                actor_ref=f"service:{commit.actor.service}",
                 action="backup_verified",
                 now=verified_at,
                 facts={
-                    "point_id": point_id,
-                    "uploaded_chunks": backup_result.uploaded_chunks,
-                    "deduplicated_chunks": backup_result.deduplicated_chunks,
-                    "stored_bytes": backup_result.stored_bytes,
+                    "point_id": commit.point_id,
+                    "uploaded_chunks": commit.backup_result.uploaded_chunks,
+                    "deduplicated_chunks": commit.backup_result.deduplicated_chunks,
+                    "stored_bytes": commit.backup_result.stored_bytes,
                 },
             )
 
+        self._publish_evidence_inventory(verified_at)
         # Phase 6: 7-point reference-safe retention (never pruning sole usable point).
-        self._enforce_retention(actor_ref=f"service:{actor.service}")
+        self._enforce_retention(actor_ref=f"service:{commit.actor.service}")
 
         snap = self.read_protection_status()
         self._emit_recovered(snap=snap, now=verified_at)
         self._publish_summary_best_effort()
         return OperationOutcome[WorkspaceRecoveryResult](
-            operation=command.reference(),
+            operation=commit.command.reference(),
             state=OperationState.SUCCEEDED,
             revision=2,
             observed_at=verified_at,
@@ -1439,6 +1666,10 @@ class HostedWorkspaceRecoveryService:
                     ),
                     {"now": pruned_at, "pid": item["point_id"]},
                 )
+            if self.evidence_inventory is not None:
+                self.evidence_inventory.record_retention_pruned(
+                    conn, [str(item["point_id"]) for item in to_prune], pruned_at
+                )
             self._record_audit(
                 conn,
                 operation_id=None,
@@ -1447,6 +1678,7 @@ class HostedWorkspaceRecoveryService:
                 now=pruned_at,
                 facts={"pruned_points": [item["point_id"] for item in to_prune]},
             )
+        self._publish_evidence_inventory(pruned_at)
 
     def observe(
         self,
@@ -2128,6 +2360,11 @@ class HostedWorkspaceRecoveryService:
             prepared = True
             self._previews.pop(preview_id, None)
 
+            # STORAGE-001.3: preflight incremental headroom & record in-flight restore refs BEFORE fencing.
+            self._r2_preflight_and_record_restore_start(
+                op_id, manifest_ref, manifest_sha256, point_id
+            )
+
             # Enforce D4 execution authorization TTL before fencing (#16).
             _fence_for_restore(self, op_id, auth_expires_at)
 
@@ -2151,6 +2388,7 @@ class HostedWorkspaceRecoveryService:
             # maintenance_operation_id still fences traffic (#12), THEN run verify_restore_binding.
             switched_at, result = self._switch_workspace(new_gen, op_id, point_id, target_ref)
             switched = True
+            self._r2_finalize_restore_inventory(op_id, prior_ref, True, switched_at)
 
             self._verify_switched_binding(
                 _SwitchedWorkspace(
@@ -2166,6 +2404,7 @@ class HostedWorkspaceRecoveryService:
         except Exception as error:
             if not prepared:
                 raise
+            self._r2_finalize_restore_inventory(op_id, None, False, self.clock())
             _clean_up_failed_restore(self, switched, target_dir, op_id)
             return self._fail_workspace_restore(command, error, op_id, point_id)
         finally:
@@ -2461,7 +2700,7 @@ class HostedWorkspaceRecoveryService:
 
     def _stage_restored_workspace(self, op_id, target_dir, context: _RestoreManifest):
 
-        self.backup_engine.restore_point(
+        restore_result = self.backup_engine.restore_point(
             manifest_ref=object_key_for_manifest_ref(context.manifest_ref),
             expected_deployment_id=self.deployment_id,
             expected_scope_kind="operator",
@@ -2471,6 +2710,8 @@ class HostedWorkspaceRecoveryService:
             expected_manifest_sha256=context.manifest_sha256,
             destination_dir=target_dir,
         )
+        if restore_result.evidence_keys:
+            restore_evidence_keys_snapshot(self.recovery_engine, restore_result.evidence_keys)
         # Materialize restored workspace directory layout expected by WorkspaceService.open():
         # database/property-management.sqlite, files/<local_relative_path>, exports/, backups/,
         # and workspace.json.
@@ -2486,7 +2727,22 @@ class HostedWorkspaceRecoveryService:
             )
 
         # Phase: validated -> SQLite PRAGMA integrity_check + file completeness/digest check.
-        check_restored_database(target_dir)
+        is_r2 = self.evidence_storage_provider == "r2"
+        check_restored_database(target_dir, r2_mode=is_r2)
+        if is_r2 and self.blob_proxy is not None:
+            self.last_restore_evidence_report = reconcile_restored_r2_evidence(
+                RestoreReconcileInputs(
+                    restored_db_path=_business_db_path(target_dir),
+                    blob_proxy=self.blob_proxy,
+                    key_store=self.evidence_key_store,
+                    context=CseContext(
+                        deployment_id=self.deployment_id,
+                        operator_id=self.operator_id,
+                        workspace_id=self.workspace_id,
+                    ),
+                    full_verify=False,
+                )
+            )
 
     def _mark_validated(self, op_id):
         validated_at = self.clock()
@@ -2724,7 +2980,7 @@ def _verified_restore_point(service, conn, preview_id, preview, point_id):
     return point
 
 
-def check_restored_database(target_dir):
+def check_restored_database(target_dir, *, r2_mode: bool = False):
     restored_db = _business_db_path(target_dir)
     val_conn = sqlite3.connect(restored_db.as_uri() + "?mode=ro", uri=True)
     try:
@@ -2733,7 +2989,7 @@ def check_restored_database(target_dir):
             raise RecoveryIntegrityError("Restored SQLite database failed integrity_check.")
     finally:
         val_conn.close()
-    probe_live_workspace_state(restored_db, target_dir)
+    probe_live_workspace_state(restored_db, target_dir, r2_mode=r2_mode)
 
 
 def _fence_for_restore(service, op_id, auth_expires_at):

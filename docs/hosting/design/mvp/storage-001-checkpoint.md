@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | **`STORAGE-001.1`** | **Implemented & locally verified** *(live GCP disposable-bucket run pending deployment of Worker + parent R2 secret)* | `epm-r2-cred-issuer.service`, Cloudflare Create-Only Evidence Worker (`onlyIf: { etagDoesNotMatch: "*" }`, zero S3 secrets), `epm-blob-proxy.service` (`SO_PEERCRED` prefix confinement, durable two-phase `blob-reservations.sqlite`, Cloud KMS wrap/unwrap, reloadable rate limits, 4-leg UTC daily-rollup `transfer-metrics.sqlite`), hardened systemd unit renderers, local-test harness, and live disposable-bucket qualification script. |
 | **`STORAGE-001.2`** | **Implemented & locally verified** | Container-side `epm-evidence-cse-v1` chunked `AES-256-GCM` crypto, durable `evidence_keys` in `recovery.sqlite` + 30-min KEK cache, `R2ProxyContentStore` (two-phase in-TX lease fence, verified dedup, `412` full-decrypt recovery, `O(1)` `Range`), magic-byte/OOXML upload verifier + category caps, `512 MiB` `UploadScratchPool` + single-copy staging, aligned `100 MB + 256 KiB` hosted upload budget + 30s idle / 300s total timeout, `file_content_locations` `'r2'` schema, `workspace_audit` R2 reporting, and `docs/database/` updates. |
-| **`STORAGE-001.3`** | Planned | Complete-R2 backup gate, reference-only backups + signed `evidence-refs.json`, 4-state restore verification, detached portable export. |
+| **`STORAGE-001.3`** | **Implemented & locally verified** | Complete-R2 backup preflight gate, `epm-hosted-recovery-v2-r2-refs` reference-only backups (embedding wrapped `evidence_keys` + sorted `blob_refs`), authoritative `evidence_ref_publication_state` + Ed25519-signed `evidence-refs.json`, incremental restore headroom preflight, 4-state R2 restore verification (`missing` / `verification_pending` / `quarantined` / transient outage), and streamed detached portable export rewriting `'r2'` → `'local'` in `O(1)` scratch inodes. |
 | **`STORAGE-001.4`** | Planned | Fenced `epm-evidence-gc`, verified deployment-scoped erasure, `AdmittedWorkspacePolicy` (`unmetered_fair_use`), flat `r2-sqlite-v1` `ext4 prjquota` qualification, internal ops alerts. |
 | **`STORAGE-001.5`** | Planned | Operator/Admin UI updates, Pilot 0 disclosure & fair-use notice, SPA preview cache, live qualification. |
 
@@ -39,7 +39,17 @@
 - **Schema, `workspace_audit` & DB dictionaries:** `application/database/sqlite-migrations/versions/0001_initial_schema.py`, `files/infrastructure/sqlalchemy_models.py`, `sqlite_repository.py`, `schema_validation.py`, `app/workspace_audit.py`, `docs/database/operator-business/files-intake-ai-and-platform.md`, `docs/database/operator-recovery.md`, `docs/database/overview.md`, `docs/database/schema-resources.md`
 - **Focused tests:** `application/apps/server/app/modules/files/tests/test_storage_001_2.py`
 
+## `STORAGE-001.3` Deliverables
+
+- **Recovery schema & manifest contracts:** `application/database/recovery-migrations/versions/recovery_0001_initial.py` (`evidence_ref_publication_state`), `application/apps/server/app/modules/hosted_recovery/domain/models.py` (`epm-hosted-recovery-v2-r2-refs`, `EvidenceKeySnapshot`, `BlobRefEntry`), `application/apps/server/app/modules/hosted_recovery/infrastructure/engine.py`
+- **Complete-R2 gate, signed inventory, headroom preflight & 4-state restore reconciliation:** `application/apps/server/app/modules/workspace/infrastructure/r2_recovery.py` and `hosted_recovery.py`
+- **Streamed detached portable operator export (`O(1)` scratch inodes, offline-restorable `EPMB`):** `application/apps/server/app/modules/workspace/infrastructure/portable_export.py`
+- **Database docs:** `docs/database/operator-recovery.md`, `docs/database/overview.md`
+- **Focused tests:** `application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py`
+
 ## Verification Evidence (2026-12-21)
+
+- `pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py apps/server/app/modules/workspace/tests/test_backup_service.py -q` → **59 passed** (covers `STORAGE-001.3` complete-R2 gate, `v2-r2-refs` + signed `evidence-refs.json`, headroom preflight, 4-state R2 restore reconciliation, and 1,205-blob streamed detached portable export + offline restore + late-failure cleanup)
 
 - `pytest apps/server/app/modules/files/tests/test_storage_001_2.py apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py -q` → **20 passed** (includes real `IdentityBinding` / `WorkspaceScope` / `OperatorDeployment` launcher startup verification via `operator_entry.candidate()` with proxy substitute for Finding #6 in [STORAGE-001.2_0c830654_REVIEW_COMMENTS.txt](../../../pending_code_review_comments/STORAGE-001.2_0c830654_REVIEW_COMMENTS.txt); see [STORAGE-001.2_0c830654_REVIEW_RESPONSE.txt](../../../pending_code_review_comments/STORAGE-001.2_0c830654_REVIEW_RESPONSE.txt))
 - `pytest apps/server/app/modules/files/tests/test_storage_001_2.py apps/server/app/modules/inspections/tests/test_command_readiness.py apps/server/app/modules/files/tests/test_verification_and_replay.py -q` → **27 passed**

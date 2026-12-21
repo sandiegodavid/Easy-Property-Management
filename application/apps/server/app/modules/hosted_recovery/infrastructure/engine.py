@@ -21,10 +21,13 @@ from app.modules.hosted_recovery.domain.models import (
     DEFAULT_CHUNK_SIZE,
     MANIFEST_FORMAT_VERSION,
     BackupPointResult,
+    BlobRefEntry,
     ChunkRef,
     DatabaseSnapshotManifest,
     EnvelopeContext,
+    EvidenceKeySnapshot,
     ManifestEnvelope,
+    ManifestFormat,
     PruneResult,
     RecoveryCryptoError,
     RecoveryIntegrityError,
@@ -74,6 +77,9 @@ class PointCapture(_RequiredPointCapture, total=False):
     existing_wrapped_dek_b64: str | None
     existing_key_ref: str | None
     full_readback: bool
+    manifest_format: ManifestFormat
+    evidence_keys: list[EvidenceKeySnapshot] | None
+    blob_refs: list[BlobRefEntry] | None
 
 
 class ChunkUpload(TypedDict):
@@ -332,7 +338,14 @@ class ChunkedAeadBackupEngine:
                 )
             )
 
+        manifest_format = options.get("manifest_format", MANIFEST_FORMAT_VERSION)
+        evidence_keys = list(options.get("evidence_keys") or [])
+        blob_refs = sorted(
+            options.get("blob_refs") or [],
+            key=lambda entry: (entry.content_sha256, entry.size_bytes),
+        )
         manifest = RecoveryPointManifest(
+            format_version=manifest_format,
             deployment_id=context.deployment_id,
             scope_kind=context.scope_kind,
             operator_id=context.operator_id,
@@ -347,6 +360,8 @@ class ChunkedAeadBackupEngine:
             key_ref=context.key_ref,
             databases=db_manifests,
             files=file_manifests,
+            evidence_keys=evidence_keys,
+            blob_refs=blob_refs,
         )
         manifest_plaintext = manifest.model_dump_json().encode("utf-8")
         manifest_nonce = os.urandom(AES_GCM_NONCE_BYTES)
@@ -354,6 +369,7 @@ class ChunkedAeadBackupEngine:
             manifest_nonce, manifest_plaintext, context.manifest_aad()
         )
         envelope = ManifestEnvelope(
+            format_version=manifest_format,
             deployment_id=context.deployment_id,
             scope_kind=context.scope_kind,
             operator_id=context.operator_id,
@@ -389,7 +405,7 @@ class ChunkedAeadBackupEngine:
             point_id=context.point_id,
             manifest_ref=manifest_ref,
             manifest_sha256=manifest_sha256,
-            manifest_format=MANIFEST_FORMAT_VERSION,
+            manifest_format=manifest_format,
             key_ref=context.key_ref,
             wrapped_dek_b64=wrapped_dek_b64,
             stored_bytes=stats["stored_bytes"],
@@ -592,9 +608,12 @@ class ChunkedAeadBackupEngine:
         return RestorePointResult(
             point_id=manifest.point_id,
             manifest_sha256=manifest_sha256,
+            manifest_format=manifest.format_version,
             database_files=database_files,
             restored_files=restored_files,
             verified_chunks=verified_chunks,
+            evidence_keys=manifest.evidence_keys,
+            blob_refs=manifest.blob_refs,
         )
 
     def _restore_chunks_to_file(

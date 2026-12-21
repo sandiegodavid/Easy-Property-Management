@@ -18,6 +18,7 @@ TABLES = (
     "restore_operations",
     "recovery_audit",
     "evidence_keys",
+    "evidence_ref_publication_state",
 )
 helpers = runpy.run_path(str(Path(__file__).resolve().parents[2] / "hosted_ddl.py"))
 f = helpers["field"]
@@ -33,6 +34,7 @@ def upgrade():
     _restore_operations()
     _audit()
     _evidence_keys()
+    _evidence_ref_publication_state()
     _guards()
 
 
@@ -290,6 +292,35 @@ def _evidence_keys():
     op.create_index("evidence_keys_state", "evidence_keys", ["state", "created_at"])
 
 
+def _evidence_ref_publication_state():
+    op.create_table(
+        "evidence_ref_publication_state",
+        f("id", "POSITIVE", primary=True),
+        f("deployment_id", "ID"),
+        f("operator_id", "ID"),
+        f("workspace_id", "ID"),
+        sa.Column("committed_generation", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("published_generation", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("reconciliation_required", sa.Integer(), nullable=False, server_default="0"),
+        f("inventory_json", "JSON"),
+        f("updated_at", "TIME"),
+        sa.CheckConstraint("id=1", name="ck_evidence_ref_pub_singleton"),
+        sa.CheckConstraint(
+            "typeof(committed_generation)='integer' AND committed_generation>=0",
+            name="ck_committed_generation",
+        ),
+        sa.CheckConstraint(
+            "typeof(published_generation)='integer' AND published_generation>=0 "
+            "AND published_generation<=committed_generation",
+            name="ck_published_generation",
+        ),
+        sa.CheckConstraint(
+            "reconciliation_required IN (0, 1)",
+            name="ck_reconciliation_required",
+        ),
+    )
+
+
 def _guards():
     helpers["immutable"](
         op,
@@ -346,6 +377,18 @@ def _guards():
         "evidence_keys",
         "kek_id kms_key_ref kms_key_version_uri wrapped_kek_ciphertext created_at",
         retain=True,
+    )
+    helpers["immutable"](
+        op,
+        "evidence_ref_publication_state",
+        "id deployment_id operator_id workspace_id",
+        retain=True,
+    )
+    _guard(
+        "evidence_ref_publication_state",
+        "monotonic",
+        "NEW.committed_generation<OLD.committed_generation "
+        "OR NEW.published_generation<OLD.published_generation",
     )
 
 

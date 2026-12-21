@@ -12,6 +12,8 @@ from pydantic import Field, field_validator, model_validator
 from app.platform.hosted_contracts.values import Contract
 
 MANIFEST_FORMAT_VERSION = "epm-hosted-recovery-v1"
+MANIFEST_FORMAT_VERSION_R2_REFS = "epm-hosted-recovery-v2-r2-refs"
+ManifestFormat = Literal["epm-hosted-recovery-v1", "epm-hosted-recovery-v2-r2-refs"]
 CHUNK_MAGIC = b"EPMC"
 CHUNK_FORMAT_VERSION = 1
 AES_KEY_BYTES = 32
@@ -241,8 +243,36 @@ class RetainedFileManifest(Contract):
         return validate_sha256_hex(value)
 
 
+class EvidenceKeySnapshot(Contract):
+    """Wrapped workspace evidence KEK row embedded in reference-only backup manifests."""
+
+    kek_id: str = Field(min_length=1, max_length=128)
+    kms_key_ref: str
+    kms_key_version_uri: str = Field(min_length=1, max_length=512)
+    wrapped_kek_ciphertext: str = Field(min_length=1, max_length=8192)
+    created_at: int = Field(ge=0)
+    state: Literal["active", "retired"]
+
+    @field_validator("kms_key_ref")
+    @classmethod
+    def _check_kms_ref(cls, value: str) -> str:
+        return validate_kms_key_ref(value)
+
+
+class BlobRefEntry(Contract):
+    """Canonical R2 evidence blob reference recorded in reference-only backup manifests."""
+
+    content_sha256: str
+    size_bytes: int = Field(ge=0)
+
+    @field_validator("content_sha256")
+    @classmethod
+    def _check_digest(cls, value: str) -> str:
+        return validate_sha256_hex(value)
+
+
 class RecoveryPointManifest(Contract):
-    format_version: Literal["epm-hosted-recovery-v1"] = MANIFEST_FORMAT_VERSION
+    format_version: ManifestFormat = MANIFEST_FORMAT_VERSION
     deployment_id: str
     scope_kind: Literal["operator", "control"]
     operator_id: str | None = None
@@ -257,6 +287,8 @@ class RecoveryPointManifest(Contract):
     key_ref: str
     databases: list[DatabaseSnapshotManifest] = Field(min_length=1)
     files: list[RetainedFileManifest] = Field(default_factory=list)
+    evidence_keys: list[EvidenceKeySnapshot] = Field(default_factory=list)
+    blob_refs: list[BlobRefEntry] = Field(default_factory=list)
 
     @field_validator("key_ref")
     @classmethod
@@ -267,7 +299,7 @@ class RecoveryPointManifest(Contract):
 class ManifestEnvelope(Contract):
     """AEAD-protected manifest wrapper stored in off-host object storage."""
 
-    format_version: Literal["epm-hosted-recovery-v1"] = MANIFEST_FORMAT_VERSION
+    format_version: ManifestFormat = MANIFEST_FORMAT_VERSION
     deployment_id: str
     scope_kind: Literal["operator", "control"]
     operator_id: str | None = None
@@ -324,9 +356,12 @@ class BackupPointResult(Contract):
 class RestorePointResult(Contract):
     point_id: str
     manifest_sha256: str
+    manifest_format: ManifestFormat = MANIFEST_FORMAT_VERSION
     database_files: list[str]
     restored_files: list[str]
     verified_chunks: int = Field(ge=0)
+    evidence_keys: list[EvidenceKeySnapshot] = Field(default_factory=list)
+    blob_refs: list[BlobRefEntry] = Field(default_factory=list)
 
 
 class PruneResult(Contract):
