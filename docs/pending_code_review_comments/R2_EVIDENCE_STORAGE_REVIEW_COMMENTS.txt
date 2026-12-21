@@ -1,43 +1,23 @@
-STORAGE-001 design re-review | 2026-12-21
-Scope limited to the previous 13 findings. References are to
-docs/hosting/design/mvp/r2-evidence-storage.md unless otherwise stated.
-Status reflects design decisions only. No runtime qualification was performed.
+STORAGE-001 design re-review | 2026-12-21 | c221ec14
+Scope covers the seven previously open findings in docs/hosting/design/mvp/r2-evidence-storage.md.
+Design review only. No runtime qualification performed.
 
-Publication and retention
+Evidence format
 
-2. [P1] still open — A timed-out publisher can commit after GC deletes its object.
-Lines 263–272, 348–350, 469.
-The proxy may release the lease on timeout while the Operator process is paused after verifying an old orphan but before beginning its SQLite transaction. GC can then delete it. The resumed transaction checks only the receipt. Require the publisher to hold a commit fence through transaction completion, including proxy restart, or serialize GC with the SQLite writer and validate the current reservation inside that transaction. Test a pause past expiry followed by GC and resume. No available row may point at the deleted object.
+7. [P2] still open — The independent-reader fixture contradicts the format.
+Lines 155, 164–171, 249 and 499.
+Line 155 defines context_binding as three 16-byte UUIDs concatenated into 48 bytes. The acceptance test at line 499 describes a 16-byte context_binding. Line 249 also calls header_mac 144 bytes, although the full header is 144 bytes and its MAC occupies the last 32. A fixture built to those acceptance lengths would disagree with the writer. Specify three distinct 16-byte UUIDs in deployment, operator, workspace order and assert the complete 48-byte binding. Require verification of the 32-byte MAC within the 144-byte header.
 
-3. [P1] still open — A signed inventory can be fresh but superseded.
-Lines 219–227, 266–271, 469.
-The design names inventory_generation but does not compare it to an authoritative committed generation. A crash between updating recovery.sqlite and replacing evidence-refs.json can leave a valid, recent JSON snapshot missing a retained point. Once the live and prior copies no longer reference that digest, the collector can remove the point's only copy. Require a durable publication marker and matching workspace and generation under the collection fence. Block GC during interrupted updates and after control-store recovery until reconciled. Test a valid older signed snapshot within max_inventory_age.
+Resolved in c221ec14 — 2026-12-21
 
-Restore and portable export
+2. [P1] resolved — Lines 279–288, 382–384, 503. Commit confirmation rejects expired reservations and committing leases survive proxy restart and writer pauses.
+3. [P1] resolved — Lines 228–238, 288–295, 503. GC checks committed and published generations against the signed inventory and waits for recovery reconciliation.
+6. [P1] resolved — Lines 248–251, 414–416. Only complete authenticated reads can promote evidence. Partial and cancelled reads stay pending.
+9. [P1] resolved — Lines 439–441, 499–501. Both ingress layers and boundary tests use the registered condition-observation evidence route.
+10. [P1] resolved — Lines 339–352, 506. Separate incremental checks account for scratch staging and workspace switch space without counting the live database twice.
+12. [P2] resolved — Lines 259–269, 341, 505. Export streams to an independently budgeted spool with validation before publication and cleanup on failure.
 
-6. [P1] still open — Partial reads must not promote a whole restored object.
-Lines 171–173, 237–239, 380–382.
-The range reader authenticates only touched chunks, while a successful on-demand download promotes pending evidence. A successful first video range could hide damage later in the file and enable verified reuse. Require a full authenticated length and digest check before promotion. Keep partial or cancelled reads pending. Test a good first range with a damaged final chunk.
-
-7. [P2] still open — Specify the bytes used by independent envelope readers.
-Lines 154–168, 172–176.
-The format uses deployment_id || operator_id || workspace_id without specifying encoding or field boundaries. A writer using UUID text and a reader using raw UUIDs will disagree even with the same restored key. Freeze the exact representation for each identifier and add a shared fixture with expected header and range results for a fresh reader.
-
-10. [P1] still open — Restore preflight double-counts the live database.
-Lines 311–318, 472.
-For a 384 MiB live database and a 384 MiB restore, the proposed free-space test requires at least 768 MiB plus margin in each tree. Only 640 MiB remains in workspace even before WAL, and the recovery scratch lane is 512 MiB. The advertised maximum therefore cannot be restored even without a prior copy. Calculate incremental peak allocations separately per tree and phase. Count existing files once, include simultaneous archive and extracted copies, and prove a near-cap restore while the upload pool is occupied.
-
-12. [P2] still open — Offline export requires staging the entire evidence collection.
-Lines 245–252, 313–317, 471.
-The locator rewrite is correct, but six distinct 100 MB videos exceed the 512 MiB maintenance lane before the database or archive is counted. The 1,024-inode scratch ceiling can also exclude many small files. Stream verified entries into a temporary encrypted archive on a separately budgeted destination, or provide an independently sized staging target. Publish only after complete validation. Test offline restoration of an export exceeding both scratch limits and cleanup after a late failure.
-
-Hosted ingress
-
-9. [P1] still open — The inspection upload exception targets the wrong route.
-Lines 405–407, 465–467. application/apps/server/app/modules/inspections/api/router.py:706–707.
-POST /api/inspections/.../evidence does not match the registered POST /api/condition-observations/{observation_id}/evidence. Use the registered path at every admission layer. Exercise both it and POST /api/files through ingress at the permitted limit and one byte over, with unrelated routes retaining their existing limits.
-
-Resolved findings — 2026-12-21
+Previously resolved in 8ff044ce — 2026-12-21 (line references at that revision)
 
 1. [P1] resolved — Lines 275–281, 471. Erasure resolves and verifies both deployment-scoped prefixes after draining writes.
 4. [P1] resolved — Lines 101–109, 466. A separate issuer supplies short-lived action-scoped credentials with expiry and denial tests.
