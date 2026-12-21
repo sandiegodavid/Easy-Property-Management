@@ -1,0 +1,109 @@
+STORAGE-001 Design Review Response (2026-12-21)
+Original review: docs/pending_code_review_comments/R2_EVIDENCE_STORAGE_REVIEW_COMMENTS.txt
+Updated files:
+- docs/hosting/design/mvp/r2-evidence-storage.md
+- docs/FEATURE_BACKLOG.md
+
+Design-only update: no application code, database schemas, or data migrations were modified.
+
+================================================================================
+Retention and erasure
+================================================================================
+
+1. [P1] Erasure can certify success while every hosted backup remains. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Architecture Overview (lines 51–64) & Decision 1 (lines 71–85): Standardized the evidence namespace to deployment-scoped `deployments/<deployment_id>/operators/<operator_id>/blobs/<content_sha256>`, matching the existing backup namespace `deployments/<deployment_id>/operators/<operator_id>/` in `host_agent/application/assignment_contracts.py:40` and `host_agent/infrastructure/backup_proxy.py:195`.
+     * Decision 5 (lines 274–282): Erasure explicitly resolves and persists exact `(deployment_id, operator_id, workspace_id, backup_prefix, evidence_prefix)` BEFORE removing the assignment/principal, fences the container and drains accepted writes/captures/restores, deletes all paginated keys under both exact deployment-scoped prefixes, purges host trees, and verifies 0 remaining objects across both prefixes before recording `cleanup_verified_at` / `erasure_verified_at`.
+     * Section 6 Validation Matrix (line 471): Added required test with real deployment-scoped backup + evidence keys AND a neighboring deployment (`deployments/<other_id>/operators/<operator_id>/`) that must survive untouched.
+
+2. [P1] A sweep can delete a newly committed upload. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Architecture Overview (line 45) & Decision 5 (lines 260–273): Added a shared host-local per-`(deployment_id, operator_id, content_sha256)` reservation lock table between `epm-blob-proxy` and `epm-evidence-gc`. Publishers hold a shared publication lease until SQLite commit/abort; GC acquires an exclusive deletion fence, rechecks live SQLite, the signed recovery reference inventory, and any `prior-N` DB under that fence, and holds the fence through `DeleteObject` completion.
+     * Section 6 Validation Matrix (line 469): Added required tests covering both interleavings with an orphan older than 7 days.
+
+3. [P1] GC has no defined way to prove that all recovery points released a blob. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 4.2 (lines 213–228): Defined a host-local signed plaintext-free reference inventory (`evidence-refs.json` + `recovery.sqlite` state), updated atomically by the authorized backup/restore engine on backup start (`pending_capture_refs`), commit (`retained_point_refs`), expiry, restore start (`in_flight_restore_refs`), and `prior-N` retention (`prior_incarnation_refs` until Day 7+ purge).
+     * Decision 5 (lines 265–272): Required `epm-evidence-gc` to validate the inventory signature, deployment/operator binding, and freshness, cross-check any present `prior-N` DB, and skip deletion completely (emitting an ops alert) on any missing, unreadable, invalid, or stale inventory.
+     * Section 6 Validation Matrix (line 469): Added required test for restore creating `prior-N` with a unique blob reference, running >7-day GC sweep, then rolling back to `prior-N`.
+
+================================================================================
+Proxy permissions and recovery
+================================================================================
+
+4. [P1] Specify how the two restricted credentials are issued. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Architecture Overview (lines 55–59) & Decision 2.1 (lines 97–111): Added `epm-r2-cred-issuer.service` (isolated host UID, sole holder of the parent bucket-scoped R2 token via systemd `LoadCredential`, completely outside `epm-blob-proxy` and `epm-evidence-gc`). Uses Cloudflare R2 Temporary Credentials (local signing with explicit `actions` array, 15-min TTL, 50% proactive renewal, fail-closed on expiry/issuer failure) authenticated by `SO_PEERCRED` UID:
+       - `epm-blob-proxy` R2 credential: `["GetObject", "HeadObject"]` ONLY on `epm-evidence`.
+       - `epm-evidence-gc` credential: `["ListObjectsV2", "HeadObject", "DeleteObject", "DeleteObjects"]` ONLY on `epm-evidence`.
+       - Erasure runner credential: prefix-scoped `["ListObjectsV2", "HeadObject", "DeleteObject", "DeleteObjects"]` ONLY on the resolved `deployments/<deployment_id>/operators/<operator_id>/` prefixes in `epm-evidence` and `epm-backups`.
+     * Section 5 Slice 1 (line 455) & Section 6 Validation Matrix (line 466): Required live qualification against a disposable R2 bucket proving allowed and denied actions (including proxy write/delete/list denial and GC write/read denial, plus fail-closed expiry).
+
+5. [P1] No-delete access still permits replacement of the only recovery copy. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 2.2 (lines 112–131): Added an independently enforced create-only write path via a minimal **Cloudflare Create-Only Evidence Worker** authenticated by short-lived `epm-r2-cred-issuer` write tokens (`scope="evidence_create_only"`). The Worker unconditionally enforces `If-None-Match: *` on both single-shot `PutObject` and multipart `CompleteMultipartUpload` (returning `412 Precondition Failed` on existing keys) and exposes zero `DELETE` or `LIST` endpoints. Combined with read-only R2 temp creds on `epm-blob-proxy`, even a compromised proxy cannot overwrite or delete any committed recovery blob.
+     * Section 6 Validation Matrix (line 466): Added required proof that a second unconditional write (`PutObject` or `CompleteMultipartUpload`) returns `412` and cannot modify or destroy the original recoverable ciphertext.
+
+6. [P1] Restore and deduplication confuse existence with integrity. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 4.3 (lines 229–241): Separated confirmed absence (`404` -> `missing`), `verification_pending` (restore finishes business records while marking R2 blobs pending until resumable authenticated decryption + SHA-256 verification promotes them), authenticated corruption (`quarantined`), and transient unavailability (`403`/`429`/`503`/timeout -> `storage_state` unchanged, zero mass `missing` updates).
+     * Decision 8 (lines 360–367) & Decision 9 (lines 378–384): Eliminated blind `HEAD`-only reuse; any `412`/unverified reuse MUST stream-decrypt (authenticating header MAC + all GCM chunks + AAD) and verify plaintext SHA-256 + length before committing, rejecting corrupt/wrong-key objects (`file_integrity_failed`) rather than discarding the operator's upload.
+     * Section 6 Validation Matrix (lines 467, 471): Added required tests for wrong-key and same-length corrupted ciphertext plus `403`, timeout, `429`, and `503` without mass `missing` updates.
+
+7. [P1] Define the durable encryption format before implementing independent readers and writers. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 3.1 (lines 146–177): Specified `epm-evidence-cse-v1` completely:
+       - Durable workspace KEK creation and persistence in `recovery.sqlite` -> `evidence_keys` (`kek_id`, `kms_key_ref`, `kms_key_version_uri`, `wrapped_kek_ciphertext`, `state`) BEFORE first publication, with all KEK rows embedded in backup manifests for rotation/recovery.
+       - Self-describing fixed 144-byte header (`magic`, `format_version`, `chunk_plaintext_bytes=1 MiB`, `total_plaintext_bytes`, `total_chunks`, `kek_id`, 32-byte CSPRNG `envelope_salt`, `content_sha256`, zeroed `reserved`, 32-byte `header_mac`).
+       - Per-publication HKDF DEK + deterministic per-chunk 96-bit nonce + AAD authenticating format version, `kek_id`, `(deployment_id, operator_id, workspace_id)`, `content_sha256`, `total_plaintext_bytes`, `total_chunks`, `chunk_index`, and `is_final_chunk`.
+       - Deterministic `O(1)` byte-offset math for authenticated HTTP `Range` decryption.
+       - Conditional-write `412` loser recovery: discards local salt, reads and cryptographically verifies the winning object using the winner's header (`kek_id` + `envelope_salt`) before committing SQLite metadata.
+     * Section 6 Validation Matrix (lines 465, 468): Added required round-trip fixtures for partial final chunk, 0-byte file, cross-chunk `Range` reads, interrupted publish, concurrent `412` loser recovery, and fresh-container restore using only retained backup point + authorized KMS service.
+
+================================================================================
+Rollout and capacity
+================================================================================
+
+8. [P1] Gate reference-only backups on complete R2 coverage. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 4.1 (lines 202–212) & Section 5 Slice 3 (line 457): Restricted `epm-hosted-recovery-v2-r2-refs` activation to fresh R2-only workspaces or workspaces that have completed an approved verified cutover. Added a fail-closed preflight refusing reference-only capture if any `file_content_locations` row has `storage_provider != 'r2'` or retained local files exist under `files/managed/`, keeping existing full-file `H05` backup protection active.
+     * Section 6 Validation Matrix (line 471): Added required test for refusal with a single local-only attachment while preserving the last usable backup.
+
+9. [P1] The proposed 100 MB upload fails before reaching the verifier. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 10.1 (lines 396–408): Defined upload-route-only `HOSTED_UPLOAD_MAX_BODY_BYTES = 100_000_000 + 256 * 1024` (`100,262,144` bytes, fitting within Cloudflare Free/Pro's `100 MiB` edge body ceiling) and aligned all layers: Cloudflare Tunnel + Caddy upload routes, `hosted_access/api/request_body.py` + `managed_business.py` (with 30s per-chunk stall timeout + 300s total upload timeout), `hosted_access/application/configuration.py`, `files/application/errors.py`, `files/api/router.py`, and `inspections` routers/services, while preserving `SMALL_BODY` for unrelated routes and local/demo limits.
+     * Section 6 Validation Matrix (lines 465, 467): Added exact-limit and one-byte-over upload tests end-to-end through deployed ingress.
+
+10. [P1] Flat disk ceilings leave no guaranteed recovery headroom. -> ADDRESSED
+    - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+      * Decision 6.2 (lines 302–325):
+        - Eliminated duplicate upload spooling (single-copy `scratch` streaming, `<= 1x` payload size on disk).
+        - Raised flat `r2-sqlite-v1` `ext4 prjquota` ceilings to `workspace = 1,024 MiB` (with 300 MiB soft SQLite alert and 384 MiB hard active DB write cap, guaranteeing `live + prior-N + 256 MiB WAL/incarnation headroom <= 1,024 MiB`), `control = 64 MiB`, and `scratch = 1,024 MiB` (~2.06 GiB total/operator).
+        - Partitioned `scratch` via explicit admission reservations: `512 MiB` non-evictable reserve exclusively for backup/restore/export staging + `512 MiB` upload staging pool (max 4 concurrent uploads, max 2 concurrent >50 MB videos; excess rejected fast with `429`/`503 Retry-After`).
+        - Serialized backup/restore/export on a per-operator maintenance lock and added mandatory restore disk-headroom preflight before displacing live data.
+      * Section 6 Validation Matrix (lines 471–472): Added qualification proof for backup, restore, and rollback under peak concurrent 100 MB upload load and near-cap SQLite + `prior-N` size.
+
+11. [P2] Retiring the quota needs a replacement hosted policy contract. -> ADDRESSED
+    - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+      * Decision 6.1 (lines 289–301): Defined `AdmittedWorkspacePolicy` replacing `AdmittedFreePolicy` across `admin.sqlite` (`storage_policies`, `operator_source_observations`), `access.sqlite` (`access_meta`), `source_contracts.py`, `schema_store.py`, `source_lifecycle.py`, `policy_bootstrap.py`, and `verify_restore_binding`: explicit `quota_mode = "unmetered_fair_use"` paired with nullable `usable_bytes IS NULL` enforced by SQLite CHECK constraints.
+      * Section 6 Validation Matrix (line 470): Added required test verifying a workspace above 50 MB restarts, writes, and restores cleanly while physical `ext4 prjquota` safety ceilings remain active.
+
+================================================================================
+File portability and retry
+================================================================================
+
+12. [P2] A portable export needs locally resolvable metadata. -> ADDRESSED
+    - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+      * Decision 4.4 (lines 242–252): Specified the exact detached portable export algorithm: consistent SQLite snapshot in `scratch`, join `file_records` + `file_content_locations`, fail closed on unavailable/unverifiable required content, stream-decrypt and verify `files/managed/<content_sha256>`, rewrite `'r2'` rows to `'local'` (`local_relative_path = 'managed/<content_sha256>'`, clearing R2/CSE columns) ONLY inside the detached snapshot, and validate against `validate_file_structure` + `validate_file_data` before encrypting the archive.
+      * Section 6 Validation Matrix (line 471): Added required offline restore test without proxy/KMS verifying hosted source remains unchanged and export fails explicitly on unavailable required content.
+
+13. [P2] A committed retry can return a provider outage instead of its receipt. -> ADDRESSED
+    - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+      * Decision 7 (lines 343–351): Reordered upload processing so `file_command_operations` is queried by `idempotency_key` AFTER local auth/validation/fingerprinting and BEFORE any remote `epm-blob-proxy`/Worker/R2/KMS I/O (returning the stored receipt on exact match or `409 file_command_conflict` on mismatch even while R2 is offline), followed by an in-transaction recheck inside the SQLite `IMMEDIATE` commit transaction to resolve concurrent races.
+      * Section 6 Validation Matrix (line 468): Added required tests for identical replay and changed-payload retry with `epm-blob-proxy` completely offline, expecting the original receipt and `409` respectively.
+
+================================================================================
+Validation
+================================================================================
+- Design/documentation-only change: verified exact section/line references across `docs/hosting/design/mvp/r2-evidence-storage.md` and `docs/FEATURE_BACKLOG.md`.
+- No Python or TypeScript code files modified.
