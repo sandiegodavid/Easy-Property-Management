@@ -15,7 +15,7 @@ from app.modules.hosted_admin.infrastructure.provision_worker import (
 from app.platform.hosted_contracts.values import Contract
 
 LIMIT = 4096
-CLIENT_TIMEOUT_SECONDS = 150
+CLIENT_TIMEOUT_SECONDS = 300
 LOG = logging.getLogger(__name__)
 
 
@@ -64,10 +64,11 @@ def handle(sock, uid, authority):
 
 
 class Channel:
-    def __init__(self, deployment, path: Path, uid: int):
+    def __init__(self, deployment, path: Path, uid: int, *, timeout: int = CLIENT_TIMEOUT_SECONDS):
         self.deployment = deployment
         self.path = path
         self.uid = uid
+        self.timeout = timeout
 
     def inspect(self, effect):
         return self._send(Command(verb="inspect", effect=effect))
@@ -77,7 +78,7 @@ class Channel:
 
     def _send(self, command):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(CLIENT_TIMEOUT_SECONDS)
+            sock.settimeout(self.timeout)
             sock.connect(str(self.path))
             if peer_uid(sock) != self.uid:
                 raise Disagreement()
