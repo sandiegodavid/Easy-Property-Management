@@ -54,3 +54,41 @@ Validation
 ================================================================================
 - All byte/GiB/GB conversions and dollar totals verified via Python `Decimal` (`ROUND_HALF_UP`).
 - Design/documentation-only change; no code or schema files modified.
+
+
+================================================================================
+Re-Review Pass 2 Response (2026-12-21, after ecf9a3f6)
+Addresses all 7 open findings: #4 (still open) and new #8, #9, #10, #11, #12, #13
+(Findings #1, #2, #3, #5, #6, #7 confirmed resolved.)
+================================================================================
+
+4. [P2] Correct the disk unit in the new marginal calculation. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Section 7 unit conventions (line 536), Section 7.1 (line 548), Section 7.3 (line 586), and Section 7.4 (lines 600–605): Priced GCE `pd-balanced` strictly in **GiB-months** (`$0.10 / GiB-mo` at 730h/mo), updated Pilot 0 (`50 GiB = $5.00`) and 100-op (`300 GiB = $30.00`, discrete `50 → 300 GiB` expansion step = `+$25.00/mo`) rows, and recalculated smoothed amortized provisioned disk capacity to `2.3125 GiB × $0.10/GiB-mo = $0.2313/op/mo` (giving `$0.64/mo` Standard / `$0.78/mo` Premium combined marginal with amortized disk, vs `$0.41` / `$0.55` within existing disk).
+
+8. [P1] Meter outgoing traffic at the boundaries that incur charges. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 6.3 (lines 362–369): Separated metering into four distinct legs: (1) `gce_out_worker_upload_bytes` at `epm-blob-proxy` (including multipart parts, framing, retries); (2) `gce_out_tunnel_download_bytes` at the Operator/Caddy response boundary on actual bytes served to Cloudflare Tunnel (including `Range`, container-cached responses, and partial transfers); (3) `gce_out_backup_upload_bytes` at `epm-backup-proxy`; and (4) non-billable `r2_inbound_read_bytes` (`GetObject` during restore verification/dedup) kept completely separate from outbound egress alerts/throttles. Added periodic reconciliation against GCP Cloud Billing network egress SKUs.
+     * Section 6 Validation Matrix (line 525): Added tests for (a) full restore verification scan with zero browser traffic (`0` `gce_out_tunnel_download_bytes`, zero alerts/throttles) and (b) repeated container-cached downloads incrementing `gce_out_tunnel_download_bytes` without proxy `GET`s.
+
+9. [P2] Define how rolling alerts survive restarts and expire. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 6.3 (lines 370–374): Replaced ephemeral 24-hour counters with durable host-local SQLite storage (`/srv/epm/data/host/metrics/transfer-metrics.sqlite`) using non-overlapping **1-hour UTC buckets** keyed by `(operator_id, transfer_leg, bucket_start_utc)` with per-emitter monotonic sequence / `batch_id` deduplication, 60-second + shutdown flushes, exact 720-hour rolling sums, `>15 min` `telemetry_stale` missing-data alerts, and 10% hysteresis auto-clearing (requiring explicit ops action to remove manual throttles).
+     * Section 6 Validation Matrix (line 525): Added tests covering both thresholds, host/service restart survival, duplicate delta delivery deduplication, and old hourly buckets aging out cleanly.
+
+10. [P2] Add account-level budget monitoring alongside operator alerts. -> ADDRESSED
+    - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+      * Decision 6.3 (lines 382–384): Added an independent **UTC calendar billing-month account forecast** summing all operators' three outbound legs plus non-operator host/Admin egress (applying the single `200 GiB` account allowance once) combined with R2 storage + Worker + disk against the authorized monthly spend envelope (`$250/mo` Pilot 0; `$300/mo` 100-op growth target), alerting at `80%` and `100%` projected overrun even when every individual operator sits below `250 GiB/30d`.
+      * Section 6 Validation Matrix (line 525): Added test verifying aggregate overrun triggers the account budget alert while every individual operator remains below `250 GiB/30d`.
+
+11. [P1] Derive request counts and traffic from one workload. -> ADDRESSED
+    - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+      * Section 7.2 (lines 551–572) & Section 7.3 (lines 574–596): Added a single unified per-operator monthly workload table specifying single-shot uploads (`3 MB` avg, `1` Worker call), multipart videos (`80 MB` avg, `8 × 10 MiB` parts = `10` Worker calls), `5%` dedup rate, `5%` retry rate, downloads served to tunnel, and nightly backup archives (`20 MiB` / `100 MiB`), and derived every Worker request count, CPU-ms total, R2 Class A/B op count, and egress `GiB` total deterministically from those exact inputs (verified in Python `Decimal`).
+
+12. [P2] Apply the Premium volume bands to the repeated-download case. -> ADDRESSED
+    - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+      * Section 7.1 (line 549) & Section 7.5 (lines 607–615): Documented full GCP North America Premium Tier bands (`1 GiB` free, `1..1,024 GiB @ $0.12`, `1,024..10,240 GiB @ $0.11`, `>10,240 GiB @ $0.08`) and computed exact `Bill(prior + outlier) - Bill(prior)` deltas for `500 GB × 10×` (`4,656.61 GiB`): `$522.46` with `1 GiB` prior usage (`1,023 @ $0.12 + 3,633.61 @ $0.11`) and `$518.43` with `403.75 GiB` 100-op Typical prior usage (`620.25 @ $0.12 + 4,036.36 @ $0.11`).
+
+13. [P2] Apply R2 billing-unit rounding consistently. -> ADDRESSED
+    - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+      * Section 7 unit conventions (line 535), Section 7.3 (lines 578–583), and Section 7.4 (lines 600–605): Applied Cloudflare's ceiling rounding (`billed_units = max(0, ceil(total_GB) - 10)`) once per account scenario before computing deltas: e.g., Pilot 0 `11.47 GB` (`ceil=12`, `2` billed = `$0.04` forward / `$0.03` current), Pilot 0 +1 op `12.61 GB` (`ceil=13`, `3` billed = `$0.06` forward, exact discrete step `+$0.02` R2 / `+$0.03` total Standard), and 100→101 ops `273.40 → 276.13 GB` (`264 → 267` billed units, `+$0.06` forward R2). Labeled smoothed amortized averages separately from discrete whole-unit bill deltas.
