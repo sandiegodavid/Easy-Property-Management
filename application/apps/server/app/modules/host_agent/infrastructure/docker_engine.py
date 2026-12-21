@@ -52,6 +52,14 @@ class DockerEngine:
     def name(command):
         return "epm-" + command.effect.child_id()
 
+    def require_image(self, digest):
+        if not CONTAINER_ID.fullmatch(digest):
+            raise HostAgentDenied()
+        identity = "sha256:" + digest
+        image = self._request("GET", "/images/" + identity + "/json", missing=True)
+        if not image or image.get("Id") != identity:
+            raise HostAgentDenied()
+
     def inspect(self, identity):
         if not (CONTAINER_ID.fullmatch(identity) or re.fullmatch(r"epm-[a-f0-9-]{36}", identity)):
             raise HostAgentDenied()

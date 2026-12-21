@@ -126,7 +126,8 @@ try:
         clock=lambda: time.time_ns() // 1_000_000,
         dataset_path=Path("/demo/dataset.json"),
     )
-    print("Provision outcome:", ManualProvisioner(admission, cfg).provision(os.environ["OPERATION_ID"]))
+    intent, _paths, usage_snap = ManualProvisioner(admission, cfg).prepare(os.environ["OPERATION_ID"])
+    print("Prepared workspace:", intent.operator_id, "used_bytes:", usage_snap.used_bytes)
 finally:
     engine.dispose()
 '
@@ -295,6 +296,65 @@ sudo docker logs --since 10m "epm-op-$WORKSPACE_SLUG"
 
 For example, Caddy's `connect: connection refused` to the Operator address on port `8000` means the upstream was not accepting connections at that time, even if Docker's separate `/health/live` check passes. Retry the public check after the Operator is ready and confirm the latest gateway log has no new 502 for this hostname.
 
+4. **Finalize provisioning readiness in Admin.** After container health, Admin's `workspace_recovery_status` projection (`manifest:<point_id>`), and public HTTPS ingress all pass, publish the verified receipt via `ManualProvisioner.finalize(...)` so the operator transitions to `ready_for_claim`:
+
+   ```bash
+   POINT_REF="$(sudo /opt/epm/python/bin/python3 -c '
+   import sqlite3, sys
+   conn = sqlite3.connect(f"file:/srv/epm/data/control/{sys.argv[1]}/recovery.sqlite?mode=ro", uri=True)
+   row = conn.execute("SELECT last_point_id FROM backup_state WHERE id=1 AND dirty_since IS NULL AND last_error_code IS NULL").fetchone()
+   conn.close()
+   if not row or not row[0]:
+       raise SystemExit("Missing verified backup point in recovery.sqlite")
+   print(f"manifest:{row[0]}")
+   ' "$OPERATOR_ID")"
+
+   sudo docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+     --user 65532:65532 --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
+     --mount type=bind,source=/srv/epm/data/host/h0312-identity,target=/admin \
+     --mount "type=bind,source=/srv/epm/data/workspace/$OPERATOR_ID,target=/data/workspace" \
+     --mount "type=bind,source=/srv/epm/data/control/$OPERATOR_ID,target=/data/control" \
+     --mount "type=bind,source=/srv/epm/data/scratch/$OPERATOR_ID,target=/data/scratch" \
+     --mount type=bind,source=/opt/epm/demo,target=/demo,readonly \
+     -e "OPERATION_ID=$OPERATION_ID" -e "OBSERVATION_REF=$POINT_REF" \
+     --pull never --entrypoint /opt/epm/venv/bin/python "${OPERATOR_IMAGE:?Resolve the assigned image first}" -B -c '
+   import os, time
+   from pathlib import Path
+   from app.modules.host_agent.infrastructure.manual_provision import ManualProvisionConfig, ManualProvisioner, ProvisionPaths
+   from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
+   from app.modules.hosted_admin.infrastructure.provisioning_admission import AdminEffectAdmission
+   from app.platform.config import application_root
+   from app.platform.sqlite_engine import create_sqlite_engine
+
+   clock = lambda: time.time_ns() // 1_000_000
+   engine = create_sqlite_engine(Path("/admin/admin.sqlite"))
+   access_engine = create_sqlite_engine(Path("/data/control/access.sqlite"))
+   business_engine = create_sqlite_engine(Path("/data/workspace/active/database/property-management.sqlite"))
+   try:
+       admission = AdminEffectAdmission(engine, clock=clock)
+       cfg = ManualProvisionConfig(
+           paths_for=lambda _intent: ProvisionPaths(
+               workspace_root=Path("/data/workspace/active"),
+               control_root=Path("/data/control"),
+               scratch_root=Path("/data/scratch"),
+           ),
+           application_directory=application_root(),
+           clock=clock,
+           dataset_path=Path("/demo/dataset.json"),
+       )
+       provisioner = ManualProvisioner(admission, cfg)
+       intent = admission.load_provision_intent(os.environ["OPERATION_ID"])
+       usage_snap = UsageAccountingStore(access_engine, business_engine, clock=clock).read_usage()
+       if usage_snap is None:
+           raise RuntimeError("Missing usage snapshot in access.sqlite; run prepare() first.")
+       print("Finalize outcome:", provisioner.finalize(os.environ["OPERATION_ID"], intent, os.environ["OBSERVATION_REF"], usage_snap))
+   finally:
+       business_engine.dispose()
+       access_engine.dispose()
+       engine.dispose()
+   '
+   ```
+
 ### Step 4 — Issue Invitation, Sync `assignment_revision` & Complete Claim
 1. In Admin-lite, open the operator detail page, click **Issue / reissue invitation** (requires recent MFA sign-in), email the single-use claim URL from `dctech92130@gmail.com` with the Pilot 0 disclosure, and click **Mark delivered**.
 2. **Sync `assignment_revision`** (issuing/delivering increments `operators.revision`):
@@ -439,3 +499,25 @@ Never hard-delete an active or newly retired workspace immediately:
 1. **Day 0 (Disable & Fence):** Disable the operator in Admin-lite (revokes sessions and fences ingress). Capture one final verified recovery point via `epm-backup-proxy` and confirm `manifest_sha256` is recorded.
 2. **Days 0–7 (Hold Window):** Retain disabled workspace data and encrypted R2 recovery points for **7 full days** (reversible via operator-authenticated re-enable/restore).
 3. **Day 7+ (Final Retirement & Verified Cleanup):** Run explicit `retire_resources` through host-agent. Verify container removal, `ext4` project-quota tree cleanup (`cleanup_verified_at` recorded in `inventory.sqlite`), R2 prefix cleanup, and Google OAuth Testing allowlist removal. Record completion in `admin_audit` and the Pilot 0 worksheet.
+
+## Automated onboarding qualification hold
+
+Continue the Pilot 0 procedure until the [H07 release checks](../design/mvp/h07-8-checkpoint.md) are signed off. Never send a live invitation to test a local assignment.
+
+For a stalled automatic assignment, record the operation reference and last verified stage. Check worker health, capacity, source access epoch, protection receipts and the sender journal for that generation. If delivery is uncertain, reconcile the original provider key before considering reissue. Do not create another operator, copy an invitation into a ticket or manually enable a workspace.
+
+For rollback, block new submissions, stop external dispatch and automatic claims, fence outstanding workers and preserve the registry, provider history, assignment volumes and reservations. Check existing sessions and unrelated operators. Reconcile each effect before reviewed takeover. For a control restore, follow the [restore hold](../design/mvp/recovery.md#automated-onboarding-after-control-restore) before restarting dispatch.
+
+### H07 preflight triage
+
+Run the [read-only checks](pilot0-release-rollout.md#h07-read-only-qualification-and-canary). Keep the operator's existing access intact while investigating.
+
+| Condition | Support response | Evidence before clearing |
+| --- | --- | --- |
+| Active source, pending reservation, incomplete provision | Quarantine new placement. Count the reservation once. Never retry creation or resend an invite to repair registry state. | Signed comparison of assignment, runtime, source epoch, ingress, image, operation and ledger |
+| Capacity stale or larger than the machine | Report no verified slots. Request a separately authorized measurement and publication. | Current measured profile and headroom including recovery and pending work |
+| Unknown identity eligibility or route mismatch | Hold the invitation. Escalate privately to the identity owner. | Exact approved account and origin, projection receipt and matching source |
+| Missing, overdue or inconsistent point | Block restarts and deployment. Notify recovery owner. | Verified off-host recovery and fresh protection before restart |
+| Uncertain provider result | Reconcile the original generation and key. Keep delivery closed. | Independent journal agrees with provider and registry, suppression checked |
+
+Record UTC time, opaque operation reference, stage, owner and resolution. Deduplicate incidents by operation and stage. Close only after verifying recovery and the recovery notification. Never attach account lists, raw callback URLs, cookies or sender secrets.

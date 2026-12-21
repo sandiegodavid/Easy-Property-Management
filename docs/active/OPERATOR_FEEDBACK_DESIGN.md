@@ -34,6 +34,6 @@ After the row is confirmed, send an alert to a fixed support recipient. Put the 
 
 December 5, 2026. The hosted sidebar links to the form when delivery is configured. The form validates category, message and an optional reply email. It retries an uncertain result with the same submission ID. The hosted API sends only explicit feedback and optional section context to the Google intake. The Sheet adapter reserves a stable row for a feedback ID and the Apps Script trigger records alert delivery state after that row exists.
 
-The [integration runbook](../../application/deploy/feedback/README.md) records the sheet layout, credentials, trigger and egress setup. Create the native production Sheet and verify a disposable live delivery before enabling this feature on a hosted deployment.
+The [integration runbook](../hosting/operations/google-forms-setup.md#operator-send-feedback-google-form) records the sheet layout, credentials, trigger and egress setup. Create the native production Sheet and verify a disposable live delivery before enabling this feature on a hosted deployment.
 
 Local verification passed seven backend cases, a packaged Chromium flow with a simulated managed session and retry, and an Apps Script probe for signature checks, recovery after an unconfirmed Sheet write, literal text and alert handling. The spreadsheet template was rendered and reopened to verify all eleven ingestion headers. Live Sheet creation, Google credentials, alert delivery and hosted deployment remain pending.

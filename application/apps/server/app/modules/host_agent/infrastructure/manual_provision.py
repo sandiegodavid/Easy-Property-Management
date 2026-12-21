@@ -127,7 +127,7 @@ class ManualProvisioner:
         access_engine = create_sqlite_engine(access_path)
         business_engine = create_sqlite_engine(ws_service.paths.database)
         try:
-            self._initialize_access_binding(access_engine, intent)
+            initialize_disabled(access_engine, intent, self.clock)
             if intent.initial_data == "synthetic":
                 seed_synthetic_workspace(
                     paths.workspace_root,
@@ -138,7 +138,7 @@ class ManualProvisioner:
                 )
             usage_store = UsageAccountingStore(access_engine, business_engine, clock=self.clock)
             usage_snap = usage_store.refresh_usage_state()
-            if usage_snap.used_bytes >= FREE_V1_USABLE_BYTES:
+            if usage_snap.used_bytes > FREE_V1_USABLE_BYTES:
                 raise SeedBundleError(
                     "seed_exceeds_free_allowance",
                     "Initial workspace usage exceeds the Free 50,000,000-byte allowance.",
@@ -192,6 +192,19 @@ class ManualProvisioner:
             observed_usage_bytes=usage_snap.used_bytes,
         )
 
+    def prepare(self, operation_id: str):
+        intent = self.admission.load_provision_intent(operation_id)
+        paths = self.paths_for(intent)
+        usage_snap = self._prepare_and_seed(intent, paths)
+        return intent, paths, usage_snap
+
+    def finalize(
+        self, operation_id: str, intent: ProvisioningIntent, observation_ref: str, usage_snap
+    ) -> ProvisionOutcome:
+        if not isinstance(observation_ref, str) or not observation_ref.strip():
+            raise ValueError("External observation receipt is required to publish readiness.")
+        return self._finalize_succeeded(operation_id, intent, observation_ref, usage_snap)
+
     def provision(self, operation_id: str) -> ProvisionOutcome:
         intent = self.admission.load_provision_intent(operation_id)
         if intent.operation_state == "succeeded":
@@ -207,11 +220,23 @@ class ManualProvisioner:
         external_effects_started = False
         try:
             usage_snap = self._prepare_and_seed(intent, paths)
-            observation_ref = f"provision-receipt:{operation_id}"
-            if self.host_effect_hook is not None:
-                external_effects_started = True
-                self.host_effect_hook("apply_auth_routes", intent, paths)
-                observation_ref = self.host_effect_hook("start_container", intent, paths)
+            if self.host_effect_hook is None:
+                self.admission.mark_needs_attention(
+                    operation_id,
+                    error_code="missing_host_effect_hook",
+                    summary="External host verification hook is required before publishing readiness.",
+                )
+                return ProvisionOutcome(
+                    operation_id=operation_id,
+                    operator_id=intent.operator_id,
+                    state="needs_attention",
+                    error_code="missing_host_effect_hook",
+                )
+            external_effects_started = True
+            self.host_effect_hook("apply_auth_routes", intent, paths)
+            observation_ref = self.host_effect_hook("start_container", intent, paths)
+            if not isinstance(observation_ref, str) or not observation_ref.strip():
+                raise ValueError("Missing external host observation receipt.")
         except SeedBundleError as error:
             self.admission.mark_needs_attention(
                 operation_id, error_code=error.code, summary=str(error)
@@ -235,64 +260,69 @@ class ManualProvisioner:
                 state="unknown" if external_effects_started else "needs_attention",
                 error_code="provision_failed",
             )
-        return self._finalize_succeeded(operation_id, intent, observation_ref, usage_snap)
+        return self.finalize(operation_id, intent, observation_ref, usage_snap)
 
-    def _initialize_access_binding(self, access_engine, intent: ProvisioningIntent) -> None:
-        binding_id = str(uuid5(NAMESPACE_URL, f"binding:{intent.operator_id}:1"))
-        origin_id = str(uuid5(NAMESPACE_URL, f"origin:{intent.operator_id}:1"))
-        scope = WorkspaceScope(operator_id=intent.operator_id, workspace_id=intent.workspace_id)
-        binding = IdentityBinding(
-            deployment_id=intent.deployment_id,
-            scope=scope,
+
+def initial_binding_id(operator_id: str) -> str:
+    return str(uuid5(NAMESPACE_URL, f"binding:{operator_id}:1"))
+
+
+def initialize_disabled(access_engine, intent, clock) -> None:
+    binding_id = initial_binding_id(intent.operator_id)
+    origin_id = str(uuid5(NAMESPACE_URL, f"origin:{intent.operator_id}:1"))
+    scope = WorkspaceScope(operator_id=intent.operator_id, workspace_id=intent.workspace_id)
+    binding = IdentityBinding(
+        deployment_id=intent.deployment_id,
+        scope=scope,
+        binding_id=binding_id,
+        resource_generation=1,
+        assignment_revision=1,
+        access_epoch=intent.access_epoch,
+        registered_origin_id=origin_id,
+        issuer=intent.issuer,
+        subject="unbound-initial",
+        target_origin=intent.public_origin,
+    )
+
+    @contextmanager
+    def mutation():
+        with immediate_transaction(access_engine) as conn:
+            yield conn
+
+    lifecycle = SourceLifecycle(
+        access_engine, mutation=mutation, binding=lambda: binding, clock=clock
+    )
+    admission_hash = sha256(
+        f"{intent.deployment_id}:{intent.policy_id}:{FREE_V1_USABLE_BYTES}".encode()
+    ).hexdigest()
+    cmd_intent = CommandIntent[InitializeDisabled](
+        deployment_id=intent.deployment_id,
+        scope=scope,
+        kind="initialize_disabled",
+        expected_revision=1,
+        access_epoch=intent.access_epoch,
+        payload=InitializeDisabled(
             binding_id=binding_id,
-            resource_generation=1,
-            assignment_revision=1,
-            access_epoch=intent.access_epoch,
-            registered_origin_id=origin_id,
-            issuer=intent.issuer,
-            subject="unbound-initial",
-            target_origin=intent.public_origin,
-        )
-
-        @contextmanager
-        def mutation():
-            with immediate_transaction(access_engine) as conn:
-                yield conn
-
-        lifecycle = SourceLifecycle(
-            access_engine, mutation=mutation, binding=lambda: binding, clock=self.clock
-        )
-        admission_hash = sha256(
-            f"{intent.deployment_id}:{intent.policy_id}:{FREE_V1_USABLE_BYTES}".encode()
-        ).hexdigest()
-        cmd_intent = CommandIntent[InitializeDisabled](
-            deployment_id=intent.deployment_id,
-            scope=scope,
-            kind="initialize_disabled",
-            expected_revision=1,
-            access_epoch=intent.access_epoch,
-            payload=InitializeDisabled(
-                binding_id=binding_id,
-                policy=AdmittedFreePolicy(
-                    policy_id=intent.policy_id,
-                    policy_revision=1,
-                    usable_bytes=FREE_V1_USABLE_BYTES,
-                    admission_hash=admission_hash,
-                ),
-                assignment_id=intent.component_deployment_id,
+            policy=AdmittedFreePolicy(
+                policy_id=intent.policy_id,
+                policy_revision=1,
+                usable_bytes=FREE_V1_USABLE_BYTES,
+                admission_hash=admission_hash,
             ),
-        )
-        init_op_id = str(uuid5(NAMESPACE_URL, f"init-binding:{intent.operation_id}"))
-        command = SourceCommand(
-            operation_id=init_op_id,
-            idempotency_key=f"provision-init:{intent.operation_id}",
-            intent=cmd_intent,
-            request_hash=semantic_hash(cmd_intent),
-        )
-        actor = ServiceAuthority(
-            deployment_id=intent.deployment_id,
-            scope=scope,
-            service="admin",
-            authenticated_channel_ref="host-agent:provision",
-        )
-        lifecycle.execute(actor, command, email_key=intent.email_key)
+            assignment_id=intent.component_deployment_id,
+        ),
+    )
+    init_op_id = str(uuid5(NAMESPACE_URL, f"init-binding:{intent.operation_id}"))
+    command = SourceCommand(
+        operation_id=init_op_id,
+        idempotency_key=f"provision-init:{intent.operation_id}",
+        intent=cmd_intent,
+        request_hash=semantic_hash(cmd_intent),
+    )
+    actor = ServiceAuthority(
+        deployment_id=intent.deployment_id,
+        scope=scope,
+        service="admin",
+        authenticated_channel_ref="host-agent:provision",
+    )
+    lifecycle.execute(actor, command, email_key=intent.email_key)

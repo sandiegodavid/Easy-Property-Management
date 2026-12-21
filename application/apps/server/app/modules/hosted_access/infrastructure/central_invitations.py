@@ -25,6 +25,7 @@ from app.platform.sqlite_engine import immediate_transaction
 class CentralInvitations:
     def __init__(self, engine, admin_sessions, *, clock, readiness=None, source_claim=None):
         self.engine, self.admin_sessions, self.clock = engine, admin_sessions, clock
+        self.automatic = None
         self.readiness = readiness or UnavailableClaimReadiness()
         self.source_claim = source_claim or UnavailableSourceClaim()
 
@@ -47,6 +48,10 @@ class CentralInvitations:
             now = self.clock()
             if (
                 row is None
+                or connection.scalar(
+                    text("SELECT 1 FROM provisioning_jobs WHERE operator_id=:id"),
+                    {"id": operator_id},
+                )
                 or row["revision"] != expected_revision
                 or row["access_epoch"] != access_epoch
                 or row["subject"] is not None
@@ -119,6 +124,62 @@ class CentralInvitations:
         )
 
     def _claim(self, attempt_id, managed_id, invitation_id, token_hash, *, central_cookie):
+        if self.automatic:
+            proof = self.managed_proof(attempt_id, central_cookie, invitation_id, token_hash)
+            if proof:
+                return self.automatic.start(proof)
+        return self._legacy_claim(
+            attempt_id, managed_id, invitation_id, token_hash, central_cookie=central_cookie
+        )
+
+    def managed_proof(
+        self, attempt_id, cookie, invitation=None, token_hash=None, *, pending_only=False
+    ):
+        from app.modules.hosted_access.infrastructure.automatic_claim import VerifiedClaim
+
+        with self.engine.connect() as db:
+            row = (
+                db.execute(
+                    text("""SELECT m.*,i.invitation_id,i.token_hash,b.claim_subject,b.claim_phase,
+            l.expires_at AS attempt_expiry,l.target_origin,
+            'https://'||p.workspace_slug||'.'||c.public_base_domain AS origin
+            FROM login_attempts l JOIN managed_identity_sessions m
+            ON l.completed_managed_session_id=m.managed_session_id AND l.operator_id=m.operator_id
+            JOIN operators p ON p.operator_id=l.operator_id JOIN provisioning_jobs j ON j.operator_id=p.operator_id
+            JOIN control_meta c ON j.deployment_id=c.deployment_id
+            JOIN invitation_outbox b ON b.operation_id=j.operation_id JOIN invitations i USING(invitation_id)
+            WHERE l.attempt_id=:attempt AND l.state='completed' AND l.method='google'
+            AND l.purpose='operator_login' AND m.purpose='operator' AND m.method='google'
+            AND j.profile='hosted' ORDER BY b.generation DESC LIMIT 1"""),
+                    dict(attempt=attempt_id),
+                )
+                .mappings()
+                .first()
+            )
+            if not row:
+                return None
+            self._require_invitation_owner(cookie, db, row.managed_session_id)
+            if row.attempt_expiry <= self.clock() or row.target_origin != row.origin:
+                raise ProviderDenied()
+            if invitation is None:
+                if pending_only and row.claim_phase == "active":
+                    return None
+                if row.claim_subject != row.subject:
+                    raise ProviderDenied()
+                invitation, token_hash = row.invitation_id, row.token_hash
+            if row.invitation_id != invitation:
+                raise ProviderDenied()
+            return VerifiedClaim(
+                invitation,
+                token_hash,
+                row.operator_id,
+                row.issuer,
+                row.subject,
+                row.email_key,
+                "hosted",
+            )
+
+    def _legacy_claim(self, attempt_id, managed_id, invitation_id, token_hash, *, central_cookie):
         with self.engine.connect() as connection:
             attempt = (
                 connection.execute(
@@ -199,6 +260,10 @@ class CentralInvitations:
                 if (
                     managed is None
                     or invite is None
+                    or connection.scalar(
+                        text("SELECT 1 FROM provisioning_jobs WHERE operator_id=:id"),
+                        {"id": current["operator_id"]},
+                    )
                     or managed["operator_id"] != current["operator_id"]
                     or managed["purpose"] != "operator"
                     or managed["revoked_at"] is not None

@@ -3,6 +3,7 @@
 from hashlib import sha256
 import json
 import math
+import re
 
 from app.modules.host_agent.application.capacity import (
     CandidateCapacityProfile,
@@ -12,6 +13,9 @@ from app.modules.host_agent.application.capacity import (
 from app.modules.host_agent.infrastructure.container_policy import RuntimeProfile, policy_hash
 
 TRIAL_POPULATION = 6
+WINDOW_SECONDS = 60
+SUSTAINED_WINDOWS = 10
+SUSTAINED_SECONDS = WINDOW_SECONDS * SUSTAINED_WINDOWS
 # Evidence records Linux errno values, even when inspected from a macOS checkout.
 LINUX_QUOTA_ERRORS = (122, 28)  # EDQUOT, ENOSPC
 LINUX_EAGAIN = 11
@@ -31,7 +35,26 @@ REQUIRED_STAGES = {(count, kind) for count in (2, 5, 6) for kind in ("empty", "l
 }
 
 
+def validate_sustained(results):
+    for actor in results:
+        windows = actor["windows"]
+        if len(windows) != SUSTAINED_WINDOWS or not all(
+            math.isfinite(row["elapsed_seconds"]) and row["elapsed_seconds"] >= WINDOW_SECONDS
+            for row in windows
+        ):
+            raise ValueError("Incomplete sustained load windows")
+        validate_workload(dict(kind="loaded", results=windows))
+        if not math.isfinite(actor["start"]) or not math.isfinite(actor["end"]):
+            raise ValueError("Invalid sustained timing")
+    overlap = min(row["end"] for row in results) - max(row["start"] for row in results)
+    if overlap < SUSTAINED_SECONDS:
+        raise ValueError("Insufficient concurrent sustained load")
+
+
 def validate_workload(stage):
+    if stage["kind"] == "sustained":
+        validate_sustained(stage["results"])
+        return
     for result in stage["results"]:
         if stage["kind"] == "fault":
             if (
@@ -91,12 +114,26 @@ def validate_observations(stage, budget, runtime):
                 raise ValueError("Observed quota bounds differ from the candidate")
 
 
-def validate_measurement(record, budget, runtime):
-    if record["status"] != "measured_candidate_pass" or record["stop_failures"]:
-        raise ValueError("Incomplete workload/containment cannot publish capacity")
-    stages = {(row["population"], row["kind"]) for row in record["stages"]}
+def validate_sequence(record):
+    sequence = [(row["population"], row["kind"]) for row in record["stages"]]
+    if record.get("reliability") or record.get("sustained") or (6, "sustained") in sequence:
+        expected = [(count, kind) for count in (2, 5, 6) for kind in ("empty", "loaded")]
+        if record.get("sustained"):
+            expected.append((6, "sustained"))
+        rounds = 3 if record.get("reliability") else 1
+        if sequence != expected + [(6, "fault"), (6, "loaded")] * rounds:
+            raise ValueError("Incomplete six-Operator fault and recovery sequence")
+    stages = set(sequence)
     if not REQUIRED_STAGES <= stages or len(record["allocations"]) != TRIAL_POPULATION:
         raise ValueError("Required measured cohorts and faults are missing")
+
+
+def validate_measurement(record, budget, runtime):
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", record.get("operator_image_id") or ""):
+        raise ValueError("Missing or invalid Operator image identity")
+    if record["status"] != "measured_candidate_pass" or record["stop_failures"]:
+        raise ValueError("Incomplete workload/containment cannot publish capacity")
+    validate_sequence(record)
     for stage in record["stages"]:
         if (
             len(stage["results"]) != stage["population"]
@@ -146,7 +183,9 @@ def candidate_document(evidence, profile, budget, runtime):
     )
 
 
-def validate_document(document, evidence, *, expected_source, expected_policy):
+def validate_document(
+    document, evidence, *, expected_source, expected_policy, expected_operator_image_id
+):
     if (
         set(document) != FIELDS
         or type(document["version"]) is not int
@@ -157,7 +196,8 @@ def validate_document(document, evidence, *, expected_source, expected_policy):
         raise ValueError("Unknown or permissive capacity artifact")
     profile = CandidateCapacityProfile.model_validate(document["profile"])
     if (
-        profile.source_sha256 != expected_source
+        json.loads(evidence).get("operator_image_id") != expected_operator_image_id
+        or profile.source_sha256 != expected_source
         or profile.runtime_policy_sha256 != expected_policy
         or profile.measurement_sha256 != sha256(evidence).hexdigest()
     ):

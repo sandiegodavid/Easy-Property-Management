@@ -13,6 +13,7 @@ from contextlib import AsyncExitStack
 from hashlib import sha256
 import json
 import logging
+import local_observation
 import os
 from pathlib import Path
 from secrets import token_urlsafe
@@ -68,6 +69,7 @@ from common import (
     SESSION_COOKIE_LENGTH,
     SUPPORT_CONTACT,
     WORKSPACE_ID,
+    LOCAL_OPERATOR_HOST,
     LocalBrowserBridge,
     LocalSessionHooks,
     now_ms,
@@ -547,6 +549,9 @@ def build_local_operator_app():
         build_app=_build_incarnation_app,
     )
 
+    local_observation.listen(
+        local_observation.FIXTURE, lambda host: local_observation.snapshot(access_engine)
+    )
     hooks = LocalSessionHooks(
         component="operator",
         canonical_origin=OPERATOR_ORIGIN,
@@ -561,7 +566,9 @@ def build_local_operator_app():
             "operatorEmail": OPERATOR_EMAIL,
         },
     )
-    return LocalBrowserBridge(inner_app, hooks, test_controls=test_controls)
+    return LocalBrowserBridge(
+        inner_app, hooks, test_controls=test_controls, expected_browser_host=LOCAL_OPERATOR_HOST
+    )
 
 
 def main() -> None:

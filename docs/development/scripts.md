@@ -86,7 +86,18 @@ bash application/scripts/epm-pilot0-rollout.sh --help
 Persists non-secret defaults and pre-rollout snapshots under
 `~/Library/Application Support/EPM/pilot0-rollout/`. Run interactively on macOS.
 
-### Pilot 0 GCP add-operator wizard
+### Hosted H07 add-operator wizard (without live email)
+
+[Source](../../application/scripts/epm-hosted-add-operator.sh).
+5-stage interactive wizard for H07 Admin **Add operator** on either `epm-h07-candidate` (`--target candidate`, default) or Pilot 0 `epm-h02-host` (`--target pilot0`) with live transactional email disabled. Verifies VM instance ID and `/srv/epm/data` disk UUID over IAP SSH, checks/verifies H07 onboarding services (read-only by default on `pilot0`; pass `--sync-services` to deploy updates), verifies a clean off-host Admin control recovery point before restarting Admin on `pilot0`, allowlists the invited Gmail address in `qualification.json`, polls `admin.sqlite` provisioning progress, and prints the one-time local-inbox claim URL.
+
+```bash
+bash application/scripts/epm-hosted-add-operator.sh --target candidate
+bash application/scripts/epm-hosted-add-operator.sh --target pilot0
+bash application/scripts/epm-hosted-add-operator.sh --help
+```
+
+### Pilot 0 GCP add-operator wizard (legacy H06 manual flow)
 
 [Source](../../application/scripts/epm-pilot0-add-operator.sh). Guided macOS wizard implementing
 [pilot0-admission-and-incidents.md](../hosting/operations/pilot0-admission-and-incidents.md#2-standard-pilot-0-admission-flow)

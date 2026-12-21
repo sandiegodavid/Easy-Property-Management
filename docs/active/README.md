@@ -1,10 +1,14 @@
 # Active designs and remaining work
 
+[Local gateway remediation and verification](local-gateway-verification.md) · completed December 16, 2026.
+
 This index lists active designs, operational gates, and remaining planned work. The [backlog](../FEATURE_BACKLOG.md) is authoritative for status and dependencies. Shipped operator workflows are documented directly in the [module guides](../modules/finance.md), [UI guides](../ui/operator-experience.md), and [operator manual](../../manual/README.md).
 
 The [agent triage design](agent-triage-design.md) is the accepted direction for remaining assistant-related backlog. Its feature designs below own implementation details; the document does not describe shipped behavior.
 
 ## Immediate hosted and portal delivery
+
+- [H07 remaining production rollout gates](h07-8-qualification.md) — cleanly deployed to `epm-h02-host` (`h07-20261220-r3`, 0 operators, live email disabled); awaiting first canary + `SMOKE-01`–`SMOKE-05` (see [H07 Qualification & Candidate Status](../hosting/design/mvp/h07-8-checkpoint.md)).
 
 - [Hosted Live Architecture](../hosting/ARCHITECTURE.md) and [database schema master](../database/overview.md): delivered Pilot 0 (`H01–H06`) architecture, 6-store schema, and accepted decisions.
 - [HOSTED-001 ordered slices](../hosting/design/mvp/delivery-plan.md#implementation-slices): Pilot 0 (`H01–H06`) is LIVE / GO; `H07–H12` remain planned pending the 4-week Pilot 0 repeat-use evaluation.

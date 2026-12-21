@@ -7,7 +7,7 @@ Covers **every route, sub-tab, workflow form, conditional branch, guard/blocker,
 ## 1. Scope, Target Environments & Baseline
 
 - **Local Operator (`[Local]`)**: `http://127.0.0.1:8001` (redirects to `/home?horizonDays=7&fromOn=<month-start>&throughOn=<today>`).
-- **Local Docker Hosted (`[Hosted]` / `[Managed Hosted]`)**: `http://localhost:18802` (auto-login and local test fault/state controls `EPM_LOCAL_TEST_CONTROLS=1` enabled by default; see [deploy/hosted-mvp/local-test/README.md](../../application/deploy/hosted-mvp/local-test/README.md) for `curl` recipes covering `G-07`, `G-10`, `G-11`, `S-01`, `S-05`/`S-06`, and path-scoped `pageSizeOverrides`).
+- **Local Docker Hosted (`[Hosted]` / `[Managed Hosted]`)**: `http://localhost:18802` (auto-login and local test fault/state controls `EPM_LOCAL_TEST_CONTROLS=1` enabled by default; see [local-docker-test-stack.md](../hosting/operations/local-docker-test-stack.md#local-test-fault--state-controls-epm_local_test_controls1) for `curl` recipes covering `G-07`, `G-10`, `G-11`, `S-01`, `S-05`/`S-06`, and path-scoped `pageSizeOverrides`).
 - Cases tagged `[Local]` apply to local workspaces only; cases tagged `[Hosted]` or `[Managed Hosted]` apply to hosted deployments (or local Docker hosting test containers). Untagged cases apply to **both**. Real external infrastructure checks (Firebase interactive re-auth popups, Cloudflare R2/KMS network outages, Caddy, and host-guardian restarts) remain staging / Pilot 0 only.
 
 | Area | Observed Demo Baseline |

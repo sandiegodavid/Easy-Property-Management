@@ -92,6 +92,7 @@ def record_capacity_snapshot(connection: Connection, snapshot: CapacitySnapshot)
             ),
             params,
         )
+        _acknowledge_refresh(connection, snapshot)
         return
     if snapshot.revision <= existing:
         raise AdminConflictError(
@@ -113,6 +114,19 @@ def record_capacity_snapshot(connection: Connection, snapshot: CapacitySnapshot)
         ),
         params,
     )
+
+    _acknowledge_refresh(connection, snapshot)
+
+
+def _acknowledge_refresh(connection: Connection, snapshot: CapacitySnapshot) -> None:
+    if snapshot.complete:
+        connection.execute(
+            text(
+                "DELETE FROM capacity_refresh_requests WHERE requested_at<=:at "
+                "AND snapshot_revision<:revision"
+            ),
+            {"at": snapshot.observed_at, "revision": snapshot.revision},
+        )
 
 
 def load_capacity_state(connection: Connection) -> StoredCapacityState | None:

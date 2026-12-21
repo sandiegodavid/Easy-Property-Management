@@ -11,6 +11,7 @@ down_revision = None
 branch_labels = None
 depends_on = None
 TABLES = (
+    "provisioning_effects",
     "host_identity",
     "operator_principals",
     "resource_bindings",
@@ -30,6 +31,7 @@ def upgrade():
     _resources()
     _effects()
     _guards()
+    _automation()
 
 
 def _identity():
@@ -303,3 +305,51 @@ def _guards():
 
 def downgrade():
     raise RuntimeError("Greenfield hosted stores do not support downgrade.")
+
+
+def _automation():
+    op.create_table(
+        "provisioning_effects",
+        f("effect_id", "ID", primary=True),
+        f("operation_id", "ID"),
+        f("stage", "CODE"),
+        f("target_revision", "REV"),
+        f("fingerprint", "HASH"),
+        f("deployment_id", "ID"),
+        f("profile", "CODE"),
+        f("host_id", "ID"),
+        f("operator_id", "ID"),
+        f("workspace_id", "ID"),
+        f("highest_fence", "REV"),
+        f("result_ref", "REF", nullable=True),
+        sa.UniqueConstraint("operation_id", "stage", "target_revision"),
+        fk("host_id", "host_identity.host_id"),
+        fk(
+            "operator_id workspace_id",
+            "operator_principals.operator_id operator_principals.workspace_id",
+        ),
+        c("profile", "hosted local_docker"),
+        c(
+            "stage",
+            "reserve prepare initialize verify protect ready protect_dispatch send claim activate",
+        ),
+    )
+    helpers["immutable"](
+        op,
+        "provisioning_effects",
+        "effect_id operation_id stage target_revision fingerprint deployment_id profile "
+        "host_id operator_id workspace_id",
+    )
+    op.execute(
+        "CREATE TRIGGER effect_owner BEFORE INSERT ON provisioning_effects WHEN NOT "
+        "EXISTS (SELECT 1 FROM host_identity WHERE host_id=NEW.host_id AND "
+        "deployment_id=NEW.deployment_id) OR EXISTS (SELECT 1 FROM provisioning_effects "
+        "WHERE profile!=NEW.profile) BEGIN SELECT RAISE(ABORT,'invalid effect scope'); "
+        "END"
+    )
+    op.execute(
+        "CREATE TRIGGER effect_fence BEFORE UPDATE ON provisioning_effects WHEN "
+        "NEW.highest_fence<OLD.highest_fence OR (OLD.result_ref IS NOT NULL AND "
+        "NEW.result_ref IS NOT OLD.result_ref) BEGIN SELECT RAISE(ABORT,'invalid effect "
+        "result'); END"
+    )

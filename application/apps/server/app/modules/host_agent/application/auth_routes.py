@@ -61,6 +61,14 @@ ADMIN_H05_ROUTES = (
     ("POST", "/api/admin/recovery/accept"),
     ("POST", "/api/admin/recovery/reconstruct"),
 )
+ADMIN_H07_ROUTES = (
+    *ADMIN_H05_ROUTES,
+    ("POST", "/api/admin/operations/{operation_id}/retry"),
+    ("POST", "/api/admin/operations/{operation_id}/reconcile"),
+    ("POST", "/api/admin/operators/preview"),
+    ("POST", "/api/admin/operators/attempts/{operation_id}/resolve-or-close"),
+    ("POST", "/api/admin/capacity/refresh"),
+)
 WORKSPACE_FORBIDDEN_PREFIXES = (
     "/admin",
     "/__/auth",
@@ -115,6 +123,7 @@ class SharedIdentityManifest(SemanticRequest):
         "separate_exact_host_method_allowlists_v1",
         "separate_exact_host_method_allowlists_v2",
         "separate_exact_host_method_allowlists_v3",
+        "separate_exact_host_method_allowlists_v4",
     ] = "separate_exact_host_method_allowlists_v1"
     cookie_policy: Literal["distinct_secure_httponly_host_path_lax_v1"] = (
         "distinct_secure_httponly_host_path_lax_v1"
@@ -129,6 +138,7 @@ class SharedIdentityManifest(SemanticRequest):
             "separate_exact_host_method_allowlists_v1": ADMIN_IDENTITY_ROUTES,
             "separate_exact_host_method_allowlists_v2": ADMIN_LITE_ROUTES,
             "separate_exact_host_method_allowlists_v3": ADMIN_H05_ROUTES,
+            "separate_exact_host_method_allowlists_v4": ADMIN_H07_ROUTES,
         }[self.route_policy]
         if (
             self.central_routes != CENTRAL_IDENTITY_ROUTES

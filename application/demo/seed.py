@@ -7,7 +7,7 @@ import importlib
 import json
 from pathlib import Path
 import shutil
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
 from app.bootstrap.api import create_app
@@ -1376,7 +1376,8 @@ def prepare(args):
     if not config.exists():
         save_json(config, {"localWorkspacePath": str(root)})
     service = WorkspaceService.from_local_config(config)
-    service.initialize()
+    assigned_id = getattr(args, "workspace_id", None)
+    service.initialize(assigned_id=assigned_id)
     if metadata.exists():
         as_of = date.fromisoformat(json.loads(metadata.read_text())["asOf"])
     else:
@@ -1404,6 +1405,12 @@ def main():
         "--as-of", type=date.fromisoformat, help="Demo date; default: today in Pacific time"
     )
     parser.add_argument("--local-config", type=Path, default=HERE / "config.local.json")
+    parser.add_argument(
+        "--workspace-id",
+        type=UUID,
+        default=None,
+        help="Assign a specific workspace UUID instead of generating a random one",
+    )
     parser.add_argument(
         "--reset",
         action="store_true",

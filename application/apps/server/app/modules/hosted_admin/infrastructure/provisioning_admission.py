@@ -53,6 +53,11 @@ class ProvisioningIntent:
     plan: ResourcePlan
 
 
+_MANUAL_ONLY = (
+    "AND NOT EXISTS (SELECT 1 FROM provisioning_jobs j WHERE j.operator_id=op.operator_id)"
+)
+
+
 def _next_event_sequence(connection: Connection, operation_id: str) -> int:
     current = connection.execute(
         text(
@@ -150,7 +155,7 @@ class AdminEffectAdmission:
                         "  ON cd.component_deployment_id = op.component_deployment_id "
                         "JOIN main.qualified_releases r ON r.release_id = cd.desired_release_id "
                         "JOIN main.control_meta cm ON cm.id = 1 "
-                        "WHERE op.operation_id = :op_id"
+                        "WHERE op.operation_id = :op_id " + _MANUAL_ONLY
                     ),
                     {"op_id": operation_id},
                 )
@@ -267,7 +272,7 @@ class AdminEffectAdmission:
                         "o.setup_state "
                         "FROM main.operations op "
                         "JOIN main.operators o ON o.operator_id = op.operator_id "
-                        "WHERE op.operation_id = :op_id"
+                        "WHERE op.operation_id = :op_id " + _MANUAL_ONLY
                     ),
                     {"op_id": operation_id},
                 )
@@ -333,7 +338,7 @@ class AdminEffectAdmission:
                         "JOIN main.operators o ON o.operator_id = op.operator_id "
                         "JOIN main.component_deployments cd "
                         "  ON cd.component_deployment_id = op.component_deployment_id "
-                        "WHERE op.operation_id = :op_id"
+                        "WHERE op.operation_id = :op_id " + _MANUAL_ONLY
                     ),
                     {"op_id": operation_id},
                 )
@@ -474,7 +479,7 @@ class AdminEffectAdmission:
                         "o.setup_state "
                         "FROM main.operations op "
                         "JOIN main.operators o ON o.operator_id = op.operator_id "
-                        "WHERE op.operation_id = :op_id"
+                        "WHERE op.operation_id = :op_id " + _MANUAL_ONLY
                     ),
                     {"op_id": operation_id},
                 )

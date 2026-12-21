@@ -41,7 +41,7 @@ COPY --from=web-builder /build/apps/web/dist /opt/epm/app/apps/web/dist
 COPY --from=web-builder /build/apps/server/app/admin_build/dist /opt/epm/app/apps/server/app/admin_build/dist
 COPY deploy/hosted-mvp/local-test /opt/epm/local-test
 
-RUN mkdir -p /data && chown -R 65532:65532 /data
+RUN mkdir -p /data /inventory /channel /workspace /control /scratch /probe /routes /recovery /sender /public /mail /inbox /mail-channel /fixture-status /assigned-status && chown -R 65532:65532 /data /inventory /channel /workspace /control /scratch /probe /routes /recovery /sender /public /mail /inbox /mail-channel /fixture-status /assigned-status
 
 USER 65532:65532
 EXPOSE 8000 8081

@@ -14,14 +14,13 @@ import time
 from types import SimpleNamespace
 from uuid import uuid4
 
-from app.modules.host_agent.application.contracts import StartContainer
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from qualification_inputs import command
 from app.modules.host_agent.application.dispatch import (
     Allocation,
-    HostEffect,
     ResourceLimits,
     TreeLimits,
 )
-from app.modules.host_agent.application.effect_contracts import EffectIdentity
 from app.modules.host_agent.infrastructure.container_policy import RuntimeProfile, container_spec
 from app.modules.host_agent.infrastructure.docker_engine import DockerEngine
 from app.modules.host_agent.infrastructure.private_storage import PrivateStorage
@@ -29,8 +28,6 @@ from app.modules.host_agent.infrastructure.quota_targets import QuotaTargets
 from app.modules.host_agent.infrastructure.runtime_effects import NativeEffects
 from app.modules.host_agent.infrastructure.stop_registry import StopRegistry
 from app.modules.hosted_admin.infrastructure.project_quota_qualification import Laboratory, guard
-from app.platform.hosted_contracts.operations import OperationReference
-from app.platform.hosted_contracts.values import WorkspaceScope
 
 BASE = "python@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b"
 MiB = 1024 * 1024
@@ -40,30 +37,6 @@ def call(*args):
     return subprocess.run(
         [str(a) for a in args], check=True, capture_output=True, text=True, timeout=120
     ).stdout
-
-
-def command(allocation):
-    parent = OperationReference(
-        deployment_id=str(uuid4()),
-        scope=WorkspaceScope(operator_id=str(uuid4()), workspace_id=str(uuid4())),
-        kind="provision",
-        operation_id=str(uuid4()),
-        idempotency_key="isolated-native-proof",
-        request_hash="a" * 64,
-    )
-    effect = EffectIdentity(
-        parent=parent,
-        binding_id=allocation.binding_id,
-        resource_generation=1,
-        kind="start_container",
-        slot="native_proof",
-    )
-    return HostEffect(
-        effect=effect,
-        access_epoch=1,
-        expected_revision=1,
-        payload=StartContainer(binding_id=allocation.binding_id),
-    )
 
 
 class Qualification:

@@ -342,6 +342,16 @@ def compose_operator_identity(
         proof_owner=inputs.lifecycle_proof_owner,
     )
     app.state.hosted_source_lifecycle = lifecycle
+    standard_dispatch = SourceIdentityDispatch(lifecycle, authenticate)
+
+    def dispatch_lifecycle(call, *, deadline):
+        if call.claim_proof is None:
+            return standard_dispatch(call, deadline=deadline)
+        from app.modules.hosted_access.infrastructure.claim_grant import execute_grant
+
+        if call.method != "execute":
+            raise ProviderDenied()
+        return execute_grant(lifecycle, inputs, authenticate(call, deadline=deadline), call)
 
     inspect_source = _source_inspector(inputs, current_binding)
 
@@ -352,7 +362,7 @@ def compose_operator_identity(
     dispatch = DestinationDispatch(
         owner,
         runtime=runtime,
-        lifecycle=SourceIdentityDispatch(lifecycle, authenticate),
+        lifecycle=dispatch_lifecycle,
         sessions=sessions,
         inspector=inspect_source,
         integrity_inspector=inspect_integrity,

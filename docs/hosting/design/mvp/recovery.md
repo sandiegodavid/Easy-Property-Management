@@ -299,3 +299,9 @@ expiry and retained operational audit. Do not immediately recycle ownership or s
 An inactive Free account is not automatically deleted; Admin reviews retirement.
 Retained disabled data still consumes monitored capacity.
 
+
+## Automated onboarding after control restore
+
+Keep workers, mail delivery and claim processing paused during the switch. Session invalidation also records a unique `provisioning_restore_hold` audit event, closes uncommitted reviews, advances incomplete job fences and revokes outstanding automated invitations. An interrupted claim requires reconciliation. Completed assignments and capacity commitments remain recorded.
+
+Require fresh authentication. Compare the restored inventory with actual resources, source binding and activation receipts, access epochs, recovery points, commitments and the independent provider journal. Account for effects after the selected point. Only after approval bind fresh protected qualification to the latest hold audit ID in `reviewed_restore_id`. This permits new reviews only. Held work still requires separate resolution. Never clear a hold by editing SQLite or replaying an old send. See the [qualification checkpoint](h07-8-checkpoint.md).

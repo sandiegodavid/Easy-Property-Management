@@ -12,3 +12,7 @@ This folder holds the **accepted HOSTED-001 specification** governing both live 
 - [SQLite schema upgrade workflow](../research/SQLITE_SCHEMA_UPGRADE_WORKFLOW_2026-10-31.md) — Accepted H10 per-operator SQLite schema upgrade workflow, release-history freezing, transactional DDL rebuilds, and qualification matrix.
 - [mvp/implementation-contracts.md](mvp/implementation-contracts.md) — 6-store schema ownership map (`H07–H11` additions) and post-Pilot 0 forward-only schema evolution contract.
 - [Pilot 0 capacity snapshot refresh](pilot0-capacity-refresh.md) — proposed host timer, publication safeguards, and validation.
+
+## Implementation designs
+
+- [H07 automated Add Operator](mvp/automated-provisioning.md) — Admin workflow, provisioning, invitation delivery and automatic activation.

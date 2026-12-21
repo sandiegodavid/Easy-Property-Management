@@ -48,6 +48,7 @@ metadata. Such projections report status; they never become access authority.
 | `resource_generation` | `REV` | No | — | Generation distinguishing resource incarnations. |
 | `issuer` | `REF` | No | — | Verified identity provider issuer. |
 | `subject` | `TEXT` | Yes | — | Provider subject bound to the identity. |
+| `claim_assignment_revision` | `REV` | Yes | — | H07.7 development. Positive assignment revision acknowledged by the source during claim and enable. Null before claim and for static bindings. |
 | `email_key` | `TEXT` | No | — | Provider-qualified normalized email used for matching. |
 | `effective_access` | `TEXT` | No | — | Verified source access state, independent of central desired state. (`disabled`, `enabled`). |
 | `access_epoch` | `REV` | No | — | Access authority fence; stale operations must not override it. |

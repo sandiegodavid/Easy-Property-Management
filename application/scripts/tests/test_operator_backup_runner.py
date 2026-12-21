@@ -438,3 +438,22 @@ stage_download_and_cleanup
         assert result.returncode != 0
     else:
         assert result.returncode != 0 and not dest.exists()
+
+
+def test_resolve_inventory_db_prefers_proxy_config_then_fallback(tmp_path):
+    resolve = RUNNER["resolve_inventory_db"]
+    configured = tmp_path / "configured.sqlite"
+    configured.write_bytes(b"db")
+    fallback = tmp_path / "fallback.sqlite"
+    fallback.write_bytes(b"db")
+    proxy = tmp_path / "backup-proxy.json"
+    proxy.write_text(json.dumps({"inventory": str(configured)}), encoding="utf-8")
+
+    assert resolve(proxy_config=proxy, fallback=fallback) == configured
+
+    proxy.write_text(json.dumps({"deployment_id": "candidate"}), encoding="utf-8")
+    assert resolve(proxy_config=proxy, fallback=fallback) == fallback
+
+    explicit = tmp_path / "explicit.sqlite"
+    explicit.write_bytes(b"db")
+    assert resolve(explicit, proxy_config=proxy, fallback=fallback) == explicit

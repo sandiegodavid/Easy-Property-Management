@@ -48,9 +48,9 @@ class ProviderConfiguration(Contract):
     origins: IdentityOrigins
     api_key: SecretStr = Field(min_length=20, max_length=256)
     google_enabled: Literal[True]
-    email_link_enabled: Literal[True]
+    email_link_enabled: bool = Field(strict=True)
     totp_enabled: Literal[True]
-    provider_email_sends_per_day: int = Field(strict=True, gt=0)
+    provider_email_sends_per_day: int = Field(strict=True, ge=0)
 
 
 def load_provider_configuration(
@@ -98,6 +98,7 @@ def load_provider_configuration(
         if (
             value.realm != setup.realm
             or value.origins != setup.origins
+            or value.email_link_enabled != ("email_link" in setup.realm.operator_methods)
             or value.provider_email_sends_per_day != setup.provider_sends_per_day
         ):
             raise ValueError()

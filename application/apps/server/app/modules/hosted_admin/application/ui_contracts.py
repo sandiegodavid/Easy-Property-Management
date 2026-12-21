@@ -32,6 +32,8 @@ class Access(Contract):
 
 
 class OperatorSummary(Contract):
+    invitation_delivery: str | None = None
+    provision_operation_id: CanonicalId | None = None
     operator_id: CanonicalId
     workspace_id: CanonicalId
     display_name: DisplayName
@@ -53,7 +55,14 @@ class OperatorSummary(Contract):
 class AdminFilters(SemanticRequest):
     search: Annotated[StrictStr, Field(max_length=120)] = ""
     setup_state: Literal[
-        "all", "pending", "preparing", "ready_for_claim", "active", "needs_attention", "retired"
+        "all",
+        "in_progress",
+        "pending",
+        "preparing",
+        "ready_for_claim",
+        "active",
+        "needs_attention",
+        "retired",
     ] = "all"
     access_state: Literal["all", "enabled", "disabled", "unknown"] = "all"
 

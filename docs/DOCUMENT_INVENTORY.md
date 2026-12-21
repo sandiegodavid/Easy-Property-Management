@@ -25,6 +25,8 @@ its recorded paths and pins.
 | application/apps/web/tests-demo/README.md | [Seeded-demo browser tests](development/demo-browser-tests.md) |
 | application/database/README.md and per-store/revision READMEs | [Schema resources](database/schema-resources.md), with store-specific notes consolidated into that guide |
 | application/apps/server/app/platform/hosted_contracts/README.md | [Shared hosted contract rules](platform/hosted-contracts.md) |
+| application/deploy/hosted-mvp/local-test/README.md | [Local Docker Hosted Test Environment](hosting/operations/local-docker-test-stack.md) |
+| application/deploy/feedback/README.md and application/deploy/invite-request/README.md | [Operator Google Forms Setup](hosting/operations/google-forms-setup.md) |
 
 ### Backlog design disposition
 

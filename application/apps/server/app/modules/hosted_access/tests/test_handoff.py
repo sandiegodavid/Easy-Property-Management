@@ -543,7 +543,7 @@ def test_google_post_requires_original_proof_cookie_and_current_source(handoffs,
         second.cookies.set(
             COOKIES.central,
             first.cookies.get(COOKIES.central),
-            domain="login.epmdemo.xyz",
+            domain=login_origin.removeprefix("https://"),
             path="/",
         )
         assert (
@@ -552,7 +552,9 @@ def test_google_post_requires_original_proof_cookie_and_current_source(handoffs,
             ).status_code
             == 401
         )
-        second.cookies.set(COOKIES.central, original, domain="login.epmdemo.xyz", path="/")
+        second.cookies.set(
+            COOKIES.central, original, domain=login_origin.removeprefix("https://"), path="/"
+        )
         forwarded = second.post(
             "/auth/complete", data={"attemptId": attempt}, headers={"Origin": login_origin}
         )

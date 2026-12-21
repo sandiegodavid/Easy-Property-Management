@@ -259,6 +259,32 @@ def validate_operator_access(engine, binding):
             raise ValueError("The retained access store does not match the protected binding.")
 
 
+def validate_active_workspace_identity(active_workspace: Path, expected_workspace_id: str) -> None:
+    """Fail fast at startup if an initialized workspace's identity disagrees with the binding."""
+    paths = WorkspacePaths(root=active_workspace)
+    if paths.manifest.exists():
+        manifest = unique_json(paths.manifest.read_text(encoding="utf-8"))
+        if manifest.get("workspaceId") != expected_workspace_id:
+            raise ValueError("The active workspace manifest does not match the protected binding.")
+    if paths.database.exists():
+        biz_engine = create_sqlite_engine(paths.database)
+        try:
+            with biz_engine.connect() as conn:
+                row = conn.execute(text("SELECT workspace_id FROM workspace_metadata")).fetchone()
+        finally:
+            biz_engine.dispose()
+        if row is not None and row[0] != expected_workspace_id:
+            raise ValueError("The active workspace database does not match the protected binding.")
+
+
+def ensure_initial_usage_state(usage_store: UsageAccountingStore, active_workspace: Path) -> None:
+    """Populate the initial logical usage row once when an initialized workspace lacks one."""
+    if not WorkspacePaths(root=active_workspace).database.exists():
+        return
+    if usage_store.read_usage() is None:
+        usage_store.refresh_usage_state()
+
+
 def validate_operator_recovery(recovery_engine, binding):
     with recovery_engine.connect() as rec_conn:
         validate_schema(rec_conn, HostedStore.RECOVERY, application_directory=application_root())
@@ -388,16 +414,18 @@ def candidate(configuration):
                             active_workspace,
                             control,
                         )
+                    validate_active_workspace_identity(active_workspace, binding.scope.workspace_id)
                     business_engine = create_sqlite_engine(
                         WorkspacePaths(root=active_workspace).database
                     )
                     live_business_engine_holder.append(business_engine)
                     try:
                         usage_store = UsageAccountingStore(engine, business_engine, clock=clock)
+                        ensure_initial_usage_state(usage_store, active_workspace)
                         storage_admission = FreeStorageAdmission(
                             usage_store,
                             physical_headroom=lambda: _read_physical_headroom(
-                                workspace, control, scratch
+                                active_workspace, control, scratch
                             ),
                         )
                         app = create_app(
@@ -521,9 +549,23 @@ def _live_binding(binding, engine):
     def current_binding():
         # Track post-restore access_epoch advancement when backed by a verified restore_binding receipt (#10).
         with engine.connect() as conn:
-            live_epoch = conn.execute(
-                text("SELECT access_epoch FROM access_meta WHERE id = 1")
-            ).scalar_one_or_none()
+            meta = conn.execute(
+                text(
+                    "SELECT access_epoch,subject,claim_assignment_revision FROM access_meta WHERE id=1"
+                )
+            ).first()
+            live_epoch = meta.access_epoch if meta else None
+            if (
+                meta
+                and meta.claim_assignment_revision
+                and meta.subject
+                and live_epoch == binding.access_epoch
+            ):
+                return binding.model_copy(
+                    update=dict(
+                        subject=meta.subject, assignment_revision=meta.claim_assignment_revision
+                    )
+                )
             if live_epoch is not None and int(live_epoch) > binding.access_epoch:
                 has_restore_receipt = conn.execute(
                     text(
@@ -534,7 +576,11 @@ def _live_binding(binding, engine):
                     {"live_epoch": int(live_epoch)},
                 ).first()
                 if has_restore_receipt is not None:
-                    return binding.model_copy(update={"access_epoch": int(live_epoch)})
+                    updates: dict[str, object] = {"access_epoch": int(live_epoch)}
+                    if meta and meta.subject and meta.claim_assignment_revision:
+                        updates["subject"] = meta.subject
+                        updates["assignment_revision"] = meta.claim_assignment_revision
+                    return binding.model_copy(update=updates)
         return binding
 
     return current_binding

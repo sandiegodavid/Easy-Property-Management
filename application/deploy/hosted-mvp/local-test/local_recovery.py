@@ -15,7 +15,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, Unpack
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -205,6 +205,11 @@ def _ensure_recovery_database(
         engine.dispose()
 
 
+class RecoveryInputs(TypedDict, total=False):
+    assignment: Any
+    backup_root: Path
+
+
 def build_local_recovery_service(
     *,
     control_root: Path,
@@ -212,26 +217,53 @@ def build_local_recovery_service(
     scratch_root: Path,
     access_engine,
     application_dir: Path,
+    **options: Unpack[RecoveryInputs],
 ) -> tuple[HostedWorkspaceRecoveryService, object]:
     """Initialize local `recovery.sqlite` and build a real `HostedWorkspaceRecoveryService`."""
+    assignment = options.get("assignment")
+    backup_root = options.get("backup_root")
     recovery_db_path = control_root / "recovery.sqlite"
     active_ref = workspace_root.name
-    _ensure_recovery_database(recovery_db_path, application_dir, active_ref)
+    if assignment is None:
+        _ensure_recovery_database(recovery_db_path, application_dir, active_ref)
+    elif not recovery_db_path.is_file() or not backup_root or backup_root == control_root:
+        raise ValueError("Separate recovery volume required")
+    deployment = assignment.deployment_id if assignment else DEPLOYMENT_ID
+    operator = assignment.operator_id if assignment else OPERATOR_ID
+    workspace = assignment.workspace_id if assignment else WORKSPACE_ID
     rec_engine = create_sqlite_engine(recovery_db_path)
 
-    r2_root = control_root / "local-r2"
+    r2_root = (backup_root or control_root) / "local-r2"
     r2_root.mkdir(parents=True, exist_ok=True)
-    kek = _load_or_create_kek(control_root / "local-test-kek.bin")
+    if assignment:
+        key_path = control_root / "protection.key"
+        if not key_path.exists() and not any(r2_root.iterdir()):
+            tmp_path = key_path.with_name(f".{key_path.name}.{os.getpid()}.tmp")
+            fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(os.urandom(KEK_BYTES))
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, key_path)
+            except BaseException:
+                tmp_path.unlink(missing_ok=True)
+                raise
+        kek = key_path.read_bytes()
+        if len(kek) != KEK_BYTES:
+            raise ValueError("Invalid local protection key length")
+    else:
+        kek = _load_or_create_kek(control_root / "local-test-kek.bin")
     store = LocalDirectoryObjectStore(r2_root)
     kms = LocalAesKmsProvider({LOCAL_KMS_KEY: kek})
     uid = os.geteuid()
     principal = CallerPrincipal(
         uid=uid,
         scope_kind="operator",
-        deployment_id=DEPLOYMENT_ID,
-        operator_id=OPERATOR_ID,
-        workspace_id=WORKSPACE_ID,
-        namespace_prefix=f"deployments/{DEPLOYMENT_ID}/operators/{OPERATOR_ID}/",
+        deployment_id=deployment,
+        operator_id=operator,
+        workspace_id=workspace,
+        namespace_prefix=f"deployments/{deployment}/operators/{operator}/",
         allowed_key_refs=frozenset({LOCAL_KMS_KEY}),
     )
     handler = BackupProxyHandler(object_store=store, kms=kms, peer_resolver=lambda _: principal)
@@ -242,12 +274,12 @@ def build_local_recovery_service(
         recovery_engine=rec_engine,
         access_engine=access_engine,
         backup_engine=backup_engine,
-        operator_id=OPERATOR_ID,
-        workspace_id=WORKSPACE_ID,
-        deployment_id=DEPLOYMENT_ID,
+        operator_id=operator,
+        workspace_id=workspace,
+        deployment_id=deployment,
         workspace_root=workspace_root.parent,
         scratch_root=scratch_root,
-        release_ref="local-test",
+        release_ref=assignment.release_id if assignment else "local-test",
         business_schema_revision=LOCAL_BUSINESS_SCHEMA,
         access_schema_revision=LOCAL_ACCESS_SCHEMA,
         clock=now_ms,

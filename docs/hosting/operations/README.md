@@ -2,6 +2,8 @@
 
 This directory is the runbook for provisioning, deploying, monitoring and recovering the Pilot 0 environment (`epm-h02-host` / `stedana.com`).
 
+**Isolated H07 candidate.** Keep Pilot 0 release commands pointed at `epm-h02-host`. [epm-h07-candidate](../design/mvp/h07-8-checkpoint.md#isolated-gcp-replacement) is an isolated qualification host (`epmdemo.xyz`) with live email disabled and no Pilot 0 serving role. See [candidate rechecks](pilot0-release-rollout.md#isolated-h07-candidate-rechecks).
+
 ## Handbook Index
 
 | Guide | Covers |
@@ -14,6 +16,8 @@ This directory is the runbook for provisioning, deploying, monitoring and recove
 | [pilot0-admission-and-incidents.md](pilot0-admission-and-incidents.md) | Interactive add-operator wizard & manual admission flow, capacity snapshot refresh, safe retry/seed failure handling, alert triage matrix, runtime repair, audited break-glass policy, and 7-day retirement window. |
 | [pilot0-release-rollout.md](pilot0-release-rollout.md) | Interactive rollout wizard & command-by-command cross-host macOS → VM offline packaging, immutable AMD64 OCI image builds, live Pilot 0 Operator rollout (canary-first + `SMOKE-01`..`05` gate + schema compatibility checks), Admin (`epm-h03-identity.service`) rollout, and the [December 2 host cleanup record](pilot0-release-rollout.md#7-december-2-2026-host-cleanup-record). |
 | [local-dev-and-qualification.md](local-dev-and-qualification.md) | Local pre-release gates, Mac Docker Desktop lab & interactive local test stack, Lima native Linux qualification, native GCP qualification runners, and post-deploy smoke gate ([HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md)). |
+| [local-docker-test-stack.md](local-docker-test-stack.md) | Local Docker Compose test stack (`http://localhost:18801` / `18802`), provisioning profile, local fault/state control `curl` recipes, and **Add Operator** Option A & Option B walkthroughs. |
+| [google-forms-setup.md](google-forms-setup.md) | Product-owned Google Forms ("Send feedback" and "Request invite") Apps Script deployment and operator workspace URL configuration. |
 
 ---
 
@@ -40,11 +44,11 @@ export OWNER_NAME="DC Technology"
 | **Cloud KMS** | Keyring `epm-h05-recovery` (`us-west1`), keys `operator-workspace-kek` and `admin-control-kek` (90-day rotation) |
 | **Cloudflare R2 & Secrets** | Bucket `epm-hosted-recovery` (WNAM, account `af47b25f59f829ac1fea7ceee6b2a6e3`), token `epm-h05-backup-proxy`, GCP Secret `epm-h05-r2-credentials`; Tunnel secret `epm-tunnel-d87e220e-e2a9-48c5-a67b-318255777bce` |
 | **Monitoring & Budget IDs** | Email channel `10994584444383148615` · Uptime check `epm-pilot0-host-heartbeat-LjGDGoURNUM` · `$250/mo` Budget `7b2ec8a9-1f99-4e31-a74b-040623e8d33a` · 7 alert policies (see [observability-and-budgets.md](observability-and-budgets.md)) |
-| **Observed Operator image (2026-11-29)** | `epm-pilot0-operator:pilot0-20261129-stepup` (`sha256:62470cc61d591b4722fbae7a6255c93c2bae01597f329790b4f6e22a00f49f80`) running on `epm-op-demo-a`, `epm-op-wwjdf`, and `epm-op-demo-c` |
-| **Observed Admin image (2026-11-29)** | `epm-pilot0-admin:pilot0-20261129-stepup` (`sha256:7b46f33b26a6e0e36e18bcf95fb2c96d498cba4149e6b8ba5ea1a4858a845475`) with source-inspection identity relay (`/opt/epm/host-agent-source-inspector-20261125`)  |
-| **Latest Registered Catalog Release** | `epm-pilot0-operator:pilot0-20261125-tasks` (`sha256:7ffcc9c01986883c7b741f5a1a7ba4d75335313ecf08a5309e31cf0baaad2a18`) · Release ID `00000000-0000-4000-8000-000020261125` (check Admin for the current qualified assignment before each admission) |
-| **Pinned Policy & Seed** | Free v1 policy `05038762-822b-5aa1-8906-99c94decabbc` · Synthetic demo seed `synthetic-demo-v1:e7e28d2fb84d7c9ec8a7309061b7d191b51d08e783f3d50bc837e9ec6f34e8c5` |
-| **Pilot 0 Capacity (`pilot0-free-v1` rev 2)** | Snapshot 4 reserves: 3 GiB RAM, 500 millicores, 1,000 processes, 20 GiB data / 15 GiB boot disk, 32,768 data / 524,288 boot inodes. Three active operators (`demo-a`, `wwjdf`, `demo-c`) currently fill the 2,000 millicore reservation budget; recheck the live ledger before admitting another operator ([capacity runbook](pilot0-admission-and-incidents.md#11-refresh-or-revise-host-capacity)). |
+| **Observed Operator image (2026-12-20)** | `epm-pilot0-operator:h07-20261220-r3` (`sha256:5638997c3c7203da29fc2118380b48e867499b79a6863ab37bd5a72036b3f1c5`) · 0 active operators (awaiting first canary via `epm-hosted-add-operator.sh --target pilot0`) |
+| **Observed Admin image (2026-12-20)** | `epm-pilot0-admin:h07-20261220-r3` (`sha256:d7eb212165e75122388a76da3937b5b4fda3fa352b072bba2b34ed11560dc47d`) with H07 onboarding services (`epm-h07-{capacity,controller,worker,test-sender}`) and live email disabled (`403`) |
+| **Latest Registered Catalog Release** | `epm-pilot0-operator:h07-20261220-r3` (`sha256:5638997c3c7203da29fc2118380b48e867499b79a6863ab37bd5a72036b3f1c5`) · Release ID `c98fb2c8-3a96-4e6b-897f-4ad68ef32ae2` |
+| **Pinned Policy & Seed** | Free v1 policy `05038762-822b-5aa1-8906-99c94decabbc` · Sample portfolio seed auto-pinned from `demo/dataset.json` + `demo/seed.py` |
+| **Pilot 0 Capacity (`gcp-amd64-pilot0-onboarding-v1`)** | Live H07 capacity publisher (`epm-h07-capacity.service`) publishing snapshots against `e2-standard-2` (0 active commitments; awaiting first canary). |
 
 Before any change, use [rollout inspection](pilot0-release-rollout.md#choose-the-rollout-path)
 to confirm the running pins. The registered admission release can differ from the running release.
@@ -63,7 +67,10 @@ bash application/scripts/epm-pilot0-rollout.sh [rollout|inspect|smoke|rollback|c
 # Inspect and reclaim unused release artifacts
 bash application/scripts/epm-pilot0-release-cleanup.sh [cleanup|inspect]
 
-# Guided Pilot 0 manual operator admission (Steps 1–4 with resumable state)
+# Guided H07 Admin Add Operator wizard (without live email; supports candidate or pilot0)
+bash application/scripts/epm-hosted-add-operator.sh --target pilot0
+
+# Guided Pilot 0 manual operator admission (legacy H06 Steps 1–4 with resumable state)
 bash application/scripts/epm-pilot0-add-operator.sh
 
 # Guided Pilot 0 operator email transfer (e.g. onboarding/import Gmail -> real owner's Gmail)

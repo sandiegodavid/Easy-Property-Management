@@ -21,6 +21,7 @@ class DisabledAccessMetadata(SemanticRequest):
     resource_generation: Revision
     issuer: Reference
     subject: None = None
+    claim_assignment_revision: None = None
     email_key: Annotated[str, Field(strict=True, min_length=1, max_length=254)]
     effective_access: Literal["disabled"] = "disabled"
     access_epoch: Revision

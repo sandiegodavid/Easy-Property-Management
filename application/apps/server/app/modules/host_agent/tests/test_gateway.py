@@ -707,3 +707,56 @@ def test_auth_effect_inspect_only_does_not_contain_and_apply_failure_rolls_back_
         shared=shared,
         login_origin=manifest.central_origin,
     )
+
+
+def test_workspace_traversal_matcher_allows_encoded_query_values_and_blocks_path_traversal():
+    import json
+    import re
+
+    from app.modules.host_agent.infrastructure.auth_projection import (
+        VerifiedAuthEndpoint,
+        WorkspaceRouteManifest,
+        _workspace_eligible_routes,
+    )
+    from app.modules.host_agent.tests.test_agent import ID
+
+    manifest = WorkspaceRouteManifest(
+        component_id=ID,
+        artifact_sha256="a" * 64,
+        private_endpoint_id=ID,
+        recovery_proof_ref="manifest:" + ID,
+    )
+    endpoint = VerifiedAuthEndpoint(manifest, "10.3.0.2", 8000, "canary.example.invalid")
+    deny_route, _proxy_route = _workspace_eligible_routes(
+        "https://canary.example.invalid", endpoint
+    )
+    expr = deny_route["match"][3]["expression"]
+    prefix = "{http.request.orig_uri}.matches("
+    assert expr.startswith(prefix) and expr.endswith(")")
+    pattern = re.compile(json.loads(expr[len(prefix) : -1]))
+
+    allowed = (
+        "/auth/start?returnTo=%2Fhome",
+        "/auth/start?returnTo=%2Fproperties%2F123%2Foverview",
+        "/auth/start?returnTo=/home",
+        "/search?q=a%2Fb&note=..%2Fignored",
+        "/api/properties?next=https://example.invalid/a",
+        "/assets/index-123.js?v=1.2",
+    )
+    for uri in allowed:
+        assert pattern.search(uri) is None, f"Expected {uri!r} to be allowed"
+
+    blocked = (
+        "/%2e%2e/admin",
+        "/%2E%2E/admin",
+        "/api/%2f../secret",
+        "/api/..%2fsecret",
+        "/api/..",
+        "/api/../secret",
+        "/api/..?returnTo=/home",
+        "/api//properties",
+        "/api/foo%5cbar",
+        "/./home",
+    )
+    for uri in blocked:
+        assert pattern.search(uri) is not None, f"Expected {uri!r} to be blocked"

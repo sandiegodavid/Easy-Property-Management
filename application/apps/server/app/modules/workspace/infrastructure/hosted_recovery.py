@@ -2474,7 +2474,7 @@ class HostedWorkspaceRecoveryService:
         # Materialize restored workspace directory layout expected by WorkspaceService.open():
         # database/property-management.sqlite, files/<local_relative_path>, exports/, backups/,
         # and workspace.json.
-        _prepare_restored_layout(target_dir, self.workspace_id, self.clock)
+        prepare_restored_layout(target_dir, self.workspace_id, self.clock)
         restored_at = self.clock()
         with immediate_transaction(self.recovery_engine) as conn:
             conn.execute(
@@ -2486,7 +2486,7 @@ class HostedWorkspaceRecoveryService:
             )
 
         # Phase: validated -> SQLite PRAGMA integrity_check + file completeness/digest check.
-        _check_restored_database(target_dir)
+        check_restored_database(target_dir)
 
     def _mark_validated(self, op_id):
         validated_at = self.clock()
@@ -2604,7 +2604,7 @@ class HostedWorkspaceRecoveryService:
         )
 
 
-def _prepare_restored_layout(target_dir, workspace_id, clock):
+def prepare_restored_layout(target_dir, workspace_id, clock):
     for subdir in ("database", "files", "exports", "backups"):
         subpath = target_dir / subdir
         subpath.mkdir(mode=0o700, exist_ok=True)
@@ -2724,7 +2724,7 @@ def _verified_restore_point(service, conn, preview_id, preview, point_id):
     return point
 
 
-def _check_restored_database(target_dir):
+def check_restored_database(target_dir):
     restored_db = _business_db_path(target_dir)
     val_conn = sqlite3.connect(restored_db.as_uri() + "?mode=ro", uri=True)
     try:

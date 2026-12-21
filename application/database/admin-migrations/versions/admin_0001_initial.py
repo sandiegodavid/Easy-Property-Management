@@ -11,6 +11,11 @@ down_revision = None
 branch_labels = None
 depends_on = None
 TABLES = (
+    "admission_attempts",
+    "capacity_refresh_requests",
+    "invitation_outbox",
+    "provisioning_receipts",
+    "provisioning_jobs",
     "control_meta",
     "storage_policies",
     "capacity_profiles",
@@ -51,6 +56,7 @@ def upgrade():
     _identity_guards()
     _operations()
     _guards()
+    _automation()
 
 
 def _registry():
@@ -1029,4 +1035,230 @@ def _mail_reservations():
         "NEW.network_hash IS NOT OLD.network_hash) AND NOT "
         "(OLD.destination_hash IS NOT NULL AND NEW.destination_hash IS NULL "
         "AND NEW.network_hash IS NULL)",
+    )
+
+
+def _automation():
+    op.create_table(
+        "admission_attempts",
+        f("operation_id", "ID", primary=True),
+        f("idempotency_key", "ID", unique=True),
+        f("deployment_id", "ID"),
+        f("profile", "CODE"),
+        f("principal_id", "ID"),
+        f("review_ref", "ID", unique=True),
+        f("draft_hash", "HASH"),
+        f("decision_hashes", "JSON"),
+        f("created_at", "TIME"),
+        f("expires_at", "TIME"),
+        f("state", "CODE"),
+        fk("deployment_id", "control_meta.deployment_id"),
+        fk("principal_id", "admin_principals.principal_id"),
+        c("profile", "hosted local_docker"),
+        c("state", "open committed closed"),
+        sa.CheckConstraint("expires_at=created_at+900000"),
+    )
+    helpers["immutable"](
+        op,
+        "admission_attempts",
+        "operation_id idempotency_key deployment_id profile principal_id review_ref "
+        "draft_hash decision_hashes created_at expires_at",
+    )
+    op.execute(
+        "CREATE TRIGGER attempt_terminal BEFORE UPDATE ON admission_attempts "
+        "WHEN OLD.state!='open' OR NEW.state='open' BEGIN "
+        "SELECT RAISE(ABORT,'attempt already resolved'); END"
+    )
+    op.create_index("attempts_actor", "admission_attempts", ["principal_id", "created_at"])
+    op.create_table(
+        "capacity_refresh_requests",
+        f("deployment_id", "ID", primary=True),
+        f("requested_at", "TIME"),
+        f("snapshot_revision", "COUNT"),
+        fk("deployment_id", "control_meta.deployment_id"),
+    )
+
+    op.create_table(
+        "provisioning_jobs",
+        f("operation_id", "ID", primary=True),
+        f("deployment_id", "ID"),
+        f("profile", "CODE"),
+        f("operator_id", "ID"),
+        f("workspace_id", "ID"),
+        f("host_id", "ID"),
+        f("mode", "CODE"),
+        f("assignment_revision", "REV"),
+        f("access_epoch", "REV"),
+        f("release_id", "ID"),
+        f("seed_digest", "HASH", nullable=True),
+        f("authorization_ref", "REF"),
+        f("stage", "CODE"),
+        f("state", "CODE"),
+        f("attempt", "COUNT"),
+        f("next_due_at", "TIME", nullable=True),
+        f("lease_owner", "REF", nullable=True),
+        f("lease_until", "TIME", nullable=True),
+        f("fence", "COUNT"),
+        f("last_reason", "CODE", nullable=True),
+        f("revision", "REV"),
+        fk("deployment_id", "control_meta.deployment_id"),
+        fk("operation_id", "operations.operation_id"),
+        fk("operator_id workspace_id", "operators.operator_id operators.workspace_id"),
+        fk("release_id", "qualified_releases.release_id"),
+        c("profile", "hosted local_docker"),
+        c("mode", "automatic"),
+        c(
+            "stage",
+            "reserve prepare initialize verify protect ready protect_dispatch send claim activate",
+        ),
+        c("state", "pending running waiting needs_attention succeeded failed"),
+        sa.CheckConstraint(
+            "(state='running' AND lease_owner IS NOT NULL AND lease_until IS NOT NULL AND "
+            "fence>0) OR (state!='running' AND lease_owner IS NULL AND lease_until IS NULL)"
+        ),
+        sa.CheckConstraint("state!='pending' OR next_due_at IS NOT NULL"),
+    )
+    helpers["immutable"](
+        op,
+        "provisioning_jobs",
+        "operation_id deployment_id profile operator_id workspace_id host_id mode "
+        "assignment_revision access_epoch release_id seed_digest authorization_ref",
+    )
+    op.create_index(
+        "jobs_directory", "provisioning_jobs", ["deployment_id", "state", "operator_id"]
+    )
+    op.create_index("jobs_operator", "provisioning_jobs", ["operator_id", "operation_id"])
+    for column in ("next_due_at", "lease_until"):
+        op.create_index(
+            "jobs_" + column,
+            "provisioning_jobs",
+            ["deployment_id", "profile", "state", column, "operation_id"],
+        )
+    op.create_index(
+        "jobs_active",
+        "provisioning_jobs",
+        ["operator_id"],
+        unique=True,
+        sqlite_where=sa.text("state NOT IN ('succeeded','failed')"),
+    )
+    op.execute(
+        "CREATE TRIGGER jobs_owner BEFORE INSERT ON provisioning_jobs WHEN NOT EXISTS "
+        "(SELECT 1 FROM operations o JOIN component_deployments d ON "
+        "d.component_deployment_id=o.component_deployment_id WHERE "
+        "o.operation_id=NEW.operation_id AND o.kind='provision' AND o.state='pending' "
+        "AND o.operator_id=NEW.operator_id AND d.operator_id=NEW.operator_id AND "
+        "d.deployment_id=NEW.deployment_id AND d.desired_release_id=NEW.release_id AND "
+        "o.access_epoch=NEW.access_epoch AND EXISTS (SELECT 1 FROM operators a "
+        "WHERE a.operator_id=NEW.operator_id AND a.revision=NEW.assignment_revision "
+        "AND a.access_epoch=NEW.access_epoch AND a.setup_state='pending')) "
+        "OR EXISTS (SELECT 1 FROM provisioning_jobs "
+        "WHERE profile!=NEW.profile OR (operator_id=NEW.operator_id AND state NOT IN "
+        "('succeeded','failed'))) BEGIN SELECT RAISE(ABORT,'invalid provisioning "
+        "owner'); END"
+    )
+    op.execute(
+        "CREATE TRIGGER jobs_revision BEFORE UPDATE ON provisioning_jobs WHEN "
+        "NEW.revision!=OLD.revision+1 OR NEW.fence<OLD.fence OR (NEW.state='running' "
+        "AND NEW.lease_owner IS NOT OLD.lease_owner AND NEW.fence<=OLD.fence) BEGIN "
+        "SELECT RAISE(ABORT,'invalid job revision'); END"
+    )
+    op.create_table(
+        "provisioning_receipts",
+        f("effect_id", "ID", primary=True),
+        f("operation_id", "ID"),
+        f("stage", "CODE"),
+        f("target_revision", "REV"),
+        f("fingerprint", "HASH"),
+        f("fence", "REV"),
+        f("evidence_ref", "REF"),
+        f("recorded_at", "TIME"),
+        sa.UniqueConstraint("operation_id", "stage", "target_revision"),
+        fk("operation_id", "provisioning_jobs.operation_id"),
+    )
+    helpers["immutable"](op, "provisioning_receipts")
+    op.execute(
+        "CREATE TRIGGER receipt_owner BEFORE INSERT ON provisioning_receipts WHEN NOT "
+        "EXISTS (SELECT 1 FROM provisioning_jobs WHERE operation_id=NEW.operation_id "
+        "AND stage=NEW.stage AND state='running' AND fence=NEW.fence AND "
+        "lease_until>NEW.recorded_at) BEGIN SELECT RAISE(ABORT,'stale receipt'); END"
+    )
+    op.create_table(
+        "invitation_outbox",
+        f("invitation_id", "ID", primary=True),
+        f("operation_id", "ID"),
+        f("generation", "REV"),
+        f("state", "CODE"),
+        f("revision", "REV"),
+        f("registry_watermark", "REV"),
+        f("provider_key", "HASH", unique=True),
+        f("sealed_payload", "TEXT", nullable=True),
+        f("reserved_at", "TIME", nullable=True),
+        f("checkpoint_ref", "REF", nullable=True),
+        f("provider_id", "REF", nullable=True, unique=True),
+        f("retry_at", "TIME", nullable=True),
+        f("reissue_key", "HASH", nullable=True, unique=True),
+        f("claim_id", "ID", nullable=True, unique=True),
+        f("claim_hash", "HASH", nullable=True),
+        f("claim_subject", "TEXT", nullable=True),
+        f("claim_phase", "CODE", nullable=True),
+        f("binding_receipt", "REF", nullable=True),
+        f("activation_receipt", "REF", nullable=True),
+        sa.CheckConstraint(
+            "claim_phase IN ('reserved','dispatching','unknown','bound','committed',"
+            "'active','attention','refused','expired','revoked')"
+        ),
+        sa.CheckConstraint(
+            "(claim_phase IS NULL)=(claim_id IS NULL) AND "
+            "(claim_id IS NULL)=(claim_hash IS NULL) AND (claim_id IS NULL)=(claim_subject IS NULL)"
+        ),
+        sa.CheckConstraint(
+            "claim_phase NOT IN ('bound','committed','active') OR binding_receipt IS NOT NULL"
+        ),
+        sa.CheckConstraint("(activation_receipt IS NOT NULL)=coalesce(claim_phase='active',0)"),
+        sa.CheckConstraint(
+            "state NOT IN ('sending','uncertain','accepted','delivered','bounced') OR "
+            "(reserved_at IS NOT NULL AND checkpoint_ref IS NOT NULL)"
+        ),
+        sa.CheckConstraint(
+            "state NOT IN ('accepted','delivered','bounced','suppressed') OR sealed_payload IS NULL"
+        ),
+        sa.CheckConstraint("state!='pending' OR sealed_payload IS NOT NULL"),
+        fk("invitation_id", "invitations.invitation_id"),
+        fk("operation_id", "provisioning_jobs.operation_id"),
+        sa.UniqueConstraint("operation_id", "generation"),
+        c("state", "pending sending accepted uncertain suppressed failed bounced delivered"),
+    )
+    for field in (
+        "claim_id",
+        "claim_hash",
+        "claim_subject",
+        "binding_receipt",
+        "activation_receipt",
+    ):
+        _once("invitation_outbox", field)
+    for field in ("claim_subject", "operation_id"):
+        op.create_index(
+            "live_claim_" + field,
+            "invitation_outbox",
+            [field],
+            unique=True,
+            sqlite_where=sa.text("claim_phase NOT IN ('expired','revoked','refused')"),
+        )
+    op.create_index("outbox_due", "invitation_outbox", ["state", "retry_at", "invitation_id"])
+    op.create_index("outbox_budget", "invitation_outbox", ["reserved_at"])
+    op.execute("""CREATE TRIGGER outbox_suppress AFTER UPDATE OF state ON invitations
+        WHEN NEW.state IN ('expired','revoked','claimed') BEGIN
+        UPDATE invitation_outbox SET state='suppressed',sealed_payload=NULL,revision=revision+1
+        WHERE invitation_id=NEW.invitation_id AND state!='suppressed'; END""")
+    helpers["immutable"](
+        op,
+        "invitation_outbox",
+        "invitation_id operation_id generation registry_watermark provider_key reissue_key",
+    )
+    op.execute(
+        "CREATE TRIGGER outbox_owner BEFORE INSERT ON invitation_outbox WHEN NOT EXISTS "
+        "(SELECT 1 FROM provisioning_jobs j JOIN invitations i ON "
+        "i.operator_id=j.operator_id AND i.access_epoch=j.access_epoch WHERE "
+        "j.operation_id=NEW.operation_id AND i.invitation_id=NEW.invitation_id AND "
+        "j.state='succeeded') BEGIN SELECT RAISE(ABORT,'invalid invitation owner'); END"
     )

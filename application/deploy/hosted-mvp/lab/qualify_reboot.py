@@ -8,6 +8,7 @@ import platform
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sandbox"))
+from qualification_inputs import verify_source
 from qualify_runtime import Qualification, call, command
 from app.modules.host_agent.application.dispatch import Allocation
 from app.modules.host_agent.infrastructure.container_policy import RuntimeProfile, container_spec
@@ -19,16 +20,6 @@ from app.modules.hosted_admin.infrastructure.project_quota_qualification import 
 
 
 BOOT = Path("/proc/sys/kernel/random/boot_id")
-
-
-def verify_source(root):
-    manifest = json.loads((root / "qualification-source.json").read_text())
-    digest = sha256(json.dumps(manifest["files"], sort_keys=True).encode()).hexdigest()
-    assert digest == manifest["source_sha256"], "Manifest identity changed"
-    for name, digest in manifest["files"].items():
-        assert not Path(name).is_absolute() and ".." not in Path(name).parts
-        assert sha256((root / name).read_bytes()).hexdigest() == digest, name
-    return manifest["source_sha256"]
 
 
 def platform_pin():

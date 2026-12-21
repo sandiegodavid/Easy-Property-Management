@@ -277,6 +277,16 @@ class SourceBrowserDirectory:
             ObserveRecent(binding=binding, challenge_id=challenge_id),
         )
 
+    def inspect_projection(self, binding):
+        return _private_call(self.path, self.uid, InspectSource(binding=binding))
+
+    def execute_control(self, command, proof):
+        return _private_call(
+            self.path,
+            self.uid,
+            IdentityRelayCall(method="execute", command=command, claim_proof=proof),
+        )
+
     def original_control(self, command):
         return _private_call(
             self.path,
