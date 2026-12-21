@@ -23,6 +23,101 @@ Use the same Admin build, API contracts, admission transaction, job runner, stag
 
 Local Docker is for development and demonstrations with synthetic data. A local pass cannot qualify hosted identity, networking, physical quota enforcement, mail delivery or disaster recovery. The standalone local desktop application remains outside this workflow.
 
+### Service topology and trust boundaries
+
+```mermaid
+flowchart LR
+  subgraph Client["Browser"]
+    AdminUI["Admin Portal"]
+    OpUI["Operator Workspace"]
+  end
+
+  subgraph Edge["Ingress & Gateway"]
+    Gateway["Gateway & Tunnel (Caddy / Loopback)"]
+  end
+
+  subgraph ControlPlane["Admin & Central Identity (No Docker Authority)"]
+    AdminSvc["Admin + Central Identity Service"]
+    AdminDB[("admin.sqlite")]
+    AdminRecDB[("admin-recovery.sqlite")]
+  end
+
+  subgraph Background["Supervised Background Services"]
+    CapObs["Capacity Observer"]
+    Worker["Provision Worker"]
+    Sender["Invitation Sender (Resend / Local Inbox)"]
+  end
+
+  subgraph HostPlane["Privileged Host Plane"]
+    Controller["Host Controller / Agent (Unix Socket)"]
+    InvDB[("host inventory.sqlite")]
+    BackupProxy["Backup Proxy (SO_PEERCRED)"]
+    OpCtr["Operator Container (business + access + recovery SQLite)"]
+  end
+
+  subgraph External["External / Isolated Providers"]
+    IdP["Identity Provider (Google / Local Issuer)"]
+    OffHost["Off-Host Storage (R2 + Cloud KMS / Local Volume)"]
+    Mail["Mail Channel (Resend / Local Inbox File)"]
+  end
+
+  AdminUI --> Gateway
+  OpUI --> Gateway
+  Gateway --> AdminSvc
+  Gateway --> OpCtr
+
+  AdminSvc <--> AdminDB
+  AdminSvc <--> AdminRecDB
+  AdminSvc <--> IdP
+
+  CapObs --> AdminDB
+  Worker <--> AdminDB
+  Worker <-->|"Typed fenced RPC"| Controller
+  Controller <--> InvDB
+  Controller -->|"Prepare, init, launch, route"| OpCtr
+  Controller -->|"Reload routes"| Gateway
+
+  BackupProxy --> OffHost
+  AdminSvc --> BackupProxy
+  Controller -->|"Verify operator & control points"| BackupProxy
+  OpCtr --> BackupProxy
+
+  Sender <--> AdminDB
+  Sender -->|"Unseal & deliver"| Mail
+  AdminSvc <-->|"Claim & activation relay"| OpCtr
+```
+
+### H07 module map
+
+#### Provision Worker
+
+Supervised background state machine that drives an admitted operator from `Pending` to `Ready for claim` without holding SQLite write locks across network/host calls and without Docker authority:
+
+- [provision_service.py](../../../../application/apps/server/app/modules/hosted_admin/infrastructure/provision_service.py): Process supervisor (`supervise()`, `open_worker()`) that polls `admin.sqlite` for due jobs and manages worker heartbeats independently of the Admin HTTP process.
+- [provision_worker.py](../../../../application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py): Stage state machine (`reserve -> prepare -> initialize -> verify -> protect -> ready`), conditional lease claiming (90s lease, monotonic fence), bounded retry backoff (`30s`, `2m`, `10m` for `Retryable` errors), and timeout reconciliation (`Checking outcome` -> `Check again` queries the original effect before retrying).
+- [provision_channel.py](../../../../application/apps/server/app/modules/hosted_admin/infrastructure/provision_channel.py): Authenticated private Unix-socket RPC client/server (`Channel`, `handle`, `300s` timeout) carrying typed fenced `Effect` messages between the unprivileged Worker and the privileged Host Controller.
+- [provision_ready.py](../../../../application/apps/server/app/modules/hosted_admin/infrastructure/provision_ready.py): Atomic `Ready` finalizer — verifies fresh `ProtectionProof`, converts the pending capacity reservation to an active commitment, transitions the operator to `ready_for_claim`, seals the invitation payload with the sender's X25519 public key (`sender-public`), and writes one row to `invitation_outbox`.
+- [provision_progress.py](../../../../application/apps/server/app/modules/hosted_admin/infrastructure/provision_progress.py): Read-only progress projection (`GET /api/admin/operations/{id}`), stage history, and permitted recovery actions (`Check again`, `Retry`, `Reissue`).
+
+#### Invitation Sender
+
+Isolated delivery process that exclusively owns the X25519 private key (`sender-private`) so neither Admin HTTP nor the Provision Worker can read plaintext claim tokens once queued:
+
+- [invitation_delivery.py](../../../../application/apps/server/app/modules/hosted_admin/infrastructure/invitation_delivery.py): Queries due `invitation_outbox` rows (`mail_query`, `latest`), enforces rolling send budgets, and coordinates controlled **Reissue** (atomically invalidating the prior generation and clearing its ciphertext).
+- [mail_protection.py](../../../../application/apps/server/app/modules/hosted_admin/infrastructure/mail_protection.py): Enforces the post-Ready checkpoint barrier (`covers()`) — blocks delivery until a verified Admin control checkpoint covers the invitation's `registry_watermark`, and records dispatch intent/outcomes in an independent dispatch journal outside `admin.sqlite` so control restores cannot replay old links.
+- [mail_dispatch.py](../../../../application/apps/server/app/modules/hosted_admin/infrastructure/mail_dispatch.py): Orchestrates safe dispatch, ambiguity handling (`uncertain` state -> same-key provider lookup), and suppression on bounce, expiry, claim, or disable.
+- [mail_provider.py](../../../../application/apps/server/app/modules/hosted_admin/infrastructure/mail_provider.py): X25519 sealing/unsealing (`seal()` / `unseal()`) and delivery adapters — **Resend** (24h idempotency key for hosted production once qualified) and **Local/Manual Inbox** (no external mail).
+
+#### Supporting H07 modules
+
+| Layer | Modules | Responsibility |
+| --- | --- | --- |
+| **Admin Admission & Qualification** | [automation.py](../../../../application/apps/server/app/modules/hosted_admin/infrastructure/automation.py), [provisioning_admission.py](../../../../application/apps/server/app/modules/hosted_admin/infrastructure/provisioning_admission.py), [capacity_store.py](../../../../application/apps/server/app/modules/hosted_admin/infrastructure/capacity_store.py) | Validates `qualification.json` (`valid_until`, release/seed pins, eligible emails), enforces the 6 Admin setup checks, executes atomic Preview -> MFA -> Create admission (with `resolve-or-close` lost-response recovery), and stores capacity profiles/snapshots. |
+| **Host Controller & Assignment Execution** | [assignment_controller.py](../../../../application/apps/server/app/modules/host_agent/infrastructure/assignment_controller.py), [assignment_workspace.py](../../../../application/apps/server/app/modules/host_agent/infrastructure/assignment_workspace.py), [assignment_recovery.py](../../../../application/apps/server/app/modules/host_agent/infrastructure/assignment_recovery.py), [assignment_host.py](../../../../application/apps/server/app/modules/host_agent/infrastructure/assignment_host.py), [assignment_native.py](../../../../application/apps/server/app/modules/host_agent/infrastructure/assignment_native.py) | Sole component with Docker/storage authority. Executes typed fenced effects, records receipts in `inventory.sqlite`, initializes `business.sqlite` + `access.sqlite` + `recovery.sqlite` (and optional Sample portfolio seed), launches containers with business access closed, and verifies off-host/local restore proofs (`HostedProtection`). |
+| **Automatic Claim & Activation** | [automatic_claim.py](../../../../application/apps/server/app/modules/hosted_access/infrastructure/automatic_claim.py), [claim_grant.py](../../../../application/apps/server/app/modules/hosted_access/infrastructure/claim_grant.py), [claim_source.py](../../../../application/apps/server/app/modules/hosted_access/infrastructure/claim_source.py), [central_invitations.py](../../../../application/apps/server/app/modules/hosted_access/infrastructure/central_invitations.py) | Durable claim state machine (`Reserved -> Dispatching -> Bound -> Committed -> Active` + `Unknown` receipt recovery), fenced bind/activate relay to Operator `access.sqlite`, and single-use handoff to `/home`. |
+| **GCP Onboarding & Capacity Runners** | [candidate_onboarding.py](../../../../application/deploy/hosted-mvp/gcp/candidate_onboarding.py), [candidate_protection.py](../../../../application/deploy/hosted-mvp/gcp/candidate_protection.py), [capacity_observer.py](../../../../application/deploy/hosted-mvp/gcp/capacity_observer.py), [capacity_profile.py](../../../../application/deploy/hosted-mvp/gcp/capacity_profile.py) | Host-side systemd entrypoints (`epm-h07-capacity`, `epm-h07-controller`, `epm-h07-worker`, `epm-h07-test-sender`) wiring the Worker, Controller, Backup Proxy (`SO_PEERCRED`), Caddy/Tunnel route refresh, and local-inbox delivery on GCP VMs. |
+| **Admin Portal UI** | [ProvisionProgress.tsx](../../../../application/apps/web/src/admin/ProvisionProgress.tsx) | Renders descending **Setup progress** & **Recent setup activity** timelines, live **Latest** / **Pending steps** / **Pending invitation** lines, **Check again** / **Retry** / **Reissue** actions, and Local Docker **Open test inbox**. |
+
 ### Local Docker setup and isolation
 
 The current [Compose environment](../../../../application/deploy/hosted-mvp/local-test/compose.yaml) starts Admin at http://localhost:18801 and one fixture at http://localhost:18802. Preserve both and their data. Extend the [local Admin bootstrap](../../../../application/deploy/hosted-mvp/local-test/admin_server.py) to register the actual built image and reconcile the fixture without reseeding or overwriting added assignments on restart. Count the fixture against capacity. A missing controller leaves the directory usable and creation blocked with setup guidance.
@@ -141,6 +236,45 @@ Read the active profile’s freshness limit and follow the [observer schedule](.
 
 Run a supervised background worker independent of the Admin HTTP process and browser. Start with one provisioning effect at a time per host. Allow other jobs to progress while waiting for mail, claim or a retry deadline. Coordinate with the existing host maintenance and backup owners. The worker requests typed operations through the restricted host agent. Only the agent resolves registered host identities, local images, paths and resource limits. No arbitrary commands, Docker socket in Admin or invocation of the interactive wizard.
 
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as Admin Browser
+  participant S as Admin Service
+  participant DB as admin.sqlite
+  participant W as Provision Worker
+  participant C as Host Controller
+  participant O as Operator Container
+  participant P as Backup Proxy
+  participant M as Invitation Sender
+
+  A->>S: POST /api/admin/operators/preview
+  S->>DB: Read capacity, policy, release & eligibility
+  S-->>A: Review reference & blocking checks
+
+  A->>S: POST /api/admin/operators (MFA + idempotencyKey)
+  S->>DB: Atomic commit (operator, commitment, job, audit)
+  S-->>A: 201 Pending (operationId)
+
+  loop Stage lease & fenced dispatch
+    W->>DB: Claim due job (lease + monotonic fence)
+    W->>C: Typed effect (Reserve -> Prepare -> Initialize -> Verify)
+    C->>O: Create storage, init stores, seed, start container (access closed)
+    C-->>W: Verified stage receipt
+    W->>DB: Record receipt & advance stage
+  end
+
+  W->>C: Protect stage (verify recovery)
+  C->>P: Capture & restore-verify Operator + Admin control points
+  P-->>C: Verified ProtectionProof
+  C-->>W: Protection receipt
+
+  W->>DB: Atomic Ready (convert commitment, set ready_for_claim, queue sealed outbox)
+  M->>DB: Poll due outbox & verify post-Ready Admin checkpoint
+  M->>M: Unseal payload with sender-private key
+  M-->>DB: Record dispatch intent & delivery receipt
+```
+
 | Stage | Required evidence before advancing |
 | --- | --- |
 | Reserve | Committed assignment, immutable target release and seed digest, host profile, physical and recovery commitments, current access epoch and authorization |
@@ -199,6 +333,38 @@ Before dispatch, the Admin recovery owner independently persists and verifies a 
 If restored before Ready, compare journal entries against restored generations before reopening claims or mail. Fence superseded epochs, invalidate missing or unprovable generations and prohibit replay even if the provider accepted the message. Hold for reviewed reissue after reconciling subject ownership and any source claim. If journal coverage itself is uncertain, block dispatch and old links across the affected scope until reviewed.
 
 #### Claim reservation and recovery
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant U as Operator Browser
+  participant L as Central Identity (login)
+  participant IdP as Google / Local Issuer
+  participant DB as admin.sqlite
+  participant O as Operator Source (access.sqlite)
+
+  U->>L: Open one-time invitation link
+  L->>IdP: Authenticate invited account
+  IdP-->>L: Verified issuer, subject & email
+  L->>DB: Reserve claim (Reserved -> Dispatching, unique commandId & epoch)
+
+  L->>O: Fenced bind command (issuer, subject, bindingId, epoch)
+  alt Source confirms binding
+    O-->>L: Authoritative binding receipt
+    L->>DB: Mark Bound -> Committed (consume invitation, bind subject)
+    L->>O: Fenced activate command (enable effective access)
+    O-->>L: Authoritative activation receipt
+    L->>DB: Mark Active
+    L-->>U: Single-use handoff to workspace /home
+    U->>O: Complete handoff & open authenticated session
+  else Timeout or ambiguous response
+    L->>DB: Persist Unknown (retain reservation, block competing claims/reissue)
+    L-->>U: Show "We're confirming your access" with Check again
+    U->>L: Check again (same commandId)
+    L->>O: Query original command receipt
+    O-->>L: Adopt retained receipt or confirm absence before safe retry
+  end
+```
 
 The central identity authority owns one durable reservation per invitation generation and one active claim per assignment. Replace early subject publication and invitation consumption with a transaction reserving the verified issuer and subject, command ID, fingerprint, epoch and expiry. Exclude competing claimants and reissue while unresolved. Keep the operator unbound centrally and access closed.
 
