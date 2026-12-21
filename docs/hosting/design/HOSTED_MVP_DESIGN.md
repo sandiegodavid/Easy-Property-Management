@@ -18,6 +18,7 @@ This is the master navigation index for the accepted `HOSTED-001` specification 
 | Operator provisioning and onboarding | [onboarding.md](mvp/onboarding.md) · [H07 automated Add Operator design](mvp/automated-provisioning.md) |
 | Hosted Operator sign-in and renewal | [operator-sign-in.md](mvp/operator-sign-in.md) |
 | Subscriptions, storage and runtime behavior | [subscriptions-storage-and-runtime.md](mvp/subscriptions-storage-and-runtime.md) |
+| Hosted R2 evidence storage & quota retirement (`STORAGE-001`, proposed) | [r2-evidence-storage.md](mvp/r2-evidence-storage.md) |
 | Per-tier physical storage sizing acceptance | [Measured peaks, margins and exhaustion checks](mvp/subscriptions-storage-and-runtime.md#per-tier-physical-storage-sizing-acceptance) |
 | Backup, recovery, nightly late-fee assessment and retirement | [recovery.md](mvp/recovery.md) |
 | Independent releases and operator update experience | [releases.md](mvp/releases.md) |
