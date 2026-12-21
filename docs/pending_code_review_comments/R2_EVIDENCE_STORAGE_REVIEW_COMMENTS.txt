@@ -1,12 +1,10 @@
-STORAGE-001 design re-review | 2026-12-21 | c221ec14
-Scope covers the seven previously open findings in docs/hosting/design/mvp/r2-evidence-storage.md.
+STORAGE-001 design re-review | 2026-12-21 | e25027d5
+Scope covers finding 7 in docs/hosting/design/mvp/r2-evidence-storage.md.
 Design review only. No runtime qualification performed.
 
-Evidence format
+Resolved in e25027d5 — 2026-12-21
 
-7. [P2] still open — The independent-reader fixture contradicts the format.
-Lines 155, 164–171, 249 and 499.
-Line 155 defines context_binding as three 16-byte UUIDs concatenated into 48 bytes. The acceptance test at line 499 describes a 16-byte context_binding. Line 249 also calls header_mac 144 bytes, although the full header is 144 bytes and its MAC occupies the last 32. A fixture built to those acceptance lengths would disagree with the writer. Specify three distinct 16-byte UUIDs in deployment, operator, workspace order and assert the complete 48-byte binding. Require verification of the 32-byte MAC within the 144-byte header.
+7. [P2] resolved — Lines 155, 171, 249 and 499. The independent-reader fixture now matches the specified 48-byte context binding in deployment, operator, workspace order. Both restore verification and the fixture identify the trailing 32-byte MAC within the 144-byte header.
 
 Resolved in c221ec14 — 2026-12-21
 
