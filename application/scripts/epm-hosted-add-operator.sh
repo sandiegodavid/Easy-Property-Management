@@ -271,17 +271,20 @@ if [[ "$SYNC_SERVICES" == "true" ]]; then
   say "Syncing checked-in onboarding scripts and systemd units on ${TARGET_VM}."
   if confirm "Deploy/update candidate_onboarding.py and restart onboarding services on ${TARGET_VM}?"; then
     COPYFILE_DISABLE=1 tar -C "$(dirname "$ONBOARDING_PY")" -cf - \
-      "$(basename "$ONBOARDING_PY")" candidate_protection.py run_identity.py launch_operator.py \
+      "$(basename "$ONBOARDING_PY")" candidate_protection.py run_identity.py launch_operator.py operator_backup_runner.py \
       -C "$APP_DIR" alembic.ini demo/dataset.json demo/seed.py \
       | _ssh_host "sudo AUTH_DIR='${AUTH_DIR}' ONBOARDING_CONFIG='${ONBOARDING_CONFIG}' INBOX_FILE='${INBOX_FILE}' HOST_INVENTORY_DB='${HOST_INVENTORY_DB}' TARGET_DOMAIN='${TARGET_DOMAIN}' TARGET_DISK_UUID='${TARGET_DISK_UUID}' TARGET_PROFILE_REF='${TARGET_PROFILE_REF}' bash -lc '
 set -eu
 mkdir -p /opt/epm/h07-onboarding /opt/epm/h07-onboarding/schema-lib/demo /opt/epm/pilot0
 tar -xf - -C /opt/epm/h07-onboarding
-if [ -f /opt/epm/h07-onboarding/launch_operator.py ]; then
-  mv -f /opt/epm/h07-onboarding/launch_operator.py /opt/epm/pilot0/launch_operator.py
-  chown root:root /opt/epm/pilot0/launch_operator.py
-  chmod 0644 /opt/epm/pilot0/launch_operator.py
-fi
+for f in launch_operator.py operator_backup_runner.py; do
+  if [ -f \"/opt/epm/h07-onboarding/\$f\" ]; then
+    mv -f \"/opt/epm/h07-onboarding/\$f\" \"/opt/epm/pilot0/\$f\"
+    chown root:root \"/opt/epm/pilot0/\$f\"
+  fi
+done
+chmod 0644 /opt/epm/pilot0/launch_operator.py 2>/dev/null || true
+chmod 0755 /opt/epm/pilot0/operator_backup_runner.py 2>/dev/null || true
 if [ -f /opt/epm/h07-onboarding/alembic.ini ]; then
   mv -f /opt/epm/h07-onboarding/alembic.ini /opt/epm/h07-onboarding/schema-lib/alembic.ini
   if [ -d /opt/epm/host-agent-onboarding/lib ]; then
