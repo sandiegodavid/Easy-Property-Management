@@ -1,31 +1,23 @@
-STORAGE-001.1 | fcb91af8
-Python module paths below are relative to application/apps/server/app/modules/host_agent/infrastructure/.
-Qualification script paths are relative to application/deploy/hosted-mvp/gcp/.
+STORAGE-001.1 | fcb91af8 re-reviewed at 9b3f52f5 | 2026-12-21
+Module references are relative to application/apps/server/app/modules/host_agent/infrastructure/.
 
-Standards
+Standards — Live qualification
 
-1. [P1] Host services — Both generated units exit during argument parsing.
-host_services.py:240–246, 260, 301–314, 329
-r2_cred_issuer.py:660–662 and blob_proxy.py:800–805
-The issuer command lacks --deployment-id and --blob-proxy-uid. The proxy lacks --deployment-id, --operator-key-ref, --worker-url and --cred-issuer-uid. Both parsers require these options before opening a socket. Populate the commands from deployment configuration and service identities. Test each rendered ExecStart against its actual parser.
+2. [P1] still open — Unrelated failures can still pass permission checks.
+application/deploy/hosted-mvp/gcp/qualify_storage_001_1_live.py:130–147
+application/apps/server/app/modules/host_agent/tests/test_blob_storage_001_1.py:762–792
+The positive reads and new isolation checks address the missing-object problem. The helper still accepts either HTTP 403 or an authorization error code independently. Local probes confirmed that both 403 SignatureDoesNotMatch and 500 AccessDenied return True. A signing failure on a forbidden operation can therefore count as proof of isolation even after a successful authorized read.
+Require HTTP 403 and AccessDenied for structured errors. Allow a bare 403 only for HEAD when the SDK supplies no specific error code. Add regression cases for the two probes, 403 InvalidAccessKeyId, and HEAD with a generic 403.
 
-2. [P1] Live qualification — Unrelated failures pass the permission checks.
-qualify_storage_001_1_live.py:121–126, 137–140, 165–182, 291–300
-_assert_denied accepts every exception. The cross-operator HEAD targets an unseeded key, so an unrestricted reader receiving 404 passes. A timeout or malformed credential also passes. Seed B's object with its authorized writer, verify positive reads for both operators, require the expected authorization denial and clean up both test prefixes. Make 404, timeout and provider failure fail qualification. Cover the missing proxy LIST and GC permission checks before reporting isolation.
+Standards — resolved 2026-12-21
 
-3. [P2] Proxy error handling — Failed telemetry can permanently exhaust transfer slots.
-blob_proxy.py:316–323, 354–367, 523–530 and blob_metrics.py:105–120
-Both cleanup paths record metrics before releasing the slot. A locked or full metrics database skips release. Four such failures can block subsequent transfers even after storage recovers. A disconnect during the response header also leaves the download generator unstarted, so its finally block never executes. Give the request an unconditional, exactly-once release path covering header and body delivery. Test metric exceptions and a disconnect before the first chunk, then verify full concurrency remains available.
+1. [P1] resolved — host_services.py:240–248, 303–314. Both units supply configuration paths. Rendered commands are tested against their parsers and settings resolvers.
+3. [P2] resolved — blob_proxy.py:324–336, 368–395, 559–561. Transfer slots are released independently of telemetry and on disconnect before the first chunk.
 
-Spec
+Spec — resolved 2026-12-21
 
-4. [P1] Issuer — The production verifier rejects every credential request.
-r2_cred_issuer.py:310, 393, 407, 420, 434, 701
-qualify_storage_001_1_live.py:249
-The bound verifier requires allow_retired as a keyword-only argument. All four handlers pass it positionally, raising TypeError before assignment verification. Use the same keyword-aware callback contract in production and tests. Exercise each role through dispatch with the actual inventory verifier, including retirement.
+4. [P1] resolved — r2_cred_issuer.py:325, 408, 422, 435, 449. All four handlers pass allow_retired by keyword to the production verifier.
+5. [P1] resolved in code — r2_cred_issuer.py:206–243. Locally signed credentials now specify explicit actions and operator prefixes. Live provider enforcement remains unverified.
+https://developers.cloudflare.com/r2/examples/authenticate-r2-temp-credentials/
 
-5. [P1] R2 permissions — Issued credentials exceed the advertised action lists.
-r2_cred_issuer.py:181–198, 218–225
-docs/hosting/design/mvp/r2-evidence-storage.md:104–109
-The production provider sends object-read-only or object-read-write to Cloudflare, then copies the requested actions into local metadata. The cloud permissions remain broader. The proxy can list and GC can read and overwrite evidence within the prefix. Implement the design's locally signed action-scoped credentials in the isolated issuer. Verify the real provider denies proxy listing and GC reads and writes, independently of local metadata.
-https://developers.cloudflare.com/r2/api/s3/temporary-credentials/
+Validation — 9 storage tests, 11 host-service tests and 4 Worker tests passed. The two additional local probes reproduced finding 2. No live cloud qualification was run.
