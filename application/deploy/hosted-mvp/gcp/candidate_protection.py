@@ -169,7 +169,9 @@ def control_service(cfg, clock, *, create):
             clock=clock,
             admin_recovery_engine=recovery,
             backup_engine=ChunkedAeadBackupEngine(ScopedProxy(uid)),
-            bootstrap_authority_path=Path("/etc/epm/admin-recovery-authority.json"),
+            bootstrap_authority_path=getattr(
+                cfg, "admin_recovery_authority", Path("/etc/epm/admin-recovery-authority.json")
+            ),
             control_root=cfg.data_root / "host/admin-control",
             scratch_root=scratch,
             release_ref=json.loads((cfg.central_registry.parent / "admin.json").read_bytes())[
@@ -203,6 +205,18 @@ def backup(cfg, a, clock):
         if not point or point.captured < started or point.usage <= 0:
             raise Retryable()
         return point
+
+
+def verify_admin_control_point(cfg, clock):
+    """Verify a clean, off-host verified Admin control recovery point exists."""
+    with control_service(cfg, clock, create=False) as control:
+        point = control.latest_verified_control_point()
+    if point is None:
+        raise RuntimeError(
+            "No clean verified Admin control recovery point found in admin-recovery.sqlite. "
+            "Capture and verify a fresh off-host Admin control backup before restarting Admin."
+        )
+    return point.point_id, point.verified_at
 
 
 def verify_points(cfg, a, create, guard, clock):

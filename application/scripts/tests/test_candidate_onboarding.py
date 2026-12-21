@@ -465,3 +465,65 @@ def test_success_exit_without_new_backup_is_not_proof(monkeypatch):
     )
     with pytest.raises(co.Retryable):
         co.protection.backup(SimpleNamespace(backup_runner="backup"), a, lambda: 2)
+
+
+def test_config_from_dict_normalizes_pilot0_and_candidate_domains(tmp_path: Path):
+    base = {
+        "deployment_id": str(uuid4()),
+        "host_id": str(uuid4()),
+        "release_id": str(uuid4()),
+        "release_digest": "a" * 64,
+        "eligible_emails": ["op@example.com"],
+        "admin_db": str(tmp_path / "admin.sqlite"),
+        "auth_dir": str(tmp_path / "auth"),
+        "application_dir": str(tmp_path / "app"),
+        "backup_proxy_config": str(tmp_path / "backup-proxy.json"),
+        "controller_socket": str(tmp_path / "controller.sock"),
+        "inbox_file": str(tmp_path / "inbox.json"),
+    }
+    expected_pilot0_slots = 6
+    expected_default_slots = 4
+    pilot0 = co.CandidateOnboardingConfig.from_dict(
+        {
+            **base,
+            "domain": "stedana.com",
+            "filesystem_identity": "8d2fd2e0-274b-4535-90d5-da78aa6bd9b6",
+            "profile_ref": "gcp-amd64-pilot0-onboarding-v1",
+            "route_slots": expected_pilot0_slots,
+        }
+    )
+    assert pilot0.filesystem_identity == "8d2fd2e0-274b-4535-90d5-da78aa6bd9b6"
+    assert pilot0.profile_ref == "gcp-amd64-pilot0-onboarding-v1"
+    assert pilot0.route_slots == expected_pilot0_slots
+    assert pilot0.deployment().custom_domain is None
+    assert pilot0.deployment().domain == "stedana.com"
+
+    candidate = co.CandidateOnboardingConfig.from_dict({**base, "domain": "epmdemo.xyz"})
+    assert candidate.deployment().custom_domain == "epmdemo.xyz"
+    assert candidate.deployment().domain == "epmdemo.xyz"
+    assert candidate.profile_ref == co.PROFILE_REF
+    assert candidate.route_slots == expected_default_slots
+
+
+def test_verify_admin_control_point_raises_when_missing(monkeypatch):
+    missing_control = SimpleNamespace(latest_verified_control_point=lambda: None)
+    monkeypatch.setattr(
+        co.protection,
+        "control_service",
+        lambda *args, **kw: nullcontext(missing_control),
+    )
+    with pytest.raises(RuntimeError, match="No clean verified Admin control recovery point"):
+        co.protection.verify_admin_control_point(SimpleNamespace(), lambda: 1)
+
+    monkeypatch.setattr(
+        co.protection,
+        "control_service",
+        lambda *args, **kw: nullcontext(
+            SimpleNamespace(
+                latest_verified_control_point=lambda: SimpleNamespace(
+                    point_id="pt-1", verified_at=1234
+                )
+            )
+        ),
+    )
+    assert co.protection.verify_admin_control_point(SimpleNamespace(), lambda: 1) == ("pt-1", 1234)

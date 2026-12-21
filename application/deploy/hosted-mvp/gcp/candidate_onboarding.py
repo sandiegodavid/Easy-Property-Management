@@ -1,7 +1,8 @@
-"""Non-production GCP candidate H07 onboarding helpers.
+"""Hosted GCP H07 onboarding helpers (without live transactional email).
 
-Supports bootstrap, capacity publishing, controller, worker, and test-inbox delivery.
-Never sends real email. Intended only for isolated candidate VMs such as epm-h07-candidate.
+Supports bootstrap, capacity publishing, controller, worker, and local-inbox delivery.
+Never sends real email. Works on isolated candidate VMs (epm-h07-candidate) and
+Pilot 0 hosts (epm-h02-host) when configured with host-specific JSON settings.
 """
 
 from __future__ import annotations
@@ -105,6 +106,8 @@ class CandidateOnboardingConfig:
     inbox_file: Path
     data_root: Path = Path("/srv/epm/data")
     filesystem_identity: str = "acf1e7e8-3cde-4855-aab2-acd5a2ef684e"
+    profile_ref: str = PROFILE_REF
+    route_slots: int = 4
     canary_operator_id: str | None = None
     canary_workspace_id: str | None = None
     admin_recovery_db: Path = Path("/srv/epm/data/host/admin-recovery/admin-recovery.sqlite")
@@ -120,7 +123,59 @@ class CandidateOnboardingConfig:
         return Deployment(
             profile=Profile.HOSTED,
             deployment_id=self.deployment_id,
-            custom_domain=self.domain,
+            custom_domain=None if self.domain == "stedana.com" else self.domain,
+        )
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, object]) -> CandidateOnboardingConfig:
+        def _path(key: str, default: str) -> Path:
+            value = raw.get(key)
+            return Path(str(value)) if value is not None else Path(default)
+
+        return cls(
+            deployment_id=str(raw["deployment_id"]),
+            host_id=str(raw["host_id"]),
+            domain=str(raw["domain"]),
+            release_id=str(raw["release_id"]),
+            release_digest=str(raw["release_digest"]),
+            eligible_emails=tuple(str(e) for e in raw["eligible_emails"]),  # type: ignore[union-attr]
+            admin_db=Path(str(raw["admin_db"])),
+            auth_dir=Path(str(raw["auth_dir"])),
+            inventory_db=_path("inventory_db", "/srv/epm/data/host/inventory/inventory.sqlite"),
+            application_dir=Path(str(raw["application_dir"])),
+            backup_proxy_config=Path(str(raw["backup_proxy_config"])),
+            controller_socket=Path(str(raw["controller_socket"])),
+            inbox_file=Path(str(raw["inbox_file"])),
+            data_root=_path("data_root", "/srv/epm/data"),
+            filesystem_identity=str(
+                raw.get("filesystem_identity", "acf1e7e8-3cde-4855-aab2-acd5a2ef684e")
+            ),
+            profile_ref=str(raw.get("profile_ref", PROFILE_REF)),
+            route_slots=int(raw.get("route_slots", 4)),  # type: ignore[arg-type]
+            canary_operator_id=(
+                str(raw["canary_operator_id"]) if raw.get("canary_operator_id") else None
+            ),
+            canary_workspace_id=(
+                str(raw["canary_workspace_id"]) if raw.get("canary_workspace_id") else None
+            ),
+            admin_recovery_db=_path(
+                "admin_recovery_db", "/srv/epm/data/host/admin-recovery/admin-recovery.sqlite"
+            ),
+            admin_recovery_authority=_path(
+                "admin_recovery_authority", "/etc/epm/admin-recovery-authority.json"
+            ),
+            host_inventory_db=_path(
+                "host_inventory_db", "/srv/epm/data/host/inventory/inventory.sqlite"
+            ),
+            pilot0_registry=_path("pilot0_registry", "/etc/epm/pilot0-operators/registry.json"),
+            central_registry=_path(
+                "central_registry", "/run/epm-h0312-identity/control/registry.json"
+            ),
+            host_python=str(raw.get("host_python", "/opt/epm/host-agent-onboarding/bin/python")),
+            launch_script=str(raw.get("launch_script", "/opt/epm/pilot0/launch_operator.py")),
+            backup_runner=str(
+                raw.get("backup_runner", "/opt/epm/pilot0/operator_backup_runner.py")
+            ),
         )
 
 
@@ -146,9 +201,9 @@ def free_budget() -> OperatorBudget:
     )
 
 
-def capacity_profile() -> CandidateCapacityProfile:
+def capacity_profile(profile_ref: str = PROFILE_REF) -> CandidateCapacityProfile:
     return CandidateCapacityProfile(
-        reference=PROFILE_REF,
+        reference=profile_ref,
         revision=1,
         measurement_sha256="a" * 64,
         source_sha256="b" * 64,
@@ -196,6 +251,7 @@ def publish_snapshot(
     *,
     data_path: Path = Path("/srv/epm/data"),
     boot_path: Path = Path("/"),
+    profile_ref: str = PROFILE_REF,
     clock=now_ms,
 ) -> int:
     mem_total, mem_avail = read_meminfo()
@@ -245,7 +301,7 @@ def publish_snapshot(
         for row in rows
     )
     snap = CapacitySnapshot(
-        profile_ref=PROFILE_REF,
+        profile_ref=profile_ref,
         profile_revision=1,
         revision=prev_rev + 1,
         observed_at=clock(),
@@ -293,7 +349,7 @@ def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> i
             ),
         ),
         eligible_emails=config.eligible_emails,
-        route_slots=4,
+        route_slots=config.route_slots,
         worker_verified=True,
         recovery_verified=True,
         delivery_verified=True,
@@ -334,7 +390,7 @@ def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> i
                     )
 
         with immediate_transaction(engine) as db:
-            prof = capacity_profile()
+            prof = capacity_profile(profile_ref=config.profile_ref)
             if not db.scalar(
                 text(
                     "SELECT 1 FROM capacity_profiles "
@@ -344,7 +400,9 @@ def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> i
             ):
                 register_capacity_profile(db, prof, budget, created_at=clock())
 
-        rev = publish_snapshot(engine, data_path=config.data_root, clock=clock)
+        rev = publish_snapshot(
+            engine, data_path=config.data_root, profile_ref=config.profile_ref, clock=clock
+        )
     finally:
         engine.dispose()
 
@@ -704,13 +762,14 @@ class CandidateRuntime:
                 os.chown(tmp, self.chown_uid, self.chown_uid)
             tmp.chmod(0o600)
             tmp.replace(self.config.central_registry)
+        script_dir = str(Path(__file__).resolve().parent)
         subprocess.run(
             [
                 self.config.host_python,
                 "-B",
                 "-c",
                 "import sys; from pathlib import Path; "
-                "sys.path.insert(0, '/opt/epm/h07-onboarding'); "
+                "sys.path.insert(0, sys.argv[2]); "
                 "import run_identity as r; "
                 "from app.modules.host_agent.infrastructure.service_config import ServiceInputs; "
                 "from app.modules.host_agent.infrastructure.service_runtime import ServiceRuntime; "
@@ -719,6 +778,7 @@ class CandidateRuntime:
                 "rt.run('network'); "
                 "r.activate(rt,domain=sys.argv[1])",
                 self.config.domain,
+                script_dir,
             ],
             check=True,
             timeout=60,
@@ -1059,31 +1119,15 @@ def main() -> int:
     )
     args = parser.parse_args()
     raw = json.loads(args.config.read_text(encoding="utf-8"))
-    cfg = CandidateOnboardingConfig(
-        deployment_id=raw["deployment_id"],
-        host_id=raw["host_id"],
-        domain=raw["domain"],
-        release_id=raw["release_id"],
-        release_digest=raw["release_digest"],
-        eligible_emails=tuple(raw["eligible_emails"]),
-        admin_db=Path(raw["admin_db"]),
-        auth_dir=Path(raw["auth_dir"]),
-        inventory_db=Path(raw.get("inventory_db", "/srv/epm/data/host/inventory/inventory.sqlite")),
-        application_dir=Path(raw["application_dir"]),
-        backup_proxy_config=Path(raw["backup_proxy_config"]),
-        controller_socket=Path(raw["controller_socket"]),
-        inbox_file=Path(raw["inbox_file"]),
-        canary_operator_id=raw.get("canary_operator_id"),
-        canary_workspace_id=raw.get("canary_workspace_id"),
-    )
+    cfg = CandidateOnboardingConfig.from_dict(raw)
     if args.command == "bootstrap":
-        print(f"Bootstrapped candidate onboarding (snapshot rev={bootstrap_candidate(cfg)})")
+        print(f"Bootstrapped hosted onboarding (snapshot rev={bootstrap_candidate(cfg)})")
     elif args.command == "capacity":
         stop = Event()
         signal.signal(signal.SIGTERM, lambda *_: stop.set())
         engine = create_sqlite_engine(cfg.admin_db)
         while not stop.is_set():
-            publish_snapshot(engine, data_path=cfg.data_root)
+            publish_snapshot(engine, data_path=cfg.data_root, profile_ref=cfg.profile_ref)
             stop.wait(60)
     elif args.command == "controller":
         serve_controller(cfg)

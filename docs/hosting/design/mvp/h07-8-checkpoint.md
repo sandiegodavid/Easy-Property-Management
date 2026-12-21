@@ -33,9 +33,9 @@
 | **Registered catalog release ID** | `720713d1-c76d-4575-a029-9c76bbea2ca2` |
 | **Sample portfolio seed** | `demo/dataset.json` + `demo/seed.py` (auto-pinned `seed_digest` `16dc4da2...` via `candidate_onboarding.py`) |
 
-### Candidate Add Operator workflow
+### Hosted Add Operator workflow (without live transactional email)
 
-Use `application/scripts/epm-candidate-add-operator.sh` to add a test operator on `epm-h07-candidate`. The 5-stage wizard verifies candidate services, reminds you to add the test Gmail account to Google OAuth Audience (`epm-h07-auth-59461116`), ensures `demo/{dataset.json,seed.py}` are staged, guides submission in `https://admin.epmdemo.xyz/` (**Empty workspace** or **Sample portfolio**), polls live `admin.sqlite` provisioning state, and prints the test-inbox claim URL once delivered.
+Use `application/scripts/epm-hosted-add-operator.sh --target candidate` (or the wrapper `epm-candidate-add-operator.sh`) to add a test operator on `epm-h07-candidate`; `--target pilot0` supports Pilot 0 (`epm-h02-host` / `stedana.com`) once H07 is enabled there, with VM/disk-UUID verification, a pre-restart Admin recovery point check, read-only service checks by default, and out-of-band claim URL printing. The 5-stage wizard reminds you to add the Gmail account to Google OAuth Audience, guides submission in Admin (**Empty workspace** or **Sample portfolio**), polls live `admin.sqlite` provisioning state, and prints the one-time claim URL once delivered.
 
 ---
 
