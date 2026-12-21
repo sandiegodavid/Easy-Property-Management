@@ -628,7 +628,7 @@ All scenarios apply Cloudflare's `ceil` GB-month rounding and account-level free
 | **Total Combined — Premium (Forward / Current)** | **`$12.11` / `$12.10`** | **`$59.55` / `$58.84`** | **`$88.76` / `$87.84`** | **`$157.29` / `$153.57`** |
 | **Fully Allocated Avg / Op (Standard, Forward)** | **`$1.01 / op`** | **`$0.39 / op`** | **`$0.58 / op`** | **`$1.10 / op`** |
 | **Fully Allocated Avg / Op (Premium, Forward)** | **`$1.21 / op`** | **`$0.60 / op`** | **`$0.89 / op`** | **`$1.57 / op`** |
-| **Incremental Evidence-Only Delta (`Combined − Backup Base`, Std / Prem, Forward)** *(excl. disk step)* | **`$5.08` / `$6.41`** *(+$0 disk)* | **`$9.13` / `$22.43`** *(+$25 disk for 50→300 GiB)* | **`$18.55` / `$22.42`** *(+$25 disk step)* | **`$71.41` / `$90.95`** *(+$25 disk step)* |
+| **Incremental Evidence-Only Cohort Total (`Combined − Backup Base`, /mo, Std / Prem, Forward)** *(excl. disk step)* | **`$5.08` / `$6.41`** *(+$0 disk)* | **`$9.13` / `$22.43`** *(+$25 disk for 50→300 GiB)* | **`$18.55` / `$22.42`** *(+$25 disk step)* | **`$71.41` / `$90.95`** *(+$25 disk step)* |
 | *Sensitivity: Evidence-Only Std Egress if `200 GiB` allowance already exhausted* | *`$0.94` (`11.08 GiB`)* | *`$9.42` (`110.78 GiB`)* | *`$9.42` (`110.78 GiB`)* | *`$47.48` (`558.56 GiB`)* |
 
 ### 7.4 Fully Allocated Average vs. Discrete Marginal Next-Operator Cost & Pilot 0 Integration
