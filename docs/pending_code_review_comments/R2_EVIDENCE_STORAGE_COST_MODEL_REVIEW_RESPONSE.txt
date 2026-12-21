@@ -1,0 +1,56 @@
+STORAGE-001 Section 7 Cost Model Review Response (2026-12-21)
+Original review: docs/pending_code_review_comments/R2_EVIDENCE_STORAGE_COST_MODEL_REVIEW_COMMENTS.txt
+Updated file:
+- docs/hosting/design/mvp/r2-evidence-storage.md
+
+Design/documentation-only update: no application code or schemas were modified.
+
+================================================================================
+Network and recovery
+================================================================================
+
+1. [P1] Convert decimal transfer volumes to billable GiB before applying either tier. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Section 7 unit conventions (lines 519–522) & Section 7.1 (line 533): Explicitly documented R2 storage in decimal GB-months (`1 GB = 10^9 B`), GCE egress in binary GiB (`1 GiB = 2^30 B`), North America Premium Tier destination (`us-west1` -> North America, `$0.12/GiB`, assuming the 1 GiB Always Free allowance is already consumed), and single application of account-level free allowances.
+     * Section 7.2 (lines 555–565) & Section 7.4 (lines 580–584): Recalculated every scenario and outlier in exact billable GiB (`12 GB = 11.18 GiB`, `120 GB = 111.76 GiB`, `600 GB = 558.79 GiB`, `100 GB = 93.13 GiB`, `500 GB = 465.66 GiB`, `5,000 GB = 4,656.61 GiB`), verified with Python `Decimal` arithmetic (including the standalone `600 GB = 558.79 GiB` check -> `$30.50` Standard with full 200 GiB allowance, `$47.50` Standard exhausted, `$67.06` NA Premium).
+
+2. [P1] Include nightly backup uploads in the shared egress calculation. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Section 7.2 (lines 535–563): Explicitly modeled nightly SQLite backup transfer (`30 nights/mo`) separately from retained backup storage (`7 nightly points`) for both `20 MiB/night` (`58.59 GiB/mo` transfer, `14.68 GB` retained at 100 ops) and `100 MiB/night` (`292.97 GiB/mo` transfer, `73.40 GB` retained at 100 ops).
+     * Applied the single `200 GiB/mo` Standard Tier account allowance and single `10 GB` R2 allowance once across combined evidence + backup workloads (e.g., `111.76 + 292.97 = 404.73 GiB` -> `$17.40` Standard combined vs `$7.90` backup baseline = `$9.50` incremental evidence egress).
+     * Included both the incremental evidence-only delta (`Combined - Backup Base`) and an explicit sensitivity row for already-exhausted `200 GiB` account allowances.
+
+3. [P2] Treat Standard Tier savings as conditional on deployment configuration. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Section 7.4 (lines 586–588): Labeled `29%` strictly as the difference between quoted first-band North America rates (`$0.085/GiB` vs `$0.12/GiB`). Noted explicitly that Cloudflare Tunnel does not set GCE outbound billing tier and switching tiers changes the VM's ephemeral external IP; added mandatory prerequisites (inspect active egress path/tier, verify IP dependencies & `cloudflared` reconnection, and confirm billed GCP SKU on billing export) before counting savings.
+
+================================================================================
+Capacity and unit economics
+================================================================================
+
+4. [P2] Separate average cost from marginal cost. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Section 7.2 (lines 560–562) & Section 7.3 (lines 567–574): Used one consistent **Fully Allocated Avg / Operator** (`Total Combined / N_ops`: `$1.01`, `$0.39`, `$0.58`, `$1.11` Standard Forward) across every column, separated the **Incremental Evidence-Only Delta** (explicitly avoiding double-charging Pilot 0's existing 50 GB disk from `PILOT_0_COST_AND_OPS_WORKSHEET.md:21`, leaving Pilot 0 incremental evidence cost at `$5.07/mo` Standard / `$6.41/mo` Premium), and calculated the **Marginal Next-Operator (+1 op)** cost separately for both within-existing-disk/free-allowance growth (`$0.02/mo` Std) and exhausted-allowance growth with vs. without the `2.31 GiB` (`2.48 GB` = `$0.25/mo`) disk expansion step.
+
+5. [P2] Do not present a single download as an outlier spending bound. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 6.3 (lines 367–369): Added rolling 30-day outbound transfer alerts (`>= 250 GiB/30d` soft warning; `>= 1,000 GiB/30d` high-priority alert with explicit budget response: manual fair-use review + optional per-operator download rate/concurrency throttle via `/etc/epm/blob-proxy-policy.json`).
+     * Section 7.4 (lines 576–584): Explicitly stated that upload limits do not bound monthly download egress, labeled 1× downloads as **one-pass** scenarios, and added the **500 GB × 10× repeated-download stress case** (`4,656.61 GiB` -> `$395.81` Standard / `$558.79` NA Premium once allowances are exhausted) tied to the `1,000 GiB/30d` egress alert and throttle control.
+
+================================================================================
+Provider pricing
+================================================================================
+
+6. [P2] Separate the current R2 rate from the forward budget. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Section 7.1 (line 528), Section 7.2 (lines 548–559), and Section 7.4 (lines 580–584): Separated **Current Baseline (2026, `$0.015/GB-mo`)** from **Forward Run Rate (2027+, `$0.0185/GB-mo`, effective Jan 1, 2027 new / Mar 15, 2027 existing)** across all tables, showing both combined totals and standalone evidence-only R2 storage (including `1,000 GB` stored with `10 GB` free -> `$14.85` current vs `$18.32` forward).
+
+7. [P2] Distinguish Worker requests from CPU usage. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Section 7.1 (line 530) & Section 7.2 (lines 539–543): Listed both Workers Paid included meters (`10M` requests + `30M` CPU-ms) and both overage rates (`$0.30/M` requests AND `$0.02/M` CPU-ms), estimated Worker calls and CPU-ms separately from R2 Class A/B ops (counting multipart `create` + `10 × uploadPart` + `complete` + retries), and explicitly noted that Free tier must not be assumed viable without validating peak daily multipart calls and CPU/invocation.
+
+================================================================================
+Validation
+================================================================================
+- All byte/GiB/GB conversions and dollar totals verified via Python `Decimal` (`ROUND_HALF_UP`).
+- Design/documentation-only change; no code or schema files modified.

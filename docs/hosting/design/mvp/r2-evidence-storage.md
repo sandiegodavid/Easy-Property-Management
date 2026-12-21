@@ -360,9 +360,13 @@ To guarantee that a large active SQLite DB + its 7-day `prior-N` copy + WAL grow
 #### 6.3 Internal Per-Operator R2 Storage & Operation Metrics + Alerts
 
 - `epm-blob-proxy` and a periodic host-side metrics job track per-operator: `dedup_bytes`, `object_count`, `class_a_ops`, `class_b_ops`, `upload_bytes_24h`, and `download_bytes_24h`, exported to GCP Cloud Monitoring / Admin internal diagnostics (never a user-facing billing meter).
-- **Alert thresholds (config-file driven, defaults `100 GB` and `500 GB`):**
-  - `>= 100 GB`: Soft ops warning (writes continue normally).
-  - `>= 500 GB`: High-priority ops alert (manual fair-use review / operator outreach; never silently deletes data).
+- **Alert thresholds (config-file driven in `/etc/epm/blob-proxy-policy.json`):**
+  - **Stored R2 volume (`dedup_bytes`):**
+    - `>= 100 GB`: Soft ops warning (writes continue normally).
+    - `>= 500 GB`: High-priority ops alert (manual fair-use review / operator outreach; never silently deletes data).
+  - **Rolling 30-day outbound transfer (`download_bytes_30d + upload_bytes_30d`):**
+    - `>= 250 GiB / 30d` per operator: Soft ops warning (flags repeated-download or heavy-streaming traffic before egress spend spikes).
+    - `>= 1,000 GiB / 30d` per operator: High-priority ops alert with explicit budget response (manual fair-use review and optional per-operator download rate/concurrency throttle via `/etc/epm/blob-proxy-policy.json` override; never deletes data).
 - **Settings & Admin reporting:**
   - **Operator Settings:** Displays plan status (`Free pilot`), approved Pilot 0 disclosure + fair-use notice, backup protection freshness, and restore/export controls — **no** `50 MB` storage quota bar.
   - **Admin portal:** Displays internal SQLite bytes + R2 deduplicated blob bytes/object count + alert badges.
@@ -510,40 +514,76 @@ Per the operator experience and frontend architecture contracts, `STORAGE-001` i
 
 ## 7. Cost Model (Before Credits, USD)
 
-All estimates below are **gross before-credit unit-price estimates** (reference date: 2026-12-21, currency: USD), aligned with [PILOT_0_COST_AND_OPS_WORKSHEET.md](../../qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md).
+All estimates below are **gross before-credit unit-price estimates** (reference date: 2026-12-21, currency: USD), aligned with [PILOT_0_COST_AND_OPS_WORKSHEET.md](../../qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md) and [plans-and-budgets.md](plans-and-budgets.md).
 
-### 7.1 Unit Price Reference
+**Unit conventions:**
+- **Cloudflare R2 storage** is billed in **decimal GB-months** (`1 GB = 10^9 B`).
+- **GCP Compute Engine outbound internet egress** is billed in **binary GiB** (`1 GiB = 2^30 B`); all decimal transfer volumes are converted to exact billable `GiB` (`GB × 10^9 / 2^30`) before applying either network tier.
+- **Account-level free allowances** (R2 `10 GB-mo`, `1M` Class A, `10M` Class B; GCP Standard Tier `200 GiB/mo` per billing account) are applied **once** across the combined workload (live evidence + nightly backups), never double-counted per subsystem.
 
-| Component | Unit Price (Est.) | Notes |
-| --- | --- | --- |
-| **Cloudflare R2 Storage (`epm-evidence`)** | `$0.0185 / GB-mo` *(10 GB/mo free)* | Uses Cloudflare's Jan/Mar 2027 Standard rate (up from `$0.015/GB-mo`). `$0.00` R2 egress. |
-| **Cloudflare R2 Operations** | Class A: `$4.50 / M` *(1M/mo free)* · Class B: `$0.36 / M` *(10M/mo free)* | `PutObject`/`List` = Class A; `Get`/`Head` = Class B. |
-| **Cloudflare Create-Only Evidence Worker** | `$5.00 / mo` *(Workers Paid base)* | Includes 10M requests + 30M CPU-ms/mo (`$0.30/M` overage). Pilot 0 fits Free tier (100k req/day); `$5/mo` is the production baseline. |
-| **GCP Cloud KMS (`operator-workspace-kek`)** | `$0.06 / key-mo` + `$0.03 / 10k ops` | Reuses existing key; 30-min container KEK cache keeps steady-state KMS ops minimal. |
-| **GCE Data Disk (`pd-balanced`, `us-west1`)** | `$0.10 / GB-mo` | Flat `r2-sqlite-v1` `prjquota` = `2.31 GiB/op` (`1 GiB workspace` + `64 MiB control` + `1.25 GiB scratch`). |
-| **GCE Outbound Internet Egress** | **Standard Tier:** `200 GiB/mo` free, then `$0.085 / GiB`<br>**Premium Tier:** `$0.12 / GB` *(first 1 TB)* | Inbound to GCE is `$0` (browser→GCE uploads & R2→GCE downloads are free). Outbound GCE egress is billed on both **GCE→Worker/R2 uploads** and **GCE→Tunnel→Browser downloads**. |
+### 7.1 Unit Price Reference (Current Baseline vs. 2027 Forward Run Rate)
 
-### 7.2 Monthly Storage-Subsystem Cost by Scale (`STORAGE-001` Only)
+| Component | Current Baseline (2026) | Forward Run Rate (2027+) | Notes & Billing Meters |
+| --- | --- | --- | --- |
+| **Cloudflare R2 Storage (`epm-evidence` + `epm-backups`)** | `$0.015 / GB-mo` *(10 GB/mo free)* | `$0.0185 / GB-mo` *(10 GB/mo free)* | Forward rate applies Jan 1, 2027 (new pay-as-you-go) / Mar 15, 2027 (existing). `$0.00` R2 egress. |
+| **Cloudflare R2 Operations** | Class A: `$4.50 / M` *(1M free)*<br>Class B: `$0.36 / M` *(10M free)* | Same | Class A: `PutObject`, multipart ops, `ListObjectsV2`. Class B: `GetObject`, `HeadObject`. |
+| **Cloudflare Create-Only Evidence Worker** | **Paid plan:** `$5.00 / mo` base<br>Includes **10M req** + **30M CPU-ms**<br>Overage: **`$0.30 / M req`** AND **`$0.02 / M CPU-ms`** | Same | Both meters billed independently. Free tier (`100k req/day`, 10 ms CPU/req) must NOT be assumed viable without validating peak daily multipart calls and CPU/invocation. |
+| **GCP Cloud KMS (`operator-workspace-kek`)** | `$0.06 / key-mo` + `$0.03 / 10k ops` | Same | Reuses existing key (`$0.06/mo` already in Pilot 0 baseline); 30-min container KEK cache (~48 unwraps/op/day). |
+| **GCE Data Disk (`pd-balanced`, `us-west1`)** | `$0.10 / GB-mo` | Same | Flat `r2-sqlite-v1` `prjquota` = `2.31 GiB` (`~2.48 GB`) per operator (`1 GiB workspace` + `64 MiB control` + `1.25 GiB scratch`). |
+| **GCE Outbound Internet Egress (`us-west1` → North America)** | **Standard Tier:** `200 GiB/mo` free, then `$0.085 / GiB`<br>**Premium Tier (default):** `$0.12 / GiB` *(first 1 TiB; assumes 1 GiB/mo Always Free already consumed)* | Same | Inbound to GCE is `$0` (browser→GCE uploads & R2→GCE downloads). Outbound GCE egress is billed on **three** shared legs: (1) GCE→Worker/R2 evidence uploads, (2) GCE→Tunnel→Browser downloads, and (3) GCE→`epm-backups` nightly SQLite backups. |
 
-| Line Item | Pilot 0 *(10 ops · 1 GB/op = 10 GB R2 · 12 GB/mo egress)* | 100 Ops — Typical *(2 GB/op = 200 GB R2 · 120 GB/mo egress)* | 100 Ops — Heavy Media *(10 GB/op = 1 TB R2 · 600 GB/mo egress)* |
-| --- | ---: | ---: | ---: |
-| **R2 Storage (`epm-evidence`)** | `$0.00` | `$3.52` | `$18.32` |
-| **R2 Class A & B Ops** | `$0.00` | `$0.00` *(~30k A, ~200k B)* | `$0.00` *(~150k A, ~1M B)* |
-| **Create-Only Evidence Worker** | `$5.00` *(or `$0` Free)* | `$5.00` | `$5.00` |
-| **Cloud KMS Unwrap Ops** *(30-min cache)* | `$0.05` | `$0.43` *(~144k ops)* | `$0.43` |
-| **GCE `pd-balanced` (`2.31 GiB/op` + host/spool)** | `$5.00` *(existing 50 GB)* | `$30.00` *(300 GB disk)* | `$30.00` *(300 GB disk)* |
-| **GCE Egress (Standard Tier)** | `$0.00` | `$0.00` | `$34.00` *(400 GiB billable)* |
-| **GCE Egress (if on Premium Tier)** | *`$1.44`* | *`$14.40`* | *`$72.00`* |
-| **Total `STORAGE-001` (Standard Tier)** | **`$10.05 / mo`** | **`$38.95 / mo`** | **`$87.75 / mo`** |
-| **Total `STORAGE-001` (Premium Tier)** | **`$11.49 / mo`** | **`$53.35 / mo`** | **`$125.75 / mo`** |
-| **Marginal cost / operator / mo (Standard)** | **`~$0.25`** *(excl. fixed `$5` Worker)* | **`$0.39 / op / mo`** | **`$0.88 / op / mo`** |
+### 7.2 Monthly Combined Storage, Backup & Egress Cost by Scale
 
-*(Assumes typical operator uploads ~200 MB/mo and downloads ~1 GB/mo; heavy-media operator uploads ~1 GB/mo and downloads ~5 GB/mo. Reference-only nightly SQLite backups in `epm-backups` add `< $1–$3/mo`.)*
+All scenarios model **nightly SQLite backup uploads explicitly** alongside evidence traffic using a single shared account allowance (7 retained nightly points on Free; 30 nights/month transferred). Backup archive sizes are shown for both a **20 MiB/night** typical portfolio DB and a **100 MiB/night** large portfolio DB (`100 ops × 100 MiB × 30 nights = 292.97 GiB` transferred/mo; `7` retained points = `73.40 GB` stored in `epm-backups`).
 
-### 7.3 Outlier Sensitivity & Cost Levers
+**Worker vs. R2 operation estimates (separate meters):** Single-shot uploads (`<= 50 MiB`) consume `1` Worker request + `1` R2 Class A op; a `100 MB` video multipart upload in `10 MiB` parts consumes `12` Worker requests (`create` + `10 uploadPart` + `complete`, ×1.05 retry factor ≈ `12.6`) + `12` R2 Class A ops. At ~5 ms active CPU per Worker invocation:
+- **Pilot 0 (10 ops, ~300 uploads/mo, 10% video):** ~660 Worker req/mo (~3.3k CPU-ms); ~1.0k R2 Class A, ~3k R2 Class B.
+- **100 Ops Typical (~25k uploads/mo, 5% video):** ~41k Worker req/mo (~205k CPU-ms); ~45k R2 Class A, ~200k R2 Class B.
+- **100 Ops Heavy Media (~125k uploads/mo, 10% video):** ~276k Worker req/mo (~1.38M CPU-ms); ~280k R2 Class A, ~1.0M R2 Class B.
+*(All three cohorts stay below 5% of Workers Paid included requests and CPU-ms, and below R2's 1M Class A / 10M Class B free allowances.)*
 
-- **Single-operator fair-use thresholds:**
-  - **100 GB stored (soft alert):** `$1.85/mo` R2 storage; `~$8.50/mo` GCE Standard egress if downloaded `1×/mo` above the 200 GiB pool.
-  - **500 GB stored (high-priority alert):** `$9.25/mo` R2 storage; `~$42.50/mo` GCE Standard egress if heavily streamed (`$60/mo` Premium) — bounded by `2 GB/day` upload caps, `120/min` download rate limits, and manual fair-use review.
-- **Primary cost lever — GCP Standard Network Tier:** Because Cloudflare Tunnel + Cloudflare Edge already provide global routing, switching the GCE VM from Premium Tier to **Standard Network Tier** unlocks `200 GiB/mo` free egress and cuts overage by 29% (`$0.085` vs `$0.12/GB`), saving `$14–$38/mo` at 100 operators with zero architectural change.
-- **Secondary cost levers:** Tab-scoped SPA in-memory preview caching (Decision 8) eliminates repeat thumbnail downloads across views; at larger scale (500+ operators with heavy video streaming), moving host VMs to a lower-egress host eliminates GCE egress with no protocol change.
+| Line Item | Pilot 0<br>*(10 ops · 1 GB/op R2 · 12 GB ev egress · 20 MiB/night DB)* | 100 Ops — Typical (20 MiB DB)<br>*(2 GB/op R2 · 120 GB ev egress · 20 MiB/night DB)* | 100 Ops — Typical (100 MiB DB)<br>*(2 GB/op R2 · 120 GB ev egress · 100 MiB/night DB)* | 100 Ops — Heavy Media (100 MiB DB)<br>*(10 GB/op R2 · 600 GB ev egress · 100 MiB/night DB)* |
+| --- | ---: | ---: | ---: | ---: |
+| **Stored R2 (`epm-evidence` + 7d `epm-backups`)** | `10.00 + 1.47 = 11.47 GB` | `200.00 + 14.68 = 214.68 GB` | `200.00 + 73.40 = 273.40 GB` | `1,000.00 + 73.40 = 1,073.40 GB` |
+| **R2 Storage — Forward 2027 (`$0.0185/GB`, 10 GB free once)** | `$0.03` | `$3.79` | `$4.87` | `$19.67` |
+| *R2 Storage — Current 2026 baseline (`$0.015/GB`, 10 GB free once)* | *`$0.02`* | *`$3.07`* | *`$3.95`* | *`$15.95`* |
+| *(Standalone evidence-only R2 storage @ `$0.0185` / `$0.015`)* | *`$0.00` / `$0.00`* | *`$3.52` / `$2.85`* | *`$3.52` / `$2.85`* | *`$18.32` / `$14.85`* |
+| **R2 Class A & B Ops** | `$0.00` | `$0.00` | `$0.00` | `$0.00` |
+| **Create-Only Worker (Paid: 10M req + 30M CPU-ms)** | `$5.00` | `$5.00` | `$5.00` | `$5.00` |
+| **Cloud KMS Unwrap Ops** *(30-min cache)* | `$0.04` | `$0.43` | `$0.43` | `$0.43` |
+| **GCE `pd-balanced` Data Disk** *(see §7.3 on Pilot 0 baseline)* | `$5.00` *(50 GB)* | `$30.00` *(300 GB)* | `$30.00` *(300 GB)* | `$30.00` *(300 GB)* |
+| **Billable GCE Egress Volume (`evidence + 30d backup`)** | `11.18 + 5.86 = 17.04 GiB` | `111.76 + 58.59 = 170.35 GiB` | `111.76 + 292.97 = 404.73 GiB` | `558.79 + 292.97 = 851.76 GiB` |
+| **Combined GCE Egress — Standard Tier (`200 GiB` free once)** | `$0.00` | `$0.00` | `$17.40` *(bk base `$7.90`)* | `$55.40` *(bk base `$7.90`)* |
+| **Combined GCE Egress — Premium Tier (NA, `1 GiB` consumed)** | `$2.04` *(bk base `$0.70`)* | `$20.44` *(bk base `$7.03`)* | `$48.57` *(bk base `$35.16`)* | `$102.21` *(bk base `$35.16`)* |
+| **Total Combined — Standard Tier (Forward 2027 / Current 2026)** | **`$10.07` / `$10.06`** | **`$39.22` / `$38.50`** | **`$57.70` / `$56.78`** | **`$110.50` / `$106.78`** |
+| **Total Combined — Premium Tier (Forward 2027 / Current 2026)** | **`$12.11` / `$12.10`** | **`$59.66` / `$58.94`** | **`$88.87` / `$87.95`** | **`$157.31` / `$153.59`** |
+| **Fully Allocated Avg / Operator (Standard, Forward 2027)** | **`$1.01 / op`** | **`$0.39 / op`** | **`$0.58 / op`** | **`$1.11 / op`** |
+| **Fully Allocated Avg / Operator (Premium, Forward 2027)** | **`$1.21 / op`** | **`$0.60 / op`** | **`$0.89 / op`** | **`$1.57 / op`** |
+| **Incremental Evidence-Only Delta (`Combined − Backup Base`, Std / Prem, Forward 2027)** *(excludes disk already in Pilot 0)* | **`$5.07` / `$6.41`** *(+$0 disk)* | **`$9.13` / `$22.54`** *(+$25 disk if expanding from 50→300 GB)* | **`$18.63` / `$22.54`** *(+$25 disk step)* | **`$71.43` / `$90.98`** *(+$25 disk step)* |
+| *Sensitivity: Evidence-Only Std Egress if `200 GiB` allowance already exhausted* | *`$0.95` (`11.18 GiB`)* | *`$9.50` (`111.76 GiB`)* | *`$9.50` (`111.76 GiB`)* | *`$47.50` (`558.79 GiB`)* |
+
+*(Standalone check without backup traffic: `600 decimal GB = 558.79 GiB` → `$30.50` Standard with full `200 GiB` allowance, `$47.50` Standard with allowance exhausted, `$67.06` North America Premium with `1 GiB` free consumed.)*
+
+### 7.3 Fully Allocated Average vs. Marginal Next-Operator Cost & Pilot 0 Integration
+
+- **Do not double-charge Pilot 0's existing 50 GB disk:** [PILOT_0_COST_AND_OPS_WORKSHEET.md](../../qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md#L21) already budgets `$7.00/mo` (`20 GB` boot + `50 GB` data `pd-balanced`). Because `10 × 2.31 GiB ≈ 23.1 GiB` fits inside the existing `50 GB` data disk, adding `STORAGE-001` to Pilot 0 adds **`$5.07/mo` (Standard)** or **`$6.41/mo` (Premium)** in incremental forward spend (`$5.00` Worker + `$0.04` KMS + `$0.03` incremental R2 + `$0.00`/`$1.34` incremental egress).
+- **Marginal cost of the next (+1) operator (distinct from fully allocated average):**
+  - **Within existing provisioned disk & unexhausted free allowances** (e.g., operator #11 on Pilot 0's `50 GB` disk): **`$0.02/mo`** Standard (`$0` disk expansion step, `$0` Worker, `$0.004` KMS, `$0.019` forward R2) or **`$0.22/mo`** Premium (`+$0.20` egress for `1.70 GiB` combined).
+  - **After allowances are exhausted, WITH amortized disk expansion step (`2.31 GiB = 2.48 GB` `pd-balanced` = `$0.25/mo`):**
+    - *Evidence-only marginal (+1 typical op: `2 GB` R2, `1.12 GiB` egress):* **`$0.39/mo`** Standard (`$0.25` disk + `$0.04` R2 + `$0.10` egress + `$0.004` KMS), or **`$0.14/mo`** if no disk expansion step is triggered; **`$0.43/mo`** Premium (`$0.18/mo` without disk step).
+    - *Combined marginal (+1 typical op w/ `100 MiB/night` backup: `+0.73 GB` R2, `+2.93 GiB` backup egress):* **`$0.65/mo`** Standard (`$0.40/mo` without disk step) or **`$0.79/mo`** Premium (`$0.54/mo` without disk step).
+
+### 7.4 Outlier Sensitivity (One-Pass vs. Repeated-Download Exposure) & Cost Levers
+
+Upload rate limits (`2 GB/day`) bound *new stored volume*, not monthly download egress. A single operator repeatedly streaming a large collection dominates GCE egress once the `200 GiB` account allowance is exhausted:
+
+| Outlier Scenario (allowances exhausted) | R2 Storage (Current `$0.015` / Forward `$0.0185`) | Outbound Transfer (`GiB`) | GCE Standard Egress (`$0.085/GiB`) | GCE Premium Egress (NA `$0.12/GiB`) | Operational Control |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **100 GB stored — 1× full download (one-pass)** | `$1.50` / `$1.85` | `93.13 GiB` | `$7.92` | `$11.18` | `100 GB` storage soft alert |
+| **500 GB stored — 1× full download (one-pass)** | `$7.50` / `$9.25` | `465.66 GiB` | `$39.58` | `$55.88` | `500 GB` storage + `250 GiB/30d` egress alerts |
+| **500 GB stored — 10× full downloads in 1 month (repeated-download stress)** | `$7.50` / `$9.25` | `4,656.61 GiB` | **`$395.81`** | **`$558.79`** | **`1,000 GiB/30d` high-priority egress alert + manual fair-use review & per-operator download rate/concurrency throttle** (Decision 6.3) |
+
+- **Conditional Standard Network Tier lever:**
+  - Quoted first-band North America egress rates differ by **29%** (`$0.085/GiB` Standard vs. `$0.12/GiB` Premium, before accounting for Standard Tier's `200 GiB/mo` allowance).
+  - **Deployment prerequisites before counting Standard Tier savings:** Cloudflare Tunnel does *not* automatically set GCE outbound billing tier, and changing a GCE VM's external interface between Premium and Standard changes its ephemeral external IP address. Before claiming savings, ops must: (1) inspect the active GCE VM network interface tier and egress path; (2) verify zero external IP allowlist dependencies and test `cloudflared` tunnel reconnection cleanly after tier change; and (3) confirm the billed GCP SKU on the billing export.
+- **Additional cost levers:** Tab-scoped SPA in-memory preview caching (Decision 8) eliminates repeat thumbnail downloads across views; at 500+ operators with heavy video streaming, migrating host VMs to a lower-egress host eliminates GCE egress with no protocol change.
