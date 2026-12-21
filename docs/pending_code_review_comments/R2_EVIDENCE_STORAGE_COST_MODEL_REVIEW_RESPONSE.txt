@@ -92,3 +92,30 @@ Addresses all 7 open findings: #4 (still open) and new #8, #9, #10, #11, #12, #1
 13. [P2] Apply R2 billing-unit rounding consistently. -> ADDRESSED
     - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
       * Section 7 unit conventions (line 535), Section 7.3 (lines 578–583), and Section 7.4 (lines 600–605): Applied Cloudflare's ceiling rounding (`billed_units = max(0, ceil(total_GB) - 10)`) once per account scenario before computing deltas: e.g., Pilot 0 `11.47 GB` (`ceil=12`, `2` billed = `$0.04` forward / `$0.03` current), Pilot 0 +1 op `12.61 GB` (`ceil=13`, `3` billed = `$0.06` forward, exact discrete step `+$0.02` R2 / `+$0.03` total Standard), and 100→101 ops `273.40 → 276.13 GB` (`264 → 267` billed units, `+$0.06` forward R2). Labeled smoothed amortized averages separately from discrete whole-unit bill deltas.
+
+
+================================================================================
+Re-Review Pass 3 Response (2026-12-21, after a9e97ee0)
+Addresses the 3 remaining still-open findings: #9, #10, #11
+(Findings #1–#8, #12, #13 confirmed resolved.)
+================================================================================
+
+9. [P2] Hourly boundaries and crash recovery leave gaps in rolling totals. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 6.3 (lines 370–374): Defined the exact rolling 30-day window as the **720 completed hourly buckets** in the half-open interval `[current_hour_start - 720h, current_hour_start)` plus the explicitly bounded in-progress current partial hour (`bucket_start_utc == current_hour_start`, zero elapsed seconds at an exact hour boundary — eliminating the 721-bucket fencepost error). Required replayable WAL-flushed delta persistence before acknowledging/completing each transfer (with 60s checkpoints for long streams), clean-shutdown markers, explicit `coverage_gap` interval logging on unclean crash (`SIGKILL`), and latching automatic alert clearing whenever any unacknowledged `coverage_gap` or `telemetry_stale` interval overlaps the active rolling window.
+     * Section 6 Validation Matrix (line 527): Added required tests covering both exact hour-boundary endpoints (`current_hour_start - 720h` included, `current_hour_start - 721h` excluded) and a forced `SIGKILL` restart immediately before periodic flush.
+
+10. [P2] The forecast can miss a launch budget overrun. -> ADDRESSED
+    - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+      * Decision 6.3 (lines 382–386): Updated the billing-month account forecast to (1) project each active GCE network tier separately using actual account-wide egress on that tier (applying Standard's `200 GiB` free allowance ONLY to Standard-tier instances and North America Premium bands to Premium-tier instances, never subtracting `200 GiB` from default Premium), and (2) combine projected `STORAGE-001` spend with all remaining non-overlapping baseline platform costs (VM compute, boot disk, Cloud Logging/Monitoring, Secret Manager, transactional email — avoiding double-counting the data disk or KMS key) before evaluating the `80%` and `100%` budget thresholds.
+      * Section 6 Validation Matrix (line 527): Added required test for `$210` projected storage + `$50` non-overlapping baseline spend (`$260` vs `$250` launch budget) triggering the overrun alert even when every operator is below `250 GiB/30d`.
+
+11. [P2] Class B estimates cannot be reproduced from the workload. -> ADDRESSED
+    - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+      * Section 7.2 (lines 561–584): Explicitly specified every Class B input and recomputed per-operator and cohort figures from exact unrounded values before rounding:
+        - `Server-Served Downloads` excludes tab-scoped SPA cache hits (`0` server/R2 ops) and conservatively assumes `0%` container LRU cache hit rate; each server-served download issues `2.0` Class B `GetObject` ops (`1` `144-byte` header range fetch + `1` payload/range chunk fetch).
+        - Uploads check local SQLite first: only the `5%` local SQLite dedup hits issue `1` R2 `HeadObject` (`0.05` Class B / gross upload); the `95%` non-dedup uploads skip `HEAD` and go directly to the Create-Only Worker; rare `412` race/orphan recovery uploads (`0.5%`) issue `1` full `GetObject` (`0.005` Class B / gross upload).
+        - Exact formula `Class B / op = downloads × 2.0 + gross_uploads × 0.055`:
+          * Pilot 0 / Typical: `250 × 2.0 + 50.5 × 0.055 = 502.7775` ops/op -> `5,028` (10 ops) and `50,278` (100 ops).
+          * Heavy Media: `1,000 × 2.0 + 205 × 0.055 = 2,011.275` ops/op -> `201,128` (100 ops).
+        - Recomputed exact Class A totals from unrounded per-operator expressions (`204.8625` -> `2,049` / `20,486`; `399.375` -> `39,938`).
