@@ -173,6 +173,7 @@ case "$TARGET" in
     AUTH_DIR="${AUTH_DIR:-/etc/epm/candidate-auth}"
     ONBOARDING_CONFIG="${ONBOARDING_CONFIG:-/etc/epm/candidate-onboarding.json}"
     INBOX_FILE="${INBOX_FILE:-/srv/epm/data/host/h07-test-inbox/invitations.json}"
+    HOST_INVENTORY_DB="${HOST_INVENTORY_DB:-/srv/epm/data/host/inventory/inventory.sqlite}"
     REQUIRE_ADMIN_BACKUP="false"
     OFFER_OPEN_CLAIM="true"
     : "${SYNC_SERVICES:=true}"
@@ -190,6 +191,7 @@ case "$TARGET" in
     AUTH_DIR="${AUTH_DIR:-/etc/epm/h07-auth}"
     ONBOARDING_CONFIG="${ONBOARDING_CONFIG:-/etc/epm/h07-onboarding.json}"
     INBOX_FILE="${INBOX_FILE:-/srv/epm/data/host/h07-manual-inbox/invitations.json}"
+    HOST_INVENTORY_DB="${HOST_INVENTORY_DB:-/srv/epm/data/host/backup-proxy/inventory.sqlite}"
     REQUIRE_ADMIN_BACKUP="true"
     OFFER_OPEN_CLAIM="false"
     : "${SYNC_SERVICES:=false}"
@@ -271,7 +273,7 @@ if [[ "$SYNC_SERVICES" == "true" ]]; then
     COPYFILE_DISABLE=1 tar -C "$(dirname "$ONBOARDING_PY")" -cf - \
       "$(basename "$ONBOARDING_PY")" candidate_protection.py run_identity.py \
       -C "$APP_DIR" demo/dataset.json demo/seed.py \
-      | _ssh_host "sudo AUTH_DIR='${AUTH_DIR}' ONBOARDING_CONFIG='${ONBOARDING_CONFIG}' INBOX_FILE='${INBOX_FILE}' TARGET_DOMAIN='${TARGET_DOMAIN}' TARGET_DISK_UUID='${TARGET_DISK_UUID}' TARGET_PROFILE_REF='${TARGET_PROFILE_REF}' bash -lc '
+      | _ssh_host "sudo AUTH_DIR='${AUTH_DIR}' ONBOARDING_CONFIG='${ONBOARDING_CONFIG}' INBOX_FILE='${INBOX_FILE}' HOST_INVENTORY_DB='${HOST_INVENTORY_DB}' TARGET_DOMAIN='${TARGET_DOMAIN}' TARGET_DISK_UUID='${TARGET_DISK_UUID}' TARGET_PROFILE_REF='${TARGET_PROFILE_REF}' bash -lc '
 set -eu
 mkdir -p /opt/epm/h07-onboarding /opt/epm/h07-onboarding/schema-lib/demo
 tar -xf - -C /opt/epm/h07-onboarding
@@ -301,6 +303,7 @@ cfg = {
     \"admin_db\": \"/srv/epm/data/host/h0312-identity/admin.sqlite\",
     \"auth_dir\": str(auth_dir),
     \"inventory_db\": \"/srv/epm/data/host/h07-onboarding/inventory.sqlite\",
+    \"host_inventory_db\": os.environ[\"HOST_INVENTORY_DB\"],
     \"application_dir\": \"/opt/epm/h07-onboarding/schema-lib\",
     \"backup_proxy_config\": \"/etc/epm/backup-proxy.json\",
     \"controller_socket\": \"/run/epm-h07-onboarding/controller.sock\",

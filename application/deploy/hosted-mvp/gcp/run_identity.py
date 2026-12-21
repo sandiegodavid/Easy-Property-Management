@@ -587,9 +587,18 @@ def _sync_admin_incarnation():
     inc_dir.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
     os.chown(inc_dir, CENTRAL, CENTRAL)
     inv_tmp = inc_dir / "host_inventory.sqlite.tmp"
-    inv_path = Path("/srv/epm/data/host/backup-proxy/inventory.sqlite")
-    if not inv_path.is_file():
-        inv_path = Path("/srv/epm/data/host/inventory/inventory.sqlite")
+    inv_path = next(
+        (
+            p
+            for p in (
+                Path("/srv/epm/data/host/h07-onboarding/inventory.sqlite"),
+                Path("/srv/epm/data/host/backup-proxy/inventory.sqlite"),
+                Path("/srv/epm/data/host/inventory/inventory.sqlite"),
+            )
+            if p.is_file()
+        ),
+        Path("/srv/epm/data/host/inventory/inventory.sqlite"),
+    )
     inv_src = sqlite3.connect(f"file:{inv_path}?mode=ro", uri=True)
     try:
         inv_dst = sqlite3.connect(inv_tmp)

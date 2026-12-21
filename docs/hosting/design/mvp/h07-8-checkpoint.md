@@ -1,6 +1,6 @@
 # H07 · Qualification & Candidate Status
 
-**Status (2026-12-20): H07.1–H07.8 implemented and verified in Local Docker and on the isolated GCP candidate (`epm-h07-candidate`, release `h07-20261220-r2`). Pilot 0 (`epm-h02-host`, `stedana.com`) remains untouched; live transactional email remains disabled.**
+**Status (2026-12-20): H07.1–H07.8 implemented and verified in Local Docker and on `epm-h07-candidate` (`h07-20261220-r2`), and cleanly deployed to Pilot 0 (`epm-h02-host`, `stedana.com`, release `h07-20261220-r3`) with zero operators and all one-time H07 host prerequisites active. Live transactional email remains disabled (`403`); awaiting first canary operator admission and mandatory `SMOKE-01`–`SMOKE-05` live smoke verification.**
 
 - **Design & architecture:** [automated-provisioning.md](automated-provisioning.md)
 - **Remaining production rollout gates:** [h07-8-qualification.md](../../../active/h07-8-qualification.md)
@@ -71,6 +71,23 @@ Synthetic qualification trials on `epm-h07-candidate` (`e2-standard-2`, 2 vCPU /
 
 ---
 
-## Next steps before Pilot 0 rollout
+## Pilot 0 (`epm-h02-host`) H07 deployment (`h07-20261220-r3`)
 
-Pilot 0 (`epm-h02-host`) remains on manual Admin-lite operations until all remaining production gates in [docs/active/h07-8-qualification.md](../../../active/h07-8-qualification.md) are closed and signed off.
+`epm-h02-host` (`stedana.com`, VM ID `6955052781247608210`, disk UUID `8d2fd2e0-274b-4535-90d5-da78aa6bd9b6`) was cleanly rebuilt and redeployed on **2026-12-20** with zero operators and all one-time H07 host prerequisites enabled (live transactional email disabled):
+
+| Artifact / Setting | Value |
+| --- | --- |
+| **Admin image** | `epm-pilot0-admin:h07-20261220-r3` (`sha256:d7eb212165e75122388a76da3937b5b4fda3fa352b072bba2b34ed11560dc47d`) |
+| **Operator image** | `epm-pilot0-operator:h07-20261220-r3` (`sha256:5638997c3c7203da29fc2118380b48e867499b79a6863ab37bd5a72036b3f1c5`) |
+| **Registered catalog release ID** | `c98fb2c8-3a96-4e6b-897f-4ad68ef32ae2` |
+| **Auth & email state** | Google-only (`/etc/epm/h07-auth/{setup,provider}.json`, `0` email budget), Admin bound to `5E3hAzSr1ZNufUoz9NrizqyK7D22` (`dctech92130@gmail.com`), `admin.stedana.com` → `200`, `POST login.stedana.com/auth/email-link` → `403` |
+| **Onboarding config & services** | `/etc/epm/h07-onboarding.json` (`profile_ref: gcp-amd64-pilot0-onboarding-v1`, `host_inventory_db: /srv/epm/data/host/backup-proxy/inventory.sqlite`, `inbox_file: /srv/epm/data/host/h07-manual-inbox/invitations.json`), all 4 `epm-h07-*` units active |
+| **Verified Admin control recovery** | Off-host R2 + Cloud KMS point `1608cdf3-56d4-4c86-95cc-ef0964df2f3a` (`verify_admin_control_point` OK) |
+
+Add operators without live email using `bash application/scripts/epm-hosted-add-operator.sh --target pilot0`, then run `SMOKE-01`–`SMOKE-05` on the first canary operator before expanding.
+
+---
+
+## Next steps before general Pilot 0 expansion
+
+Track remaining rollout gates (first canary + `SMOKE-01`–`SMOKE-05`, 4-week repeat-use decision, live email/Resend qualification, and off-host key/file restore & rollback drill) in [docs/active/h07-8-qualification.md](../../../active/h07-8-qualification.md).
