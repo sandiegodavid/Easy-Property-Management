@@ -16,6 +16,7 @@ import argparse
 import base64
 import json
 import logging
+import os
 import signal
 import socket
 import sqlite3
@@ -223,11 +224,12 @@ class BlobProxyDependencies:
 
 @dataclass(frozen=True)
 class StreamResponse:
-    """Response header plus optional streamed body length and chunk iterator."""
+    """Response header plus optional streamed body length, chunk iterator, and cleanup hook."""
 
     header: dict[str, object]
     body_len: int = 0
     chunks: Iterator[bytes] | None = None
+    on_close: Callable[[], None] | None = None
 
 
 def _socket_chunk_reader(conn: socket.socket, length: int, *, deadline: float) -> Iterator[bytes]:
@@ -275,7 +277,12 @@ class BlobProxyHandler:
         principal = self.deps.peer_resolver(caller_uid)
         if header.get("version") != BLOB_PROXY_PROTOCOL_VERSION:
             raise BlobProxyDenied("Unsupported blob proxy protocol version.")
-        self.deps.metrics.record_heartbeat(self.deps.emitter_id)
+        try:
+            self.deps.metrics.record_heartbeat(self.deps.emitter_id)
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "blob_proxy heartbeat failed: error=%s", type(exc).__name__
+            )
         op = header.get("op")
         if op == "put_blob":
             return self._handle_put_blob(principal, header, body_chunks)
@@ -314,13 +321,18 @@ class BlobProxyHandler:
             )
             return StreamResponse(header={"ok": True, "meta": meta.model_dump(mode="json")})
         finally:
-            if counted.total_bytes > 0:
-                self.deps.metrics.record_transfer(
-                    operator_id=principal.operator_id,
-                    transfer_leg="gce_out_worker_upload_bytes",
-                    byte_count=counted.total_bytes,
-                )
             self.deps.rate_limiter.release_upload(principal.operator_id, is_large=is_large)
+            if counted.total_bytes > 0:
+                try:
+                    self.deps.metrics.record_transfer(
+                        operator_id=principal.operator_id,
+                        transfer_leg="gce_out_worker_upload_bytes",
+                        byte_count=counted.total_bytes,
+                    )
+                except Exception as exc:
+                    logging.getLogger(__name__).warning(
+                        "blob_proxy upload metrics failed: error=%s", type(exc).__name__
+                    )
 
     def _handle_head_blob(
         self, principal: BlobCallerPrincipal, header: dict[str, object]
@@ -351,25 +363,41 @@ class BlobProxyHandler:
             self.deps.rate_limiter.release_download(principal.operator_id)
             raise
 
-        def _metered_chunks() -> Iterator[bytes]:
-            read_bytes = 0
-            try:
-                for chunk in raw_chunks:
-                    read_bytes += len(chunk)
-                    yield chunk
-            finally:
-                if read_bytes > 0:
+        read_bytes = 0
+        released = False
+
+        def _release_once() -> None:
+            nonlocal released
+            if released:
+                return
+            released = True
+            self.deps.rate_limiter.release_download(principal.operator_id)
+            if read_bytes > 0:
+                try:
                     self.deps.metrics.record_transfer(
                         operator_id=principal.operator_id,
                         transfer_leg="r2_inbound_read_bytes",
                         byte_count=read_bytes,
                     )
-                self.deps.rate_limiter.release_download(principal.operator_id)
+                except Exception as exc:
+                    logging.getLogger(__name__).warning(
+                        "blob_proxy download metrics failed: error=%s", type(exc).__name__
+                    )
+
+        def _metered_chunks() -> Iterator[bytes]:
+            nonlocal read_bytes
+            try:
+                for chunk in raw_chunks:
+                    read_bytes += len(chunk)
+                    yield chunk
+            finally:
+                _release_once()
 
         return StreamResponse(
             header={"ok": True, "meta": meta.model_dump(mode="json"), "body_len": body_len},
             body_len=body_len,
             chunks=_metered_chunks(),
+            on_close=_release_once,
         )
 
     def _handle_lease_op(
@@ -528,6 +556,9 @@ def handle_blob_proxy_connection(
                     conn.sendall(chunk)
     except OSError:
         pass
+    finally:
+        if response.on_close is not None:
+            response.on_close()
 
 
 class BlobProxyServer:
@@ -796,19 +827,90 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Host-side epm-blob-proxy (SO_PEERCRED -> Worker + R2 RO + KMS)."
     )
+    parser.add_argument("--config", type=Path, help="Protected JSON configuration file.")
     parser.add_argument("--socket", type=Path, default=Path("/run/epm-blob-proxy/blob-proxy.sock"))
-    parser.add_argument("--inventory", type=Path, required=True)
-    parser.add_argument("--deployment-id", required=True)
-    parser.add_argument("--operator-key-ref", action="append", required=True)
-    parser.add_argument("--worker-url", required=True)
-    parser.add_argument("--cred-issuer-socket", type=Path, required=True)
-    parser.add_argument("--cred-issuer-uid", type=int, required=True)
-    parser.add_argument("--reservations-db", type=Path, required=True)
-    parser.add_argument("--metrics-db", type=Path, required=True)
+    parser.add_argument("--inventory", type=Path)
+    parser.add_argument("--deployment-id")
+    parser.add_argument("--operator-key-ref", action="append", default=[])
+    parser.add_argument("--worker-url")
+    parser.add_argument("--cred-issuer-socket", type=Path)
+    parser.add_argument("--cred-issuer-uid", type=int)
+    parser.add_argument("--reservations-db", type=Path)
+    parser.add_argument("--metrics-db", type=Path)
     parser.add_argument("--policy-file", type=Path)
     parser.add_argument("--client-gid", type=int)
     parser.add_argument("--application-directory", type=Path)
     return parser
+
+
+def _read_proxy_config(args: argparse.Namespace) -> dict[str, object]:
+    config_path = args.config
+    if config_path is None:
+        cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+        if cred_dir:
+            candidate = Path(cred_dir) / "blob-proxy.json"
+            if candidate.is_file():
+                config_path = candidate
+    if config_path is None:
+        return {}
+    raw = config_path.read_bytes()
+    if len(raw) > MAX_HEADER_BYTES:
+        raise BlobProxyDenied("blob-proxy config file is too large.")
+    loaded = json.loads(raw.decode("utf-8"))
+    if not isinstance(loaded, dict):
+        raise BlobProxyDenied("blob-proxy config must be a JSON object.")
+    return loaded
+
+
+def _require_pos_int(value: object, *, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise BlobProxyDenied(f"{label} must be a positive integer.")
+    return value
+
+
+def resolve_cli_settings(args: argparse.Namespace) -> dict[str, object]:
+    """Merge CLI flags with protected JSON config and validate required fields."""
+    cfg = _read_proxy_config(args)
+    inventory_raw = args.inventory or cfg.get("inventory")
+    deployment_id = args.deployment_id or cfg.get("deployment_id")
+    operator_keys = list(args.operator_key_ref or cfg.get("operator_key_refs") or [])
+    worker_url = args.worker_url or cfg.get("worker_url")
+    issuer_sock = args.cred_issuer_socket or cfg.get("cred_issuer_socket")
+    issuer_uid = (
+        args.cred_issuer_uid if args.cred_issuer_uid is not None else cfg.get("cred_issuer_uid")
+    )
+    reservations_db = args.reservations_db or cfg.get("reservations_db")
+    metrics_db = args.metrics_db or cfg.get("metrics_db")
+    policy_file = args.policy_file or cfg.get("policy_file")
+    client_gid = args.client_gid if args.client_gid is not None else cfg.get("client_gid")
+    app_dir_raw = args.application_directory or cfg.get("application_directory")
+    if (
+        inventory_raw is None
+        or not isinstance(deployment_id, str)
+        or not operator_keys
+        or not isinstance(worker_url, str)
+        or not worker_url
+        or issuer_sock is None
+        or reservations_db is None
+        or metrics_db is None
+    ):
+        raise BlobProxyDenied("Missing or invalid epm-blob-proxy configuration fields.")
+    return {
+        "socket": Path(str(cfg.get("socket", args.socket))),
+        "inventory": Path(str(inventory_raw)),
+        "deployment_id": validate_canonical_uuid(deployment_id, label="deployment_id"),
+        "operator_key_refs": frozenset(str(k) for k in operator_keys),
+        "worker_url": worker_url,
+        "cred_issuer_socket": Path(str(issuer_sock)),
+        "cred_issuer_uid": _require_pos_int(issuer_uid, label="cred_issuer_uid"),
+        "reservations_db": Path(str(reservations_db)),
+        "metrics_db": Path(str(metrics_db)),
+        "policy_file": Path(str(policy_file)) if policy_file is not None else None,
+        "client_gid": (
+            _require_pos_int(client_gid, label="client_gid") if client_gid is not None else None
+        ),
+        "application_directory": Path(str(app_dir_raw)) if app_dir_raw is not None else None,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -817,33 +919,37 @@ def main(argv: list[str] | None = None) -> int:
     from app.platform.config import application_root
 
     args = build_cli_parser().parse_args(argv)
-    app_dir = (args.application_directory or application_root()).resolve()
+    settings = resolve_cli_settings(args)
+    app_dir = (settings["application_directory"] or application_root()).resolve()  # type: ignore[union-attr]
     resolver = BlobPeerResolver(
-        args.inventory.resolve(),
-        expected_deployment_id=args.deployment_id,
+        settings["inventory"].resolve(),  # type: ignore[union-attr]
+        expected_deployment_id=str(settings["deployment_id"]),
         application_directory=app_dir,
-        operator_key_refs=frozenset(args.operator_key_ref),
+        operator_key_refs=settings["operator_key_refs"],  # type: ignore[arg-type]
     )
-    policy_loader = ReloadablePolicyLoader(args.policy_file)
+    policy_loader = ReloadablePolicyLoader(settings["policy_file"])  # type: ignore[arg-type]
     handler = BlobProxyHandler(
         BlobProxyDependencies(
             peer_resolver=resolver.resolve,
             cred_issuer=UnixR2CredIssuerClient(
-                args.cred_issuer_socket.resolve(),
-                expected_issuer_uid=args.cred_issuer_uid,
+                settings["cred_issuer_socket"].resolve(),  # type: ignore[union-attr]
+                expected_issuer_uid=int(settings["cred_issuer_uid"]),  # type: ignore[arg-type]
             ),
-            write_transport=CreateOnlyWorkerClient(args.worker_url),
+            write_transport=CreateOnlyWorkerClient(str(settings["worker_url"])),
             read_transport=R2ReadOnlyClient(),
             kms=CloudKmsEnvelopeProvider(),
-            reservations=BlobReservationStore(args.reservations_db.resolve()),
-            metrics=TransferMetricsStore(args.metrics_db.resolve()),
+            reservations=BlobReservationStore(settings["reservations_db"].resolve()),  # type: ignore[union-attr]
+            metrics=TransferMetricsStore(settings["metrics_db"].resolve()),  # type: ignore[union-attr]
             rate_limiter=BlobRateLimiter(policy_loader),
         )
     )
     stop_event = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
     signal.signal(signal.SIGINT, lambda *_: stop_event.set())
-    with backup_proxy_listener(args.socket.resolve(), client_gid=args.client_gid) as listener:
+    with backup_proxy_listener(
+        settings["socket"].resolve(),  # type: ignore[union-attr]
+        client_gid=settings["client_gid"],  # type: ignore[arg-type]
+    ) as listener:
         server = BlobProxyServer(listener, handler)
         server.start()
         try:

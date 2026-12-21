@@ -30,9 +30,9 @@
 
 ## Verification Evidence (2026-12-21)
 
-- `pytest apps/server/app/modules/host_agent/tests/test_blob_storage_001_1.py apps/server/app/modules/host_agent/tests/test_host_services.py -q` → **16 passed**
+- `pytest apps/server/app/modules/host_agent/tests/test_blob_storage_001_1.py apps/server/app/modules/host_agent/tests/test_host_services.py -q` → **20 passed** (includes regression coverage for all 5 findings in [STORAGE-001.1_fcb91af8_REVIEW_COMMENTS.txt](../../../pending_code_review_comments/STORAGE-001.1_fcb91af8_REVIEW_COMMENTS.txt); see [STORAGE-001.1_fcb91af8_REVIEW_RESPONSE.txt](../../../pending_code_review_comments/STORAGE-001.1_fcb91af8_REVIEW_RESPONSE.txt))
 - `node --test deploy/hosted-mvp/cloudflare/evidence-worker/test/worker.test.mjs` → **4/4 passed**
-- `ruff check` and `ruff format --check` on all 11 new/modified Python files → **All checks passed / already formatted**
+- `ruff check` and `ruff format --check` on all new/modified Python files → **All checks passed / already formatted**
 - `python scripts/check_module_complexity.py` → **`Module findings {}`** (zero complexity violations)
 - **Workspace audit impact:** None in `STORAGE-001.1` (no operator business SQLite schema or validation rule changes; `blob-reservations.sqlite` and `transfer-metrics.sqlite` are host-side operational stores outside Operator workspaces).
 - **Pending live gate:** Deploy the Cloudflare Create-Only Evidence Worker (`wrangler deploy --var WORKER_TOKEN_PUBLIC_KEY_B64:...`) and execute `qualify_storage_001_1_live.py` on the GCP host against a disposable `deployments/<uuid>/` prefix before activating `STORAGE-001.2+` on hosted workspaces.

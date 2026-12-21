@@ -1,21 +1,25 @@
 """Host-side epm-r2-cred-issuer: isolated parent R2 secret & Ed25519 token minter.
 
 Implements Decision 2.1 of STORAGE-001:
-- Sole holder of the parent Cloudflare R2 API token and Worker Ed25519 private signing key
-  (loaded via systemd LoadCredential).
+- Sole holder of the parent Cloudflare R2 S3 secret key and Worker Ed25519 private signing
+  key (loaded via systemd LoadCredential).
 - Authenticates local callers strictly via kernel SO_PEERCRED UID against an explicit
   allowlist of pinned host system UIDs (`epm-blob-proxy`, `epm-evidence-gc`, erasure runner).
   Operator container UIDs are unconditionally denied.
 - Verifies against read-only `inventory.sqlite` that the requested `operator_id` is assigned
   to this host (`deployment_id`).
-- Mints 15-minute per-operator action-scoped R2 temp credentials and Ed25519 Worker write
-  tokens; client caches with 50% TTL proactive renewal and fail-closed expiry.
+- Locally signs 15-minute per-operator action-scoped R2 temporary credentials (Cloudflare R2
+  HS256 JWT local-signing spec with explicit `actions` array and `paths.prefixPaths`) and
+  Ed25519 Worker write tokens; client caches with 50% TTL proactive renewal and fail-closed
+  expiry.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -26,13 +30,12 @@ import sqlite3
 import struct
 import threading
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
+from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -73,6 +76,12 @@ MAX_SECRET_FILE_BYTES = 16 * 1024
 CallerRole = Literal["blob_proxy", "evidence_gc", "erasure_runner"]
 
 
+class OperatorAssignmentVerifier(Protocol):
+    """Keyword-aware contract for verifying host assignment in inventory.sqlite."""
+
+    def __call__(self, operator_id: str, *, allow_retired: bool = False) -> None: ...
+
+
 @dataclass(frozen=True)
 class IssuerUidAllowlist:
     """Pinned host system UIDs authorized to request credentials from epm-r2-cred-issuer."""
@@ -109,14 +118,14 @@ class R2TempCredentialProvider(Protocol):
 
 @dataclass(frozen=True)
 class ParentR2Config:
-    """Parent Cloudflare R2 API token and bucket configuration (issuer-only custody)."""
+    """Parent Cloudflare R2 S3 credentials and bucket configuration (issuer-only custody)."""
 
     account_id: str
     endpoint_url: str
     evidence_bucket: str
     backup_bucket: str
     parent_access_key_id: str
-    parent_api_token: str
+    parent_secret_access_key: str
 
 
 def load_parent_r2_config(path: Path) -> ParentR2Config:
@@ -134,7 +143,7 @@ def load_parent_r2_config(path: Path) -> ParentR2Config:
         "evidence_bucket",
         "backup_bucket",
         "parent_access_key_id",
-        "parent_api_token",
+        "parent_secret_access_key",
     }
     if not isinstance(parsed, dict) or set(parsed) != required:
         raise BlobProxyDenied("Parent R2 credentials JSON keys do not match contract.")
@@ -150,7 +159,7 @@ def load_parent_r2_config(path: Path) -> ParentR2Config:
         evidence_bucket=validate_bucket_name(vals["evidence_bucket"]),
         backup_bucket=validate_bucket_name(vals["backup_bucket"]),
         parent_access_key_id=vals["parent_access_key_id"],
-        parent_api_token=vals["parent_api_token"],
+        parent_secret_access_key=vals["parent_secret_access_key"],
     )
 
 
@@ -171,60 +180,66 @@ def load_worker_signing_key(path: Path) -> Ed25519PrivateKey:
         raise BlobProxyDenied("Invalid raw Ed25519 worker signing key.") from error
 
 
-class CloudflareR2TempCredentialProvider:
-    """Calls Cloudflare's R2 temporary credentials API using the parent R2 API token."""
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
-    def __init__(self, config: ParentR2Config, *, timeout_seconds: float = 10.0):
+
+class CloudflareR2TempCredentialProvider:
+    """Locally signs Cloudflare R2 action-scoped temporary credentials via HS256 JWT.
+
+    Per https://developers.cloudflare.com/r2/api/s3/temporary-credentials/ local signing:
+    - Header: `{"alg": "HS256", "typ": "JWT"}`
+    - Claims: `iss` (parent access key ID), `sub` (account ID), `aud` (R2 host),
+      `bucket`, `actions` (explicit S3 action array; never `scope`),
+      `paths: {"prefixPaths": [prefix], "objectPaths": []}`, `iat`, `exp`.
+    - Signature: `HMAC-SHA256(parent_secret_access_key, f"{hdr}.{payload}")`
+    - Derived `access_key_id = parent_access_key_id`
+    - Derived `secret_access_key = sha256(jwt).hexdigest()`
+    - Derived `session_token = base64("jwt/" + jwt)`
+    """
+
+    def __init__(self, config: ParentR2Config, *, clock: Callable[[], float] = time.time):
         self.config = config
-        self.timeout_seconds = timeout_seconds
+        self._clock = clock
+        self._audience = urlsplit(config.endpoint_url).netloc
 
     def mint(self, request: TempCredRequest) -> R2ScopedCredentials:
-        permission = (
-            "object-read-only"
-            if set(request.actions).issubset({"GetObject", "HeadObject"})
-            else "object-read-write"
-        )
-        url = (
-            f"https://api.cloudflare.com/client/v4/accounts/"
-            f"{self.config.account_id}/r2/temp-access-credentials"
-        )
-        payload = json.dumps(
-            {
-                "bucket": request.bucket,
-                "parentAccessKeyId": self.config.parent_access_key_id,
-                "permission": permission,
-                "ttlSeconds": request.ttl_seconds,
-                "prefixes": [request.prefix],
-            }
-        ).encode("utf-8")
-        http_req = urllib.request.Request(
-            url,
-            data=payload,
-            method="POST",
-            headers={
-                "Authorization": f"Bearer {self.config.parent_api_token}",
-                "Content-Type": "application/json",
-            },
-        )
-        issued_at = int(time.time())
-        try:
-            with urllib.request.urlopen(http_req, timeout=self.timeout_seconds) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, ValueError) as error:
-            raise BlobProxyUnavailable("Failed to mint Cloudflare R2 temp credentials.") from error
-        result = body.get("result") if isinstance(body, dict) and body.get("success") else None
-        if not isinstance(result, dict):
-            raise BlobProxyUnavailable("Cloudflare R2 temp credentials API returned failure.")
+        if not request.actions:
+            raise BlobProxyDenied("R2 temporary credentials require a non-empty actions list.")
+        issued_at = int(self._clock())
+        expires_at = issued_at + max(1, int(request.ttl_seconds))
+        header = {"alg": "HS256", "typ": "JWT"}
+        claims = {
+            "iss": self.config.parent_access_key_id,
+            "sub": self.config.account_id,
+            "aud": self._audience,
+            "bucket": request.bucket,
+            "actions": list(request.actions),
+            "paths": {"prefixPaths": [request.prefix], "objectPaths": []},
+            "iat": issued_at,
+            "exp": expires_at,
+        }
+        hdr_b64 = _b64url(json.dumps(header, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+        pay_b64 = _b64url(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+        signing_input = f"{hdr_b64}.{pay_b64}".encode("ascii")
+        sig = hmac.new(
+            self.config.parent_secret_access_key.encode("utf-8"),
+            signing_input,
+            hashlib.sha256,
+        ).digest()
+        jwt_str = f"{hdr_b64}.{pay_b64}.{_b64url(sig)}"
+        derived_secret = hashlib.sha256(jwt_str.encode("utf-8")).hexdigest()
+        session_token = base64.b64encode(f"jwt/{jwt_str}".encode("utf-8")).decode("ascii")
         return R2ScopedCredentials(
-            access_key_id=str(result["accessKeyId"]),
-            secret_access_key=str(result["secretAccessKey"]),
-            session_token=str(result["sessionToken"]),
+            access_key_id=self.config.parent_access_key_id,
+            secret_access_key=derived_secret,
+            session_token=session_token,
             endpoint_url=self.config.endpoint_url,
             bucket=request.bucket,
             prefix=request.prefix,
             actions=request.actions,
             issued_at=issued_at,
-            expires_at=issued_at + request.ttl_seconds,
+            expires_at=expires_at,
         )
 
 
@@ -357,7 +372,7 @@ class IssuerDependencies:
     evidence_bucket: str
     backup_bucket: str
     allowlist: IssuerUidAllowlist
-    inventory_verifier: Callable[[str, bool], None]
+    inventory_verifier: OperatorAssignmentVerifier
     r2_provider: R2TempCredentialProvider
     worker_signing_key: Ed25519PrivateKey
     ttl_seconds: int = DEFAULT_TEMP_CRED_TTL_SECONDS
@@ -390,7 +405,7 @@ class R2CredIssuerHandler:
     def _handle_proxy_read(self, role: CallerRole, operator_id: str) -> dict[str, object]:
         if role != "blob_proxy":
             raise BlobProxyDenied("Only epm-blob-proxy may request proxy read credentials.")
-        self.deps.inventory_verifier(operator_id, False)
+        self.deps.inventory_verifier(operator_id, allow_retired=False)
         creds = self.deps.r2_provider.mint(
             TempCredRequest(
                 bucket=self.deps.evidence_bucket,
@@ -404,7 +419,7 @@ class R2CredIssuerHandler:
     def _handle_worker_token(self, role: CallerRole, operator_id: str) -> dict[str, object]:
         if role != "blob_proxy":
             raise BlobProxyDenied("Only epm-blob-proxy may request Worker write tokens.")
-        self.deps.inventory_verifier(operator_id, False)
+        self.deps.inventory_verifier(operator_id, allow_retired=False)
         token = sign_worker_write_token(
             self.deps.worker_signing_key,
             deployment_id=self._deployment_id,
@@ -417,7 +432,7 @@ class R2CredIssuerHandler:
     def _handle_gc_creds(self, role: CallerRole, operator_id: str) -> dict[str, object]:
         if role != "evidence_gc":
             raise BlobProxyDenied("Only epm-evidence-gc may request GC credentials.")
-        self.deps.inventory_verifier(operator_id, False)
+        self.deps.inventory_verifier(operator_id, allow_retired=False)
         creds = self.deps.r2_provider.mint(
             TempCredRequest(
                 bucket=self.deps.evidence_bucket,
@@ -431,7 +446,7 @@ class R2CredIssuerHandler:
     def _handle_erasure_creds(self, role: CallerRole, operator_id: str) -> dict[str, object]:
         if role != "erasure_runner":
             raise BlobProxyDenied("Only the privileged erasure runner may request erasure creds.")
-        self.deps.inventory_verifier(operator_id, True)
+        self.deps.inventory_verifier(operator_id, allow_retired=True)
         evidence_creds = self.deps.r2_provider.mint(
             TempCredRequest(
                 bucket=self.deps.evidence_bucket,
@@ -654,12 +669,13 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Host-side epm-r2-cred-issuer (isolated R2 temp creds + Worker token minter)."
     )
+    parser.add_argument("--config", type=Path, help="Protected JSON configuration file.")
     parser.add_argument(
         "--socket", type=Path, default=Path("/run/epm-r2-cred-issuer/r2-cred-issuer.sock")
     )
-    parser.add_argument("--inventory", type=Path, required=True)
-    parser.add_argument("--deployment-id", required=True)
-    parser.add_argument("--blob-proxy-uid", type=int, required=True)
+    parser.add_argument("--inventory", type=Path)
+    parser.add_argument("--deployment-id")
+    parser.add_argument("--blob-proxy-uid", type=int)
     parser.add_argument("--evidence-gc-uid", type=int)
     parser.add_argument("--erasure-runner-uid", type=int)
     parser.add_argument("--parent-r2-file", type=Path)
@@ -669,34 +685,110 @@ def build_cli_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _read_issuer_config(args: argparse.Namespace) -> dict[str, object]:
+    config_path = args.config
+    if config_path is None:
+        cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+        if cred_dir:
+            candidate = Path(cred_dir) / "r2-cred-issuer.json"
+            if candidate.is_file():
+                config_path = candidate
+    if config_path is None:
+        return {}
+    raw = config_path.read_bytes()
+    if len(raw) > MAX_SECRET_FILE_BYTES:
+        raise BlobProxyDenied("r2-cred-issuer config file is too large.")
+    loaded = json.loads(raw.decode("utf-8"))
+    if not isinstance(loaded, dict):
+        raise BlobProxyDenied("r2-cred-issuer config must be a JSON object.")
+    return loaded
+
+
+def _optional_positive_uid(value: object, *, label: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise BlobProxyDenied(f"{label} must be a positive integer.")
+    return value
+
+
+def resolve_cli_settings(args: argparse.Namespace) -> dict[str, object]:
+    """Merge CLI flags with protected JSON config / LoadCredential and validate."""
+    cfg = _read_issuer_config(args)
+    cred_dir = (
+        Path(os.environ["CREDENTIALS_DIRECTORY"]) if "CREDENTIALS_DIRECTORY" in os.environ else None
+    )
+    inventory_raw = args.inventory or cfg.get("inventory")
+    deployment_id = args.deployment_id or cfg.get("deployment_id")
+    blob_proxy_uid = (
+        args.blob_proxy_uid if args.blob_proxy_uid is not None else cfg.get("blob_proxy_uid")
+    )
+    gc_uid = (
+        args.evidence_gc_uid if args.evidence_gc_uid is not None else cfg.get("evidence_gc_uid")
+    )
+    erasure_uid = (
+        args.erasure_runner_uid
+        if args.erasure_runner_uid is not None
+        else cfg.get("erasure_runner_uid")
+    )
+    client_gid = args.client_gid if args.client_gid is not None else cfg.get("client_gid")
+    r2_file = (
+        args.parent_r2_file
+        or cfg.get("parent_r2_file")
+        or (cred_dir / "r2-parent.json" if cred_dir else None)
+    )
+    key_file = (
+        args.worker_key_file
+        or cfg.get("worker_key_file")
+        or (cred_dir / "worker-signing.key" if cred_dir else None)
+    )
+    if (
+        inventory_raw is None
+        or not isinstance(deployment_id, str)
+        or not deployment_id
+        or _optional_positive_uid(blob_proxy_uid, label="blob_proxy_uid") is None
+        or r2_file is None
+        or key_file is None
+    ):
+        raise BlobProxyDenied("Missing or invalid epm-r2-cred-issuer configuration fields.")
+    app_dir_raw = args.application_directory or cfg.get("application_directory")
+    return {
+        "socket": Path(str(cfg.get("socket", args.socket))),
+        "inventory": Path(str(inventory_raw)),
+        "deployment_id": validate_canonical_uuid(deployment_id, label="deployment_id"),
+        "blob_proxy_uid": int(blob_proxy_uid),  # type: ignore[arg-type]
+        "evidence_gc_uid": _optional_positive_uid(gc_uid, label="evidence_gc_uid"),
+        "erasure_runner_uid": _optional_positive_uid(erasure_uid, label="erasure_runner_uid"),
+        "parent_r2_file": Path(str(r2_file)),
+        "worker_key_file": Path(str(key_file)),
+        "client_gid": _optional_positive_uid(client_gid, label="client_gid"),
+        "application_directory": Path(str(app_dir_raw)) if app_dir_raw is not None else None,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run host-side epm-r2-cred-issuer.service until SIGTERM/SIGINT."""
     from app.platform.config import application_root
 
     args = build_cli_parser().parse_args(argv)
-    cred_dir = (
-        Path(os.environ["CREDENTIALS_DIRECTORY"]) if "CREDENTIALS_DIRECTORY" in os.environ else None
-    )
-    r2_file = args.parent_r2_file or (cred_dir / "r2-parent.json" if cred_dir else None)
-    key_file = args.worker_key_file or (cred_dir / "worker-signing.key" if cred_dir else None)
-    if r2_file is None or key_file is None:
-        raise BlobProxyDenied("Parent R2 credentials and Worker signing key are required.")
-    parent_cfg = load_parent_r2_config(r2_file)
-    signing_key = load_worker_signing_key(key_file)
+    settings = resolve_cli_settings(args)
+    parent_cfg = load_parent_r2_config(settings["parent_r2_file"])  # type: ignore[arg-type]
+    signing_key = load_worker_signing_key(settings["worker_key_file"])  # type: ignore[arg-type]
+    app_dir = (settings["application_directory"] or application_root()).resolve()  # type: ignore[union-attr]
     verifier = InventoryOperatorVerifier(
-        args.inventory.resolve(),
-        expected_deployment_id=args.deployment_id,
-        application_directory=(args.application_directory or application_root()).resolve(),
+        settings["inventory"].resolve(),  # type: ignore[union-attr]
+        expected_deployment_id=str(settings["deployment_id"]),
+        application_directory=app_dir,
     )
     handler = R2CredIssuerHandler(
         IssuerDependencies(
-            deployment_id=args.deployment_id,
+            deployment_id=str(settings["deployment_id"]),
             evidence_bucket=parent_cfg.evidence_bucket,
             backup_bucket=parent_cfg.backup_bucket,
             allowlist=IssuerUidAllowlist(
-                blob_proxy_uid=args.blob_proxy_uid,
-                evidence_gc_uid=args.evidence_gc_uid,
-                erasure_runner_uid=args.erasure_runner_uid,
+                blob_proxy_uid=int(settings["blob_proxy_uid"]),  # type: ignore[arg-type]
+                evidence_gc_uid=settings["evidence_gc_uid"],  # type: ignore[arg-type]
+                erasure_runner_uid=settings["erasure_runner_uid"],  # type: ignore[arg-type]
             ),
             inventory_verifier=verifier.verify_operator_assigned,
             r2_provider=CloudflareR2TempCredentialProvider(parent_cfg),
@@ -706,7 +798,10 @@ def main(argv: list[str] | None = None) -> int:
     stop_event = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
     signal.signal(signal.SIGINT, lambda *_: stop_event.set())
-    with backup_proxy_listener(args.socket.resolve(), client_gid=args.client_gid) as listener:
+    with backup_proxy_listener(
+        settings["socket"].resolve(),  # type: ignore[union-attr]
+        client_gid=settings["client_gid"],  # type: ignore[arg-type]
+    ) as listener:
         server = R2CredIssuerServer(listener, handler)
         server.start()
         try:

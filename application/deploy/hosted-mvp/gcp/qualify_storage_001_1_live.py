@@ -3,7 +3,7 @@
 
 Runs on the GCP host with real Cloudflare R2 parent credentials, a deployed Cloudflare
 Create-Only Evidence Worker, and real GCP Cloud KMS (`operator-workspace-kek`) on a
-disposable UUID deployment prefix, cleaning up all created objects in `finally:`.
+disposable UUID deployment prefix, cleaning up BOTH operator prefixes in `finally:`.
 Never prints or writes any secret material.
 """
 
@@ -63,6 +63,15 @@ from app.platform.schema_resources import HostedStore
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 APPLICATION_ROOT = REPO_ROOT / "application"
+HTTP_FORBIDDEN = 403
+
+
+@dataclass(frozen=True)
+class SeededObjects:
+    key_a: str
+    key_b: str
+    payload_a: bytes
+    payload_b: bytes
 
 
 @dataclass(frozen=True)
@@ -118,12 +127,114 @@ def _s3_client_for(creds):
     )
 
 
-def _assert_denied(fn, label: str) -> bool:
+def _assert_access_denied(fn, label: str) -> bool:
+    """Require an explicit HTTP 403 / AccessDenied S3 error; fail on 404, timeout, or 5xx."""
     try:
         fn()
-    except Exception:
-        return True
-    raise RuntimeError(f"Expected denial for {label}, but operation succeeded.")
+    except Exception as error:
+        response = getattr(error, "response", None)
+        if not isinstance(response, dict):
+            raise RuntimeError(
+                f"{label} failed with non-S3 error ({type(error).__name__}), not 403 AccessDenied."
+            ) from error
+        err_code = str((response.get("Error") or {}).get("Code", ""))
+        status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        if status == HTTP_FORBIDDEN or err_code in {"403", "AccessDenied"}:
+            return True
+        raise RuntimeError(
+            f"{label} returned HTTP {status} / code={err_code!r}, expected 403 AccessDenied."
+        ) from error
+    raise RuntimeError(f"Expected 403 AccessDenied for {label}, but operation succeeded.")
+
+
+def _verify_proxy_read_isolation(
+    spec: LiveQualificationSpec,
+    issuer_client: UnixR2CredIssuerClient,
+    seeded: SeededObjects,
+) -> bool:
+    creds_a = issuer_client.get_proxy_read_credentials(spec.operator_a)
+    creds_b = issuer_client.get_proxy_read_credentials(spec.operator_b)
+    s3_a = _s3_client_for(creds_a)
+    s3_b = _s3_client_for(creds_b)
+
+    # Positive reads for both operators on their own seeded keys.
+    if s3_a.get_object(Bucket=creds_a.bucket, Key=seeded.key_a)["Body"].read() != seeded.payload_a:
+        raise RuntimeError("Operator A proxy read returned mismatched bytes.")
+    if s3_b.get_object(Bucket=creds_b.bucket, Key=seeded.key_b)["Body"].read() != seeded.payload_b:
+        raise RuntimeError("Operator B proxy read returned mismatched bytes.")
+
+    prefix_a = evidence_prefix(spec.deployment_id, spec.operator_a)
+    return all(
+        [
+            _assert_access_denied(
+                lambda: s3_a.put_object(Bucket=creds_a.bucket, Key=seeded.key_a, Body=b"x"),
+                "proxy PutObject",
+            ),
+            _assert_access_denied(
+                lambda: s3_a.delete_object(Bucket=creds_a.bucket, Key=seeded.key_a),
+                "proxy DeleteObject",
+            ),
+            _assert_access_denied(
+                lambda: s3_a.list_objects_v2(Bucket=creds_a.bucket, Prefix=prefix_a),
+                "proxy ListObjectsV2",
+            ),
+            _assert_access_denied(
+                lambda: s3_a.head_object(Bucket=creds_a.bucket, Key=seeded.key_b),
+                "proxy cross-operator HeadObject",
+            ),
+            _assert_access_denied(
+                lambda: s3_a.get_object(Bucket=creds_a.bucket, Key=seeded.key_b),
+                "proxy cross-operator GetObject",
+            ),
+        ]
+    )
+
+
+def _verify_gc_isolation(
+    spec: LiveQualificationSpec,
+    issuer_client: UnixR2CredIssuerClient,
+    *,
+    key_a: str,
+    key_b: str,
+) -> bool:
+    gc_creds_a = issuer_client.get_gc_credentials(spec.operator_a)
+    s3_gc = _s3_client_for(gc_creds_a)
+    prefix_a = evidence_prefix(spec.deployment_id, spec.operator_a)
+    prefix_b = evidence_prefix(spec.deployment_id, spec.operator_b)
+
+    listed = s3_gc.list_objects_v2(Bucket=gc_creds_a.bucket, Prefix=prefix_a)
+    keys = [obj["Key"] for obj in listed.get("Contents") or []]
+    if key_a not in keys:
+        raise RuntimeError("GC ListObjectsV2 did not see operator A's seeded key.")
+    s3_gc.head_object(Bucket=gc_creds_a.bucket, Key=key_a)
+
+    isolated = all(
+        [
+            _assert_access_denied(
+                lambda: s3_gc.get_object(Bucket=gc_creds_a.bucket, Key=key_a),
+                "GC GetObject",
+            ),
+            _assert_access_denied(
+                lambda: s3_gc.put_object(Bucket=gc_creds_a.bucket, Key=key_a, Body=b"x"),
+                "GC PutObject",
+            ),
+            _assert_access_denied(
+                lambda: s3_gc.list_objects_v2(Bucket=gc_creds_a.bucket, Prefix=prefix_b),
+                "GC cross-operator ListObjectsV2",
+            ),
+            _assert_access_denied(
+                lambda: s3_gc.head_object(Bucket=gc_creds_a.bucket, Key=key_b),
+                "GC cross-operator HeadObject",
+            ),
+            _assert_access_denied(
+                lambda: s3_gc.delete_object(Bucket=gc_creds_a.bucket, Key=key_b),
+                "GC cross-operator DeleteObject",
+            ),
+        ]
+    )
+    # Positive GC delete on operator A's own prefix.
+    s3_gc.delete_object(Bucket=gc_creds_a.bucket, Key=key_a)
+    return isolated
 
 
 def _execute_qualification_checks(
@@ -132,23 +243,31 @@ def _execute_qualification_checks(
     issuer_client: UnixR2CredIssuerClient,
     worker_client: CreateOnlyWorkerClient,
 ) -> dict[str, object]:
-    payload = b"STORAGE-001.1 live disposable create-only qualification payload"
-    digest = hashlib.sha256(payload).hexdigest()
-    key_a = evidence_object_key(spec.deployment_id, spec.operator_a, digest)
-    key_b = evidence_object_key(spec.deployment_id, spec.operator_b, digest)
+    payload_a = b"STORAGE-001.1 live disposable qualification payload A"
+    payload_b = b"STORAGE-001.1 live disposable qualification payload B"
+    digest_a = hashlib.sha256(payload_a).hexdigest()
+    digest_b = hashlib.sha256(payload_b).hexdigest()
+    key_a = evidence_object_key(spec.deployment_id, spec.operator_a, digest_a)
+    key_b = evidence_object_key(spec.deployment_id, spec.operator_b, digest_b)
 
-    meta = proxy_client.put_blob(digest, content_length=len(payload), chunks=(payload,))
+    # Seed operator A via blob proxy and operator B via its authorized Worker token.
+    meta_a = proxy_client.put_blob(digest_a, content_length=len(payload_a), chunks=(payload_a,))
+    token_b = issuer_client.get_worker_write_token(spec.operator_b)
+    worker_client.put_create_only(
+        full_key=key_b, content_length=len(payload_b), chunks=(payload_b,), write_token=token_b
+    )
+
     duplicate_412 = False
     try:
-        proxy_client.put_blob(digest, content_length=5, chunks=(b"tampr",))
+        proxy_client.put_blob(digest_a, content_length=5, chunks=(b"tampr",))
     except BlobAlreadyExists:
         duplicate_412 = True
     if not duplicate_412:
         raise RuntimeError("Second create-only put did not return 412.")
 
-    head = proxy_client.head_blob(digest)
-    _, stream = proxy_client.get_blob_stream(digest, byte_range=ByteRange(0, 12))
-    if not head.exists or b"".join(stream) != payload[:13]:
+    head = proxy_client.head_blob(digest_a)
+    _, stream = proxy_client.get_blob_stream(digest_a, byte_range=ByteRange(0, 12))
+    if not head.exists or b"".join(stream) != payload_a[:13]:
         raise RuntimeError("Head or Range readback mismatch.")
 
     token_a = issuer_client.get_worker_write_token(spec.operator_a)
@@ -162,24 +281,9 @@ def _execute_qualification_checks(
     if not cross_op_denied:
         raise RuntimeError("Worker did not reject mismatched operator_id key.")
 
-    read_creds_a = issuer_client.get_proxy_read_credentials(spec.operator_a)
-    s3_read_a = _s3_client_for(read_creds_a)
-    proxy_isolated = all(
-        [
-            _assert_denied(
-                lambda: s3_read_a.put_object(Bucket=read_creds_a.bucket, Key=key_a, Body=b"x"),
-                "proxy PutObject",
-            ),
-            _assert_denied(
-                lambda: s3_read_a.delete_object(Bucket=read_creds_a.bucket, Key=key_a),
-                "proxy DeleteObject",
-            ),
-            _assert_denied(
-                lambda: s3_read_a.head_object(Bucket=read_creds_a.bucket, Key=key_b),
-                "proxy cross-operator HeadObject",
-            ),
-        ]
-    )
+    seeded = SeededObjects(key_a=key_a, key_b=key_b, payload_a=payload_a, payload_b=payload_b)
+    proxy_isolated = _verify_proxy_read_isolation(spec, issuer_client, seeded)
+    gc_isolated = _verify_gc_isolation(spec, issuer_client, key_a=key_a, key_b=key_b)
 
     dek = os.urandom(32)
     wrapped = proxy_client.kms_wrap(spec.operator_key_ref, dek, aad=b"storage-001.1")
@@ -187,24 +291,26 @@ def _execute_qualification_checks(
         raise RuntimeError("KMS wrap/unwrap round-trip mismatch.")
 
     return {
-        "create_only_201_etag": meta.etag,
+        "create_only_201_etag": meta_a.etag,
         "duplicate_412_no_overwrite": duplicate_412,
         "cross_operator_worker_403": cross_op_denied,
         "proxy_read_creds_isolated": proxy_isolated,
+        "gc_creds_isolated": gc_isolated,
         "kms_round_trip": True,
     }
 
 
-def _cleanup_disposable_prefix(
+def _cleanup_disposable_prefixes(
     issuer_client: UnixR2CredIssuerClient, spec: LiveQualificationSpec
 ) -> None:
-    ev_creds, _ = issuer_client.get_erasure_credentials(spec.operator_a)
-    s3_clean = _s3_client_for(ev_creds)
-    listed = s3_clean.list_objects_v2(
-        Bucket=ev_creds.bucket, Prefix=evidence_prefix(spec.deployment_id, spec.operator_a)
-    )
-    for obj in listed.get("Contents") or []:
-        s3_clean.delete_object(Bucket=ev_creds.bucket, Key=obj["Key"])
+    for operator_id in (spec.operator_a, spec.operator_b):
+        ev_creds, _ = issuer_client.get_erasure_credentials(operator_id)
+        s3_clean = _s3_client_for(ev_creds)
+        listed = s3_clean.list_objects_v2(
+            Bucket=ev_creds.bucket, Prefix=evidence_prefix(spec.deployment_id, operator_id)
+        )
+        for obj in listed.get("Contents") or []:
+            s3_clean.delete_object(Bucket=ev_creds.bucket, Key=obj["Key"])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -284,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
                     spec, proxy_client, issuer_client, worker_client
                 )
             finally:
-                _cleanup_disposable_prefix(issuer_client, spec)
+                _cleanup_disposable_prefixes(issuer_client, spec)
                 proxy_server.stop()
                 issuer_server.stop()
 

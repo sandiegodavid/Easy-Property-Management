@@ -240,7 +240,9 @@ WantedBy=multi-user.target
 def _r2_cred_issuer_unit(layout, python, runner, config):
     command = (
         python
-        + " -B -m app.modules.host_agent.infrastructure.r2_cred_issuer --inventory "
+        + " -B -m app.modules.host_agent.infrastructure.r2_cred_issuer --config "
+        + layout.r2_cred_issuer_config
+        + " --inventory "
         + layout.backup_proxy_projection
         + "/inventory.sqlite"
     )
@@ -284,7 +286,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 ProcSubset=pid
 ProtectProc=invisible
 ReadWritePaths={layout.r2_cred_issuer_runtime}
-ReadOnlyPaths={layout.backup_proxy_projection}
+ReadOnlyPaths={layout.backup_proxy_projection} {layout.r2_cred_issuer_config}
 InaccessiblePaths={layout.data}/workspace {layout.data}/control {layout.data}/scratch {layout.stops} -/run/docker.sock {path_parent(layout.tunnel_secret)} {layout.gateway_runtime} {layout.tunnel_runtime} {layout.proxy_runtime} -/run/credentials/epm-tunnel.service
 LimitNOFILE=512
 TasksMax=32
@@ -301,7 +303,9 @@ WantedBy=multi-user.target
 def _blob_proxy_unit(layout, python, runner, config):
     command = (
         python
-        + " -B -m app.modules.host_agent.infrastructure.blob_proxy --inventory "
+        + " -B -m app.modules.host_agent.infrastructure.blob_proxy --config "
+        + layout.blob_proxy_config
+        + " --inventory "
         + layout.backup_proxy_projection
         + "/inventory.sqlite --cred-issuer-socket "
         + layout.r2_cred_issuer_runtime
@@ -351,7 +355,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 ProcSubset=pid
 ProtectProc=invisible
 ReadWritePaths={layout.blob_proxy_runtime} {layout.blob_proxy_state} {layout.blob_proxy_metrics}
-ReadOnlyPaths={layout.backup_proxy_projection} {layout.r2_cred_issuer_runtime} {path_parent(layout.blob_proxy_policy)}
+ReadOnlyPaths={layout.backup_proxy_projection} {layout.r2_cred_issuer_runtime} {layout.blob_proxy_policy} {layout.blob_proxy_config}
 InaccessiblePaths={layout.data}/workspace {layout.data}/control {layout.data}/scratch {layout.stops} -/run/docker.sock {path_parent(layout.r2_cred_issuer_secret)} {path_parent(layout.tunnel_secret)} {layout.gateway_runtime} {layout.tunnel_runtime} {layout.proxy_runtime} -/run/credentials/epm-r2-cred-issuer.service -/run/credentials/epm-tunnel.service
 LimitNOFILE=1024
 TasksMax=64

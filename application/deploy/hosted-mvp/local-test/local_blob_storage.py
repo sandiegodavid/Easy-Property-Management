@@ -229,7 +229,8 @@ def start_local_blob_storage_harness(root: Path, config: HarnessConfig) -> Local
     issuer_sock = base / "r2-cred-issuer.sock"
     proxy_sock = base / "blob-proxy.sock"
 
-    def _verify_op(operator_id: str, _allow_retired: bool) -> None:
+    def _verify_op(operator_id: str, *, allow_retired: bool = False) -> None:
+        del allow_retired
         if operator_id not in config.assigned_operators:
             raise BlobProxyDenied("Operator is not assigned to this host.")
 

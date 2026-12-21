@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import json
 import os
+import shlex
+import socket
 import sqlite3
+import struct
 import sys
 import time
 from pathlib import Path
@@ -38,7 +43,13 @@ from app.modules.host_agent.infrastructure.blob_metrics import (
 from app.modules.host_agent.infrastructure.blob_proxy import (
     BlobCallerPrincipal,
     BlobPeerResolver,
+    BlobProxyDependencies,
+    BlobProxyHandler,
+    build_cli_parser as build_proxy_cli_parser,
+    handle_blob_proxy_connection,
+    resolve_cli_settings as resolve_proxy_cli_settings,
 )
+from app.modules.host_agent.infrastructure.blob_metrics import BlobRateLimiter
 from app.modules.host_agent.infrastructure.blob_reservations import (
     BlobReservationStore,
     LeaseTarget,
@@ -49,13 +60,18 @@ from app.modules.host_agent.infrastructure.blob_transport import (
 )
 from app.modules.host_agent.infrastructure.host_services import service_unit
 from app.modules.host_agent.infrastructure.r2_cred_issuer import (
+    CloudflareR2TempCredentialProvider,
     InventoryOperatorVerifier,
     IssuerDependencies,
     IssuerUidAllowlist,
     LocalR2TempCredentialProvider,
+    ParentR2Config,
     R2CredIssuerHandler,
     R2CredIssuerServer,
+    TempCredRequest,
     UnixR2CredIssuerClient,
+    build_cli_parser as build_issuer_cli_parser,
+    resolve_cli_settings as resolve_issuer_cli_settings,
 )
 from app.platform.config import application_root
 from app.platform.hosted_schema import initialize_store
@@ -101,7 +117,8 @@ def test_cred_issuer_role_isolation_renewal_and_fail_closed_expiry(tmp_path):
     priv_key, _ = generate_worker_signing_keypair()
     provider = LocalR2TempCredentialProvider(clock=lambda: now[0])
 
-    def _verify(op_id: str, _allow_retired: bool) -> None:
+    def _verify(op_id: str, *, allow_retired: bool = False) -> None:
+        del allow_retired
         if op_id != op_a:
             raise BlobProxyDenied("Not assigned.")
 
@@ -445,3 +462,330 @@ def test_inventory_peer_resolver_and_systemd_unit_isolation(tmp_path):
     assert "LoadCredential=" not in proxy_unit
     assert "-/run/credentials/epm-r2-cred-issuer.service" in proxy_unit
     assert "Requires=epm-r2-cred-issuer.service" in proxy_unit
+
+    # Finding #1: Verify each rendered ExecStart parses cleanly against its actual CLI parser
+    # and resolves all required deployment/service settings from its config file.
+    issuer_exec = next(
+        line.removeprefix("ExecStart=")
+        for line in issuer_unit.splitlines()
+        if line.startswith("ExecStart=")
+    )
+    issuer_argv = shlex.split(issuer_exec)[4:]  # drop `<python> -B -m <module>`
+    issuer_args = build_issuer_cli_parser().parse_args(issuer_argv)
+    issuer_cfg = tmp_path / "r2-cred-issuer.json"
+    issuer_cfg.write_text(
+        json.dumps(
+            {
+                "deployment_id": deployment_id,
+                "blob_proxy_uid": 1001,
+                "evidence_gc_uid": 1002,
+                "parent_r2_file": str(tmp_path / "r2-parent.json"),
+                "worker_key_file": str(tmp_path / "worker.key"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    issuer_args.config = issuer_cfg
+    resolved_issuer = resolve_issuer_cli_settings(issuer_args)
+    assert resolved_issuer["deployment_id"] == deployment_id
+    assert resolved_issuer["blob_proxy_uid"] == 1001
+
+    proxy_exec = next(
+        line.removeprefix("ExecStart=")
+        for line in proxy_unit.splitlines()
+        if line.startswith("ExecStart=")
+    )
+    proxy_argv = shlex.split(proxy_exec)[4:]
+    proxy_args = build_proxy_cli_parser().parse_args(proxy_argv)
+    proxy_cfg = tmp_path / "blob-proxy.json"
+    proxy_cfg.write_text(
+        json.dumps(
+            {
+                "deployment_id": deployment_id,
+                "operator_key_refs": [OPERATOR_KEY_REF],
+                "worker_url": "https://evidence.example.invalid",
+                "cred_issuer_uid": 1000,
+            }
+        ),
+        encoding="utf-8",
+    )
+    proxy_args.config = proxy_cfg
+    resolved_proxy = resolve_proxy_cli_settings(proxy_args)
+    assert resolved_proxy["deployment_id"] == deployment_id
+    assert resolved_proxy["cred_issuer_uid"] == 1000
+    assert OPERATOR_KEY_REF in resolved_proxy["operator_key_refs"]
+
+
+def test_real_inventory_verifier_dispatch_and_retired_operator(tmp_path):
+    """Finding #4: Exercise all 4 issuer roles with real InventoryOperatorVerifier + retirement."""
+    deployment_id = str(uuid4())
+    active_op, active_ws = str(uuid4()), str(uuid4())
+    retired_op, retired_ws = str(uuid4()), str(uuid4())
+    inv_path = (tmp_path / "inventory.sqlite").resolve()
+    _seed_inventory(
+        inv_path,
+        deployment_id=deployment_id,
+        operator_id=active_op,
+        workspace_id=active_ws,
+        host_uid=20001,
+    )
+    now_ms = int(time.time() * 1000)
+    with sqlite3.connect(inv_path) as conn:
+        conn.execute(
+            "INSERT INTO operator_principals "
+            "(operator_id, workspace_id, host_uid, host_gid, assigned_at, retired_at, revision) "
+            "VALUES (?, ?, ?, ?, ?, ?, 1)",
+            (retired_op, retired_ws, 20002, os.getgid() + 1000, now_ms, now_ms),
+        )
+        conn.commit()
+
+    priv_key, _ = generate_worker_signing_keypair()
+    verifier = InventoryOperatorVerifier(
+        inv_path, expected_deployment_id=deployment_id, application_directory=application_root()
+    )
+    handler = R2CredIssuerHandler(
+        IssuerDependencies(
+            deployment_id=deployment_id,
+            evidence_bucket="epm-evidence",
+            backup_bucket="epm-backups",
+            allowlist=IssuerUidAllowlist(
+                blob_proxy_uid=1001, evidence_gc_uid=1002, erasure_runner_uid=1003
+            ),
+            inventory_verifier=verifier.verify_operator_assigned,
+            r2_provider=LocalR2TempCredentialProvider(),
+            worker_signing_key=priv_key,
+        )
+    )
+    # Active operator succeeds across all 4 roles.
+    assert handler.dispatch(
+        1001, {"version": 1, "op": "issue_proxy_read_creds", "operator_id": active_op}
+    )["ok"]
+    assert handler.dispatch(
+        1001, {"version": 1, "op": "issue_worker_write_token", "operator_id": active_op}
+    )["ok"]
+    assert handler.dispatch(1002, {"version": 1, "op": "issue_gc_creds", "operator_id": active_op})[
+        "ok"
+    ]
+    assert handler.dispatch(
+        1003, {"version": 1, "op": "issue_erasure_creds", "operator_id": active_op}
+    )["ok"]
+
+    # Retired operator denied for proxy/worker/GC, allowed for erasure.
+    for uid, op in (
+        (1001, "issue_proxy_read_creds"),
+        (1001, "issue_worker_write_token"),
+        (1002, "issue_gc_creds"),
+    ):
+        with pytest.raises(BlobProxyDenied):
+            handler.dispatch(uid, {"version": 1, "op": op, "operator_id": retired_op})
+    assert handler.dispatch(
+        1003, {"version": 1, "op": "issue_erasure_creds", "operator_id": retired_op}
+    )["ok"]
+
+
+def test_cloudflare_r2_local_signing_actions_jwt_and_secret_derivation():
+    """Finding #5: Verify locally signed HS256 JWT enforces explicit actions array (no scope)."""
+    account_id = "a" * 32
+    cfg = ParentR2Config(
+        account_id=account_id,
+        endpoint_url=f"https://{account_id}.r2.cloudflarestorage.com",
+        evidence_bucket="epm-evidence",
+        backup_bucket="epm-backups",
+        parent_access_key_id="parent-akid",
+        parent_secret_access_key="parent-secret-key-material",
+    )
+    provider = CloudflareR2TempCredentialProvider(cfg, clock=lambda: 1_700_000_000.0)
+    prefix = evidence_prefix(str(uuid4()), str(uuid4()))
+
+    for actions in (PROXY_READ_ACTIONS, GC_ACTIONS):
+        creds = provider.mint(
+            TempCredRequest(bucket="epm-evidence", prefix=prefix, actions=actions, ttl_seconds=900)
+        )
+        assert creds.access_key_id == "parent-akid"
+        decoded_session = base64.b64decode(creds.session_token).decode("utf-8")
+        assert decoded_session.startswith("jwt/")
+        jwt_str = decoded_session.removeprefix("jwt/")
+        assert creds.secret_access_key == hashlib.sha256(jwt_str.encode("utf-8")).hexdigest()
+
+        hdr_b64, pay_b64, sig_b64 = jwt_str.split(".")
+        expected_sig = hmac.new(
+            cfg.parent_secret_access_key.encode("utf-8"),
+            f"{hdr_b64}.{pay_b64}".encode("ascii"),
+            hashlib.sha256,
+        ).digest()
+
+        def _pad(s: str) -> str:
+            return s + "=" * (-len(s) % 4)
+
+        assert base64.urlsafe_b64decode(_pad(sig_b64)) == expected_sig
+        hdr = json.loads(base64.urlsafe_b64decode(_pad(hdr_b64)).decode("utf-8"))
+        claims = json.loads(base64.urlsafe_b64decode(_pad(pay_b64)).decode("utf-8"))
+        assert hdr == {"alg": "HS256", "typ": "JWT"}
+        assert "scope" not in claims
+        assert tuple(claims["actions"]) == actions
+        assert claims["paths"] == {"prefixPaths": [prefix], "objectPaths": []}
+        assert claims["bucket"] == "epm-evidence"
+        assert claims["iss"] == "parent-akid"
+        assert claims["sub"] == account_id
+        assert claims["aud"] == f"{account_id}.r2.cloudflarestorage.com"
+        assert claims["iat"] == 1_700_000_000 and claims["exp"] == 1_700_000_900
+
+
+def test_proxy_releases_slots_on_metrics_failure_and_header_disconnect(tmp_path):
+    """Finding #3: Metrics DB errors and pre-chunk disconnects must never leak concurrency slots."""
+    deployment_id, op_a, ws_a = str(uuid4()), str(uuid4()), str(uuid4())
+    uid = os.getuid()
+    principal = BlobCallerPrincipal(
+        uid=uid,
+        deployment_id=deployment_id,
+        operator_id=op_a,
+        workspace_id=ws_a,
+        namespace_prefix=evidence_prefix(deployment_id, op_a),
+        allowed_key_refs=frozenset({OPERATOR_KEY_REF}),
+    )
+
+    class FailingMetrics:
+        def record_heartbeat(self, _emitter_id: str) -> None:
+            raise sqlite3.OperationalError("database is locked")
+
+        def record_transfer(self, **_kwargs) -> None:
+            raise sqlite3.OperationalError("database is full")
+
+    from local_blob_storage import InMemoryKms
+    from app.modules.host_agent.infrastructure.blob_transport import LocalFilesystemReadTransport
+
+    cred_provider = LocalR2TempCredentialProvider()
+    read_store = LocalFilesystemReadTransport(tmp_path / "r2", cred_provider=cred_provider)
+    payload = b"hello-concurrency"
+    digest = hashlib.sha256(payload).hexdigest()
+    read_store.write_create_only_direct(
+        "epm-evidence", evidence_object_key(deployment_id, op_a, digest), payload
+    )
+
+    class DirectIssuer:
+        def get_proxy_read_credentials(self, operator_id: str):
+            return cred_provider.mint(
+                TempCredRequest(
+                    bucket="epm-evidence",
+                    prefix=evidence_prefix(deployment_id, operator_id),
+                    actions=PROXY_READ_ACTIONS,
+                )
+            )
+
+        def get_worker_write_token(self, operator_id: str):
+            priv, _ = generate_worker_signing_keypair()
+            from app.modules.host_agent.infrastructure.blob_contracts import sign_worker_write_token
+
+            return sign_worker_write_token(
+                priv, deployment_id=deployment_id, operator_id=operator_id
+            )
+
+    class DirectWriter:
+        def put_create_only(self, *, full_key, content_length, chunks, write_token):
+            del write_token
+            data = b"".join(chunks)
+            from app.modules.host_agent.infrastructure.blob_contracts import BlobObjectMetadata
+
+            return BlobObjectMetadata(exists=True, key=full_key, etag="e1", size=len(data))
+
+    rate_limiter = BlobRateLimiter(
+        ReloadablePolicyLoader(default_policy=BlobProxyPolicy(max_concurrent_transfers=1))
+    )
+    handler = BlobProxyHandler(
+        BlobProxyDependencies(
+            peer_resolver=lambda _uid: principal,
+            cred_issuer=DirectIssuer(),
+            write_transport=DirectWriter(),
+            read_transport=read_store,
+            kms=InMemoryKms(),
+            reservations=BlobReservationStore(tmp_path / "res.sqlite"),
+            metrics=FailingMetrics(),  # type: ignore[arg-type]
+            rate_limiter=rate_limiter,
+        )
+    )
+
+    # 1. Repeated uploads with failing metrics DB never leak the single concurrency slot.
+    for _ in range(3):
+        handler.dispatch(
+            uid,
+            {"version": 1, "op": "put_blob", "content_sha256": digest, "body_len": 3},
+            iter((b"abc",)),
+        )
+
+    # 2. Repeated downloads with failing metrics DB never leak the single concurrency slot.
+    for _ in range(3):
+        resp = handler.dispatch(
+            uid, {"version": 1, "op": "get_blob", "content_sha256": digest, "body_len": 0}, iter(())
+        )
+        assert b"".join(resp.chunks or ()) == payload
+
+    # 3. Disconnect during response header (generator never started) still releases slot via on_close.
+    req_header = json.dumps(
+        {"version": 1, "op": "get_blob", "content_sha256": digest, "body_len": 0}
+    ).encode("utf-8")
+    wire_req = struct.pack("!I", len(req_header)) + req_header
+
+    class DisconnectingSocket:
+        family = socket.AF_UNIX
+
+        def __init__(self, data: bytes):
+            self._buf = data
+
+        def settimeout(self, _t: float) -> None:
+            return
+
+        def recv(self, n: int) -> bytes:
+            out, self._buf = self._buf[:n], self._buf[n:]
+            return out
+
+        def sendall(self, _data: bytes) -> None:
+            raise BrokenPipeError("client disconnected before response header")
+
+    # Monkeypatch peer_uid inside blob_proxy for the synthetic socket.
+    import app.modules.host_agent.infrastructure.blob_proxy as bp_mod
+
+    orig_peer_uid = bp_mod.peer_uid
+    bp_mod.peer_uid = lambda _conn: uid
+    try:
+        for _ in range(3):
+            handle_blob_proxy_connection(DisconnectingSocket(wire_req), handler)  # type: ignore[arg-type]
+    finally:
+        bp_mod.peer_uid = orig_peer_uid
+
+    # Concurrency slot is still 100% free!
+    resp = handler.dispatch(
+        uid, {"version": 1, "op": "get_blob", "content_sha256": digest, "body_len": 0}, iter(())
+    )
+    assert b"".join(resp.chunks or ()) == payload
+
+
+def test_live_qualification_assert_access_denied_rejects_404_and_timeouts():
+    """Finding #2: _assert_access_denied must accept only 403/AccessDenied, failing on 404/timeout."""
+    gcp_dir = application_root() / "deploy" / "hosted-mvp" / "gcp"
+    if str(gcp_dir) not in sys.path:
+        sys.path.insert(0, str(gcp_dir))
+    from qualify_storage_001_1_live import _assert_access_denied
+
+    class FakeClientError(Exception):
+        def __init__(self, status: int, code: str):
+            super().__init__(code)
+            self.response = {
+                "Error": {"Code": code},
+                "ResponseMetadata": {"HTTPStatusCode": status},
+            }
+
+    assert _assert_access_denied(
+        lambda: (_ for _ in ()).throw(FakeClientError(403, "AccessDenied")), "403"
+    )
+    with pytest.raises(RuntimeError):
+        _assert_access_denied(
+            lambda: (_ for _ in ()).throw(FakeClientError(404, "NoSuchKey")), "404"
+        )
+    with pytest.raises(RuntimeError):
+        _assert_access_denied(lambda: (_ for _ in ()).throw(TimeoutError("timed out")), "timeout")
+    with pytest.raises(RuntimeError):
+        _assert_access_denied(
+            lambda: (_ for _ in ()).throw(FakeClientError(500, "InternalError")), "500"
+        )
+    with pytest.raises(RuntimeError):
+        _assert_access_denied(lambda: None, "unexpected success")
