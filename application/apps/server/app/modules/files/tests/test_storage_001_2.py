@@ -54,6 +54,7 @@ from app.modules.files.infrastructure.schema_validation import (
 )
 from app.modules.files.infrastructure.sqlite_repository import SQLiteFileUnitOfWork
 from app.modules.files.infrastructure.upload_scratch import (
+    StagedUploadSource,
     UploadScratchPool,
     UploadScratchPoolExhausted,
     stage_single_copy,
@@ -873,3 +874,75 @@ def test_gated_bootstrap_composition_direct_add_batch_fence_and_mode_limits(tmp_
             assert over_err.value.status == 413
 
     asyncio.run(_check_streaming_body())
+
+
+def test_operator_entry_r2_opt_in_and_zero_second_copy_staged_upload_source(tmp_path):
+    """Findings #6 & #7: operator_entry R2 opt-in helper + zero-second-copy StagedUploadSource."""
+    from types import SimpleNamespace
+    from app.modules.hosted_access.infrastructure.operator_entry import _r2_evidence_config
+
+    dep_id, op_id, ws_id = str(uuid4()), str(uuid4()), str(uuid4())
+    binding = SimpleNamespace(
+        scope=SimpleNamespace(deployment_id=dep_id, operator_id=op_id, workspace_id=ws_id)
+    )
+    rec_db = (tmp_path / "recovery.sqlite").resolve()
+    initialize_store(HostedStore.RECOVERY, rec_db, application_directory=application_root())
+    sock_path = (tmp_path / "blob-proxy.sock").resolve()
+
+    # Default local mode stays off.
+    local_cfg = SimpleNamespace(
+        evidence_storage_provider="local",
+        recovery_database=rec_db,
+        evidence_kms_key_ref=None,
+        container_instance_id=None,
+        blob_proxy_socket=None,
+        blob_proxy_uid=None,
+    )
+    assert _r2_evidence_config(local_cfg, binding) is None  # type: ignore[arg-type]
+
+    # Opt-in R2 mode builds a valid HostedR2EvidenceConfig that boots R2ProxyContentStore.
+    r2_cfg = SimpleNamespace(
+        evidence_storage_provider="r2",
+        recovery_database=rec_db,
+        evidence_kms_key_ref="projects/epm/locations/us-west1/keyRings/epm/cryptoKeys/op-kek",
+        container_instance_id="ctr-live-1",
+        blob_proxy_socket=sock_path,
+        blob_proxy_uid=1001,
+    )
+    built = _r2_evidence_config(r2_cfg, binding)  # type: ignore[arg-type]
+    assert built is not None and built.enabled is True
+    primary, additional = build_content_stores(tmp_path / "files", built)
+    assert primary.storage_provider == "r2" and "local" in additional
+
+    # Invalid enabled R2 config (missing socket) stops startup fail-closed.
+    bad_r2_cfg = SimpleNamespace(
+        evidence_storage_provider="r2",
+        recovery_database=rec_db,
+        evidence_kms_key_ref="projects/epm/locations/us-west1/keyRings/epm/cryptoKeys/op-kek",
+        container_instance_id="ctr-live-1",
+        blob_proxy_socket=None,
+        blob_proxy_uid=None,
+    )
+    with pytest.raises(HostedConfigurationError):
+        build_content_stores(tmp_path / "files", _r2_evidence_config(bad_r2_cfg, binding))  # type: ignore[arg-type]
+
+    # Finding #7: StagedUploadSource wraps a rolled SpooledTemporaryFile (>1 MiB) with ZERO second copy.
+    tmp_dir = Path(tempfile.gettempdir())
+    payload = b"%PDF-1.7\n" + (b"X" * (1_200_000))
+    spool = tempfile.SpooledTemporaryFile(max_size=1024 * 1024)
+    spool.write(payload)
+    assert spool._rolled is True
+    before_files = set(tmp_dir.iterdir())
+    fake_upload = SimpleNamespace(file=spool)
+    staged = StagedUploadSource.from_upload_file(fake_upload, max_bytes=2_000_000)
+    try:
+        assert set(tmp_dir.iterdir()) == before_files  # zero extra temp files created!
+        assert staged.stat().st_size == len(payload)
+        assert staged.content_sha256 == hashlib.sha256(payload).hexdigest()
+        verified = verify_upload_file(
+            staged, original_name="big.pdf", declared_media_type="application/pdf"
+        )
+        assert verified.category == "document" and verified.size_bytes == len(payload)
+    finally:
+        staged.close()
+    assert spool.closed is True

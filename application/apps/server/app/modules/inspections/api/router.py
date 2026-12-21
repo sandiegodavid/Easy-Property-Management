@@ -721,14 +721,14 @@ def _register_evidence(router, service, ready):
         max_bytes = getattr(files_svc, "max_upload_bytes", LOCAL_MAX_FILE_BYTES)
         pool = getattr(files_svc, "upload_scratch_pool", None)
         declared_size = getattr(file, "size", None) or 0
-        staged_path = None
+        staged_source = None
         try:
             with pool.reserve(declared_size) if pool is not None else nullcontext():
-                staged_path, _, _ = stage_upload_file_single_copy(file, max_bytes=max_bytes)
+                staged_source, _, _ = stage_upload_file_single_copy(file, max_bytes=max_bytes)
                 return _invoke(
                     lambda: service.attach_evidence(
                         str(observation_id),
-                        staged_path,
+                        staged_source,
                         file.filename or "evidence",
                         file.content_type or "application/octet-stream",
                         purpose,
@@ -752,8 +752,8 @@ def _register_evidence(router, service, ready):
                 507, "evidence_staging_failed", "Unable to stage evidence."
             ) from error
         finally:
-            if staged_path is not None:
-                staged_path.unlink(missing_ok=True)
+            if staged_source is not None:
+                staged_source.close()
 
 
 def _register_finalization(router, service, ready):

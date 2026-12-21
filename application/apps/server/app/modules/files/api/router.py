@@ -167,12 +167,12 @@ def _register_upload(router, service, require_ready):
         max_bytes = getattr(service, "max_upload_bytes", LOCAL_MAX_FILE_BYTES)
         pool = getattr(service, "upload_scratch_pool", None)
         declared_size = getattr(file, "size", None) or 0
-        staged_path: Path | None = None
+        staged_source = None
         try:
             with pool.reserve(declared_size) if pool is not None else nullcontext():
-                staged_path, _, _ = stage_upload_file_single_copy(file, max_bytes=max_bytes)
+                staged_source, _, _ = stage_upload_file_single_copy(file, max_bytes=max_bytes)
                 result = service.upload(
-                    staged_path,
+                    staged_source,
                     file.filename or "attachment",
                     file.content_type,
                     entity_type=entity_type,
@@ -187,8 +187,8 @@ def _register_upload(router, service, require_ready):
                 status_code=507, detail=f"Unable to stage upload: {error}"
             ) from error
         finally:
-            if staged_path:
-                staged_path.unlink(missing_ok=True)
+            if staged_source is not None:
+                staged_source.close()
         return result
 
 

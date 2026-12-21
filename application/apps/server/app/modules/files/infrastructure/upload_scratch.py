@@ -138,18 +138,77 @@ def stage_single_copy(
         raise
 
 
+class _NonClosingBinaryView:
+    """Seek-to-0 non-closing context manager view over an UploadFile spool."""
+
+    def __init__(self, file_obj) -> None:
+        self._file = file_obj
+
+    def __enter__(self):
+        self._file.seek(0)
+        return self._file
+
+    def __exit__(self, *_exc) -> None:
+        return None
+
+
+@dataclass(frozen=True)
+class _StagedStat:
+    st_size: int
+
+
+class StagedUploadSource:
+    """Zero-copy seekable source adapter over FastAPI's UploadFile spool.
+
+    Avoids copying large multipart payloads into a second temporary file on disk:
+    the single UploadFile spool is hashed and size-checked in place, then reused
+    for verification and publication before being closed on exit.
+    """
+
+    def __init__(self, file_obj, *, size_bytes: int, content_sha256: str) -> None:
+        self._file = file_obj
+        self.size_bytes = size_bytes
+        self.content_sha256 = content_sha256
+
+    @classmethod
+    def from_upload_file(cls, upload_file, *, max_bytes: int) -> StagedUploadSource:
+        file_obj = upload_file.file
+        file_obj.seek(0)
+        digest = hashlib.sha256()
+        size = 0
+        while chunk := file_obj.read(256 * 1024):
+            size += len(chunk)
+            if size > max_bytes:
+                raise FileError(
+                    f"File exceeds the {max_bytes // 1_000_000} MB upload limit.",
+                    "file_too_large",
+                )
+            digest.update(chunk)
+        file_obj.seek(0)
+        return cls(file_obj, size_bytes=size, content_sha256=digest.hexdigest())
+
+    def open(self, mode: str = "rb") -> _NonClosingBinaryView:
+        if mode != "rb":
+            raise ValueError("StagedUploadSource only supports binary read mode.")
+        return _NonClosingBinaryView(self._file)
+
+    def stat(self) -> _StagedStat:
+        return _StagedStat(st_size=self.size_bytes)
+
+    def close(self) -> None:
+        try:
+            self._file.close()
+        except OSError:
+            pass
+
+
 def stage_upload_file_single_copy(
     upload_file,
     *,
     max_bytes: int,
     scratch_dir: Path | None = None,
-) -> tuple[Path, str, int]:
-    """Stage a FastAPI UploadFile into one scratch file and immediately release its spool."""
-    staged_path, digest_hex, size = stage_single_copy(
-        upload_file.file, max_bytes=max_bytes, scratch_dir=scratch_dir
-    )
-    try:
-        upload_file.file.close()
-    except OSError:
-        pass
-    return staged_path, digest_hex, size
+) -> tuple[StagedUploadSource, str, int]:
+    """Validate and expose FastAPI's UploadFile spool in place with zero second disk copy."""
+    del scratch_dir
+    staged = StagedUploadSource.from_upload_file(upload_file, max_bytes=max_bytes)
+    return staged, staged.content_sha256, staged.size_bytes

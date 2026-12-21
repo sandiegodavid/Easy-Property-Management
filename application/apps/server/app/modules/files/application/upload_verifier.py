@@ -316,7 +316,7 @@ def _verify_ooxml_zip(source: Path, ext: str) -> str:
     if required_prefix is None:
         raise FileError("Raw ZIP archives are not allowed.", "file_type_mismatch")
     try:
-        with zipfile.ZipFile(source, "r") as archive:
+        with source.open("rb") as handle, zipfile.ZipFile(handle, "r") as archive:
             infos = archive.infolist()
     except zipfile.BadZipFile as error:
         raise FileError("Invalid OOXML archive.", "file_type_mismatch") from error

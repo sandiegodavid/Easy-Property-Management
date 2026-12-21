@@ -18,6 +18,7 @@ from sqlalchemy import Engine, text
 from starlette.responses import Response
 
 from app.bootstrap.api import create_app
+from app.bootstrap.r2_evidence import HostedR2EvidenceConfig
 from app.hosted_candidates.runtime import inspect
 from app.modules.host_agent.infrastructure.backup_proxy import UnixBackupProxyClient
 from app.modules.hosted_access.api.managed_business import ManagedBusinessInputs
@@ -112,6 +113,11 @@ class OperatorDeployment(Contract):
     release_ref: Reference = "rel-hosted-mvp"
     business_schema_revision: Reference = "20260401_0001"
     access_schema_revision: Reference = "access_0001_initial"
+    evidence_storage_provider: Literal["local", "r2"] = "local"
+    blob_proxy_socket: Path | None = None
+    blob_proxy_uid: Uid | None = None
+    evidence_kms_key_ref: str | None = None
+    container_instance_id: Reference | None = None
 
     def check_private_network(self):
         if any(
@@ -119,6 +125,26 @@ class OperatorDeployment(Contract):
             for address in (self.gateway_address, self.listen_address)
         ):
             raise ValueError("Use the protected private peers.")
+
+
+def _r2_evidence_config(
+    configuration: OperatorDeployment, binding: IdentityBinding
+) -> HostedR2EvidenceConfig | None:
+    if configuration.evidence_storage_provider != "r2":
+        return None
+    return HostedR2EvidenceConfig(
+        enabled=True,
+        deployment_id=binding.scope.deployment_id,
+        operator_id=binding.scope.operator_id,
+        workspace_id=binding.scope.workspace_id,
+        recovery_db_path=configuration.recovery_database,
+        kms_key_ref=configuration.evidence_kms_key_ref,
+        owner_container_instance_id=(
+            configuration.container_instance_id or f"op-{binding.scope.operator_id}"
+        ),
+        blob_proxy_socket=configuration.blob_proxy_socket,
+        expected_proxy_uid=configuration.blob_proxy_uid,
+    )
 
 
 class TrustedSourceHTTP:
@@ -467,6 +493,7 @@ def candidate(configuration):
                                 ),
                                 writer_lock=HostedWriterLock(configuration.writer_lock),
                                 usage_reader=usage_store.read_usage,
+                                r2_evidence_config=_r2_evidence_config(configuration, binding),
                                 protection_reader=(
                                     recovery_service.protection_section
                                     if recovery_service is not None

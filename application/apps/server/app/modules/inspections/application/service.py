@@ -1170,6 +1170,24 @@ class InspectionService:
         original_name, media_type, content_hash, size = _evidence_content(
             source, original_name, media_type, max_bytes=self.files.max_upload_bytes
         )
+        command_payload = {
+            "original_name": original_name,
+            "media_type": media_type,
+            "purpose": purpose,
+            "content_sha256": content_hash,
+            "size_bytes": size,
+        }
+        prior = self.unit_of_work.command_lookup(idempotency_key=idempotency_key)
+        if prior is not None:
+            return prior.replay(
+                "evidence.attach",
+                {
+                    "targetKind": "observation",
+                    "targetId": observation_id,
+                    "expectedRevision": expected_revision,
+                    "payload": command_payload,
+                },
+            )
         # Validate and publish outside SQLite's writer lock (STORAGE-001 Decision 5 & 10.2).
         self.files.validate_upload_content(source, original_name, media_type)
         prepared_content = self.files.content_store.store(source)
