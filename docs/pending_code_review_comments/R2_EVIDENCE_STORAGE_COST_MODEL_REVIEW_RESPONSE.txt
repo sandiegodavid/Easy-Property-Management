@@ -119,3 +119,18 @@ Addresses the 3 remaining still-open findings: #9, #10, #11
           * Pilot 0 / Typical: `250 × 2.0 + 50.5 × 0.055 = 502.7775` ops/op -> `5,028` (10 ops) and `50,278` (100 ops).
           * Heavy Media: `1,000 × 2.0 + 205 × 0.055 = 2,011.275` ops/op -> `201,128` (100 ops).
         - Recomputed exact Class A totals from unrounded per-operator expressions (`204.8625` -> `2,049` / `20,486`; `399.375` -> `39,938`).
+
+
+================================================================================
+Re-Review Pass 4 Response (2026-12-21, after b63960ea)
+Addresses the single remaining open finding: #9
+(Findings #1–#8 and #10–#13 confirmed resolved.)
+================================================================================
+
+9. [P2] The rolling window includes up to 59 minutes of expired traffic at minute-level evaluations. -> ADDRESSED
+   - Updated docs/hosting/design/mvp/r2-evidence-storage.md:
+     * Decision 6.3 (lines 370–384): Replaced `[current_hour_start - 720h, current_hour_start) + current_partial_hour` with an exact live 720-hour sliding window `(now_utc - 720h, now_utc]` (displaying exact cutoff bounds on Admin diagnostics) built from three disjoint slices totaling strictly 720h 00m 00s at every instant:
+       1. Interior 719 completed hourly rollups `[current_hour_start - 719h, current_hour_start)`;
+       2. Unexpired tail of the expiring oldest hour `(now_utc - 720h, current_hour_start - 719h)` queried from timestamped transfer deltas (retained 31 days / 744h before compaction/pruning);
+       3. In-progress current partial hour `[current_hour_start, now_utc]` queried from timestamped deltas.
+     * Section 6 Validation Matrix (line 532): Added the exact `12:45 UTC` minute-level live evaluation test verifying that a `20 GiB` transfer at `12:10 UTC` 30 days ago + `235 GiB` inside `(now_utc - 720h, now_utc]` (including today's `12:00–12:45` partial hour) evaluates strictly to `235 GiB` with zero false `255 GiB` warning.
