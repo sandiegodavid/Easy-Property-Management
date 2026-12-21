@@ -1,0 +1,20 @@
+Commit 5ded536a | 2026-12-21
+All line references are to docs/hosting/design/mvp/r2-evidence-storage.md.
+
+Standards
+
+1. [P2] Account budget alerts — Include separately billed services.
+Lines 388–393, 531, 550–552.
+A Google Cloud budget cannot account for separately billed Cloudflare services. With $280 in Google charges plus $19.68 R2 and $5 Workers, the growth cohort exceeds $300 while the native budget remains below 100%. Reserve the non-Google spend when setting Google thresholds or evaluate a combined amount for the Admin badge and alert. Configure gross spend before credits. Test the $304.68 case.
+https://docs.cloud.google.com/billing/docs/how-to/budgets
+
+2. [P3] Worker usage — Correct the summary percentage.
+Lines 552, 587–588.
+102,200 CPU-ms divided by 30 million is 0.341%, above the stated 0.3% ceiling. Report request and CPU percentages separately or use a common bound of 0.35%.
+
+Spec
+
+3. [P1] Create-only writes — Translate a failed conditional put into HTTP 412.
+Lines 120–122, 190–192, 441.
+The native Worker R2 binding resolves put() with null when the condition fails. It does not return an HTTP 412 response. If the Worker treats promise fulfillment as success, the losing upload can commit a pointer to an existing object without verifying it. Require an explicit null-to-412 mapping, return success only for an R2Object and handle provider exceptions separately. Test an existing invalid object and verify that the proxy receives 412, verification fails and no metadata commits.
+https://developers.cloudflare.com/r2/api/workers/workers-api-reference/
