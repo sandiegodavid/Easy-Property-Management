@@ -998,16 +998,22 @@ class CandidateRuntime:
                 .one()
             )
             a = Assignment.from_registry(record, cfg.domain)
+        recovered = None
         if not self._source(a, row.rev):
-            protection.backup(cfg, a, now_ms)
+            if getattr(cfg, "data_root", None):
+                with protection.operator_service(cfg, a, now_ms) as svc:
+                    recovered = protection.operator_point(svc, a, False) if svc else None
+            if not recovered:
+                recovered = protection.backup(cfg, a, now_ms)
             with engine.connect() as db:
                 current = latest(db, row.operation_id, cfg.deployment())
                 if not _pending(current, now_ms()) or current.invitation != row.invitation:
                     raise Retryable()
             self._launch(a)
         self._observe_verify(a, True, row.rev)
-        with protection.operator_service(cfg, a, now_ms) as svc:
-            recovered = protection.operator_point(svc, a, False) if svc else None
+        if not recovered:
+            with protection.operator_service(cfg, a, now_ms) as svc:
+                recovered = protection.operator_point(svc, a, False) if svc else None
         if not recovered:
             recovered = protection.backup(cfg, a, now_ms)
         with engine.connect() as db:
