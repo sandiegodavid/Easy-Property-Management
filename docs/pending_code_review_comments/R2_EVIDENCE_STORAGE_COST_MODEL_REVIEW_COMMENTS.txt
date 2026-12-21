@@ -1,13 +1,10 @@
-STORAGE-001 cost model and monitoring re-review | 2026-12-21 | b63960ea
+STORAGE-001 cost model and monitoring re-review | 2026-12-21 | f863bfe0
 References are to docs/hosting/design/mvp/r2-evidence-storage.md.
-Scope covers findings 9–11. Design and arithmetic review only.
+Scope covers finding 9. Design review only. All 13 findings are resolved.
 
-Decision 6.3 — Rolling telemetry
+Resolved in f863bfe0 — 2026-12-21
 
-9. [P2] still open — The rolling window includes up to 59 minutes of expired traffic at minute-level evaluations.
-Lines 372–374, 379–381, 527.
-Crash-gap handling and exact-hour boundaries are addressed. Between boundaries, adding the current partial hour to 720 complete hours extends the window. At 12:45 UTC it still includes traffic from 12:00–12:45 thirty days ago. A 20 GiB transfer at 12:10 that day plus 235 GiB inside the actual window produces a false 255 GiB warning.
-Use only the last 720 completed buckets for hourly alert evaluation and display the cutoff time. If live evaluation is required, retain timestamped deltas to exclude the expired part of the oldest bucket. Add a 12:45 test that excludes the expired transfer while counting current-hour traffic for a live window.
+9. [P2] resolved — Lines 371–379, 384 and 532. The 719 complete hours and two disjoint partial intervals cover exactly (now - 720h, now]. The 12:45 UTC test excludes the expired 20 GiB and counts current-hour traffic, leaving 235 GiB below the 250 GiB warning threshold.
 
 Resolved in b63960ea — 2026-12-21
 
