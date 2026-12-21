@@ -215,14 +215,6 @@ Backup destinations must support atomic hard-link publication; unsupported desti
 
 Optional automatic daily backups are enabled with `python -m app enable-automatic-backups`; after explicit opt-in, the passphrase is stored in the operating-system credential store. Detailed backup, restore and relocation steps belong to [data protection and recovery](manual/data-and-recovery.md).
 
-### Optional S3 file storage
+### Managed file storage
 
-Install the optional adapter from `application/`:
-
-```bash
-python -m pip install -e '.[dev,s3]'
-```
-
-Local file storage is the default. To send new uploads to S3, set `fileStorageProvider` to `"s3"`, provide `s3Bucket`, and optionally set `s3Prefix`. Bucket versioning is required; each upload is version-pinned and verified before its metadata is recorded. Credentials come from the host's normal AWS SDK credential-provider chain, not workspace data or configuration.
-
-Keep `s3Bucket` configured after switching new uploads back to `"local"` so retained S3 files remain accessible for retrieval and portable backups. See the [Files guide](docs/modules/files.md) for integrity and verification behavior.
+Managed photos, attachments and evidence files are stored locally under the external workspace (`files/managed/<sha256>`) with `fileStorageProvider` set to `"local"`. AWS S3 file storage is not supported; remote storage for photo, attachment and evidence blobs will migrate to Cloudflare R2. See the [Files guide](docs/modules/files.md) for integrity and verification behavior.

@@ -70,14 +70,11 @@ Standalone tables with no foreign keys in this domain: `file_publication_cleanup
 | `storage_provider` | `VARCHAR` | No | — | — |
 | `storage_state` | `VARCHAR` | No | — | — |
 | `local_relative_path` | `VARCHAR` | Yes | — | — |
-| `s3_bucket` | `VARCHAR` | Yes | — | — |
-| `s3_object_key` | `VARCHAR` | Yes | — | — |
-| `s3_version_id` | `VARCHAR` | Yes | — | — |
 | `provider_etag` | `VARCHAR` | Yes | — | — |
 | `verified_at` | `VARCHAR` | No | — | — |
 
-- **Indexes & uniqueness:** INDEX `file_content_locations_provider` (`storage_provider`, `local_relative_path`, `s3_bucket`, `s3_object_key`)
-- **Check constraints:** `storage_provider IN ('local', 's3')`; `storage_state IN ('available', 'missing', 'quarantined')`; `(storage_provider = 'local' AND local_relative_path IS NOT NULL AND s3_bucket IS NULL AND s3_object_key IS NULL AND s3_version_id IS NULL) OR (storage_provider = 's3' AND local_relative_path IS NULL AND s3_bucket IS NOT NULL AND s3_object_key IS NOT NULL AND s3_version_id IS NOT NULL)`
+- **Indexes & uniqueness:** INDEX `file_content_locations_provider` (`storage_provider`, `local_relative_path`)
+- **Check constraints:** `storage_provider = 'local'`; `storage_state IN ('available', 'missing', 'quarantined')`; `storage_provider = 'local' AND local_relative_path IS NOT NULL`
 
 ### `file_links`
 

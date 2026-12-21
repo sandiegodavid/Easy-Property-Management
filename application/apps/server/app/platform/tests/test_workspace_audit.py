@@ -145,14 +145,14 @@ def test_foreign_key_failure(workspace):
     assert cli.Check("foreign_keys", "failed", "broken_reference") in cli.audit(workspace.database)
 
 
-def test_remote_objects_explicitly_skipped_and_missing_content_reported(tmp_path):
+def test_missing_local_content_reported(tmp_path):
     class Locations:
         def exec_driver_sql(self, _query):
-            return [("s3", "available", "a" * 64, 1), ("local", "missing", "b" * 64, 2)]
+            return [("missing", "b" * 64, 2)]
 
     checks = cli._attachments(Locations(), tmp_path)
-    assert cli.Check("remote_content", "skipped", "offline") in checks
     assert cli.Check("attachments", "failed", "missing_or_quarantined") in checks
+    assert cli.Check("local_content", "failed", "missing") in checks
 
 
 def test_flat_hosted_snapshot_and_ambiguous_layout(workspace):
@@ -181,7 +181,7 @@ def test_manifest_access_error_preserves_other_results(workspace, monkeypatch, c
     assert results == dict.fromkeys(baseline, "passed")
 
 
-def test_quarantined_remote_and_local_objects_do_not_mask_digest_failure(tmp_path):
+def test_quarantined_local_objects_do_not_mask_digest_failure(tmp_path):
     folder = tmp_path / "files" / "managed"
     folder.mkdir(parents=True)
     (folder / ("b" * 64)).write_bytes(b"x")
@@ -190,15 +190,13 @@ def test_quarantined_remote_and_local_objects_do_not_mask_digest_failure(tmp_pat
     class Locations:
         def exec_driver_sql(self, _query):
             return [
-                ("s3", "quarantined", "a" * 64, 1),
-                ("local", "quarantined", "b" * 64, 1),
-                ("local", "available", "c" * 64, 1),
-                ("local", "missing", "d" * 64, 1),
+                ("quarantined", "b" * 64, 1),
+                ("available", "c" * 64, 1),
+                ("missing", "d" * 64, 1),
             ]
 
     checks = cli._attachments(Locations(), tmp_path)
     assert cli.Check("attachments", "failed", "missing_or_quarantined") in checks
-    assert cli.Check("remote_content", "skipped", "offline") in checks
     assert cli.Check("local_content", "failed", "missing, hash_or_size_mismatch") in checks
 
 
@@ -211,7 +209,7 @@ def test_local_access_error_and_integrity_exit_codes(workspace, monkeypatch, cap
 
     class Locations:
         def exec_driver_sql(self, _query):
-            return [("local", "available", digest, 8)]
+            return [("available", digest, 8)]
 
     monkeypatch.setattr(cli, "_attachments", lambda _conn, root: original(Locations(), root))
     assert cli.main([str(workspace.root), "--json"]) == 1

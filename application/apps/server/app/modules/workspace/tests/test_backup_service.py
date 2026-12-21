@@ -16,7 +16,7 @@ from uuid import uuid4
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
 from app.modules.files.application.service import FileService
-from app.modules.files.infrastructure.content_store import FilesystemContentStore, S3ContentStore
+from app.modules.files.infrastructure.content_store import FilesystemContentStore
 from app.modules.files.infrastructure.file_link_reader import SQLiteFileLinkReader
 from app.modules.files.infrastructure.sqlite_repository import SQLiteFileUnitOfWork
 from app.modules.intake.application.file_links import IntakeSourceFileLinkValidator
@@ -78,27 +78,6 @@ class MemorySecretStore(BackupSecretStore):
 
     def delete_passphrase(self, workspace_id: str) -> None:
         self.values.pop(workspace_id, None)
-
-
-class _BackupFakeS3Client:
-    def __init__(self) -> None:
-        self.objects: dict[tuple[str, str], bytes] = {}
-
-    def get_bucket_versioning(self, *, Bucket):
-        return {"Status": "Enabled"}
-
-    def put_object(self, *, Bucket, Key, Body, Metadata, IfNoneMatch):
-        self.objects[(Bucket, Key)] = Body.read()
-        return {"VersionId": "version-1", "ETag": "etag-1"}
-
-    def download_file(self, bucket, key, filename, ExtraArgs=None):
-        Path(filename).write_bytes(self.objects[(bucket, key)])
-
-    def download_fileobj(self, bucket, key, output, ExtraArgs=None):
-        output.write(self.objects[(bucket, key)])
-
-    def delete_object(self, *, Bucket, Key, VersionId=None):
-        self.objects.pop((Bucket, Key), None)
 
 
 class _FailingAuditRecorder:
@@ -200,42 +179,6 @@ class BackupServiceTests(unittest.TestCase):
         )
         restored_service = WorkspaceService(LocalConfig(self.config_path, restored_path))
         self.assertEqual(restored_service.open().workspace_id, self.manifest.workspace_id)
-
-    def test_s3_content_is_embedded_and_restored_as_portable_local_content(self) -> None:
-        source = self.root / "remote.txt"
-        source.write_text("remote evidence", encoding="utf-8")
-        client = _BackupFakeS3Client()
-        s3 = S3ContentStore(client, "evidence-bucket", "documents")
-        recorder = AuditRecorder(SQLiteAuditRepository(self.workspace.paths.database))
-        files = _test_file_service(self.workspace, s3, recorder)
-        attachment = self.intake_file(files, source, "remote.txt")
-        backups = BackupService(
-            self.workspace,
-            recorder,
-            lambda database: AuditRecorder(SQLiteAuditRepository(database)),
-            self.secrets,
-            remote_materializer=s3.materialize,
-        )
-
-        result = backups.create_backup(PASSPHRASE)
-        restored_path = self.root / "restored-s3-workspace"
-        backups.restore(result.archive_path, PASSPHRASE, restored_path)
-
-        with sqlite3.connect(
-            restored_path / "database" / "property-management.sqlite"
-        ) as connection:
-            location = connection.execute(
-                "SELECT storage_provider, local_relative_path, s3_bucket, s3_object_key "
-                "FROM file_content_locations WHERE file_id=?",
-                (attachment.id,),
-            ).fetchone()
-        self.assertEqual(location, ("local", f"managed/{attachment.content_sha256}", None, None))
-        self.assertEqual(
-            (restored_path / "files" / "managed" / attachment.content_sha256).read_text(
-                encoding="utf-8"
-            ),
-            "remote evidence",
-        )
 
     def test_backup_rejects_file_content_not_marked_available(self) -> None:
         source = self.root / "quarantined.txt"

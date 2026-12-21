@@ -20,7 +20,6 @@ Use this index for uncommon actions. Action names below are checked against the 
 | Inspect/download retained files, archive link history and reselect evidence | [Evidence](tasks-and-evidence.md#attach-inspect-and-archive-files) |
 | Configure backup destination, validate workspace, backup/alternate output, export, validate archive, restore/switch/relocate | [Data protection](data-and-recovery.md) |
 | Enable/disable/check/run-due automatic backup | [Automatic backup](data-and-recovery.md#optional-automatic-daily-backups) |
-| Configure optional S3 files and preserve prior remote access | [Remote files](data-and-recovery.md#optional-s3-managed-files) |
 
 ## Record actions
 

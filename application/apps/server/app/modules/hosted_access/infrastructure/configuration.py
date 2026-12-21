@@ -63,7 +63,7 @@ def validate_workspace_binding(
         )
     if repository == database or repository in database.parents:
         raise HostedConfigurationError("Hosted authorization must be outside the source checkout.")
-    if service.config.file_storage_provider != "local" or service.config.s3_bucket:
+    if service.config.file_storage_provider != "local":
         raise HostedConfigurationError("Hosted demo requires local live file storage.")
     if require_unexpired and datetime.now(UTC) >= deployment.expires_at:
         raise HostedConfigurationError("The hosted demo has expired.")

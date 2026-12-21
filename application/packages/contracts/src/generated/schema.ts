@@ -7287,9 +7287,9 @@ export interface components {
             openedAt: string;
             /**
              * Provider
-             * @enum {string}
+             * @constant
              */
-            provider: "local" | "s3";
+            provider: "local";
             /** Publicationid */
             publicationId: string;
         };
@@ -11590,9 +11590,9 @@ export interface components {
             sizeBytes: number;
             /**
              * Storageprovider
-             * @enum {string}
+             * @constant
              */
-            storageProvider: "local" | "s3";
+            storageProvider: "local";
             /**
              * Storagestate
              * @enum {string}
@@ -12902,9 +12902,9 @@ export interface components {
             sizeBytes: number;
             /**
              * Storageprovider
-             * @enum {string}
+             * @constant
              */
-            storageProvider: "local" | "s3";
+            storageProvider: "local";
             /**
              * Storagestate
              * @enum {string}
@@ -13020,9 +13020,9 @@ export interface components {
             sizeBytes: number;
             /**
              * Storageprovider
-             * @enum {string}
+             * @constant
              */
-            storageProvider: "local" | "s3";
+            storageProvider: "local";
             /**
              * Storagestate
              * @enum {string}
@@ -26157,9 +26157,9 @@ export interface components {
             sizeBytes: number;
             /**
              * Storageprovider
-             * @enum {string}
+             * @constant
              */
-            storageProvider: "local" | "s3";
+            storageProvider: "local";
             /**
              * Storagestate
              * @enum {string}

@@ -24,7 +24,7 @@ For a specific change, read its owning module, relevant shared platform contract
 | --- | --- | --- |
 | Local data | [Workspace](modules/workspace.md) | Backup, restore, readiness and portable identity |
 | History | [Audit](modules/audit.md) | Fail-closed events, privacy policies and read markers |
-| Evidence | [Files](modules/files.md) | Publish/rollback, owning links, local/S3 integrity |
+| Evidence | [Files](modules/files.md) | Publish/rollback, owning links, local file integrity |
 | People | [Parties](modules/parties.md), [Tenants](modules/tenants.md) | Identity, contacts, role guards and participants |
 | Portfolio | [Portfolio](modules/portfolio.md) | Ownership, Property/Space revisions and occupancy timelines |
 | Leasing | [Leases](modules/leases.md), [Inspections](modules/inspections.md) | Contract/physical lifecycle, condition evidence and comparison |

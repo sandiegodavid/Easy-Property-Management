@@ -55,7 +55,7 @@ class FileMetadataResponse(BaseModel):
     mediaType: str
     sizeBytes: StrictInt = Field(ge=0)
     contentSha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    storageProvider: Literal["local", "s3"]
+    storageProvider: Literal["local"]
     storageState: Literal["available", "missing", "quarantined"]
     verifiedAt: AwareDatetime
     createdAt: AwareDatetime
@@ -81,9 +81,9 @@ class FileConflictResponse(BaseModel):
 
 
 class CleanupAttentionResponse(BaseModel):
-    # Local publications use a digest; remote publications use a UUID.
+    # Local publications use a content digest.
     publicationId: str = Field(min_length=1, max_length=200)
-    provider: Literal["local", "s3"]
+    provider: Literal["local"]
     openedAt: AwareDatetime
 
 

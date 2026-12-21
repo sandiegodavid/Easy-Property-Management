@@ -211,7 +211,7 @@ def test_public_upload_and_archive_recover_original_states_without_publication(r
 @pytest.mark.parametrize(
     "changes",
     [
-        {"storageProvider": "s3"},
+        {"storageProvider": "local"},
         {"path": "/private/content"},
         {"bytes": "secret bytes"},
         {"expectedRevision": True},

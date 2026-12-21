@@ -15,7 +15,7 @@ FastAPI · loopback transport policy · packaged web assets
     └─ shared runtime, audit, errors and storage mechanics
     │
     ├─ external workspace SQLite database
-    ├─ managed evidence files (local; optional version-pinned S3)
+    ├─ managed evidence files (local; planned Cloudflare R2 blob storage)
     └─ OS credential store / host credentials, outside portable data
 ```
 

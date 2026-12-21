@@ -21,7 +21,7 @@ from app.modules.files.application.errors import PublicationCleanupIncomplete
 from app.modules.files.application.ports import FileLink
 from app.modules.files.application.service import FileError, FileService
 from app.modules.files.application.verification import FileStorageVerificationService
-from app.modules.files.infrastructure.content_store import FilesystemContentStore, S3ContentStore
+from app.modules.files.infrastructure.content_store import FilesystemContentStore
 from app.modules.files.infrastructure.file_link_reader import SQLiteFileLinkReader
 from app.modules.files.infrastructure.sqlalchemy_models import FileLinkModel
 from app.modules.files.infrastructure.sqlite_repository import SQLiteFileUnitOfWork
@@ -159,148 +159,6 @@ class FileStoreTests(unittest.TestCase):
             result = admission.result(timeout=4)
         self.assertEqual(intake.admit(command), result)
         self.assertEqual(len(service.unit_of_work.files_for_verification()), 2)
-
-    def test_s3_storage_preserves_logical_file_identity_and_verifies_download(self) -> None:
-        client = _FakeS3Client()
-        s3 = S3ContentStore(client, "evidence-bucket", "inspection")
-        files = FileService(
-            self.service,
-            FilesystemContentStore(self.service.paths.files),
-            SQLiteFileUnitOfWork(self.service.paths.database, AuditRecorder(self.audit)),
-            {"s3": s3},
-            link_validators=(_ExpenseLinkValidator(),),
-        )
-        # HTTP and primary-service uploads are server-owned; an S3 store is
-        # selected here only as the configured primary for this adapter test.
-        files.content_store = s3
-        item = files.add(
-            self.source,
-            "condition.jpg",
-            "image/jpeg",
-            entity_type="expense",
-            entity_id="expense-1",
-            purpose="receipt",
-        )
-        self.assertEqual(item.storage_provider, "s3")
-        self.assertNotIn("storageLocator", item.to_dict())
-        target = self.source.with_name("materialized.jpg")
-        s3.materialize(
-            item.s3_bucket,
-            item.s3_object_key,
-            item.s3_version_id,
-            target,
-            expected_hash=item.content_sha256,
-            expected_size=item.size_bytes,
-        )
-        self.assertEqual(target.read_bytes(), self.source.read_bytes())
-        downloaded = files.content_path(item)
-        try:
-            self.assertEqual(downloaded.read_bytes(), b"receipt bytes")
-        finally:
-            downloaded.unlink(missing_ok=True)
-
-    def test_s3_publications_are_version_pinned_and_rollback_only_the_failed_object(self) -> None:
-        client = _FakeS3Client()
-        s3 = S3ContentStore(client, "evidence-bucket", "inspection")
-        successful = FileService(
-            self.service,
-            s3,
-            SQLiteFileUnitOfWork(self.service.paths.database, AuditRecorder(self.audit)),
-            link_validators=(_ExpenseLinkValidator(),),
-        ).add(
-            self.source,
-            "condition.jpg",
-            "image/jpeg",
-            entity_type="expense",
-            entity_id="expense-1",
-            purpose="receipt",
-        )
-        persisted = self.files.unit_of_work.get(successful.id)
-        self.assertIsNotNone(persisted)
-        self.assertEqual(persisted.s3_version_id, "version-1")
-        successful_key = successful.s3_object_key
-        second = FileService(
-            self.service,
-            s3,
-            SQLiteFileUnitOfWork(self.service.paths.database, AuditRecorder(self.audit)),
-            link_validators=(_ExpenseLinkValidator(),),
-        ).add(
-            self.source,
-            "condition-copy.jpg",
-            "image/jpeg",
-            entity_type="expense",
-            entity_id="expense-1",
-            purpose="receipt",
-        )
-        self.assertNotEqual(successful_key, second.s3_object_key)
-
-        with self.assertRaises(FileError):
-            FileService(
-                self.service,
-                s3,
-                _FailingFileUnitOfWork(),
-                link_validators=(_ExpenseLinkValidator(),),
-            ).add(
-                self.source,
-                "condition-failed.jpg",
-                "image/jpeg",
-                entity_type="expense",
-                entity_id="expense-3",
-                purpose="receipt",
-            )
-        self.assertIn(("evidence-bucket", successful_key), client.objects)
-        self.assertIn(("evidence-bucket", second.s3_object_key), client.objects)
-        self.assertEqual(len(client.objects), 2)
-
-    def test_s3_missing_version_id_requires_exact_version_cleanup(self) -> None:
-        client = _VersionlessFakeS3Client()
-        s3 = S3ContentStore(client, "evidence-bucket", "inspection")
-        with self.assertRaisesRegex(FileError, "durable version identity"):
-            FileService(
-                self.service,
-                s3,
-                SQLiteFileUnitOfWork(self.service.paths.database, AuditRecorder(self.audit)),
-                link_validators=(_ExpenseLinkValidator(),),
-            ).add(
-                self.source,
-                "condition.jpg",
-                "image/jpeg",
-                entity_type="expense",
-                entity_id="expense-1",
-                purpose="receipt",
-            )
-        self.assertEqual(client.objects, {})
-
-    def test_s3_adapter_remains_available_when_local_is_the_default_upload_provider(self) -> None:
-        config_path = Path(self.temp.name) / "s3-available.json"
-        config_path.write_text(
-            json.dumps(
-                {
-                    "localWorkspacePath": str(self.service.paths.root),
-                    "fileStorageProvider": "local",
-                    "s3Bucket": "evidence-bucket",
-                    "s3Prefix": "inspection",
-                }
-            ),
-            encoding="utf-8",
-        )
-        client = _FakeS3Client()
-        fake_boto3 = types.SimpleNamespace(client=lambda service_name: client)
-        from app.bootstrap.api import create_app
-
-        with patch.dict("sys.modules", {"boto3": fake_boto3}):
-            app = create_app(config_path)
-        self.assertEqual(app.state.file_service.content_store.storage_provider, "local")
-        self.assertIs(
-            app.state.file_service.content_stores["s3"],
-            app.state.backup_service.archives.remote_materializer.__self__,
-        )
-
-    def test_s3_adapter_construction_is_offline_but_upload_checks_versioning(self) -> None:
-        client = _UnavailableS3Client()
-        store = S3ContentStore(client, "evidence-bucket", "inspection")
-        with self.assertRaisesRegex(FileError, "Unable to verify S3 bucket versioning"):
-            store.store(self.source)
 
     def test_file_and_link_audit_events_share_an_operation_correlation_id(self) -> None:
         item = self.files.add(
@@ -552,7 +410,7 @@ class FileStoreTests(unittest.TestCase):
             storage_provider = "local"
             storage_state = "available"
             local_relative_path = f"managed/{digest}"
-            s3_bucket = s3_object_key = s3_version_id = provider_etag = None
+            provider_etag = None
             size_bytes = len(b"receipt bytes")
             content_sha256 = digest
 
@@ -912,38 +770,6 @@ class FileStoreTests(unittest.TestCase):
         engine.dispose()
 
 
-class _FakeS3Client:
-    def __init__(self) -> None:
-        self.objects: dict[tuple[str, str], tuple[bytes, dict[str, str]]] = {}
-
-    def get_bucket_versioning(self, *, Bucket):
-        return {"Status": "Enabled"}
-
-    def put_object(self, *, Bucket, Key, Body, Metadata, IfNoneMatch):
-        if (Bucket, Key) in self.objects:
-            raise AssertionError("Conditional publication attempted to overwrite an object")
-        self.objects[(Bucket, Key)] = (Body.read(), Metadata)
-        return {"VersionId": "version-1", "ETag": "etag-1"}
-
-    def download_file(self, bucket, key, filename, ExtraArgs=None):
-        Path(filename).write_bytes(self.objects[(bucket, key)][0])
-
-    def download_fileobj(self, bucket, key, output, ExtraArgs=None):
-        output.write(self.objects[(bucket, key)][0])
-
-    def delete_object(self, *, Bucket, Key, VersionId=None):
-        self.objects.pop((Bucket, Key), None)
-
-    def list_object_versions(self, *, Bucket, Prefix):
-        return {
-            "Versions": [
-                {"Key": key, "VersionId": "version-1", "IsLatest": True}
-                for bucket, key in self.objects
-                if bucket == Bucket and key == Prefix
-            ]
-        }
-
-
 class _ExpenseLinkValidator:
     entity_types = frozenset({"expense"})
     allows_generic_upload = True
@@ -999,17 +825,6 @@ class _RejectingArchiveValidator:
 
     def validate_retained(self, connection, link: FileLink) -> None:
         return None
-
-
-class _VersionlessFakeS3Client(_FakeS3Client):
-    def put_object(self, **kwargs):
-        super().put_object(**kwargs)
-        return {"ETag": "etag-1"}
-
-
-class _UnavailableS3Client:
-    def get_bucket_versioning(self, *, Bucket):
-        raise RuntimeError("network unavailable")
 
 
 class _FailingFileUnitOfWork:

@@ -13,9 +13,6 @@ class StoredFile:
     storage_provider: str
     storage_state: str
     local_relative_path: str | None
-    s3_bucket: str | None
-    s3_object_key: str | None
-    s3_version_id: str | None
     provider_etag: str | None
     verified_at: str
     created_at: str

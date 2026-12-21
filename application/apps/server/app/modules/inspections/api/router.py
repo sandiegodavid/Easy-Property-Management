@@ -159,7 +159,7 @@ class EvidenceResponse(Contract):
     mediaType: str
     sizeBytes: int
     contentSha256: str
-    storageProvider: Literal["local", "s3"]
+    storageProvider: Literal["local"]
     storageState: Literal["available", "missing", "quarantined"]
     available: bool
     verifiedAt: AwareDatetime

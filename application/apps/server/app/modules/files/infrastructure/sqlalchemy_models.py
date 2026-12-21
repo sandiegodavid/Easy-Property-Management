@@ -54,23 +54,16 @@ class FileContentLocationModel(LocalBase):
     storage_provider: Mapped[str] = mapped_column(String, nullable=False)
     storage_state: Mapped[str] = mapped_column(String, nullable=False)
     local_relative_path: Mapped[str | None] = mapped_column(String)
-    s3_bucket: Mapped[str | None] = mapped_column(String)
-    s3_object_key: Mapped[str | None] = mapped_column(String)
-    s3_version_id: Mapped[str | None] = mapped_column(String)
     provider_etag: Mapped[str | None] = mapped_column(String)
     verified_at: Mapped[str] = mapped_column(String, nullable=False)
     __table_args__ = (
-        CheckConstraint("storage_provider IN ('local', 's3')"),
+        CheckConstraint("storage_provider = 'local'"),
         CheckConstraint("storage_state IN ('available', 'missing', 'quarantined')"),
-        CheckConstraint(
-            "(storage_provider = 'local' AND local_relative_path IS NOT NULL AND s3_bucket IS NULL AND s3_object_key IS NULL AND s3_version_id IS NULL) OR (storage_provider = 's3' AND local_relative_path IS NULL AND s3_bucket IS NOT NULL AND s3_object_key IS NOT NULL AND s3_version_id IS NOT NULL)"
-        ),
+        CheckConstraint("storage_provider = 'local' AND local_relative_path IS NOT NULL"),
         Index(
             "file_content_locations_provider",
             "storage_provider",
             "local_relative_path",
-            "s3_bucket",
-            "s3_object_key",
         ),
     )
 

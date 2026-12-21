@@ -58,7 +58,6 @@ class BackupService:
         audit_recorder: AuditRecorder,
         restored_audit_recorder: Callable[[Path], AuditRecorder],
         secret_store: BackupSecretStore | None = None,
-        remote_materializer=None,
         **options: Unpack[ArchiveLocation],
     ) -> None:
         validate_keywords(ArchiveLocation, options)
@@ -70,7 +69,7 @@ class BackupService:
             if not archive_staging_directory.is_dir() or archive_staging_directory.is_symlink():
                 raise BackupError("Archive staging must be an existing external directory.")
         self.archives = WorkspaceArchiveService(
-            workspace_service, remote_materializer, staging_directory=archive_staging_directory
+            workspace_service, staging_directory=archive_staging_directory
         )
         self.destinations = BackupDestinationPolicy(workspace_service)
         self.locks = WorkspaceLockCoordinator(workspace_service.paths)

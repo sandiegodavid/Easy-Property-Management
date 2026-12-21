@@ -7,7 +7,6 @@ import json
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,8 +37,6 @@ from app.platform.config import LocalConfig
 from app.platform.keyword_inputs import validate_keywords
 from app.platform.product_migrations import current_revision
 
-RemoteMaterializer = Callable[[str, str, str | None, Path, str, int], None]
-
 
 class ArchiveValidation(TypedDict, total=False):
     allow_degraded: bool
@@ -50,12 +47,10 @@ class WorkspaceArchiveService:
     def __init__(
         self,
         workspace_service: WorkspaceService,
-        remote_materializer: RemoteMaterializer | None = None,
         *,
         staging_directory: Path | None = None,
     ) -> None:
         self.workspace_service = workspace_service
-        self.remote_materializer = remote_materializer
         self.staging_directory = staging_directory
 
     @property
@@ -73,7 +68,7 @@ class WorkspaceArchiveService:
             integrity_check=True, allow_degraded=allow_degraded
         )
         self.assert_safe_file_tree(self.paths.files)
-        self._validate_managed_file_records(self.paths.root, allow_remote=True)
+        self._validate_managed_file_records(self.paths.root)
         return manifest, tuple(sorted(degraded))
 
     def create(
@@ -189,11 +184,10 @@ class WorkspaceArchiveService:
         if manifest.workspace_id != contents.header["sourceWorkspaceId"]:
             raise BackupError("Archive workspace identity does not match its encrypted package.")
         self.assert_safe_file_tree(WorkspacePaths(workspace_root).files)
-        # Portable archives are self-contained: no restored record may require S3.
-        self._validate_managed_file_records(workspace_root, allow_remote=False)
+        self._validate_managed_file_records(workspace_root)
         return manifest
 
-    def _validate_managed_file_records(self, workspace_root: Path, *, allow_remote: bool) -> None:
+    def _validate_managed_file_records(self, workspace_root: Path) -> None:
         database = WorkspacePaths(workspace_root).database
         records = _managed_file_rows(database)
         files_root = WorkspacePaths(workspace_root).files.resolve()
@@ -202,42 +196,11 @@ class WorkspaceArchiveService:
             storage_provider,
             storage_state,
             relative_path,
-            s3_bucket,
-            s3_object_key,
-            s3_version_id,
             expected_hash,
             expected_size,
         ) in records:
             if storage_state != "available":
                 raise BackupError("Only available managed file content can be archived.")
-            if storage_provider == "s3":
-                if not allow_remote:
-                    raise BackupError("Portable archives cannot contain remote file locations.")
-                if (
-                    self.remote_materializer is None
-                    or not s3_bucket
-                    or not s3_object_key
-                    or not s3_version_id
-                ):
-                    raise BackupError(
-                        "Remote file content cannot be verified by the configured backup service."
-                    )
-                with tempfile.TemporaryDirectory(prefix="epm-remote-validation-") as directory:
-                    target = Path(directory) / expected_hash
-                    try:
-                        self.remote_materializer(
-                            s3_bucket,
-                            s3_object_key,
-                            s3_version_id,
-                            target,
-                            expected_hash,
-                            expected_size,
-                        )
-                    except Exception as error:
-                        raise BackupError(
-                            f"Remote file content failed verification: {error}"
-                        ) from error
-                continue
             if storage_provider != "local" or relative_path != f"managed/{expected_hash}":
                 raise BackupError("A file record has an unsupported content location.")
             path = files_root / relative_path
@@ -277,50 +240,6 @@ class WorkspaceArchiveService:
             secure_directory(target.parent)
             shutil.copy2(source_file, target)
             secure_file(target)
-        self._materialize_remote_files(workspace)
-
-    def _materialize_remote_files(self, staged_workspace: Path) -> None:
-        database = WorkspacePaths(staged_workspace).database
-        with closing(sqlite3.connect(database)) as connection:
-            records = connection.execute(
-                "SELECT l.file_id, l.storage_state, l.s3_bucket, l.s3_object_key, l.s3_version_id, r.content_sha256, r.size_bytes "
-                "FROM file_content_locations l JOIN file_records r ON r.id = l.file_id "
-                "WHERE l.storage_provider = 's3'"
-            ).fetchall()
-            if records and self.remote_materializer is None:
-                raise BackupError(
-                    "Remote file content cannot be included by the configured backup service."
-                )
-            for file_id, storage_state, bucket, key, version_id, digest, size in records:
-                if storage_state != "available" or not version_id:
-                    raise BackupError("Only available remote file content can be materialized.")
-                target = staged_workspace / "files" / "managed" / digest
-                target.parent.mkdir(parents=True, exist_ok=True)
-                secure_directory(target.parent)
-                if target.exists():
-                    if (
-                        target.stat().st_size != size
-                        or hashlib.sha256(target.read_bytes()).hexdigest() != digest
-                    ):
-                        raise BackupError(
-                            "Materialized remote content conflicts with staged content."
-                        )
-                else:
-                    try:
-                        self.remote_materializer(bucket, key, version_id, target, digest, size)
-                    except Exception as error:
-                        target.unlink(missing_ok=True)
-                        raise BackupError(
-                            f"Remote file content could not be materialized: {error}"
-                        ) from error
-                secure_file(target)
-                connection.execute(
-                    "UPDATE file_content_locations SET storage_provider='local', storage_state='available', "
-                    "local_relative_path=?, s3_bucket=NULL, s3_object_key=NULL, s3_version_id=NULL, "
-                    "provider_etag=NULL, verified_at=? WHERE file_id=?",
-                    (f"managed/{digest}", datetime.now(UTC).isoformat(), file_id),
-                )
-            connection.commit()
 
     @staticmethod
     def assert_safe_file_tree(root: Path) -> None:
@@ -367,8 +286,8 @@ def _managed_file_rows(database):
         if not table:
             raise BackupError("Archive database is missing the required file_records table.")
         records = connection.execute(
-            "SELECT l.storage_provider, l.storage_state, l.local_relative_path, l.s3_bucket, l.s3_object_key, "
-            "l.s3_version_id, r.content_sha256, r.size_bytes "
+            "SELECT l.storage_provider, l.storage_state, l.local_relative_path, "
+            "r.content_sha256, r.size_bytes "
             "FROM file_records r JOIN file_content_locations l ON l.file_id = r.id"
         ).fetchall()
         record_count = connection.execute("SELECT count(*) FROM file_records").fetchone()[0]

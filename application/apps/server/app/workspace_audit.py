@@ -97,24 +97,18 @@ def _manifest(manifest: Path, identity: WorkspaceManifest) -> Check:
 
 def _attachments(connection, root: Path | None) -> list[Check]:
     rows = connection.exec_driver_sql("""
-        SELECT DISTINCT storage_provider, storage_state, content_sha256, size_bytes
+        SELECT DISTINCT storage_state, content_sha256, size_bytes
         FROM file_content_locations JOIN file_records ON file_records.id=file_id
     """)
     checks = []
-    remote = False
     retained = set()
     available = set()
-    for provider, state, digest, size in rows:
-        if provider == "s3":
-            remote = True
-        else:
-            retained.add(f"managed/{digest}")
-            if state == "available":
-                available.add((digest, size))
+    for state, digest, size in rows:
+        retained.add(f"managed/{digest}")
+        if state == "available":
+            available.add((digest, size))
         if state != "available" and not checks:
             checks.append(Check("attachments", "failed", "missing_or_quarantined"))
-    if remote:
-        checks.append(Check("remote_content", "skipped", "offline"))
     if root is None:
         checks.append(Check("local_content", "skipped", "database_only"))
     else:

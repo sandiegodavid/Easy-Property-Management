@@ -32,8 +32,6 @@ class LocalConfig:
     workspace_path: Path
     backup_destination_path: Path | None = None
     file_storage_provider: str = "local"
-    s3_bucket: str | None = None
-    s3_prefix: str = "managed"
     feedback_form_url: str | None = None
     invite_request_url: str | None = None
 
@@ -70,16 +68,8 @@ def load_local_config(config_path: Path | None = None) -> LocalConfig:
         else None
     )
     file_storage_provider = raw_config.get("fileStorageProvider", "local")
-    if file_storage_provider not in {"local", "s3"}:
-        raise LocalConfigError("fileStorageProvider must be local or s3.")
-    s3_bucket = raw_config.get("s3Bucket")
-    s3_prefix = raw_config.get("s3Prefix", "managed")
-    if file_storage_provider == "s3" and (not isinstance(s3_bucket, str) or not s3_bucket.strip()):
-        raise LocalConfigError("s3Bucket is required when fileStorageProvider is s3.")
-    if s3_bucket is not None and (not isinstance(s3_bucket, str) or not s3_bucket.strip()):
-        raise LocalConfigError("s3Bucket must be nonblank text when provided.")
-    if not isinstance(s3_prefix, str):
-        raise LocalConfigError("s3Prefix must be text.")
+    if file_storage_provider != "local":
+        raise LocalConfigError("fileStorageProvider must be local.")
     feedback_form_url = _optional_text(raw_config.get("feedbackFormUrl"), "feedbackFormUrl")
     invite_request_url = _optional_text(raw_config.get("inviteRequestUrl"), "inviteRequestUrl")
 
@@ -88,8 +78,6 @@ def load_local_config(config_path: Path | None = None) -> LocalConfig:
         workspace_path=workspace_path,
         backup_destination_path=backup_destination_path,
         file_storage_provider=file_storage_provider,
-        s3_bucket=s3_bucket.strip() if isinstance(s3_bucket, str) else None,
-        s3_prefix=s3_prefix.strip("/"),
         feedback_form_url=feedback_form_url,
         invite_request_url=invite_request_url,
     )

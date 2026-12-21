@@ -9,7 +9,6 @@ from pathlib import Path
 
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
-from app.modules.files.infrastructure.content_store import S3ContentStore
 from app.modules.hosted_access.domain.models import HostedAccessError
 from app.modules.hosted_access.infrastructure.admin import administer
 from app.modules.hosted_access.infrastructure.operations import create_hosted_backup
@@ -112,23 +111,10 @@ def _build_parser() -> argparse.ArgumentParser:
 def _backup_service(
     service: WorkspaceService, staging_directory: Path | None = None
 ) -> BackupService:
-    remote_materializer = None
-    if service.config.s3_bucket:
-        try:
-            boto3 = import_module("boto3")
-        except ImportError as error:
-            raise RuntimeError("S3 file storage requires the boto3 package.") from error
-        remote_materializer = S3ContentStore(
-            boto3.client("s3"),
-            service.config.s3_bucket,
-            service.config.s3_prefix,
-            service.paths.root / ".file-content-locks",
-        ).materialize
     return BackupService(
         service,
         AuditRecorder(SQLiteAuditRepository(service.paths.database)),
         lambda database: AuditRecorder(SQLiteAuditRepository(database)),
-        remote_materializer=remote_materializer,
         archive_staging_directory=staging_directory,
     )
 

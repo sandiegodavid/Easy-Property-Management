@@ -3694,10 +3694,7 @@
             "type": "string"
           },
           "provider": {
-            "enum": [
-              "local",
-              "s3"
-            ],
+            "const": "local",
             "title": "Provider",
             "type": "string"
           },
@@ -15735,10 +15732,7 @@
             "type": "integer"
           },
           "storageProvider": {
-            "enum": [
-              "local",
-              "s3"
-            ],
+            "const": "local",
             "title": "Storageprovider",
             "type": "string"
           },
@@ -19141,10 +19135,7 @@
             "type": "integer"
           },
           "storageProvider": {
-            "enum": [
-              "local",
-              "s3"
-            ],
+            "const": "local",
             "title": "Storageprovider",
             "type": "string"
           },
@@ -19394,10 +19385,7 @@
             "type": "integer"
           },
           "storageProvider": {
-            "enum": [
-              "local",
-              "s3"
-            ],
+            "const": "local",
             "title": "Storageprovider",
             "type": "string"
           },
@@ -59036,10 +59024,7 @@
             "type": "integer"
           },
           "storageProvider": {
-            "enum": [
-              "local",
-              "s3"
-            ],
+            "const": "local",
             "title": "Storageprovider",
             "type": "string"
           },

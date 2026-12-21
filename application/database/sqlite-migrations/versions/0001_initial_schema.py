@@ -228,21 +228,16 @@ def upgrade() -> None:
         sa.Column("storage_provider", sa.String(), nullable=False),
         sa.Column("storage_state", sa.String(), nullable=False),
         sa.Column("local_relative_path", sa.String()),
-        sa.Column("s3_bucket", sa.String()),
-        sa.Column("s3_object_key", sa.String()),
-        sa.Column("s3_version_id", sa.String()),
         sa.Column("provider_etag", sa.String()),
         sa.Column("verified_at", sa.String(), nullable=False),
-        sa.CheckConstraint("storage_provider IN ('local', 's3')"),
+        sa.CheckConstraint("storage_provider = 'local'"),
         sa.CheckConstraint("storage_state IN ('available', 'missing', 'quarantined')"),
-        sa.CheckConstraint(
-            "(storage_provider = 'local' AND local_relative_path IS NOT NULL AND s3_bucket IS NULL AND s3_object_key IS NULL AND s3_version_id IS NULL) OR (storage_provider = 's3' AND local_relative_path IS NULL AND s3_bucket IS NOT NULL AND s3_object_key IS NOT NULL AND s3_version_id IS NOT NULL)"
-        ),
+        sa.CheckConstraint("storage_provider = 'local' AND local_relative_path IS NOT NULL"),
     )
     op.create_index(
         "file_content_locations_provider",
         "file_content_locations",
-        ["storage_provider", "local_relative_path", "s3_bucket", "s3_object_key"],
+        ["storage_provider", "local_relative_path"],
     )
     op.create_table(
         "file_links",

@@ -35,9 +35,6 @@ class StoredContent(Protocol):
     storage_provider: str
     storage_state: str
     local_relative_path: str | None
-    s3_bucket: str | None
-    s3_object_key: str | None
-    s3_version_id: str | None
     provider_etag: str | None
     size_bytes: int
     content_sha256: str
