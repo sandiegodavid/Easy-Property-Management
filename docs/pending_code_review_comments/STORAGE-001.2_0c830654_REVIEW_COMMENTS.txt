@@ -1,14 +1,5 @@
-STORAGE-001.2 | 0c830654 re-reviewed at b5de7dc9 | 2026-12-21
+STORAGE-001.2 | 0c830654 re-reviewed at 1a3d88af | 2026-12-21
 Module paths are relative to application/apps/server/app/modules/.
-
-Spec — Hosted integration and upload admission
-
-6. [P1] still open — R2 opt-in fails during hosted startup.
-hosted_access/infrastructure/operator_entry.py:137, 496
-hosted_access/application/identity_evidence.py:26–28
-application/apps/server/app/platform/hosted_contracts/values.py:51–54
-files/tests/test_storage_001_2.py:884–887
-The launcher now passes the configuration, but _r2_evidence_config reads binding.scope.deployment_id. A local probe with IdentityBinding and WorkspaceScope reproduced AttributeError before the R2 store could be built. WorkspaceScope contains only the operator and workspace IDs. Read binding.deployment_id and replace the SimpleNamespace fixture, which puts the field on the wrong object, with the production binding types. Verify enabled startup through the normal launcher with a proxy substitute.
 
 Spec — resolved 2026-12-21 at b5de7dc9
 
@@ -19,6 +10,10 @@ Spec — resolved 2026-12-21 at b5de7dc9
 Spec — resolved 2026-12-21
 
 9. [P2] resolved — files/application/errors.py:8–15, files/api/router.py:167–173 and inspections/api/router.py:719–727. Local and demo routes use the 50 MiB ceiling. R2 selects the hosted ceiling.
+
+Spec — resolved 2026-12-21 at 1a3d88af
+
+6. [P1] resolved — hosted_access/infrastructure/operator_entry.py:137–139, 496. The launcher reads deployment_id from IdentityBinding and operator_id and workspace_id from WorkspaceScope. The focused test in files/tests/test_storage_001_2.py:879–912, 1037–1086 passed with production identity types, the normal candidate launcher and a substitute proxy. Live cloud access was not tested.
 
 Standards — resolved 2026-12-21
 
