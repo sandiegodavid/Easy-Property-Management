@@ -127,8 +127,8 @@ def _s3_client_for(creds):
     )
 
 
-def _assert_access_denied(fn, label: str) -> bool:
-    """Require an explicit HTTP 403 / AccessDenied S3 error; fail on 404, timeout, or 5xx."""
+def _assert_access_denied(fn, label: str, *, is_head: bool = False) -> bool:
+    """Require HTTP 403 + AccessDenied (or bare 403 on HEAD when SDK has no XML error body)."""
     try:
         fn()
     except Exception as error:
@@ -139,7 +139,8 @@ def _assert_access_denied(fn, label: str) -> bool:
             ) from error
         err_code = str((response.get("Error") or {}).get("Code", ""))
         status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-        if status == HTTP_FORBIDDEN or err_code in {"403", "AccessDenied"}:
+        allowed_codes = {"AccessDenied", "403", "Forbidden", ""} if is_head else {"AccessDenied"}
+        if status == HTTP_FORBIDDEN and err_code in allowed_codes:
             return True
         raise RuntimeError(
             f"{label} returned HTTP {status} / code={err_code!r}, expected 403 AccessDenied."
@@ -181,6 +182,7 @@ def _verify_proxy_read_isolation(
             _assert_access_denied(
                 lambda: s3_a.head_object(Bucket=creds_a.bucket, Key=seeded.key_b),
                 "proxy cross-operator HeadObject",
+                is_head=True,
             ),
             _assert_access_denied(
                 lambda: s3_a.get_object(Bucket=creds_a.bucket, Key=seeded.key_b),
@@ -225,6 +227,7 @@ def _verify_gc_isolation(
             _assert_access_denied(
                 lambda: s3_gc.head_object(Bucket=gc_creds_a.bucket, Key=key_b),
                 "GC cross-operator HeadObject",
+                is_head=True,
             ),
             _assert_access_denied(
                 lambda: s3_gc.delete_object(Bucket=gc_creds_a.bucket, Key=key_b),

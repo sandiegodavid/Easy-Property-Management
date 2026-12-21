@@ -15,15 +15,14 @@ All 5 actionable findings (4 P1, 1 P2) have been addressed:
    - application/apps/server/app/modules/host_agent/tests/test_blob_storage_001_1.py (lines 466–515):
      Added tests extracting `ExecStart=` from both rendered units, parsing each through its actual `build_cli_parser()`, and validating `resolve_cli_settings()`.
 
-2. [P1] Live qualification — Unrelated failures pass the permission checks.
+2. [P1] Live qualification — Unrelated failures pass the permission checks (follow-up at 9b3f52f5).
    Changes:
-   - application/deploy/hosted-mvp/gcp/qualify_storage_001_1_live.py (lines 125–305):
-     - Replaced `_assert_denied` with `_assert_access_denied`, strictly requiring an S3 HTTP 403 / `AccessDenied` response and failing on 404/`NoSuchKey`, timeouts, non-S3 errors, 5xx, or unexpected success.
-     - Seeded BOTH Operator A (`key_a`) and Operator B (`key_b`) using their respective authorized Worker write tokens and verified positive reads for both operators first.
-     - Added missing proxy `ListObjectsV2` and cross-operator `GetObject` checks, plus full GC isolation checks (`ListObjectsV2` + `HeadObject` + `DeleteObject` positive on Operator A; strict 403 on GC `GetObject`, `PutObject`, and cross-operator `ListObjectsV2`/`HeadObject`/`DeleteObject` on Operator B).
-     - Cleaned up BOTH Operator A and Operator B disposable prefixes in `finally:`.
-   - application/apps/server/app/modules/host_agent/tests/test_blob_storage_001_1.py (lines 748–773):
-     Added unit test proving `_assert_access_denied` accepts 403/`AccessDenied` and rejects 404/`NoSuchKey`, `TimeoutError`, 500, and unexpected success.
+   - application/deploy/hosted-mvp/gcp/qualify_storage_001_1_live.py (lines 125–147, 179–183, 217–221):
+     - Tightened `_assert_access_denied(fn, label, *, is_head=False)` to require BOTH `status == 403` AND `err_code == "AccessDenied"` for all non-HEAD operations, and allow a bare `403` (`"403"`, `"Forbidden"`, `""`) ONLY when `is_head=True` AND `status == 403`.
+     - `403 SignatureDoesNotMatch`, `403 InvalidAccessKeyId`, `500 AccessDenied`, `404 NoSuchKey`, timeouts, and non-HEAD bare `403` now all raise `RuntimeError`.
+     - Passed `is_head=True` strictly on the two `head_object` checks (`proxy cross-operator HeadObject` and `GC cross-operator HeadObject`).
+   - application/apps/server/app/modules/host_agent/tests/test_blob_storage_001_1.py (lines 760–815):
+     Added regression cases for `403 SignatureDoesNotMatch`, `403 InvalidAccessKeyId`, `500 AccessDenied`, non-HEAD bare `403` (all rejected), and HEAD generic `403`/`""` (accepted).
 
 3. [P2] Proxy error handling — Failed telemetry can permanently exhaust transfer slots.
    Changes:

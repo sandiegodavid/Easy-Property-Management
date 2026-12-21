@@ -760,7 +760,7 @@ def test_proxy_releases_slots_on_metrics_failure_and_header_disconnect(tmp_path)
 
 
 def test_live_qualification_assert_access_denied_rejects_404_and_timeouts():
-    """Finding #2: _assert_access_denied must accept only 403/AccessDenied, failing on 404/timeout."""
+    """Finding #2: Require HTTP 403 AND AccessDenied (allowing bare 403 only for HEAD)."""
     gcp_dir = application_root() / "deploy" / "hosted-mvp" / "gcp"
     if str(gcp_dir) not in sys.path:
         sys.path.insert(0, str(gcp_dir))
@@ -774,18 +774,40 @@ def test_live_qualification_assert_access_denied_rejects_404_and_timeouts():
                 "ResponseMetadata": {"HTTPStatusCode": status},
             }
 
+    def _raise(err: Exception):
+        def _fn():
+            raise err
+
+        return _fn
+
+    # Structured 403 AccessDenied passes on both non-HEAD and HEAD.
+    assert _assert_access_denied(_raise(FakeClientError(403, "AccessDenied")), "403")
     assert _assert_access_denied(
-        lambda: (_ for _ in ()).throw(FakeClientError(403, "AccessDenied")), "403"
+        _raise(FakeClientError(403, "AccessDenied")), "head 403", is_head=True
     )
+
+    # Bare 403 (no XML body) passes ONLY on HEAD, never on non-HEAD.
+    assert _assert_access_denied(_raise(FakeClientError(403, "403")), "head bare 403", is_head=True)
+    assert _assert_access_denied(_raise(FakeClientError(403, "")), "head empty 403", is_head=True)
     with pytest.raises(RuntimeError):
-        _assert_access_denied(
-            lambda: (_ for _ in ()).throw(FakeClientError(404, "NoSuchKey")), "404"
-        )
+        _assert_access_denied(_raise(FakeClientError(403, "403")), "non-head bare 403")
+
+    # Signing/auth errors on 403 and 500 AccessDenied MUST fail on both non-HEAD and HEAD.
+    for status, code in (
+        (403, "SignatureDoesNotMatch"),
+        (403, "InvalidAccessKeyId"),
+        (500, "AccessDenied"),
+        (404, "NoSuchKey"),
+        (500, "InternalError"),
+    ):
+        with pytest.raises(RuntimeError):
+            _assert_access_denied(_raise(FakeClientError(status, code)), f"{status} {code}")
+        with pytest.raises(RuntimeError):
+            _assert_access_denied(
+                _raise(FakeClientError(status, code)), f"head {status} {code}", is_head=True
+            )
+
     with pytest.raises(RuntimeError):
-        _assert_access_denied(lambda: (_ for _ in ()).throw(TimeoutError("timed out")), "timeout")
-    with pytest.raises(RuntimeError):
-        _assert_access_denied(
-            lambda: (_ for _ in ()).throw(FakeClientError(500, "InternalError")), "500"
-        )
+        _assert_access_denied(_raise(TimeoutError("timed out")), "timeout")
     with pytest.raises(RuntimeError):
         _assert_access_denied(lambda: None, "unexpected success")
