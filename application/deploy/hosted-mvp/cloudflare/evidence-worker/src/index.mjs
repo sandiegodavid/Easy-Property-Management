@@ -42,7 +42,8 @@ function decodeBase64(b64) {
 }
 
 function decodeBase64Url(b64url) {
-  const padded = b64url.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (b64url.length % 4)) % 4);
+  const padded =
+    b64url.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (b64url.length % 4)) % 4);
   return decodeBase64(padded);
 }
 

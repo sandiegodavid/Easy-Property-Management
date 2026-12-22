@@ -23,6 +23,7 @@ import {
   type IssuedInvitationResponse,
   type OperationOutcome,
   type OperatorSummary,
+  type StorageBudgetResponse,
 } from "./admin-api";
 
 type ViewState =
@@ -104,6 +105,7 @@ export function AdminWorkspace({
   }
   const [bootstrap, setBootstrap] = useState<AdminBootstrapResponse | null>(null);
   const [bootstrapError, setBootstrapError] = useState("");
+  const [storageBudget, setStorageBudget] = useState<StorageBudgetResponse | null>(null);
   const [listData, setListData] = useState<AdminListResponse | null>(null);
   const [listError, setListError] = useState("");
   const [loadingList, setLoadingList] = useState(false);
@@ -222,6 +224,14 @@ export function AdminWorkspace({
 
   useEffect(() => {
     let active = true;
+    void adminFetch<StorageBudgetResponse>("/api/admin/storage-budget").then(
+      (data) => {
+        if (active) setStorageBudget(data);
+      },
+      () => {
+        if (active) setStorageBudget(null);
+      },
+    );
     void adminFetch<AdminBootstrapResponse>("/api/admin/bootstrap").then(
       (data) => {
         if (!active) return;
@@ -577,7 +587,7 @@ export function AdminWorkspace({
         <ProvisioningStatus status={bootstrap?.provisioning} />
         <div className="summary-strip" aria-label="Plan and capacity summary">
           <p>
-            <strong>Plan:</strong> Free pilot (50.00 MB logical storage allowance)
+            <strong>Plan:</strong> Free pilot (unmetered fair-use evidence storage)
           </p>
           <p>
             <strong>Host capacity:</strong>{" "}
@@ -773,13 +783,34 @@ export function AdminWorkspace({
             </article>
 
             <article className="card">
-              <h3>Free pilot usage</h3>
+              <h3>Internal storage &amp; protection</h3>
               <p>
-                <strong>Usage:</strong>{" "}
+                <strong>SQLite usage:</strong>{" "}
                 {op.usage.data
-                  ? `${formatMegabytes(op.usage.data.used_bytes)} / ${formatMegabytes(op.usage.data.usable_bytes)} (${formatTimestamp(op.usage.freshness?.as_of)})`
+                  ? `${formatMegabytes(op.usage.data.used_bytes)} (${formatTimestamp(op.usage.freshness?.as_of)})`
                   : "Unavailable"}
               </p>
+              {op.usage.data && typeof op.usage.data.r2_dedup_bytes === "number" && (
+                <p>
+                  <strong>R2 evidence (internal):</strong>{" "}
+                  {formatMegabytes(op.usage.data.r2_dedup_bytes)}
+                  {typeof op.usage.data.r2_object_count === "number"
+                    ? ` (${op.usage.data.r2_object_count} objects)`
+                    : ""}
+                </p>
+              )}
+              {(() => {
+                const opAlerts = (storageBudget?.activeAlerts ?? []).filter(
+                  (a) => a.scope === op.operator_id,
+                );
+                if (!opAlerts.length) return null;
+                return (
+                  <p role="status" data-testid="admin-operator-fair-use-alerts">
+                    <strong>Fair-use alerts:</strong>{" "}
+                    {opAlerts.map((a) => `${a.kind} (${a.severity})`).join(", ")}
+                  </p>
+                );
+              })()}
               <p>
                 <strong>Backup protection:</strong>{" "}
                 {(() => {
@@ -1259,6 +1290,30 @@ export function AdminWorkspace({
         <p>
           <strong>Maintenance policy:</strong> Shared Pilot 0 announced window (Free pilot)
         </p>
+        <div data-testid="admin-storage-budget-summary">
+          <p>
+            <strong>Cloud storage &amp; budget (internal):</strong>{" "}
+            {storageBudget?.available && storageBudget.badge ? (
+              <>
+                <code>{storageBudget.badge}</code>
+                {storageBudget.combinedTotalUsd && storageBudget.envelopeUsd
+                  ? ` · $${storageBudget.combinedTotalUsd} / $${storageBudget.envelopeUsd} (${storageBudget.envelope ?? "envelope"})`
+                  : ""}
+              </>
+            ) : (
+              "Unavailable"
+            )}
+          </p>
+          {storageBudget?.activeAlerts && storageBudget.activeAlerts.length > 0 && (
+            <ul aria-label="Active storage and budget alerts">
+              {storageBudget.activeAlerts.map((alert) => (
+                <li key={`${alert.scope}:${alert.kind}`}>
+                  <strong>{alert.kind}</strong> ({alert.severity}): {alert.summary}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </section>
 
       <search className="filters" aria-label="Filter operators">
@@ -1331,7 +1386,7 @@ export function AdminWorkspace({
                 <th>Operator</th>
                 <th>Setup</th>
                 <th>Source access</th>
-                <th>Free usage</th>
+                <th>Internal storage</th>
                 <th>Protection</th>
                 <th>Action</th>
               </tr>
@@ -1363,9 +1418,28 @@ export function AdminWorkspace({
                       : "Unavailable"}
                   </td>
                   <td>
-                    {item.usage.data
-                      ? `${formatMegabytes(item.usage.data.used_bytes)} / 50.00 MB`
-                      : "Unavailable"}
+                    {item.usage.data ? (
+                      <>
+                        <span>SQLite {formatMegabytes(item.usage.data.used_bytes)}</span>
+                        {typeof item.usage.data.r2_dedup_bytes === "number" && (
+                          <div className="muted">
+                            R2 {formatMegabytes(item.usage.data.r2_dedup_bytes)}
+                            {typeof item.usage.data.r2_object_count === "number"
+                              ? ` · ${item.usage.data.r2_object_count} obj`
+                              : ""}
+                          </div>
+                        )}
+                        {(storageBudget?.activeAlerts ?? [])
+                          .filter((a) => a.scope === item.operator_id)
+                          .map((a) => (
+                            <div key={a.kind} className="muted">
+                              Alert: {a.kind}
+                            </div>
+                          ))}
+                      </>
+                    ) : (
+                      "Unavailable"
+                    )}
                   </td>
                   <td>
                     {(() => {

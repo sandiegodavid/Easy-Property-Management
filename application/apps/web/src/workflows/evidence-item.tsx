@@ -1,21 +1,46 @@
 import type { ReactNode } from "react";
 
+const STATE_LABELS: Record<string, string> = {
+  verification_pending: "Verification pending",
+  missing: "Evidence missing",
+  quarantined: "Integrity check failed — quarantined",
+  temporarily_unavailable: "Evidence temporarily unavailable — retry later",
+};
+
+function formatEvidenceState(state: string): string {
+  const normalized = state.trim().toLowerCase();
+  return (
+    STATE_LABELS[normalized] ??
+    state.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase())
+  );
+}
+
 export function EvidenceItem({
   name,
   state,
+  integrityState,
   children,
 }: {
   name: string;
   state?: string;
+  integrityState?: string;
   children: ReactNode;
 }) {
+  const effectiveState =
+    state ?? (integrityState === "verification_pending" ? "verification_pending" : undefined);
   return (
     <div className="evidence-item">
       <div className="evidence-item-heading">
         <strong>{name}</strong>
-        {state && (
-          <span className="evidence-item-state">
-            {state.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase())}
+        {effectiveState && (
+          <span
+            className="evidence-item-state"
+            role={
+              effectiveState === "missing" || effectiveState === "quarantined" ? "alert" : "status"
+            }
+            data-evidence-state={effectiveState}
+          >
+            {formatEvidenceState(effectiveState)}
           </span>
         )}
       </div>

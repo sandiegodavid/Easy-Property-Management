@@ -11,8 +11,15 @@ type SectionFreshness = {
 
 type UsageData = {
   plan: string;
-  usable_bytes: number;
+  quota_mode?: "unmetered_fair_use" | "unit_limited";
+  usable_bytes?: number | null;
   used_bytes: number;
+};
+
+type EvidenceIntegritySummary = {
+  verificationPendingCount: number;
+  missingCount: number;
+  quarantinedCount: number;
 };
 
 type ProtectionData = {
@@ -33,7 +40,7 @@ type UsageBreakdown = {
   committedDbBytes: number;
   retainedFileBytes: number;
   reservedBytes: number;
-  remainingBytes: number;
+  remainingBytes?: number | null;
   measurementVersion: string;
 };
 
@@ -57,19 +64,13 @@ type HostedSettingsPayload = {
     freshness?: SectionFreshness | null;
   };
   usageBreakdown?: UsageBreakdown | null;
+  evidenceIntegrity?: EvidenceIntegritySummary | null;
 };
 
 type LoadState =
   | { status: "loading" }
   | { status: "ready"; payload: HostedSettingsPayload }
   | { status: "error"; message: string };
-
-function formatDecimalBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
-  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(2)} MB`;
-  if (bytes >= 1_000) return `${(bytes / 1_000).toFixed(1)} KB`;
-  return `${bytes} B`;
-}
 
 function formatPlanName(plan: string): string {
   if (plan.toLowerCase() === "free") return "Free pilot";
@@ -236,8 +237,8 @@ export function HostedSettings() {
   return (
     <>
       <section className="settings-card" aria-labelledby="hosted-settings-heading">
-        <h3 id="hosted-settings-heading">Workspace plan and storage</h3>
-        {state.status === "loading" && <p role="status">Loading workspace plan and storage…</p>}
+        <h3 id="hosted-settings-heading">Workspace plan and protection</h3>
+        {state.status === "loading" && <p role="status">Loading workspace plan and protection…</p>}
         {state.status === "error" && (
           <div>
             <p role="alert">{state.message}</p>
@@ -250,67 +251,55 @@ export function HostedSettings() {
           <div>
             <dl>
               <dt>Plan</dt>
-              <dd>
+              <dd data-testid="hosted-plan-summary">
                 {state.payload.usage.state === "ready" && state.payload.usage.data
-                  ? `${formatPlanName(state.payload.usage.data.plan)} (${formatDecimalBytes(state.payload.usage.data.usable_bytes)} logical storage)`
-                  : "Free pilot (50.00 MB logical storage)"}
+                  ? `${formatPlanName(state.payload.usage.data.plan)} · Unmetered fair-use evidence storage`
+                  : "Free pilot · Unmetered fair-use evidence storage"}
               </dd>
 
-              <dt>Storage usage</dt>
-              <dd>
-                {state.payload.usage.state === "ready" && state.payload.usage.data ? (
-                  (() => {
-                    const usable = Math.max(1, state.payload.usage.data.usable_bytes);
-                    const used = Math.max(0, state.payload.usage.data.used_bytes);
-                    const remaining =
-                      state.payload.usageBreakdown?.remainingBytes ?? Math.max(0, usable - used);
-                    const percent = Math.min(100, Math.round((used / usable) * 100));
-                    return (
-                      <div>
-                        <progress
-                          aria-label="Free pilot storage usage"
-                          max={usable}
-                          value={Math.min(used, usable)}
-                        />
-                        <p>
-                          {formatDecimalBytes(used)} of {formatDecimalBytes(usable)} used ({percent}
-                          %) — {formatDecimalBytes(remaining)} remaining.
-                        </p>
-                        {state.payload.usageBreakdown && (
-                          <p className="ui-muted">
-                            Database:{" "}
-                            {formatDecimalBytes(state.payload.usageBreakdown.committedDbBytes)}
-                            {" · "}Retained files:{" "}
-                            {formatDecimalBytes(state.payload.usageBreakdown.retainedFileBytes)}
-                            {state.payload.usageBreakdown.reservedBytes > 0
-                              ? ` · Active writes: ${formatDecimalBytes(state.payload.usageBreakdown.reservedBytes)}`
-                              : ""}
-                          </p>
-                        )}
-                        {typeof state.payload.usage.freshness?.as_of === "number" && (
-                          <p className="ui-muted">
-                            Observed at {formatEpochMs(state.payload.usage.freshness.as_of)}
-                          </p>
-                        )}
-                        {percent >= 90 && (
-                          <p role="status">
-                            Storage is near the Free pilot 50.00 MB limit. Remove unneeded files or
-                            contact the administrator if you need help.
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })()
-                ) : (
-                  <p>
-                    Unavailable
-                    {state.payload.usage.freshness?.error_code
-                      ? ` (${state.payload.usage.freshness.error_code})`
-                      : ""}
-                    .
-                  </p>
-                )}
+              <dt>Evidence storage &amp; fair use</dt>
+              <dd data-testid="hosted-fair-use-summary">
+                <p>
+                  No user-facing storage cap applies to workspace photos, documents, audio, or
+                  video. Uploads are subject to per-file category limits (50 MB images, documents,
+                  and audio; 25 MB email; 100 MB video) and fair-use rate limits.
+                </p>
+                {state.payload.usage.state === "ready" &&
+                  typeof state.payload.usage.freshness?.as_of === "number" && (
+                    <p className="ui-muted">
+                      Last checked at {formatEpochMs(state.payload.usage.freshness.as_of)}
+                    </p>
+                  )}
               </dd>
+
+              {state.payload.evidenceIntegrity &&
+                (state.payload.evidenceIntegrity.verificationPendingCount > 0 ||
+                  state.payload.evidenceIntegrity.missingCount > 0 ||
+                  state.payload.evidenceIntegrity.quarantinedCount > 0) && (
+                  <>
+                    <dt>Restored evidence status</dt>
+                    <dd data-testid="hosted-evidence-integrity-summary">
+                      {state.payload.evidenceIntegrity.verificationPendingCount > 0 && (
+                        <p role="status">
+                          {state.payload.evidenceIntegrity.verificationPendingCount} file(s) pending
+                          full integrity verification after restore.
+                        </p>
+                      )}
+                      {state.payload.evidenceIntegrity.missingCount > 0 && (
+                        <p role="alert">
+                          {state.payload.evidenceIntegrity.missingCount} restored file(s) are
+                          missing from evidence storage.
+                        </p>
+                      )}
+                      {state.payload.evidenceIntegrity.quarantinedCount > 0 && (
+                        <p role="alert">
+                          {state.payload.evidenceIntegrity.quarantinedCount} file(s) failed
+                          integrity verification and are quarantined.
+                        </p>
+                      )}
+                    </dd>
+                  </>
+                )}
 
               <dt>Backup protection</dt>
               <dd>
@@ -369,7 +358,7 @@ export function HostedSettings() {
               maintenance window · No contractual SLA.
             </p>
             <button type="button" disabled={refreshing} onClick={() => void refresh()}>
-              {refreshing ? "Refreshing…" : "Refresh storage usage"}
+              {refreshing ? "Refreshing…" : "Refresh workspace status"}
             </button>
           </div>
         )}

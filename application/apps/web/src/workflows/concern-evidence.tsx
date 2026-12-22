@@ -6,6 +6,7 @@ import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { formatHomeTime } from "../shared/home-time";
 import { normalizeApiError } from "../shared/mutations";
 import { workflowUrl } from "./command";
+import { FileDownload } from "../shared/file-download";
 import { EvidenceItem } from "./evidence-item";
 import { label } from "./fields";
 import { readResult } from "./reads";
@@ -66,7 +67,7 @@ export function ConcernFiles({ id }: { id: string }) {
         <EvidenceItem
           key={file.id}
           name={file.originalName}
-          state={file.storageState === "available" ? undefined : "Content unavailable"}
+          state={file.storageState === "available" ? undefined : file.storageState}
         >
           <span>Attached {formatHomeTime(file.createdAt)}</span>
           <Link to={`/money?file=${file.fileId}`}>View file details</Link>
@@ -76,9 +77,9 @@ export function ConcernFiles({ id }: { id: string }) {
             </Link>
           )}
           {file.storageState === "available" && (
-            <a href={`/api/files/${file.fileId}/content`} download={file.originalName}>
+            <FileDownload fileId={file.fileId} name={file.originalName}>
               Download {file.originalName}
-            </a>
+            </FileDownload>
           )}
         </EvidenceItem>
       ))}
