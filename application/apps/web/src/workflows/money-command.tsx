@@ -1,4 +1,5 @@
 import { choicePages } from "./choice-pages";
+import { defaultUploadPurpose, uploadPurposeChoicesFor } from "./file-upload-purposes";
 import { RentScheduleCheck } from "./rent-readiness";
 import { RentCreditFields, RentCreditPreview, rentChangeProblem } from "./rent-change-fields";
 import {
@@ -1017,23 +1018,7 @@ export function MoneyCommand() {
     definition?.formKey === "file.upload"
       ? scalar(saved.data?.payload.entityType ?? params.get("entityType"))
       : "";
-  const uploadPurposeChoices =
-    uploadEntityType === "lease"
-      ? [
-          { id: "executed_lease", label: "Signed lease agreement" },
-          { id: "addendum", label: "Lease addendum" },
-          { id: "renewal_offer", label: "Renewal offer" },
-          { id: "supporting_document", label: "Supporting document" },
-        ]
-      : uploadEntityType === "lease_termination_case"
-        ? [
-            { id: "termination_request", label: "Termination request" },
-            { id: "relocation_support", label: "Relocation or supporting notice" },
-            { id: "termination_proposal", label: "Termination proposal" },
-            { id: "signed_termination_agreement", label: "Signed termination agreement" },
-            { id: "supporting_document", label: "Supporting document" },
-          ]
-        : undefined;
+  const uploadPurposeChoices = uploadPurposeChoicesFor(uploadEntityType);
   const choices = {
     ...state.choices,
     ...(expandedCheckPeriods
@@ -1362,7 +1347,7 @@ export function MoneyCommand() {
       entityId: params.get("entityId"),
       purpose: attachmentConcernId
         ? "supporting_document"
-        : (params.get("purpose") ?? "supporting_document"),
+        : defaultUploadPurpose(uploadEntityType, params.get("purpose")),
     });
   if (state.ledgerRevision !== undefined) initial.expectedRentLedgerRevision = state.ledgerRevision;
   const verification = definition.formKey === "owner_rent_report.verify";

@@ -32,14 +32,19 @@ class SQLiteFileRecoveryReader:
     def creation_state(self, connection, payload):
         if any(payload.get(field) is None for field in ("entityType", "entityId", "purpose")):
             return "available"  # incomplete autosave, not an executable upload
-        policy = self.policies.get(payload["entityType"].strip())
+        entity_type = payload["entityType"].strip()
+        purpose = payload["purpose"].strip()
+        policy = self.policies.get(entity_type)
         if policy is None or not policy.allows_generic_upload:
             return "source_unavailable"
+        allowed_purposes = getattr(policy, "allowed_purposes", None)
+        if callable(allowed_purposes) and purpose not in allowed_purposes(entity_type):
+            return "invalid_purpose"
         link = FileLink(
             "00000000-0000-0000-0000-000000000000",
-            payload["entityType"].strip(),
+            entity_type,
             payload["entityId"],
-            payload["purpose"].strip(),
+            purpose,
             "",
         )
         try:

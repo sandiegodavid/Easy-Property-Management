@@ -14,6 +14,9 @@ class ExpenseFileLinkValidator:
         self.operations = operations
         self.links = links
 
+    def allowed_purposes(self, entity_type: str) -> frozenset[str]:
+        return self._purposes
+
     def validate_create(self, connection, link: FileLink) -> None:
         self._validate_target(connection, link)
         if self.links.active_link_count(connection, link.entity_type, link.entity_id) >= 20:

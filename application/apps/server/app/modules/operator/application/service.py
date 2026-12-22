@@ -36,6 +36,8 @@ def require_recoverable_source(state, unavailable_message):
         raise RecoverySourceChanged(
             "The source record changed. Review the current record before saving your edits."
         )
+    if state == "invalid_purpose":
+        raise OperatorError("Choose an allowed evidence purpose for this record.")
     if state != "available":
         raise OperatorConflict(unavailable_message)
 

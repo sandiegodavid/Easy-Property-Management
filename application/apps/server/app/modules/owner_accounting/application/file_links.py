@@ -18,6 +18,9 @@ class OwnerRentReportFileLinkValidator:
         self.operations = operations
         self.links = links
 
+    def allowed_purposes(self, entity_type: str) -> frozenset[str]:
+        return self.purposes
+
     def validate_create(self, connection, link: FileLink):
         if link.purpose not in self.purposes:
             raise ValueError("File-link purpose is not allowed for owner rent report evidence.")

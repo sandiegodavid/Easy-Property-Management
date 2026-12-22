@@ -231,7 +231,6 @@ def test_malformed_and_provider_selecting_upload_forms_are_rejected(ready, chang
         {"entityType": "condition_observation"},
         {"entityType": "intake_source"},
         {"entityId": "00000000-0000-0000-0000-000000000001"},
-        {"purpose": "invalid-purpose"},
         {"entityType": "unknown-type"},
     ],
 )
@@ -239,6 +238,16 @@ def test_upload_policy_guards_fail_closed(ready, changes):
     _, _, client, issue_id = ready
     _, response = save(client, "file.upload", upload_values(issue_id) | changes)
     assert response.status_code == 409, response.text
+
+
+def test_upload_invalid_purpose_returns_validation_error_not_source_conflict(ready):
+    _, _, client, issue_id = ready
+    _, response = save(
+        client, "file.upload", upload_values(issue_id) | {"purpose": "invalid-purpose"}
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "operator_validation"
+    assert "allowed evidence purpose" in response.json()["detail"]["message"]
 
 
 def test_incomplete_upload_autosaves_but_cannot_prepare(ready):
