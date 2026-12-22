@@ -1,17 +1,17 @@
-STORAGE-001.4 | 25188167 re-reviewed at e72fa1cc | 2026-12-21
-Module paths are relative to application/apps/server/app/modules/. Scope: finding 9 and regression checks.
+STORAGE-001.4 | 25188167 re-reviewed at bcd706e8 | 2026-12-21
+Module paths are relative to application/apps/server/app/modules/. Scope: finding 9a and regression checks.
 
 Spec — Monitoring
 
-9a. [P1] still open — Invalid billing command output can leave an old badge visible or falsely clear a breach.
-hosted_admin/infrastructure/storage_alert_collectors.py:145–156, 170–177, 192–194, 254–279
-host_agent/infrastructure/host_services.py:507–508
+9a. [P1] regressed — The collector rejects fresh readings timestamped by a live billing command.
+hosted_admin/infrastructure/storage_alert_collectors.py:145–185, 220–223, 282–289
+host_agent/tests/test_storage_001_4.py:1345–1398
 
-The missing executable and missing gcp_gross_usd cases now write complete=false. Two other command-output failures remain reproducible.
+The original invalid UTF-8 and stale-reading cases now pass. However, collect_gross_billing captures the comparison time before starting the command. A producer that timestamps its measurement during execution returns a value later than that baseline. The freshness check treats it as future-dated, so every scheduled tick can publish unavailable despite a healthy producer.
 
-1. A command emitting byte 0xff raises UnicodeDecodeError in subprocess.run(text=True) before the JSON handler runs. No incomplete snapshot is written. The failed ExecStartPre prevents the evaluator from replacing the old badge. Capture bytes and decode stdout inside the guarded parser, or catch decoding failures alongside command errors. Test invalid stdout and stderr after a healthy tick.
+Reproduced 3/3 times without a now_ms override using a local command returning gcp_gross_usd=42 and collected_at_ms=int(time.time()*1000). All three snapshots had complete=false and error=billing_command:stale. The fixed-clock tests supply a timestamp earlier than the injected clock and miss this ordering.
 
-2. A successful command returning {"collected_at_ms":1000,"gcp_gross_usd":1} at now_ms=100000000 produced complete=true with collected_at_ms=100000000. The equivalent file feed is rejected as stale. Validate supplied command timestamps against the same freshness window and preserve source time. Verify that a stale low reading after a breach produces unavailable without emitting recovery.
+Read the validation clock after the command returns, keeping explicit test clocks deterministic. Preserve the source timestamp. Add a regression test with start < measurement <= completion and confirm genuinely future and expired samples are still rejected.
 
 Resolved — 2026-12-21 at e72fa1cc
 
@@ -40,4 +40,4 @@ Resolved — 2026-12-21 at 7cfe2d95
 8. [P2] resolved — hosted_access/application/source_contracts.py:47–50, 69–72 and hosted_access/infrastructure/schema_store.py:48–51. Both modes reject non-null byte limits before persistence.
 11. [P3] resolved — docs/database/overview.md:41–44 and docs/database/schema-resources.md:155–159, 177–182. Both indexes now describe the revised quota contract.
 
-Validation — 45 focused tests passed across STORAGE-001.4, host services, H07 alerts, Admin HTTP, source usage/settings and Admin bootstrap. Independently verified both original 9a fixes and reproduced both remaining cases with temporary command and feed inputs. No live systemd or cloud billing run.
+Validation — 45 focused tests passed across STORAGE-001.4, host services, H07 alerts, Admin HTTP, source usage/settings and Admin bootstrap. Independently checked malformed stdout, invalid stderr with valid stdout, timestamp boundaries, stale and future readings, and live command timing. No live systemd or cloud billing run.
