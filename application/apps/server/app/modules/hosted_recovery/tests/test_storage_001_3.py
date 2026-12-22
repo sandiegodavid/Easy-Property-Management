@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import sqlite3
+import sys
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -2378,3 +2380,29 @@ def test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool(tmp_pa
 
     env["rec_engine"].dispose()
     env["access_engine"].dispose()
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or os.geteuid() != 0,
+    reason="Linux root qualification required to drop to distinct unprivileged UIDs.",
+)
+def test_linux_cross_uid_shared_export_spool_qualification():
+    """Linux qualification: two distinct unprivileged UIDs & primary GIDs sharing spool GID."""
+    import importlib.util
+
+    gcp_dir = application_root() / "deploy" / "hosted-mvp" / "gcp"
+    qual_spec = importlib.util.spec_from_file_location(
+        "gcp_qualify_export_spool", gcp_dir / "qualify_export_spool.py"
+    )
+    assert qual_spec is not None and qual_spec.loader is not None
+    qual_mod = importlib.util.module_from_spec(qual_spec)
+    qual_spec.loader.exec_module(qual_mod)
+
+    report = qual_mod.qualify_cross_uid_export_spool()
+    assert report["status"] == "passed"
+    assert report["unauthorized"]["error_type"] == "PermissionError"
+    assert report["within_budget"]["uid_a"]["uid"] == qual_mod.UID_A
+    assert report["within_budget"]["uid_b"]["uid"] == qual_mod.UID_B
+    assert "already reserved" in report["over_budget_and_release"]["refused"]["detail"]
+    assert report["over_budget_and_release"]["after_release"]["ok"] is True
+    assert report["sigkill_recovery"]["ok"] is True
