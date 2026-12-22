@@ -14,13 +14,17 @@ from decimal import Decimal
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sqlite3
+import stat
 import sys
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 import pytest
 from sqlalchemy import text
@@ -82,15 +86,15 @@ from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
     FREE_UNMETERED_QUOTA_MODE,
     bootstrap_free_unmetered_policy,
 )
+from app.modules.hosted_admin.api.router import build_admin_lite_router
 from app.modules.hosted_admin.infrastructure.storage_alerts import (
     GROWTH_100_BUDGET_ENVELOPE,
     PILOT_0_BUDGET_ENVELOPE,
     CombinedGrossSpendInput,
-    StorageAlertRuntimeConfig,
-    StorageOpsAlert,
+    build_storage_alerts_cli_parser,
     evaluate_combined_gross_budget,
     load_storage_budget_badge,
-    run_scheduled_storage_alerts,
+    run_storage_alerts_cli,
 )
 from app.modules.workspace.infrastructure.r2_recovery import (
     EVIDENCE_REFS_FILENAME,
@@ -494,11 +498,14 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
     bk_neighbor = backup_prefix(other_dep_id, op_id) + "manifests/pt1.json.enc"
     buckets = {"epm-evidence": {ev_target, ev_neighbor}, "epm-backups": {bk_target, bk_neighbor}}
 
+    delete_calls: list[list[str]] = []
+
     class _FakeErasureStorage:
         def list_keys(self, creds: R2ScopedCredentials, prefix: str) -> list[str]:
             return sorted(k for k in buckets[creds.bucket] if k.startswith(prefix))
 
         def delete_keys(self, creds: R2ScopedCredentials, keys: list[str]) -> int:
+            delete_calls.append(list(keys))
             for k in keys:
                 assert k.startswith(creds.prefix)
                 buckets[creds.bucket].discard(k)
@@ -595,7 +602,36 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
             == 0
         )
 
-    # Retry with a LATER clock (2500) via production run_erasure_cli -> preserves stable timestamp 2000 & writes 1 audit row!
+    # Finding #5: run_erasure_cli without --container-name or container_ref fails closed (no silent no-op drain)!
+    with pytest.raises(ErasureFailed, match="Container containment target"):
+        run_erasure_cli(
+            [
+                "--operator-id",
+                op_b,
+                "--operation-id",
+                str(uuid4()),
+                "--binding-id",
+                binding_b,
+                "--inventory",
+                str(inv_db),
+                "--admin-db",
+                str(admin_db),
+                "--data-root",
+                str(data_root),
+                "--cred-issuer-socket",
+                str(tmp_path / "unused.sock"),
+                "--now-ms",
+                "2500",
+            ],
+            cred_port=_FakeErasureCreds(),
+            storage=_FakeErasureStorage(),
+        )
+    assert (target_b.host_trees.workspace_dir / "keep.txt").exists()
+
+    # Retry with a LATER clock (2500) via production run_erasure_cli -> replays ONLY missing admin_audit
+    # from persisted host_receipts with 0 further delete calls and original deleted counts preserved!
+    delete_calls_before_retry = len(delete_calls)
+    drain_calls: list[str] = []
     rc = run_erasure_cli(
         [
             "--operator-id",
@@ -617,8 +653,11 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
         ],
         cred_port=_FakeErasureCreds(),
         storage=_FakeErasureStorage(),
+        fence_and_drain=lambda ns: drain_calls.append(ns.operator_id),
     )
     assert rc == 0
+    assert len(delete_calls) == delete_calls_before_retry  # 0 further deletes on replay!
+    assert drain_calls == []  # No redundant drain on receipt-only replay!
     assert buckets["epm-evidence"] == {ev_neighbor}
     assert buckets["epm-backups"] == {bk_neighbor}
     assert (target_b.host_trees.workspace_dir / "keep.txt").exists()  # Operator B still untouched!
@@ -640,6 +679,8 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
         assert rows[0][1] == 2000
         facts = json.loads(rows[0][2])
         assert facts["erasure_verified_at_ms"] == 2000
+        assert facts["deleted_evidence_objects"] == 1  # Original deleted counts preserved!
+        assert facts["deleted_backup_objects"] == 1
         assert facts["remaining_evidence_objects"] == 0
         assert facts["remaining_backup_objects"] == 0
 
@@ -836,6 +877,27 @@ def test_r2_sqlite_v1_onboarding_sizing_actor_and_near_cap_restore(tmp_path, mon
             )
         )
 
+    # Finding #6: Runnable r2-sqlite-v1 qualification harness passes DB growth, upload pool, backup,
+    # restore preflight/switch, and prior-1 rollback with recovery_deferred = False!
+    qr2_spec = importlib.util.spec_from_file_location(
+        "gcp_qualify_r2_sqlite_v1_test", gcp_dir / "qualify_r2_sqlite_v1.py"
+    )
+    assert qr2_spec is not None and qr2_spec.loader is not None
+    qr2_mod = importlib.util.module_from_spec(qr2_spec)
+    monkeypatch.setitem(sys.modules, qr2_spec.name, qr2_mod)
+    qr2_spec.loader.exec_module(qr2_mod)
+    qual_res = qr2_mod.qualify_r2_sqlite_v1(
+        root=tmp_path / "r2-qual",
+        db_mib=2,
+        upload_pool_mib=512,
+    )
+    assert qual_res["status"] == "passed"
+    assert qual_res["profile_ref"] == R2_SQLITE_V1_PROFILE_REF
+    assert qual_res["recovery_deferred"] is False
+    assert qual_res["measured_db_bytes"] >= 2 * MIB
+    assert qual_res["peaks"]["workspace"]["bytes"] <= R2_SQLITE_V1_WORKSPACE_BYTES
+    assert qual_res["peaks"]["scratch"]["bytes"] <= R2_SQLITE_V1_SCRATCH_BYTES
+
 
 def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path):
     """Findings #9 & #10: unrounded threshold math (1 cent below/at 80% & 100%) + H07AlertTracker."""
@@ -921,24 +983,39 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
         encoding="utf-8",
     )
     badge_file = tmp_path / "notices" / "storage-budget-alerts.json"
-    delivered: list[StorageOpsAlert] = []
-    pub_res = run_scheduled_storage_alerts(
-        StorageAlertRuntimeConfig(
-            admin_db=admin_db,
-            deployment_id=str(uuid4()),
-            profile_ref=R2_SQLITE_V1_PROFILE_REF,
-            metrics_db=metrics_db,
-            operator_usage_path=usage_json,
-            billing_spend_path=billing_json,
-            badge_output_path=badge_file,
-            envelope_name="growth_100",
-            as_of_utc_date="2026-12-21",
-            now_ms=10_001_000,
-        ),
-        notify=delivered.append,
-    )
-    assert pub_res.budget.badge == "exceeded_100"
-    assert {a.kind for a in delivered} == {
+    state_file = tmp_path / "metrics" / "storage-alert-state.json"
+    notify_log = tmp_path / "metrics" / "storage-alert-notifications.jsonl"
+    dep_id = str(uuid4())
+    base_argv = [
+        "--admin-db",
+        str(admin_db),
+        "--deployment-id",
+        dep_id,
+        "--profile-ref",
+        R2_SQLITE_V1_PROFILE_REF,
+        "--metrics-db",
+        str(metrics_db),
+        "--operator-usage",
+        str(usage_json),
+        "--billing-spend",
+        str(billing_json),
+        "--badge-output",
+        str(badge_file),
+        "--state-file",
+        str(state_file),
+        "--notify-log",
+        str(notify_log),
+        "--envelope",
+        "growth_100",
+        "--as-of-utc-date",
+        "2026-12-21",
+    ]
+    assert run_storage_alerts_cli([*base_argv, "--now-ms", "10001000"]) == 0
+    tick1_events = [
+        json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(tick1_events) == 3
+    assert {e["kind"] for e in tick1_events if e["event"] == "alert"} == {
         "budget_exceeded_growth_100",
         "r2_storage_soft_100gb",
         "egress_30d_soft_250gib",
@@ -948,13 +1025,115 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     assert badge_json["badge"] == "exceeded_100"
     assert badge_json["combinedTotalUsd"] == "304.68"
 
-    # Finding #2: Generated epm-evidence-gc.service unit passes --cred-issuer-uid 941 & SupplementaryGroups,
-    # and run_gc_cli refuses root UID 0!
+    # Tick 2 (still above threshold): persisted dedup produces 0 additional notifications!
+    assert run_storage_alerts_cli([*base_argv, "--now-ms", "10061000"]) == 0
+    tick2_events = [
+        json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(tick2_events) == 3
+
+    # Admin HTTP GET /api/admin/storage-budget reads the published badge snapshot!
+    admin_http_eng = create_sqlite_engine(admin_db)
+    with immediate_transaction(admin_http_eng) as conn:
+        conn.execute(
+            text(
+                "INSERT INTO control_meta "
+                "(id, deployment_id, public_base_domain, login_origin, registry_generation, created_at) "
+                "VALUES (1, :dep, 'demo.example.invalid', 'https://login.example.invalid', 1, 1000)"
+            ),
+            {"dep": dep_id},
+        )
+
+    class _FakeAdminControl:
+        engine = admin_http_eng
+
+    class _FakeAdminSession:
+        principal_id = str(uuid4())
+        managed_session_id = str(uuid4())
+        mfa_verified_at = 10_000_000
+
+    class _FakeAdminSessions:
+        def authenticate(self, cookie: str, *, sensitive: bool):
+            assert cookie == "valid-admin-session"
+            return _FakeAdminSession()
+
+    app = FastAPI()
+    app.include_router(
+        build_admin_lite_router(
+            _FakeAdminControl(),  # type: ignore[arg-type]
+            _FakeAdminSessions(),  # type: ignore[arg-type]
+            read_cookie=lambda _req, _name: "valid-admin-session",
+            read_body=lambda _req: None,  # type: ignore[arg-type,return-value]
+            storage_budget_badge_path=badge_file,
+        )
+    )
+    client = TestClient(app)
+    resp = client.get("/api/admin/storage-budget")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["available"] is True
+    assert body["badge"] == "exceeded_100"
+    assert body["combinedTotalUsd"] == "304.68"
+
+    # Tick 3 (spend & usage drop below threshold): emits recovery events and clears badge to "ok"!
+    usage_json.write_text(json.dumps({op_id: 10 * GB}), encoding="utf-8")
+    billing_json.write_text(
+        json.dumps(
+            {
+                "gcp_gross_usd": "100.00",
+                "cloudflare_workers_usd": "5.00",
+                "explicit_r2_storage_usd": "0.00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert run_storage_alerts_cli([*base_argv, "--now-ms", "10121000"]) == 0
+    tick3_events = [
+        json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()
+    ]
+    recovered_kinds = {e["kind"] for e in tick3_events if e["event"] == "recovered"}
+    assert {"budget_exceeded_growth_100", "r2_storage_soft_100gb"} <= recovered_kinds
+    resp_ok = client.get("/api/admin/storage-budget")
+    assert resp_ok.status_code == 200
+    assert resp_ok.json()["badge"] == "ok"
+    admin_http_eng.dispose()
+
+    # Finding #9b: Generated epm-storage-alerts.service & timer parse cleanly with CLI parser.
+    alerts_unit = service_unit("storage_alerts")
+    alerts_timer = service_unit("storage_alerts_timer")
+    assert "User=epm-blob-proxy" in alerts_unit
+    assert "OnCalendar=hourly" in alerts_timer
+    assert "Unit=epm-storage-alerts.service" in alerts_timer
+    alerts_exec = next(line for line in alerts_unit.splitlines() if line.startswith("ExecStart="))
+    alerts_tokens = (
+        alerts_exec.split("storage_alerts ", 1)[1]
+        .rstrip("'")
+        .replace("$(cat /etc/epm/deployment-id)", dep_id)
+        .split()
+    )
+    parsed_alerts_args = build_storage_alerts_cli_parser().parse_args(alerts_tokens)
+    assert parsed_alerts_args.state_file is not None
+    assert parsed_alerts_args.notify_log is not None
+
+    # Finding #2: Shared group permissions across r2_cred_issuer, blob_proxy, and evidence_gc!
+    issuer_unit = service_unit("r2_cred_issuer")
+    blob_unit = service_unit("blob_proxy")
     unit = service_unit("evidence_gc")
     timer = service_unit("evidence_gc_timer")
+    assert "SupplementaryGroups=epm-backup-proxy" in issuer_unit
+    assert "SupplementaryGroups=epm-backup-proxy" in blob_unit
+    assert "UMask=0007" in blob_unit
+    assert "UMask=0007" in unit
     assert "User=epm-evidence-gc" in unit
     assert "SupplementaryGroups=epm-backup-proxy epm-blob-proxy" in unit
     assert f"--cred-issuer-uid {R2_CRED_ISSUER_UID}" in unit
+    # Group-writable reservation dir produces 0660 DB + WAL/SHM files.
+    shared_dir = tmp_path / "shared-res"
+    shared_dir.mkdir(mode=0o770)
+    os.chmod(shared_dir, 0o770)
+    shared_db = shared_dir / "blob-reservations.sqlite"
+    BlobReservationStore(shared_db)
+    assert stat.S_IMODE(shared_db.stat().st_mode) == 0o660
     exec_line = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
     cli_tokens = exec_line.split("evidence_gc ", 1)[1].split()
     parsed_unit_args = build_cli_parser().parse_args(cli_tokens)

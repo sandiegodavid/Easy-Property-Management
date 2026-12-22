@@ -12,7 +12,9 @@ epm-evidence-gc across proxy restarts (Decision 5 of STORAGE-001):
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
 import time
 import uuid
 from dataclasses import dataclass
@@ -96,6 +98,23 @@ class BlobReservationStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA_SQL)
+        self._ensure_shared_group_mode()
+
+    def _ensure_shared_group_mode(self) -> None:
+        """If parent dir is group-writable (e.g. 2770), ensure DB + WAL/SHM are 0660."""
+        parent_mode = stat.S_IMODE(self.db_path.parent.stat().st_mode)
+        if not (parent_mode & stat.S_IWGRP):
+            return
+        for candidate in (
+            self.db_path,
+            Path(f"{self.db_path}-wal"),
+            Path(f"{self.db_path}-shm"),
+        ):
+            if candidate.exists():
+                try:
+                    os.chmod(candidate, 0o660)
+                except PermissionError:
+                    pass
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)

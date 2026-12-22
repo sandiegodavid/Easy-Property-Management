@@ -348,7 +348,7 @@ def publish_units(config, identities, backup_proxy_identity):
             f"d {layout.backup_proxy_projection} 0750 root {bp_name} -",
             f"d {layout.r2_cred_issuer_runtime} 0755 epm-r2-cred-issuer epm-r2-cred-issuer -",
             f"d {layout.blob_proxy_runtime} 0711 epm-blob-proxy epm-blob-proxy -",
-            f"d {layout.blob_proxy_state} 0770 epm-blob-proxy epm-blob-proxy -",
+            f"d {layout.blob_proxy_state} 2770 epm-blob-proxy epm-blob-proxy -",
             f"d {layout.blob_proxy_metrics} 0750 epm-blob-proxy epm-blob-proxy -",
         ]
     )
@@ -364,12 +364,16 @@ def publish_units(config, identities, backup_proxy_identity):
         "r2_cred_issuer": "r2-cred-issuer",
         "blob_proxy": "blob-proxy",
         "evidence_gc": "evidence-gc",
+        "storage_alerts": "storage-alerts",
     }.items():
         Path(f"/etc/systemd/system/epm-{name}.service").write_text(
             installation_unit(component, layout)
         )
     Path("/etc/systemd/system/epm-evidence-gc.timer").write_text(
         service_unit("evidence_gc_timer", layout)
+    )
+    Path("/etc/systemd/system/epm-storage-alerts.timer").write_text(
+        service_unit("storage_alerts_timer", layout)
     )
     runner = (
         layout.installation + "/bin/python -B -m app.modules.host_agent.infrastructure.supervisor"
@@ -416,6 +420,7 @@ WantedBy=multi-user.target
         if Path(layout.blob_proxy_config).exists():
             enabled_units.append("epm-blob-proxy.service")
         enabled_units.append("epm-evidence-gc.timer")
+        enabled_units.append("epm-storage-alerts.timer")
     call("systemctl", "enable", *enabled_units)
     call("systemctl", "start", "epm-network-policy.service", "epm-ingress-projection.service")
     for name in enabled_units:

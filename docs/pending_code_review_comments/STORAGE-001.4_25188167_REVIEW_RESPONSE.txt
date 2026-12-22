@@ -108,3 +108,34 @@ Re-review Follow-up (at 7cfe2d95 — Remaining 6 Open Findings #2, #4, #5, #6, #
 - Finding #10 (Full-precision calculated R2 spend before threshold check):
   - application/apps/server/app/modules/hosted_admin/infrastructure/storage_alerts.py (lines 145–160): Kept `calculate_r2_storage_usd()` unrounded (`Decimal(billed_units) * unit_price_usd`) until `_badge_for_amount()` completes.
   - Verified exact reviewer case: `$294.98` GCP + `$5.00` Workers + `11` GB R2 (`$0.0185`) = `$299.9985` -> `"warning_80"`, and `$294.99` GCP + `$5.00` Workers + `11` GB R2 = `$300.0085` -> `"exceeded_100"`.
+
+Re-review Follow-up 2 (at a5d37ca1 — Remaining 4 Open P1 Findings #2, #5, #6, #9):
+- Finding #2 (Shared inventory & reservation store permissions across UIDs 941, 942, 943):
+  - application/apps/server/app/modules/host_agent/infrastructure/host_services.py (lines 273, 345, 352, 417): Added `SupplementaryGroups=epm-backup-proxy` to `epm-r2-cred-issuer.service` and `epm-blob-proxy.service` so UID 941 and UID 942 can read `0640 root:epm-backup-proxy` `backup_proxy_projection/inventory.sqlite`; switched `UMask=0007` on `epm-blob-proxy.service` and `epm-evidence-gc.service`.
+  - application/deploy/hosted-mvp/gcp/install_services.py (lines 222–232): Set `blob_proxy_state` tmpfiles directory mode to setgid `2770 epm-blob-proxy epm-blob-proxy`.
+  - application/apps/server/app/modules/host_agent/infrastructure/blob_reservations.py (lines 72–112): Added `_ensure_shared_group_mode()` ensuring `blob-reservations.sqlite`, `-wal`, and `-shm` preserve `0o660` permissions inside group-writable directories.
+  - Verified in Linux Docker (`epm-h078-admin:google-only`, `--user 0:0`) with real distinct Linux UIDs:
+    - UID 941 (`epm-r2-cred-issuer`, supplementary GID 940) reads `0640 root:940` `inventory.sqlite` and serves `issue_gc_creds` over `AF_UNIX` to UID 943 (`epm-evidence-gc`).
+    - Startup Order A: UID 942 (`epm-blob-proxy`) creates `blob-reservations.sqlite` first -> UID 943 (`epm-evidence-gc`) acquires & releases a GC fence.
+    - Startup Order B: UID 943 (`epm-evidence-gc`) creates `blob-reservations.sqlite` first -> UID 942 (`epm-blob-proxy`) acquires & confirms a lease.
+    - Result: `MULTI_UID_VERIFICATION_PASSED`.
+- Finding #5 (Real container drain & durable pending receipt replay):
+  - application/apps/server/app/modules/host_agent/infrastructure/evidence_erasure.py (lines 337–448, 565–607, 665–745):
+    - Removed no-op drain in `run_erasure_cli()`; added `_docker_fence_and_drain()` and `_default_drain()` requiring `--container-name` or `resource_bindings.container_ref` (failing closed otherwise).
+    - Persisted the full `ErasureReceipt` in `host-inventory.host_receipts` (`kind='retire_resources'`) inside `_persist_inventory_cleanup()` in the same SQLite transaction as `cleanup_verified_at`.
+    - Added `_load_persisted_erasure_receipt()` so retries after an `admin_audit` failure replay ONLY the missing `admin_audit` write with 0 further `delete_keys` calls, 0 redundant drains, and original `deleted_evidence_objects`, `deleted_backup_objects`, and `erasure_verified_at_ms` preserved.
+  - Verified in `test_storage_001_4.py`: `run_erasure_cli()` fails closed without a container target; post-inventory-commit `admin_audit` failure replays with 0 further deletes and preserves `deleted_evidence_objects == 1`, `deleted_backup_objects == 1`, `erasure_verified_at_ms == 2000`, and 1 `admin_audit` row.
+- Finding #6 (Runnable `r2-sqlite-v1` qualification harness):
+  - application/deploy/hosted-mvp/gcp/qualify_r2_sqlite_v1.py (lines 1–232): Created standalone runnable qualification script exercising SQLite DB growth (default 320 MiB), concurrent `512 MiB` `UploadScratchPool` occupancy, backup snapshot, `preflight_restore_headroom`, restore unpack & atomic incarnation switch, and `prior-1` rollback with `recovery_deferred = False` against `r2-sqlite-v1` ceilings.
+  - Verified in `test_storage_001_4.py`: executed `qualify_r2_sqlite_v1(root=..., db_mib=2, upload_pool_mib=512)` confirming `status == "passed"`, `profile_ref == "r2-sqlite-v1"`, `recovery_deferred is False`, and peaks within ceilings.
+- Finding #9 (Scheduled timer, persistent cross-tick dedup, notification sink, and Admin HTTP reader):
+  - application/apps/server/app/modules/hosted_admin/infrastructure/storage_alerts.py (lines 309–585): Added persistent active-alert state (`--state-file`), durable JSONL notification sink (`--notify-log`) emitting both `"alert"` and `"recovered"` events, and cross-process deduplication in `StorageBudgetAlertPublisher` / `run_scheduled_storage_alerts()` / `run_storage_alerts_cli()`.
+  - application/apps/server/app/modules/host_agent/infrastructure/host_services.py (lines 463–513) & application/deploy/hosted-mvp/gcp/install_services.py (lines 360–430): Added `epm-storage-alerts.service` + `epm-storage-alerts.timer` (`OnCalendar=hourly`, `Persistent=true`) and enabled the timer during host install.
+  - application/apps/server/app/modules/hosted_admin/api/router.py (lines 51, 61, 238–248, 804–825): Added authenticated Admin endpoint `GET /api/admin/storage-budget` reading `load_storage_budget_badge(...)`.
+  - Verified in `test_storage_001_4.py` across 3 separate CLI invocations: Tick 1 above threshold emits 3 alerts + `"exceeded_100"` badge; Tick 2 above threshold emits 0 new notifications (persisted dedup); Admin `GET /api/admin/storage-budget` returns the published `"exceeded_100"` badge; Tick 3 below threshold emits recovery events and Admin `GET /api/admin/storage-budget` returns `"ok"`.
+
+Validation Results (Follow-up 2):
+- ruff check & ruff format --check (8 modified Python files): All checks passed / 8 files already formatted
+- python scripts/check_module_complexity.py: Module findings {} (0 findings)
+- pytest -q apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py: 28 passed in 10.65s
+- Linux Docker multi-UID verification (UIDs 941/942/943, 0640 root:940 inventory, AF_UNIX SO_PEERCRED, 2770 setgid + 0660 reservations in both startup orders): MULTI_UID_VERIFICATION_PASSED

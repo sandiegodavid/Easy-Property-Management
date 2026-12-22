@@ -306,6 +306,31 @@ def _write_badge_snapshot(path: Path, result: StorageBudgetPublishResult) -> Non
     tmp.replace(path)
 
 
+def _load_active_alert_keys(path: Path) -> set[tuple[str, str]]:
+    if not path.is_file():
+        return set()
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    keys = raw.get("activeKeys", []) if isinstance(raw, dict) else []
+    return {
+        (str(item[0]), str(item[1])) for item in keys if isinstance(item, list) and len(item) == 2
+    }
+
+
+def _save_active_alert_keys(path: Path, active_keys: set[tuple[str, str]]) -> None:
+    payload = {"activeKeys": sorted([scope, kind] for scope, kind in active_keys)}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o640)
+    tmp.replace(path)
+
+
+def _append_notification_log(path: Path, event: dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(event, sort_keys=True) + "\n")
+
+
 class StorageBudgetAlertPublisher:
     """Periodic deduplicating publisher for per-operator R2 alerts and Admin budget badges."""
 
@@ -313,11 +338,17 @@ class StorageBudgetAlertPublisher:
         self,
         *,
         notify: Callable[[StorageOpsAlert], None] | None = None,
+        notify_recovery: Callable[[tuple[str, str]], None] | None = None,
         badge_output_path: Path | None = None,
+        state_path: Path | None = None,
     ):
         self._notify = notify
+        self._notify_recovery = notify_recovery
         self._badge_output_path = badge_output_path
-        self._active: dict[tuple[str, str], StorageOpsAlert] = {}
+        self._state_path = state_path
+        self._active_keys: set[tuple[str, str]] = (
+            _load_active_alert_keys(state_path) if state_path is not None else set()
+        )
 
     def evaluate_and_publish(
         self, inputs: PeriodicStorageAlertInputs
@@ -341,8 +372,7 @@ class StorageBudgetAlertPublisher:
             summaries.append(summary)
             found.extend(_alerts_from_operator_summary(summary))
 
-        stale = inputs.metrics_store.stale_emitters(now_ms=inputs.now_ms)
-        for emitter in stale:
+        for emitter in inputs.metrics_store.stale_emitters(now_ms=inputs.now_ms):
             found.append(
                 StorageOpsAlert(
                     f"emitter:{emitter}",
@@ -353,9 +383,11 @@ class StorageBudgetAlertPublisher:
             )
 
         current = {alert.dedup_key: alert for alert in found}
-        new_alerts = tuple(alert for key, alert in current.items() if key not in self._active)
-        recovered = tuple(key for key in self._active if key not in current)
-        self._active = current
+        new_alerts = tuple(alert for key, alert in current.items() if key not in self._active_keys)
+        recovered = tuple(sorted(key for key in self._active_keys if key not in current))
+        self._active_keys = set(current)
+        if self._state_path is not None:
+            _save_active_alert_keys(self._state_path, self._active_keys)
 
         result = StorageBudgetPublishResult(
             budget=budget,
@@ -369,6 +401,9 @@ class StorageBudgetAlertPublisher:
         if self._notify is not None:
             for alert in new_alerts:
                 self._notify(alert)
+        if self._notify_recovery is not None:
+            for key in recovered:
+                self._notify_recovery(key)
         return result
 
 
@@ -390,6 +425,8 @@ class StorageAlertRuntimeConfig:
     operator_usage_path: Path
     billing_spend_path: Path
     badge_output_path: Path
+    state_path: Path | None = None
+    notify_log_path: Path | None = None
     policy_file: Path | None = None
     envelope_name: Literal["pilot_0", "growth_100"] = "pilot_0"
     as_of_utc_date: str | None = None
@@ -422,6 +459,7 @@ def run_scheduled_storage_alerts(
     config: StorageAlertRuntimeConfig,
     *,
     notify: Callable[[StorageOpsAlert], None] | None = None,
+    notify_recovery: Callable[[tuple[str, str]], None] | None = None,
 ) -> StorageBudgetPublishResult:
     """Scheduled production caller wiring H07AlertTracker to real metrics, billing & badge file."""
     from app.modules.hosted_admin.infrastructure.h07_alerts import H07AlertTracker
@@ -437,9 +475,36 @@ def run_scheduled_storage_alerts(
     dedup_map = _load_operator_dedup_bytes(config.operator_usage_path)
     gross_spend = _load_gross_spend(config.billing_spend_path)
 
+    def _emit_alert(alert: StorageOpsAlert) -> None:
+        if config.notify_log_path is not None:
+            _append_notification_log(
+                config.notify_log_path,
+                {
+                    "event": "alert",
+                    "at_ms": now,
+                    "scope": alert.scope,
+                    "kind": alert.kind,
+                    "severity": alert.severity,
+                    "summary": alert.summary,
+                },
+            )
+        if notify is not None:
+            notify(alert)
+
+    def _emit_recovery(key: tuple[str, str]) -> None:
+        if config.notify_log_path is not None:
+            _append_notification_log(
+                config.notify_log_path,
+                {"event": "recovered", "at_ms": now, "scope": key[0], "kind": key[1]},
+            )
+        if notify_recovery is not None:
+            notify_recovery(key)
+
     publisher = StorageBudgetAlertPublisher(
-        notify=notify,
+        notify=_emit_alert,
+        notify_recovery=_emit_recovery,
         badge_output_path=config.badge_output_path,
+        state_path=config.state_path,
     )
     inputs = PeriodicStorageAlertInputs(
         metrics_store=metrics_store,
@@ -479,6 +544,8 @@ def build_storage_alerts_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--operator-usage", type=Path, required=True)
     parser.add_argument("--billing-spend", type=Path, required=True)
     parser.add_argument("--badge-output", type=Path, required=True)
+    parser.add_argument("--state-file", type=Path, default=None)
+    parser.add_argument("--notify-log", type=Path, default=None)
     parser.add_argument("--policy-file", type=Path, default=None)
     parser.add_argument("--envelope", choices=("pilot_0", "growth_100"), default="pilot_0")
     parser.add_argument("--as-of-utc-date", default=None)
@@ -489,6 +556,7 @@ def build_storage_alerts_cli_parser() -> argparse.ArgumentParser:
 def run_storage_alerts_cli(argv: list[str] | None = None) -> int:
     args = build_storage_alerts_cli_parser().parse_args(argv)
     emitted: list[dict[str, str]] = []
+    recovered: list[list[str]] = []
     result = run_scheduled_storage_alerts(
         StorageAlertRuntimeConfig(
             admin_db=args.admin_db,
@@ -498,6 +566,8 @@ def run_storage_alerts_cli(argv: list[str] | None = None) -> int:
             operator_usage_path=args.operator_usage,
             billing_spend_path=args.billing_spend,
             badge_output_path=args.badge_output,
+            state_path=args.state_file,
+            notify_log_path=args.notify_log,
             policy_file=args.policy_file,
             envelope_name=args.envelope,
             as_of_utc_date=args.as_of_utc_date,
@@ -506,6 +576,7 @@ def run_storage_alerts_cli(argv: list[str] | None = None) -> int:
         notify=lambda a: emitted.append(
             {"scope": a.scope, "kind": a.kind, "severity": a.severity, "summary": a.summary}
         ),
+        notify_recovery=lambda k: recovered.append([k[0], k[1]]),
     )
     print(
         json.dumps(
@@ -513,6 +584,7 @@ def run_storage_alerts_cli(argv: list[str] | None = None) -> int:
                 "badge": result.budget.badge,
                 "combined_total_usd": str(result.budget.combined_total_usd),
                 "emitted_alerts": emitted,
+                "recovered_keys": recovered,
             }
         )
     )

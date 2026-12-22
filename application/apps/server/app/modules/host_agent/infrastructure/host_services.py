@@ -60,6 +60,8 @@ def service_unit(component, layout=None):
         "blob_proxy",
         "evidence_gc",
         "evidence_gc_timer",
+        "storage_alerts",
+        "storage_alerts_timer",
     }:
         raise HostAgentDenied()
     python = layout.installation + "/bin/python"
@@ -70,6 +72,8 @@ def service_unit(component, layout=None):
         "blob_proxy": lambda: _blob_proxy_unit(layout, python, runner, config),
         "evidence_gc": lambda: _evidence_gc_unit(layout, python),
         "evidence_gc_timer": _evidence_gc_timer_unit,
+        "storage_alerts": lambda: _storage_alerts_unit(layout, python),
+        "storage_alerts_timer": _storage_alerts_timer_unit,
     }
     if component in storage_renderers:
         return storage_renderers[component]()
@@ -266,6 +270,7 @@ StartLimitBurst=3
 Type=simple
 User=epm-r2-cred-issuer
 Group=epm-r2-cred-issuer
+SupplementaryGroups=epm-backup-proxy
 RuntimeDirectory=epm-r2-cred-issuer
 RuntimeDirectoryMode=0711
 ExecStartPre=+{runner} backup-proxy-projection{config}
@@ -337,13 +342,14 @@ StartLimitBurst=3
 Type=simple
 User=epm-blob-proxy
 Group=epm-blob-proxy
+SupplementaryGroups=epm-backup-proxy
 RuntimeDirectory=epm-blob-proxy
 RuntimeDirectoryMode=0711
 ExecStartPre=+{runner} backup-proxy-projection{config}
 ExecStart={command}
 Restart=on-failure
 RestartSec=5
-UMask=0077
+UMask=0007
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
@@ -407,7 +413,7 @@ User=epm-evidence-gc
 Group=epm-evidence-gc
 SupplementaryGroups=epm-backup-proxy epm-blob-proxy
 ExecStart={command}
-UMask=0077
+UMask=0007
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
@@ -448,6 +454,59 @@ OnCalendar=daily
 RandomizedDelaySec=15m
 Persistent=true
 Unit=epm-evidence-gc.service
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def _storage_alerts_unit(layout, python):
+    command = (
+        python
+        + " -B -m app.modules.hosted_admin.infrastructure.storage_alerts"
+        + " --admin-db "
+        + layout.data
+        + "/host/admin.sqlite --deployment-id $(cat /etc/epm/deployment-id)"
+        + " --metrics-db "
+        + layout.blob_proxy_metrics
+        + "/transfer-metrics.sqlite --operator-usage "
+        + layout.blob_proxy_metrics
+        + "/operator-r2-usage.json --billing-spend "
+        + layout.blob_proxy_metrics
+        + "/gross-billing.json --badge-output /run/epm-notices/storage-budget-alerts.json"
+        + " --state-file "
+        + layout.blob_proxy_metrics
+        + "/storage-alert-state.json --notify-log "
+        + layout.blob_proxy_metrics
+        + "/storage-alert-notifications.jsonl --policy-file "
+        + layout.blob_proxy_policy
+    )
+    return f"""[Unit]
+Description=EPM hourly R2 fair-use and combined cloud budget alert evaluator
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=epm-blob-proxy
+Group=epm-blob-proxy
+ExecStart=/bin/sh -ec '{command}'
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths={layout.blob_proxy_metrics} /run/epm-notices
+ReadOnlyPaths={layout.blob_proxy_policy} {layout.data}/host
+"""
+
+
+def _storage_alerts_timer_unit():
+    return """[Unit]
+Description=Hourly schedule for EPM R2 fair-use and combined cloud budget alerts
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+Unit=epm-storage-alerts.service
 
 [Install]
 WantedBy=timers.target
