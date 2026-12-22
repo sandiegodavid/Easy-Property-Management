@@ -1,33 +1,24 @@
-STORAGE-001.3 | b33efb09 re-reviewed at 012a7385 | 2026-12-21
-Paths are relative to application/apps/server/app/. Scope limited to the seven preceding findings.
+STORAGE-001.3 | b33efb09 re-reviewed at b162768e | 2026-12-21
+Paths are relative to application/apps/server/app/. Scope limited to findings 3, 5, 6 and 7.
 
-Standards — Recovery integrity
+Spec — Restore and export capacity
 
-3. [P1] still open — Incomplete catalog reconstruction can release the GC block.
-modules/workspace/infrastructure/hosted_recovery.py:628–634, 662–694, 2602–2619, 2709–2710
-modules/workspace/infrastructure/r2_recovery.py:403–424
-A manifest read failure adds the key to skipped and continues. The final reconciliation only scans verified catalog rows, so a retained point that failed to import can lose its only digest pins. Startup can do the same after a crash midway through reconstruction. Distinguish already-imported points from unresolved reads. Persist incomplete scan state and require a complete remote inventory reconciliation before allowing GC. Test a transient failure on a point with unique evidence, restart and retry.
+5. [P1] still open — Upload and restore admission can still overcommit scratch.
+modules/hosted_access/infrastructure/operator_entry.py:496–509, 629–641, 667–670
+modules/hosted_access/api/managed_business.py:66, 235
+modules/files/infrastructure/upload_scratch.py:65–88, 102–130
+modules/workspace/infrastructure/hosted_recovery.py:746–758
+The launcher passes the recovery pool to the file service but leaves ManagedBusinessInputs with a separate default pool. Incoming multipart reservations are invisible to recovery until parsing finishes. The restore admission check also adds current upload commitments to an earlier net-free reading, masking uploads admitted since that reading. Conversely, reserve() ignores held recovery capacity. A local pool probe with 800 MiB free admitted a 704 MiB recovery reservation plus two 95 MiB uploads, totaling 894 MiB.
+Use one shared admission pool. Reserve once before receiving the body, carry the reservation through the route, and atomically check current headroom and outstanding commitments in both directions. Test an in-progress request at preflight, one arriving before acquisition and one during staging.
 
-Spec — Restore and portable export
+7. [P1] still open — Shared spool reservations can disappear across operators.
+modules/workspace/infrastructure/portable_export.py:279–312, 340–358
+The new ledger is written with mode 0600. A second operator UID unable to read it treats the read error as an empty ledger. A process in a different PID namespace can also discard a live reservation when its local PID lookup reports no such process. The lock serializes those updates but cannot preserve missing entries. Use a host-owned reservation coordinator or lifetime locks visible to all operators. Fail closed on unreadable or invalid state. Run concurrent exports as separate operator UIDs in different PID namespaces and verify the second waits or fails when their combined peak would exceed the budget.
 
-5. [P1] still open — Production headroom checks use total free space instead of recovery capacity.
-modules/hosted_access/infrastructure/operator_entry.py:620–626, 650–652
-modules/workspace/infrastructure/hosted_recovery.py:701–726
-modules/workspace/infrastructure/r2_recovery.py:513–530
-The service now requires a reader and handles absent proxy verification. The production reader still supplies statvfs free bytes without accounting for outstanding reservations. With 900 MiB free and 512 MiB committed to uploads but not yet written, a 704 MiB restore passes despite only 388 MiB being available. Use quota-aware, reservation-aware capacity for each tree and hold admission through staging. Test the production reader with concurrent uploads before they consume their reservations.
+Resolved at b162768e — 2026-12-21
 
-6. [P1] still open — CLI export bypasses R2 materialization.
-__main__.py:111–119, 147–153, 258–268
-bootstrap/api.py:373
-modules/workspace/application/backup_service.py:104–119
-modules/hosted_recovery/tests/test_storage_001_3.py:1405–1410, 1463–1475
-API bootstrap injects the exporter, but the export command constructs its own BackupService without it. The regression test supplies the exporter directly. Wire a qualified hosted command through the same provider configuration and refuse the generic archive path for R2 rows when dependencies are absent. Exercise the actual command and restore the result offline.
-
-7. [P1] still open — Export admission does not reserve independent spool capacity.
-bootstrap/r2_evidence.py:104–113
-modules/hosted_access/infrastructure/operator_entry.py:130–151
-modules/workspace/infrastructure/portable_export.py:275–300, 481–505, 555–598
-The plaintext ZIP copies are gone. The hosted launcher still leaves the spool under the workspace parent by default. The free-space check reserves nothing across concurrent workspaces and omits the extracted validation database that coexists with the encrypted archive. Configure a dedicated host spool and atomically reserve the full peak footprint through cleanup. Test two concurrent exports that fit individually but exceed the shared budget together.
+3. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:663–704, 2646–2649, 2737–2747. Unresolved reads block completion. Restart reconciliation rescans remote manifests before releasing the GC block.
+6. [P1] resolved — __main__.py:127–138, 287–288 and modules/hosted_recovery/tests/test_storage_001_3.py:1740 onward. The export CLI accepts a deployment configuration and injects the R2 exporter.
 
 Standards — resolved 2026-12-21
 
@@ -35,4 +26,4 @@ Standards — resolved 2026-12-21
 2. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:623–626, 953, 1056, 1413. Startup, dirty detection and capture use the same provider-aware fingerprint.
 4. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:751–774, 2490–2510. Switched restores preserve the reconciliation requirement and inventory errors no longer bypass restore failure cleanup.
 
-Validation — 19 focused STORAGE-001.3 and workspace audit tests passed. No live hosted operations were performed.
+Validation — 22 focused STORAGE-001.3 and workspace audit tests passed. The additional local pool probe reproduced finding 5. Cross-container export admission was reviewed statically. No live hosted operations were performed.
