@@ -1,25 +1,27 @@
-STORAGE-001.4 | 25188167 re-reviewed at d9df11a3 | 2026-12-21
-Module paths are relative to application/apps/server/app/modules/. Scope limited to the four previously open findings.
+STORAGE-001.4 | 25188167 re-reviewed at 6e3f3085 | 2026-12-21
+Module paths are relative to application/apps/server/app/modules/. Scope limited to the three previously open findings.
 
 Spec — Erasure
 
-5. [P1] still open — Erasure proceeds when container shutdown cannot be verified.
-host_agent/infrastructure/evidence_erasure.py:605–624, 659–676, 708–721
-Receipt replay now preserves the original counts. The default drain ignores the stop result and rejects only a successful inspect returning true. I mocked both commands returning exit 1 with “daemon unavailable” and the helper returned normally. A typo in --container-name also overrides the inventory target. This permits deletion while the intended writer is still running. Bind the target to the protected container identity, hold a restart fence and require positive confirmation of shutdown before mutation. Test failed inspection, mismatched container and unknown state with zero deletes.
+5. [P1] still open — The restart fence does not prevent an explicit start during erasure.
+host_agent/infrastructure/evidence_erasure.py:605–625, 668–675, 702–705, 728–750
+host_agent/infrastructure/runtime_effects.py:272–282
+The inventory identity and Docker error checks are fixed. However, --stops-dir is optional and no start path reads the erasure-fence marker. Disabling Docker automatic restart still permits the host agent to start the container after the final inspect and before deletion finishes. Register a mandatory per-binding fence under the same gate used by starting(), enforce it on every start and keep it through retirement. Test an attempted start after shutdown confirmation while deletion is paused.
 
 Spec — Capacity
 
-6. [P1] still open — The qualification reports a full upload pool without allocating the scratch space.
-application/deploy/hosted-mvp/gcp/qualify_r2_sqlite_v1.py:106–116, 134–157, 175–186, 205–215
-Running with --db-mib 2 returned passed and 536,870,912 occupied upload bytes, but peak scratch was only 4,210,688 bytes. The reservations are counters, the free-space reader returns the ceiling and the script accepts an ordinary temporary directory. No enforced project limits are verified. Materialize the concurrent upload files, measure allocated blocks and quota headroom through backup, restore and rollback, and require verified ext4 project limits for a qualification pass. Label an unmounted simulation separately.
+6. [P1] still open — The default qualification fails before restore and rollback.
+application/deploy/hosted-mvp/gcp/qualify_r2_sqlite_v1.py:136–148, 165–174, 213–235, 250–254
+workspace/infrastructure/r2_recovery.py:513–522
+Reproduced from application with PYTHONPATH=apps/server .venv/bin/python deploy/hosted-mvp/gcp/qualify_r2_sqlite_v1.py --allow-simulation. RestoreHeadroomError reported 739,524,608 bytes required and 132,890,624 available. Both backup copies remain on scratch when preflight requests space for another archive and restored DB. Complete backup and release its staging files before restore preflight, retain the backup outside scratch and stage it again during restore. Cover the default 320 MiB DB and 512 MiB uploads, not just the reduced fixture. Before reporting project_quota_verified, verify each tree's project ID, inheritance and actual hard limits. Checking the mount alone leaves newly created directories potentially unconstrained.
 
 Spec — Monitoring
 
-9. [P1] still open — The installed timer cannot publish the badge with its service permissions.
-host_agent/infrastructure/host_services.py:463–497
-application/deploy/hosted-mvp/gcp/install_services.py:326, 365–375, 420–423
-hosted_admin/infrastructure/storage_alerts.py:288–306, 435–469
-The service runs as epm-blob-proxy but creates its temporary badge under /run/epm-notices, installed as root:root 0755. ReadWritePaths does not grant Unix write permission. The generated command also expects deployment-id, operator-r2-usage.json and gross-billing.json without an installed producer. Provision the inputs and a dedicated writable badge directory readable by Admin, align the endpoint path and exercise the generated service as its actual UID through alert, repeat and recovery ticks.
+9. [P1] still open — The service cannot read its deployment ID and the installed usage inputs remain placeholders.
+application/deploy/hosted-mvp/gcp/install_services.py:43–51, 295, 352–366
+host_agent/infrastructure/host_services.py:469–498
+hosted_admin/infrastructure/storage_alerts.py:536–574, 599–606
+The dedicated badge directory fixes publication permissions. The installer sets /etc/epm to root:root 0700, so epm-blob-proxy cannot traverse it to read the 0644 deployment-id. ReadOnlyPaths does not grant traversal. Provide the ID through a service credential or an accessible, protected file and test UID 942 with the installed parent permissions. The only writers of operator-r2-usage.json and gross-billing.json seed empty usage and zero spend. Connect measured usage and billing producers, and expose unavailable or stale inputs instead of reporting a healthy budget from defaults.
 
 Resolved — 2026-12-21 at d9df11a3
 
@@ -38,4 +40,4 @@ Resolved — 2026-12-21 at 7cfe2d95
 8. [P2] resolved — hosted_access/application/source_contracts.py:47–50, 69–72 and hosted_access/infrastructure/schema_store.py:48–51. Both modes reject non-null byte limits before persistence.
 11. [P3] resolved — docs/database/overview.md:41–44 and docs/database/schema-resources.md:155–159, 177–182. Both indexes now describe the revised quota contract.
 
-Validation — 28 focused tests passed across test_storage_001_4.py, test_host_services.py, test_h07_alerts.py and test_admin_lite_http.py. Separately reproduced findings 5 and 6 using mocked Docker errors and the small qualification run. No independent live Linux multi-UID, systemd, R2 or project-quota run.
+Validation — 28 focused tests passed across test_storage_001_4.py, test_host_services.py, test_h07_alerts.py and test_admin_lite_http.py. The separate default-size simulation failed as described in finding 6. No live systemd, Docker erasure, R2 or ext4 project-quota run.
