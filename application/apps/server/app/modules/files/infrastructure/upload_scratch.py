@@ -10,6 +10,7 @@ Implements Decision 6.2 of STORAGE-001:
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import tempfile
 import threading
@@ -24,6 +25,10 @@ UPLOAD_POOL_MAX_BYTES = 512 * 1024 * 1024  # 512 MiB
 UPLOAD_MAX_CONCURRENT = 4
 UPLOAD_MAX_CONCURRENT_LARGE_VIDEOS = 2
 LARGE_VIDEO_THRESHOLD_BYTES = 50_000_000
+
+_CURRENT_SCRATCH_RESERVATION: contextvars.ContextVar[tuple[int, ScratchReservation] | None] = (
+    contextvars.ContextVar("epm_current_scratch_reservation", default=None)
+)
 
 
 class UploadScratchPoolExhausted(FileError):
@@ -96,14 +101,27 @@ class UploadScratchPool:
             self._active += 1
             if is_large:
                 self._active_large += 1
+        reservation = ScratchReservation(reserved_bytes=size, is_large_video=is_large)
+        token = _CURRENT_SCRATCH_RESERVATION.set((id(self), reservation))
         try:
-            yield ScratchReservation(reserved_bytes=size, is_large_video=is_large)
+            yield reservation
         finally:
+            _CURRENT_SCRATCH_RESERVATION.reset(token)
             with self._lock:
                 self._used_bytes = max(0, self._used_bytes - size)
                 self._active = max(0, self._active - 1)
                 if is_large:
                     self._active_large = max(0, self._active_large - 1)
+
+    @contextmanager
+    def reserve_if_needed(self, declared_bytes: int) -> Iterator[ScratchReservation]:
+        """Reuse the active request-scoped reservation from middleware, or reserve once."""
+        active = _CURRENT_SCRATCH_RESERVATION.get()
+        if active is not None and active[0] == id(self):
+            yield active[1]
+            return
+        with self.reserve(declared_bytes) as reservation:
+            yield reservation
 
     def committed_upload_bytes(self) -> int:
         with self._lock:

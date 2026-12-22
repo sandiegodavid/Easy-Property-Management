@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import sqlite3
+import stat as stat_mod
 import struct
 import zipfile
 from collections.abc import Callable, Iterator, Mapping
@@ -67,6 +68,49 @@ _AES_BLOCK_BYTES = 16
 _SPOOL_ADMISSION_LOCK = ".spool-admission.lock"
 _SPOOL_RES_PREFIX = ".res-"
 _SPOOL_RES_SUFFIX = ".lock"
+SHARED_SPOOL_DIR_MODE = 0o1770
+SHARED_SPOOL_MUTEX_MODE = 0o660
+
+
+def provision_shared_export_spool(
+    spool_dir: Path,
+    *,
+    gid: int | None = None,
+    mode: int = SHARED_SPOOL_DIR_MODE,
+) -> Path:
+    """Host-provision a sticky-bit, group-accessible shared export spool directory."""
+    if not (mode & stat_mod.S_ISVTX) or (mode & 0o070) != 0o070:
+        raise PortableExportError(
+            "Shared export spool mode must include sticky bit (01000) and group rwx (0070)."
+        )
+    spool_dir.mkdir(parents=True, exist_ok=True)
+    if spool_dir.is_symlink():
+        raise PortableExportError("Shared export spool directory must not be a symlink.")
+    os.chmod(spool_dir, mode)
+    mutex_path = spool_dir / _SPOOL_ADMISSION_LOCK
+    mutex_mode = 0o666 if (mode & 0o007) == 0o007 else SHARED_SPOOL_MUTEX_MODE
+    fd = os.open(mutex_path, os.O_CREAT | os.O_RDWR, mutex_mode)
+    os.close(fd)
+    os.chmod(mutex_path, mutex_mode)
+    if gid is not None:
+        os.chown(spool_dir, -1, gid)
+        os.chown(mutex_path, -1, gid)
+    return spool_dir
+
+
+def validate_shared_export_spool(spool_dir: Path) -> None:
+    """Fail closed unless the shared export spool is a real sticky-bit group-accessible dir."""
+    if not spool_dir.exists() or spool_dir.is_symlink() or not spool_dir.is_dir():
+        raise PortableExportError(
+            "Shared export spool directory must be host-provisioned before export."
+        )
+    st = spool_dir.stat()
+    mode = stat_mod.S_IMODE(st.st_mode)
+    if not (mode & stat_mod.S_ISVTX) or (mode & 0o070) != 0o070:
+        raise PortableExportError(
+            f"Shared export spool directory has unsafe permissions ({oct(mode)}); "
+            "expected sticky bit and group rwx (e.g. 0o1770)."
+        )
 
 
 class PortableExportError(BackupError):
@@ -330,10 +374,12 @@ def _scan_live_spool_commitments(spool_dir: Path) -> int:
 
 def _open_admission_mutex(spool_dir: Path) -> int:
     lock_path = spool_dir / _SPOOL_ADMISSION_LOCK
+    dir_mode = stat_mod.S_IMODE(spool_dir.stat().st_mode)
+    mutex_mode = 0o666 if (dir_mode & 0o007) == 0o007 else SHARED_SPOOL_MUTEX_MODE
     try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o666)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, mutex_mode)
         try:
-            os.chmod(lock_path, 0o666)
+            os.chmod(lock_path, mutex_mode)
         except PermissionError:
             pass
         return fd
@@ -678,7 +724,7 @@ class StreamedPortableExporter:
         lock_ctx = self.locks.operation() if acquire_lock else nullcontext()
         with lock_ctx:
             try:
-                self.config.export_spool_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                validate_shared_export_spool(self.config.export_spool_dir)
                 manifest_data = json.loads(self.paths.manifest.read_text(encoding="utf-8"))
                 workspace_id = str(manifest_data["workspaceId"])
                 db_size = self.paths.database.stat().st_size

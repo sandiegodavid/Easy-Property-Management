@@ -723,7 +723,7 @@ def _register_evidence(router, service, ready):
         declared_size = getattr(file, "size", None) or 0
         staged_source = None
         try:
-            with pool.reserve(declared_size) if pool is not None else nullcontext():
+            with pool.reserve_if_needed(declared_size) if pool is not None else nullcontext():
                 staged_source, _, _ = stage_upload_file_single_copy(file, max_bytes=max_bytes)
                 return _invoke(
                     lambda: service.attach_evidence(

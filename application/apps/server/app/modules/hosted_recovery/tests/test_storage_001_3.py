@@ -56,6 +56,7 @@ from app.modules.workspace.infrastructure.portable_export import (
     PortableExportError,
     ScratchHeadroom,
     StreamedPortableExporter,
+    provision_shared_export_spool,
 )
 from app.modules.workspace.infrastructure.r2_recovery import (
     EVIDENCE_REFS_FILENAME,
@@ -726,7 +727,7 @@ def test_streamed_detached_portable_export_offline_restore_and_late_failure_clea
             )
         conn.commit()
 
-    spool_dir = (tmp_path / "export-spool").resolve()
+    spool_dir = provision_shared_export_spool((tmp_path / "export-spool").resolve())
     exporter = StreamedPortableExporter(
         PortableExportConfig(
             workspace_root=env["live_dir"],
@@ -1434,7 +1435,7 @@ def test_review_findings_6_and_7_public_export_command_zero_plaintext_and_spool_
         kek_id=kek_id,
     )
 
-    spool_dir = (tmp_path / "export-spool").resolve()
+    spool_dir = provision_shared_export_spool((tmp_path / "export-spool").resolve())
 
     # Finding #7a: Spool budget admission rejects incompressible payload exceeding spool budget BEFORE writing.
     tight_exporter = StreamedPortableExporter(
@@ -1743,6 +1744,133 @@ def test_rereview_finding_5_reservation_aware_production_headroom_reader(tmp_pat
                     pass
     assert pool.recovery_reserved_bytes() == 0
 
+    # 4. Overlapping middleware + route requests across BOTH upload routes consume strictly 1 slot/request!
+    import contextvars
+    import threading
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+    from app.modules.files.api.router import _register_upload
+    from app.modules.inspections.api.router import _register_evidence
+
+    raw_scratch_mib[0] = 1280
+    shared_pool = UploadScratchPool(
+        scratch_free_reader=lambda: operator_entry._raw_free_bytes(scratch)
+    )
+    both_in_handler = threading.Barrier(2, timeout=5.0)
+    peak_snapshots: list[dict[str, int]] = []
+
+    class _StubFilesService:
+        max_upload_bytes = 100_000_000
+        upload_scratch_pool = shared_pool
+
+        def upload(self, *_args, **_kwargs):
+            peak_snapshots.append(shared_pool.snapshot())
+            both_in_handler.wait()
+            now_s = datetime.now(UTC).isoformat()
+            return {
+                "id": str(uuid4()),
+                "originalName": "a.mp4",
+                "mediaType": "video/mp4",
+                "sizeBytes": 10,
+                "contentSha256": "0" * 64,
+                "storageProvider": "r2",
+                "storageState": "available",
+                "integrityCheckState": "verified",
+                "available": True,
+                "verifiedAt": now_s,
+                "createdAt": now_s,
+                "links": [],
+                "operationId": str(uuid4()),
+                "idempotencyKey": str(uuid4()),
+                "replayed": False,
+            }
+
+    class _StubInspectionsService:
+        files = _StubFilesService()
+
+        def attach_evidence(self, *_args, **_kwargs):
+            peak_snapshots.append(shared_pool.snapshot())
+            both_in_handler.wait()
+            now_s = datetime.now(UTC).isoformat()
+            return {
+                "id": str(uuid4()),
+                "originalName": "b.mp4",
+                "mediaType": "video/mp4",
+                "sizeBytes": 10,
+                "contentSha256": "0" * 64,
+                "storageProvider": "local",
+                "storageState": "available",
+                "available": True,
+                "verifiedAt": now_s,
+                "createdAt": now_s,
+                "links": [],
+                "revision": 2,
+                "operationId": str(uuid4()),
+            }
+
+    api = FastAPI()
+    files_router = APIRouter()
+    _register_upload(files_router, _StubFilesService(), lambda *, write=False: None)
+    inspections_router = APIRouter()
+    _register_evidence(inspections_router, _StubInspectionsService(), lambda: None)
+    api.include_router(files_router)
+    api.include_router(inspections_router)
+
+    # Wrap with ASGI middleware reserving 95 MiB per request (matching ManagedBusinessMiddleware).
+    class _SimUploadMiddleware:
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http" and scope["method"] == "POST":
+                with shared_pool.reserve(95 * mib):
+                    await self.inner(scope, receive, send)
+            else:
+                await self.inner(scope, receive, send)
+
+    client = TestClient(_SimUploadMiddleware(api))
+    results: list[int] = []
+
+    def _post_file():
+        resp = client.post(
+            "/api/files",
+            files={"file": ("v1.mp4", b"0123456789", "video/mp4")},
+            data={
+                "entity_type": "lease",
+                "entity_id": str(uuid4()),
+                "purpose": "lease_document",
+                "idempotency_key": str(uuid4()),
+            },
+        )
+        results.append(resp.status_code)
+
+    def _post_inspection():
+        resp = client.post(
+            f"/api/condition-observations/{uuid4()}/evidence",
+            files={"file": ("v2.mp4", b"0123456789", "video/mp4")},
+            data={
+                "purpose": "condition_photo",
+                "expected_revision": "1",
+                "idempotency_key": str(uuid4()),
+            },
+        )
+        results.append(resp.status_code)
+
+    t_a = threading.Thread(target=lambda: contextvars.copy_context().run(_post_file))
+    t_b = threading.Thread(target=lambda: contextvars.copy_context().run(_post_inspection))
+    t_a.start()
+    t_b.start()
+    t_a.join(timeout=10.0)
+    t_b.join(timeout=10.0)
+
+    assert sorted(results) == [201, 201]
+    assert len(peak_snapshots) == 2
+    # Both 95 MiB handlers ran concurrently with strictly 1 slot per request (never 4 slots)!
+    for snap in peak_snapshots:
+        assert snap["active"] <= 2
+        assert snap["active_large"] <= 2
+    assert shared_pool.snapshot() == {"used_bytes": 0, "active": 0, "active_large": 0}
+
 
 def test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool(tmp_path, monkeypatch):
     """Re-review #6 & #7: CLI `export` refuses R2 without deployment, succeeds with deployment + restores offline; concurrent shared spool admission."""
@@ -1828,7 +1956,7 @@ def test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool(tmp_pa
         cli_main.main()
 
     # Finding #6b: CLI `export --deployment <deployment.json>` runs StreamedPortableExporter and restores offline.
-    spool_dir = (tmp_path / "host-export-spool").resolve()
+    spool_dir = provision_shared_export_spool((tmp_path / "host-export-spool").resolve())
     signing_key = Ed25519PrivateKey.generate()
     signing_key_path = env["control"] / "signing.key"
     signing_key_path.write_bytes(
@@ -1909,9 +2037,99 @@ def test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool(tmp_pa
     restored = bs.restore(cli_out, PASSPHRASE, tmp_path / "cli-offline-restored")
     assert (restored.workspace_path / "files" / "managed" / sha).read_bytes() == payload
 
-    # Finding #7: Two concurrent exports that fit individually but exceed shared spool budget together.
+    # Verify unprovisioned or 0700 spool directory fails closed (never auto-created as 0700).
+    unprovisioned_spool = tmp_path / "unprovisioned-spool"
+    bad_exp = StreamedPortableExporter(
+        PortableExportConfig(
+            workspace_root=env["live_dir"],
+            scratch_dir=env["scratch"],
+            export_spool_dir=unprovisioned_spool,
+            blob_proxy=proxy,
+            key_store=key_store,
+            cse_context=ctx,
+            policy_registry={"property": _AllowPropertyValidator()},
+        )
+    )
+    with pytest.raises(PortableExportError, match="host-provisioned"):
+        bad_exp.export(PASSPHRASE, tmp_path / "unprov.epm-backup")
+    assert not unprovisioned_spool.exists()
+
+    private_spool = tmp_path / "private-0700-spool"
+    private_spool.mkdir(mode=0o700)
+    private_exp = StreamedPortableExporter(
+        PortableExportConfig(
+            workspace_root=env["live_dir"],
+            scratch_dir=env["scratch"],
+            export_spool_dir=private_spool,
+            blob_proxy=proxy,
+            key_store=key_store,
+            cse_context=ctx,
+            policy_registry={"property": _AllowPropertyValidator()},
+        )
+    )
+    with pytest.raises(PortableExportError, match="sticky bit"):
+        private_exp.export(PASSPHRASE, tmp_path / "priv.epm-backup")
+
+    # Verify sticky-bit + group rwx on host-provisioned shared spool and concurrent admission when budget fits!
+    import stat as stat_mod
+
+    spool_mode = stat_mod.S_IMODE(spool_dir.stat().st_mode)
+    assert bool(spool_mode & stat_mod.S_ISVTX)
+    assert (spool_mode & 0o070) == 0o070
+
+    # Finding #7: Two concurrent exports that fit individually AND fit together in generous budget succeed,
+    # while two concurrent exports exceeding shared spool budget reject the second!
     db_size = env["ws_service"].paths.database.stat().st_size
     single_need = _required_spool_bytes(db_size, [_RetainedBlobRow("r2", sha, len(payload))])
+    generous_budget = single_need * 3
+    fit_entered = threading.Event()
+    fit_release = threading.Event()
+    fit_exp1 = StreamedPortableExporter(
+        PortableExportConfig(
+            workspace_root=env["live_dir"],
+            scratch_dir=env["scratch"],
+            export_spool_dir=spool_dir,
+            blob_proxy=proxy,
+            key_store=key_store,
+            cse_context=ctx,
+            policy_registry={"property": _AllowPropertyValidator()},
+            spool_budget_bytes=generous_budget,
+        )
+    )
+    fit_exp2 = StreamedPortableExporter(
+        PortableExportConfig(
+            workspace_root=env["live_dir"],
+            scratch_dir=env["scratch"],
+            export_spool_dir=spool_dir,
+            blob_proxy=proxy,
+            key_store=key_store,
+            cse_context=ctx,
+            policy_registry={"property": _AllowPropertyValidator()},
+            spool_budget_bytes=generous_budget,
+        )
+    )
+    fit_res1: list[object] = []
+
+    def _run_fit1():
+        def _pause(_s: str) -> None:
+            fit_entered.set()
+            fit_release.wait(timeout=5.0)
+
+        fit_res1.append(
+            fit_exp1.export(PASSPHRASE, tmp_path / "fit-1.epm-backup", on_blob_streamed=_pause)
+        )
+
+    tf = threading.Thread(target=_run_fit1)
+    tf.start()
+    assert fit_entered.wait(timeout=5.0)
+    try:
+        fit_res2 = fit_exp2.export(PASSPHRASE, tmp_path / "fit-2.epm-backup", acquire_lock=False)
+        assert fit_res2.archive_path.is_file()
+    finally:
+        fit_release.set()
+        tf.join(timeout=5.0)
+    assert len(fit_res1) == 1
+
     shared_budget = int(single_need * 1.5)  # Fits 1 export, NOT 2 concurrent exports!
 
     entered = threading.Event()
