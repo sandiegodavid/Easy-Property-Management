@@ -2,6 +2,8 @@
 
 import argparse
 import base64
+from dataclasses import dataclass
+import grp
 import json
 import os
 from pathlib import Path
@@ -23,6 +25,7 @@ from app.modules.host_agent.infrastructure.tunnel_credentials import validate_tu
 from app.modules.host_agent.application.dispatch import HostAgentDenied
 from app.modules.host_agent.application.build_inputs import PrincipalRange
 from app.modules.hosted_admin.infrastructure.project_quota import verify_project_filesystem
+from app.modules.workspace.infrastructure.portable_export import provision_shared_export_spool
 from app.platform.config import application_root
 from app.platform.hosted_schema import initialize_store
 from app.platform.schema_resources import HostedStore
@@ -47,6 +50,43 @@ def directory(path, mode, uid=0, gid=0):
 
 
 PROXY_UID = 940
+EXPORT_SPOOL_GROUP = "epm-export-spool"
+EXPORT_SPOOL_GID = 945
+
+
+def export_spool_group():
+    try:
+        group = grp.getgrnam(EXPORT_SPOOL_GROUP)
+    except KeyError:
+        call("groupadd", "--system", "--gid", str(EXPORT_SPOOL_GID), EXPORT_SPOOL_GROUP)
+        group = grp.getgrnam(EXPORT_SPOOL_GROUP)
+    if group.gr_gid != EXPORT_SPOOL_GID:
+        raise ValueError(f"Export spool group requires GID {EXPORT_SPOOL_GID}")
+    return group
+
+
+@dataclass(frozen=True)
+class HostServiceInputsSpec:
+    layout: ServiceLayout
+    metadata: HostMetadata
+    domain: str
+    tunnel_id: str
+    service_uids: tuple[int, ...]
+    export_spool_gid: int = EXPORT_SPOOL_GID
+
+
+def build_service_inputs(spec: HostServiceInputsSpec) -> ServiceInputs:
+    return ServiceInputs(
+        layout=spec.layout,
+        metadata=spec.metadata,
+        uids=PrincipalRange(first=100000, last=165535),
+        gids=PrincipalRange(first=100000, last=165535),
+        projects=PrincipalRange(first=1001, last=65535),
+        public_domain=spec.domain,
+        network=NetworkSettings("10.246.0.0/16", "fd47:6570:7000::/48", 1001, *spec.service_uids),
+        tunnel=TunnelSettings(tunnel_id=spec.tunnel_id),
+        export_spool_gid=spec.export_spool_gid,
+    )
 
 
 def account(name):
@@ -220,19 +260,19 @@ def install(project, domain, tunnel_id):
     finally:
         engine.dispose()
     directory(Path(layout.stops), 0o700)
+    spool_group = export_spool_group()
+    provision_shared_export_spool(Path(layout.export_spool), gid=spool_group.gr_gid)
     backup_proxy_identity = account("epm-backup-proxy")
     identities = [account(name) for name in ("epm-caddy", "epm-tunnel", "epm-proxy")]
-    config = ServiceInputs(
-        layout=layout,
-        metadata=metadata,
-        uids=PrincipalRange(first=100000, last=165535),
-        gids=PrincipalRange(first=100000, last=165535),
-        projects=PrincipalRange(first=1001, last=65535),
-        public_domain=domain,
-        network=NetworkSettings(
-            "10.246.0.0/16", "fd47:6570:7000::/48", 1001, *(i.pw_uid for i in identities)
-        ),
-        tunnel=TunnelSettings(tunnel_id=tunnel_id),
+    config = build_service_inputs(
+        HostServiceInputsSpec(
+            layout=layout,
+            metadata=metadata,
+            domain=domain,
+            tunnel_id=tunnel_id,
+            service_uids=tuple(i.pw_uid for i in identities),
+            export_spool_gid=spool_group.gr_gid,
+        )
     )
     directory("/etc/epm", 0o700)
     path = Path(layout.config)

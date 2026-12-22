@@ -2131,6 +2131,72 @@ def test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool(tmp_pa
     mutex_mode = stat_mod.S_IMODE((spool_dir / ".spool-admission.lock").stat().st_mode)
     assert mutex_mode == 0o660
 
+    # Verify GCP installer ServiceInputs + GCP launch_operator Docker args wire the same export spool & GID.
+    import importlib.util
+    from app.modules.host_agent.infrastructure.schema_store import HostMetadata
+    from app.modules.host_agent.infrastructure.service_config import ServiceLayout
+
+    gcp_dir = application_root() / "deploy" / "hosted-mvp" / "gcp"
+    inst_spec = importlib.util.spec_from_file_location(
+        "gcp_install_services", gcp_dir / "install_services.py"
+    )
+    assert inst_spec is not None and inst_spec.loader is not None
+    inst_mod = importlib.util.module_from_spec(inst_spec)
+    inst_spec.loader.exec_module(inst_mod)
+
+    launch_spec = importlib.util.spec_from_file_location(
+        "gcp_launch_operator", gcp_dir / "launch_operator.py"
+    )
+    assert launch_spec is not None and launch_spec.loader is not None
+    launch_mod = importlib.util.module_from_spec(launch_spec)
+    launch_spec.loader.exec_module(launch_mod)
+
+    installed_cfg = inst_mod.build_service_inputs(
+        inst_mod.HostServiceInputsSpec(
+            layout=ServiceLayout(
+                inventory="/srv/epm/data/host/inventory.sqlite",
+                application="/opt/epm/app",
+                stops="/srv/epm/data/host/stops",
+                data="/srv/epm/data",
+            ),
+            metadata=HostMetadata(
+                host_id=str(uuid4()),
+                deployment_id=env["dep_id"],
+                filesystem_identity="gcp-data:test-uuid",
+                agent_contract_version="host-agent-v1",
+                created_at=1_700_000_000_000,
+            ),
+            domain="demo.example.invalid",
+            tunnel_id=str(uuid4()),
+            service_uids=(950, 951, 952),
+            export_spool_gid=inst_mod.EXPORT_SPOOL_GID,
+        )
+    )
+    assert installed_cfg.export_spool_gid == inst_mod.EXPORT_SPOOL_GID == 945
+    assert installed_cfg.layout.export_spool == "/srv/epm/export-spool"
+
+    host_services_json = tmp_path / "host-services.json"
+    host_services_json.write_text(installed_cfg.model_dump_json(), encoding="utf-8")
+    resolved_path, resolved_gid = launch_mod.resolve_export_spool_config(host_services_json)
+    assert resolved_path == Path("/srv/epm/export-spool")
+    assert resolved_gid == 945
+
+    docker_args = launch_mod.build_docker_create_args(
+        launch_mod.OperatorContainerSpec(
+            ctr_name="epm-op-demo",
+            net_name="epm-net-demo",
+            op_ip="10.248.1.2",
+            op_dir=Path("/etc/epm/pilot0-operators/demo"),
+            operator_id=env["op_id"],
+            image_id="sha256:" + "c" * 64,
+        ),
+        export_spool_path=resolved_path,
+        export_spool_gid=resolved_gid,
+    )
+    group_add_idx = docker_args.index("--group-add")
+    assert docker_args[group_add_idx + 1] == "945"
+    assert "type=bind,source=/srv/epm/export-spool,target=/srv/epm/export-spool" in docker_args
+
     # Finding #7: Two concurrent exports that fit individually AND fit together in generous budget succeed,
     # while two concurrent exports exceeding shared spool budget reject the second!
     db_size = env["ws_service"].paths.database.stat().st_size

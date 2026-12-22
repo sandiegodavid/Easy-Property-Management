@@ -57,19 +57,27 @@ All 7 actionable P1 findings have been addressed:
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool`):
      Exercised `app.__main__.main()` `export` without `--deployment` (refused) and with `--deployment` (exports R2 workspace and restores offline via `BackupService.restore()` with zero proxy/KMS).
 
-7. [P1] Hosted setup does not provision or mount the shared spool (re-review follow-up at 6ed598a9).
+7. [P1] Hosted setup does not provision or mount the shared spool (re-review follow-up at d1ce7828).
    Changes:
-   - application/apps/server/app/modules/host_agent/infrastructure/service_config.py (lines 61, 88, 110–113):
-     Added `ServiceLayout.export_spool = "/srv/epm/export-spool"` and `ServiceInputs.export_spool_gid` (validated outside the Operator GID range).
-   - application/apps/server/app/modules/host_agent/infrastructure/supervisor.py (lines 16–18, 165–183):
-     Host supervisor now calls `provision_shared_export_spool(Path(inputs.layout.export_spool), gid=inputs.export_spool_gid)` (`0o1770` sticky-bit group-rwx directory + `0o660` group-writable admission mutex) and passes `export_spool_runtime` and `export_spool_gid` into `NativeEffects`.
-   - application/apps/server/app/modules/host_agent/infrastructure/runtime_effects.py (lines 22–23, 61–62, 83–84)
-     and application/apps/server/app/modules/host_agent/infrastructure/container_policy.py (lines 20–21, 103–104, 151–162, 198):
-     Bind-mounted `/srv/epm/export-spool` (`ReadOnly: False`, `Propagation: rprivate`) and added `str(export_spool_gid)` to `HostConfig["GroupAdd"]` for each participating Operator container.
-   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool`):
-     Verified `container_spec()` mounts the same `/srv/epm/export-spool` and grants `export_spool_gid` in `GroupAdd` to two distinct operator UIDs (`20001`, `20002`), verified exact `0o1770` directory + `0o660` mutex permissions, and verified concurrent admission when combined demand fits and refusal when combined demand exceeds budget. (Note: non-root macOS test runner cannot call `os.setuid` to switch UIDs in-process; live Linux cross-UID container verification runs during GCP host qualification.)
+   - application/deploy/hosted-mvp/gcp/install_services.py (lines 27, 52–87, 260–272):
+     Added dedicated system group `epm-export-spool` (`EXPORT_SPOOL_GID = 945`) via `export_spool_group()`, provisioned `/srv/epm/export-spool` (`0o1770`, `root:945`) and `.spool-admission.lock` (`0o660`, `root:945`) during privileged root installation via `provision_shared_export_spool(Path(layout.export_spool), gid=spool_group.gr_gid)`, and wrote `export_spool_gid=945` into `/etc/epm/host-services.json` via `build_service_inputs(HostServiceInputsSpec(...))`.
+   - application/apps/server/app/modules/host_agent/infrastructure/supervisor.py (lines 163–178):
+     Removed `provision_shared_export_spool()` write call from guardian startup so `epm-host-guardian.service` stays strictly read-only under `ProtectSystem=strict` (`ReadWritePaths={layout.stops} {Path(layout.inventory).parent}`), reading `inputs.layout.export_spool` and `inputs.export_spool_gid` and passing them to `NativeEffects` when already provisioned.
+   - application/deploy/hosted-mvp/gcp/launch_operator.py (lines 28–30, 54–141, 268–278):
+     Added `resolve_export_spool_config()` (reading `layout.export_spool` and `export_spool_gid` from `/etc/epm/host-services.json`, defaulting to `/srv/epm/export-spool` and GID `945`) and `build_docker_create_args(OperatorContainerSpec(...))` passing `--group-add <spool_gid>` and `--mount type=bind,source=<spool_path>,target=/srv/epm/export-spool` in `docker create`.
+   - application/apps/server/app/modules/host_agent/infrastructure/service_config.py (lines 61, 88, 110–113),
+     runtime_effects.py (lines 22–23, 61–62, 83–84), and container_policy.py (lines 20–21, 103–104, 151–162, 198):
+     Carry `export_spool` and `export_spool_gid` into `HostConfig["GroupAdd"]` and writable `/srv/epm/export-spool` bind mounts for native-effects containers.
+   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool`, lines 2134–2194):
+     Verified `install_services.build_service_inputs()` writes `export_spool_gid == 945` and `layout.export_spool == "/srv/epm/export-spool"` into `host-services.json`, `launch_operator.resolve_export_spool_config()` reads them back, and `launch_operator.build_docker_create_args()` passes `--group-add 945` and `type=bind,source=/srv/epm/export-spool,target=/srv/epm/export-spool`.
 
-Validation Results (re-review follow-up at 6ed598a9):
+Validation Results (re-review follow-up at d1ce7828):
 - pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/host_agent/tests/test_runtime_effects.py apps/server/app/modules/host_agent/tests/test_host_services.py -q: 48 passed
-- ruff check & ruff format --check (all 5 modified Python files): All checks passed / 5 files already formatted
+- ruff check & ruff format --check (install_services.py, launch_operator.py, supervisor.py, test_storage_001_3.py): All checks passed / 4 files already formatted
 - python scripts/check_module_complexity.py: Module findings {} (0 findings)
+- Live Linux two-UID Docker verification (`docker run --rm --user 0:0 ... epm-local-hosting-test:dev`):
+  1. Root provisioned `/srv/epm/export-spool` (`0o1770`, `root:945`) + `.spool-admission.lock` (`0o660`, `root:945`).
+  2. Unauthorized Linux UID `20003` (not in group `945`) denied (`PermissionError: [Errno 13] Permission denied`).
+  3. Concurrent within-budget admission succeeded for distinct Linux UIDs `20001` and `20002` (both with supplementary group `945`).
+  4. Concurrent over-budget admission refused UID `20002` (`5515264 bytes (5515264 already reserved), exceeding the 10485760-byte export spool budget`) while UID `20001` held its kernel lock.
+  5. After `SIGKILL` of UID `20001` in the sticky `0o1770` directory, UID `20002` detected the kernel-released `flock`, skipped unlinking another UID's stale file without failing on `EPERM`, and succeeded.
