@@ -1,17 +1,5 @@
-STORAGE-001.4 | 25188167 re-reviewed at bcd706e8 | 2026-12-21
+STORAGE-001.4 | 25188167 re-reviewed at cc4085e7 | 2026-12-21
 Module paths are relative to application/apps/server/app/modules/. Scope: finding 9a and regression checks.
-
-Spec — Monitoring
-
-9a. [P1] regressed — The collector rejects fresh readings timestamped by a live billing command.
-hosted_admin/infrastructure/storage_alert_collectors.py:145–185, 220–223, 282–289
-host_agent/tests/test_storage_001_4.py:1345–1398
-
-The original invalid UTF-8 and stale-reading cases now pass. However, collect_gross_billing captures the comparison time before starting the command. A producer that timestamps its measurement during execution returns a value later than that baseline. The freshness check treats it as future-dated, so every scheduled tick can publish unavailable despite a healthy producer.
-
-Reproduced 3/3 times without a now_ms override using a local command returning gcp_gross_usd=42 and collected_at_ms=int(time.time()*1000). All three snapshots had complete=false and error=billing_command:stale. The fixed-clock tests supply a timestamp earlier than the injected clock and miss this ordering.
-
-Read the validation clock after the command returns, keeping explicit test clocks deterministic. Preserve the source timestamp. Add a regression test with start < measurement <= completion and confirm genuinely future and expired samples are still rejected.
 
 Resolved — 2026-12-21 at e72fa1cc
 
@@ -40,4 +28,8 @@ Resolved — 2026-12-21 at 7cfe2d95
 8. [P2] resolved — hosted_access/application/source_contracts.py:47–50, 69–72 and hosted_access/infrastructure/schema_store.py:48–51. Both modes reject non-null byte limits before persistence.
 11. [P3] resolved — docs/database/overview.md:41–44 and docs/database/schema-resources.md:155–159, 177–182. Both indexes now describe the revised quota contract.
 
-Validation — 45 focused tests passed across STORAGE-001.4, host services, H07 alerts, Admin HTTP, source usage/settings and Admin bootstrap. Independently checked malformed stdout, invalid stderr with valid stdout, timestamp boundaries, stale and future readings, and live command timing. No live systemd or cloud billing run.
+Resolved — 2026-12-21 at cc4085e7
+
+9a. [P1] resolved — hosted_admin/infrastructure/storage_alert_collectors.py:145–207, 285–317 and host_agent/tests/test_storage_001_4.py:1395–1432. Validation reads the clock after the command completes or the feed is read. Fresh measurements retain their source timestamps. Expired and future readings remain rejected.
+
+Validation — All 45 focused regression tests passed. Independent checks passed for three live-clock command runs, twelve command/feed timestamp cases and two malformed output cases. No regressions identified in the reviewed paths. No live systemd or cloud billing run.
