@@ -1,13 +1,18 @@
-STORAGE-001.3 | b33efb09 re-reviewed at 6ed598a9 | 2026-12-21
-Paths are relative to application/apps/server/app/. Scope limited to findings 5 and 7.
+STORAGE-001.3 | b33efb09 re-reviewed at d1ce7828 | 2026-12-21
+Paths are relative to application/apps/server/app/. Scope limited to finding 7.
 
 Spec — Export capacity
 
-7. [P1] still open — Hosted setup does not provision or mount the shared spool.
-modules/workspace/infrastructure/portable_export.py:63, 75–115, 727
-modules/host_agent/infrastructure/container_policy.py:105–137
-modules/hosted_recovery/tests/test_storage_001_3.py:1959, 2191–2206
-The exporter now correctly rejects a missing or private directory. Only tests call provision_shared_export_spool. The hosted container policy does not mount /srv/epm/export-spool, so a fresh deployment fails validation before export. Provision the host-owned directory and mutex with a dedicated group, grant authorized exporters access and mount the same spool into each participating runtime. Verify admission with two distinct operator UIDs when both exports fit and when combined demand exceeds capacity. The current subprocess inherits the test runner's UID.
+7. [P1] still open — The GCP deployment still bypasses shared export spool setup.
+application/deploy/hosted-mvp/gcp/install_services.py:225–236, 315–328
+application/deploy/hosted-mvp/gcp/launch_operator.py:186–207
+modules/host_agent/infrastructure/supervisor.py:35–36, 168–173
+modules/host_agent/infrastructure/service_config.py:84
+modules/hosted_recovery/tests/test_storage_001_3.py:2073–2120
+
+The installer omits export_spool_gid, so the guardian skips provisioning on a fresh host. Setting the GID alone would also make the guardian attempt writes outside its systemd ReadWritePaths under ProtectSystem=strict. The guardian handles containment only. The GCP launcher builds its own Docker arguments and supplies neither the spool mount nor the supplementary group, so operators still fail export validation.
+
+Provision the dedicated group, directory and mutex during privileged installation. Keep guardian startup read-only for this path. Pass the same GID and writable bind mount through the GCP launcher. Test the installed configuration and actual launch arguments, then verify concurrent admission under two Linux UIDs both within and over budget.
 
 Resolved at 6ed598a9 — 2026-12-21
 
@@ -24,4 +29,4 @@ Standards — resolved 2026-12-21
 2. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:623–626, 953, 1056, 1413. Startup, dirty detection and capture use the same provider-aware fingerprint.
 4. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:751–774, 2490–2510. Switched restores preserve the reconciliation requirement and inventory errors no longer bypass restore failure cleanup.
 
-Validation — All 22 focused STORAGE-001.3 and workspace audit tests passed. Hosted mount configuration was reviewed statically. No live cross-UID deployment test was run.
+Validation — The focused CLI and concurrent spool test passed (1 passed, 9 deselected). It injects the mount and group into container_spec directly. No live GCP or cross-UID run was performed.
