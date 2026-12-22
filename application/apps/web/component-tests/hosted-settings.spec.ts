@@ -51,6 +51,12 @@ const READY_SETTINGS = {
   },
 };
 
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/hosted/recovery/status", (route) =>
+    route.fulfill({ status: 503, json: { detail: { code: "recovery_unavailable" } } }),
+  );
+});
+
 test("hosted mode displays Free pilot fair-use summary without 50 MB quota bar, unavailable protection, support contact, and zero upgrade controls", async ({
   page,
 }) => {

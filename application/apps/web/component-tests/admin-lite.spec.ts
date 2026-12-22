@@ -97,6 +97,9 @@ test("Admin-lite directory, add operator preservation on 409, and detail invitat
     }),
   );
   await page.route("**/api/admin/bootstrap", (route) => route.fulfill({ json: BOOTSTRAP }));
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
+  );
   await page.route("**/api/admin/operators?*", (route) =>
     route.fulfill({
       json: {
@@ -262,6 +265,9 @@ test("H06.5 Admin-lite cohort overview renders cleanly at 390px, 900px, and 1440
     }),
   );
   await page.route("**/api/admin/bootstrap", (route) => route.fulfill({ json: BOOTSTRAP }));
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
+  );
   await page.route("**/api/admin/operators?*", (route) =>
     route.fulfill({
       json: {
@@ -305,6 +311,9 @@ test("H06.5 Admin-lite cohort overview handles empty cohort and mixed protection
     }),
   );
   await page.route("**/api/admin/bootstrap", (route) => route.fulfill({ json: BOOTSTRAP }));
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
+  );
   await page.route("**/api/admin/operators?*", (route) =>
     route.fulfill({
       json: {
@@ -338,6 +347,9 @@ test("Local Docker keeps the directory open and blocks unqualified creation", as
         provisioning: { environment: "local_docker", blockers: ["Set up the Docker controller."] },
       },
     }),
+  );
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
   );
   await page.route("**/api/admin/operators?*", (route) =>
     route.fulfill({
@@ -378,6 +390,9 @@ for (const local of [true, false]) {
           },
         },
       }),
+    );
+    await page.route("**/api/admin/storage-budget", (route) =>
+      route.fulfill({ json: { available: false } }),
     );
     await page.route("**/api/admin/operators?*", (route) =>
       route.fulfill({
@@ -585,6 +600,9 @@ test("Reload keeps an uncertain assignment locked through offline and lost closu
         provisioning: { environment: "hosted", automationMode: "review", blockers: [] },
       },
     }),
+  );
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
   );
   await page.route("**/api/admin/operators?*", (route) =>
     route.fulfill({

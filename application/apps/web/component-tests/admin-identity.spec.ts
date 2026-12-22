@@ -4,6 +4,17 @@ test("Admin sign-in reports popup/start failure and keeps keyboard controls usab
   page,
 }) => {
   await page.route("**/api/admin/session", (route) => route.fulfill({ status: 401, json: {} }));
+  await page.route("**/api/admin/bootstrap", (route) =>
+    route.fulfill({ json: { capacity: { available: false }, qualifiedOperatorReleases: [] } }),
+  );
+  await page.route("**/api/admin/operators?*", (route) =>
+    route.fulfill({
+      json: { directory: { state: "ready", data: { items: [], matching_total: 0 } }, actions: [] },
+    }),
+  );
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
+  );
   await page.route("**/auth/start", (route) => route.fulfill({ status: 503, json: {} }));
   await page.goto("/admin/index.html");
   await expect(page.getByRole("heading", { name: "Admin sign-in" })).toBeVisible();
@@ -19,6 +30,17 @@ test("Admin shell restores session and signs out after reload", async ({ page })
     route.fulfill({
       json: { expiresAt: Date.now() + 3600000, csrfToken: "test-session-csrf" },
     }),
+  );
+  await page.route("**/api/admin/bootstrap", (route) =>
+    route.fulfill({ json: { capacity: { available: false }, qualifiedOperatorReleases: [] } }),
+  );
+  await page.route("**/api/admin/operators?*", (route) =>
+    route.fulfill({
+      json: { directory: { state: "ready", data: { items: [], matching_total: 0 } }, actions: [] },
+    }),
+  );
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
   );
   let sent = "";
   await page.route("**/auth/logout", (route) => {
@@ -41,6 +63,17 @@ async function fakeProvider(
 ) {
   let submitted = "";
   await page.route("**/api/admin/session", (route) => route.fulfill({ status: 401, json: {} }));
+  await page.route("**/api/admin/bootstrap", (route) =>
+    route.fulfill({ json: { capacity: { available: false }, qualifiedOperatorReleases: [] } }),
+  );
+  await page.route("**/api/admin/operators?*", (route) =>
+    route.fulfill({
+      json: { directory: { state: "ready", data: { items: [], matching_total: 0 } }, actions: [] },
+    }),
+  );
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
+  );
   await page.route("**/auth/start", (route) =>
     route.fulfill({
       json: {
