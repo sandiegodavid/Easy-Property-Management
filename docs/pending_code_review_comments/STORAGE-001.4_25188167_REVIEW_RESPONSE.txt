@@ -163,3 +163,33 @@ Validation Results (Follow-up 3):
 - python scripts/check_module_complexity.py: Module findings {} (0 findings)
 - pytest -q apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py: 28 passed in 10.83s
 - Linux Docker UID 942 verification (`epm-h078-admin:google-only`, executing rendered `service_unit("storage_alerts", layout)` `ExecStart=` as real UID 942 against `0755 942:942` badge dir + `0750 942:942` metrics dir + `0644 root:root` `/etc/epm/deployment-id` through Alert tick 1 -> Admin UID 1000 read -> Repeat tick 2 (0 new alerts) -> Recovery tick 3 -> Admin UID 1000 read): STORAGE_ALERTS_UID942_VERIFICATION_PASSED
+
+Re-review Follow-up 4 (at 6e3f3085 — Remaining 3 Open P1 Findings #5, #6, #9):
+- Finding #5 (Mandatory per-binding erasure fence under StopRegistry gate.lock):
+  - application/apps/server/app/modules/host_agent/infrastructure/stop_registry.py (lines 221–285):
+    - Added `fence_binding_for_erasure(binding_id, operator_id=..., operation_id=...)` acquiring `self.lock("gate.lock", wait=True)` and publishing an immutable `0600` `<binding_id>.erasure-fence` file (retained permanently through retirement).
+    - Added `is_erasure_fenced()` and `assert_not_erasure_fenced()` enforced inside `StopRegistry.starting()` (the exact start gate used by `NativeEffects._start_container`) both before and after `yield`, raising `HostAgentDenied` on any attempted start.
+  - application/apps/server/app/modules/host_agent/infrastructure/evidence_erasure.py (lines 660–760):
+    - Made `--stops-dir` required on `build_erasure_cli_parser()` and registered the per-binding fence via `StopRegistry(args.stops_dir).fence_binding_for_erasure(...)` before stopping the container or deleting any data.
+  - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt`):
+    - Verified an explicit start via `StopRegistry.starting()` attempted after shutdown confirmation while deletion is paused raises `HostAgentDenied` and the fence remains active.
+- Finding #6 (Default 320 MiB DB + 512 MiB upload qualification & per-tree ext4 project quota verification):
+  - application/deploy/hosted-mvp/gcp/qualify_r2_sqlite_v1.py (lines 1–395):
+    - Externalized backup archive outside scratch (`external-r2-backup`) and released `scratch/backup-stage` BEFORE `preflight_restore_headroom()`, then re-staged the archive onto `scratch/restore-stage` during restore unpack and released it after atomic switch.
+    - Verified default full-size run (`PYTHONPATH=apps/server .venv/bin/python deploy/hosted-mvp/gcp/qualify_r2_sqlite_v1.py --allow-simulation`): `status: "simulated_pass"`, `measured_db_bytes: 336207872` (~320.6 MiB), `upload_pool_occupied_bytes: 536870912` (512 MiB materialized), `peaks.workspace.bytes: 672415744`, `peaks.scratch.bytes: 873078784` (both within ceilings), `recovery_deferred: false`.
+    - Added `ProjectQuotaVerificationSpec` and `_verify_per_tree_ext4_quotas()` verifying `verify_project_filesystem` AND per-tree `ProjectQuota(ProjectBinding(...)).observe()` (project ID, `INHERIT` flag, mount device, and exact `r2-sqlite-v1` hard byte & inode limits) on all three trees (`workspace`, `control`, `scratch`) before ever reporting `project_quota_verified: true` / `status: "passed"`.
+- Finding #9 (`LoadCredential=deployment-id` for `0700 /etc/epm`, measured producers, and unavailable/stale input handling):
+  - application/apps/server/app/modules/host_agent/infrastructure/host_services.py (lines 463–499):
+    - Added `LoadCredential=deployment-id:/etc/epm/deployment-id` to `epm-storage-alerts.service` so systemd delivers the ID into `$CREDENTIALS_DIRECTORY/deployment-id` without requiring `epm-blob-proxy` to traverse `root:root 0700 /etc/epm`.
+  - application/deploy/hosted-mvp/gcp/install_services.py (lines 28, 355–360):
+    - Replaced placeholder usage/billing seeding with `write_deployment_id_file(Path("/etc/epm/deployment-id"), config.metadata.deployment_id)` (`0600 root:root`).
+  - application/apps/server/app/modules/hosted_admin/infrastructure/storage_alerts.py (lines 435–755):
+    - Added real measured producers `collect_operator_r2_usage(...)` (summing deduplicated R2 `file_records` + `file_content_locations` from active operators) and `write_gross_billing_snapshot(...)` (writing timestamped billing snapshots).
+    - Missing, invalid, or stale (`collected_at_ms` older than 24h) usage/billing inputs publish an explicit `"badge": "unavailable"` (`"inputsStatus": "unavailable"`, `"missingOrStaleInputs": [...]`) snapshot and deduplicated `"storage_alert_inputs_unavailable"` warning alert instead of a false `"ok"` budget.
+
+Validation Results (Follow-up 4):
+- ruff check & ruff format --check (7 modified Python files): All checks passed / 7 files already formatted
+- python scripts/check_module_complexity.py: Module findings {} (0 findings)
+- pytest -q apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py: 28 passed in 10.95s
+- Default-size qualification (`PYTHONPATH=apps/server .venv/bin/python deploy/hosted-mvp/gcp/qualify_r2_sqlite_v1.py --allow-simulation`): exited 0 (`simulated_pass`, 320.6 MiB DB, 512 MiB materialized uploads, peak scratch 873,078,784 <= 1,342,177,280, peak workspace 672,415,744 <= 1,073,741,824)
+- Linux Docker UID 942 verification with installed `root:root 0700 /etc/epm` + `LoadCredential=deployment-id` (confirming UID 942 direct read of `/etc/epm/deployment-id` raises `PermissionError`, Tick 0 missing inputs -> `"unavailable"` badge, Tick 1 measured `collect_operator_r2_usage` + `write_gross_billing_snapshot` -> `"exceeded_100"`, Tick 2 repeat -> 0 alerts, Tick 3 recovery -> `"ok"`, all readable by Admin UID 1000): STORAGE_ALERTS_0700_CREDENTIAL_VERIFICATION_PASSED
