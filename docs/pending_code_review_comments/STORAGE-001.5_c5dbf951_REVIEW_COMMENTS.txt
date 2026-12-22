@@ -1,64 +1,36 @@
-STORAGE-001.5 | c5dbf951 | 2026-12-21
-Paths relative to application/apps/. Requirements in docs/hosting/design/mvp/r2-evidence-storage.md:511–526.
+STORAGE-001.5 | c5dbf951 re-reviewed at df48b447 | 2026-12-21
+Paths relative to application/apps/. Scope: original nine findings and regressions introduced by their fixes.
 
-Spec — Inspection evidence and restore
+Inspection evidence and restore
 
-1. [P1] The inspection API rejects the evidence response used by the new upload UI.
-web/src/workflows/inspection-evidence.tsx:263–291
-server/app/modules/inspections/api/router.py:28–29, 156–167, 343, 705–710
-server/app/modules/inspections/application/service.py:1226
-server/app/modules/files/domain/models.py:25–36
-EvidenceCommandResponse inherits a local-only storageProvider and forbids extra fields. The attachment service returns integrityCheckState even for local files and can return storageProvider=r2. Response validation can therefore fail after the attachment commits, leaving the UI with an unconfirmed submission. Align the inspection response and report projections with StoredFile, regenerate the client and test actual POST, replay and report reload for both providers.
+2. [P1] still open — Verification retry fails on the first pending file in production.
+server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:286–288, 405, 645, 746–762
+server/app/modules/files/tests/test_storage_001_5_review.py:403–410, 432–442
+Counts and pending labels now reach the UI. The production guard supplies threading.RLock, but the verifier calls lock.hold("verify_pending_evidence"). Reproduced AttributeError: '_thread.RLock' object has no attribute 'hold' using _source_guards and one pending row. The test substitutes a dummy lock implementing the nonexistent method. Use the provided lock's context manager or inject the intended guard through production composition. Exercise the Settings POST with the real guard and verify that the pending count decreases.
 
-2. [P1] Restored evidence can appear available while verification is pending.
-web/src/app/hosted-settings.tsx:275–302
-server/app/modules/hosted_access/api/operator_settings.py:139–149
-web/src/workflows/evidence-item.tsx:29–30
-web/src/workflows/inspections.tsx:1137–1147
-web/src/workflows/concern-evidence.tsx:67–73
-Settings only renders counts from an optional evidenceIntegrity field the endpoint never emits. No production caller passes integrityState to EvidenceItem, and state="available" would override pending verification even if supplied. Expose actual counts and resumable verification progress/retry, propagate integrityCheckState and prioritize missing/quarantined, then pending, then available. Test a real restored record through Settings and the affected view.
+Shared evidence projections
 
-3. [P1] Each media seek can fetch and decrypt the entire R2 object.
-web/src/workflows/inspection-evidence.tsx:73–107
-server/app/modules/files/api/router.py:267–283
-server/app/modules/files/application/service.py:671–684
-server/app/modules/files/infrastructure/r2_content_store.py:322–351
-The player requests the normal download route. Before FileResponse can serve a byte range, download_snapshot has already decrypted the full object into a temporary file. Repeated seeks multiply transfer and scratch usage. Route R2 range requests through read_range and test a cross-chunk seek for 206, Content-Range and bounded upstream reads without a full download.
+10. [P1] regressed — Lease and termination responses reject attached files.
+server/app/modules/files/infrastructure/file_link_reader.py:185–199
+server/app/modules/leases/application/service.py:3530, 3545
+server/app/modules/leases/api/router.py:48–49, 254, 348–358, 386
+The shared summary now includes integrityCheckState for every attachment. Both lease projections pass these dictionaries through to LeaseFileResponse, which forbids extra fields. Confirmed extra_forbidden even for a verified file. Add the integrity field to the lease response contract and regenerate the client, or scope the summary change to compatible consumers. Cover lease and termination reads with an active attachment.
 
-Spec — Upload validation
+Admin diagnostics
 
-4. [P1] The main evidence form still rejects supported videos above 50 MiB.
-web/src/workflows/command.tsx:1033–1044, 1909–1915, 2533–2535
-web/src/workflows/inspection-evidence.tsx:236–240, 279–288
-web/src/shared/upload-validation.ts:54–67, 75–97
-Only inline inspection uploads use the new limits and Retry-After handling. A 75 MB MP4 passes the new helper but fails the shared file.upload form. That form also lets a 30 MB email reach submission. Apply the category rules and structured rejection handling to the main workflow before hashing, retaining other fields. Test actual form submission rather than the helper alone.
+6. [P2] regressed — The existing Admin directory component test fails after the metric split.
+web/component-tests/admin-lite.spec.ts:61, 213
+web/src/admin/AdminWorkspace.tsx:1462–1468
+The production view correctly stopped treating used_bytes as SQLite usage. The fixture still supplies only used_bytes=1250000 and expects SQLite 1.25 MB, so the test times out before reaching invitation checks. Supply sqlite_bytes=1250000 and a different combined total. Retain a separate assertion that absent SQLite measurements display unavailable. Rerun the complete admin-lite suite.
 
-5. [P2] Audio WebM receives the video limit.
-web/src/shared/upload-validation.ts:54–67
-server/app/modules/files/application/upload_verifier.py:204–210
-The .webm extension wins before audio/webm is checked, so a 60 MB audio recording passes client validation and fails on the server. Give the explicit audio type precedence and test audio and video WebM at both size boundaries.
+Resolved — 2026-12-21 at df48b447
 
-Spec — Admin diagnostics
+1. [P1] resolved — server/app/modules/inspections/api/router.py:156–167 and server/app/modules/files/tests/test_storage_001_5_review.py:306–350. Local and R2 upload, replay and report reload passed.
+3. [P1] resolved — server/app/modules/files/api/router.py:254–340 and server/app/modules/files/application/service.py:686–707. The cross-chunk range test passed without full download.
+4. [P1] resolved — web/src/workflows/command.tsx:1046–1075, 2536–2560. Main-form category validation and structured error handling are wired. The email and video workflow test passed.
+5. [P2] resolved — web/src/shared/upload-validation.ts:54–61. Audio MIME takes precedence over the WebM extension.
+7. [P2] resolved — web/src/admin/AdminWorkspace.tsx:183–248. List and detail refresh budget data and discard stale responses.
+8. [P1] resolved — web/src/app/workspace-scope.ts:30–67 and web/src/shared/preview-cache.ts:88–101. Workspace replacement revokes previews and the same-ID refetch test passed.
+9. [P2] resolved — web/src/workflows/inspection-evidence.tsx:24–35, 146–173. Decode failure waits for explicit retry. The single-request regression test passed.
 
-6. [P1] Admin mislabels combined usage as SQLite and never receives R2 measurements.
-web/src/admin/AdminWorkspace.tsx:785–801, 1420–1431
-server/app/modules/hosted_admin/infrastructure/admin_control.py:1730–1733
-server/app/modules/hosted_access/infrastructure/usage_accounting.py:41–43
-The backend sends only used_bytes, which combines committed database and retained file bytes. The new UI labels that total SQLite and silently omits the optional R2 fields. Project measured SQLite bytes, deduplicated R2 bytes and object count separately into both list and detail. Use unavailable for missing measurements. Verify with a nonzero attachment and real Admin responses.
-
-7. [P2] Admin refresh leaves storage warnings stale.
-web/src/admin/AdminWorkspace.tsx:225–235, 802–808, 1296–1309, 1432–1442
-Budget data is fetched only on mount. An initial failure or a later threshold crossing remains invisible when the operator list or detail is refreshed. Refresh the budget alongside the visible data and prevent older responses from overwriting newer ones. Test unavailable-to-ready and breach-to-recovered transitions without a page reload.
-
-Standards and lifecycle — Preview state
-
-8. [P1] Workspace disposal leaves decrypted preview URLs in a global cache.
-web/src/shared/preview-cache.ts:24–41, 99
-web/src/app/workspace-gate.tsx:122–129
-web/src/app/workspace-scope.ts:58–64
-web/src/workflows/inspection-evidence.tsx:24–28
-The cache listens for epm-workspace-changed, but no production code dispatches it. Disposal clears React Query only. A same-tab scope replacement without a session pause can reuse an old image for the same file ID. Tie the cache to workspace and runtime lifetime, revoke URLs on disposal and prevent stale requests from repopulating it. Test replacement with the same file ID in both scopes.
-
-9. [P2] An undecodable image can trigger continuous automatic downloads.
-web/src/workflows/inspection-evidence.tsx:24–28, 46–54, 70, 128–149
-A response with an allowed image MIME type enters the cache before browser decoding. On decode failure the handler deletes the cached URL and clears fetchedUrl. The change in cachedUrl reruns the fetch effect while shown is still true, repeating the same failed request without a Retry click. Gate automatic fetching after a decode failure and reset only on explicit retry or a new file. Test a 200 image/jpeg response with invalid bytes and assert a single request until Retry.
+Validation — 41 backend tests passed across storage review, usage/settings, Admin schema, HTTP and control suites. Playwright component tests: 17 passed, 1 failed across storage-001-5, hosted-settings and admin-lite. Direct probes reproduced the production lock error and lease contract rejection. No live R2 or hosted deployment test.
