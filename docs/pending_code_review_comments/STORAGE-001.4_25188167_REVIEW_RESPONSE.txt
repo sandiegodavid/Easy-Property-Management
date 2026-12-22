@@ -245,3 +245,16 @@ Validation Results (Follow-up 7):
 - ruff check & ruff format --check (2 modified Python files): All checks passed / 2 files already formatted
 - python scripts/check_module_complexity.py: Module findings {} (0 findings)
 - pytest -q apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py: 28 passed in 11.17s
+
+Re-review Follow-up 8 (at bcd706e8 — Remaining Finding 9a regression):
+- Finding 9a [P1] (Read validation wall clock AFTER live billing command returns):
+  - application/apps/server/app/modules/hosted_admin/infrastructure/storage_alert_collectors.py (lines 166–234, 285–298):
+    - Passed `now_ms: int | None` into `_read_billing_source()` / `_read_billing_command()` / `_read_billing_feed()` instead of pre-capturing `time.time()` before `subprocess.run(...)`.
+    - `_read_billing_command()` now reads `validation_now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)` AFTER `subprocess.run(...)` completes, so live commands that timestamp themselves during execution (`start < measurement <= completion`) pass freshness validation and preserve their source `collected_at_ms`, while genuinely future-dated and expired timestamps remain rejected and explicit test clocks stay deterministic.
+  - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_exact_budget_thresholds_production_alert_delivery_and_gc_timer`):
+    - Added regression tests for a live wall-clock command (no `--now-ms`) sleeping 15ms and emitting `collected_at_ms = int(time.time() * 1000)` (confirming `complete is True` and `gcp_gross_usd == "42.00"`), plus a genuinely future-dated sample (`collected_at_ms > now_ms`) confirming `complete is False` (`billing_command:stale`).
+
+Validation Results (Follow-up 8):
+- ruff check & ruff format --check (2 modified Python files): All checks passed / 2 files already formatted
+- python scripts/check_module_complexity.py: Module findings {} (0 findings)
+- pytest -q apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py: 28 passed in 11.29s

@@ -1391,6 +1391,45 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     )
     assert run_collectors_cli([*collector_base_argv, "--now-ms", "10090000"]) == 0
     assert json.loads(billing_json.read_text(encoding="utf-8"))["collected_at_ms"] == 10089000
+
+    # 9a-4: Live wall-clock command (no --now-ms) timestamping itself during execution
+    # (start < measurement <= completion) MUST pass and preserve its source timestamp,
+    # while genuinely future-dated timestamps remain rejected!
+    billing_cfg.write_text(
+        json.dumps(
+            {
+                "command": [
+                    sys.executable,
+                    "-c",
+                    "import json, time; time.sleep(0.015); "
+                    "print(json.dumps({'collected_at_ms': int(time.time()*1000), 'gcp_gross_usd': '42.00'}))",
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert run_collectors_cli(collector_base_argv) == 0
+    live_snap = json.loads(billing_json.read_text(encoding="utf-8"))
+    assert live_snap["complete"] is True
+    assert live_snap["gcp_gross_usd"] == "42.00"
+
+    billing_cfg.write_text(
+        json.dumps(
+            {
+                "command": [
+                    sys.executable,
+                    "-c",
+                    'print(\'{"collected_at_ms": 10150000, "gcp_gross_usd": "1.00"}\')',
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert run_collectors_cli([*collector_base_argv, "--now-ms", "10090000"]) == 0
+    future_snap = json.loads(billing_json.read_text(encoding="utf-8"))
+    assert future_snap["complete"] is False
+    assert future_snap["error"] == "billing_command:stale"
+
     events_during_outage = [
         json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()
     ]
