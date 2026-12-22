@@ -1,18 +1,15 @@
-STORAGE-001.3 | b33efb09 re-reviewed at d1ce7828 | 2026-12-21
+STORAGE-001.3 | b33efb09 re-reviewed at 624b5765 | 2026-12-21
 Paths are relative to application/apps/server/app/. Scope limited to finding 7.
 
 Spec — Export capacity
 
-7. [P1] still open — The GCP deployment still bypasses shared export spool setup.
-application/deploy/hosted-mvp/gcp/install_services.py:225–236, 315–328
-application/deploy/hosted-mvp/gcp/launch_operator.py:186–207
-modules/host_agent/infrastructure/supervisor.py:35–36, 168–173
-modules/host_agent/infrastructure/service_config.py:84
-modules/hosted_recovery/tests/test_storage_001_3.py:2073–2120
+7. [P2] still open — Cross-UID admission coverage remains missing.
+modules/hosted_recovery/tests/test_storage_001_3.py:2092–2120, 2239–2246, 2290–2304
+application/deploy/hosted-mvp/gcp/launch_operator.py:28, 99–102
 
-The installer omits export_spool_gid, so the guardian skips provisioning on a fresh host. Setting the GID alone would also make the guardian attempt writes outside its systemd ReadWritePaths under ProtectSystem=strict. The guardian handles containment only. The GCP launcher builds its own Docker arguments and supplies neither the spool mount nor the supplementary group, so operators still fail export validation.
+The P1 deployment defect is fixed. The installer provisions the group and spool, the guardian only checks for the directory, and the GCP launcher passes the mount and group (application/deploy/hosted-mvp/gcp/install_services.py:263–281, modules/host_agent/infrastructure/supervisor.py:165–178, application/deploy/hosted-mvp/gcp/launch_operator.py:99–123).
 
-Provision the dedicated group, directory and mutex during privileged installation. Keep guardian startup read-only for this path. Pass the same GID and writable bind mount through the GCP launcher. Test the installed configuration and actual launch arguments, then verify concurrent admission under two Linux UIDs both within and over budget.
+The two operator UIDs appear only in container specifications. Both concurrent exporters run as the test runner, and the GCP launcher uses UID 65532 for both operators. A reservation readable only by its creator would therefore pass these tests. Add a Linux qualification case with two distinct unprivileged UIDs and separate primary groups sharing the spool GID. Hold the first reservation while the second succeeds within budget and is refused for capacity over budget. Confirm admission succeeds after release.
 
 Resolved at 6ed598a9 — 2026-12-21
 
@@ -29,4 +26,4 @@ Standards — resolved 2026-12-21
 2. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:623–626, 953, 1056, 1413. Startup, dirty detection and capture use the same provider-aware fingerprint.
 4. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:751–774, 2490–2510. Switched restores preserve the reconciliation requirement and inventory errors no longer bypass restore failure cleanup.
 
-Validation — The focused CLI and concurrent spool test passed (1 passed, 9 deselected). It injects the mount and group into container_spec directly. No live GCP or cross-UID run was performed.
+Validation — Both focused spool tests passed (2 passed, 8 deselected). No live GCP or cross-UID run was performed.
