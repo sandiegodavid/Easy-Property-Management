@@ -60,7 +60,7 @@ DEFAULT_PAGE_LIMIT = 20
 MAX_PAGE_LIMIT = 50
 MAX_CURSOR_BYTES = 4096
 ADMIN_HTTP_NAMESPACE = UUID("6b92b5c4-0b8d-5f11-94c8-2a7e4a712301")
-DEFAULT_STORAGE_BUDGET_BADGE_PATH = Path("/run/epm-notices/storage-budget-alerts.json")
+DEFAULT_STORAGE_BUDGET_BADGE_PATH = Path("/run/epm-storage-alerts/storage-budget-alerts.json")
 
 CookieReader = Callable[[Request, str], str]
 BodyReader = Callable[[Request], Awaitable[dict[str, Any]]]

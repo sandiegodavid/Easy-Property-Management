@@ -139,3 +139,27 @@ Validation Results (Follow-up 2):
 - python scripts/check_module_complexity.py: Module findings {} (0 findings)
 - pytest -q apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py: 28 passed in 10.65s
 - Linux Docker multi-UID verification (UIDs 941/942/943, 0640 root:940 inventory, AF_UNIX SO_PEERCRED, 2770 setgid + 0660 reservations in both startup orders): MULTI_UID_VERIFICATION_PASSED
+
+Re-review Follow-up 3 (at d9df11a3 — Remaining 3 Open P1 Findings #5, #6, #9):
+- Finding #5 (Protected container identity binding, restart fence, and positive shutdown confirmation):
+  - application/apps/server/app/modules/host_agent/infrastructure/evidence_erasure.py (lines 659–790):
+    - `_default_drain()` requires protected `resource_bindings.container_ref` from `inventory.sqlite` and rejects any mismatched `--container-name` override before any stop or deletion.
+    - `_docker_fence_and_drain()` writes a `0600` restart fence marker when `--stops-dir` is supplied, inspects container state (failing closed on any non-absent error such as exit 1 `"daemon unavailable"`), disables container restart policy (`docker update --restart=no`, checking exit 0), stops the container (`docker stop`, checking exit 0), and re-inspects to require positive confirmation of `status in {"exited", "dead", "created"}` AND `running == "false"`.
+  - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt`):
+    - Verified missing `container_ref`, mismatched `--container-name`, mocked exit 1 `"daemon unavailable"` on stop/inspect, and unknown post-stop state (`"restarting|false"`) all raise `ErasureFailed` with 0 remote deletes and 0 local deletes.
+- Finding #6 (Materialized upload files, allocated-block measurement, and ext4 prjquota requirement):
+  - application/deploy/hosted-mvp/gcp/qualify_r2_sqlite_v1.py (lines 1–287):
+    - `_materialize_upload_file()` writes real non-sparse files in `scratch/uploads/` matching the reserved `UploadScratchPool` bytes; `_measure_tree()` measures actual allocated disk blocks (`st_blocks * 512`) and logical bytes; `UploadScratchPool` and restore headroom preflight read actual remaining headroom from measured allocated scratch/workspace usage.
+    - `_verify_ext4_prjquota()` requires Linux ext4 `prjquota` mount verification (`verify_project_filesystem(..., required_options={"rw", "prjquota", "nodev", "nosuid", "noexec"})`) for a `"passed"` result (`"project_quota_verified": true`). Passing `--allow-simulation` on an unmounted directory runs the materialized flow and explicitly labels the output `"status": "simulated_pass"` (`"qualification_mode": "unmounted_simulation"`, `"project_quota_verified": false`).
+  - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_r2_sqlite_v1_onboarding_sizing_actor_and_near_cap_restore`):
+    - Verified strict mode fails closed without ext4 `prjquota` verification, and `--allow-simulation` (`db_mib=2, upload_pool_mib=4`) returns `"simulated_pass"`, `project_quota_verified is False`, `upload_pool_occupied_bytes >= 4 MiB`, and `peaks["scratch"]["bytes"] >= 4 MiB`.
+- Finding #9 (Dedicated writable badge dir, provisioned inputs, aligned Admin endpoint, and UID 942 execution):
+  - application/apps/server/app/modules/host_agent/infrastructure/service_config.py (line 55): Added `storage_alerts_runtime: Absolute = "/run/epm-storage-alerts"`.
+  - application/deploy/hosted-mvp/gcp/install_services.py (lines 28, 353–365): Provisioned `/run/epm-storage-alerts` (`0755 epm-blob-proxy epm-blob-proxy`) in `/etc/tmpfiles.d/epm-host.conf` and called `ensure_storage_alert_inputs()` to create `/etc/epm/deployment-id` (`0644 root:root`), `operator-r2-usage.json` (`0640 epm-blob-proxy:epm-blob-proxy`), and `gross-billing.json` (`0640 epm-blob-proxy:epm-blob-proxy`).
+  - application/apps/server/app/modules/host_agent/infrastructure/host_services.py (lines 463–499), application/apps/server/app/modules/hosted_admin/infrastructure/storage_alerts.py (lines 536–639), and application/apps/server/app/modules/hosted_admin/api/router.py (line 63): Aligned `epm-storage-alerts.service` and `DEFAULT_STORAGE_BUDGET_BADGE_PATH` on `/run/epm-storage-alerts/storage-budget-alerts.json`, switched `ExecStart=` to direct binary invocation with `--deployment-id-file /etc/epm/deployment-id` and `UMask=0022`.
+
+Validation Results (Follow-up 3):
+- ruff check & ruff format --check (8 modified Python files): All checks passed / 8 files already formatted
+- python scripts/check_module_complexity.py: Module findings {} (0 findings)
+- pytest -q apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py: 28 passed in 10.83s
+- Linux Docker UID 942 verification (`epm-h078-admin:google-only`, executing rendered `service_unit("storage_alerts", layout)` `ExecStart=` as real UID 942 against `0755 942:942` badge dir + `0750 942:942` metrics dir + `0644 root:root` `/etc/epm/deployment-id` through Alert tick 1 -> Admin UID 1000 read -> Repeat tick 2 (0 new alerts) -> Recovery tick 3 -> Admin UID 1000 read): STORAGE_ALERTS_UID942_VERIFICATION_PASSED

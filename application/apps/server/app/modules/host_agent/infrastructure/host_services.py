@@ -466,14 +466,16 @@ def _storage_alerts_unit(layout, python):
         + " -B -m app.modules.hosted_admin.infrastructure.storage_alerts"
         + " --admin-db "
         + layout.data
-        + "/host/admin.sqlite --deployment-id $(cat /etc/epm/deployment-id)"
+        + "/host/admin.sqlite --deployment-id-file /etc/epm/deployment-id"
         + " --metrics-db "
         + layout.blob_proxy_metrics
         + "/transfer-metrics.sqlite --operator-usage "
         + layout.blob_proxy_metrics
         + "/operator-r2-usage.json --billing-spend "
         + layout.blob_proxy_metrics
-        + "/gross-billing.json --badge-output /run/epm-notices/storage-budget-alerts.json"
+        + "/gross-billing.json --badge-output "
+        + layout.storage_alerts_runtime
+        + "/storage-budget-alerts.json"
         + " --state-file "
         + layout.blob_proxy_metrics
         + "/storage-alert-state.json --notify-log "
@@ -489,12 +491,12 @@ After=network-online.target
 Type=oneshot
 User=epm-blob-proxy
 Group=epm-blob-proxy
-ExecStart=/bin/sh -ec '{command}'
-UMask=0027
+ExecStart={command}
+UMask=0022
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths={layout.blob_proxy_metrics} /run/epm-notices
-ReadOnlyPaths={layout.blob_proxy_policy} {layout.data}/host
+ReadWritePaths={layout.blob_proxy_metrics} {layout.storage_alerts_runtime}
+ReadOnlyPaths={layout.blob_proxy_policy} {layout.data}/host /etc/epm/deployment-id
 """
 
 

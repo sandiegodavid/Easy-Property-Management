@@ -533,12 +533,53 @@ def run_scheduled_storage_alerts(
     return tracker.last_storage_budget
 
 
+def ensure_storage_alert_inputs(
+    *,
+    metrics_dir: Path,
+    deployment_id_path: Path,
+    deployment_id: str,
+    owner_uid: int | None = None,
+    owner_gid: int | None = None,
+) -> None:
+    """Provision baseline deployment-id, operator-r2-usage.json, and gross-billing.json inputs."""
+    deployment_id_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_id = deployment_id_path.with_suffix(".tmp")
+    tmp_id.write_text(f"{deployment_id.strip()}\n", encoding="utf-8")
+    os.chmod(tmp_id, 0o644)
+    tmp_id.replace(deployment_id_path)
+
+    metrics_dir.mkdir(parents=True, exist_ok=True)
+    defaults = {
+        metrics_dir / "operator-r2-usage.json": "{}\n",
+        metrics_dir / "gross-billing.json": (
+            json.dumps(
+                {
+                    "gcp_gross_usd": "0.00",
+                    "cloudflare_workers_usd": str(DEFAULT_WORKERS_PAID_USD),
+                    "r2_total_stored_gb": "0",
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n"
+        ),
+    }
+    for path, content in defaults.items():
+        if not path.exists():
+            path.write_text(content, encoding="utf-8")
+            os.chmod(path, 0o640)
+            if owner_uid is not None and owner_gid is not None:
+                os.chown(path, owner_uid, owner_gid)
+
+
 def build_storage_alerts_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Scheduled production evaluator for R2 fair-use & combined cloud budget alerts."
     )
     parser.add_argument("--admin-db", type=Path, required=True)
-    parser.add_argument("--deployment-id", required=True)
+    dep_group = parser.add_mutually_exclusive_group(required=True)
+    dep_group.add_argument("--deployment-id", default=None)
+    dep_group.add_argument("--deployment-id-file", type=Path, default=None)
     parser.add_argument("--profile-ref", default="r2-sqlite-v1")
     parser.add_argument("--metrics-db", type=Path, required=True)
     parser.add_argument("--operator-usage", type=Path, required=True)
@@ -555,12 +596,19 @@ def build_storage_alerts_cli_parser() -> argparse.ArgumentParser:
 
 def run_storage_alerts_cli(argv: list[str] | None = None) -> int:
     args = build_storage_alerts_cli_parser().parse_args(argv)
+    deployment_id = (
+        args.deployment_id_file.read_text(encoding="utf-8").strip()
+        if args.deployment_id_file is not None
+        else str(args.deployment_id).strip()
+    )
+    if not deployment_id:
+        raise ValueError("A non-empty deployment_id is required for storage alert evaluation.")
     emitted: list[dict[str, str]] = []
     recovered: list[list[str]] = []
     result = run_scheduled_storage_alerts(
         StorageAlertRuntimeConfig(
             admin_db=args.admin_db,
-            deployment_id=args.deployment_id,
+            deployment_id=deployment_id,
             profile_ref=args.profile_ref,
             metrics_db=args.metrics_db,
             operator_usage_path=args.operator_usage,

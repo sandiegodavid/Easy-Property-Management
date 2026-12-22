@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import subprocess
 import sys
 from uuid import uuid4
 
@@ -86,12 +87,16 @@ from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
     FREE_UNMETERED_QUOTA_MODE,
     bootstrap_free_unmetered_policy,
 )
-from app.modules.hosted_admin.api.router import build_admin_lite_router
+from app.modules.hosted_admin.api.router import (
+    DEFAULT_STORAGE_BUDGET_BADGE_PATH,
+    build_admin_lite_router,
+)
 from app.modules.hosted_admin.infrastructure.storage_alerts import (
     GROWTH_100_BUDGET_ENVELOPE,
     PILOT_0_BUDGET_ENVELOPE,
     CombinedGrossSpendInput,
     build_storage_alerts_cli_parser,
+    ensure_storage_alert_inputs,
     evaluate_combined_gross_budget,
     load_storage_budget_badge,
     run_storage_alerts_cli,
@@ -145,6 +150,7 @@ def _seed_migrated_inventory(
     op_id: str,
     ws_id: str,
     uid: int = 100001,
+    container_ref: str | None = None,
 ) -> str:
     inv_db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fresh = not inv_db.exists()
@@ -186,7 +192,7 @@ def _seed_migrated_inventory(
                     "state, provision_operation_id, last_verified_at, revision"
                     ") VALUES ("
                     ":bid, :op, :ws, 1, 'active', "
-                    ":ws_ref, :ctrl_ref, :scr_ref, NULL, :img, "
+                    ":ws_ref, :ctrl_ref, :scr_ref, :cref, :img, "
                     ":wb, :wi, :cb, :ci, :sb, :si, 'running', :pop, 1000, 1)"
                 ),
                 {
@@ -196,6 +202,7 @@ def _seed_migrated_inventory(
                     "ws_ref": f"workspace:{op_id}",
                     "ctrl_ref": f"control:{op_id}",
                     "scr_ref": f"scratch:{op_id}",
+                    "cref": container_ref,
                     "img": "a" * 64,
                     "wb": R2_SQLITE_V1_WORKSPACE_BYTES,
                     "wi": R2_SQLITE_V1_WORKSPACE_INODES,
@@ -445,7 +452,9 @@ def test_fenced_gc_races_fail_closed_db_layouts_and_cli(tmp_path):
     env["rec_engine"].dispose()
 
 
-def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(tmp_path):
+def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
+    tmp_path, monkeypatch
+):
     """Findings #3, #4 & #5: migrated inventory lookup, pre-mutation guards, required receipt & retry."""
     dep_id, other_dep_id, op_id, ws_id = str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4())
     data_root = tmp_path / "data"
@@ -602,8 +611,9 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
             == 0
         )
 
-    # Finding #5: run_erasure_cli without --container-name or container_ref fails closed (no silent no-op drain)!
-    with pytest.raises(ErasureFailed, match="Container containment target"):
+    # Finding #5: run_erasure_cli without protected container_ref fails closed (0 deletes)!
+    delete_calls_before_guard = len(delete_calls)
+    with pytest.raises(ErasureFailed, match="Protected inventory resource_bindings.container_ref"):
         run_erasure_cli(
             [
                 "--operator-id",
@@ -626,7 +636,76 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
             cred_port=_FakeErasureCreds(),
             storage=_FakeErasureStorage(),
         )
+    assert len(delete_calls) == delete_calls_before_guard
     assert (target_b.host_trees.workspace_dir / "keep.txt").exists()
+
+    # Bind container_ref on operator B to test mismatched --container-name, failed inspect, & unknown state!
+    op_b_container = f"epm-op-{op_b}"
+    with closing(sqlite3.connect(inv_db)) as conn:
+        conn.execute(
+            "UPDATE resource_bindings SET container_ref = ? WHERE binding_id = ?",
+            (op_b_container, binding_b),
+        )
+        conn.commit()
+    base_b_argv = [
+        "--operator-id",
+        op_b,
+        "--operation-id",
+        str(uuid4()),
+        "--binding-id",
+        binding_b,
+        "--inventory",
+        str(inv_db),
+        "--admin-db",
+        str(admin_db),
+        "--data-root",
+        str(data_root),
+        "--cred-issuer-socket",
+        str(tmp_path / "unused.sock"),
+        "--now-ms",
+        "2500",
+    ]
+    # 5a. Typo / mismatched --container-name must NOT override protected inventory container_ref!
+    with pytest.raises(ErasureFailed, match="does not match protected inventory container_ref"):
+        run_erasure_cli(
+            [*base_b_argv, "--container-name", "epm-op-typo"],
+            cred_port=_FakeErasureCreds(),
+            storage=_FakeErasureStorage(),
+        )
+    assert len(delete_calls) == delete_calls_before_guard
+    assert (target_b.host_trees.workspace_dir / "keep.txt").exists()
+
+    # 5b. Failed inspect / stop ("daemon unavailable", exit 1) -> fails closed with 0 deletes!
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess([], 1, "", "daemon unavailable"),
+    )
+    with pytest.raises(ErasureFailed, match="daemon unavailable"):
+        run_erasure_cli(
+            [*base_b_argv, "--container-name", op_b_container],
+            cred_port=_FakeErasureCreds(),
+            storage=_FakeErasureStorage(),
+        )
+    assert len(delete_calls) == delete_calls_before_guard
+    assert (target_b.host_trees.workspace_dir / "keep.txt").exists()
+
+    # 5c. Unknown/unconfirmed post-stop state ("restarting|false") -> fails closed with 0 deletes!
+    def _mock_unknown_state(cmd, **_kw):
+        if "inspect" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "restarting|false\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", _mock_unknown_state)
+    with pytest.raises(ErasureFailed, match="confirmed stopped state"):
+        run_erasure_cli(
+            [*base_b_argv, "--container-name", op_b_container],
+            cred_port=_FakeErasureCreds(),
+            storage=_FakeErasureStorage(),
+        )
+    assert len(delete_calls) == delete_calls_before_guard
+    assert (target_b.host_trees.workspace_dir / "keep.txt").exists()
+    monkeypatch.undo()
 
     # Retry with a LATER clock (2500) via production run_erasure_cli -> replays ONLY missing admin_audit
     # from persisted host_receipts with 0 further delete calls and original deleted counts preserved!
@@ -877,8 +956,8 @@ def test_r2_sqlite_v1_onboarding_sizing_actor_and_near_cap_restore(tmp_path, mon
             )
         )
 
-    # Finding #6: Runnable r2-sqlite-v1 qualification harness passes DB growth, upload pool, backup,
-    # restore preflight/switch, and prior-1 rollback with recovery_deferred = False!
+    # Finding #6: Runnable r2-sqlite-v1 qualification harness fails closed without ext4 prjquota
+    # unless --allow-simulation is passed, and materializes real upload files + measures blocks!
     qr2_spec = importlib.util.spec_from_file_location(
         "gcp_qualify_r2_sqlite_v1_test", gcp_dir / "qualify_r2_sqlite_v1.py"
     )
@@ -886,15 +965,23 @@ def test_r2_sqlite_v1_onboarding_sizing_actor_and_near_cap_restore(tmp_path, mon
     qr2_mod = importlib.util.module_from_spec(qr2_spec)
     monkeypatch.setitem(sys.modules, qr2_spec.name, qr2_mod)
     qr2_spec.loader.exec_module(qr2_mod)
+    with pytest.raises(RuntimeError, match="ext4 prjquota verification"):
+        qr2_mod.qualify_r2_sqlite_v1(root=tmp_path / "r2-qual-strict", db_mib=2, upload_pool_mib=4)
+
     qual_res = qr2_mod.qualify_r2_sqlite_v1(
-        root=tmp_path / "r2-qual",
+        root=tmp_path / "r2-qual-sim",
         db_mib=2,
-        upload_pool_mib=512,
+        upload_pool_mib=4,
+        allow_simulation=True,
     )
-    assert qual_res["status"] == "passed"
+    assert qual_res["status"] == "simulated_pass"
+    assert qual_res["qualification_mode"] == "unmounted_simulation"
+    assert qual_res["project_quota_verified"] is False
     assert qual_res["profile_ref"] == R2_SQLITE_V1_PROFILE_REF
     assert qual_res["recovery_deferred"] is False
     assert qual_res["measured_db_bytes"] >= 2 * MIB
+    assert qual_res["upload_pool_occupied_bytes"] >= 4 * MIB
+    assert qual_res["peaks"]["scratch"]["bytes"] >= 4 * MIB
     assert qual_res["peaks"]["workspace"]["bytes"] <= R2_SQLITE_V1_WORKSPACE_BYTES
     assert qual_res["peaks"]["scratch"]["bytes"] <= R2_SQLITE_V1_SCRATCH_BYTES
 
@@ -1098,22 +1185,38 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     assert resp_ok.json()["badge"] == "ok"
     admin_http_eng.dispose()
 
-    # Finding #9b: Generated epm-storage-alerts.service & timer parse cleanly with CLI parser.
+    # Finding #9b: Generated epm-storage-alerts.service uses dedicated writable badge dir aligned
+    # with Admin endpoint, reads --deployment-id-file, and ensure_storage_alert_inputs provisions inputs.
     alerts_unit = service_unit("storage_alerts")
     alerts_timer = service_unit("storage_alerts_timer")
     assert "User=epm-blob-proxy" in alerts_unit
+    assert f"--badge-output {DEFAULT_STORAGE_BUDGET_BADGE_PATH}" in alerts_unit
+    assert (
+        f"ReadWritePaths=/srv/epm/data/host/metrics {DEFAULT_STORAGE_BUDGET_BADGE_PATH.parent}"
+        in alerts_unit
+    )
     assert "OnCalendar=hourly" in alerts_timer
     assert "Unit=epm-storage-alerts.service" in alerts_timer
     alerts_exec = next(line for line in alerts_unit.splitlines() if line.startswith("ExecStart="))
-    alerts_tokens = (
-        alerts_exec.split("storage_alerts ", 1)[1]
-        .rstrip("'")
-        .replace("$(cat /etc/epm/deployment-id)", dep_id)
-        .split()
-    )
+    alerts_tokens = alerts_exec.split("storage_alerts ", 1)[1].split()
     parsed_alerts_args = build_storage_alerts_cli_parser().parse_args(alerts_tokens)
+    assert parsed_alerts_args.deployment_id_file == Path("/etc/epm/deployment-id")
+    assert parsed_alerts_args.badge_output == DEFAULT_STORAGE_BUDGET_BADGE_PATH
     assert parsed_alerts_args.state_file is not None
     assert parsed_alerts_args.notify_log is not None
+
+    prov_metrics = tmp_path / "prov-metrics"
+    prov_dep_id = tmp_path / "prov-etc" / "deployment-id"
+    ensure_storage_alert_inputs(
+        metrics_dir=prov_metrics,
+        deployment_id_path=prov_dep_id,
+        deployment_id=dep_id,
+    )
+    assert prov_dep_id.read_text(encoding="utf-8").strip() == dep_id
+    assert json.loads((prov_metrics / "operator-r2-usage.json").read_text(encoding="utf-8")) == {}
+    assert "gcp_gross_usd" in json.loads(
+        (prov_metrics / "gross-billing.json").read_text(encoding="utf-8")
+    )
 
     # Finding #2: Shared group permissions across r2_cred_issuer, blob_proxy, and evidence_gc!
     issuer_unit = service_unit("r2_cred_issuer")

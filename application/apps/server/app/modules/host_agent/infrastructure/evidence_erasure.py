@@ -656,24 +656,87 @@ class EvidenceErasureRunner:
         )
 
 
-def _docker_fence_and_drain(container_name: str, *, docker_bin: str = "docker") -> None:
-    """Stop and verify containment of an operator container before erasure."""
-    subprocess.run(
+def _docker_fence_and_drain(
+    container_name: str,
+    *,
+    docker_bin: str = "docker",
+    stops_dir: Path | None = None,
+) -> None:
+    """Hold a restart fence, disable restart policy, stop container, and positively verify shutdown."""
+    if not container_name or not container_name.strip():
+        raise ErasureFailed("Container name must be non-empty for erasure drain.")
+    if stops_dir is not None:
+        stops_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fence_path = stops_dir / f"erasure-fence-{container_name}.json"
+        fence_path.write_text(
+            json.dumps({"container": container_name, "fenced": True}, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        os.chmod(fence_path, 0o600)
+
+    def _inspect() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                docker_bin,
+                "inspect",
+                "--format",
+                "{{.State.Status}}|{{.State.Running}}",
+                container_name,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+
+    pre = _inspect()
+    if pre.returncode != 0:
+        err = (pre.stderr or "").lower()
+        if "no such object" in err or "no such container" in err:
+            return
+        raise ErasureFailed(
+            f"Unable to verify container {container_name} state before erasure "
+            f"(exit {pre.returncode}): {pre.stderr.strip() or 'inspect failed'}"
+        )
+
+    update = subprocess.run(
+        [docker_bin, "update", "--restart=no", container_name],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    if update.returncode != 0:
+        raise ErasureFailed(
+            f"Failed to disable restart policy on {container_name} "
+            f"(exit {update.returncode}): {update.stderr.strip() or 'update failed'}"
+        )
+
+    stop = subprocess.run(
         [docker_bin, "stop", "--time", "15", container_name],
         capture_output=True,
         text=True,
         check=False,
         timeout=30,
     )
-    inspected = subprocess.run(
-        [docker_bin, "inspect", "--format", "{{.State.Running}}", container_name],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=15,
-    )
-    if inspected.returncode == 0 and inspected.stdout.strip().lower() == "true":
-        raise ErasureFailed(f"Operator container {container_name} is still running after stop.")
+    if stop.returncode != 0:
+        raise ErasureFailed(
+            f"Failed to stop operator container {container_name} "
+            f"(exit {stop.returncode}): {stop.stderr.strip() or 'stop failed'}"
+        )
+
+    post = _inspect()
+    if post.returncode != 0:
+        raise ErasureFailed(
+            f"Failed to confirm container {container_name} shutdown after stop "
+            f"(exit {post.returncode}): {post.stderr.strip() or 'inspect failed'}"
+        )
+    parts = post.stdout.strip().lower().split("|")
+    if len(parts) != 2 or parts[0] not in {"exited", "dead", "created"} or parts[1] != "false":
+        raise ErasureFailed(
+            f"Container {container_name} did not reach confirmed stopped state: "
+            f"{post.stdout.strip()!r}"
+        )
 
 
 def build_erasure_cli_parser() -> argparse.ArgumentParser:
@@ -684,6 +747,7 @@ def build_erasure_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--operation-id", required=True)
     parser.add_argument("--binding-id", default=None)
     parser.add_argument("--container-name", default=None)
+    parser.add_argument("--stops-dir", type=Path, default=None)
     parser.add_argument("--inventory", type=Path, required=True)
     parser.add_argument("--admin-db", type=Path, required=True)
     parser.add_argument("--data-root", type=Path, default=Path("/srv/epm/data"))
@@ -712,13 +776,16 @@ def run_erasure_cli(
             data_root=args.data_root,
             expected_binding_id=args.binding_id,
         )
-        container = args.container_name or resolved.container_ref
-        if not container:
+        if not resolved.container_ref:
             raise ErasureFailed(
-                "Container containment target (--container-name or resource_bindings.container_ref) "
-                "is required before erasure."
+                "Protected inventory resource_bindings.container_ref is required before erasure."
             )
-        _docker_fence_and_drain(container)
+        if args.container_name is not None and args.container_name != resolved.container_ref:
+            raise ErasureFailed(
+                f"Container name {args.container_name!r} does not match protected inventory "
+                f"container_ref {resolved.container_ref!r}."
+            )
+        _docker_fence_and_drain(resolved.container_ref, stops_dir=args.stops_dir)
 
     resolved_creds = cred_port or UnixErasureCredentialAdapter(
         UnixR2CredIssuerClient(
