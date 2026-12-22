@@ -277,7 +277,7 @@ def _init_hosted_recovery_env(tmp_path: Path):
                 "access_epoch, session_generation, not_before, effective_policy_id, usable_bytes, "
                 "policy_revision, maintenance_operation_id, restore_generation, revision"
                 ") VALUES (1, :d, :o, :w, :b, 1, NULL, 'iss', NULL, 'iss:a@b.invalid', 'disabled', "
-                "1, 1, 0, :p, 50000000, 1, NULL, 1, 1)"
+                "1, 1, 0, :p, NULL, 1, NULL, 1, 1)"
             ),
             {"d": dep_id, "o": op_id, "w": ws_id, "b": str(uuid4()), "p": str(uuid4())},
         )

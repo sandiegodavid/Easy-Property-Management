@@ -31848,6 +31848,15 @@
             "title": "Id",
             "type": "string"
           },
+          "integrity_check_state": {
+            "default": "verified",
+            "enum": [
+              "verified",
+              "verification_pending"
+            ],
+            "title": "Integrity Check State",
+            "type": "string"
+          },
           "media_type": {
             "title": "Media Type",
             "type": "string"

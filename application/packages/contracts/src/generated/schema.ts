@@ -17200,6 +17200,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Integrity Check State
+             * @default verified
+             * @enum {string}
+             */
+            integrity_check_state: "verified" | "verification_pending";
             /** Media Type */
             media_type: string;
             /** Original Name */

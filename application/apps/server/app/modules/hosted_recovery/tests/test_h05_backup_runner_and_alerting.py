@@ -269,7 +269,7 @@ def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None, workspac
                 "maintenance_operation_id, restore_generation, revision"
                 ") VALUES ("
                 "1, :dep, :op, :ws, :bind, 1, 'firebase:epm-demo', NULL, "
-                "'alpha@example.com', 'disabled', 1, 1, :now, :pol, 50000000, 1, NULL, 1, 1)"
+                "'alpha@example.com', 'disabled', 1, 1, :now, :pol, NULL, 1, NULL, 1, 1)"
             ),
             {
                 "dep": DEPLOYMENT_ID,
@@ -828,7 +828,7 @@ def test_overdue_alerting_admin_outage_independence_and_signed_ingest(tmp_path: 
                 "INSERT INTO storage_policies ("
                 "policy_id, plan_code, policy_version, usable_bytes, backup_interval_seconds, "
                 "retained_nightly_points, keep_warm, created_at"
-                ") VALUES (:pol, 'free', 1, 50000000, 86400, 7, 1, :now)"
+                ") VALUES (:pol, 'free', 1, NULL, 86400, 7, 1, :now)"
             ),
             {"pol": pol_id, "now": clock.now},
         )

@@ -945,7 +945,7 @@ def test_operator_entry_r2_opt_in_and_zero_second_copy_staged_upload_source(tmp_
                 "access_epoch, session_generation, not_before, effective_policy_id, usable_bytes, "
                 "policy_revision, maintenance_operation_id, restore_generation, revision) "
                 "VALUES (1, :d, :o, :w, :b, 1, NULL, :i, NULL, :e, 'disabled', 1, 1, 0, :p, "
-                "50000000, 1, NULL, 1, 1)"
+                "NULL, 1, NULL, 1, 1)"
             ),
             {
                 "d": dep_id,

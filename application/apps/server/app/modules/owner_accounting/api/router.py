@@ -133,6 +133,7 @@ class OwnerEvidenceLinkResponse(Contract):
     content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     storage_state: Literal["available", "missing", "quarantined"]
     verified_at: AwareDatetime
+    integrity_check_state: Literal["verified", "verification_pending"] = "verified"
 
 
 class OwnerReceiptAllocationResponse(Contract):

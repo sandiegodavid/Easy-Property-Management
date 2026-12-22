@@ -78,7 +78,7 @@ def lifecycle_env(tmp_path):
                 1, :dep, :op, :ws, :bind,
                 1, 'firebase-google', NULL, 'firebase-google:op@example.test', 'disabled',
                 1, 1, 1000, :pol,
-                50000000, 1, NULL,
+                NULL, 1, NULL,
                 1, 1
             )
         """),
