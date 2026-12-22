@@ -1,27 +1,5 @@
-STORAGE-001.5 | c5dbf951 re-reviewed at df48b447 | 2026-12-21
-Paths relative to application/apps/. Scope: original nine findings and regressions introduced by their fixes.
-
-Inspection evidence and restore
-
-2. [P1] still open — Verification retry fails on the first pending file in production.
-server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:286–288, 405, 645, 746–762
-server/app/modules/files/tests/test_storage_001_5_review.py:403–410, 432–442
-Counts and pending labels now reach the UI. The production guard supplies threading.RLock, but the verifier calls lock.hold("verify_pending_evidence"). Reproduced AttributeError: '_thread.RLock' object has no attribute 'hold' using _source_guards and one pending row. The test substitutes a dummy lock implementing the nonexistent method. Use the provided lock's context manager or inject the intended guard through production composition. Exercise the Settings POST with the real guard and verify that the pending count decreases.
-
-Shared evidence projections
-
-10. [P1] regressed — Lease and termination responses reject attached files.
-server/app/modules/files/infrastructure/file_link_reader.py:185–199
-server/app/modules/leases/application/service.py:3530, 3545
-server/app/modules/leases/api/router.py:48–49, 254, 348–358, 386
-The shared summary now includes integrityCheckState for every attachment. Both lease projections pass these dictionaries through to LeaseFileResponse, which forbids extra fields. Confirmed extra_forbidden even for a verified file. Add the integrity field to the lease response contract and regenerate the client, or scope the summary change to compatible consumers. Cover lease and termination reads with an active attachment.
-
-Admin diagnostics
-
-6. [P2] regressed — The existing Admin directory component test fails after the metric split.
-web/component-tests/admin-lite.spec.ts:61, 213
-web/src/admin/AdminWorkspace.tsx:1462–1468
-The production view correctly stopped treating used_bytes as SQLite usage. The fixture still supplies only used_bytes=1250000 and expects SQLite 1.25 MB, so the test times out before reaching invitation checks. Supply sqlite_bytes=1250000 and a different combined total. Retain a separate assertion that absent SQLite measurements display unavailable. Rerun the complete admin-lite suite.
+STORAGE-001.5 | c5dbf951 re-reviewed at eb7e775f | 2026-12-21
+Paths relative to application/apps/. Scope: findings 2, 6 and 10 and related regression checks.
 
 Resolved — 2026-12-21 at df48b447
 
@@ -33,4 +11,10 @@ Resolved — 2026-12-21 at df48b447
 8. [P1] resolved — web/src/app/workspace-scope.ts:30–67 and web/src/shared/preview-cache.ts:88–101. Workspace replacement revokes previews and the same-ID refetch test passed.
 9. [P2] resolved — web/src/workflows/inspection-evidence.tsx:24–35, 146–173. Decode failure waits for explicit retry. The single-request regression test passed.
 
-Validation — 41 backend tests passed across storage review, usage/settings, Admin schema, HTTP and control suites. Playwright component tests: 17 passed, 1 failed across storage-001-5, hosted-settings and admin-lite. Direct probes reproduced the production lock error and lease contract rejection. No live R2 or hosted deployment test.
+Resolved — 2026-12-21 at eb7e775f
+
+2. [P1] resolved — server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:645, 759–763 and server/app/modules/files/tests/test_storage_001_5_review.py:404–475. The verifier uses the production RLock directly. The Settings POST verified both pending files and reduced the pending count to zero.
+6. [P2] resolved — web/component-tests/admin-lite.spec.ts:59–68, 218 and web/component-tests/storage-001-5.spec.ts:272–294, 358–361. Distinct combined and SQLite measurements and absent metrics now have passing coverage. The previously failing invitation flow passed.
+10. [P1] resolved — server/app/modules/leases/api/router.py:348–359 and server/app/modules/files/tests/test_storage_001_5_review.py:716–784. Lease detail, list and termination cases accept verified and pending attachment states. The generated client includes integrityCheckState.
+
+Validation — 95 backend tests and 18 Playwright component tests passed. No regressions identified in the reviewed paths. Some component tests logged refused proxy connections for /api/admin/storage-budget on localhost:8000. The budget workflow used fixtures. No live hosted or R2 test.
