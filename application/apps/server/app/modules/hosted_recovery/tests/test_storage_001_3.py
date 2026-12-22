@@ -932,3 +932,578 @@ def test_end_to_end_r2_hosted_restore_restores_keys_and_tracks_prior_incarnation
 
     env["rec_engine"].dispose()
     env["access_engine"].dispose()
+
+
+def test_review_findings_1_and_2_launcher_parity_restart_and_dirty_detection(tmp_path):
+    """Findings #1 & #2: local-only refuses R2 rows; pilot0_backup launcher works with R2 + fresh control restore; restart stays healthy."""
+    from ipaddress import IPv4Address
+    import os
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding,
+        NoEncryption,
+        PrivateFormat,
+        PublicFormat,
+    )
+    from app.bootstrap.pilot0_backup import build_recovery_service, run_backup
+    from app.modules.hosted_access.application.identity_evidence import IdentityBinding
+    from app.modules.hosted_access.infrastructure.operator_entry import OperatorDeployment
+
+    env = _init_hosted_recovery_env(tmp_path)
+    proxy = _FakeBlobAndKmsProxy()
+    key_store = EvidenceKeyStore(env["rec_db"], kms_proxy=proxy, kms_key_ref=KMS_KEY_REF)
+    kek_id, kek = key_store.ensure_active_key()
+    ctx = CseContext(
+        deployment_id=env["dep_id"], operator_id=env["op_id"], workspace_id=env["ws_id"]
+    )
+    payload1 = b"%PDF-1.7\nnightly-r2-blob-1"
+    sha1, ct1 = _encrypt_blob(payload1, ctx, kek_id, kek)
+    proxy.objects[sha1] = ct1
+    _insert_file_row(
+        env["ws_service"].paths.database,
+        dep_id=env["dep_id"],
+        op_id=env["op_id"],
+        sha256_hex=sha1,
+        size_bytes=len(payload1),
+        kek_id=kek_id,
+    )
+
+    # Finding #1a: Local-only capture refuses a workspace containing R2 rows.
+    transport = _FakeBackupTransport()
+    local_service = HostedWorkspaceRecoveryService(
+        deployment_id=env["dep_id"],
+        clock=lambda: 30_000,
+        recovery_engine=env["rec_engine"],
+        access_engine=env["access_engine"],
+        backup_engine=ChunkedAeadBackupEngine(transport),
+        operator_id=env["op_id"],
+        workspace_id=env["ws_id"],
+        workspace_root=env["ws_root"],
+        scratch_root=env["scratch"],
+        release_ref="rel-1",
+        business_schema_revision="20260401_0001",
+        access_schema_revision="access_0001_initial",
+        evidence_storage_provider="local",
+    )
+    actor = ServiceAuthority(
+        deployment_id=env["dep_id"],
+        scope=WorkspaceScope(operator_id=env["op_id"], workspace_id=env["ws_id"]),
+        service="operator_backup",
+        authenticated_channel_ref="channel:local",
+    )
+    refused = local_service.execute(
+        actor, _make_capture_cmd(env["dep_id"], env["op_id"], env["ws_id"], "cap-local-refuse")
+    )
+    assert refused.state == OperationState.FAILED
+    assert refused.error_code == "r2_provider_required"
+    assert transport.objects == {}
+
+    # Finding #1b: Actual pilot0_backup nightly launcher with R2 provider + proxy substitute.
+    ws_cfg_path = env["control"] / "workspace-config.json"
+    ws_cfg_path.write_text(
+        json.dumps({"localWorkspacePath": str(env["ws_root"])}), encoding="utf-8"
+    )
+    os.chmod(ws_cfg_path, 0o600)
+    signing_key = Ed25519PrivateKey.generate()
+    signing_key_path = env["control"] / "signing.key"
+    signing_key_path.write_bytes(
+        signing_key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+    )
+    os.chmod(signing_key_path, 0o600)
+    central_pub = (
+        Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+    )
+    binding = IdentityBinding(
+        deployment_id=env["dep_id"],
+        scope=WorkspaceScope(operator_id=env["op_id"], workspace_id=env["ws_id"]),
+        binding_id=str(uuid4()),
+        resource_generation=1,
+        access_epoch=1,
+        assignment_revision=1,
+        registered_origin_id=str(uuid4()),
+        target_origin="https://demo-a.example.invalid",
+        issuer="iss",
+        subject="sub-1",
+    )
+    writer_lock_path = env["control"] / "writer.lock"
+    writer_lock_path.touch(mode=0o600)
+    cfg = OperatorDeployment(
+        binding=binding,
+        workspace_configuration=ws_cfg_path,
+        writer_lock=writer_lock_path,
+        access_database=env["control"] / "access.sqlite",
+        recovery_database=env["rec_db"],
+        signing_key=signing_key_path,
+        signing_key_id="op-key-1",
+        central_origin="https://auth.example.invalid",
+        central_key=central_pub,
+        central_key_id="central-key-1",
+        central_relay=env["control"] / "relay.sock",
+        relay_uid=1000,
+        socket_directory=env["control"],
+        gateway_address=IPv4Address("127.0.0.1"),
+        listen_address=IPv4Address("127.0.0.1"),
+        scratch_directory=env["scratch"],
+        backup_proxy_socket=env["control"] / "backup.sock",
+        backup_proxy_uid=1000,
+        evidence_storage_provider="r2",
+    )
+    launcher_service = build_recovery_service(
+        cfg, env["access_engine"], env["rec_engine"], env["ws_root"], backup_transport=transport
+    )
+    run_backup(launcher_service, cfg, nightly=False)
+    refs_path = env["control"] / EVIDENCE_REFS_FILENAME
+    scope = InventoryScope(env["dep_id"], env["op_id"], env["ws_id"])
+    refs = verify_signed_evidence_refs(refs_path, signing_key.public_key(), scope)
+    captured_point_id = launcher_service.read_protection_status().last_point_id
+    assert captured_point_id is not None
+    assert refs["retained_point_refs"][captured_point_id] == [sha1]
+
+    # Restore from that nightly backup using a FRESH control store (zero pre-existing evidence_keys).
+    fresh_control = (tmp_path / "fresh-control").resolve()
+    fresh_control.mkdir(mode=0o700)
+    fresh_rec_db = fresh_control / "recovery.sqlite"
+    initialize_store(HostedStore.RECOVERY, fresh_rec_db, application_directory=application_root())
+    fresh_rec_engine = create_sqlite_engine(fresh_rec_db)
+    restore_dir = (tmp_path / "fresh-restore").resolve()
+    restore_dir.mkdir(mode=0o700)
+    restore_res = ChunkedAeadBackupEngine(transport).restore_point(
+        manifest_ref=f"manifests/{captured_point_id}.json.enc",
+        expected_deployment_id=env["dep_id"],
+        expected_scope_kind="operator",
+        expected_operator_id=env["op_id"],
+        expected_workspace_id=env["ws_id"],
+        expected_point_id=captured_point_id,
+        destination_dir=restore_dir,
+    )
+    assert [k.kek_id for k in restore_res.evidence_keys] == [kek_id]
+    from app.modules.workspace.infrastructure.r2_recovery import restore_evidence_keys_snapshot
+
+    assert restore_evidence_keys_snapshot(fresh_rec_engine, restore_res.evidence_keys) == 1
+    fresh_key_store = EvidenceKeyStore(fresh_rec_db, kms_proxy=proxy, kms_key_ref=KMS_KEY_REF)
+    assert fresh_key_store.unwrap_key(kek_id) == kek
+    fresh_rec_engine.dispose()
+
+    # Finding #2: Restart (reconcile_startup) keeps unchanged R2 workspace healthy; adding a file marks dirty.
+    snap_after_restart = launcher_service.reconcile_startup()
+    assert snap_after_restart.protection_state == "healthy"
+    assert snap_after_restart.dirty_since is None
+
+    launcher_service.mark_dirty_if_diverged()
+    assert launcher_service.read_protection_status().dirty_since is None
+
+    payload2 = b"%PDF-1.7\nnightly-r2-blob-2"
+    sha2, ct2 = _encrypt_blob(payload2, ctx, kek_id, kek)
+    proxy.objects[sha2] = ct2
+    _insert_file_row(
+        env["ws_service"].paths.database,
+        dep_id=env["dep_id"],
+        op_id=env["op_id"],
+        sha256_hex=sha2,
+        size_bytes=len(payload2),
+        kek_id=kek_id,
+    )
+    launcher_service.mark_dirty_if_diverged()
+    assert launcher_service.read_protection_status().dirty_since is not None
+
+    env["rec_engine"].dispose()
+    env["access_engine"].dispose()
+
+
+def test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps(tmp_path):
+    """Findings #3, #4 & #5: reconstruct pins older unique digests; post-switch errors preserve GC block & run cleanup; missing headroom/proxy fail safely."""
+    env = _init_hosted_recovery_env(tmp_path)
+    now = [50_000]
+    signer_key = Ed25519PrivateKey.generate()
+    transport = _FakeBackupTransport()
+    backup_engine = ChunkedAeadBackupEngine(transport)
+    proxy = _FakeBlobAndKmsProxy()
+    key_store = EvidenceKeyStore(env["rec_db"], kms_proxy=proxy, kms_key_ref=KMS_KEY_REF)
+    kek_id, kek = key_store.ensure_active_key()
+    ctx = CseContext(
+        deployment_id=env["dep_id"], operator_id=env["op_id"], workspace_id=env["ws_id"]
+    )
+    refs_path = env["control"] / EVIDENCE_REFS_FILENAME
+    mib = 1024 * 1024
+
+    # Seed unique digest sha_old in point 1.
+    old_bytes = b"%PDF-1.7\nunique-old-digest"
+    sha_old, ct_old = _encrypt_blob(old_bytes, ctx, kek_id, kek)
+    proxy.objects[sha_old] = ct_old
+    old_fid = _insert_file_row(
+        env["ws_service"].paths.database,
+        dep_id=env["dep_id"],
+        op_id=env["op_id"],
+        sha256_hex=sha_old,
+        size_bytes=len(old_bytes),
+        kek_id=kek_id,
+    )
+
+    service = HostedWorkspaceRecoveryService(
+        deployment_id=env["dep_id"],
+        clock=lambda: now[0],
+        recovery_engine=env["rec_engine"],
+        access_engine=env["access_engine"],
+        backup_engine=backup_engine,
+        operator_id=env["op_id"],
+        workspace_id=env["ws_id"],
+        workspace_root=env["ws_root"],
+        scratch_root=env["scratch"],
+        release_ref="rel-1",
+        business_schema_revision="20260401_0001",
+        access_schema_revision="access_0001_initial",
+        summary_signer_key=signer_key,
+        summary_key_id="host-key-1",
+        evidence_storage_provider="r2",
+        evidence_refs_path=refs_path,
+        blob_proxy=proxy,
+        evidence_key_store=key_store,
+        restore_headroom_reader=lambda: (768 * mib, 704 * mib),
+    )
+    svc_actor = ServiceAuthority(
+        deployment_id=env["dep_id"],
+        scope=WorkspaceScope(operator_id=env["op_id"], workspace_id=env["ws_id"]),
+        service="operator_backup",
+        authenticated_channel_ref="channel:local",
+    )
+    cap1 = service.execute(
+        svc_actor, _make_capture_cmd(env["dep_id"], env["op_id"], env["ws_id"], "cap-old")
+    )
+    assert cap1.state == OperationState.SUCCEEDED
+    pt1 = cap1.result.point_id
+
+    # Replace old file with new file, simulate lost catalog & inventory, then reconstruct_catalog().
+    with closing(sqlite3.connect(env["ws_service"].paths.database)) as conn:
+        conn.execute("DELETE FROM file_links WHERE file_id = ?", (old_fid,))
+        conn.execute("DELETE FROM file_content_locations WHERE file_id = ?", (old_fid,))
+        conn.execute("DELETE FROM file_records WHERE id = ?", (old_fid,))
+        conn.commit()
+    new_bytes = b"%PDF-1.7\nnew-digest"
+    sha_new, ct_new = _encrypt_blob(new_bytes, ctx, kek_id, kek)
+    proxy.objects[sha_new] = ct_new
+    _insert_file_row(
+        env["ws_service"].paths.database,
+        dep_id=env["dep_id"],
+        op_id=env["op_id"],
+        sha256_hex=sha_new,
+        size_bytes=len(new_bytes),
+        kek_id=kek_id,
+    )
+
+    # Fresh recovery.sqlite simulating control-store rebuild, then reconstruct_catalog + later capture.
+    fresh_ctrl = (tmp_path / "recon-control").resolve()
+    fresh_ctrl.mkdir(mode=0o700)
+    fresh_rec_db = fresh_ctrl / "recovery.sqlite"
+    initialize_store(HostedStore.RECOVERY, fresh_rec_db, application_directory=application_root())
+    fresh_rec_engine = create_sqlite_engine(fresh_rec_db)
+    with immediate_transaction(fresh_rec_engine) as conn:
+        conn.execute(
+            text(
+                "INSERT INTO recovery_meta ("
+                "id, workspace_id, deployment_ref, source_generation, restore_generation, "
+                "active_business_ref, encryption_key_ref, namespace_prefix, revision"
+                ") VALUES (1, :w, :dref, 1, 1, 'live', :kref, 'epm/demo', 1)"
+            ),
+            {
+                "w": env["ws_id"],
+                "dref": f"dep:{env['dep_id']}",
+                "kref": kms_ref_to_db_ref(KMS_KEY_REF),
+            },
+        )
+        conn.execute(
+            text(
+                "INSERT INTO backup_state ("
+                "id, last_point_id, protected_business_revision, protected_files_generation, "
+                "protected_source_generation, protection_state, dirty_since, last_checked_at, "
+                "last_backup_attempt_at, consecutive_failures, last_error_code, revision"
+                ") VALUES (1, NULL, NULL, NULL, NULL, 'unavailable', NULL, 1000, NULL, 0, NULL, 1)"
+            )
+        )
+    recon_refs = fresh_ctrl / EVIDENCE_REFS_FILENAME
+    recon_service = HostedWorkspaceRecoveryService(
+        deployment_id=env["dep_id"],
+        clock=lambda: now[0],
+        recovery_engine=fresh_rec_engine,
+        access_engine=env["access_engine"],
+        backup_engine=backup_engine,
+        operator_id=env["op_id"],
+        workspace_id=env["ws_id"],
+        workspace_root=env["ws_root"],
+        scratch_root=env["scratch"],
+        release_ref="rel-1",
+        business_schema_revision="20260401_0001",
+        access_schema_revision="access_0001_initial",
+        summary_signer_key=signer_key,
+        summary_key_id="host-key-1",
+        evidence_storage_provider="r2",
+        evidence_refs_path=recon_refs,
+        blob_proxy=proxy,
+        evidence_key_store=EvidenceKeyStore(fresh_rec_db, kms_proxy=proxy, kms_key_ref=KMS_KEY_REF),
+        restore_headroom_reader=lambda: (768 * mib, 704 * mib),
+    )
+    ws_scope = WorkspaceScope(operator_id=env["op_id"], workspace_id=env["ws_id"])
+    op_auth = OperatorAuthority(
+        deployment_id=env["dep_id"], scope=ws_scope, identity_proof_ref="sess:1"
+    )
+    recon = recon_service.reconstruct_catalog(op_auth)
+    assert pt1 in recon.imported_points
+    # Subsequent capture publishes fresh inventory; sha_old from pt1 MUST remain pinned!
+    now[0] += 1000
+    cap2 = recon_service.execute(
+        svc_actor, _make_capture_cmd(env["dep_id"], env["op_id"], env["ws_id"], "cap-after-recon")
+    )
+    assert cap2.state == OperationState.SUCCEEDED
+    scope = InventoryScope(env["dep_id"], env["op_id"], env["ws_id"])
+    after_refs = verify_signed_evidence_refs(recon_refs, signer_key.public_key(), scope)
+    assert after_refs["retained_point_refs"][pt1] == [sha_old]
+    assert after_refs["retained_point_refs"][cap2.result.point_id] == [sha_new]
+
+    # Finding #5a: Missing restore_headroom_reader fails closed BEFORE staging.
+    no_headroom_service = HostedWorkspaceRecoveryService(
+        deployment_id=env["dep_id"],
+        clock=lambda: now[0],
+        recovery_engine=fresh_rec_engine,
+        access_engine=env["access_engine"],
+        backup_engine=backup_engine,
+        operator_id=env["op_id"],
+        workspace_id=env["ws_id"],
+        workspace_root=env["ws_root"],
+        scratch_root=env["scratch"],
+        release_ref="rel-1",
+        business_schema_revision="20260401_0001",
+        access_schema_revision="access_0001_initial",
+        summary_signer_key=signer_key,
+        evidence_storage_provider="r2",
+        evidence_refs_path=recon_refs,
+        blob_proxy=proxy,
+        restore_headroom_reader=None,
+    )
+    prev_nh = no_headroom_service.preview_restore(op_auth, point_id=pt1)
+    restore_auth_nh = OperatorRestoreAuthority(
+        deployment_id=env["dep_id"],
+        scope=ws_scope,
+        identity_proof_ref="sess:1",
+        step_up_ref="stepup:nh",
+        step_up_at=now[0],
+        confirmed_request_hash=prev_nh.exact_request_hash,
+    )
+    res_nh = no_headroom_service.confirm_restore(
+        restore_auth_nh,
+        point_id=pt1,
+        preview_id=prev_nh.preview_id,
+        idempotency_key="restore-no-headroom",
+        authorized_subject="sub-op",
+    )
+    assert res_nh.state == OperationState.FAILED
+    assert res_nh.error_code == "restore_insufficient_headroom"
+
+    # Finding #5b: Missing blob_proxy marks restored files verification_pending (never leaves them verified).
+    no_proxy_service = HostedWorkspaceRecoveryService(
+        deployment_id=env["dep_id"],
+        clock=lambda: now[0],
+        recovery_engine=fresh_rec_engine,
+        access_engine=env["access_engine"],
+        backup_engine=backup_engine,
+        operator_id=env["op_id"],
+        workspace_id=env["ws_id"],
+        workspace_root=env["ws_root"],
+        scratch_root=env["scratch"],
+        release_ref="rel-1",
+        business_schema_revision="20260401_0001",
+        access_schema_revision="access_0001_initial",
+        summary_signer_key=signer_key,
+        evidence_storage_provider="r2",
+        evidence_refs_path=recon_refs,
+        blob_proxy=None,
+        restore_headroom_reader=lambda: (768 * mib, 704 * mib),
+    )
+    prev_np = no_proxy_service.preview_restore(op_auth, point_id=pt1)
+    restore_auth_np = OperatorRestoreAuthority(
+        deployment_id=env["dep_id"],
+        scope=ws_scope,
+        identity_proof_ref="sess:1",
+        step_up_ref="stepup:np",
+        step_up_at=now[0],
+        confirmed_request_hash=prev_np.exact_request_hash,
+    )
+    res_np = no_proxy_service.confirm_restore(
+        restore_auth_np,
+        point_id=pt1,
+        preview_id=prev_np.preview_id,
+        idempotency_key="restore-no-proxy",
+        authorized_subject="sub-op",
+    )
+    assert res_np.state == OperationState.SUCCEEDED
+    assert no_proxy_service.last_restore_evidence_report is not None
+    assert no_proxy_service.last_restore_evidence_report.transient_outage is True
+    assert no_proxy_service.last_restore_evidence_report.deferred_digests == (sha_old,)
+    active_dir, _ = no_proxy_service.active_business_source()
+    with closing(sqlite3.connect(active_dir / "database" / "property-management.sqlite")) as conn:
+        st = conn.execute(
+            "SELECT storage_state, integrity_check_state FROM file_content_locations"
+        ).fetchall()
+    assert st == [("available", "verification_pending")]
+
+    # Finding #4: Post-switch prior-read + persistent publication failure keeps GC blocked & runs restore failure handler.
+    now[0] += 1000
+    prev_f4 = recon_service.preview_restore(op_auth, point_id=cap2.result.point_id)
+    restore_auth_f4 = OperatorRestoreAuthority(
+        deployment_id=env["dep_id"],
+        scope=ws_scope,
+        identity_proof_ref="sess:1",
+        step_up_ref="stepup:f4",
+        step_up_at=now[0],
+        confirmed_request_hash=prev_f4.exact_request_hash,
+    )
+    orig_read = recon_service._r2_read_incarnation_digests
+    orig_pub = recon_service.evidence_inventory.publish_signed_snapshot
+
+    def _boom_prior(_ref: str):
+        raise RuntimeError("Injected post-switch prior DB read failure")
+
+    def _boom_pub(_now: int):
+        raise OSError("Injected persistent publication error")
+
+    recon_service._r2_read_incarnation_digests = _boom_prior  # type: ignore[method-assign]
+    res_f4 = recon_service.confirm_restore(
+        restore_auth_f4,
+        point_id=cap2.result.point_id,
+        preview_id=prev_f4.preview_id,
+        idempotency_key="restore-post-switch-fail",
+        authorized_subject="sub-op",
+    )
+    assert res_f4.state == OperationState.FAILED
+    assert recon_service.evidence_inventory.needs_reconciliation() is True
+    with fresh_rec_engine.connect() as conn:
+        pub_row = (
+            conn.execute(
+                text(
+                    "SELECT reconciliation_required, inventory_json "
+                    "FROM evidence_ref_publication_state WHERE id = 1"
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert pub_row["reconciliation_required"] == 1
+        inv_buckets = json.loads(str(pub_row["inventory_json"]))
+        assert len(inv_buckets["in_flight_restore_refs"]) == 1  # In-flight pin preserved!
+
+    # Resume reconciliation once prior read & publication recover.
+    recon_service._r2_read_incarnation_digests = orig_read  # type: ignore[method-assign]
+    recon_service.evidence_inventory.publish_signed_snapshot = _boom_pub  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        recon_service.reconcile_evidence_inventory()
+    recon_service.evidence_inventory.publish_signed_snapshot = orig_pub  # type: ignore[method-assign]
+    recon_service.reconcile_evidence_inventory()
+    assert recon_service.evidence_inventory.needs_reconciliation() is False
+
+    fresh_rec_engine.dispose()
+    env["rec_engine"].dispose()
+    env["access_engine"].dispose()
+
+
+def test_review_findings_6_and_7_public_export_command_zero_plaintext_and_spool_admission(
+    tmp_path, monkeypatch
+):
+    """Findings #6 & #7: BackupService.create_backup(package_type='export') routes to R2 exporter, enforces spool budget, writes zero plaintext ZIPs."""
+    import os
+
+    env = _init_hosted_recovery_env(tmp_path)
+    proxy = _FakeBlobAndKmsProxy()
+    key_store = EvidenceKeyStore(env["rec_db"], kms_proxy=proxy, kms_key_ref=KMS_KEY_REF)
+    kek_id, kek = key_store.ensure_active_key()
+    ctx = CseContext(
+        deployment_id=env["dep_id"], operator_id=env["op_id"], workspace_id=env["ws_id"]
+    )
+    # Incompressible 512 KiB random payload.
+    incompressible = os.urandom(512 * 1024)
+    sha, ct = _encrypt_blob(incompressible, ctx, kek_id, kek)
+    proxy.objects[sha] = ct
+    _insert_file_row(
+        env["ws_service"].paths.database,
+        dep_id=env["dep_id"],
+        op_id=env["op_id"],
+        sha256_hex=sha,
+        size_bytes=len(incompressible),
+        kek_id=kek_id,
+    )
+
+    spool_dir = (tmp_path / "export-spool").resolve()
+
+    # Finding #7a: Spool budget admission rejects incompressible payload exceeding spool budget BEFORE writing.
+    tight_exporter = StreamedPortableExporter(
+        PortableExportConfig(
+            workspace_root=env["live_dir"],
+            scratch_dir=env["scratch"],
+            export_spool_dir=spool_dir,
+            blob_proxy=proxy,
+            key_store=key_store,
+            cse_context=ctx,
+            policy_registry={"property": _AllowPropertyValidator()},
+            spool_budget_bytes=256 * 1024,
+        )
+    )
+    with pytest.raises(PortableExportError, match="spool budget"):
+        tight_exporter.export(PASSPHRASE, tmp_path / "too-big.epm-export")
+    assert list(spool_dir.iterdir()) == []
+
+    # Finding #6 & #7b: Public BackupService.create_backup(package_type='export') invokes R2 exporter
+    # and NEVER writes a plaintext .zip file on disk during streaming or validation.
+    observed_zip_files: list[str] = []
+
+    class _RegistryStub:
+        def as_mapping(self):
+            return {"property": _AllowPropertyValidator()}
+
+    monkeypatch.setattr(
+        "app.platform.product_migrations.build_file_link_policy_registry",
+        lambda: _RegistryStub(),
+    )
+
+    exporter = StreamedPortableExporter(
+        PortableExportConfig(
+            workspace_root=env["live_dir"],
+            scratch_dir=env["scratch"],
+            export_spool_dir=spool_dir,
+            blob_proxy=proxy,
+            key_store=key_store,
+            cse_context=ctx,
+            policy_registry={"property": _AllowPropertyValidator()},
+            spool_budget_bytes=16 * 1024 * 1024,
+        )
+    )
+    orig_export = exporter.export
+
+    def _wrapped_export(passphrase: str, output_path: Path, **kw):
+        def _check_no_plaintext_zip(_sha: str) -> None:
+            for p in list(spool_dir.rglob("*")) + list(env["scratch"].rglob("*")):
+                if p.name.endswith(".zip") or ".zip." in p.name:
+                    observed_zip_files.append(str(p))
+
+        return orig_export(passphrase, output_path, on_blob_streamed=_check_no_plaintext_zip, **kw)
+
+    exporter.export = _wrapped_export  # type: ignore[method-assign]
+
+    backup_service = BackupService(
+        env["ws_service"],
+        AuditRecorder(SQLiteAuditRepository(env["ws_service"].paths.database)),
+        lambda db: AuditRecorder(SQLiteAuditRepository(db)),
+        portable_exporter=exporter,
+    )
+    public_out = tmp_path / "public-export.epm-backup"
+    backup_res = backup_service.create_backup(
+        PASSPHRASE, package_type="export", output_path=public_out
+    )
+    assert backup_res.archive_path == public_out
+    assert observed_zip_files == []
+    assert list(spool_dir.iterdir()) == []
+    assert list(env["scratch"].iterdir()) == []
+
+    # Restore completely offline without proxy or KMS and verify exact incompressible bytes.
+    offline_dest = tmp_path / "offline-from-public-export"
+    restored = backup_service.restore(public_out, PASSPHRASE, offline_dest)
+    restored_blob = restored.workspace_path / "files" / "managed" / sha
+    assert restored_blob.read_bytes() == incompressible
+
+    env["rec_engine"].dispose()
+    env["access_engine"].dispose()

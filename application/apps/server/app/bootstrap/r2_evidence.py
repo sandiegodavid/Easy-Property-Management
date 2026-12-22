@@ -22,6 +22,10 @@ from app.modules.host_agent.infrastructure.blob_contracts import validate_canoni
 from app.modules.host_agent.infrastructure.blob_proxy import UnixBlobProxyClient
 from app.modules.hosted_access.application.configuration import HostedConfigurationError
 from app.modules.hosted_recovery.domain.models import validate_kms_key_ref
+from app.modules.workspace.infrastructure.portable_export import (
+    PortableExportConfig,
+    StreamedPortableExporter,
+)
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,8 @@ class HostedR2EvidenceConfig:
     blob_proxy_socket: Path | None = None
     expected_proxy_uid: int | None = None
     blob_proxy_client: BlobProxyClientPort | None = None
+    scratch_dir: Path | None = None
+    export_spool_dir: Path | None = None
 
 
 def build_content_stores(
@@ -88,3 +94,25 @@ def build_content_stores(
         owner_container_instance_id=r2_config.owner_container_instance_id,
     )
     return r2_store, {"local": local_store}
+
+
+def build_portable_exporter(
+    workspace_root: Path,
+    primary_store: FileContentStore,
+    r2_config: HostedR2EvidenceConfig | None = None,
+) -> StreamedPortableExporter | None:
+    """Build a StreamedPortableExporter for R2 workspaces; return None for local mode."""
+    if not isinstance(primary_store, R2ProxyContentStore) or r2_config is None:
+        return None
+    scratch_dir = r2_config.scratch_dir or (workspace_root.parent / ".export-scratch")
+    export_spool_dir = r2_config.export_spool_dir or (workspace_root.parent / ".export-spool")
+    return StreamedPortableExporter(
+        PortableExportConfig(
+            workspace_root=workspace_root,
+            scratch_dir=scratch_dir,
+            export_spool_dir=export_spool_dir,
+            blob_proxy=primary_store.blob_proxy,
+            key_store=primary_store.key_store,
+            cse_context=primary_store.context,
+        )
+    )

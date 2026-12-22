@@ -49,7 +49,7 @@ from app.modules.files.domain.audit_policy import (
     FILE_COMMAND_ACTIVITY_SNAPSHOT_POLICY,
     FILE_LINK_ACTIVITY_SNAPSHOT_POLICY,
 )
-from app.bootstrap.r2_evidence import build_content_stores
+from app.bootstrap.r2_evidence import build_content_stores, build_portable_exporter
 from app.modules.files.infrastructure.upload_scratch import UploadScratchPool
 from app.modules.files.infrastructure.file_link_reader import SQLiteFileLinkReader
 from app.modules.files.infrastructure.sqlite_repository import SQLiteFileUnitOfWork
@@ -370,6 +370,7 @@ def create_app(  # noqa: C901, PLR0915
         service,
         recorder,
         lambda database: AuditRecorder(SQLiteAuditRepository(database)),
+        portable_exporter=build_portable_exporter(service.paths.root, primary_store, r2_cfg),
     )
     tasks = TaskService(
         SQLiteTaskUnitOfWork(service.paths.database, recorder, relations=compose_task_locations())

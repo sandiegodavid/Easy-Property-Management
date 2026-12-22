@@ -51,6 +51,7 @@ from app.modules.workspace.infrastructure.r2_recovery import (
     EvidenceRefInventoryStore,
     InventoryScope,
     RestoreEvidenceReport,
+    RestoreHeadroomError,
     RestoreHeadroomRequest,
     RestoreReconcileInputs,
     enforce_complete_r2_gate,
@@ -403,6 +404,15 @@ def _read_retained_files(
         empty_hash = hashlib.sha256(b"no-files").hexdigest()[:48]
         return f"files:{empty_hash}", ()
 
+    r2_count = conn.execute(
+        "SELECT COUNT(*) FROM main.file_content_locations WHERE storage_provider = 'r2'"
+    ).fetchone()[0]
+    if int(r2_count) > 0:
+        raise HostedRecoveryError(
+            "Local-only backup refused: workspace contains R2 evidence records.",
+            code="r2_provider_required",
+        )
+
     rows = conn.execute(
         "SELECT fcl.local_relative_path, fr.content_sha256, fr.size_bytes "
         "FROM main.file_records fr "
@@ -471,7 +481,7 @@ def probe_live_workspace_state(
             files_generation=files_gen,
             file_entries=entries,
         )
-    except WorkspaceStateUnreadable, CompleteR2GateError:
+    except WorkspaceStateUnreadable, CompleteR2GateError, HostedRecoveryError:
         raise
     except (sqlite3.Error, OSError, ValueError) as error:
         raise WorkspaceStateUnreadable("Failed to inspect live workspace state.") from error
@@ -610,11 +620,88 @@ class HostedWorkspaceRecoveryService:
             )
         self._publish_evidence_inventory(now)
 
+    def _probe_live(self, db_path: Path, incarnation_dir: Path) -> LiveWorkspaceFingerprint:
+        return probe_live_workspace_state(
+            db_path, incarnation_dir, r2_mode=(self.evidence_storage_provider == "r2")
+        )
+
+    def _resume_evidence_inventory_best_effort(self) -> None:
+        if self.evidence_inventory is None or not self.evidence_inventory.needs_reconciliation():
+            return
+        try:
+            self.reconcile_evidence_inventory()
+        except Exception:
+            logger.exception("Deferred evidence inventory reconciliation retry failed.")
+
+    def _r2_mark_reconciliation_best_effort(self, now: int) -> None:
+        if self.evidence_inventory is None:
+            return
+        try:
+            self.evidence_inventory.mark_reconciliation_required(now)
+        except Exception:
+            logger.exception("Failed to mark evidence inventory reconciliation_required.")
+
+    def _r2_scan_prior_incarnations(self) -> dict[str, list[str]]:
+        with self.recovery_engine.connect() as conn:
+            active_ref = str(
+                conn.execute(
+                    text("SELECT active_business_ref FROM recovery_meta WHERE id = 1")
+                ).scalar_one()
+            )
+        prior_refs: dict[str, list[str]] = {}
+        if not self.workspace_root.is_dir():
+            return prior_refs
+        for child in sorted(self.workspace_root.iterdir()):
+            if not child.is_dir() or child.is_symlink() or child.name == active_ref:
+                continue
+            digests = self._r2_read_incarnation_digests(child.name)
+            if digests:
+                prior_refs[child.name] = digests
+        return prior_refs
+
+    def reconcile_evidence_inventory(self) -> int | None:
+        """Resumable reconciliation of retained manifests + on-disk prior incarnations."""
+        if self.evidence_inventory is None:
+            return None
+        with self.recovery_engine.connect() as conn:
+            verified_rows = (
+                conn.execute(
+                    text(
+                        "SELECT point_id, manifest_ref FROM recovery_points WHERE state = 'verified'"
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        retained_refs: dict[str, list[str]] = {}
+        for row in verified_rows:
+            manifest, _, _, _ = self.backup_engine.load_manifest(
+                manifest_ref=object_key_for_manifest_ref(str(row["manifest_ref"])),
+                expected_deployment_id=self.deployment_id,
+                expected_scope_kind="operator",
+                expected_operator_id=self.operator_id,
+                expected_workspace_id=self.workspace_id,
+                expected_point_id=str(row["point_id"]),
+            )
+            if manifest.evidence_keys:
+                restore_evidence_keys_snapshot(self.recovery_engine, manifest.evidence_keys)
+            retained_refs[manifest.point_id] = [ref.content_sha256 for ref in manifest.blob_refs]
+        prior_refs = self._r2_scan_prior_incarnations()
+        return self.evidence_inventory.reconcile_and_publish(
+            retained_point_refs=retained_refs,
+            prior_incarnation_refs=prior_refs,
+            now=self.clock(),
+        )
+
     def _r2_preflight_and_record_restore_start(
         self, op_id: str, manifest_ref: str, manifest_sha256: str, point_id: str
     ) -> None:
         if self.evidence_storage_provider != "r2":
             return
+        if self.restore_headroom_reader is None:
+            raise RestoreHeadroomError(
+                "Restore headroom measurement is required before staging an R2 workspace restore."
+            )
         manifest, _, _, _ = self.backup_engine.load_manifest(
             manifest_ref=object_key_for_manifest_ref(manifest_ref),
             expected_deployment_id=self.deployment_id,
@@ -624,20 +711,19 @@ class HostedWorkspaceRecoveryService:
             expected_point_id=point_id,
             expected_manifest_sha256=manifest_sha256,
         )
-        if self.restore_headroom_reader is not None:
-            scratch_free, workspace_free = self.restore_headroom_reader()
-            restored_db_bytes = sum(db.plaintext_size for db in manifest.databases)
-            backup_archive_bytes = sum(
-                chunk.ciphertext_size for db in manifest.databases for chunk in db.chunks
+        scratch_free, workspace_free = self.restore_headroom_reader()
+        restored_db_bytes = sum(db.plaintext_size for db in manifest.databases)
+        backup_archive_bytes = sum(
+            chunk.ciphertext_size for db in manifest.databases for chunk in db.chunks
+        )
+        preflight_restore_headroom(
+            RestoreHeadroomRequest(
+                scratch_recovery_free_bytes=scratch_free,
+                workspace_free_bytes=workspace_free,
+                backup_archive_bytes=backup_archive_bytes,
+                restored_db_bytes=restored_db_bytes,
             )
-            preflight_restore_headroom(
-                RestoreHeadroomRequest(
-                    scratch_recovery_free_bytes=scratch_free,
-                    workspace_free_bytes=workspace_free,
-                    backup_archive_bytes=backup_archive_bytes,
-                    restored_db_bytes=restored_db_bytes,
-                )
-            )
+        )
         if self.evidence_inventory is not None:
             now = self.clock()
             with immediate_transaction(self.recovery_engine) as conn:
@@ -662,16 +748,29 @@ class HostedWorkspaceRecoveryService:
     ) -> None:
         if self.evidence_inventory is None:
             return
-        if switched and prior_ref is not None:
-            prior_digests = self._r2_read_incarnation_digests(prior_ref)
-            with immediate_transaction(self.recovery_engine) as conn:
-                self.evidence_inventory.record_restore_complete(
-                    conn, op_id, prior_ref, prior_digests, now
-                )
+        try:
+            if switched and prior_ref is not None:
+                prior_digests = self._r2_read_incarnation_digests(prior_ref)
+                with immediate_transaction(self.recovery_engine) as conn:
+                    self.evidence_inventory.record_restore_complete(
+                        conn, op_id, prior_ref, prior_digests, now
+                    )
+            else:
+                with immediate_transaction(self.recovery_engine) as conn:
+                    self.evidence_inventory.record_restore_abort(conn, op_id, now)
+            self._publish_evidence_inventory(now)
+        except Exception:
+            self._r2_mark_reconciliation_best_effort(now)
+            raise
+
+    def _handle_failed_restore_inventory(self, op_id: str, switched: bool) -> None:
+        if not switched:
+            try:
+                self._r2_finalize_restore_inventory(op_id, None, False, self.clock())
+            except Exception:
+                logger.exception("Failed to abort restore evidence inventory; GC stays blocked.")
         else:
-            with immediate_transaction(self.recovery_engine) as conn:
-                self.evidence_inventory.record_restore_abort(conn, op_id, now)
-        self._publish_evidence_inventory(now)
+            self._r2_mark_reconciliation_best_effort(self.clock())
 
     def _r2_abort_capture_pending(self, op_id: str) -> None:
         if self.evidence_inventory is None:
@@ -851,8 +950,8 @@ class HostedWorkspaceRecoveryService:
             if state["dirty_since"] is not None:
                 return
             try:
-                live = probe_live_workspace_state(database, directory)
-            except WorkspaceStateUnreadable:
+                live = self._probe_live(database, directory)
+            except HostedRecoveryError:
                 live = None
             if (
                 live is not None
@@ -910,7 +1009,8 @@ class HostedWorkspaceRecoveryService:
         snap = self.read_protection_status()
         if transitioned_overdue:
             self._emit_incident(alert_kind="backup_overdue", snap=snap, now=now)
-            self._publish_summary_best_effort()
+            self._resume_evidence_inventory_best_effort()
+        self._publish_summary_best_effort()
         return snap
 
     def _release_maintenance_fence(self, op_id: str) -> None:
@@ -953,8 +1053,8 @@ class HostedWorkspaceRecoveryService:
 
         live = None
         try:
-            live = probe_live_workspace_state(db_path, incarnation_dir)
-        except WorkspaceStateUnreadable:
+            live = self._probe_live(db_path, incarnation_dir)
+        except HostedRecoveryError:
             live = None
 
         with immediate_transaction(self.recovery_engine) as conn:
@@ -1054,6 +1154,7 @@ class HostedWorkspaceRecoveryService:
             self._emit_incident(alert_kind=alert_kind, snap=snap, now=now)
         elif recovered:
             self._emit_recovered(snap=snap, now=now)
+        self._resume_evidence_inventory_best_effort()
         self._publish_summary_best_effort()
         return snap
 
@@ -1309,8 +1410,17 @@ class HostedWorkspaceRecoveryService:
         # Phase 2: Probe live state outside recovery.sqlite transaction.
         is_r2 = self.evidence_storage_provider == "r2"
         try:
-            live = probe_live_workspace_state(db_path, incarnation_dir, r2_mode=is_r2)
-        except CompleteR2GateError as error:
+            live = self._probe_live(db_path, incarnation_dir)
+        except WorkspaceStateUnreadable as error:
+            return self._fail_capture(
+                command=command,
+                op_id=op_id,
+                actor_ref=f"service:{actor.service}",
+                error_code=error.code,
+                new_protection_state="unknown",
+                alert_kind="backup_unknown",
+            )
+        except HostedRecoveryError as error:
             failed_state: Literal["overdue", "unavailable"] = (
                 "overdue" if last_point_id is not None else "unavailable"
             )
@@ -1321,15 +1431,6 @@ class HostedWorkspaceRecoveryService:
                 error_code=error.code,
                 new_protection_state=failed_state,
                 alert_kind="backup_failed",
-            )
-        except WorkspaceStateUnreadable as error:
-            return self._fail_capture(
-                command=command,
-                op_id=op_id,
-                actor_ref=f"service:{actor.service}",
-                error_code=error.code,
-                new_protection_state="unknown",
-                alert_kind="backup_unknown",
             )
 
         # Phase 3: Unchanged fast-path (never overwrite captured_at / verified_at).
@@ -1918,8 +2019,8 @@ class HostedWorkspaceRecoveryService:
         try:
             incarnation_dir.relative_to(self.workspace_root.resolve())
             db_path = _business_db_path(incarnation_dir)
-            probe_live_workspace_state(db_path, incarnation_dir)
-        except ValueError, WorkspaceStateUnreadable:
+            self._probe_live(db_path, incarnation_dir)
+        except ValueError, HostedRecoveryError:
             return StartupMode(
                 mode="recovery",
                 reason="business_database_unreadable",
@@ -2056,7 +2157,7 @@ class HostedWorkspaceRecoveryService:
         recovery_mode = False
         current_biz_rev: str | None = None
         try:
-            current_biz_rev = probe_live_workspace_state(db_path, incarnation_dir).business_revision
+            current_biz_rev = self._probe_live(db_path, incarnation_dir).business_revision
         except WorkspaceStateUnreadable:
             recovery_mode = True
 
@@ -2404,7 +2505,7 @@ class HostedWorkspaceRecoveryService:
         except Exception as error:
             if not prepared:
                 raise
-            self._r2_finalize_restore_inventory(op_id, None, False, self.clock())
+            self._handle_failed_restore_inventory(op_id, switched)
             _clean_up_failed_restore(self, switched, target_dir, op_id)
             return self._fail_workspace_restore(command, error, op_id, point_id)
         finally:
@@ -2497,10 +2598,12 @@ class HostedWorkspaceRecoveryService:
     ) -> ReconstructResult:
         """Reconstruct missing verified recovery_points rows from own-workspace off-host manifests."""
         self._require_operator_scope(actor)
+        now = self.clock()
+        if self.evidence_inventory is not None:
+            self.evidence_inventory.mark_reconciliation_required(now)
         manifest_keys = self.backup_engine.transport.list_objects("manifests/")
         imported: list[str] = []
         skipped: list[str] = []
-        now = self.clock()
 
         for key in manifest_keys:
             try:
@@ -2602,6 +2705,9 @@ class HostedWorkspaceRecoveryService:
                     facts={"point_id": manifest.point_id, "manifest_sha256": manifest_sha256},
                 )
                 imported.append(manifest.point_id)
+
+        if self.evidence_inventory is not None:
+            self.reconcile_evidence_inventory()
 
         return ReconstructResult(
             scanned_manifests=len(manifest_keys),
@@ -2729,7 +2835,7 @@ class HostedWorkspaceRecoveryService:
         # Phase: validated -> SQLite PRAGMA integrity_check + file completeness/digest check.
         is_r2 = self.evidence_storage_provider == "r2"
         check_restored_database(target_dir, r2_mode=is_r2)
-        if is_r2 and self.blob_proxy is not None:
+        if is_r2:
             self.last_restore_evidence_report = reconcile_restored_r2_evidence(
                 RestoreReconcileInputs(
                     restored_db_path=_business_db_path(target_dir),
@@ -2940,8 +3046,8 @@ def _prior_tree_kind(service):
     prior_db = _business_db_path(prior_dir)
     prior_tree_kind: Literal["healthy_pre_state", "forensic_damaged"] = "healthy_pre_state"
     try:
-        probe_live_workspace_state(prior_db, prior_dir)
-    except WorkspaceStateUnreadable:
+        service._probe_live(prior_db, prior_dir)
+    except HostedRecoveryError:
         prior_tree_kind = "forensic_damaged"
     return prior_tree_kind
 

@@ -1,0 +1,68 @@
+STORAGE-001.3 | b33efb09 — Review Response
+Date: 2026-12-21
+Source review: docs/pending_code_review_comments/STORAGE-001.3_b33efb09_REVIEW_COMMENTS.txt
+
+All 7 actionable P1 findings have been addressed:
+
+1. [P1] Hosted backups can report protection while omitting the R2 recovery material.
+   Changes:
+   - application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py (lines 406–415):
+     Updated `_read_retained_files()` to fail closed with `HostedRecoveryError(code="r2_provider_required")` when local-only capture (`r2_mode=False`) encounters any `storage_provider = 'r2'` row in `file_content_locations`.
+   - application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py (lines 620–658, 725):
+     Added `_read_restore_headroom()` and `_r2_recovery_dependencies()` so `_prepare_recovery()` passes `evidence_storage_provider`, `evidence_refs_path` (`control/evidence-refs.json`), `blob_proxy`, `evidence_key_store`, and `restore_headroom_reader` to `HostedWorkspaceRecoveryService`.
+   - application/apps/server/app/bootstrap/pilot0_backup.py (lines 125–165, 192):
+     Extracted `build_recovery_service()` used by `main()` so the offline nightly launcher passes `evidence_storage_provider`, `summary_signer_key`, `summary_key_id`, and `evidence_refs_path` (`control/evidence-refs.json`) matching the live container.
+   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_1_and_2_launcher_parity_restart_and_dirty_detection`):
+     Verified local-only refusal on R2 rows, actual `pilot0_backup.build_recovery_service()` + `run_backup()` capture with proxy substitute, signed `evidence-refs.json` publication, and restore into a fresh `recovery.sqlite` control store.
+
+2. [P1] Restart marks an unchanged R2 workspace as unprotected.
+   Changes:
+   - application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py (lines 622–625, 920–924, 1020–1024, 1380–1396, 2012, 2150, 3045):
+     Added provider-aware `self._probe_live(db_path, incarnation_dir)` and replaced every direct `probe_live_workspace_state()` call across `mark_dirty_if_diverged()`, `reconcile_startup()`, `_run_capture_locked()`, `detect_startup_mode()`, `preview_restore()`, and `_prior_tree_kind()`.
+   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_1_and_2_launcher_parity_restart_and_dirty_detection`):
+     Verified an unchanged R2 workspace stays `healthy` (`dirty_since is None`) across `reconcile_startup()` and `mark_dirty_if_diverged()`, and transitions dirty immediately after adding a second R2 attachment.
+
+3. [P1] Catalog reconstruction can leave retained evidence unprotected from collection.
+   Changes:
+   - application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py (lines 650–695, 2555–2675):
+     Added `_r2_scan_prior_incarnations()` and resumable `reconcile_evidence_inventory()`. Updated `reconstruct_catalog()` to call `mark_reconciliation_required(now)` BEFORE scanning manifests, rebuild `retained_point_refs` across all verified points (restoring embedded `evidence_keys`) plus on-disk prior incarnations, and clear `reconciliation_required = 0` only after publishing the signed `evidence-refs.json`.
+   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps`):
+     Verified `reconstruct_catalog()` on a fresh control store followed by a subsequent capture keeps a digest unique to the older reconstructed point pinned in `evidence-refs.json`.
+
+4. [P1] An inventory failure after the restore switch can prevent recovery cleanup.
+   Changes:
+   - application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py (lines 627–648, 725–755, 1140, 2500–2510):
+     Updated `_r2_finalize_restore_inventory()` to mark `reconciliation_required = 1` on any error. Added `_handle_failed_restore_inventory(op_id, switched)` so post-switch errors NEVER issue a bogus `record_restore_abort` (preserving `in_flight_restore_refs` and keeping GC blocked) and never raise before `_clean_up_failed_restore()` and `_fail_workspace_restore()` execute. Added resumable `_resume_evidence_inventory_best_effort()` in `reconcile_startup()`.
+   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps`):
+     Injected post-switch prior-DB read failure and persistent publication failure, proving restore cleanup runs, `reconciliation_required == 1` with `in_flight_restore_refs` preserved, and `reconcile_evidence_inventory()` resumes cleanly once healthy.
+
+5. [P1] Restore silently skips required safeguards when dependencies are absent.
+   Changes:
+   - application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py (lines 697–702, 2740–2755) and r2_recovery.py (lines 95, 505–510):
+     Required `restore_headroom_reader` when `evidence_storage_provider == "r2"`, failing closed with `RestoreHeadroomError` (`restore_insufficient_headroom`) before staging if absent. Removed the `blob_proxy is not None` guard so an absent `blob_proxy` runs `reconcile_restored_r2_evidence()` in deferred mode, marking all restored R2 rows `integrity_check_state = 'verification_pending'` (never leaving them `verified`) and reporting `transient_outage = True`.
+   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps`):
+     Tested missing `restore_headroom_reader` and missing `blob_proxy` independently.
+
+6. [P1] The normal export command never invokes the R2 exporter.
+   Changes:
+   - application/apps/server/app/modules/workspace/application/backup_service.py (lines 48–52, 70–75, 102–130),
+     application/apps/server/app/bootstrap/r2_evidence.py (lines 42–43, 93–114),
+     application/apps/server/app/bootstrap/api.py (lines 52, 369–375),
+     and application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py (line 148):
+     Added `portable_exporter` support to `BackupService` so `BackupService.create_backup(..., package_type="export")` routes hosted R2 workspaces through `StreamedPortableExporter` (preserving local exports unchanged), and wired `build_portable_exporter()` into `create_app()`.
+   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_6_and_7_public_export_command_zero_plaintext_and_spool_admission`):
+     Exercised `BackupService.create_backup(package_type="export")` and restored its output completely offline via `BackupService.restore()` with zero proxy or KMS.
+
+7. [P1] Export writes full plaintext archives and has no independent spool admission.
+   Changes:
+   - application/apps/server/app/modules/workspace/infrastructure/portable_export.py (lines 110–255, 295–318, 430–495, 550–660)
+     and encrypted_archive.py (line 182):
+     Added `_check_spool_admission()` enforcing `spool_budget_bytes` and `spool_headroom_probe` for worst-case incompressible payloads BEFORE writing to `export_spool_dir`. Replaced plaintext ZIP staging with forward-only `_EncryptingArchiveStream` (encrypting ZIP bytes directly to AES-256-GCM ciphertext on disk) and replaced plaintext validation extraction with `_authenticate_gcm_stream()` + seekable in-memory `_AuthenticatedCtrReader` passed to `inspect_payload_zip()`, so ZERO plaintext ZIP archives ever touch disk.
+   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_6_and_7_public_export_command_zero_plaintext_and_spool_admission`):
+     Tested incompressible 512 KiB random evidence against tight spool budget (fail-closed with empty spool), asserted zero `.zip` files on disk during streaming and validation, verified offline restore byte-for-byte, and verified interrupted export cleanup.
+
+Validation Results:
+- pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py apps/server/app/modules/hosted_recovery/tests/test_pilot0_nightly_backup.py apps/server/app/modules/workspace/tests/test_backup_service.py -q: 67 passed
+- pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/hosted_recovery/tests/test_pilot0_nightly_backup.py -q (post-refactor): 12 passed
+- ruff check & ruff format --check (all 10 modified Python files): All checks passed / 10 files already formatted
+- python scripts/check_module_complexity.py: Module findings {} (0 findings)

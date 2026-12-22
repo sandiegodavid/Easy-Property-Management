@@ -87,7 +87,7 @@ class RestoreEvidenceReport:
 @dataclass(frozen=True)
 class RestoreReconcileInputs:
     restored_db_path: Path
-    blob_proxy: BlobProxyClientPort
+    blob_proxy: BlobProxyClientPort | None
     key_store: EvidenceKeyStore | None
     context: CseContext
     full_verify: bool = False
@@ -377,6 +377,24 @@ class EvidenceRefInventoryStore:
         buckets["prior_incarnation_refs"].pop(prior_ref, None)
         return self._commit_buckets(conn, buckets, now)
 
+    def needs_reconciliation(self) -> bool:
+        with self.recovery_engine.connect() as conn:
+            row = (
+                conn.execute(
+                    text(
+                        "SELECT committed_generation, published_generation, reconciliation_required "
+                        "FROM evidence_ref_publication_state WHERE id = 1"
+                    )
+                )
+                .mappings()
+                .first()
+            )
+        if row is None:
+            return False
+        return bool(int(row["reconciliation_required"])) or (
+            int(row["published_generation"]) < int(row["committed_generation"])
+        )
+
     def mark_reconciliation_required(self, now: int) -> int:
         with immediate_transaction(self.recovery_engine) as conn:
             _, _, _, buckets = self._load_or_init(conn, now)
@@ -517,6 +535,8 @@ def _check_single_digest(
     inputs: RestoreReconcileInputs,
 ) -> str:
     """Return one of: 'missing', 'pending', 'verified', 'quarantined', 'deferred'."""
+    if inputs.blob_proxy is None:
+        return "deferred"
     try:
         if not inputs.full_verify:
             meta = inputs.blob_proxy.head_blob(digest)
