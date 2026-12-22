@@ -354,6 +354,7 @@ class LeaseFileResponse(Contract):
     linkId: UUID
     purpose: str
     storageState: Literal["available", "missing", "quarantined"]
+    integrityCheckState: Literal["verified", "verification_pending"] = "verified"
     available: bool
     verifiedAt: AwareDatetime | None
 

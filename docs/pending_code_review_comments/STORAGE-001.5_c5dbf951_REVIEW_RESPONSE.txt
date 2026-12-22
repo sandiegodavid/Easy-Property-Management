@@ -147,3 +147,44 @@ Validation Results
   - `npm run lint` -> passed (`eslint . --max-warnings 0`).
   - `npm run typecheck` -> Type checking passed (275 source files).
   - `npm run build:admin` -> built cleanly (`apps/server/app/admin_build/dist`).
+
+Follow-up Response (Re-review at df48b447 | 2026-12-21)
+======================================================
+
+2. [P1] Verification retry RLock fix
+- application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:759-763
+  Changed `with lock.hold("verify_pending_evidence"):` to `with lock:` to match the
+  production `threading.RLock()` returned by `_source_guards()`.
+- application/apps/server/app/modules/files/tests/test_storage_001_5_review.py:403-444
+  Replaced `_DummyLock` with the real `_source_guards(...)` `RLock` and verified
+  `POST /api/hosted/settings/verify-evidence` decreases `verificationPendingCount` from 2 to 0.
+
+10. [P1] Lease and termination attachment response contract
+- application/apps/server/app/modules/leases/api/router.py:348-360
+  Added `integrityCheckState: Literal["verified", "verification_pending"] = "verified"`
+  to `LeaseFileResponse` (the only consumer of `active_entities_files_summary` /
+  `active_entity_files_summary`), and regenerated OpenAPI & TypeScript contracts via
+  `npm run contracts:generate`.
+- application/apps/server/app/modules/files/tests/test_storage_001_5_review.py:712-775
+  Added `test_finding_10_lease_and_termination_reads_with_active_attachment` verifying
+  `GET /api/leases/{lease_id}`, `GET /api/leases`, and
+  `GET /api/leases/{lease_id}/termination-cases` with active attachments in both
+  `verified` and `verification_pending` states.
+
+6. [P2] Admin directory component test fixture alignment
+- application/apps/web/component-tests/admin-lite.spec.ts:59-68
+  Updated `READY_OPERATOR.usage.data` to supply `sqlite_bytes: 1_250_000` alongside a
+  distinct combined `used_bytes: 3_500_000`.
+- application/apps/web/component-tests/storage-001-5.spec.ts:248-355
+  Added a second operator without `sqlite_bytes` / `r2_dedup_bytes` asserting
+  `SQLite Unavailable` and `R2 Unavailable` (never mislabeling `used_bytes` as SQLite).
+
+Follow-up Validation Results
+============================
+- `npm run contracts:generate` -> passed (reproducible without workspace).
+- Python lint, format, complexity: `ruff check`, `ruff format --check`, and
+  `.venv/bin/python scripts/check_module_complexity.py` -> 0 errors, `Module findings {}`.
+- Backend pytest:
+  - `apps/server/app/modules/files/tests/test_storage_001_5_review.py` -> 5 passed (7.17s).
+- Playwright component tests (`storage-001-5.spec.ts`, `hosted-settings.spec.ts`, `admin-lite.spec.ts`) -> 18 passed (11.8s).
+- Frontend `npm run format:check`, `npm run lint`, and `npm run typecheck` (275 source files) -> all passed.

@@ -15495,6 +15495,12 @@ export interface components {
              */
             id: string;
             /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
+            /**
              * Linkid
              * Format: uuid
              */

@@ -269,13 +269,34 @@ test("Findings #6 & #7: AdminWorkspace separates SQLite vs R2, refreshes budget 
     release_id: "rel-1",
     actions: [],
   };
+  const unmeasuredOpItem = {
+    operator_id: "op-2",
+    workspace_id: "ws-2",
+    display_name: "Unmeasured Co",
+    slug: "unmeasured-co",
+    setup_state: "active",
+    desired_enabled: true,
+    access: { state: "ready", data: { effective_enabled: true } },
+    usage: {
+      state: "ready",
+      data: {
+        plan: "free",
+        quota_mode: "unmetered_fair_use",
+        used_bytes: 9_000_000,
+      },
+      freshness: { state: "known", as_of: 1_700_000_000_000 },
+    },
+    protection: { state: "unavailable", data: null },
+    release_id: "rel-1",
+    actions: [],
+  };
   await page.route("**/api/admin/operators?*", (route) =>
     route.fulfill({
       status: 200,
       json: {
         directory: {
           state: "ready",
-          data: { items: [opItem], matching_total: 1, continuation: null },
+          data: { items: [opItem, unmeasuredOpItem], matching_total: 2, continuation: null },
         },
         actions: [],
       },
@@ -335,6 +356,10 @@ test("Findings #6 & #7: AdminWorkspace separates SQLite vs R2, refreshes budget 
   // Finding #6: List renders SQLite from sqlite_bytes (2.00 MB), NOT used_bytes (12.00 MB), plus R2 (5.00 MB · 7 obj).
   await expect(page.getByText("SQLite 2.00 MB")).toBeVisible();
   await expect(page.getByText("R2 5.00 MB · 7 obj")).toBeVisible();
+  // Absent sqlite_bytes / r2_dedup_bytes display Unavailable rather than mislabeling used_bytes (9.00 MB).
+  await expect(page.getByText("SQLite Unavailable")).toBeVisible();
+  await expect(page.getByText("R2 Unavailable")).toBeVisible();
+  await expect(page.getByText("9.00 MB")).toHaveCount(0);
 
   // Finding #7: unavailable -> breach -> recovered on Refresh list without page reload.
   await expect(page.getByTestId("admin-storage-budget-summary")).toContainText("Unavailable");

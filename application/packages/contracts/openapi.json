@@ -26859,6 +26859,15 @@
             "title": "Id",
             "type": "string"
           },
+          "integrityCheckState": {
+            "default": "verified",
+            "enum": [
+              "verified",
+              "verification_pending"
+            ],
+            "title": "Integritycheckstate",
+            "type": "string"
+          },
           "linkId": {
             "format": "uuid",
             "title": "Linkid",

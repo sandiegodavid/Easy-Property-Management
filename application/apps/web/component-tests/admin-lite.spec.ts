@@ -58,7 +58,12 @@ const READY_OPERATOR = {
   },
   usage: {
     state: "ready",
-    data: { plan: "free", usable_bytes: 50_000_000, used_bytes: 1_250_000 },
+    data: {
+      plan: "free",
+      usable_bytes: 50_000_000,
+      used_bytes: 3_500_000,
+      sqlite_bytes: 1_250_000,
+    },
     freshness: { state: "known", as_of: 1_700_000_000_000, source_revision: "source:2" },
   },
   protection: {

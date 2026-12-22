@@ -758,7 +758,7 @@ def _build_evidence_verifier(app, database: Path, lock) -> Callable[[], dict[str
         retry_after: int | None = None
         for file_id in pending_ids:
             try:
-                with lock.hold("verify_pending_evidence"):
+                with lock:
                     outcome = verifier.verify(file_id)
                 processed += 1
                 states = outcome.get("states", {}) if isinstance(outcome, dict) else {}

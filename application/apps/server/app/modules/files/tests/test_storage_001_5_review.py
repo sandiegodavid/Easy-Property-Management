@@ -24,6 +24,7 @@ from app.modules.leases.application.service import (
     LeaseCreateCommand,
     ParticipantCommand,
     TermCommand,
+    TerminationCaseCommand,
 )
 from app.modules.leases.tests.commands import lease_command
 from app.modules.owner_management.application.service import ConcernCreateCommand
@@ -50,6 +51,7 @@ from app.modules.hosted_access.api.operator_settings import (
 from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
     _build_evidence_verifier,
     _read_evidence_integrity,
+    _source_guards,
 )
 from app.modules.hosted_access.infrastructure.usage_accounting import measure_logical_usage
 from app.modules.hosted_admin.application.pilot_contracts import (
@@ -300,7 +302,7 @@ def _seed_observation_and_concern(app):
         expected_revision=0,
     )
     obs_id = report["areas"][0]["observations"][0]["id"]
-    return prop.id, report["id"], report["areas"][0]["id"], obs_id, concern["id"]
+    return prop.id, report["id"], lease["id"], obs_id, concern["id"]
 
 
 def test_finding_1_inspection_evidence_post_replay_and_reload_local_and_r2(tmp_path):
@@ -400,19 +402,19 @@ def test_finding_2_restored_verification_pending_in_settings_and_evidence_views(
         assert concern_files[0]["storageState"] == "available"
         assert concern_files[0]["integrityCheckState"] == "verification_pending"
 
-        # Wire Settings router with the real _read_evidence_integrity + _build_evidence_verifier.
-        class _DummyLock:
-            from contextlib import contextmanager
+        # Wire Settings router with the real _source_guards RLock, _read_evidence_integrity,
+        # and _build_evidence_verifier (Finding #2 production lock guard).
+        from types import SimpleNamespace
 
-            @contextmanager
-            def hold(self, _label: str):
-                yield
+        _, real_lock, _ = _source_guards(
+            SimpleNamespace(ready=True, can_write=True, workspace_id="ws-test"),
+            SimpleNamespace(engine=None, binding=lambda: None),
+            "https://demo-a.stedana.com",
+        )
 
         class _DummySessions:
             class _Dest:
                 def binding(self):
-                    from types import SimpleNamespace
-
                     return SimpleNamespace(
                         scope=WorkspaceScope(
                             operator_id=str(uuid4()),
@@ -437,7 +439,7 @@ def test_finding_2_restored_verification_pending_in_settings_and_evidence_views(
                     usage_reader=lambda: None,
                     support_contact="support@stedana.com",
                     evidence_integrity_reader=lambda: _read_evidence_integrity(db_path),
-                    evidence_verifier=_build_evidence_verifier(app, db_path, _DummyLock()),
+                    evidence_verifier=_build_evidence_verifier(app, db_path, real_lock),
                 ),
                 central=object(),
             )
@@ -711,3 +713,72 @@ def test_finding_6_admin_separates_sqlite_and_r2_measurements(tmp_path):
     assert detail_usage.r2_dedup_bytes == r2_size
     assert detail_usage.r2_object_count == 1
     admin_engine.dispose()
+
+
+def test_finding_10_lease_and_termination_reads_with_active_attachment(tmp_path):
+    """Finding #10: Lease and termination projections accept integrityCheckState on attachments."""
+    app, db_path, _ = _setup_workspace_app(tmp_path, use_r2=False)
+    with LocalApiClient(app) as client:
+        _, _, lease_id, _, _ = _seed_observation_and_concern(app)
+
+        lease_doc = client.post(
+            "/api/files",
+            data={
+                "entity_type": "lease",
+                "entity_id": lease_id,
+                "purpose": "executed_lease",
+                "idempotency_key": str(uuid4()),
+            },
+            files={"file": ("signed-lease.txt", b"signed lease body", "text/plain")},
+        )
+        assert lease_doc.status_code == 201, lease_doc.text
+        lease_file_id = lease_doc.json()["id"]
+
+        lease_detail = client.get(f"/api/leases/{lease_id}")
+        assert lease_detail.status_code == 200, lease_detail.text
+        assert lease_detail.json()["files"][0]["id"] == lease_file_id
+        assert lease_detail.json()["files"][0]["integrityCheckState"] == "verified"
+
+        lease_list = client.get("/api/leases")
+        assert lease_list.status_code == 200, lease_list.text
+        listed_lease = next(item for item in lease_list.json() if item["id"] == lease_id)
+        assert listed_lease["files"][0]["integrityCheckState"] == "verified"
+
+        term_case = lease_command(
+            app.state.lease_service,
+            "create_termination_case",
+            lease_id,
+            TerminationCaseCommand(
+                "mutual",
+                date(2026, 12, 5),
+                date(2026, 12, 20),
+                date(2026, 12, 20),
+            ),
+        )
+        case_id = term_case["id"]
+
+        term_doc = client.post(
+            "/api/files",
+            data={
+                "entity_type": "lease_termination_case",
+                "entity_id": case_id,
+                "purpose": "signed_termination_agreement",
+                "idempotency_key": str(uuid4()),
+            },
+            files={"file": ("termination-notice.txt", b"mutual notice", "text/plain")},
+        )
+        assert term_doc.status_code == 201, term_doc.text
+        term_file_id = term_doc.json()["id"]
+
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "UPDATE file_content_locations SET integrity_check_state = 'verification_pending' "
+                "WHERE file_id = ?",
+                (term_file_id,),
+            )
+            conn.commit()
+
+        term_list = client.get(f"/api/leases/{lease_id}/termination-cases")
+        assert term_list.status_code == 200, term_list.text
+        assert term_list.json()[0]["files"][0]["id"] == term_file_id
+        assert term_list.json()[0]["files"][0]["integrityCheckState"] == "verification_pending"
