@@ -142,18 +142,49 @@ def collect_operator_r2_usage(
     return payload
 
 
-def _read_billing_command(command: list[str]) -> tuple[dict[str, object] | None, str | None]:
+def _validate_source_timestamp(
+    data: dict[str, object],
+    *,
+    now_ms: int,
+    max_staleness_ms: int,
+    require_timestamp: bool,
+) -> tuple[int | None, str | None]:
+    if "collected_at_ms" not in data:
+        if require_timestamp:
+            return None, "stale"
+        return now_ms, None
+    collected = data.get("collected_at_ms")
+    if (
+        not isinstance(collected, int)
+        or isinstance(collected, bool)
+        or not (0 <= (now_ms - collected) <= max_staleness_ms)
+    ):
+        return None, "stale"
+    return collected, None
+
+
+def _read_billing_command(
+    command: list[str], *, now_ms: int, max_staleness_ms: int
+) -> tuple[dict[str, object] | None, str | None]:
     try:
-        res = subprocess.run(command, capture_output=True, text=True, check=False, timeout=30)
+        # Capture raw bytes so invalid UTF-8 on stdout/stderr never aborts ExecStartPre.
+        res = subprocess.run(command, capture_output=True, check=False, timeout=30)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"billing_command:{type(exc).__name__}"
     if res.returncode != 0:
         return None, f"billing_command:exit_{res.returncode}"
     try:
-        data = json.loads(res.stdout)
-    except ValueError:
+        data = json.loads(res.stdout.decode("utf-8"))
+    except UnicodeDecodeError, ValueError:
         return None, "billing_command:invalid_json"
-    return (data, None) if isinstance(data, dict) else (None, "billing_command:invalid_json")
+    if not isinstance(data, dict):
+        return None, "billing_command:invalid_json"
+    source_ts, ts_err = _validate_source_timestamp(
+        data, now_ms=now_ms, max_staleness_ms=max_staleness_ms, require_timestamp=False
+    )
+    if ts_err is not None or source_ts is None:
+        return None, f"billing_command:{ts_err}"
+    return {**data, "collected_at_ms": source_ts}, None
 
 
 def _read_billing_feed(
@@ -167,14 +198,12 @@ def _read_billing_feed(
         return None, "billing_feed:invalid"
     if not isinstance(data, dict):
         return None, "billing_feed:invalid"
-    collected = data.get("collected_at_ms")
-    if (
-        not isinstance(collected, int)
-        or isinstance(collected, bool)
-        or not (0 <= (now_ms - collected) <= max_staleness_ms)
-    ):
-        return None, "billing_feed:stale"
-    return data, None
+    source_ts, ts_err = _validate_source_timestamp(
+        data, now_ms=now_ms, max_staleness_ms=max_staleness_ms, require_timestamp=True
+    )
+    if ts_err is not None or source_ts is None:
+        return None, f"billing_feed:{ts_err}"
+    return {**data, "collected_at_ms": source_ts}, None
 
 
 def _read_billing_source(
@@ -191,7 +220,7 @@ def _read_billing_source(
 
     command = cfg.get("command")
     if isinstance(command, list) and command and all(isinstance(c, str) for c in command):
-        return _read_billing_command(command)
+        return _read_billing_command(command, now_ms=now_ms, max_staleness_ms=max_staleness_ms)
 
     feed_path_raw = cfg.get("feed_path")
     if isinstance(feed_path_raw, str) and feed_path_raw:
@@ -272,10 +301,16 @@ def collect_gross_billing(
         }
         _atomic_write_json(output_path, payload, owner=owner)
         return payload
+    source_collected_at_ms = source_data.get("collected_at_ms")
+    effective_ts = (
+        source_collected_at_ms
+        if isinstance(source_collected_at_ms, int) and not isinstance(source_collected_at_ms, bool)
+        else ts
+    )
     return write_gross_billing_snapshot(
         output_path,
         spend=spend,
-        collected_at_ms=ts,
+        collected_at_ms=effective_ts,
         source=str(source_data.get("source", "measured-billing-collector")),
         owner=owner,
     )

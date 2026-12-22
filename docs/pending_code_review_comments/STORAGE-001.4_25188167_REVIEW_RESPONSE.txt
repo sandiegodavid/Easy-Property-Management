@@ -232,3 +232,16 @@ Validation Results (Follow-up 6):
 - ruff check & ruff format --check (3 modified Python files): All checks passed / 3 files already formatted
 - python scripts/check_module_complexity.py: Module findings {} (0 findings)
 - pytest -q apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py: 28 passed in 11.07s
+
+Re-review Follow-up 7 (at e72fa1cc — Remaining Finding 9a):
+- Finding 9a [P1] (Raw-bytes command capture + source timestamp validation & preservation):
+  - application/apps/server/app/modules/hosted_admin/infrastructure/storage_alert_collectors.py (lines 145–235, 305–325):
+    - `_read_billing_command()` now captures raw bytes (`subprocess.run(..., capture_output=True)` without `text=True`) and decodes `res.stdout.decode("utf-8")` inside `try ... except (UnicodeDecodeError, ValueError)`, so invalid UTF-8 (`0xff`) on stdout or stderr never aborts `ExecStartPre` and writes `complete=false` when stdout is invalid.
+    - Added `_validate_source_timestamp()` shared by both `_read_billing_command()` and `_read_billing_feed()`: any command-supplied `collected_at_ms` is validated against the same 24h freshness window (`billing_command:stale` if stale/invalid) and preserved verbatim in `gross-billing.json` instead of being overwritten with `now_ms`.
+  - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_exact_budget_thresholds_production_alert_delivery_and_gc_timer`):
+    - Verified command emitting `0xff` on stdout/stderr writes `complete=false` and flips badge to `"unavailable"` without crashing; stale low command reading (`collected_at_ms=1000` at `now_ms=100_000_000`) produces `"unavailable"` with 0 false recovery events; valid fresh JSON with `0xff` on stderr preserves exact source `collected_at_ms`.
+
+Validation Results (Follow-up 7):
+- ruff check & ruff format --check (2 modified Python files): All checks passed / 2 files already formatted
+- python scripts/check_module_complexity.py: Module findings {} (0 findings)
+- pytest -q apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py: 28 passed in 11.17s

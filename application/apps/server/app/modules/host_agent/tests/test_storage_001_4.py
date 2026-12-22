@@ -1339,6 +1339,58 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     assert run_collectors_cli([*collector_base_argv, "--now-ms", "10081000"]) == 0
     assert run_storage_alerts_cli([*base_argv, "--now-ms", "10081000"]) == 0
     assert client.get("/api/admin/storage-budget").json()["badge"] == "unavailable"
+
+    # 9a-1: Non-UTF-8 byte 0xff on stdout or stderr must NEVER crash ExecStartPre!
+    billing_cfg.write_text(
+        json.dumps(
+            {
+                "command": [
+                    sys.executable,
+                    "-c",
+                    "import sys; sys.stdout.buffer.write(b'\\xff'); sys.stderr.buffer.write(b'\\xff')",
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert run_collectors_cli([*collector_base_argv, "--now-ms", "10082000"]) == 0
+    assert run_storage_alerts_cli([*base_argv, "--now-ms", "10082000"]) == 0
+    assert client.get("/api/admin/storage-budget").json()["badge"] == "unavailable"
+
+    # 9a-2: Stale low command reading (collected_at_ms=1000 at now_ms=100_000_000) -> unavailable, 0 recovery!
+    billing_cfg.write_text(
+        json.dumps(
+            {
+                "command": [
+                    sys.executable,
+                    "-c",
+                    'print(\'{"collected_at_ms": 1000, "gcp_gross_usd": "1.00"}\')',
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert run_collectors_cli([*collector_base_argv, "--now-ms", "100000000"]) == 0
+    assert run_storage_alerts_cli([*base_argv, "--now-ms", "100000000"]) == 0
+    assert client.get("/api/admin/storage-budget").json()["badge"] == "unavailable"
+
+    # 9a-3: Command emitting invalid UTF-8 on stderr + valid fresh JSON on stdout preserves source collected_at_ms!
+    billing_cfg.write_text(
+        json.dumps(
+            {
+                "command": [
+                    sys.executable,
+                    "-c",
+                    'import sys; sys.stderr.buffer.write(b"\\xff"); '
+                    'print(\'{"collected_at_ms": 10089000, "gcp_gross_usd": "280.00", '
+                    '"cloudflare_workers_usd": "5.00", "explicit_r2_storage_usd": "19.68"}\')',
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert run_collectors_cli([*collector_base_argv, "--now-ms", "10090000"]) == 0
+    assert json.loads(billing_json.read_text(encoding="utf-8"))["collected_at_ms"] == 10089000
     events_during_outage = [
         json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()
     ]
