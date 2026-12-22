@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Page } from "@epm/ui";
 import { StedanaBrand } from "./stedana-brand";
-import { admitHostedSession, pauseHostedSession } from "./hosted-session-state";
+import {
+  admitHostedSession,
+  pauseHostedSession,
+  registerHostedSessionRefresher,
+} from "./hosted-session-state";
 import { deliverStepUpGrantToOpener, takePendingStepUpPopup } from "./hosted-step-up";
 
 const endpoint = "/api/hosted/session";
@@ -190,6 +194,7 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const requestSequence = useRef(0);
   const checking = useRef(false);
+  const checkPromise = useRef<Promise<void> | null>(null);
   const popup = useRef<Window | null>(null);
   const renewalBaseline = useRef<string | null>(null);
   const closed = useRef<string | null>(null);
@@ -221,115 +226,128 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
     window.dispatchEvent(new Event("epm-runtime-changed"));
   }, []);
 
-  const check = useCallback(async () => {
+  const check = useCallback(() => {
+    if (checkPromise.current) return checkPromise.current;
     if (
       checking.current ||
       phaseRef.current === "popup_complete" ||
       (pendingRef.current && pendingRef.current.selection !== "other")
     )
-      return;
+      return Promise.resolve();
     checking.current = true;
     const sequence = ++requestSequence.current;
-    try {
-      let response = await request(endpoint);
-      const prior = current.current;
-      let payload: unknown = await response.json();
-      if (sequence !== requestSequence.current) return;
-      if (
-        response.status === 503 &&
-        payload &&
-        typeof payload === "object" &&
-        "refreshCsrf" in payload &&
-        typeof payload.refreshCsrf === "string"
-      ) {
-        pauseHostedSession();
-        response = await request(endpoint + "/refresh", {
-          method: "POST",
-          headers: { "X-EPM-CSRF": payload.refreshCsrf },
-        });
-        payload = await response.json();
-      }
-      if (sequence !== requestSequence.current) return;
-      if (!response.ok) {
-        const state =
-          payload && typeof payload === "object" && "state" in payload ? payload.state : null;
-        if (renewalBaseline.current && response.status === 401) return;
-        pauseHostedSession();
-        transition(
-          response.status === 503
-            ? "unavailable"
-            : state === "renewal_required"
-              ? "renewal_required"
-              : "signed_out",
-        );
-
-        return;
-      }
-      const value = parsedSession(payload as Partial<Session>);
-      if (renewalBaseline.current === value.sessionId || closed.current === value.sessionId) return;
+    const run = async () => {
       try {
-        if (localStorage.getItem(logoutSignal) === value.sessionId) {
-          closed.current = value.sessionId;
+        let response = await request(endpoint);
+        const prior = current.current;
+        let payload: unknown = await response.json();
+        if (sequence !== requestSequence.current) return;
+        if (
+          response.status === 503 &&
+          payload &&
+          typeof payload === "object" &&
+          "refreshCsrf" in payload &&
+          typeof payload.refreshCsrf === "string"
+        ) {
           pauseHostedSession();
-          transition("signed_out");
+          response = await request(endpoint + "/refresh", {
+            method: "POST",
+            headers: { "X-EPM-CSRF": payload.refreshCsrf },
+          });
+          payload = await response.json();
+        }
+        if (sequence !== requestSequence.current) return;
+        if (!response.ok) {
+          const state =
+            payload && typeof payload === "object" && "state" in payload ? payload.state : null;
+          if (renewalBaseline.current && response.status === 401) return;
+          pauseHostedSession();
+          transition(
+            response.status === 503
+              ? "unavailable"
+              : state === "renewal_required"
+                ? "renewal_required"
+                : "signed_out",
+          );
+
           return;
+        }
+        const value = parsedSession(payload as Partial<Session>);
+        if (renewalBaseline.current === value.sessionId || closed.current === value.sessionId)
+          return;
+        try {
+          if (localStorage.getItem(logoutSignal) === value.sessionId) {
+            closed.current = value.sessionId;
+            pauseHostedSession();
+            transition("signed_out");
+            return;
+          }
+        } catch {
+          // In-memory sign-out still applies when storage is unavailable.
+        }
+        if (window.location.pathname === "/sign-in") {
+          const renewalState = consumeRenewalPending();
+          if (renewalState.status === "pending") {
+            const unchanged = Boolean(
+              renewalState.baseline && renewalState.baseline === value.sessionId,
+            );
+            notifyRenewalComplete(unchanged ? "cancelled" : "completed", value.sessionId);
+            pauseHostedSession();
+            transition("popup_complete");
+            window.close();
+            return;
+          }
+          if (renewalState.status === "unavailable") {
+            window.close();
+          }
+          window.location.replace("/home");
+          return;
+        }
+        if (prior && prior.identity !== value.identity) clearScope();
+        current.current = value;
+        setSession(value);
+        setMessage("");
+        const requiresContinue = Boolean(
+          prior &&
+          (prior.identity !== value.identity ||
+            phaseRef.current === "resume" ||
+            (phaseRef.current !== "active" && phaseRef.current !== "loading") ||
+            prior.sessionId !== value.sessionId),
+        );
+        if (requiresContinue) {
+          pauseHostedSession();
+          transition("resume");
+        } else {
+          admitHostedSession(value.csrfToken, value.renewAfter);
+          transition("active");
+        }
+        if (renewalBaseline.current !== null) {
+          renewalBaseline.current = null;
+          popup.current?.close();
+          popup.current = null;
+          setRenewal(false);
+          setFallback(false);
+          if (pendingRef.current?.selection === "other") remember(null);
         }
       } catch {
-        // In-memory sign-out still applies when storage is unavailable.
-      }
-      if (window.location.pathname === "/sign-in") {
-        const renewalState = consumeRenewalPending();
-        if (renewalState.status === "pending") {
-          const unchanged = Boolean(
-            renewalState.baseline && renewalState.baseline === value.sessionId,
-          );
-          notifyRenewalComplete(unchanged ? "cancelled" : "completed", value.sessionId);
+        if (sequence === requestSequence.current) {
           pauseHostedSession();
-          transition("popup_complete");
-          window.close();
-          return;
+          transition("unavailable");
         }
-        if (renewalState.status === "unavailable") {
-          window.close();
-        }
-        window.location.replace("/home");
-        return;
+      } finally {
+        checking.current = false;
+        checkPromise.current = null;
       }
-      if (prior && prior.identity !== value.identity) clearScope();
-      current.current = value;
-      setSession(value);
-      setMessage("");
-      const requiresContinue = Boolean(
-        prior &&
-        (prior.identity !== value.identity ||
-          phaseRef.current === "resume" ||
-          (phaseRef.current !== "active" && phaseRef.current !== "loading") ||
-          prior.sessionId !== value.sessionId),
-      );
-      if (requiresContinue) {
-        pauseHostedSession();
-        transition("resume");
-      } else {
-        admitHostedSession(value.csrfToken, value.renewAfter);
-        transition("active");
-      }
-      if (renewalBaseline.current !== null) {
-        renewalBaseline.current = null;
-        popup.current?.close();
-        popup.current = null;
-        setRenewal(false);
-        setFallback(false);
-        if (pendingRef.current?.selection === "other") remember(null);
-      }
-    } catch {
-      if (sequence === requestSequence.current) {
-        pauseHostedSession();
-        transition("unavailable");
-      }
-    } finally {
-      checking.current = false;
-    }
+    };
+    const promise = run();
+    checkPromise.current = promise;
+    return promise;
   }, [clearScope, remember, transition]);
+
+  useEffect(() => {
+    registerHostedSessionRefresher(check);
+    return () => registerHostedSessionRefresher(undefined);
+  }, [check]);
 
   useEffect(() => {
     if (!stepUpPopup) return;

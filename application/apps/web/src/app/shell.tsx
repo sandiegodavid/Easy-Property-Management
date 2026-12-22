@@ -825,7 +825,16 @@ export function ApplicationShell() {
           <Route
             path="ai/review/:id"
             element={
-              hostedMode() ? <p>AI review is not enabled for the Free pilot.</p> : <AiDraftReview />
+              hostedMode() ? (
+                <>
+                  <p>
+                    <ParentBackLink to="/settings">← Back to Settings</ParentBackLink>
+                  </p>
+                  <p>AI review is not enabled for the Free pilot.</p>
+                </>
+              ) : (
+                <AiDraftReview />
+              )
             }
           />
           <Route path="coverage/:kind/:id/:area" element={<CoveragePage />} />

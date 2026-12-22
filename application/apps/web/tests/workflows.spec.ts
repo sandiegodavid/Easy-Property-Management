@@ -1348,10 +1348,7 @@ test("Provider area, work, reference and reputation forms record independently o
     {
       key: "area",
       title: "service area",
-      values: [
-        ["Display name (required)", "Portland metro"],
-        ["Country code", "US"],
-      ],
+      values: [["Display name (required)", "Portland metro"]],
     },
     {
       key: "work_history",

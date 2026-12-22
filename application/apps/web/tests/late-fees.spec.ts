@@ -397,10 +397,8 @@ test("late fees end-to-end: policy, automatic assessment, partial waiver, combin
   await paymentForm.getByLabel("Amount USD (required)").fill("10.00");
   await paymentForm.getByRole("button", { name: "Save late-fee payment" }).click();
   await expect(paymentForm).toBeHidden();
-  await page
-    .getByRole("region", { name: "Money record", exact: true })
-    .getByRole("link", { name: /Back to Home/ })
-    .click();
+  await expect(page.getByRole("link", { name: "← Back to Home", exact: true })).toHaveCount(1);
+  await page.getByRole("link", { name: "← Back to Home", exact: true }).click();
   await expect(rentCard).toContainText("Unpaid late feesUSD 30.00");
   await expect(rentCard).toContainText("Total dueUSD 1,030.00");
 

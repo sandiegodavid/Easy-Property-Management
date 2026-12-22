@@ -337,6 +337,12 @@ export function ParentBackLink({ to, children }: { to: string; children?: ReactN
       ? explicit
       : fallback);
   const home = useReturn();
+  if (
+    home &&
+    isHomeReturnVisible(location.pathname) &&
+    pageIdentity(href) === pageIdentity(home.href)
+  )
+    return null;
   return (
     <Link
       className="parent-back-link"
@@ -552,10 +558,14 @@ export function HomeBackLink({
   );
 }
 
+function isHomeReturnVisible(pathname: string) {
+  return !/^\/(home|coverage)(\/|$)/.test(pathname);
+}
+
 export function HomeReturn() {
   const back = useReturn(),
     location = useLocation();
-  if (!back || /^\/(home|coverage)(\/|$)/.test(location.pathname)) return null;
+  if (!back || !isHomeReturnVisible(location.pathname)) return null;
   const collection = collections.find((key) => back.href.startsWith(`/home/collections/${key}`));
   const title = collection
     ? collectionTitles[collection]

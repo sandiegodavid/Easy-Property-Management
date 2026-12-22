@@ -78,7 +78,7 @@ function subject(key: string) {
   const names: [string, string][] = [
     ["portfolio.ownerships", "Ownership"],
     ["portfolio.property", "Property"],
-    ["portfolio.space", "Home or unit"],
+    ["portfolio.space", "Rental unit"],
     ["party.contact", "Contact details"],
     ["party", "Name and identity"],
     ["tenant", "Tenant"],
@@ -1069,7 +1069,15 @@ export function SavedCommand({
           View replacement payment
         </Link>
       )}
-      {result.isPending && <p role="status">Loading saved {name.toLowerCase()} details…</p>}
+      {result.isPending && (
+        <p role="status">
+          Loading saved{" "}
+          {name.toLowerCase().endsWith("details")
+            ? name.toLowerCase()
+            : `${name.toLowerCase()} details`}
+          …
+        </p>
+      )}
       {result.error && (
         <div role="alert">
           <p>

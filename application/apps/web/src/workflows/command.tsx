@@ -1184,6 +1184,22 @@ function CommandEditor({
       for (const queryKey of deletedTaskReads) {
         scope.client.removeQueries({ queryKey });
       }
+      if (
+        sourceId &&
+        controller.getSnapshot().command === "committed" &&
+        (definition.sourceKind === "party" || definition.sourceKind === "tenant")
+      ) {
+        scope.client.removeQueries({
+          queryKey: scope.key("identity-record", sourceId),
+          exact: true,
+        });
+        if (definition.sourceKind === "tenant") {
+          scope.client.removeQueries({
+            queryKey: scope.key("tenant-record", sourceId),
+            exact: true,
+          });
+        }
+      }
       await scope.client.invalidateQueries({
         predicate: (query) =>
           query.queryKey[0] === scope.workspaceId &&
@@ -1840,6 +1856,16 @@ function CommandEditor({
               idempotencyKey: crypto.randomUUID(),
             });
             if (creatingExpense) await reviewExpenseBeforeSave();
+            const syncPayloadBeforeSubmit = () => {
+              const current = controller.getSnapshot();
+              if (
+                (current.command === "editing" || current.command === "rejected") &&
+                current.draft !== "conflicted" &&
+                (!current.record || current.record.status === "active")
+              ) {
+                controller.edit(project({ data: currentValues }), 0);
+              }
+            };
             if (settlementApproval && reviewSource) {
               if (checkingApproval.current || review || submitHint) return;
               checkingApproval.current = true;
@@ -1854,6 +1880,7 @@ function CommandEditor({
                   setReview(latest);
                   return;
                 }
+                syncPayloadBeforeSubmit();
                 await controller.submit(dispatch);
               } finally {
                 checkingApproval.current = false;
@@ -1872,6 +1899,7 @@ function CommandEditor({
                 throw cause;
               }
             }
+            syncPayloadBeforeSubmit();
             await controller.submit(dispatch);
           });
         }}

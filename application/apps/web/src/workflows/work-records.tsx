@@ -9,7 +9,7 @@ import {
   UnlinkConcernConversation,
 } from "./concern-evidence";
 import { useMutation, useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { CoverageLinks } from "../shared/coverage";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { ConversationDetail } from "../shared/source-detail";
@@ -890,8 +890,21 @@ function IssueDetails({
   onMutated: () => void;
 }) {
   const id = scalar(value.id);
+  const location = useLocation();
   const navigate = useNavigate();
   const reporter = record(value.reporter);
+  useEffect(() => {
+    if (!location.hash) return;
+    let anchor: string;
+    try {
+      anchor = decodeURIComponent(location.hash.slice(1));
+    } catch {
+      return;
+    }
+    const target = document.getElementById(anchor);
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [location.hash, location.key, id]);
   const transition = useMutation({
     mutationFn: async (action: "start" | "return_to_open") => {
       const body = {

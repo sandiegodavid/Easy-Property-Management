@@ -232,6 +232,7 @@ test("Home appointment opens its owning issue and records attendance without res
   const row = await collectionRow(page, f.home.id, f.issue.summary, "appointments");
   await expect(row).toHaveAttribute("href", new RegExp(`#appointment-${appointment.id}$`));
   await row.click();
+  await expect(page).toHaveURL(new RegExp(`#appointment-${appointment.id}$`));
   await page
     .getByRole("region", { name: "Appointments", exact: true })
     .getByRole("link", { name: "Complete", exact: true })
@@ -469,6 +470,7 @@ test("Home snapshot opens the correct adjusted rent period and matches Finance b
     "USD 600.00",
   );
 
+  await expect(page.getByRole("link", { name: "← Back to Home", exact: true })).toHaveCount(1);
   await page.locator(".workspace-toolbar").getByRole("link", { name: "← Back to Home" }).click();
   await expect(rent).toBeVisible();
   const operating = formatUsd((receipt.amountMinor / 100).toFixed(2));

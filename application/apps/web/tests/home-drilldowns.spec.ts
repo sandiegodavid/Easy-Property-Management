@@ -232,7 +232,7 @@ test("vacant and unknown totals open exact active-space views with frozen pages 
     const region = page.getByRole("region", { name: "Inventory", exact: true });
     await region.getByRole("link", { name: `1 — ${label}`, exact: true }).click();
     const inventory = page.getByRole("region", { name: "Home rental-unit inventory", exact: true });
-    await expect(inventory).toContainText(`1 matching ${kind} rental units`);
+    await expect(inventory).toContainText(`1 matching ${kind} rental unit`);
     await expect(inventory).toContainText("Active properties and rental units only.");
     await expect(inventory).toContainText(home.displayName);
     await expect(inventory.locator(".inventory-result-card .record-pill")).toHaveText(
@@ -305,7 +305,7 @@ test("inventory conflicts and provider failure never look empty, while a success
     .click();
   await expect(
     page.getByRole("region", { name: "Home rental-unit inventory", exact: true }),
-  ).toContainText("1 matching unknown rental units");
+  ).toContainText("1 matching unknown rental unit");
   await page.route("**/api/operator/home/inventory?*", (route) =>
     route.fulfill({
       status: 503,

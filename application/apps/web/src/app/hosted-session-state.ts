@@ -3,6 +3,7 @@ import { api } from "@epm/contracts";
 let csrf: string | undefined;
 let blocked = true;
 let writeDeadline = Infinity;
+let sessionRefresher: (() => Promise<void>) | undefined;
 
 function deployment() {
   return document.querySelector('meta[name="epm-deployment"]')?.getAttribute("content");
@@ -18,6 +19,15 @@ export function hostedMode() {
 
 export function hostedWritesAllowed() {
   return !hostedMode() || (!blocked && Date.now() < writeDeadline);
+}
+
+export function registerHostedSessionRefresher(refresher?: () => Promise<void>) {
+  sessionRefresher = refresher;
+}
+
+export async function ensureHostedWritesAllowed() {
+  if (!hostedMode() || blocked || Date.now() < writeDeadline || !sessionRefresher) return;
+  await sessionRefresher();
 }
 
 export function pauseHostedSession(message?: string) {
