@@ -2070,12 +2070,66 @@ def test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool(tmp_pa
     with pytest.raises(PortableExportError, match="sticky bit"):
         private_exp.export(PASSPHRASE, tmp_path / "priv.epm-backup")
 
-    # Verify sticky-bit + group rwx on host-provisioned shared spool and concurrent admission when budget fits!
+    # Verify container_policy mounts the same host-provisioned /srv/epm/export-spool and grants export_spool_gid
+    # to two distinct operator container UIDs (20001 & 20002) while keeping world access disabled (0o1770).
+    from types import SimpleNamespace
+    from app.modules.host_agent.infrastructure.container_policy import (
+        RuntimeProfile,
+        container_spec,
+    )
+
+    profile = RuntimeProfile(
+        architecture="amd64",
+        apparmor_sha256="a" * 64,
+        memory_bytes=256 * 1024 * 1024,
+        cpu_millicores=500,
+        pids=64,
+        file_descriptors=256,
+        log_bytes=2 * 1024 * 1024,
+        log_files=2,
+    )
+    export_gid = 980
+    for op_uid, op_gid in ((20001, 20001), (20002, 20002)):
+        alloc = SimpleNamespace(
+            limits=object(),
+            image_digest="b" * 64,
+            host_uid=op_uid,
+            host_gid=op_gid,
+            binding_id=str(uuid4()),
+            resource_generation=1,
+        )
+        targets = SimpleNamespace(
+            bindings=lambda _a: (
+                SimpleNamespace(directory=tmp_path / f"ws-{op_uid}"),
+                SimpleNamespace(directory=tmp_path / f"ctrl-{op_uid}"),
+                SimpleNamespace(directory=tmp_path / f"scr-{op_uid}"),
+            )
+        )
+        cmd = SimpleNamespace(effect=SimpleNamespace(child_id=lambda: "child-1"))
+        spec = container_spec(
+            cmd,
+            alloc,
+            targets,
+            profile,
+            export_spool_runtime=spool_dir,
+            export_spool_gid=export_gid,
+        )
+        assert spec["User"] == f"{op_uid}:{op_gid}"
+        assert spec["HostConfig"]["GroupAdd"] == [str(export_gid)]
+        spool_mounts = [
+            m for m in spec["HostConfig"]["Mounts"] if m["Target"] == "/srv/epm/export-spool"
+        ]
+        assert len(spool_mounts) == 1
+        assert spool_mounts[0]["Source"] == str(spool_dir)
+        assert spool_mounts[0]["ReadOnly"] is False
+
+    # Verify sticky-bit + controlled group permissions (0o1770 dir, 0o660 mutex, 0 world access).
     import stat as stat_mod
 
     spool_mode = stat_mod.S_IMODE(spool_dir.stat().st_mode)
-    assert bool(spool_mode & stat_mod.S_ISVTX)
-    assert (spool_mode & 0o070) == 0o070
+    assert spool_mode == 0o1770
+    mutex_mode = stat_mod.S_IMODE((spool_dir / ".spool-admission.lock").stat().st_mode)
+    assert mutex_mode == 0o660
 
     # Finding #7: Two concurrent exports that fit individually AND fit together in generous budget succeed,
     # while two concurrent exports exceeding shared spool budget reject the second!

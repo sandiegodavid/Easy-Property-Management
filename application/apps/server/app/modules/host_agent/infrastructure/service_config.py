@@ -54,6 +54,7 @@ class ServiceLayout(Contract):
     blob_proxy_metrics: Absolute = "/srv/epm/data/host/metrics"
     blob_proxy_policy: Absolute = "/etc/epm/blob-proxy-policy.json"
     blob_proxy_config: Absolute = "/etc/epm/blob-proxy.json"
+    export_spool: Absolute = "/srv/epm/export-spool"
     installation: Absolute = "/opt/epm/host-agent"
     tools: Absolute = "/opt/epm/tools"
     config: Absolute = "/etc/epm/host-services.json"
@@ -80,6 +81,7 @@ class ServiceInputs(Contract):
     auth_registration: Absolute | None = None
     identity_socket_root: Absolute = "/run/epm-source-identity"
     identity_relay: IdentityRelaySettings | None = None
+    export_spool_gid: IdentityPrincipal | None = None
     outbound_hosts: Annotated[tuple[StrictStr, ...], Field(max_length=64)] = ()
 
     @model_validator(mode="after")
@@ -101,4 +103,8 @@ class ServiceInputs(Contract):
                 or self.gids.first <= gid <= self.gids.last
             ):
                 raise ValueError("The identity relay requires a separate central principal.")
+        if self.export_spool_gid is not None and (
+            self.gids.first <= self.export_spool_gid <= self.gids.last
+        ):
+            raise ValueError("The export spool GID must be outside the Operator GID range.")
         return self

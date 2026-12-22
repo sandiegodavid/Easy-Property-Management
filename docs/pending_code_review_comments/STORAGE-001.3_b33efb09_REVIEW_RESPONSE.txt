@@ -57,14 +57,19 @@ All 7 actionable P1 findings have been addressed:
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool`):
      Exercised `app.__main__.main()` `export` without `--deployment` (refused) and with `--deployment` (exports R2 workspace and restores offline via `BackupService.restore()` with zero proxy/KMS).
 
-7. [P1] The default export directory prevents sharing across operator UIDs (re-review follow-up at 9685be3e).
+7. [P1] Hosted setup does not provision or mount the shared spool (re-review follow-up at 6ed598a9).
    Changes:
-   - application/apps/server/app/modules/workspace/infrastructure/portable_export.py (lines 62–115, 370–388, 695):
-     Removed `export_spool_dir.mkdir(mode=0o700)` auto-creation from `StreamedPortableExporter.export()`. Added `provision_shared_export_spool()` (host-owned directory with sticky bit `0o1770` + group-writable mutex `0o660`) and `validate_shared_export_spool()` which fails closed unless the shared export spool already exists as a non-symlink sticky-bit group-accessible directory.
+   - application/apps/server/app/modules/host_agent/infrastructure/service_config.py (lines 61, 88, 110–113):
+     Added `ServiceLayout.export_spool = "/srv/epm/export-spool"` and `ServiceInputs.export_spool_gid` (validated outside the Operator GID range).
+   - application/apps/server/app/modules/host_agent/infrastructure/supervisor.py (lines 16–18, 165–183):
+     Host supervisor now calls `provision_shared_export_spool(Path(inputs.layout.export_spool), gid=inputs.export_spool_gid)` (`0o1770` sticky-bit group-rwx directory + `0o660` group-writable admission mutex) and passes `export_spool_runtime` and `export_spool_gid` into `NativeEffects`.
+   - application/apps/server/app/modules/host_agent/infrastructure/runtime_effects.py (lines 22–23, 61–62, 83–84)
+     and application/apps/server/app/modules/host_agent/infrastructure/container_policy.py (lines 20–21, 103–104, 151–162, 198):
+     Bind-mounted `/srv/epm/export-spool` (`ReadOnly: False`, `Propagation: rprivate`) and added `str(export_spool_gid)` to `HostConfig["GroupAdd"]` for each participating Operator container.
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool`):
-     Verified unprovisioned and `0o700` spool directories fail closed, verified sticky-bit + group rwx on host-provisioned spool, verified BOTH concurrent admission succeeding when combined demand fits within budget AND refusal when combined demand exceeds budget (plus separate-process kernel lifetime lock, crash pruning, and corrupt reservation fail-closed handling).
+     Verified `container_spec()` mounts the same `/srv/epm/export-spool` and grants `export_spool_gid` in `GroupAdd` to two distinct operator UIDs (`20001`, `20002`), verified exact `0o1770` directory + `0o660` mutex permissions, and verified concurrent admission when combined demand fits and refusal when combined demand exceeds budget. (Note: non-root macOS test runner cannot call `os.setuid` to switch UIDs in-process; live Linux cross-UID container verification runs during GCP host qualification.)
 
-Validation Results (re-review follow-up at 9685be3e):
-- pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/files/tests/test_storage_001_2.py apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py -q: 28 passed
+Validation Results (re-review follow-up at 6ed598a9):
+- pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/host_agent/tests/test_runtime_effects.py apps/server/app/modules/host_agent/tests/test_host_services.py -q: 48 passed
 - ruff check & ruff format --check (all 5 modified Python files): All checks passed / 5 files already formatted
 - python scripts/check_module_complexity.py: Module findings {} (0 findings)

@@ -13,6 +13,9 @@ from time import monotonic, time_ns
 from app.modules.host_agent.application.dispatch import HostAgentUnavailable
 from app.modules.host_agent.application.service import HostAgent
 from app.modules.host_agent.infrastructure.container_policy import RuntimeProfile
+from app.modules.workspace.infrastructure.portable_export import (
+    provision_shared_export_spool,
+)
 from app.modules.host_agent.infrastructure.docker_engine import DockerEngine
 from app.modules.host_agent.infrastructure.gateway import CaddyAdmin, Gateway, GatewaySettings
 from app.modules.host_agent.infrastructure.operator_networks import OperatorNetworks
@@ -162,6 +165,12 @@ def build_supervision_agent(
         if Path(inputs.layout.backup_proxy_runtime).is_dir()
         else None
     )
+    export_spool_runtime = None
+    if inputs.export_spool_gid is not None:
+        provision_shared_export_spool(Path(inputs.layout.export_spool), gid=inputs.export_spool_gid)
+        export_spool_runtime = inputs.layout.export_spool
+    elif Path(inputs.layout.export_spool).is_dir():
+        export_spool_runtime = inputs.layout.export_spool
     effects = NativeEffects(
         storage,
         engine,
@@ -171,6 +180,8 @@ def build_supervision_agent(
         stops=registry,
         networks=networks,
         backup_proxy_runtime=backup_proxy_runtime,
+        export_spool_runtime=export_spool_runtime,
+        export_spool_gid=inputs.export_spool_gid,
     )
     return HostAgent(
         inventory,
