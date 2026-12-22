@@ -1,19 +1,25 @@
-"""Internal R2 fair-use ops alerts and combined GCP + Cloudflare gross budget checks.
+"""Internal R2 fair-use ops alerts, combined gross budget checks, and alert publication.
 
 Implements Decision 6.3 of STORAGE-001:
 - Per-operator R2 stored-volume alerts (`100 GB` soft / `500 GB` high) and rolling 30-UTC-day
   billable outbound transfer alerts (`250 GiB` soft / `1,000 GiB` high; `$0` R2 inbound reads
   excluded) plus `telemetry_stale` (> 1 hour emitter silence).
-- Combined account-level gross monthly budget evaluation combining gross GCP spend before credits
-  plus separately billed Cloudflare gross spend (Workers Paid + ceil-rounded R2 storage),
-  complementing GCP Cloud Billing sub-budgets that reserve non-GCP Cloudflare spend.
+- Combined account-level gross monthly budget evaluation comparing exact unrounded gross amounts
+  (GCP gross before credits + Cloudflare Workers Paid + ceil-rounded R2 storage) against both the
+  combined envelope and GCP sub-budget before rounding display percentages.
+- Periodic deduplicating publisher (`StorageBudgetAlertPublisher`) that emits notifications on
+  state transitions and writes the Admin diagnostic badge snapshot atomically.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
+import json
 import math
+import os
+from pathlib import Path
 from typing import Literal
 
 from app.modules.host_agent.infrastructure.blob_contracts import BlobProxyPolicy
@@ -94,6 +100,56 @@ class OperatorStorageAlertSummary:
     telemetry_stale: bool
 
 
+@dataclass(frozen=True)
+class OperatorStorageAlertRequest:
+    """Inputs for evaluating one operator's internal fair-use and telemetry alerts."""
+
+    operator_id: str
+    dedup_bytes: int
+    policy: BlobProxyPolicy
+    as_of_utc_date: str | None = None
+    now_ms: int | None = None
+    stale_threshold_seconds: int = 3600
+
+
+@dataclass(frozen=True)
+class StorageOpsAlert:
+    """Actionable internal ops alert for storage fair-use, telemetry, or cloud budget."""
+
+    scope: str
+    kind: str
+    severity: Literal["warning", "high"]
+    summary: str
+
+    @property
+    def dedup_key(self) -> tuple[str, str]:
+        return (self.scope, self.kind)
+
+
+@dataclass(frozen=True)
+class PeriodicStorageAlertInputs:
+    """Live host metrics and gross spend inputs for one periodic evaluation cycle."""
+
+    metrics_store: TransferMetricsStore
+    operator_dedup_bytes: Mapping[str, int]
+    policy: BlobProxyPolicy
+    envelope: CombinedBudgetEnvelope
+    gross_spend: CombinedGrossSpendInput
+    as_of_utc_date: str | None = None
+    now_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class StorageBudgetPublishResult:
+    """Output of one periodic storage + budget evaluation and publication cycle."""
+
+    budget: CombinedBudgetEvaluation
+    operator_summaries: tuple[OperatorStorageAlertSummary, ...]
+    active_alerts: tuple[StorageOpsAlert, ...]
+    new_alerts: tuple[StorageOpsAlert, ...]
+    recovered_keys: tuple[tuple[str, str], ...]
+
+
 def calculate_r2_storage_usd(
     total_stored_gb: Decimal,
     *,
@@ -109,10 +165,11 @@ def calculate_r2_storage_usd(
     )
 
 
-def _badge_for_percent(pct: Decimal) -> BudgetBadge:
-    if pct >= BUDGET_EXCEEDED_PERCENT:
+def _badge_for_amount(amount: Decimal, limit: Decimal) -> BudgetBadge:
+    """Compare exact unrounded amounts against 80% and 100% thresholds (no rounding drift)."""
+    if amount >= limit:
         return "exceeded_100"
-    if pct >= BUDGET_WARN_PERCENT:
+    if amount * BUDGET_EXCEEDED_PERCENT >= limit * BUDGET_WARN_PERCENT:
         return "warning_80"
     return "ok"
 
@@ -123,20 +180,15 @@ def evaluate_combined_gross_budget(
 ) -> CombinedBudgetEvaluation:
     """Evaluate gross GCP + Cloudflare spend against both combined and GCP sub-budgets."""
     r2_usd = (
-        spend.explicit_r2_storage_usd.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        spend.explicit_r2_storage_usd
         if spend.explicit_r2_storage_usd is not None
         else calculate_r2_storage_usd(
             spend.r2_total_stored_gb, unit_price_usd=spend.r2_unit_price_usd
         )
     )
-    cf_total = (spend.cloudflare_workers_usd + r2_usd + spend.r2_ops_overage_usd).quantize(
-        Decimal("0.01"), rounding=ROUND_HALF_UP
-    )
-    combined = (spend.gcp_gross_usd + cf_total).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    pct = ((combined / envelope.total_monthly_usd) * Decimal("100")).quantize(
-        Decimal("0.01"), rounding=ROUND_HALF_UP
-    )
-    gcp_pct = ((spend.gcp_gross_usd / envelope.gcp_sub_budget_usd) * Decimal("100")).quantize(
+    cf_total = spend.cloudflare_workers_usd + r2_usd + spend.r2_ops_overage_usd
+    combined = spend.gcp_gross_usd + cf_total
+    pct = ((combined / envelope.total_monthly_usd) * BUDGET_EXCEEDED_PERCENT).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP
     )
     return CombinedBudgetEvaluation(
@@ -144,25 +196,13 @@ def evaluate_combined_gross_budget(
         envelope_usd=envelope.total_monthly_usd,
         gcp_sub_budget_usd=envelope.gcp_sub_budget_usd,
         gcp_gross_usd=spend.gcp_gross_usd.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
-        r2_storage_usd=r2_usd,
-        cloudflare_total_usd=cf_total,
-        combined_total_usd=combined,
+        r2_storage_usd=r2_usd.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+        cloudflare_total_usd=cf_total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+        combined_total_usd=combined.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
         percent_of_envelope=pct,
-        badge=_badge_for_percent(pct),
-        gcp_sub_budget_badge=_badge_for_percent(gcp_pct),
+        badge=_badge_for_amount(combined, envelope.total_monthly_usd),
+        gcp_sub_budget_badge=_badge_for_amount(spend.gcp_gross_usd, envelope.gcp_sub_budget_usd),
     )
-
-
-@dataclass(frozen=True)
-class OperatorStorageAlertRequest:
-    """Inputs for evaluating one operator's internal fair-use and telemetry alerts."""
-
-    operator_id: str
-    dedup_bytes: int
-    policy: BlobProxyPolicy
-    as_of_utc_date: str | None = None
-    now_ms: int | None = None
-    stale_threshold_seconds: int = 3600
 
 
 def evaluate_operator_storage_alerts(
@@ -187,3 +227,141 @@ def evaluate_operator_storage_alerts(
         stale_emitters=stale,
         telemetry_stale=bool(stale),
     )
+
+
+def _alerts_from_operator_summary(summary: OperatorStorageAlertSummary) -> list[StorageOpsAlert]:
+    alerts: list[StorageOpsAlert] = []
+    op = summary.operator_id
+    if summary.fair_use.storage_alert == "high_500gb":
+        alerts.append(
+            StorageOpsAlert(op, "r2_storage_high_500gb", "high", "Operator R2 storage >= 500 GB.")
+        )
+    elif summary.fair_use.storage_alert == "soft_100gb":
+        alerts.append(
+            StorageOpsAlert(
+                op, "r2_storage_soft_100gb", "warning", "Operator R2 storage >= 100 GB."
+            )
+        )
+    if summary.fair_use.egress_30d_alert == "high_1000gib":
+        alerts.append(
+            StorageOpsAlert(
+                op, "egress_30d_high_1000gib", "high", "30d outbound egress >= 1000 GiB."
+            )
+        )
+    elif summary.fair_use.egress_30d_alert == "soft_250gib":
+        alerts.append(
+            StorageOpsAlert(
+                op, "egress_30d_soft_250gib", "warning", "30d outbound egress >= 250 GiB."
+            )
+        )
+    return alerts
+
+
+def _alerts_from_budget(budget: CombinedBudgetEvaluation) -> list[StorageOpsAlert]:
+    alerts: list[StorageOpsAlert] = []
+    if budget.badge == "exceeded_100":
+        alerts.append(
+            StorageOpsAlert(
+                "account",
+                f"budget_exceeded_{budget.envelope_name}",
+                "high",
+                f"Combined gross spend ${budget.combined_total_usd} reached ${budget.envelope_usd}.",
+            )
+        )
+    elif budget.badge == "warning_80":
+        alerts.append(
+            StorageOpsAlert(
+                "account",
+                f"budget_warning_{budget.envelope_name}",
+                "warning",
+                f"Combined gross spend ${budget.combined_total_usd} reached 80% of ${budget.envelope_usd}.",
+            )
+        )
+    return alerts
+
+
+def _write_badge_snapshot(path: Path, result: StorageBudgetPublishResult) -> None:
+    payload = {
+        "envelope": result.budget.envelope_name,
+        "badge": result.budget.badge,
+        "gcpSubBudgetBadge": result.budget.gcp_sub_budget_badge,
+        "combinedTotalUsd": str(result.budget.combined_total_usd),
+        "envelopeUsd": str(result.budget.envelope_usd),
+        "gcpGrossUsd": str(result.budget.gcp_gross_usd),
+        "cloudflareTotalUsd": str(result.budget.cloudflare_total_usd),
+        "activeAlerts": [
+            {"scope": a.scope, "kind": a.kind, "severity": a.severity, "summary": a.summary}
+            for a in result.active_alerts
+        ],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o644)
+    tmp.replace(path)
+
+
+class StorageBudgetAlertPublisher:
+    """Periodic deduplicating publisher for per-operator R2 alerts and Admin budget badges."""
+
+    def __init__(
+        self,
+        *,
+        notify: Callable[[StorageOpsAlert], None] | None = None,
+        badge_output_path: Path | None = None,
+    ):
+        self._notify = notify
+        self._badge_output_path = badge_output_path
+        self._active: dict[tuple[str, str], StorageOpsAlert] = {}
+
+    def evaluate_and_publish(
+        self, inputs: PeriodicStorageAlertInputs
+    ) -> StorageBudgetPublishResult:
+        """Evaluate live usage + gross spend, publish Admin badge snapshot, and notify new alerts."""
+        budget = evaluate_combined_gross_budget(inputs.envelope, inputs.gross_spend)
+        summaries: list[OperatorStorageAlertSummary] = []
+        found: list[StorageOpsAlert] = _alerts_from_budget(budget)
+
+        for op_id in sorted(inputs.operator_dedup_bytes):
+            summary = evaluate_operator_storage_alerts(
+                inputs.metrics_store,
+                OperatorStorageAlertRequest(
+                    operator_id=op_id,
+                    dedup_bytes=inputs.operator_dedup_bytes[op_id],
+                    policy=inputs.policy,
+                    as_of_utc_date=inputs.as_of_utc_date,
+                    now_ms=inputs.now_ms,
+                ),
+            )
+            summaries.append(summary)
+            found.extend(_alerts_from_operator_summary(summary))
+
+        stale = inputs.metrics_store.stale_emitters(now_ms=inputs.now_ms)
+        for emitter in stale:
+            found.append(
+                StorageOpsAlert(
+                    f"emitter:{emitter}",
+                    "telemetry_stale",
+                    "warning",
+                    f"Metrics emitter {emitter} heartbeat is stale (> 1 hour).",
+                )
+            )
+
+        current = {alert.dedup_key: alert for alert in found}
+        new_alerts = tuple(alert for key, alert in current.items() if key not in self._active)
+        recovered = tuple(key for key in self._active if key not in current)
+        self._active = current
+
+        result = StorageBudgetPublishResult(
+            budget=budget,
+            operator_summaries=tuple(summaries),
+            active_alerts=tuple(current.values()),
+            new_alerts=new_alerts,
+            recovered_keys=recovered,
+        )
+        if self._badge_output_path is not None:
+            _write_badge_snapshot(self._badge_output_path, result)
+        if self._notify is not None:
+            for alert in new_alerts:
+                self._notify(alert)
+        return result

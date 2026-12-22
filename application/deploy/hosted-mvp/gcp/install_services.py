@@ -340,10 +340,14 @@ def publish_units(config, identities, backup_proxy_identity):
         "tunnel": "tunnel",
         "egress": "egress",
         "backup_proxy": "backup-proxy",
+        "evidence_gc": "evidence-gc",
     }.items():
         Path(f"/etc/systemd/system/epm-{name}.service").write_text(
             installation_unit(component, layout)
         )
+    Path("/etc/systemd/system/epm-evidence-gc.timer").write_text(
+        service_unit("evidence_gc_timer", layout)
+    )
     runner = (
         layout.installation + "/bin/python -B -m app.modules.host_agent.infrastructure.supervisor"
     )
@@ -384,6 +388,8 @@ WantedBy=multi-user.target
         enabled_units.append("epm-host-guardian.service")
     if Path(layout.backup_proxy_secret).exists() and Path(layout.backup_proxy_config).exists():
         enabled_units.append("epm-backup-proxy.service")
+    if Path(layout.r2_cred_issuer_secret).exists() and Path(layout.r2_cred_issuer_config).exists():
+        enabled_units.append("epm-evidence-gc.timer")
     call("systemctl", "enable", *enabled_units)
     call("systemctl", "start", "epm-network-policy.service", "epm-ingress-projection.service")
     for name in enabled_units:

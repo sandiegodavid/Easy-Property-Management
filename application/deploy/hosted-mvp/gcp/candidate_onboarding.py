@@ -40,8 +40,6 @@ from app.modules.host_agent.application.capacity import (
 from app.modules.host_agent.application.dispatch import (
     HostAgentDenied,
     HostAgentUnavailable,
-    ResourceLimits,
-    TreeLimits,
 )
 from app.modules.host_agent.infrastructure.assignment_controller import Controller
 from app.modules.host_agent.infrastructure.assignment_workspace import (
@@ -61,6 +59,9 @@ from app.modules.hosted_admin.infrastructure.automation import (
     Qualification,
 )
 from app.modules.hosted_admin.infrastructure.capacity_store import (
+    R2_SQLITE_V1_PROFILE_REF,
+    bootstrap_r2_sqlite_v1_capacity_profile,
+    r2_sqlite_v1_tree_limits,
     record_capacity_snapshot,
     register_capacity_profile,
 )
@@ -86,7 +87,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 MIB = 1024 * 1024
 CENTRAL_UID = 65532
-PROFILE_REF = "gcp-amd64-candidate-onboarding-v1"
+PROFILE_REF = R2_SQLITE_V1_PROFILE_REF
 
 
 @dataclass(frozen=True)
@@ -185,11 +186,7 @@ def now_ms() -> int:
 
 def free_budget() -> OperatorBudget:
     return OperatorBudget(
-        trees=ResourceLimits(
-            workspace=TreeLimits(byte_ceiling=256 * MIB, inode_ceiling=8192),
-            control=TreeLimits(byte_ceiling=64 * MIB, inode_ceiling=4096),
-            scratch=TreeLimits(byte_ceiling=128 * MIB, inode_ceiling=4096),
-        ),
+        trees=r2_sqlite_v1_tree_limits(),
         memory_bytes=768 * MIB,
         cpu_millicores=500,
         pids=64,
@@ -316,6 +313,20 @@ def publish_snapshot(
     return prev_rev + 1
 
 
+def _register_profile_for_bootstrap(
+    db, config: CandidateOnboardingConfig, budget: OperatorBudget, clock
+) -> None:
+    prof = capacity_profile(profile_ref=config.profile_ref)
+    if prof.reference == R2_SQLITE_V1_PROFILE_REF:
+        bootstrap_r2_sqlite_v1_capacity_profile(db, profile=prof, created_at=clock(), budget=budget)
+        return
+    if not db.scalar(
+        text("SELECT 1 FROM capacity_profiles WHERE profile_ref=:ref AND profile_revision=:rev"),
+        {"ref": prof.reference, "rev": prof.revision},
+    ):
+        register_capacity_profile(db, prof, budget, created_at=clock())
+
+
 def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> int:
     config.auth_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     priv_path = config.auth_dir / "sender-private"
@@ -390,15 +401,7 @@ def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> i
                     )
 
         with immediate_transaction(engine) as db:
-            prof = capacity_profile(profile_ref=config.profile_ref)
-            if not db.scalar(
-                text(
-                    "SELECT 1 FROM capacity_profiles "
-                    "WHERE profile_ref=:ref AND profile_revision=:rev"
-                ),
-                {"ref": prof.reference, "rev": prof.revision},
-            ):
-                register_capacity_profile(db, prof, budget, created_at=clock())
+            _register_profile_for_bootstrap(db, config, budget, clock)
 
         rev = publish_snapshot(
             engine, data_path=config.data_root, profile_ref=config.profile_ref, clock=clock

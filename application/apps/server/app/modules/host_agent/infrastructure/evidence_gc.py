@@ -8,20 +8,25 @@ Implements Decision 5 of STORAGE-001:
   2. Under the fence, validates BOTH `recovery.sqlite.evidence_ref_publication_state` AND
      signed `control/evidence-refs.json` (signature, scope, generation equality,
      `reconciliation_required == 0`, age, and zero unfinalized pending/in-flight ops).
-  3. Under the fence, verifies the digest is absent from live SQLite, signed `evidence-refs.json`,
-     and every on-disk `prior-*` SQLite snapshot.
+  3. Under the fence, resolves the explicit active business DB and every on-disk `prior-*` DB
+     using the exact recovery layout rules (nested or flat `property-management.sqlite`), failing
+     closed on any missing, unreadable, or incomplete DB, and verifies the digest is absent from
+     live SQLite, signed `evidence-refs.json`, and every `prior-*` snapshot.
   4. Holds the exclusive deletion fence through `DeleteObject` completion, then releases it.
 """
 
 from __future__ import annotations
 
+import argparse
 from contextlib import closing
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import sqlite3
 import time
 from typing import Any, Protocol
 
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app.modules.host_agent.infrastructure.blob_contracts import (
@@ -32,10 +37,12 @@ from app.modules.host_agent.infrastructure.blob_contracts import (
     validate_canonical_uuid,
     validate_sha256_digest,
 )
+from app.modules.host_agent.infrastructure.blob_metrics import ReloadablePolicyLoader
 from app.modules.host_agent.infrastructure.blob_reservations import (
     BlobReservationStore,
     LeaseTarget,
 )
+from app.modules.host_agent.infrastructure.r2_cred_issuer import UnixR2CredIssuerClient
 from app.modules.workspace.infrastructure.r2_recovery import (
     EVIDENCE_REFS_FILENAME,
     EvidenceRefsVerificationError,
@@ -45,6 +52,7 @@ from app.modules.workspace.infrastructure.r2_recovery import (
 
 DEFAULT_GC_GRACE_SECONDS = 7 * 86400
 DEFAULT_MAX_INVENTORY_AGE_SECONDS = 48 * 3600
+REQUIRED_EVIDENCE_TABLES = frozenset({"file_records", "file_content_locations"})
 
 
 @dataclass(frozen=True)
@@ -106,6 +114,16 @@ class GcSweepReport:
     alerts: tuple[str, ...]
 
 
+class UnixGcCredentialAdapter:
+    """Adapts UnixR2CredIssuerClient to GcCredentialPort."""
+
+    def __init__(self, client: UnixR2CredIssuerClient):
+        self._client = client
+
+    def mint_gc_credentials(self, operator_id: str) -> R2ScopedCredentials:
+        return self._client.get_gc_credentials(operator_id)
+
+
 class S3GcStorageClient:
     """Boto3 S3/R2 client implementing paginated ListObjectsV2 and DeleteObject for GC."""
 
@@ -157,10 +175,41 @@ def _s3_client(creds: R2ScopedCredentials):
     )
 
 
-def _read_sqlite_digests(db_path: Path) -> set[str]:
-    """Read all referenced content_sha256 digests from a business SQLite DB read-only."""
-    if not db_path.is_file():
-        return set()
+def _resolve_contained_path(base_dir: Path, relative_ref: str) -> Path:
+    """Resolve a relative reference strictly inside base_dir without symlink escape."""
+    base_resolved = base_dir.resolve()
+    rel = Path(relative_ref)
+    if rel.is_absolute() or ".." in rel.parts:
+        raise EvidenceRefsVerificationError(f"Unsafe relative path reference: {relative_ref}")
+    candidate = base_resolved / rel
+    current = base_resolved
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            raise EvidenceRefsVerificationError(f"Symlink component forbidden: {current}")
+    resolved = candidate.resolve()
+    if resolved != base_resolved and base_resolved not in resolved.parents:
+        raise EvidenceRefsVerificationError(f"Path escapes base directory: {relative_ref}")
+    return resolved
+
+
+def _resolve_incarnation_db_path(incarnation_dir: Path) -> Path:
+    """Match hosted_recovery._business_db_path: nested database/ or flat layout."""
+    if not incarnation_dir.is_dir() or incarnation_dir.is_symlink():
+        raise EvidenceRefsVerificationError(f"Incarnation directory missing: {incarnation_dir}")
+    nested_dir = incarnation_dir / "database"
+    if nested_dir.is_symlink():
+        raise EvidenceRefsVerificationError(f"Incarnation database dir is symlink: {nested_dir}")
+    nested = nested_dir / "property-management.sqlite"
+    if nested.is_file() or nested_dir.is_dir():
+        return nested
+    return incarnation_dir / "property-management.sqlite"
+
+
+def _read_required_sqlite_digests(db_path: Path, *, label: str) -> set[str]:
+    """Read all referenced content_sha256 digests; fail closed if missing or incomplete."""
+    if db_path.is_symlink() or not db_path.is_file():
+        raise EvidenceRefsVerificationError(f"Required {label} business DB is missing: {db_path}")
     uri = f"file:{db_path.resolve()}?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
         tables = {
@@ -170,42 +219,42 @@ def _read_sqlite_digests(db_path: Path) -> set[str]:
                 "WHERE type='table' AND name IN ('file_records', 'file_content_locations')"
             ).fetchall()
         }
+        if tables != REQUIRED_EVIDENCE_TABLES:
+            raise EvidenceRefsVerificationError(
+                f"Required {label} business DB is missing evidence tables: {sorted(tables)}"
+            )
         digests: set[str] = set()
-        if "file_records" in tables:
-            for (sha,) in conn.execute("SELECT DISTINCT content_sha256 FROM main.file_records"):
-                if isinstance(sha, str) and sha:
-                    digests.add(sha)
-        if "file_content_locations" in tables:
-            for (obj_key,) in conn.execute(
-                "SELECT DISTINCT r2_object_key FROM main.file_content_locations "
-                "WHERE r2_object_key IS NOT NULL"
-            ):
-                if isinstance(obj_key, str) and "/" in obj_key:
-                    digests.add(obj_key.rsplit("/", 1)[-1])
+        for (sha,) in conn.execute("SELECT DISTINCT content_sha256 FROM main.file_records"):
+            if isinstance(sha, str) and sha:
+                digests.add(sha)
+        for (obj_key,) in conn.execute(
+            "SELECT DISTINCT r2_object_key FROM main.file_content_locations "
+            "WHERE r2_object_key IS NOT NULL"
+        ):
+            if isinstance(obj_key, str) and "/" in obj_key:
+                digests.add(obj_key.rsplit("/", 1)[-1])
         return digests
 
 
 def _collect_live_and_prior_digests(workspace_dir: Path, active_business_ref: str) -> set[str]:
-    """Collect digests from active live DB plus every on-disk prior-* incarnation DB."""
-    digests: set[str] = set()
-    candidates = [
-        workspace_dir / "database" / "property-management.sqlite",
-        workspace_dir / active_business_ref / "database" / "property-management.sqlite",
-        workspace_dir / "live" / "database" / "property-management.sqlite",
-    ]
-    seen_paths: set[Path] = set()
-    for path in candidates:
-        resolved = path.resolve() if path.exists() else path
-        if resolved in seen_paths or not path.is_file():
-            continue
-        seen_paths.add(resolved)
-        digests.update(_read_sqlite_digests(path))
-    if workspace_dir.is_dir():
-        for entry in sorted(workspace_dir.iterdir()):
-            if entry.is_dir() and entry.name.startswith("prior-"):
-                prior_db = entry / "database" / "property-management.sqlite"
-                if prior_db.is_file():
-                    digests.update(_read_sqlite_digests(prior_db))
+    """Fail-closed digest collection across explicit active incarnation and every prior-* DB."""
+    if not workspace_dir.is_dir() or workspace_dir.is_symlink():
+        raise EvidenceRefsVerificationError("Workspace directory is missing or symlinked.")
+    if active_business_ref in {"workspace", "."}:
+        active_dir = workspace_dir.resolve()
+    else:
+        active_dir = _resolve_contained_path(workspace_dir, active_business_ref)
+    active_db = _resolve_incarnation_db_path(active_dir)
+    digests = _read_required_sqlite_digests(active_db, label="active")
+
+    for entry in sorted(workspace_dir.iterdir()):
+        if entry.name.startswith("prior-"):
+            if entry.is_symlink() or not entry.is_dir():
+                raise EvidenceRefsVerificationError(
+                    f"Prior incarnation entry is invalid or symlinked: {entry.name}"
+                )
+            prior_db = _resolve_incarnation_db_path(entry)
+            digests.update(_read_required_sqlite_digests(prior_db, label=entry.name))
     return digests
 
 
@@ -249,6 +298,8 @@ def _validate_authoritative_inventory(
         meta = conn.execute("SELECT active_business_ref FROM recovery_meta WHERE id = 1").fetchone()
     if pub is None:
         raise EvidenceRefsVerificationError("evidence_ref_publication_state row is missing.")
+    if meta is None or not str(meta["active_business_ref"] or "").strip():
+        raise EvidenceRefsVerificationError("recovery_meta.active_business_ref is missing.")
     if (
         str(pub["deployment_id"]) != target.deployment_id
         or str(pub["operator_id"]) != target.operator_id
@@ -278,8 +329,7 @@ def _validate_authoritative_inventory(
         raise EvidenceRefsVerificationError(
             "GC blocked: unfinalized pending_capture or in_flight_restore entries present."
         )
-    active_ref = str(meta["active_business_ref"]) if meta is not None else "live"
-    return _extract_inventory_digests(payload), active_ref
+    return _extract_inventory_digests(payload), str(meta["active_business_ref"]).strip()
 
 
 def _extract_candidate_digest(key: str, prefix: str) -> str | None:
@@ -417,3 +467,135 @@ class EvidenceGcRunner:
             aborted_reason=None,
             alerts=(),
         )
+
+
+def _load_ed25519_public_key(path: Path) -> Ed25519PublicKey:
+    raw = path.read_bytes()
+    if raw.startswith(b"-----BEGIN"):
+        loaded = serialization.load_pem_public_key(raw)
+        if not isinstance(loaded, Ed25519PublicKey):
+            raise EvidenceRefsVerificationError("Recovery public key must be Ed25519.")
+        return loaded
+    return Ed25519PublicKey.from_public_bytes(raw)
+
+
+def _resolve_binding_ref(data_root: Path, ref: str, *, expected_tree: str) -> Path:
+    """Resolve a host-inventory resource_bindings ref (`<tree>:<id>`) inside data_root."""
+    parts = ref.split(":", 1)
+    if len(parts) != 2 or parts[0] != expected_tree or not parts[1] or "/" in parts[1]:
+        raise EvidenceRefsVerificationError(f"Invalid resource binding ref: {ref}")
+    return _resolve_contained_path(data_root, f"{parts[0]}/{parts[1]}")
+
+
+def discover_gc_targets_from_inventory(
+    inventory_db: Path,
+    *,
+    data_root: Path,
+    recovery_public_key: Ed25519PublicKey,
+) -> list[OperatorGcTarget]:
+    """Discover active operator GC targets from the migrated host-inventory database."""
+    if not inventory_db.is_file():
+        raise EvidenceRefsVerificationError("Host inventory database is missing.")
+    uri = f"file:{inventory_db.resolve()}?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+        conn.row_factory = sqlite3.Row
+        host_row = conn.execute("SELECT deployment_id FROM host_identity WHERE id = 1").fetchone()
+        if host_row is None:
+            raise EvidenceRefsVerificationError("host_identity row is missing in inventory.")
+        dep_id = validate_canonical_uuid(str(host_row["deployment_id"]), label="deployment_id")
+        rows = conn.execute(
+            "SELECT p.operator_id, p.workspace_id, b.workspace_relative_ref, b.access_relative_ref "
+            "FROM operator_principals p "
+            "JOIN resource_bindings b "
+            "  ON b.operator_id = p.operator_id AND b.workspace_id = p.workspace_id "
+            "WHERE p.retired_at IS NULL AND b.role = 'active' AND b.state != 'retired' "
+            "ORDER BY p.operator_id"
+        ).fetchall()
+    targets: list[OperatorGcTarget] = []
+    for row in rows:
+        ws_dir = _resolve_binding_ref(
+            data_root, str(row["workspace_relative_ref"]), expected_tree="workspace"
+        )
+        ctrl_dir = _resolve_binding_ref(
+            data_root, str(row["access_relative_ref"]), expected_tree="control"
+        )
+        targets.append(
+            OperatorGcTarget(
+                deployment_id=dep_id,
+                operator_id=str(row["operator_id"]),
+                workspace_id=str(row["workspace_id"]),
+                workspace_dir=ws_dir,
+                control_dir=ctrl_dir,
+                recovery_public_key=recovery_public_key,
+            )
+        )
+    return targets
+
+
+def build_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Host-side epm-evidence-gc fenced 7-day-grace orphan garbage collector."
+    )
+    parser.add_argument("--inventory", type=Path, required=True)
+    parser.add_argument("--cred-issuer-socket", type=Path, required=True)
+    parser.add_argument("--cred-issuer-uid", type=int, default=0)
+    parser.add_argument("--reservations-db", type=Path, required=True)
+    parser.add_argument("--policy-file", type=Path, default=None)
+    parser.add_argument("--data-root", type=Path, default=Path("/srv/epm/data"))
+    parser.add_argument("--recovery-public-key", type=Path, required=True)
+    parser.add_argument("--now-ms", type=int, default=None)
+    return parser
+
+
+def run_gc_cli(
+    argv: list[str] | None = None,
+    *,
+    cred_port: GcCredentialPort | None = None,
+    storage: GcStoragePort | None = None,
+) -> int:
+    """Execute one fenced GC sweep across all active operators in host-inventory."""
+    args = build_cli_parser().parse_args(argv)
+    pub_key = _load_ed25519_public_key(args.recovery_public_key)
+    loaded_policy = ReloadablePolicyLoader(args.policy_file).get()
+    gc_policy = GcPolicyConfig(grace_period_seconds=loaded_policy.orphan_grace_days * 86400)
+    resolved_cred_port = cred_port or UnixGcCredentialAdapter(
+        UnixR2CredIssuerClient(
+            args.cred_issuer_socket,
+            expected_issuer_uid=args.cred_issuer_uid,
+        )
+    )
+    runner = EvidenceGcRunner(
+        reservations=BlobReservationStore(args.reservations_db),
+        cred_port=resolved_cred_port,
+        storage=storage or S3GcStorageClient(),
+        policy=gc_policy,
+    )
+    targets = discover_gc_targets_from_inventory(
+        args.inventory,
+        data_root=args.data_root,
+        recovery_public_key=pub_key,
+    )
+    reports: list[dict[str, object]] = []
+    blocked = False
+    for target in targets:
+        report = runner.sweep_operator(target, now_ms=args.now_ms)
+        if report.aborted_reason is not None:
+            blocked = True
+        reports.append(
+            {
+                "operator_id": report.operator_id,
+                "scanned_objects": report.scanned_objects,
+                "deleted_count": len(report.deleted_digests),
+                "skipped_grace": report.skipped_grace,
+                "skipped_fenced": report.skipped_fenced,
+                "skipped_referenced": report.skipped_referenced,
+                "aborted_reason": report.aborted_reason,
+                "alerts": list(report.alerts),
+            }
+        )
+    print(json.dumps({"swept_operators": len(reports), "blocked": blocked, "reports": reports}))
+    return 1 if blocked else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_gc_cli())

@@ -46,8 +46,8 @@ class DisabledAccessMetadata(SemanticRequest):
 
     @model_validator(mode="after")
     def validate_quota_mode(self):
-        if self.quota_mode == "unmetered_fair_use" and self.usable_bytes is not None:
-            raise ValueError("unmetered_fair_use metadata must have usable_bytes = None.")
+        if self.usable_bytes is not None:
+            raise ValueError(f"{self.quota_mode} metadata must have usable_bytes = None.")
         return self
 
 

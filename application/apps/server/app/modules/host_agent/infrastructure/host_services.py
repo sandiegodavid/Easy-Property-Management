@@ -55,17 +55,20 @@ def service_unit(component, layout=None):
         "r2_cred_issuer",
         "blob_proxy",
         "evidence_gc",
+        "evidence_gc_timer",
     }:
         raise HostAgentDenied()
     python = layout.installation + "/bin/python"
     runner = python + " -B -m app.modules.host_agent.infrastructure.service_runtime"
     config = " --config " + layout.config
-    if component == "r2_cred_issuer":
-        return _r2_cred_issuer_unit(layout, python, runner, config)
-    if component == "blob_proxy":
-        return _blob_proxy_unit(layout, python, runner, config)
-    if component == "evidence_gc":
-        return _evidence_gc_unit(layout, python)
+    storage_renderers = {
+        "r2_cred_issuer": lambda: _r2_cred_issuer_unit(layout, python, runner, config),
+        "blob_proxy": lambda: _blob_proxy_unit(layout, python, runner, config),
+        "evidence_gc": lambda: _evidence_gc_unit(layout, python),
+        "evidence_gc_timer": _evidence_gc_timer_unit,
+    }
+    if component in storage_renderers:
+        return storage_renderers[component]()
     containment = (
         python
         + " -B -m app.modules.host_agent.infrastructure.supervisor --registry "
@@ -383,6 +386,9 @@ def _evidence_gc_unit(layout, python):
         + layout.blob_proxy_state
         + "/blob-reservations.sqlite --policy-file "
         + layout.blob_proxy_policy
+        + " --data-root "
+        + layout.data
+        + " --recovery-public-key /etc/epm/recovery-summary.pub"
     )
     return f"""[Unit]
 Description=EPM fenced R2 evidence orphan garbage collector
@@ -416,13 +422,28 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 ProcSubset=pid
 ProtectProc=invisible
 ReadWritePaths={layout.blob_proxy_state}
-ReadOnlyPaths={layout.backup_proxy_projection} {layout.r2_cred_issuer_runtime} {layout.blob_proxy_policy} {layout.data}/workspace {layout.data}/control
+ReadOnlyPaths={layout.backup_proxy_projection} {layout.r2_cred_issuer_runtime} {layout.blob_proxy_policy} {layout.data}/workspace {layout.data}/control /etc/epm/recovery-summary.pub
 InaccessiblePaths={layout.data}/scratch {layout.stops} -/run/docker.sock {path_parent(layout.r2_cred_issuer_secret)} {path_parent(layout.tunnel_secret)} {layout.gateway_runtime} {layout.tunnel_runtime} {layout.proxy_runtime} -/run/credentials/epm-r2-cred-issuer.service -/run/credentials/epm-tunnel.service
 LimitNOFILE=512
 TasksMax=32
 MemoryMax=256M
 CPUQuota=50%
 TimeoutStartSec=300
+"""
+
+
+def _evidence_gc_timer_unit():
+    return """[Unit]
+Description=Daily schedule for EPM fenced R2 evidence orphan garbage collector
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+Unit=epm-evidence-gc.service
+
+[Install]
+WantedBy=timers.target
 """
 
 

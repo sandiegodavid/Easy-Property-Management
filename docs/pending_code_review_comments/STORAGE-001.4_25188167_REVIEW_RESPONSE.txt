@@ -1,0 +1,90 @@
+STORAGE-001.4 | 25188167 — Review Response
+Date: 2026-12-21
+Source review: docs/pending_code_review_comments/STORAGE-001.4_25188167_REVIEW_COMMENTS.txt
+
+All 11 actionable findings (7 P1, 3 P2, 1 P3) have been addressed:
+
+1. [P1] A missing business DB can cause deletion of live evidence.
+   Changes:
+   - application/apps/server/app/modules/host_agent/infrastructure/evidence_gc.py (lines 176–260, 290–305):
+     Required explicit non-empty `recovery_meta.active_business_ref` (no silent fallback to `"live"`). Added `_resolve_contained_path()`, `_resolve_incarnation_db_path()` (matching `hosted_recovery._business_db_path()` for both nested `database/property-management.sqlite` and flat `property-management.sqlite` layouts), and `_read_required_sqlite_digests()` which fails closed with `EvidenceRefsVerificationError` on any missing, symlinked, unreadable, or incomplete (missing `file_records` or `file_content_locations`) active DB or `prior-*` DB.
+   - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_fenced_gc_races_fail_closed_db_layouts_and_cli`):
+     Verified flat-layout active DB blobs survive GC, incomplete `prior-2` DB aborts with 0 deletes, and missing active DB aborts with 0 deletes.
+
+2. [P1] The systemd GC command succeeds without running a sweep.
+   Changes:
+   - application/apps/server/app/modules/host_agent/infrastructure/evidence_gc.py (lines 110–118, 480–596):
+     Added `UnixGcCredentialAdapter`, `_resolve_binding_ref()` (`<tree>:<id>`), `discover_gc_targets_from_inventory()` (reading real `host_identity`, `operator_principals`, and `resource_bindings`), `build_cli_parser()`, `run_gc_cli()` (returning exit code `1` whenever any operator sweep is blocked), and `if __name__ == "__main__": raise SystemExit(run_gc_cli())`.
+   - application/apps/server/app/modules/host_agent/infrastructure/host_services.py (lines 48–75, 375–432)
+     and application/deploy/hosted-mvp/gcp/install_services.py (lines 335–385):
+     Updated `epm-evidence-gc.service` to pass `--data-root` and `--recovery-public-key`, added `service_unit("evidence_gc_timer")` (`epm-evidence-gc.timer`, `OnCalendar=daily`, `Persistent=true`), and wired both unit installation and timer enablement in `install_services.py`.
+   - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_fenced_gc_races_fail_closed_db_layouts_and_cli`):
+     Executed `run_gc_cli()` against a migrated `host-inventory` DB and fake storage, verifying exit code `0` + orphan deletion on healthy inventory and exit code `1` + 0 deletes when blocked.
+
+3. [P1] Erasure cannot resolve an operator from the deployed inventory.
+   Changes:
+   - application/apps/server/app/modules/host_agent/infrastructure/evidence_erasure.py (lines 225–285):
+     Replaced nonexistent `operator_assignments` query with `resolve_erasure_target_from_inventory()` joining the real migrated `host_identity`, `operator_principals`, and `resource_bindings` tables and decoding `<tree>:<id>` refs (`workspace:...`, `control:...`, `scratch:...`).
+   - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt`):
+     Exercised resolution against a real migrated `initialize_store(HostedStore.HOST_INVENTORY, ...)` database.
+
+4. [P1] Local deletion targets are independent of the verified operator.
+   Changes:
+   - application/apps/server/app/modules/host_agent/infrastructure/evidence_erasure.py (lines 170–222, 395–430):
+     Derived all three local trees (`workspace`, `control`, `scratch`) from the operator's `resource_bindings` row inside `ResolvedErasureTarget`, added full-chain symlink and `data_root` containment verification (`_resolve_contained_tree` + `_verify_host_trees_before_mutation`) plus principal UID/GID ownership verification, and enforced these checks BEFORE any remote R2 or local mutation.
+   - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt`):
+     Verified mismatched/escaping local trees raise `ErasureFailed` with 0 remote deletes and 0 local deletes.
+
+5. [P1] Erasure can report success without durable verification.
+   Changes:
+   - application/apps/server/app/modules/host_agent/infrastructure/evidence_erasure.py (lines 288–360, 385–396):
+     Made `record_receipt` mandatory in `EvidenceErasureRunner.__init__` and added `persist_erasure_verification()` which durably updates `host-inventory.operator_principals.cleanup_verified_at` (and retires `resource_bindings`) AND appends an immutable `erasure_verified` row in `admin.sqlite.admin_audit`.
+   - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt`):
+     Verified missing receipt callback is rejected, partial persistence failure raises (keeping completion pending), and retry succeeds idempotently and persists both `cleanup_verified_at` and `admin_audit`.
+
+6. [P1] Hosted onboarding continues to reserve the previous disk limits.
+   Changes:
+   - application/deploy/hosted-mvp/gcp/candidate_onboarding.py (lines 63–70, 89, 186–201, 316–330, 388–392):
+     Switched `PROFILE_REF` to `R2_SQLITE_V1_PROFILE_REF` (`"r2-sqlite-v1"`), updated `free_budget()` to use `r2_sqlite_v1_tree_limits()` (`1,024 MiB / 2,048` workspace, `64 MiB / 768` control, `1,280 MiB / 1,024` scratch), and wired `_register_profile_for_bootstrap()` to call `bootstrap_r2_sqlite_v1_capacity_profile(...)` (rejecting profile drift).
+   - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_r2_sqlite_v1_onboarding_sizing_actor_and_near_cap_restore`):
+     Verified `candidate_onboarding.PROFILE_REF` and `free_budget()` match exact `r2-sqlite-v1` ceilings.
+
+7. [P2] The GCP sizing actor imports a removed policy class.
+   Changes:
+   - application/deploy/hosted-mvp/gcp/free_sizing_actor.py (lines 25–39, 130–186, 380–545):
+     Replaced `AdmittedFreePolicy` and `FREE_V1_USABLE_BYTES` with `AdmittedWorkspacePolicy`, `UNMETERED_QUOTA_MODE`, `usable_bytes=None`, and local `DEFAULT_SIZING_TARGET_BYTES = 50_000_000`.
+   - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_r2_sqlite_v1_onboarding_sizing_actor_and_near_cap_restore`):
+     Verified `free_sizing_actor.py` imports cleanly with `AdmittedWorkspacePolicy`.
+
+8. [P2] Policy validation admits values that the access database rejects.
+   Changes:
+   - application/apps/server/app/modules/hosted_access/application/source_contracts.py (lines 47–51, 67–71)
+     and application/apps/server/app/modules/hosted_access/infrastructure/schema_store.py (lines 47–51):
+     Shared the `usable_bytes is None` rule across BOTH `unmetered_fair_use` and `unit_limited` modes in `AdmittedWorkspacePolicy`, `ApplyPolicy`, and `DisabledAccessMetadata`.
+   - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_policy_null_limit_across_both_modes_and_above_50mb_workspace`):
+     Verified both `unmetered_fair_use` and `unit_limited` reject positive `usable_bytes` before writing to SQLite.
+
+9. [P1] Storage and budget alerts have no production delivery path.
+   Changes:
+   - application/apps/server/app/modules/hosted_admin/infrastructure/storage_alerts.py (lines 110–145, 215–325)
+     and application/apps/server/app/modules/hosted_admin/infrastructure/h07_alerts.py (lines 1–12, 195–238):
+     Added `StorageBudgetAlertPublisher` (evaluating live operator storage/egress metrics + combined gross cloud spend, deduplicating active alerts, atomically writing the Admin badge JSON snapshot, and firing notifications on state transitions) and wired it into `H07AlertTracker.evaluate(...)`.
+   - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_exact_budget_thresholds_production_alert_delivery_and_gc_timer`):
+     Exercised threshold transitions, Admin badge JSON publication, and repeat-tick deduplication through `H07AlertTracker.evaluate(...)`.
+
+10. [P2] Display rounding triggers the budget badge early.
+    Changes:
+    - application/apps/server/app/modules/hosted_admin/infrastructure/storage_alerts.py (lines 155–186):
+      Replaced percentage-based badge comparison with exact unrounded `Decimal` amount comparison (`_badge_for_amount(amount, limit)`).
+    - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_exact_budget_thresholds_production_alert_delivery_and_gc_timer`):
+      Verified one cent below and exactly at 80% and 100% for both `$300` Growth and `$250` Pilot 0 envelopes (confirming `$299.99` of `$300.00` stays `"warning_80"` and `$300.00` triggers `"exceeded_100"`).
+
+11. [P3] Both required database indexes omit the quota contract revision.
+    Changes:
+    - docs/database/overview.md (lines 41, 44) and docs/database/schema-resources.md (lines 155–160, 177–184):
+      Updated Main Admin and Hosted Access entries to distinguish the `STORAGE-001.4` development baseline (`quota_mode`, nullable `usable_bytes`, `ck_policy_quota_mode`, `ck_access_quota_mode`) from the deployed Pilot 0 legacy `50,000,000`-byte contract.
+
+Validation Results:
+- ruff check & ruff format --check (all 11 modified Python files): All checks passed / already formatted
+- python scripts/check_module_complexity.py: Module findings {} (0 findings)
+- pytest apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py apps/server/app/modules/hosted_admin/tests/test_h04_schema_bootstrap.py apps/server/app/modules/hosted_access/tests/test_h04_source_usage_settings.py -q: 40 passed
