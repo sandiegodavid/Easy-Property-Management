@@ -23,6 +23,7 @@ import {
   useSourceNavigationState,
 } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
+import { formatUploadResponseError, validateUploadFile } from "../shared/upload-validation";
 import {
   workflows,
   dispatchWorkflow,
@@ -1045,7 +1046,7 @@ function CommandEditor({
           body.append("entity_type", scalar(saved.payload.entityType));
           body.append("entity_id", scalar(saved.payload.entityId));
           body.append("idempotency_key", key);
-          return api.POST("/api/files", {
+          const uploaded = await api.POST("/api/files", {
             body: {
               file: "",
               entity_type: scalar(saved.payload.entityType),
@@ -1056,10 +1057,11 @@ function CommandEditor({
             bodySerializer: () => body,
             headers,
           });
+          return enrichUploadError(uploaded);
         }
         body.append("expected_revision", scalar(saved.payload.expectedRevision));
         body.append("idempotency_key", key);
-        return api.POST("/api/condition-observations/{observation_id}/evidence", {
+        const attached = await api.POST("/api/condition-observations/{observation_id}/evidence", {
           params: { path: { observation_id: sourceId! } },
           body: {
             file: "",
@@ -1070,6 +1072,7 @@ function CommandEditor({
           bodySerializer: () => body,
           headers,
         });
+        return enrichUploadError(attached);
       }
       const response = await dispatchWorkflow(
         definition.formKey,
@@ -2530,9 +2533,30 @@ function CommandEditor({
   );
 }
 
+function enrichUploadError<T extends { error?: unknown; response: Response }>(result: T): T {
+  if (!result.error && result.response.ok) return result;
+  const status = result.response.status;
+  if (![413, 415, 422, 429, 503].includes(status)) return result;
+  const formatted = formatUploadResponseError(
+    status,
+    result.error,
+    result.response.headers.get("Retry-After"),
+  );
+  const existing = record(record(result.error).detail);
+  return {
+    ...result,
+    error: {
+      detail: {
+        ...existing,
+        message: formatted,
+      },
+    },
+  };
+}
+
 async function evidenceMetadata(file: File): Promise<Record<string, unknown>> {
-  if (file.size === 0 || file.size > 50 * 1024 * 1024)
-    throw new Error("Evidence must contain 1 byte to 50 MiB.");
+  const validationError = validateUploadFile(file);
+  if (validationError) throw new Error(validationError);
   const originalName = file.name.normalize("NFC").trim();
   if (
     !originalName ||

@@ -180,10 +180,25 @@ export function AdminWorkspace({
     }
   }, [onEnvironmentChange]);
 
+  const budgetSeqRef = useRef(0);
+
+  const loadStorageBudget = useCallback(() => {
+    const seq = ++budgetSeqRef.current;
+    return adminFetch<StorageBudgetResponse>("/api/admin/storage-budget").then(
+      (data) => {
+        if (seq === budgetSeqRef.current) setStorageBudget(data);
+      },
+      () => {
+        if (seq === budgetSeqRef.current) setStorageBudget(null);
+      },
+    );
+  }, []);
+
   const loadList = useCallback(
     async (pageCursor: string | null) => {
       setLoadingList(true);
       setListError("");
+      void loadStorageBudget();
       try {
         const params = new URLSearchParams({
           limit: "20",
@@ -200,36 +215,41 @@ export function AdminWorkspace({
         setLoadingList(false);
       }
     },
-    [accessFilter, search, setupFilter],
+    [accessFilter, loadStorageBudget, search, setupFilter],
   );
 
-  const loadDetail = useCallback(async (operatorId: string) => {
-    const owner = currentView.current;
-    if (owner.kind !== "detail" || owner.operatorId !== operatorId) return;
-    setDetailBusy(true);
-    setDetailError("");
-    try {
-      const data = await adminFetch<AdminDetailResponse>(`/api/admin/operators/${operatorId}`);
-      if (data.operator.operator_id !== operatorId) throw new Error("Unexpected operator");
-      if (owner === currentView.current) setDetail(data);
-    } catch (error) {
-      if (owner === currentView.current)
-        setDetailError(
-          error instanceof Error ? error.message : "Operator details are unavailable.",
-        );
-    } finally {
-      if (owner === currentView.current) setDetailBusy(false);
-    }
-  }, []);
+  const loadDetail = useCallback(
+    async (operatorId: string) => {
+      const owner = currentView.current;
+      if (owner.kind !== "detail" || owner.operatorId !== operatorId) return;
+      setDetailBusy(true);
+      setDetailError("");
+      void loadStorageBudget();
+      try {
+        const data = await adminFetch<AdminDetailResponse>(`/api/admin/operators/${operatorId}`);
+        if (data.operator.operator_id !== operatorId) throw new Error("Unexpected operator");
+        if (owner === currentView.current) setDetail(data);
+      } catch (error) {
+        if (owner === currentView.current)
+          setDetailError(
+            error instanceof Error ? error.message : "Operator details are unavailable.",
+          );
+      } finally {
+        if (owner === currentView.current) setDetailBusy(false);
+      }
+    },
+    [loadStorageBudget],
+  );
 
   useEffect(() => {
     let active = true;
+    const seq = ++budgetSeqRef.current;
     void adminFetch<StorageBudgetResponse>("/api/admin/storage-budget").then(
       (data) => {
-        if (active) setStorageBudget(data);
+        if (active && seq === budgetSeqRef.current) setStorageBudget(data);
       },
       () => {
-        if (active) setStorageBudget(null);
+        if (active && seq === budgetSeqRef.current) setStorageBudget(null);
       },
     );
     void adminFetch<AdminBootstrapResponse>("/api/admin/bootstrap").then(
@@ -261,6 +281,15 @@ export function AdminWorkspace({
   useEffect(() => {
     let active = true;
     if (view.kind === "list") {
+      const seq = ++budgetSeqRef.current;
+      void adminFetch<StorageBudgetResponse>("/api/admin/storage-budget").then(
+        (data) => {
+          if (active && seq === budgetSeqRef.current) setStorageBudget(data);
+        },
+        () => {
+          if (active && seq === budgetSeqRef.current) setStorageBudget(null);
+        },
+      );
       const params = new URLSearchParams({
         limit: "20",
         setup_state: setupFilter,
@@ -284,6 +313,15 @@ export function AdminWorkspace({
         },
       );
     } else if (view.kind === "detail") {
+      const seq = ++budgetSeqRef.current;
+      void adminFetch<StorageBudgetResponse>("/api/admin/storage-budget").then(
+        (data) => {
+          if (active && seq === budgetSeqRef.current) setStorageBudget(data);
+        },
+        () => {
+          if (active && seq === budgetSeqRef.current) setStorageBudget(null);
+        },
+      );
       void adminFetch<AdminDetailResponse>(`/api/admin/operators/${view.operatorId}`).then(
         (data) => {
           if (!active) return;
@@ -786,19 +824,20 @@ export function AdminWorkspace({
               <h3>Internal storage &amp; protection</h3>
               <p>
                 <strong>SQLite usage:</strong>{" "}
-                {op.usage.data
-                  ? `${formatMegabytes(op.usage.data.used_bytes)} (${formatTimestamp(op.usage.freshness?.as_of)})`
+                {op.usage.data && typeof op.usage.data.sqlite_bytes === "number"
+                  ? `${formatMegabytes(op.usage.data.sqlite_bytes)} (${formatTimestamp(op.usage.freshness?.as_of)})`
                   : "Unavailable"}
               </p>
-              {op.usage.data && typeof op.usage.data.r2_dedup_bytes === "number" && (
-                <p>
-                  <strong>R2 evidence (internal):</strong>{" "}
-                  {formatMegabytes(op.usage.data.r2_dedup_bytes)}
-                  {typeof op.usage.data.r2_object_count === "number"
-                    ? ` (${op.usage.data.r2_object_count} objects)`
-                    : ""}
-                </p>
-              )}
+              <p>
+                <strong>R2 evidence (internal):</strong>{" "}
+                {op.usage.data && typeof op.usage.data.r2_dedup_bytes === "number"
+                  ? `${formatMegabytes(op.usage.data.r2_dedup_bytes)}${
+                      typeof op.usage.data.r2_object_count === "number"
+                        ? ` (${op.usage.data.r2_object_count} objects)`
+                        : ""
+                    }`
+                  : "Unavailable"}
+              </p>
               {(() => {
                 const opAlerts = (storageBudget?.activeAlerts ?? []).filter(
                   (a) => a.scope === op.operator_id,
@@ -1420,15 +1459,22 @@ export function AdminWorkspace({
                   <td>
                     {item.usage.data ? (
                       <>
-                        <span>SQLite {formatMegabytes(item.usage.data.used_bytes)}</span>
-                        {typeof item.usage.data.r2_dedup_bytes === "number" && (
-                          <div className="muted">
-                            R2 {formatMegabytes(item.usage.data.r2_dedup_bytes)}
-                            {typeof item.usage.data.r2_object_count === "number"
-                              ? ` · ${item.usage.data.r2_object_count} obj`
-                              : ""}
-                          </div>
-                        )}
+                        <span>
+                          SQLite{" "}
+                          {typeof item.usage.data.sqlite_bytes === "number"
+                            ? formatMegabytes(item.usage.data.sqlite_bytes)
+                            : "Unavailable"}
+                        </span>
+                        <div className="muted">
+                          R2{" "}
+                          {typeof item.usage.data.r2_dedup_bytes === "number"
+                            ? `${formatMegabytes(item.usage.data.r2_dedup_bytes)}${
+                                typeof item.usage.data.r2_object_count === "number"
+                                  ? ` · ${item.usage.data.r2_object_count} obj`
+                                  : ""
+                              }`
+                            : "Unavailable"}
+                        </div>
                         {(storageBudget?.activeAlerts ?? [])
                           .filter((a) => a.scope === item.operator_id)
                           .map((a) => (

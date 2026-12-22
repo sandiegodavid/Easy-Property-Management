@@ -50,6 +50,7 @@ export interface OperatorSummary {
     quota_mode?: "unmetered_fair_use" | "unit_limited";
     usable_bytes?: number | null;
     used_bytes: number;
+    sqlite_bytes?: number | null;
     r2_dedup_bytes?: number | null;
     r2_object_count?: number | null;
   }>;

@@ -20,6 +20,8 @@ class LogicalUsageMeasurement:
     committed_db_bytes: int
     retained_file_bytes: int
     business_revision: str
+    r2_dedup_bytes: int = 0
+    r2_object_count: int = 0
 
     @property
     def used_bytes(self) -> int:
@@ -37,6 +39,8 @@ class UsageSnapshot:
     measurement_version: str
     revision: int
     quota_mode: str = "unmetered_fair_use"
+    r2_dedup_bytes: int | None = None
+    r2_object_count: int | None = None
 
     @property
     def used_bytes(self) -> int:
@@ -60,8 +64,41 @@ class UsageReservation:
     state: str
 
 
+def _measure_r2_usage_on_connection(connection) -> tuple[int, int]:
+    row = connection.execute(
+        text(
+            "SELECT COALESCE(SUM(blob_bytes), 0), COUNT(*) FROM ("
+            "  SELECT fr.content_sha256, MAX(fr.size_bytes) AS blob_bytes "
+            "  FROM main.file_records fr "
+            "  JOIN main.file_content_locations fcl ON fcl.file_id = fr.id "
+            "  WHERE fcl.storage_provider = 'r2' "
+            "  GROUP BY fr.content_sha256"
+            ")"
+        )
+    ).one()
+    return int(row[0]), int(row[1])
+
+
+def measure_r2_usage(business_engine: Engine) -> tuple[int | None, int | None]:
+    """Measure deduplicated R2 evidence bytes and distinct object count from business SQLite."""
+    try:
+        with business_engine.connect() as connection:
+            tables = {
+                row[0]
+                for row in connection.exec_driver_sql(
+                    "SELECT name FROM main.sqlite_master WHERE type = 'table' "
+                    "AND name IN ('file_records', 'file_content_locations')"
+                ).all()
+            }
+            if tables != {"file_records", "file_content_locations"}:
+                return 0, 0
+            return _measure_r2_usage_on_connection(connection)
+    except Exception:
+        return None, None
+
+
 def measure_logical_usage(business_engine: Engine) -> LogicalUsageMeasurement:
-    """Measure live committed SQLite pages plus deduplicated retained local file bytes (D6)."""
+    """Measure live committed SQLite pages plus deduplicated retained local and R2 file bytes."""
     with business_engine.connect() as connection:
         page_count = int(connection.exec_driver_sql("PRAGMA main.page_count").scalar_one())
         freelist_count = int(connection.exec_driver_sql("PRAGMA main.freelist_count").scalar_one())
@@ -91,13 +128,18 @@ def measure_logical_usage(business_engine: Engine) -> LogicalUsageMeasurement:
                     )
                 ).scalar_one()
             )
+            r2_dedup_bytes, r2_object_count = _measure_r2_usage_on_connection(connection)
         else:
             retained_file_bytes = 0
+            r2_dedup_bytes = 0
+            r2_object_count = 0
 
     return LogicalUsageMeasurement(
         committed_db_bytes=committed_db_bytes,
         retained_file_bytes=retained_file_bytes,
         business_revision=f"sqlite:{data_version}:{page_count}:{freelist_count}",
+        r2_dedup_bytes=r2_dedup_bytes,
+        r2_object_count=r2_object_count,
     )
 
 
@@ -142,6 +184,7 @@ class UsageAccountingStore:
                     )
                 ).scalar_one()
             )
+            r2_dedup_bytes, r2_object_count = measure_r2_usage(self.business_engine)
             return UsageSnapshot(
                 usable_bytes=meta["usable_bytes"],
                 quota_mode=meta["quota_mode"],
@@ -152,6 +195,8 @@ class UsageAccountingStore:
                 business_revision=state["business_revision"],
                 measurement_version=state["measurement_version"],
                 revision=state["revision"],
+                r2_dedup_bytes=r2_dedup_bytes,
+                r2_object_count=r2_object_count,
             )
 
     def refresh_usage_state(self, *, business_revision: str | None = None) -> UsageSnapshot:
@@ -233,6 +278,8 @@ class UsageAccountingStore:
                 business_revision=rev_label,
                 measurement_version=self.measurement_version,
                 revision=next_rev,
+                r2_dedup_bytes=measured.r2_dedup_bytes,
+                r2_object_count=measured.r2_object_count,
             )
 
     def reserve(
@@ -415,6 +462,8 @@ class UsageAccountingStore:
                 business_revision=rev_label,
                 measurement_version=self.measurement_version,
                 revision=next_rev,
+                r2_dedup_bytes=measured.r2_dedup_bytes,
+                r2_object_count=measured.r2_object_count,
             )
 
     def release(self, reservation_id: str) -> None:

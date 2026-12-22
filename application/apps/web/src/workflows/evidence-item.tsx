@@ -26,8 +26,15 @@ export function EvidenceItem({
   integrityState?: string;
   children: ReactNode;
 }) {
+  const normalizedState = state?.trim().toLowerCase();
   const effectiveState =
-    state ?? (integrityState === "verification_pending" ? "verification_pending" : undefined);
+    normalizedState === "missing" ||
+    normalizedState === "quarantined" ||
+    normalizedState === "temporarily_unavailable"
+      ? normalizedState
+      : integrityState === "verification_pending"
+        ? "verification_pending"
+        : state;
   return (
     <div className="evidence-item">
       <div className="evidence-item-heading">

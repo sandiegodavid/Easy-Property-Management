@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { HostedRecovery } from "./hosted-recovery";
-import { checkHostedResponse, managedHostedMode } from "./hosted-session-state";
+import { checkHostedResponse, hostedCsrfToken, managedHostedMode } from "./hosted-session-state";
 
 type SectionFreshness = {
   state?: string;
@@ -17,9 +17,21 @@ type UsageData = {
 };
 
 type EvidenceIntegritySummary = {
+  totalCount?: number;
+  verifiedCount?: number;
   verificationPendingCount: number;
   missingCount: number;
   quarantinedCount: number;
+  canRetryVerification?: boolean;
+};
+
+type VerifyEvidenceResponse = {
+  processedCount: number;
+  verifiedInRunCount: number;
+  deferredCount: number;
+  retryAfterSeconds?: number | null;
+  complete: boolean;
+  evidenceIntegrity?: EvidenceIntegritySummary | null;
 };
 
 type ProtectionData = {
@@ -189,6 +201,8 @@ export function HostedSettings() {
   const hosted = managedHostedMode();
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [refreshing, setRefreshing] = useState(false);
+  const [verifyingEvidence, setVerifyingEvidence] = useState(false);
+  const [verifyStatus, setVerifyStatus] = useState<string>("");
 
   useEffect(() => {
     if (!hosted) return;
@@ -229,6 +243,61 @@ export function HostedSettings() {
       });
     } finally {
       setRefreshing(false);
+    }
+  }, []);
+
+  const retryEvidenceVerification = useCallback(async () => {
+    setVerifyingEvidence(true);
+    setVerifyStatus("");
+    try {
+      const headers: Record<string, string> = { Accept: "application/json" };
+      const csrf = hostedCsrfToken();
+      if (csrf) headers["X-EPM-CSRF"] = csrf;
+      const response = await fetch("/api/hosted/settings/verify-evidence", {
+        method: "POST",
+        credentials: "same-origin",
+        headers,
+      });
+      await checkHostedResponse(response);
+      if (!response.ok) {
+        throw new Error("Restored evidence verification could not be started right now.");
+      }
+      const outcome = (await response.json()) as VerifyEvidenceResponse;
+      if (outcome.evidenceIntegrity) {
+        setState((prev) =>
+          prev.status === "ready"
+            ? {
+                status: "ready",
+                payload: { ...prev.payload, evidenceIntegrity: outcome.evidenceIntegrity },
+              }
+            : prev,
+        );
+      }
+      if (outcome.deferredCount > 0) {
+        const waitHint =
+          typeof outcome.retryAfterSeconds === "number" && outcome.retryAfterSeconds > 0
+            ? ` Retry in ${outcome.retryAfterSeconds}s.`
+            : " Retry when storage is available.";
+        setVerifyStatus(
+          `Verified ${outcome.verifiedInRunCount} of ${outcome.processedCount + outcome.deferredCount} pending file(s); ${outcome.deferredCount} deferred.${waitHint}`,
+        );
+      } else if (outcome.complete) {
+        setVerifyStatus(
+          `Verification complete (${outcome.verifiedInRunCount} file(s) verified in this pass).`,
+        );
+      } else {
+        setVerifyStatus(
+          `Verified ${outcome.verifiedInRunCount} file(s) in this batch; more pending files remain.`,
+        );
+      }
+    } catch (error) {
+      setVerifyStatus(
+        error instanceof Error
+          ? error.message
+          : "Restored evidence verification could not be completed.",
+      );
+    } finally {
+      setVerifyingEvidence(false);
     }
   }, []);
 
@@ -280,9 +349,32 @@ export function HostedSettings() {
                     <dt>Restored evidence status</dt>
                     <dd data-testid="hosted-evidence-integrity-summary">
                       {state.payload.evidenceIntegrity.verificationPendingCount > 0 && (
-                        <p role="status">
-                          {state.payload.evidenceIntegrity.verificationPendingCount} file(s) pending
-                          full integrity verification after restore.
+                        <div>
+                          <p role="status">
+                            {state.payload.evidenceIntegrity.verificationPendingCount} file(s)
+                            pending full integrity verification after restore
+                            {typeof state.payload.evidenceIntegrity.verifiedCount === "number" &&
+                            typeof state.payload.evidenceIntegrity.totalCount === "number"
+                              ? ` (${state.payload.evidenceIntegrity.verifiedCount} of ${state.payload.evidenceIntegrity.totalCount} verified)`
+                              : ""}
+                            .
+                          </p>
+                          {state.payload.evidenceIntegrity.canRetryVerification !== false && (
+                            <button
+                              type="button"
+                              disabled={verifyingEvidence}
+                              onClick={() => void retryEvidenceVerification()}
+                            >
+                              {verifyingEvidence
+                                ? "Verifying restored evidence…"
+                                : "Verify pending evidence"}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {verifyStatus && (
+                        <p role="status" data-testid="hosted-evidence-verify-status">
+                          {verifyStatus}
                         </p>
                       )}
                       {state.payload.evidenceIntegrity.missingCount > 0 && (

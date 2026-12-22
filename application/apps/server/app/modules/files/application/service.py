@@ -683,6 +683,29 @@ class FileService:
             return store.download_snapshot(item)
         return store.path_for(item)
 
+    def supports_content_range(self, item: StoredFile) -> bool:
+        store = self.content_stores.get(item.storage_provider)
+        return store is not None and callable(getattr(store, "read_range", None))
+
+    def read_content_range(self, item: StoredFile, *, start: int, end: int):
+        if item.storage_state != "available":
+            raise FileError(
+                "Only available file content can be retrieved.", "file_content_unavailable"
+            )
+        store = self.content_stores.get(item.storage_provider)
+        if store is None:
+            raise FileError(
+                "The configured content store cannot retrieve this file.",
+                "file_provider_unavailable",
+            )
+        read_range = getattr(store, "read_range", None)
+        if not callable(read_range):
+            raise FileError(
+                "Range streaming is not supported for this content store.",
+                "file_provider_unavailable",
+            )
+        return read_range(item, start=start, end=end)
+
     def _new_link(self, entity_type: str, entity_id: str, purpose: str) -> FileLink:
         entity_type, entity_id, purpose = _link_fields(entity_type, entity_id, purpose)
         return FileLink(str(uuid4()), entity_type, entity_id, purpose, _now())

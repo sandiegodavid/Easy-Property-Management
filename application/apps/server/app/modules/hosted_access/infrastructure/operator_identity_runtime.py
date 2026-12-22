@@ -42,6 +42,7 @@ from app.modules.hosted_access.api.operator_security import (
 )
 from app.modules.hosted_access.api.operator_settings import (
     SETTINGS_ROUTE,
+    VERIFY_EVIDENCE_ROUTE,
     OperatorSettingsInputs,
     operator_settings_router,
 )
@@ -123,6 +124,8 @@ class OperatorIdentityInputs:
     recovery_mode: bool = False
     background_scheduler: WorkspaceBackupScheduler | None = None
     nightly_assessment_reader: Callable[[], NightlyAssessmentAttempt | None] | None = None
+    evidence_integrity_reader: Callable[[], dict[str, int] | None] | None = None
+    evidence_verifier: Callable[[], dict[str, object]] | None = None
 
 
 def build_nightly_late_fee_callback(
@@ -218,7 +221,7 @@ class DestinationHTTP:
                 {"state": "rejected"}, status_code=403, headers=API_SECURITY_HEADERS
             )(scope, receive, send)
         elif scope["type"] == "http" and (
-            scope["path"] in AUTH_PATHS | SECURITY_ROUTES | {SETTINGS_ROUTE}
+            scope["path"] in AUTH_PATHS | SECURITY_ROUTES | {SETTINGS_ROUTE, VERIFY_EVIDENCE_ROUTE}
             or scope["path"].startswith(RECOVERY_ROUTE_PREFIX)
         ):
             await self.destination(scope, receive, send)
@@ -394,7 +397,13 @@ def compose_operator_identity(
             origin=source_origin,
         )
     )
-    _register_operator_tools(auth, inputs, sessions, source_origin, lifecycle)
+    _register_operator_tools(
+        auth,
+        inputs,
+        sessions,
+        lifecycle,
+        evidence_hooks=_evidence_hooks(inputs, app, database, lock),
+    )
     app.add_middleware(
         DestinationHTTP,
         destination=auth,
@@ -668,6 +677,9 @@ def _source_inspector(inputs, current_binding):
             binding=binding,
             effective_enabled=meta["effective_access"] == "enabled",
             usage_bytes=usage.used_bytes,
+            sqlite_bytes=usage.committed_db_bytes,
+            r2_dedup_bytes=usage.r2_dedup_bytes,
+            r2_object_count=usage.r2_object_count,
             usable_bytes=usage.usable_bytes,
             source_revision=max(meta["revision"], usage.revision),
             observed_at=inputs.clock(),
@@ -676,8 +688,114 @@ def _source_inspector(inputs, current_binding):
     return inspect_source
 
 
-def _register_operator_tools(auth, inputs, sessions, source_origin, lifecycle):
+def _read_evidence_integrity(database: Path) -> dict[str, int] | None:
+    if not database.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        has_table = conn.execute(
+            "SELECT 1 FROM main.sqlite_master WHERE type = 'table' "
+            "AND name = 'file_content_locations'"
+        ).fetchone()
+        if not has_table:
+            return None
+        row = conn.execute(
+            "SELECT "
+            "  COUNT(*) AS total_count, "
+            "  COALESCE(SUM(CASE WHEN storage_state = 'available' "
+            "    AND integrity_check_state = 'verified' THEN 1 ELSE 0 END), 0), "
+            "  COALESCE(SUM(CASE WHEN storage_state = 'available' "
+            "    AND integrity_check_state = 'verification_pending' THEN 1 ELSE 0 END), 0), "
+            "  COALESCE(SUM(CASE WHEN storage_state = 'missing' THEN 1 ELSE 0 END), 0), "
+            "  COALESCE(SUM(CASE WHEN storage_state = 'quarantined' THEN 1 ELSE 0 END), 0) "
+            "FROM main.file_content_locations"
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "totalCount": int(row[0]),
+            "verifiedCount": int(row[1]),
+            "verificationPendingCount": int(row[2]),
+            "missingCount": int(row[3]),
+            "quarantinedCount": int(row[4]),
+        }
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def _pending_file_ids(database: Path, *, limit: int = 25) -> list[str]:
+    conn = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT file_id FROM main.file_content_locations "
+            "WHERE storage_state = 'available' "
+            "AND integrity_check_state = 'verification_pending' "
+            "ORDER BY file_id LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [str(r[0]) for r in rows]
+    finally:
+        conn.close()
+
+
+def _build_evidence_verifier(app, database: Path, lock) -> Callable[[], dict[str, object]] | None:
+    verifier = getattr(app.state, "file_verification_service", None)
+    if verifier is None:
+        return None
+
+    def _run() -> dict[str, object]:
+        from app.modules.files.application.errors import FileError
+
+        pending_ids = _pending_file_ids(database)
+        processed = 0
+        verified = 0
+        deferred = 0
+        retry_after: int | None = None
+        for file_id in pending_ids:
+            try:
+                with lock.hold("verify_pending_evidence"):
+                    outcome = verifier.verify(file_id)
+                processed += 1
+                states = outcome.get("states", {}) if isinstance(outcome, dict) else {}
+                verified += int(states.get("available", 0))
+            except FileError as error:
+                if error.code in {"file_provider_unavailable", "file_rate_limited"}:
+                    deferred = len(pending_ids) - processed
+                    retry_after = getattr(error, "retry_after_seconds", None)
+                    break
+                raise
+        remaining = _pending_file_ids(database, limit=1)
+        return {
+            "processedCount": processed,
+            "verifiedInRunCount": verified,
+            "deferredCount": deferred,
+            "retryAfterSeconds": retry_after,
+            "complete": len(remaining) == 0,
+        }
+
+    return _run
+
+
+def _evidence_hooks(inputs, app, database, lock):
+    integrity_reader = inputs.evidence_integrity_reader
+    if integrity_reader is None and database is not None:
+        db_path = Path(database)
+        integrity_reader = lambda: _read_evidence_integrity(db_path)  # noqa: E731
+    evidence_verifier = inputs.evidence_verifier
+    if evidence_verifier is None and app is not None and database is not None and lock is not None:
+        evidence_verifier = _build_evidence_verifier(app, Path(database), lock)
+    return integrity_reader, evidence_verifier
+
+
+def _register_operator_tools(auth, inputs, sessions, lifecycle, *, evidence_hooks=(None, None)):
+    source_origin = TypeAdapter(HttpsOrigin).validate_python(inputs.source_origin)
     if inputs.usage_reader is not None and inputs.support_contact is not None:
+        integrity_reader, evidence_verifier = evidence_hooks
         auth.include_router(
             operator_settings_router(
                 sessions,
@@ -687,6 +805,8 @@ def _register_operator_tools(auth, inputs, sessions, source_origin, lifecycle):
                     support_contact=inputs.support_contact,
                     protection_reader=inputs.protection_reader,
                     maintenance_reader=inputs.maintenance_reader,
+                    evidence_integrity_reader=integrity_reader,
+                    evidence_verifier=evidence_verifier,
                 ),
                 central=inputs.central,
             )

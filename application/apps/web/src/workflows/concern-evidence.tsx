@@ -68,6 +68,7 @@ export function ConcernFiles({ id }: { id: string }) {
           key={file.id}
           name={file.originalName}
           state={file.storageState === "available" ? undefined : file.storageState}
+          integrityState={file.integrityCheckState}
         >
           <span>Attached {formatHomeTime(file.createdAt)}</span>
           <Link to={`/money?file=${file.fileId}`}>View file details</Link>

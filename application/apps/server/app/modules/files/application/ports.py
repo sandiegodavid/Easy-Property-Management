@@ -79,6 +79,7 @@ class FileLinkWithFile:
     content_sha256: str
     storage_state: str
     verified_at: str
+    integrity_check_state: str = "verified"
 
 
 class FileLinkReader(Protocol):

@@ -159,8 +159,9 @@ class EvidenceResponse(Contract):
     mediaType: str
     sizeBytes: int
     contentSha256: str
-    storageProvider: Literal["local"]
+    storageProvider: Literal["local", "r2"]
     storageState: Literal["available", "missing", "quarantined"]
+    integrityCheckState: Literal["verified", "verification_pending"] = "verified"
     available: bool
     verifiedAt: AwareDatetime
     createdAt: AwareDatetime

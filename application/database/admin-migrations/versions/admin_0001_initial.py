@@ -541,6 +541,9 @@ def _operations():
         f("effective_enabled", "BOOLEAN", nullable=True),
         f("usage_bytes", "COUNT", nullable=True),
         f("usable_bytes", "POSITIVE", nullable=True),
+        f("sqlite_bytes", "COUNT", nullable=True),
+        f("r2_dedup_bytes", "COUNT", nullable=True),
+        f("r2_object_count", "COUNT", nullable=True),
         f("source_revision", "REV", nullable=True),
         f("observed_at", "TIME", nullable=True),
         f("checked_at", "TIME"),
@@ -556,6 +559,7 @@ def _operations():
                 "checked_at>=observed_at) OR "
                 "(freshness_state IN ('unknown','unavailable') AND effective_enabled IS NULL AND "
                 "usage_bytes IS NULL AND usable_bytes IS NULL AND "
+                "sqlite_bytes IS NULL AND r2_dedup_bytes IS NULL AND r2_object_count IS NULL AND "
                 "source_revision IS NULL AND observed_at IS NULL)"
             ),
             name="ck_source_obs_freshness",

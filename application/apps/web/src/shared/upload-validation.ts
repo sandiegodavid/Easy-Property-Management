@@ -53,6 +53,9 @@ export function categoryLimitForFile(file: Pick<File, "name" | "type">): {
 } {
   const ext = fileExtension(file.name);
   const mime = (file.type || "").toLowerCase();
+  if (mime.startsWith("audio/")) {
+    return { category: "audio", maxBytes: MAX_AUDIO_BYTES, label: "50 MB" };
+  }
   if (mime.startsWith("video/") || VIDEO_EXTENSIONS.has(ext)) {
     return { category: "video", maxBytes: MAX_VIDEO_BYTES, label: "100 MB" };
   }
@@ -62,9 +65,6 @@ export function categoryLimitForFile(file: Pick<File, "name" | "type">): {
     EMAIL_EXTENSIONS.has(ext)
   ) {
     return { category: "email", maxBytes: MAX_EMAIL_BYTES, label: "25 MB" };
-  }
-  if (mime.startsWith("audio/")) {
-    return { category: "audio", maxBytes: MAX_AUDIO_BYTES, label: "50 MB" };
   }
   if (mime.startsWith("image/")) {
     return { category: "image", maxBytes: MAX_IMAGE_BYTES, label: "50 MB" };

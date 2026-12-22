@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
-import { useWorkspace } from "../app/workspace-gate";
+import { useOptionalWorkspace, useWorkspace } from "../app/workspace-gate";
 import { checkHostedResponse } from "../app/hosted-session-state";
 import { previewCache } from "../shared/preview-cache";
 import { formatUploadResponseError, validateUploadFile } from "../shared/upload-validation";
@@ -14,18 +14,24 @@ const playableAudio = /^audio\/(mpeg|mp4|aac|wav|ogg|webm)$/i;
 const playableVideo = /^video\/(mp4|quicktime|webm)$/i;
 
 export function InspectionPhoto({ file, print = false }: { file: FileRecord; print?: boolean }) {
+  const workspace = useOptionalWorkspace();
+  const cache = workspace?.scope.previews ?? previewCache;
   const [shown, setShown] = useState(print);
-  const [fetchedUrl, setFetchedUrl] = useState("");
-  const [errorMessage, setErrorMessage] = useState("");
+  const [fetched, setFetched] = useState<{ fileId: string; url: string } | null>(null);
+  const [failed, setFailed] = useState<{ fileId: string; message: string } | null>(null);
   const [attemptCount, setAttemptCount] = useState(0);
   const isImage = previewable.test(file.mediaType);
   const isAudio = playableAudio.test(file.mediaType);
   const isVideo = playableVideo.test(file.mediaType);
-  const cachedUrl = shown && file.available && isImage ? (previewCache.get(file.id) ?? "") : "";
+  const errorMessage = failed && failed.fileId === file.id ? failed.message : "";
+  const fetchedUrl = fetched && fetched.fileId === file.id ? fetched.url : "";
+  const cachedUrl = shown && file.available && isImage ? (cache.get(file.id) ?? "") : "";
   const url = cachedUrl || fetchedUrl;
 
   useEffect(() => {
-    if (!shown || !file.available || !isImage || cachedUrl) return;
+    if (!shown || !file.available || !isImage || cachedUrl || errorMessage || cache.isDisposed()) {
+      return;
+    }
     const controller = new AbortController();
     void (async () => {
       try {
@@ -35,31 +41,43 @@ export function InspectionPhoto({ file, print = false }: { file: FileRecord; pri
         });
         await checkHostedResponse(response);
         if (!response.ok) {
-          if (response.status === 503) {
-            if (!controller.signal.aborted)
-              setErrorMessage("Evidence temporarily unavailable — retry later.");
-            return;
+          if (!controller.signal.aborted && !cache.isDisposed()) {
+            setFailed({
+              fileId: file.id,
+              message:
+                response.status === 503
+                  ? "Evidence temporarily unavailable — retry later."
+                  : "Photo preview unavailable.",
+            });
           }
-          if (!controller.signal.aborted) setErrorMessage("Photo preview unavailable.");
           return;
         }
         const blob = await response.blob();
         if (!previewable.test(blob.type)) {
-          if (!controller.signal.aborted) setErrorMessage("Photo preview unavailable.");
+          if (!controller.signal.aborted && !cache.isDisposed()) {
+            setFailed({ fileId: file.id, message: "Photo preview unavailable." });
+          }
           return;
         }
-        if (!controller.signal.aborted) {
-          setFetchedUrl(previewCache.put(file.id, blob));
-          setErrorMessage("");
+        if (!controller.signal.aborted && !cache.isDisposed()) {
+          const objectUrl = cache.put(file.id, blob);
+          if (objectUrl) {
+            setFetched({ fileId: file.id, url: objectUrl });
+            setFailed(null);
+          }
         }
       } catch {
-        if (!controller.signal.aborted)
-          setErrorMessage("Evidence temporarily unavailable — retry later.");
+        if (!controller.signal.aborted && !cache.isDisposed()) {
+          setFailed({
+            fileId: file.id,
+            message: "Evidence temporarily unavailable — retry later.",
+          });
+        }
       }
     })();
     const cancel = () => {
       controller.abort();
-      setFetchedUrl("");
+      setFetched(null);
       setShown(false);
     };
     window.addEventListener("epm-session-paused", cancel);
@@ -67,7 +85,7 @@ export function InspectionPhoto({ file, print = false }: { file: FileRecord; pri
       window.removeEventListener("epm-session-paused", cancel);
       controller.abort();
     };
-  }, [attemptCount, cachedUrl, file.available, file.id, isImage, shown]);
+  }, [attemptCount, cache, cachedUrl, errorMessage, file.available, file.id, isImage, shown]);
 
   if (!file.available) return null;
   if (isAudio || isVideo) {
@@ -79,7 +97,7 @@ export function InspectionPhoto({ file, print = false }: { file: FileRecord; pri
             type="button"
             aria-expanded={shown}
             onClick={() => {
-              setErrorMessage("");
+              setFailed(null);
               setShown(!shown);
             }}
           >
@@ -92,7 +110,12 @@ export function InspectionPhoto({ file, print = false }: { file: FileRecord; pri
               controls
               preload="metadata"
               src={mediaSrc}
-              onError={() => setErrorMessage("Evidence temporarily unavailable — retry later.")}
+              onError={() =>
+                setFailed({
+                  fileId: file.id,
+                  message: "Evidence temporarily unavailable — retry later.",
+                })
+              }
             >
               <track kind="captions" />
             </video>
@@ -101,7 +124,12 @@ export function InspectionPhoto({ file, print = false }: { file: FileRecord; pri
               controls
               preload="metadata"
               src={mediaSrc}
-              onError={() => setErrorMessage("Evidence temporarily unavailable — retry later.")}
+              onError={() =>
+                setFailed({
+                  fileId: file.id,
+                  message: "Evidence temporarily unavailable — retry later.",
+                })
+              }
             >
               <track kind="captions" />
             </audio>
@@ -118,7 +146,7 @@ export function InspectionPhoto({ file, print = false }: { file: FileRecord; pri
           type="button"
           aria-expanded={shown}
           onClick={() => {
-            setErrorMessage("");
+            setFailed(null);
             setShown(!shown);
           }}
         >
@@ -130,9 +158,9 @@ export function InspectionPhoto({ file, print = false }: { file: FileRecord; pri
           src={url}
           alt={file.originalName}
           onError={() => {
-            previewCache.delete(file.id);
-            setFetchedUrl("");
-            setErrorMessage("Photo preview unavailable.");
+            cache.delete(file.id);
+            setFetched(null);
+            setFailed({ fileId: file.id, message: "Photo preview unavailable." });
           }}
         />
       )}
@@ -143,7 +171,7 @@ export function InspectionPhoto({ file, print = false }: { file: FileRecord; pri
           <button
             type="button"
             onClick={() => {
-              setErrorMessage("");
+              setFailed(null);
               setAttemptCount((count) => count + 1);
             }}
           >

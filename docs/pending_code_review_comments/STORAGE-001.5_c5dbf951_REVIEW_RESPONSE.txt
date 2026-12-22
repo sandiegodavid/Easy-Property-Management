@@ -1,0 +1,149 @@
+STORAGE-001.5 | c5dbf951 | Review Response | 2026-12-21
+Responding to: docs/pending_code_review_comments/STORAGE-001.5_c5dbf951_REVIEW_COMMENTS.txt
+
+Summary of Changes by Finding
+=============================
+
+1. [P1] Inspection API evidence response parity with StoredFile
+- application/apps/server/app/modules/inspections/api/router.py:156-168
+  Updated EvidenceResponse.storageProvider from Literal["local"] to Literal["local", "r2"]
+  and added integrityCheckState: Literal["verified", "verification_pending"] = "verified".
+- application/apps/server/app/modules/files/infrastructure/file_link_reader.py:219-245
+  Selected FileContentLocationModel.integrity_check_state and emitted integrityCheckState
+  in active_observation_files().
+- Regenerated OpenAPI snapshot and TypeScript contracts via `npm run contracts:generate`.
+- Verified via real HTTP POST, idempotent replay, and GET /api/condition-reports/{id} reload
+  for both storageProvider="local" and storageProvider="r2" in
+  application/apps/server/app/modules/files/tests/test_storage_001_5_review.py.
+
+2. [P1] Restored evidence verification_pending visibility & resumable verification
+- application/apps/server/app/modules/files/application/ports.py:79-83
+  Added integrity_check_state to FileLinkWithFile.
+- application/apps/server/app/modules/files/infrastructure/file_link_reader.py:127-197, 315-318
+  Propagated FileContentLocationModel.integrity_check_state in links_with_files_for_ids(),
+  active_entities_files_summary(), and _links_for_entities().
+- application/apps/server/app/bootstrap/owner_concern_context.py:361-370
+  and application/apps/server/app/modules/owner_management/api/router.py:140-146
+  Exposed integrityCheckState on ConcernFile and regenerated contracts.
+- application/apps/server/app/modules/hosted_access/api/operator_settings.py:34-198
+  Added evidence_integrity_reader and evidence_verifier to OperatorSettingsInputs, emitted
+  real evidenceIntegrity counts from GET /api/hosted/settings, and added CSRF-protected
+  POST /api/hosted/settings/verify-evidence for resumable post-restore verification.
+- application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:43-48, 126-127, 221, 397-403, 680-780
+  Wired _read_evidence_integrity() and _build_evidence_verifier() automatically when the
+  business database and file_verification_service are available, and routed
+  /api/hosted/settings/verify-evidence through DestinationHTTP.
+- application/apps/web/src/workflows/evidence-item.tsx:18-37
+  Prioritized missing/quarantined/temporarily_unavailable > verification_pending > available.
+- application/apps/web/src/workflows/inspections.tsx:1138-1143
+  and application/apps/web/src/workflows/concern-evidence.tsx:67-72
+  Passed integrityState={file.integrityCheckState} to EvidenceItem.
+- application/apps/web/src/app/hosted-settings.tsx:19-40, 190-270, 315-355
+  Displayed verified/total progress and added the "Verify pending evidence" resumable
+  verification button calling POST /api/hosted/settings/verify-evidence with X-EPM-CSRF.
+- Verified with a real restored verification_pending record through Settings, inspection
+  report, and concern attachment endpoints + Playwright component tests.
+
+3. [P1] R2 HTTP Range streaming without full-object decryption
+- application/apps/server/app/modules/files/application/service.py:686-708
+  Added supports_content_range() and read_content_range() delegating to store.read_range().
+- application/apps/server/app/modules/files/api/router.py:10-12, 254-365
+  Added _parse_suffix_range(), _parse_single_byte_range(), and _stream_r2_range() so
+  GET /api/files/{file_id}/content serves HTTP Range requests on R2 items via 206 Partial
+  Content + Content-Range + Accept-Ranges: bytes + Cache-Control: no-store without calling
+  download_snapshot(), returning 416 on unsatisfiable ranges.
+- Verified with a >2-chunk (300 KiB) encrypted R2 object cross-chunk seek asserting 206,
+  Content-Range, exact byte slice, bounded upstream reads, zero download_snapshot() calls,
+  and 416 on unsatisfiable range.
+
+4. [P1] Main file.upload form category validation and structured error handling
+- application/apps/web/src/workflows/command.tsx:25-26, 1044-1081, 2544-2572
+  Replaced the hard-coded 50 MiB check in evidenceMetadata() with validateUploadFile()
+  before SHA-256 hashing (preserving other form fields on rejection), and added
+  enrichUploadError() using formatUploadResponseError() so 413/415/422/429 (with
+  Retry-After)/503 responses surface clear structured feedback on both file.upload and
+  inspection.evidence.attach.
+- Verified via Playwright component test mounting the real file.upload CommandLoader form
+  and testing 30 MB .eml rejection before hashing and 75 MB .mp4 acceptance.
+
+5. [P2] Audio WebM size limit precedence
+- application/apps/web/src/shared/upload-validation.ts:54-68
+  Checked mime.startsWith("audio/") before VIDEO_EXTENSIONS.has(ext) so audio/webm receives
+  the 50 MB audio limit while video/webm retains the 100 MB video limit (matching server
+  upload_verifier.py:204-210).
+- Verified both audio/webm (50 MB / 50 MB+1) and video/webm (100 MB / 100 MB+1) boundaries
+  in Playwright component tests.
+
+6. [P1] Admin separate SQLite vs R2 diagnostics
+- application/apps/server/app/modules/hosted_access/infrastructure/usage_accounting.py:18-170, 225-245
+  Measured deduplicated R2 bytes (r2_dedup_bytes) and distinct object count
+  (r2_object_count) alongside committed_db_bytes and retained_file_bytes.
+- application/apps/server/app/modules/hosted_access/application/handoff_channel.py:34-43
+  and application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:667-677
+  Propagated sqlite_bytes, r2_dedup_bytes, and r2_object_count on SourceInspection.
+- application/database/admin-migrations/versions/admin_0001_initial.py:542-566
+  Added nullable sqlite_bytes, r2_dedup_bytes, and r2_object_count columns to
+  operator_source_observations and updated ck_source_obs_freshness.
+- Updated database documentation in docs/database/admin-operations.md, docs/database/overview.md,
+  and docs/database/schema-resources.md.
+- application/apps/server/app/platform/hosted_contracts/ui_states.py:118-126
+  and application/apps/server/app/modules/hosted_admin/infrastructure/admin_control.py:118-129, 1242-1295, 1546-1551, 1660-1665, 1730-1742
+  Stored and projected sqlite_bytes, r2_dedup_bytes, and r2_object_count separately into
+  both Admin list and detail FreeUsage responses.
+- application/apps/web/src/admin/admin-api.ts:48-57
+  and application/apps/web/src/admin/AdminWorkspace.tsx:825-845, 1455-1485
+  Rendered SQLite strictly from sqlite_bytes (showing "Unavailable" if missing, never
+  mislabeling combined used_bytes as SQLite) and always rendered R2 evidence ("Unavailable"
+  when unmeasured) in both list and detail views.
+- Verified with nonzero local and R2 attachments through measure_logical_usage() ->
+  AdminControlService list/detail and AdminWorkspace Playwright tests.
+
+7. [P2] Admin storage budget refresh & stale-response guard
+- application/apps/web/src/admin/AdminWorkspace.tsx:183-330
+  Added monotonic budgetSeqRef request-sequence guard and refreshed /api/admin/storage-budget
+  on mount, view transitions, loadList, and loadDetail so older responses cannot overwrite
+  newer ones.
+- Verified unavailable -> breach -> recovered transitions on "Refresh list" without page
+  reload in Playwright component tests.
+
+8. [P1] Workspace-scoped decrypted preview cache
+- application/apps/web/src/shared/preview-cache.ts:19-105
+  Exported TabPreviewCache with activate(), isDisposed(), and dispose() (revoking all
+  BlobURLs, detaching listeners, and refusing late puts after disposal).
+- application/apps/web/src/app/workspace-scope.ts:30-70
+  Owned per-scope previews = new TabPreviewCache() inside WorkspaceScope, clearing on
+  session pause and disposing on WorkspaceScope.dispose().
+- application/apps/web/src/app/workspace-gate.tsx:116-124
+  and application/apps/web/src/workflows/inspection-evidence.tsx:16-80
+  Used workspace.scope.previews inside InspectionPhoto and guarded in-flight fetches
+  against cache.isDisposed().
+- Verified same-tab workspace scope replacement with identical file ID without
+  epm-session-paused forces fresh fetch in scope 2 in Playwright component tests.
+
+9. [P2] Gate automatic fetch after image decode failure
+- application/apps/web/src/workflows/inspection-evidence.tsx:18-75, 130-160
+  Tracked decode/fetch failure per file.id and gated the fetch useEffect on !errorMessage
+  so an undecodable 200 image/jpeg triggers a single request and clears failure only on
+  explicit Retry click or a new file.id.
+- Verified 200 image/jpeg with invalid bytes makes exactly 1 request until Retry is clicked
+  (then 2 total) in Playwright component tests.
+
+Validation Results
+==================
+- OpenAPI & TS contracts: `npm run contracts:generate` -> passed (reproducible without workspace).
+- Python lint & format: `ruff check` & `ruff format --check` on all 15 changed Python files -> 0 errors, 15 files formatted.
+- Module complexity: `.venv/bin/python scripts/check_module_complexity.py` -> `Module findings {}` (0 C901/PLR0912/PLR0913/PLR0915).
+- Backend pytest:
+  - `apps/server/app/modules/files/tests/test_storage_001_5_review.py` (4 passed)
+  - `apps/server/app/modules/hosted_access/tests/test_h04_source_usage_settings.py`
+  - `apps/server/app/modules/hosted_admin/tests/test_h04_schema_bootstrap.py`
+  - `apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py`
+  - `apps/server/app/modules/hosted_admin/tests/test_admin_control.py`
+  -> Total: 41 passed in 21.98s.
+- Playwright component tests:
+  - `npx playwright test --config playwright.components.config.ts apps/web/component-tests/storage-001-5.spec.ts` -> 6 passed (4.3s).
+- Frontend format, lint, typecheck, and admin build:
+  - `npm run format:check` -> All matched files use Prettier code style.
+  - `npm run lint` -> passed (`eslint . --max-warnings 0`).
+  - `npm run typecheck` -> Type checking passed (275 source files).
+  - `npm run build:admin` -> built cleanly (`apps/server/app/admin_build/dist`).

@@ -36,6 +36,9 @@ class SourceInspection(Contract):
     effective_enabled: bool
     usage_bytes: Count
     usable_bytes: Count | None = None
+    sqlite_bytes: Count | None = None
+    r2_dedup_bytes: Count | None = None
+    r2_object_count: Count | None = None
     source_revision: Revision
     observed_at: EpochMillis
 

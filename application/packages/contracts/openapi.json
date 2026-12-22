@@ -3694,7 +3694,10 @@
             "type": "string"
           },
           "provider": {
-            "const": "local",
+            "enum": [
+              "local",
+              "r2"
+            ],
             "title": "Provider",
             "type": "string"
           },
@@ -5988,6 +5991,15 @@
           "id": {
             "format": "uuid",
             "title": "Id",
+            "type": "string"
+          },
+          "integrityCheckState": {
+            "default": "verified",
+            "enum": [
+              "verified",
+              "verification_pending"
+            ],
+            "title": "Integritycheckstate",
             "type": "string"
           },
           "originalName": {
@@ -15702,6 +15714,15 @@
             "title": "Id",
             "type": "string"
           },
+          "integrityCheckState": {
+            "default": "verified",
+            "enum": [
+              "verified",
+              "verification_pending"
+            ],
+            "title": "Integritycheckstate",
+            "type": "string"
+          },
           "links": {
             "items": {
               "$ref": "#/components/schemas/EvidenceLinkResponse"
@@ -15732,7 +15753,10 @@
             "type": "integer"
           },
           "storageProvider": {
-            "const": "local",
+            "enum": [
+              "local",
+              "r2"
+            ],
             "title": "Storageprovider",
             "type": "string"
           },
@@ -19114,6 +19138,15 @@
             "title": "Id",
             "type": "string"
           },
+          "integrityCheckState": {
+            "default": "verified",
+            "enum": [
+              "verified",
+              "verification_pending"
+            ],
+            "title": "Integritycheckstate",
+            "type": "string"
+          },
           "links": {
             "items": {
               "$ref": "#/components/schemas/FileLinkResponse"
@@ -19135,7 +19168,10 @@
             "type": "integer"
           },
           "storageProvider": {
-            "const": "local",
+            "enum": [
+              "local",
+              "r2"
+            ],
             "title": "Storageprovider",
             "type": "string"
           },
@@ -19359,6 +19395,15 @@
             "title": "Id",
             "type": "string"
           },
+          "integrityCheckState": {
+            "default": "verified",
+            "enum": [
+              "verified",
+              "verification_pending"
+            ],
+            "title": "Integritycheckstate",
+            "type": "string"
+          },
           "links": {
             "items": {
               "$ref": "#/components/schemas/FileLinkResponse"
@@ -19385,7 +19430,10 @@
             "type": "integer"
           },
           "storageProvider": {
-            "const": "local",
+            "enum": [
+              "local",
+              "r2"
+            ],
             "title": "Storageprovider",
             "type": "string"
           },
@@ -59004,6 +59052,15 @@
             "title": "Id",
             "type": "string"
           },
+          "integrityCheckState": {
+            "default": "verified",
+            "enum": [
+              "verified",
+              "verification_pending"
+            ],
+            "title": "Integritycheckstate",
+            "type": "string"
+          },
           "links": {
             "items": {
               "$ref": "#/components/schemas/EvidenceLinkResponse"
@@ -59024,7 +59081,10 @@
             "type": "integer"
           },
           "storageProvider": {
-            "const": "local",
+            "enum": [
+              "local",
+              "r2"
+            ],
             "title": "Storageprovider",
             "type": "string"
           },
@@ -66236,6 +66296,17 @@
               }
             },
             "description": "Successful Response"
+          },
+          "206": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Partial Content"
           },
           "403": {
             "content": {

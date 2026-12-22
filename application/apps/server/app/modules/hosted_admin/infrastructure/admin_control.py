@@ -123,6 +123,9 @@ class SourceObservationReading:
     usable_bytes: int | None
     source_revision: int
     observed_at: int
+    sqlite_bytes: int | None = None
+    r2_dedup_bytes: int | None = None
+    r2_object_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1246,6 +1249,9 @@ class AdminControlService:
             "effective_enabled": (1 if reading.effective_enabled else 0) if valid else None,
             "usage_bytes": reading.usage_bytes if valid else None,
             "usable_bytes": reading.usable_bytes if valid else None,
+            "sqlite_bytes": getattr(reading, "sqlite_bytes", None) if valid else None,
+            "r2_dedup_bytes": getattr(reading, "r2_dedup_bytes", None) if valid else None,
+            "r2_object_count": getattr(reading, "r2_object_count", None) if valid else None,
             "source_revision": reading.source_revision if valid else None,
             "observed_at": reading.observed_at if valid else None,
             "checked_at": now,
@@ -1257,12 +1263,12 @@ class AdminControlService:
                 text(
                     "INSERT INTO main.operator_source_observations ("
                     "operator_id, workspace_id, access_epoch, effective_enabled, "
-                    "usage_bytes, usable_bytes, source_revision, observed_at, "
-                    "checked_at, freshness_state, revision"
+                    "usage_bytes, usable_bytes, sqlite_bytes, r2_dedup_bytes, r2_object_count, "
+                    "source_revision, observed_at, checked_at, freshness_state, revision"
                     ") VALUES ("
                     ":operator_id, :workspace_id, :access_epoch, :effective_enabled, "
-                    ":usage_bytes, :usable_bytes, :source_revision, :observed_at, "
-                    ":checked_at, :freshness_state, :revision"
+                    ":usage_bytes, :usable_bytes, :sqlite_bytes, :r2_dedup_bytes, :r2_object_count, "
+                    ":source_revision, :observed_at, :checked_at, :freshness_state, :revision"
                     ")"
                 ),
                 params,
@@ -1275,6 +1281,9 @@ class AdminControlService:
                     "effective_enabled = :effective_enabled, "
                     "usage_bytes = :usage_bytes, "
                     "usable_bytes = :usable_bytes, "
+                    "sqlite_bytes = :sqlite_bytes, "
+                    "r2_dedup_bytes = :r2_dedup_bytes, "
+                    "r2_object_count = :r2_object_count, "
                     "source_revision = :source_revision, "
                     "observed_at = :observed_at, "
                     "checked_at = :checked_at, "
@@ -1544,7 +1553,10 @@ class AdminControlService:
                         "  cd.desired_release_id, cd.state AS deployment_state, "
                         "  cd.observation_ref, "
                         "  obs.effective_enabled AS obs_enabled, obs.usage_bytes AS obs_usage, "
-                        "  obs.usable_bytes AS obs_usable, obs.source_revision AS obs_src_rev, "
+                        "  obs.usable_bytes AS obs_usable, obs.sqlite_bytes AS obs_sqlite_bytes, "
+                        "  obs.r2_dedup_bytes AS obs_r2_dedup_bytes, "
+                        "  obs.r2_object_count AS obs_r2_object_count, "
+                        "  obs.source_revision AS obs_src_rev, "
                         "  obs.observed_at AS obs_at, obs.freshness_state AS obs_freshness, "
                         "  rec.protection_state AS rec_state, rec.verified_at AS rec_verified_at, "
                         "  rec.latest_point_ref AS rec_point_ref, rec.observed_at AS rec_obs_at, "
@@ -1658,7 +1670,10 @@ class AdminControlService:
                         "  cd.desired_release_id, cd.state AS deployment_state, "
                         "  cd.observation_ref, "
                         "  obs.effective_enabled AS obs_enabled, obs.usage_bytes AS obs_usage, "
-                        "  obs.usable_bytes AS obs_usable, obs.source_revision AS obs_src_rev, "
+                        "  obs.usable_bytes AS obs_usable, obs.sqlite_bytes AS obs_sqlite_bytes, "
+                        "  obs.r2_dedup_bytes AS obs_r2_dedup_bytes, "
+                        "  obs.r2_object_count AS obs_r2_object_count, "
+                        "  obs.source_revision AS obs_src_rev, "
                         "  obs.observed_at AS obs_at, obs.freshness_state AS obs_freshness, "
                         "  rec.protection_state AS rec_state, rec.verified_at AS rec_verified_at, "
                         "  rec.latest_point_ref AS rec_point_ref, rec.observed_at AS rec_obs_at, "
@@ -1729,7 +1744,12 @@ class AdminControlService:
             )
             usage_section = Section[FreeUsage](
                 state=sec_state,
-                data=FreeUsage(used_bytes=row["obs_usage"]),
+                data=FreeUsage(
+                    used_bytes=row["obs_usage"],
+                    sqlite_bytes=row.get("obs_sqlite_bytes"),
+                    r2_dedup_bytes=row.get("obs_r2_dedup_bytes"),
+                    r2_object_count=row.get("obs_r2_object_count"),
+                ),
                 freshness=obs_fresh,
             )
         else:

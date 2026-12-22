@@ -16,22 +16,33 @@ type CacheEntry = {
   bytes: number;
 };
 
-class TabPreviewCache {
+export class TabPreviewCache {
   private readonly entries = new Map<string, CacheEntry>();
   private totalBytes = 0;
   private bound = false;
+  private disposed = false;
+  private readonly onClear = () => this.clear();
 
   private ensureListeners(): void {
-    if (this.bound || typeof window === "undefined") return;
+    if (this.bound || this.disposed || typeof window === "undefined") return;
     this.bound = true;
-    const clear = () => this.clear();
-    window.addEventListener("epm-session-paused", clear);
-    window.addEventListener("epm-workspace-changed", clear);
-    window.addEventListener("pagehide", clear);
-    window.addEventListener("beforeunload", clear);
+    window.addEventListener("epm-session-paused", this.onClear);
+    window.addEventListener("epm-workspace-changed", this.onClear);
+    window.addEventListener("pagehide", this.onClear);
+    window.addEventListener("beforeunload", this.onClear);
+  }
+
+  activate(): void {
+    this.disposed = false;
+    this.ensureListeners();
+  }
+
+  isDisposed(): boolean {
+    return this.disposed;
   }
 
   get(fileId: string): string | null {
+    if (this.disposed) return null;
     this.ensureListeners();
     const existing = this.entries.get(fileId);
     if (!existing) return null;
@@ -42,6 +53,7 @@ class TabPreviewCache {
   }
 
   put(fileId: string, blob: Blob): string {
+    if (this.disposed) return "";
     this.ensureListeners();
     const existing = this.entries.get(fileId);
     if (existing) {
@@ -74,6 +86,18 @@ class TabPreviewCache {
     }
     this.entries.clear();
     this.totalBytes = 0;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.clear();
+    if (this.bound && typeof window !== "undefined") {
+      window.removeEventListener("epm-session-paused", this.onClear);
+      window.removeEventListener("epm-workspace-changed", this.onClear);
+      window.removeEventListener("pagehide", this.onClear);
+      window.removeEventListener("beforeunload", this.onClear);
+      this.bound = false;
+    }
   }
 
   size(): number {

@@ -1135,7 +1135,12 @@ function InspectionObservationCard({
       {feedback && <p role="status">{feedback}</p>}
       {isDraft && <InlineInspectionEvidence report={report} observationId={observation.id} />}
       {observation.files.map((file) => (
-        <EvidenceItem key={file.id} name={file.originalName} state={file.storageState}>
+        <EvidenceItem
+          key={file.id}
+          name={file.originalName}
+          state={file.storageState}
+          integrityState={file.integrityCheckState}
+        >
           <Link to={`/money?file=${file.id}`}>Metadata and history: {file.originalName}</Link>{" "}
           {file.available ? (
             <FileDownload fileId={file.id} name={file.originalName}>

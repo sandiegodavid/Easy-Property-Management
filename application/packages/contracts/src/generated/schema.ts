@@ -7287,9 +7287,9 @@ export interface components {
             openedAt: string;
             /**
              * Provider
-             * @constant
+             * @enum {string}
              */
-            provider: "local";
+            provider: "local" | "r2";
             /** Publicationid */
             publicationId: string;
         };
@@ -8130,6 +8130,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /** Originalname */
             originalName: string;
             /**
@@ -11573,6 +11579,12 @@ export interface components {
             createdAt: string;
             /** Id */
             id: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /** Links */
             links: components["schemas"]["EvidenceLinkResponse"][];
             /** Mediatype */
@@ -11590,9 +11602,9 @@ export interface components {
             sizeBytes: number;
             /**
              * Storageprovider
-             * @constant
+             * @enum {string}
              */
-            storageProvider: "local";
+            storageProvider: "local" | "r2";
             /**
              * Storagestate
              * @enum {string}
@@ -12892,6 +12904,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /** Links */
             links: components["schemas"]["FileLinkResponse"][];
             /** Mediatype */
@@ -12902,9 +12920,9 @@ export interface components {
             sizeBytes: number;
             /**
              * Storageprovider
-             * @constant
+             * @enum {string}
              */
-            storageProvider: "local";
+            storageProvider: "local" | "r2";
             /**
              * Storagestate
              * @enum {string}
@@ -13005,6 +13023,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /** Links */
             links: components["schemas"]["FileLinkResponse"][];
             /** Mediatype */
@@ -13020,9 +13044,9 @@ export interface components {
             sizeBytes: number;
             /**
              * Storageprovider
-             * @constant
+             * @enum {string}
              */
-            storageProvider: "local";
+            storageProvider: "local" | "r2";
             /**
              * Storagestate
              * @enum {string}
@@ -26147,6 +26171,12 @@ export interface components {
             createdAt: string;
             /** Id */
             id: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /** Links */
             links: components["schemas"]["EvidenceLinkResponse"][];
             /** Mediatype */
@@ -26157,9 +26187,9 @@ export interface components {
             sizeBytes: number;
             /**
              * Storageprovider
-             * @constant
+             * @enum {string}
              */
-            storageProvider: "local";
+            storageProvider: "local" | "r2";
             /**
              * Storagestate
              * @enum {string}
@@ -30304,6 +30334,15 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Partial Content */
+            206: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, status
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from app.modules.files.application.commands import FileRevisionConflict
@@ -251,6 +251,67 @@ def _register_metadata(router, service, require_ready):
             raise _file_http_error(error) from error
 
 
+def _parse_suffix_range(end_s: str, size_bytes: int) -> tuple[int, int] | None:
+    if not end_s.isdigit():
+        return None
+    suffix = int(end_s)
+    if suffix <= 0:
+        raise ValueError("unsatisfiable")
+    return max(0, size_bytes - suffix), size_bytes - 1
+
+
+def _parse_single_byte_range(header: str, size_bytes: int) -> tuple[int, int] | None:
+    raw = header.strip()
+    if not raw.lower().startswith("bytes="):
+        return None
+    spec = raw[6:].strip()
+    if "," in spec or "-" not in spec:
+        return None
+    start_s, end_s = (part.strip() for part in spec.split("-", 1))
+    if size_bytes <= 0:
+        raise ValueError("unsatisfiable")
+    if not start_s:
+        return _parse_suffix_range(end_s, size_bytes)
+    if not start_s.isdigit() or (end_s and not end_s.isdigit()):
+        return None
+    start = int(start_s)
+    end = min(int(end_s), size_bytes - 1) if end_s else size_bytes - 1
+    if start >= size_bytes or end < start:
+        raise ValueError("unsatisfiable")
+    return start, end
+
+
+def _stream_r2_range(service: FileService, item, range_header: str) -> Response | None:
+    try:
+        parsed = _parse_single_byte_range(range_header, item.size_bytes)
+    except ValueError:
+        return Response(
+            status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
+            headers={
+                "Content-Range": f"bytes */{item.size_bytes}",
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "no-store",
+            },
+        )
+    if parsed is None:
+        return None
+    start, end = parsed
+    chunks = service.read_content_range(item, start=start, end=end)
+    headers = {
+        "Content-Range": f"bytes {start}-{end}/{item.size_bytes}",
+        "Content-Length": str(end - start + 1),
+        "Accept-Ranges": "bytes",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    }
+    return StreamingResponse(
+        chunks,
+        status_code=status.HTTP_206_PARTIAL_CONTENT,
+        media_type=item.media_type,
+        headers=headers,
+    )
+
+
 def _register_content(router, service, require_ready):
     @router.get(
         "/api/files/{file_id}/content",
@@ -261,13 +322,23 @@ def _register_content(router, service, require_ready):
                 "content": {
                     "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
                 }
-            }
+            },
+            206: {
+                "content": {
+                    "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+                }
+            },
         },
     )
-    def content(file_id: UUID):
+    def content(file_id: UUID, request: Request):
         require_ready(write=False)
         try:
             item = service.get(str(file_id))
+            range_header = request.headers.get("range")
+            if range_header and service.supports_content_range(item):
+                ranged = _stream_r2_range(service, item, range_header)
+                if ranged is not None:
+                    return ranged
             path = service.content_path(item, download=True)
             # Starlette performs standards-compliant filename quoting and
             # RFC 5987 encoding; never interpolate a user filename into a
@@ -277,6 +348,7 @@ def _register_content(router, service, require_ready):
                 media_type=item.media_type,
                 filename=item.original_name,
                 headers={
+                    "Accept-Ranges": "bytes",
                     "X-Content-Type-Options": "nosniff",
                     "Cache-Control": "no-store",
                 },

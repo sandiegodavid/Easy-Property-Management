@@ -32,16 +32,24 @@ from app.platform.hosted_security_headers import API_SECURITY_HEADERS
 _EMAIL_ADAPTER = TypeAdapter(EmailAddress)
 
 SETTINGS_ROUTE = "/api/hosted/settings"
+VERIFY_EVIDENCE_ROUTE = "/api/hosted/settings/verify-evidence"
 HEADERS = API_SECURITY_HEADERS
 
 
-def _read_session_cookie(request: Request, *, origin: str, cookie_name: str) -> str:
+def _read_session_cookie(
+    request: Request, *, origin: str, cookie_name: str, require_csrf: bool = False
+) -> tuple[str, str | None]:
     if (
         str(request.base_url).rstrip("/") != origin
         or request.scope.get("raw_path") != request.url.path.encode("ascii")
         or request.url.query
-        or any(len(request.headers.getlist(key)) > 1 for key in ("host", "origin", "cookie"))
+        or any(
+            len(request.headers.getlist(key)) > 1
+            for key in ("host", "origin", "cookie", "x-epm-csrf")
+        )
     ):
+        raise PermissionError("origin_denied")
+    if require_csrf and request.headers.get("origin") != origin:
         raise PermissionError("origin_denied")
     cookies = [
         entry.strip().split("=", 1)
@@ -51,7 +59,20 @@ def _read_session_cookie(request: Request, *, origin: str, cookie_name: str) -> 
     values = [value for key, value in cookies if key == cookie_name]
     if len(values) != 1:
         raise ProviderDenied()
-    return values[0]
+    csrf = request.headers.get("x-epm-csrf") if require_csrf else None
+    if require_csrf and not csrf:
+        raise ProviderDenied()
+    return values[0], csrf
+
+
+def _auth_error_response(error: Exception) -> JSONResponse:
+    if isinstance(error, PermissionError):
+        return JSONResponse({"state": "rejected"}, status_code=403, headers=HEADERS)
+    if isinstance(error, ProviderUnavailable):
+        return JSONResponse({"state": "unavailable"}, status_code=503, headers=HEADERS)
+    if isinstance(error, SessionExpired):
+        return JSONResponse({"state": "renewal_required"}, status_code=401, headers=HEADERS)
+    return JSONResponse({"state": "signed_out"}, status_code=401, headers=HEADERS)
 
 
 @dataclass(frozen=True)
@@ -61,6 +82,8 @@ class OperatorSettingsInputs:
     support_contact: str
     protection_reader: Callable[[], Section[Protection]] | None = None
     maintenance_reader: Callable[[], Section[MaintenanceNotice]] | None = None
+    evidence_integrity_reader: Callable[[], dict[str, int] | None] | None = None
+    evidence_verifier: Callable[[], dict[str, object]] | None = None
 
     def __post_init__(self) -> None:
         _EMAIL_ADAPTER.validate_python(self.support_contact)
@@ -74,46 +97,14 @@ def operator_settings_router(sessions, inputs: OperatorSettingsInputs, *, centra
     @router.get(SETTINGS_ROUTE)
     def read_settings(request: Request) -> JSONResponse:
         try:
-            cookie = _read_session_cookie(request, origin=inputs.origin, cookie_name=cookie_name)
+            cookie, _ = _read_session_cookie(request, origin=inputs.origin, cookie_name=cookie_name)
             sessions.authorize_read_with_refresh(cookie, central)
             scope = sessions.destination.binding().scope
-        except PermissionError:
-            return JSONResponse({"state": "rejected"}, status_code=403, headers=HEADERS)
-        except ProviderUnavailable:
-            return JSONResponse({"state": "unavailable"}, status_code=503, headers=HEADERS)
-        except SessionExpired:
-            return JSONResponse({"state": "renewal_required"}, status_code=401, headers=HEADERS)
-        except ProviderDenied:
-            return JSONResponse({"state": "signed_out"}, status_code=401, headers=HEADERS)
+        except (PermissionError, ProviderUnavailable, SessionExpired, ProviderDenied) as error:
+            return _auth_error_response(error)
 
         snapshot = inputs.usage_reader()
-        if snapshot is not None:
-            usage_section = Section[FreeUsage](
-                state="ready",
-                data=FreeUsage(used_bytes=snapshot.used_bytes),
-                freshness=Freshness(
-                    state=FreshnessState.KNOWN,
-                    as_of=snapshot.observed_at,
-                    source_revision=f"usage:{snapshot.revision}",
-                ),
-            )
-            breakdown = {
-                "committedDbBytes": snapshot.committed_db_bytes,
-                "retainedFileBytes": snapshot.retained_file_bytes,
-                "reservedBytes": snapshot.reserved_bytes,
-                "remainingBytes": snapshot.remaining_bytes,
-                "measurementVersion": snapshot.measurement_version,
-            }
-        else:
-            usage_section = Section[FreeUsage](
-                state="unavailable",
-                freshness=Freshness(
-                    state=FreshnessState.UNAVAILABLE,
-                    error_code="usage_accounting_unavailable",
-                ),
-            )
-            breakdown = None
-
+        usage_section, breakdown = _usage_section(snapshot)
         protection_section = (
             inputs.protection_reader()
             if inputs.protection_reader is not None
@@ -146,6 +137,83 @@ def operator_settings_router(sessions, inputs: OperatorSettingsInputs, *, centra
         )
         payload = settings.model_dump(mode="json")
         payload["usageBreakdown"] = breakdown
+        integrity = (
+            inputs.evidence_integrity_reader()
+            if inputs.evidence_integrity_reader is not None
+            else None
+        )
+        if integrity is not None:
+            payload["evidenceIntegrity"] = {
+                **integrity,
+                "canRetryVerification": inputs.evidence_verifier is not None,
+            }
+        else:
+            payload["evidenceIntegrity"] = None
         return JSONResponse(payload, headers=HEADERS)
 
+    @router.post(VERIFY_EVIDENCE_ROUTE)
+    def verify_pending_evidence(request: Request) -> JSONResponse:
+        try:
+            cookie, csrf = _read_session_cookie(
+                request, origin=inputs.origin, cookie_name=cookie_name, require_csrf=True
+            )
+            sessions.authorize_with_restore(cookie, csrf=csrf, write=True)
+        except (PermissionError, ProviderUnavailable, SessionExpired, ProviderDenied) as error:
+            return _auth_error_response(error)
+        if inputs.evidence_verifier is None:
+            return JSONResponse(
+                {"error": {"code": "evidence_verification_unavailable"}},
+                status_code=503,
+                headers=HEADERS,
+            )
+        result = inputs.evidence_verifier()
+        integrity = (
+            inputs.evidence_integrity_reader()
+            if inputs.evidence_integrity_reader is not None
+            else None
+        )
+        return JSONResponse(
+            {
+                **result,
+                "evidenceIntegrity": (
+                    {**integrity, "canRetryVerification": True} if integrity is not None else None
+                ),
+            },
+            headers=HEADERS,
+        )
+
     return router
+
+
+def _usage_section(
+    snapshot: UsageSnapshot | None,
+) -> tuple[Section[FreeUsage], dict[str, object] | None]:
+    if snapshot is None:
+        return (
+            Section[FreeUsage](
+                state="unavailable",
+                freshness=Freshness(
+                    state=FreshnessState.UNAVAILABLE,
+                    error_code="usage_accounting_unavailable",
+                ),
+            ),
+            None,
+        )
+    return (
+        Section[FreeUsage](
+            state="ready",
+            data=FreeUsage(used_bytes=snapshot.used_bytes),
+            freshness=Freshness(
+                state=FreshnessState.KNOWN,
+                as_of=snapshot.observed_at,
+                source_revision=f"usage:{snapshot.revision}",
+            ),
+        ),
+        {
+            "committedDbBytes": snapshot.committed_db_bytes,
+            "retainedFileBytes": snapshot.retained_file_bytes,
+            "reservedBytes": snapshot.reserved_bytes,
+            "remainingBytes": snapshot.remaining_bytes,
+            "measurementVersion": snapshot.measurement_version,
+        },
+    )
