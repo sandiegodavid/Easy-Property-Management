@@ -1,19 +1,17 @@
-STORAGE-001.3 | b33efb09 re-reviewed at 9685be3e | 2026-12-21
+STORAGE-001.3 | b33efb09 re-reviewed at 6ed598a9 | 2026-12-21
 Paths are relative to application/apps/server/app/. Scope limited to findings 5 and 7.
 
-Spec — Restore and export capacity
+Spec — Export capacity
 
-5. [P1] still open — Each hosted upload reserves two slots in the shared pool.
-modules/hosted_access/infrastructure/operator_entry.py:369–371, 496–512
-modules/hosted_access/api/managed_business.py:233–250
-bootstrap/api.py:270–271, 357
-modules/files/api/router.py:168–173 and modules/inspections/api/router.py:722–727
-The previous 894 MiB overcommit against 800 MiB free is now blocked. However, middleware holds its reservation through the application call, and each route reserves the same payload again. Two concurrent 95 MiB requests can consume both large slots before either handler runs. A local pool probe confirmed that the first handler's additional reservation then fails despite 1,280 MiB free. Pass a request-scoped reservation through to the route and reserve there only when middleware did not. Exercise overlapping HTTP requests across both routes and verify one slot per request through cleanup.
+7. [P1] still open — Hosted setup does not provision or mount the shared spool.
+modules/workspace/infrastructure/portable_export.py:63, 75–115, 727
+modules/host_agent/infrastructure/container_policy.py:105–137
+modules/hosted_recovery/tests/test_storage_001_3.py:1959, 2191–2206
+The exporter now correctly rejects a missing or private directory. Only tests call provision_shared_export_spool. The hosted container policy does not mount /srv/epm/export-spool, so a fresh deployment fails validation before export. Provision the host-owned directory and mutex with a dedicated group, grant authorized exporters access and mount the same spool into each participating runtime. Verify admission with two distinct operator UIDs when both exports fit and when combined demand exceeds capacity. The current subprocess inherits the test runner's UID.
 
-7. [P1] still open — The default export directory prevents sharing across operator UIDs.
-modules/workspace/infrastructure/portable_export.py:62, 296–317, 331–350, 681
-modules/hosted_recovery/tests/test_storage_001_3.py:1970–2008
-Lifetime locks eliminate the PID lookup and unreadable reservations now fail closed. However, if the shared directory is absent the first exporter creates it with mode 0700. A different operator UID cannot traverse it to open the mutex or create its own reservation even with spare capacity. The subprocess test inherits the parent's UID. Provision a common host-owned directory with controlled group access and sticky-bit protection, mount it consistently and validate it before use. Run two distinct UIDs against that directory, checking both successful concurrent admission and refusal when combined demand exceeds the budget.
+Resolved at 6ed598a9 — 2026-12-21
+
+5. [P1] resolved — modules/files/infrastructure/upload_scratch.py:104–124, modules/files/api/router.py:172 and modules/inspections/api/router.py:726. Both routes reuse the middleware reservation for the same pool. The overlapping HTTP regression test passed and verified slot cleanup.
 
 Resolved at b162768e — 2026-12-21
 
@@ -26,4 +24,4 @@ Standards — resolved 2026-12-21
 2. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:623–626, 953, 1056, 1413. Startup, dirty detection and capture use the same provider-aware fingerprint.
 4. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:751–774, 2490–2510. Switched restores preserve the reconciliation requirement and inventory errors no longer bypass restore failure cleanup.
 
-Validation — All 22 focused recovery and workspace audit tests passed. Local pool probes confirmed the original overcommit is blocked and reproduced duplicate slot exhaustion. Cross-UID behavior was reviewed statically. No hosted operations were performed.
+Validation — All 22 focused STORAGE-001.3 and workspace audit tests passed. Hosted mount configuration was reviewed statically. No live cross-UID deployment test was run.

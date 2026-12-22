@@ -36,15 +36,15 @@ All 7 actionable P1 findings have been addressed:
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps`):
      Injected post-switch prior-DB read failure and persistent publication failure, proving restore cleanup runs, `reconciliation_required == 1` with `in_flight_restore_refs` preserved, and `reconcile_evidence_inventory()` resumes cleanly once healthy.
 
-5. [P1] Restore silently skips required safeguards / upload and restore admission can overcommit scratch (re-review follow-up at b162768e).
+5. [P1] Each hosted upload reserves two slots in the shared pool (re-review follow-up at 9685be3e).
    Changes:
-   - application/apps/server/app/modules/files/infrastructure/upload_scratch.py (lines 48–138):
-     Added live `scratch_free_reader` to `UploadScratchPool` so BOTH `reserve()` (upload admission) and `reserve_recovery()` (restore admission) atomically read live free bytes under `self._lock` and enforce `used_bytes + recovery_reserved_bytes + requested <= raw_free` in both directions.
-   - application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py (lines 382–385, 496–509, 629–646, 667–670)
-     and application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py (lines 746–758):
-     Passed the single shared `UploadScratchPool(scratch_free_reader=lambda: _raw_free_bytes(scratch))` into `ManagedBusinessInputs`, `OperatorIdentityInputs`, and `HostedWorkspaceRecoveryService`, and removed the stale net-free + committed-upload addition from `_r2_hold_recovery_admission()`.
+   - application/apps/server/app/modules/files/infrastructure/upload_scratch.py (lines 11–35, 95–120):
+     Added request-scoped `_CURRENT_SCRATCH_RESERVATION` ContextVar bound inside `UploadScratchPool.reserve()` and added `reserve_if_needed(declared_bytes)` which reuses the middleware's active reservation when present (consuming strictly 1 slot per request) and reserves once when no middleware reserved.
+   - application/apps/server/app/modules/files/api/router.py (line 172)
+     and application/apps/server/app/modules/inspections/api/router.py (line 726):
+     Switched both upload routes to `pool.reserve_if_needed(declared_size)`.
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_finding_5_reservation_aware_production_headroom_reader`):
-     Verified all three races: (1) in-progress 512 MiB upload at preflight, (2) 150 MiB upload arriving after preflight before `reserve_recovery()` acquisition, and (3) exact reviewer probe (`800 MiB` free + `704 MiB` recovery held during staging admits first `95 MiB` upload and rejects second `95 MiB` upload with `UploadScratchPoolExhausted`).
+     Added overlapping concurrent HTTP test exercising both `POST /api/files` and `POST /api/condition-observations/{id}/evidence` behind a 95 MiB-reserving ASGI middleware with a `threading.Barrier(2)` proving both return `201`, peak slots stay `<= 2` (1 slot per request, never 4), and cleanup returns `snapshot() == {"used_bytes": 0, "active": 0, "active_large": 0}`.
 
 6. [P1] The normal export command / CLI export bypasses R2 materialization (re-review follow-up at 012a7385).
    Changes:
@@ -57,14 +57,14 @@ All 7 actionable P1 findings have been addressed:
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool`):
      Exercised `app.__main__.main()` `export` without `--deployment` (refused) and with `--deployment` (exports R2 workspace and restores offline via `BackupService.restore()` with zero proxy/KMS).
 
-7. [P1] Export writes full plaintext archives / shared spool reservations can disappear across operators (re-review follow-up at b162768e).
+7. [P1] The default export directory prevents sharing across operator UIDs (re-review follow-up at 9685be3e).
    Changes:
-   - application/apps/server/app/modules/workspace/infrastructure/portable_export.py (lines 62–65, 279–410):
-     Replaced the mode-`0600` PID-checked JSON ledger with per-export kernel lifetime `flock` reservation files (`.res-<export_id>.lock`, mode `0o644`, serialized by `.spool-admission.lock`). Eliminated all `os.kill(pid, 0)` PID-namespace assumptions: liveness is kernel-enforced via non-blocking `flock(LOCK_EX | LOCK_NB)`, stale crashed lock files are pruned automatically, and any unreadable or malformed live reservation file fails closed with `PortableExportError` (never treated as empty).
+   - application/apps/server/app/modules/workspace/infrastructure/portable_export.py (lines 62–115, 370–388, 695):
+     Removed `export_spool_dir.mkdir(mode=0o700)` auto-creation from `StreamedPortableExporter.export()`. Added `provision_shared_export_spool()` (host-owned directory with sticky bit `0o1770` + group-writable mutex `0o660`) and `validate_shared_export_spool()` which fails closed unless the shared export spool already exists as a non-symlink sticky-bit group-accessible directory.
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool`):
-     Added separate-process kernel lifetime lock test (verifying rejection while held and automatic stale pruning after process kill without unlink) and corrupt live reservation fail-closed test.
+     Verified unprovisioned and `0o700` spool directories fail closed, verified sticky-bit + group rwx on host-provisioned spool, verified BOTH concurrent admission succeeding when combined demand fits within budget AND refusal when combined demand exceeds budget (plus separate-process kernel lifetime lock, crash pruning, and corrupt reservation fail-closed handling).
 
-Validation Results (re-review follow-up at b162768e):
+Validation Results (re-review follow-up at 9685be3e):
 - pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/files/tests/test_storage_001_2.py apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py -q: 28 passed
 - ruff check & ruff format --check (all 5 modified Python files): All checks passed / 5 files already formatted
 - python scripts/check_module_complexity.py: Module findings {} (0 findings)
