@@ -1,38 +1,38 @@
-STORAGE-001.3 | b33efb09
-Paths are relative to application/apps/server/app/. Specification references are to docs/hosting/design/mvp/r2-evidence-storage.md.
+STORAGE-001.3 | b33efb09 re-reviewed at 012a7385 | 2026-12-21
+Paths are relative to application/apps/server/app/. Scope limited to the seven preceding findings.
 
-Standards — Recovery integrity and error handling
+Standards — Recovery integrity
 
-1. [P1] Hosted backups can report protection while omitting the R2 recovery material.
-modules/workspace/infrastructure/hosted_recovery.py:406–412, 571–591, 1309–1312, 1382–1388
-bootstrap/pilot0_backup.py:148–165
-modules/hosted_access/infrastructure/operator_entry.py:664–685
-Both production constructors omit evidence_storage_provider. Even when file uploads use R2, recovery defaults to local, selects only local attachments and omits blob references, wrapped keys and inventory publication. Losing the control store then leaves the backup without the keys needed to recover evidence. Pass the same qualified provider to both launchers, configure the inventory signer and control path, and refuse local-only capture when R2 rows exist. Test the actual nightly launcher with a proxy substitute and restore using a fresh control store.
-
-2. [P1] Restart marks an unchanged R2 workspace as unprotected.
-modules/workspace/infrastructure/hosted_recovery.py:441–469, 854–864, 956, 986–1002, 1310–1312
-Capture hashes the R2 reference set, but startup reconciliation and dirty detection omit r2_mode and hash only local files. With one R2 attachment, these generations differ even without intervening writes. Use one provider-aware fingerprint helper throughout. Capture a populated workspace, restart and assert it stays protected, then change the reference set and verify dirty detection.
-
-3. [P1] Catalog reconstruction can leave retained evidence unprotected from collection.
-modules/workspace/infrastructure/hosted_recovery.py:2494–2508, 2558–2610
-modules/workspace/infrastructure/r2_recovery.py:380–406
-Reconstruction imports verified points without rebuilding their digest pins or setting reconciliation_required. Neither reconciliation helper has a production caller. After a later capture publishes a fresh inventory, a digest unique to a reconstructed point can appear unreferenced. Block collection before reconstruction, rebuild references from all retained manifests and prior incarnations, and clear the block only after successful publication. Test a subsequent capture with a digest unique to the older point.
-
-4. [P1] An inventory failure after the restore switch can prevent recovery cleanup.
-modules/workspace/infrastructure/hosted_recovery.py:649–674, 2389–2409
-After the active workspace has switched, a failure reading prior digests enters the exception handler, which unconditionally records an abort and can clear the in-flight pin without recording the prior incarnation. If publication itself keeps failing, the second publication raises before cleanup and failure recording. Make post-switch reconciliation resumable, keep GC blocked on uncertainty and guarantee the existing restore failure handler runs. Inject a prior-read failure and a persistent publication error after switching.
+3. [P1] still open — Incomplete catalog reconstruction can release the GC block.
+modules/workspace/infrastructure/hosted_recovery.py:628–634, 662–694, 2602–2619, 2709–2710
+modules/workspace/infrastructure/r2_recovery.py:403–424
+A manifest read failure adds the key to skipped and continues. The final reconciliation only scans verified catalog rows, so a retained point that failed to import can lose its only digest pins. Startup can do the same after a crash midway through reconstruction. Distinguish already-imported points from unresolved reads. Persist incomplete scan state and require a complete remote inventory reconciliation before allowing GC. Test a transient failure on a point with unique evidence, restart and retry.
 
 Spec — Restore and portable export
 
-5. [P1] Restore silently skips required safeguards when dependencies are absent.
-modules/workspace/infrastructure/hosted_recovery.py:627–640, 2730–2745
-Decisions 4.3 and 6.2. Selecting R2 alone permits a restore without a headroom reader or blob proxy. It can proceed without disk admission and leave restored evidence marked verified without checking it. Require headroom measurement before staging. Treat an unavailable proxy as deferred verification and persist pending status for all affected files. Test each missing dependency independently.
+5. [P1] still open — Production headroom checks use total free space instead of recovery capacity.
+modules/hosted_access/infrastructure/operator_entry.py:620–626, 650–652
+modules/workspace/infrastructure/hosted_recovery.py:701–726
+modules/workspace/infrastructure/r2_recovery.py:513–530
+The service now requires a reader and handles absent proxy verification. The production reader still supplies statvfs free bytes without accounting for outstanding reservations. With 900 MiB free and 512 MiB committed to uploads but not yet written, a 704 MiB restore passes despite only 388 MiB being available. Use quota-aware, reservation-aware capacity for each tree and hold admission through staging. Test the production reader with concurrent uploads before they consume their reservations.
 
-6. [P1] The normal export command never invokes the R2 exporter.
-modules/workspace/infrastructure/portable_export.py:343–357
-modules/workspace/application/backup_service.py:93–115
-Decision 4.4. Only tests construct StreamedPortableExporter. The existing command still calls WorkspaceArchiveService.create, bypassing R2 retrieval and detached locator rewriting. Route qualified hosted exports through the new implementation while preserving local exports. Exercise the public export command and restore its output offline without proxy or KMS.
+6. [P1] still open — CLI export bypasses R2 materialization.
+__main__.py:111–119, 147–153, 258–268
+bootstrap/api.py:373
+modules/workspace/application/backup_service.py:104–119
+modules/hosted_recovery/tests/test_storage_001_3.py:1405–1410, 1463–1475
+API bootstrap injects the exporter, but the export command constructs its own BackupService without it. The regression test supplies the exporter directly. Wire a qualified hosted command through the same provider configuration and refuse the generic archive path for R2 rows when dependencies are absent. Exercise the actual command and restore the result offline.
 
-7. [P1] Export writes full plaintext archives and has no independent spool admission.
-modules/workspace/infrastructure/portable_export.py:292–306, 365–402, 420–431
-Decision 4.4. The exporter builds a complete plaintext ZIP before encryption and decrypts another complete ZIP during validation. Peak disk use includes both plaintext and ciphertext. A process crash can leave decrypted leases and IDs on the host. The preflight checks only SQLite scratch space. Reserve the independent spool budget, stream directly into encrypted output and validate without recreating a plaintext archive. Test incompressible evidence near capacity and interrupted export cleanup.
+7. [P1] still open — Export admission does not reserve independent spool capacity.
+bootstrap/r2_evidence.py:104–113
+modules/hosted_access/infrastructure/operator_entry.py:130–151
+modules/workspace/infrastructure/portable_export.py:275–300, 481–505, 555–598
+The plaintext ZIP copies are gone. The hosted launcher still leaves the spool under the workspace parent by default. The free-space check reserves nothing across concurrent workspaces and omits the extracted validation database that coexists with the encrypted archive. Configure a dedicated host spool and atomically reserve the full peak footprint through cleanup. Test two concurrent exports that fit individually but exceed the shared budget together.
+
+Standards — resolved 2026-12-21
+
+1. [P1] resolved — bootstrap/pilot0_backup.py:124–166, modules/hosted_access/infrastructure/operator_entry.py:629–654, 723 and modules/workspace/infrastructure/hosted_recovery.py:407–414. Both service constructors propagate provider configuration and local capture rejects R2 rows.
+2. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:623–626, 953, 1056, 1413. Startup, dirty detection and capture use the same provider-aware fingerprint.
+4. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:751–774, 2490–2510. Switched restores preserve the reconciliation requirement and inventory errors no longer bypass restore failure cleanup.
+
+Validation — 19 focused STORAGE-001.3 and workspace audit tests passed. No live hosted operations were performed.
