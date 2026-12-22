@@ -1,15 +1,5 @@
-STORAGE-001.3 | b33efb09 re-reviewed at 5a240ecc | 2026-12-21
+STORAGE-001.3 | b33efb09 re-reviewed at fef7783b | 2026-12-21
 Paths are relative to application/apps/server/app/. Scope limited to finding 7.
-
-Spec — Export capacity
-
-7. [P2] still open — The Linux cross-UID pytest fails before starting either worker.
-modules/hosted_recovery/tests/test_storage_001_3.py:2394–2401
-application/deploy/hosted-mvp/gcp/qualify_export_spool.py:3, 40–41
-
-The new qualification script covers both budget cases and retry after release. The test executes the module without registering it in sys.modules. With postponed annotations, @dataclass looks up ChildRunSpec's module during import and raises AttributeError on None.__dict__. The Linux root runner will fail before reaching qualify_cross_uid_export_spool().
-
-Register the module with monkeypatch.setitem(sys.modules, qual_spec.name, qual_mod) before exec_module, or invoke the script via sys.executable and assert its JSON report. Run the import check outside the Linux-only gate and verify the full qualification on Linux as root.
 
 Resolved at 6ed598a9 — 2026-12-21
 
@@ -20,10 +10,14 @@ Resolved at b162768e — 2026-12-21
 3. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:663–704, 2646–2649, 2737–2747. Unresolved reads block completion. Restart reconciliation rescans remote manifests before releasing the GC block.
 6. [P1] resolved — __main__.py:127–138, 287–288 and modules/hosted_recovery/tests/test_storage_001_3.py:1740 onward. The export CLI accepts a deployment configuration and injects the R2 exporter.
 
+Resolved at fef7783b — 2026-12-21
+
+7. [P2] resolved — modules/hosted_recovery/tests/test_storage_001_3.py:2385–2402, 2405–2413. The loader registers the module in sys.modules before executing it. The unconditional import regression test passed using the same loader as the Linux cross-UID test.
+
 Standards — resolved 2026-12-21
 
 1. [P1] resolved — bootstrap/pilot0_backup.py:124–166, modules/hosted_access/infrastructure/operator_entry.py:629–654, 723 and modules/workspace/infrastructure/hosted_recovery.py:407–414. Both service constructors propagate provider configuration and local capture rejects R2 rows.
 2. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:623–626, 953, 1056, 1413. Startup, dirty detection and capture use the same provider-aware fingerprint.
 4. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:751–774, 2490–2510. Switched restores preserve the reconciliation requirement and inventory errors no longer bypass restore failure cleanup.
 
-Validation — Reproduced the exact loader failure on Python 3.14.8 independently of the platform guard. Focused spool tests on macOS yielded 2 passed and 1 skipped. Linux cross-UID execution remains unverified.
+Validation — Focused spool tests on macOS passed 3 and skipped 1 requiring Linux root. The review response reports a successful Linux Docker qualification. This re-review did not independently repeat that run.
