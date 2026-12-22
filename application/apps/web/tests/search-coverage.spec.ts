@@ -203,7 +203,7 @@ test("search failure is independent and stale continuations restart with filters
       !url.searchParams.has("cursor")
     );
   });
-  await group.getByRole("button", { name: "Restart group" }).click();
+  await group.getByRole("button", { name: "Reset pagination" }).click();
   const fresh = new URL((await restarted).url());
   await restartedResponse;
   expect(fresh.searchParams.get("q")).toBe("Search54 independent");

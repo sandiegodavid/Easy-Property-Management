@@ -3776,7 +3776,7 @@ test("Saved owner concern accepts a direct file attachment and opens its downloa
     });
   });
   await page.reload();
-  await expect(attachments.getByText("Content unavailable", { exact: true })).toBeVisible();
+  await expect(attachments.getByText("Evidence missing", { exact: true })).toBeVisible();
   await expect(downloadLink).toHaveCount(0);
   await page.unroute(`**/api/files/owner-concerns/${concern.id}`);
   await attachments.getByRole("link", { name: "Remove attachment from concern" }).click();

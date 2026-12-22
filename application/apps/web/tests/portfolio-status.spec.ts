@@ -386,12 +386,13 @@ test("owner browsing is opt-in and paginates ten results at a time", async ({ pa
       },
     });
   });
+  const results = page.getByRole("region", { name: "Matching owners", exact: true });
   await page.goto(`/properties?workflow=portfolio.ownerships.replace&target=${property.id}`);
   await page.getByRole("button", { name: "Add owner", exact: true }).click();
-  await expect(page.locator(".ownership-search-results")).toHaveCount(0);
+  await expect(results).toHaveCount(0);
   expect(calls).toHaveLength(0);
   await page.getByRole("button", { name: "Browse owners", exact: true }).click();
-  await expect(page.locator(".ownership-search-results li")).toHaveCount(10);
+  await expect(results.locator(".ownership-search-results li")).toHaveCount(10);
   const pages = page.getByRole("navigation", { name: "Owner search pages", exact: true });
   await expect(pages.getByRole("button", { name: "Previous", exact: true })).toBeDisabled();
   await pages.scrollIntoViewIfNeeded();
@@ -399,7 +400,6 @@ test("owner browsing is opt-in and paginates ten results at a time", async ({ pa
     top: nav.getBoundingClientRect().top,
     scroll: window.scrollY,
   }));
-  const results = page.getByRole("region", { name: "Matching owners", exact: true });
   const originalHeight = await results.evaluate(
     (element) => element.getBoundingClientRect().height,
   );
@@ -414,7 +414,7 @@ test("owner browsing is opt-in and paginates ten results at a time", async ({ pa
   );
   expect(await page.evaluate(() => window.scrollY)).toBe(position.scroll);
   releaseNextPage();
-  await expect(page.locator(".ownership-search-results li")).toHaveCount(2);
+  await expect(results.locator(".ownership-search-results li")).toHaveCount(2);
   await expect(pages).toContainText("11–12");
   expect(await results.evaluate((element) => element.getBoundingClientRect().height)).toBe(
     originalHeight,
@@ -426,14 +426,14 @@ test("owner browsing is opt-in and paginates ten results at a time", async ({ pa
   expect(await page.evaluate(() => window.scrollY)).toBe(position.scroll);
   await expect(pages.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
   await pages.getByRole("button", { name: "Previous", exact: true }).click();
-  await expect(page.locator(".ownership-search-results li")).toHaveCount(10);
+  await expect(results.locator(".ownership-search-results li")).toHaveCount(10);
   await page.getByLabel("Find an owner by name", { exact: true }).fill("Paged Owner 12");
-  await expect(page.locator(".ownership-search-results li")).toHaveCount(1);
+  await expect(results.locator(".ownership-search-results li")).toHaveCount(1);
   await expect(pages).toContainText("1–1");
   expect(calls.every((url) => url.searchParams.get("limit") === "10")).toBe(true);
   await expect(page.getByRole("button", { name: "Hide results", exact: true })).toHaveCount(0);
   await page.getByLabel("Find an owner by name", { exact: true }).fill("");
-  await expect(page.locator(".ownership-search-results")).toHaveCount(0);
+  await expect(results).toHaveCount(0);
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Save ownership change", exact: true }),
@@ -1392,10 +1392,14 @@ test("Portfolio summary drill-down and combined status filters use source facts"
     .click();
   await expect(page).toHaveURL(/availability=available_on/);
   await expect(page).toHaveURL(/q=PORT003\+filter/);
+  await expect(page).not.toHaveURL(/occupancy=/);
+  await expect(page).not.toHaveURL(/needsAttention=/);
   await expect(tabs.getByRole("link", { name: /^Available later:/ })).toHaveAttribute(
     "aria-current",
     "page",
   );
+  await expect(page.getByRole("link", { name: occupied.displayName, exact: true })).toBeVisible();
+  await page.getByRole("combobox", { name: "Occupancy", exact: true }).selectOption("vacant");
   await expect(page).toHaveURL(/occupancy=vacant/);
   await expect(page.getByText("0 matching properties", { exact: true })).toBeVisible();
   await page.getByRole("combobox", { name: "Occupancy", exact: true }).selectOption("");

@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import type { components } from "@epm/contracts/generated";
 import axe from "axe-core";
 import { leaseExclusiveEnd } from "../src/shared/lease-dates";
@@ -5412,6 +5412,22 @@ test("scheduled checks group ready, upcoming, and review work and link to rent d
   ).toBeVisible();
 });
 
+async function selectPaginatedOption(
+  page: Page,
+  select: Locator,
+  optionValue: string,
+  loadMoreLabel: string,
+) {
+  const loadMore = page.getByRole("button", { name: loadMoreLabel, exact: true });
+  while ((await select.locator(`option[value="${optionValue}"]`).count()) === 0) {
+    if (!(await loadMore.isVisible())) break;
+    const before = await select.locator("option").count();
+    await loadMore.click();
+    await expect(select.locator("option")).not.toHaveCount(before);
+  }
+  await select.selectOption(optionValue);
+}
+
 test("future check queue filters preserve eligibility and reminder context without income", async ({
   page,
   request,
@@ -5470,14 +5486,14 @@ test("future check queue filters preserve eligibility and reminder context witho
   const rental = page.getByRole("combobox", { name: "Home, unit or suite", exact: true });
   const payer = page.getByRole("combobox", { name: "Payer", exact: true });
   await rental.selectOption({ label: f.property.spaces[0].displayName });
-  await payer.selectOption({ label: f.tenant.displayName });
+  await selectPaginatedOption(page, payer, f.tenant.id, "Load more payers");
   await expect(page).toHaveURL(new RegExp(`spaceId=${f.property.spaces[0].id}`));
   await expect(page).toHaveURL(new RegExp(`payerPartyId=${f.tenant.id}`));
   await expect(page.getByText("More filters · 2 active", { exact: true })).toBeVisible();
   await expect(dateTitle).toBeVisible();
-  await payer.selectOption(f.owner);
+  await selectPaginatedOption(page, payer, f.owner, "Load more payers");
   await expect(card).toHaveCount(0);
-  await payer.selectOption({ label: f.tenant.displayName });
+  await selectPaginatedOption(page, payer, f.tenant.id, "Load more payers");
   await expect(dateTitle).toBeVisible();
   const period = page.getByRole("combobox", { name: "Rent period", exact: true });
   await period.selectOption({

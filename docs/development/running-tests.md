@@ -63,6 +63,26 @@ npx playwright install chromium
 | Hosted unavailable status | [playwright.hosted-status.config.ts](../../application/playwright.hosted-status.config.ts) | `npx playwright test --config playwright.hosted-status.config.ts` | Status/unavailable page checks via `hosted_status_smoke_server.py`. |
 | Managed form | [playwright.managed-form.config.ts](../../application/playwright.managed-form.config.ts) | `npm run test:managed-form` | Multi-tab/takeover form harness via `managed_form_server.py`. |
 
+### Focused `test:web` Runs
+
+[web_acceptance.mjs](../../application/scripts/web_acceptance.mjs) forwards all arguments after `--` directly to `playwright test`. When run with no arguments, it executes each `apps/web/tests/*.spec.ts` file in its own Playwright process with a fresh disposable workspace.
+
+```bash
+# Single spec file
+npm run test:web -- apps/web/tests/money.spec.ts
+
+# Single test by title (-g / --grep)
+npm run test:web -- apps/web/tests/money.spec.ts -g "future check queue filters preserve eligibility"
+
+# Single test by line number
+npm run test:web -- apps/web/tests/money.spec.ts:5431
+
+# Full suite (each spec file gets a fresh disposable workspace)
+npm run test:web
+```
+
+> **Note:** Filtering to a single test runs against a fresh workspace, which may skip pagination paths that only trigger when earlier tests in the same spec populate >50 records. Run the full spec file to exercise those paths.
+
 ### Seeded Demo Suite (Separate Server)
 
 Runs read-only checks against a seeded synthetic demo server on `http://127.0.0.1:8001` (see [demo-browser-tests.md](demo-browser-tests.md)):
