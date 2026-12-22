@@ -1,34 +1,29 @@
-STORAGE-001.4 | 25188167 re-reviewed at a5d37ca1 | 2026-12-21
-Module paths are relative to application/apps/server/app/modules/. Scope limited to the six previously open findings.
-
-Spec — Garbage collection
-
-2. [P1] still open — The installed services cannot share the inventory and reservation store.
-host_agent/infrastructure/host_services.py:255–268, 338–346, 406–410
-host_agent/infrastructure/service_runtime.py:154–179
-host_agent/infrastructure/blob_reservations.py:96–101
-application/deploy/hosted-mvp/gcp/install_services.py:348–352
-The UID and service registration fixes are present. The issuer still reads a root:epm-backup-proxy 0640 inventory without that group. The proxy and GC also create the shared SQLite file under different UIDs with UMask=0077. The first creator leaves a private file, even though the directory is group writable. Give the issuer read access to the projection and provision the reservation DB and SQLite sidecars with restricted shared write access. Test both startup orders under the installed identities with actual credential issuance and fence writes.
+STORAGE-001.4 | 25188167 re-reviewed at d9df11a3 | 2026-12-21
+Module paths are relative to application/apps/server/app/modules/. Scope limited to the four previously open findings.
 
 Spec — Erasure
 
-5. [P1] still open — The production CLI skips draining and retries recreate the receipt after deletion.
-host_agent/infrastructure/evidence_erasure.py:318–356, 371–398, 488–518, 529–549, 585–599
-host_agent/tests/test_storage_001_4.py:581–642
-The CLI substitutes a no-op for fence_and_drain, so an active writer can publish after verification. The stable timestamp and audit ID fixes also leave a partial-write gap. If the Admin insert fails after inventory commits, retry repeats both remote deletes and local cleanup. The second listing now produces zero deleted objects, replacing the original counts in the audit. Require a real fence and drain before mutation. Persist the original pending receipt by operation and scope with the inventory update, then replay only the missing audit write. Assert the original counts and no further delete calls after an injected Admin failure.
+5. [P1] still open — Erasure proceeds when container shutdown cannot be verified.
+host_agent/infrastructure/evidence_erasure.py:605–624, 659–676, 708–721
+Receipt replay now preserves the original counts. The default drain ignores the stop result and rejects only a successful inspect returning true. I mocked both commands returning exit 1 with “daemon unavailable” and the helper returned normally. A typo in --container-name also overrides the inventory target. This permits deletion while the intended writer is still running. Bind the target to the protected container identity, hold a restart fence and require positive confirmation of shutdown before mutation. Test failed inspection, mismatched container and unknown state with zero deletes.
 
 Spec — Capacity
 
-6. [P1] still open — The qualification run still targets 50 MB and defers restore.
-application/deploy/hosted-mvp/gcp/qualify_free_sizing.py:30, 79–82, 182–189, 206–208, 283, 348
-The normal tree limits and stale commitment check are fixed. The harness still passes 50,000,000 bytes to the actor, rejects higher logical usage and requires a report marking recovery deferred. This cannot demonstrate the 320 MiB database and concurrent 512 MiB upload load. Add a runnable r2-sqlite-v1 qualification that exercises peak uploads, backup, restore and rollback under enforced project quotas and validates measured headroom.
+6. [P1] still open — The qualification reports a full upload pool without allocating the scratch space.
+application/deploy/hosted-mvp/gcp/qualify_r2_sqlite_v1.py:106–116, 134–157, 175–186, 205–215
+Running with --db-mib 2 returned passed and 536,870,912 occupied upload bytes, but peak scratch was only 4,210,688 bytes. The reservations are counters, the free-space reader returns the ceiling and the script accepts an ordinary temporary directory. No enforced project limits are verified. Materialize the concurrent upload files, measure allocated blocks and quota headroom through backup, restore and rollback, and require verified ext4 project limits for a qualification pass. Label an unmounted simulation separately.
 
 Spec — Monitoring
 
-9. [P1] still open — The evaluator has no deployed schedule, notification sink or Admin reader.
-hosted_admin/infrastructure/storage_alerts.py:375–383, 421–455, 489–523
-application/deploy/hosted-mvp/gcp/install_services.py:355–370, 412–419
-The new CLI reads supplied files, writes a snapshot and prints alerts. No deployed job invokes it or delivers those events, and no production Admin consumer calls load_storage_budget_badge. Each invocation also recreates the publisher, so process-local deduplication is lost between ticks. Wire a recurring job to measured inputs, publish through the notification channel and surface the snapshot in Admin. Verify one notification across two scheduled ticks above threshold and recovery below it.
+9. [P1] still open — The installed timer cannot publish the badge with its service permissions.
+host_agent/infrastructure/host_services.py:463–497
+application/deploy/hosted-mvp/gcp/install_services.py:326, 365–375, 420–423
+hosted_admin/infrastructure/storage_alerts.py:288–306, 435–469
+The service runs as epm-blob-proxy but creates its temporary badge under /run/epm-notices, installed as root:root 0755. ReadWritePaths does not grant Unix write permission. The generated command also expects deployment-id, operator-r2-usage.json and gross-billing.json without an installed producer. Provision the inputs and a dedicated writable badge directory readable by Admin, align the endpoint path and exercise the generated service as its actual UID through alert, repeat and recovery ticks.
+
+Resolved — 2026-12-21 at d9df11a3
+
+2. [P1] resolved — host_agent/infrastructure/host_services.py:273, 345–352, 414–416, host_agent/infrastructure/blob_reservations.py:98–118 and application/deploy/hosted-mvp/gcp/install_services.py:349–352. The issuer and proxy have projection group access. The shared setgid directory, service masks and database modes support both startup orders. The review response reports successful Linux multi-UID verification.
 
 Resolved — 2026-12-21 at a5d37ca1
 
@@ -43,4 +38,4 @@ Resolved — 2026-12-21 at 7cfe2d95
 8. [P2] resolved — hosted_access/application/source_contracts.py:47–50, 69–72 and hosted_access/infrastructure/schema_store.py:48–51. Both modes reject non-null byte limits before persistence.
 11. [P3] resolved — docs/database/overview.md:41–44 and docs/database/schema-resources.md:155–159, 177–182. Both indexes now describe the revised quota contract.
 
-Validation — 23 tests passed across test_storage_001_4.py, test_host_services.py and test_h07_alerts.py. No live systemd, R2, notification or ext4 project-quota qualification was run.
+Validation — 28 focused tests passed across test_storage_001_4.py, test_host_services.py, test_h07_alerts.py and test_admin_lite_http.py. Separately reproduced findings 5 and 6 using mocked Docker errors and the small qualification run. No independent live Linux multi-UID, systemd, R2 or project-quota run.
