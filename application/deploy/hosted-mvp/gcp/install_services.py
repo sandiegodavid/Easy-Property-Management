@@ -50,8 +50,17 @@ def directory(path, mode, uid=0, gid=0):
 
 
 PROXY_UID = 940
+R2_CRED_ISSUER_UID = 941
+BLOB_PROXY_UID = 942
+EVIDENCE_GC_UID = 943
 EXPORT_SPOOL_GROUP = "epm-export-spool"
 EXPORT_SPOOL_GID = 945
+PINNED_SERVICE_UIDS = {
+    "epm-backup-proxy": PROXY_UID,
+    "epm-r2-cred-issuer": R2_CRED_ISSUER_UID,
+    "epm-blob-proxy": BLOB_PROXY_UID,
+    "epm-evidence-gc": EVIDENCE_GC_UID,
+}
 
 
 def export_spool_group():
@@ -90,14 +99,15 @@ def build_service_inputs(spec: HostServiceInputsSpec) -> ServiceInputs:
 
 
 def account(name):
+    pinned_uid = PINNED_SERVICE_UIDS.get(name)
     try:
         value = pwd.getpwnam(name)
     except KeyError:
-        uid = ["--uid", str(PROXY_UID)] if name == "epm-backup-proxy" else []
+        uid = ["--uid", str(pinned_uid)] if pinned_uid is not None else []
         call("useradd", "--system", *uid, "--no-create-home", "--shell", "/usr/sbin/nologin", name)
         value = pwd.getpwnam(name)
-    if name == "epm-backup-proxy" and value.pw_uid != PROXY_UID:
-        raise ValueError("Backup proxy requires UID 940")
+    if pinned_uid is not None and value.pw_uid != pinned_uid:
+        raise ValueError(f"{name} requires UID {pinned_uid}")
     if value.pw_uid == 0 or value.pw_shell != "/usr/sbin/nologin":
         raise ValueError("A separate non-login host service principal is required")
     return value
@@ -207,6 +217,14 @@ def prepare_credentials(project, layout, tunnel_id):
         install_ops_agent_config(ops_yaml)
 
 
+def _provision_service_accounts():
+    backup_proxy_identity = account("epm-backup-proxy")
+    for storage_svc in ("epm-r2-cred-issuer", "epm-blob-proxy", "epm-evidence-gc"):
+        account(storage_svc)
+    identities = [account(name) for name in ("epm-caddy", "epm-tunnel", "epm-proxy")]
+    return backup_proxy_identity, identities
+
+
 def install(project, domain, tunnel_id):
     if os.geteuid() != 0 or os.environ.get("EPM_H02_QUALIFICATION") != "1":
         raise ValueError("Explicit protected qualification setup is required")
@@ -262,8 +280,7 @@ def install(project, domain, tunnel_id):
     directory(Path(layout.stops), 0o700)
     spool_group = export_spool_group()
     provision_shared_export_spool(Path(layout.export_spool), gid=spool_group.gr_gid)
-    backup_proxy_identity = account("epm-backup-proxy")
-    identities = [account(name) for name in ("epm-caddy", "epm-tunnel", "epm-proxy")]
+    backup_proxy_identity, identities = _provision_service_accounts()
     config = build_service_inputs(
         HostServiceInputsSpec(
             layout=layout,
@@ -329,6 +346,10 @@ def publish_units(config, identities, backup_proxy_identity):
         [
             f"d {layout.backup_proxy_runtime} 0711 {bp_name} {bp_name} -",
             f"d {layout.backup_proxy_projection} 0750 root {bp_name} -",
+            f"d {layout.r2_cred_issuer_runtime} 0755 epm-r2-cred-issuer epm-r2-cred-issuer -",
+            f"d {layout.blob_proxy_runtime} 0711 epm-blob-proxy epm-blob-proxy -",
+            f"d {layout.blob_proxy_state} 0770 epm-blob-proxy epm-blob-proxy -",
+            f"d {layout.blob_proxy_metrics} 0750 epm-blob-proxy epm-blob-proxy -",
         ]
     )
     Path("/etc/tmpfiles.d/epm-host.conf").write_text("\n".join(tmpfiles) + "\n")
@@ -340,6 +361,8 @@ def publish_units(config, identities, backup_proxy_identity):
         "tunnel": "tunnel",
         "egress": "egress",
         "backup_proxy": "backup-proxy",
+        "r2_cred_issuer": "r2-cred-issuer",
+        "blob_proxy": "blob-proxy",
         "evidence_gc": "evidence-gc",
     }.items():
         Path(f"/etc/systemd/system/epm-{name}.service").write_text(
@@ -389,6 +412,9 @@ WantedBy=multi-user.target
     if Path(layout.backup_proxy_secret).exists() and Path(layout.backup_proxy_config).exists():
         enabled_units.append("epm-backup-proxy.service")
     if Path(layout.r2_cred_issuer_secret).exists() and Path(layout.r2_cred_issuer_config).exists():
+        enabled_units.append("epm-r2-cred-issuer.service")
+        if Path(layout.blob_proxy_config).exists():
+            enabled_units.append("epm-blob-proxy.service")
         enabled_units.append("epm-evidence-gc.timer")
     call("systemctl", "enable", *enabled_units)
     call("systemctl", "start", "epm-network-policy.service", "epm-ingress-projection.service")

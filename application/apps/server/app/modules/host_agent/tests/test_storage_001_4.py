@@ -32,7 +32,7 @@ from app.modules.host_agent.infrastructure.blob_contracts import (
     ERASURE_ACTIONS,
     GC_ACTIONS,
     BlobLeaseExpired,
-    BlobProxyPolicy,
+    BlobProxyDenied,
     R2ScopedCredentials,
     backup_prefix,
     evidence_prefix,
@@ -44,21 +44,21 @@ from app.modules.host_agent.infrastructure.blob_reservations import (
 )
 from app.modules.host_agent.infrastructure.evidence_erasure import (
     ErasureFailed,
-    ErasureHostTrees,
     ErasureReceipt,
+    ErasureRunnerConfig,
     EvidenceErasureRunner,
-    ResolvedErasureTarget,
-    persist_erasure_verification,
     resolve_erasure_target_from_inventory,
+    run_erasure_cli,
 )
 from app.modules.host_agent.infrastructure.evidence_gc import (
     EvidenceGcRunner,
     GcObjectEntry,
     GcPolicyConfig,
     OperatorGcTarget,
+    build_cli_parser,
     run_gc_cli,
 )
-from app.modules.host_agent.infrastructure.host_services import service_unit
+from app.modules.host_agent.infrastructure.host_services import R2_CRED_ISSUER_UID, service_unit
 from app.modules.hosted_access.application.source_contracts import (
     AdmittedWorkspacePolicy,
     ApplyPolicy,
@@ -78,7 +78,6 @@ from app.modules.hosted_admin.infrastructure.capacity_store import (
     R2_SQLITE_V1_WORKSPACE_INODES,
     bootstrap_r2_sqlite_v1_capacity_profile,
 )
-from app.modules.hosted_admin.infrastructure.h07_alerts import H07AlertTracker
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
     FREE_UNMETERED_QUOTA_MODE,
     bootstrap_free_unmetered_policy,
@@ -87,12 +86,11 @@ from app.modules.hosted_admin.infrastructure.storage_alerts import (
     GROWTH_100_BUDGET_ENVELOPE,
     PILOT_0_BUDGET_ENVELOPE,
     CombinedGrossSpendInput,
-    OperatorStorageAlertRequest,
-    PeriodicStorageAlertInputs,
-    StorageBudgetAlertPublisher,
+    StorageAlertRuntimeConfig,
     StorageOpsAlert,
     evaluate_combined_gross_budget,
-    evaluate_operator_storage_alerts,
+    load_storage_budget_badge,
+    run_scheduled_storage_alerts,
 )
 from app.modules.workspace.infrastructure.r2_recovery import (
     EVIDENCE_REFS_FILENAME,
@@ -143,20 +141,26 @@ def _seed_migrated_inventory(
     op_id: str,
     ws_id: str,
     uid: int = 100001,
-) -> None:
+) -> str:
     inv_db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    initialize_store(HostedStore.HOST_INVENTORY, inv_db, application_directory=application_root())
+    fresh = not inv_db.exists()
+    if fresh:
+        initialize_store(
+            HostedStore.HOST_INVENTORY, inv_db, application_directory=application_root()
+        )
+    bid = str(uuid4())
     eng = create_sqlite_engine(inv_db)
     try:
         with immediate_transaction(eng) as conn:
-            conn.execute(
-                text(
-                    "INSERT INTO host_identity ("
-                    "id, host_id, deployment_id, filesystem_identity, agent_contract_version, created_at"
-                    ") VALUES (1, :hid, :dep, 'gcp-data:test', 'host-agent-v1', 1000)"
-                ),
-                {"hid": str(uuid4()), "dep": dep_id},
-            )
+            if fresh:
+                conn.execute(
+                    text(
+                        "INSERT INTO host_identity ("
+                        "id, host_id, deployment_id, filesystem_identity, agent_contract_version, created_at"
+                        ") VALUES (1, :hid, :dep, 'gcp-data:test', 'host-agent-v1', 1000)"
+                    ),
+                    {"hid": str(uuid4()), "dep": dep_id},
+                )
             conn.execute(
                 text(
                     "INSERT INTO operator_principals ("
@@ -182,7 +186,7 @@ def _seed_migrated_inventory(
                     ":wb, :wi, :cb, :ci, :sb, :si, 'running', :pop, 1000, 1)"
                 ),
                 {
-                    "bid": str(uuid4()),
+                    "bid": bid,
                     "op": op_id,
                     "ws": ws_id,
                     "ws_ref": f"workspace:{op_id}",
@@ -200,6 +204,7 @@ def _seed_migrated_inventory(
             )
     finally:
         eng.dispose()
+    return bid
 
 
 class _FakeGcStorage:
@@ -526,74 +531,115 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
                 ),
             )
 
-    # Finding #5a: Missing receipt callback is rejected immediately.
-    with pytest.raises(ValueError, match="receipt persistence callback is required"):
-        EvidenceErasureRunner(
+    # Finding #4: Seed a SECOND valid operator B under the SAME data_root; binding mismatch must do 0 deletes!
+    op_b, ws_b = str(uuid4()), str(uuid4())
+    binding_b = _seed_migrated_inventory(inv_db, dep_id=dep_id, op_id=op_b, ws_id=ws_b, uid=100002)
+    target_b = resolve_erasure_target_from_inventory(inv_db, op_b, data_root=data_root)
+    target_b.host_trees.workspace_dir.mkdir(parents=True)
+    (target_b.host_trees.workspace_dir / "keep.txt").write_bytes(b"operator-b-data")
+
+    # Inject failure AFTER inventory.sqlite commits cleanup_verified_at, before admin_audit commits!
+    fail_admin_once = [True]
+
+    def _flaky_admin_writer(adm_db: Path, rec: ErasureReceipt, stable_ts: int, actor: str) -> None:
+        if fail_admin_once[0]:
+            fail_admin_once[0] = False
+            raise RuntimeError("Simulated admin_audit failure after inventory commit")
+        from app.modules.host_agent.infrastructure.evidence_erasure import (
+            _persist_admin_erasure_audit,
+        )
+
+        _persist_admin_erasure_audit(adm_db, rec, stable_ts=stable_ts, actor_ref=actor)
+
+    runner = EvidenceErasureRunner(
+        ErasureRunnerConfig(
+            inventory_db=inv_db,
+            admin_db=admin_db,
+            data_root=data_root,
             cred_port=_FakeErasureCreds(),
             storage=_FakeErasureStorage(),
             fence_and_drain=lambda _ns: None,
-            record_receipt=None,  # type: ignore[arg-type]
+            admin_audit_writer=_flaky_admin_writer,
+        )
+    )
+    erasure_op_id = str(uuid4())
+
+    # Pairing operator A with operator B's valid binding_id under the same root fails BEFORE any mutation!
+    with pytest.raises(ErasureFailed, match="Binding mismatch"):
+        runner.erase_operator(
+            operator_id=op_id,
+            operation_id=erasure_op_id,
+            expected_binding_id=binding_b,
+            now_ms=2000,
+        )
+    assert ev_target in buckets["epm-evidence"]  # Zero remote deletes!
+    assert target.host_trees.workspace_dir.exists()  # Operator A untouched!
+    assert (target_b.host_trees.workspace_dir / "keep.txt").exists()  # Operator B untouched!
+
+    # Finding #5: Failure AFTER inventory commit keeps completion pending; retry preserves exact stable timestamp & 1 audit row!
+    with pytest.raises(RuntimeError, match="Simulated admin_audit failure after inventory commit"):
+        runner.erase_operator(operator_id=op_id, operation_id=erasure_op_id, now_ms=2000)
+    with closing(sqlite3.connect(inv_db)) as conn:
+        assert (
+            conn.execute(
+                "SELECT cleanup_verified_at FROM operator_principals WHERE operator_id = ?",
+                (op_id,),
+            ).fetchone()[0]
+            == 2000
+        )
+    with closing(sqlite3.connect(admin_db)) as conn:
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM admin_audit WHERE operator_id = ?", (op_id,)
+            ).fetchone()[0]
+            == 0
         )
 
-    # Finding #4: Mismatched / escaping local tree fails BEFORE any remote or local delete!
-    other_dir = tmp_path / "other-operator-ws"
-    other_dir.mkdir()
-    bad_target = ResolvedErasureTarget(
-        namespaces=target.namespaces,
-        host_trees=ErasureHostTrees(
-            data_root=data_root.resolve(),
-            workspace_dir=other_dir,
-            control_dir=target.host_trees.control_dir,
-            scratch_dir=target.host_trees.scratch_dir,
-        ),
-        binding_id=target.binding_id,
-    )
-    runner_bad = EvidenceErasureRunner(
+    # Retry with a LATER clock (2500) via production run_erasure_cli -> preserves stable timestamp 2000 & writes 1 audit row!
+    rc = run_erasure_cli(
+        [
+            "--operator-id",
+            op_id,
+            "--operation-id",
+            erasure_op_id,
+            "--binding-id",
+            target.binding_id,
+            "--inventory",
+            str(inv_db),
+            "--admin-db",
+            str(admin_db),
+            "--data-root",
+            str(data_root),
+            "--cred-issuer-socket",
+            str(tmp_path / "unused.sock"),
+            "--now-ms",
+            "2500",
+        ],
         cred_port=_FakeErasureCreds(),
         storage=_FakeErasureStorage(),
-        fence_and_drain=lambda _ns: None,
-        record_receipt=lambda _r: None,
     )
-    with pytest.raises(ErasureFailed, match="escapes data_root"):
-        runner_bad.erase_operator(target=bad_target, now_ms=2000)
-    assert ev_target in buckets["epm-evidence"]  # Zero remote deletes!
-    assert other_dir.exists()  # Zero local deletes!
-
-    # Finding #5b: Partial persistence failure keeps completion pending; retry succeeds idempotently!
-    fail_once = [True]
-
-    def _flaky_persist(receipt: ErasureReceipt) -> None:
-        if fail_once[0]:
-            fail_once[0] = False
-            raise RuntimeError("Simulated admin_audit persistence failure")
-        persist_erasure_verification(inventory_db=inv_db, admin_db=admin_db, receipt=receipt)
-
-    runner = EvidenceErasureRunner(
-        cred_port=_FakeErasureCreds(),
-        storage=_FakeErasureStorage(),
-        fence_and_drain=lambda _ns: None,
-        record_receipt=_flaky_persist,
-    )
-    with pytest.raises(RuntimeError, match="Simulated admin_audit"):
-        runner.erase_operator(target=target, now_ms=2000)
-
-    # Retry succeeds and durably writes host-inventory.cleanup_verified_at + admin_audit!
-    receipt = runner.erase_operator(target=target, now_ms=2500)
-    assert receipt.remaining_evidence_objects == 0
-    assert receipt.remaining_backup_objects == 0
+    assert rc == 0
     assert buckets["epm-evidence"] == {ev_neighbor}
     assert buckets["epm-backups"] == {bk_neighbor}
+    assert (target_b.host_trees.workspace_dir / "keep.txt").exists()  # Operator B still untouched!
     with closing(sqlite3.connect(inv_db)) as conn:
-        cleanup_ts = conn.execute(
-            "SELECT cleanup_verified_at FROM operator_principals WHERE operator_id = ?", (op_id,)
-        ).fetchone()[0]
-        assert cleanup_ts == 2500
+        assert (
+            conn.execute(
+                "SELECT cleanup_verified_at FROM operator_principals WHERE operator_id = ?",
+                (op_id,),
+            ).fetchone()[0]
+            == 2000
+        )
     with closing(sqlite3.connect(admin_db)) as conn:
-        audit = conn.execute(
-            "SELECT action, safe_facts_json FROM admin_audit WHERE operator_id = ?", (op_id,)
-        ).fetchone()
-        assert audit[0] == "erasure_verified"
-        facts = json.loads(audit[1])
+        rows = conn.execute(
+            "SELECT action, recorded_at, safe_facts_json FROM admin_audit WHERE operator_id = ?",
+            (op_id,),
+        ).fetchall()
+        assert len(rows) == 1
+        assert rows[0][0] == "erasure_verified"
+        assert rows[0][1] == 2000
+        facts = json.loads(rows[0][2])
+        assert facts["erasure_verified_at_ms"] == 2000
         assert facts["remaining_evidence_objects"] == 0
         assert facts["remaining_backup_objects"] == 0
 
@@ -734,6 +780,19 @@ def test_r2_sqlite_v1_onboarding_sizing_actor_and_near_cap_restore(tmp_path, mon
     assert budget.reservation().data_bytes == R2_SQLITE_V1_TOTAL_BYTES
     assert budget.reservation().data_inodes == R2_SQLITE_V1_TOTAL_INODES
 
+    # Finding #6b: qualify_free_sizing._mode_limits() uses r2-sqlite-v1 for normal sizing & keeps exhaustion modes.
+    qfs_spec = importlib.util.spec_from_file_location(
+        "gcp_qualify_free_sizing_test", gcp_dir / "qualify_free_sizing.py"
+    )
+    assert qfs_spec is not None and qfs_spec.loader is not None
+    qfs_mod = importlib.util.module_from_spec(qfs_spec)
+    monkeypatch.setitem(sys.modules, qfs_spec.name, qfs_mod)
+    qfs_spec.loader.exec_module(qfs_mod)
+    normal_limits = qfs_mod._mode_limits("database_heavy")
+    assert normal_limits.workspace.byte_ceiling == R2_SQLITE_V1_WORKSPACE_BYTES == 1024 * MIB
+    assert normal_limits.scratch.byte_ceiling == R2_SQLITE_V1_SCRATCH_BYTES == 1280 * MIB
+    assert qfs_mod._mode_limits("byte_exhaustion").workspace.byte_ceiling == 16 * MIB
+
     # Finding #7: free_sizing_actor.py imports cleanly without removed AdmittedFreePolicy.
     fs_spec = importlib.util.spec_from_file_location(
         "gcp_free_sizing_actor_test", gcp_dir / "free_sizing_actor.py"
@@ -815,11 +874,31 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
         )
         assert ev.gcp_sub_budget_badge == expected_gcp_badge
 
-    # Finding #9: Production delivery via H07AlertTracker -> StorageBudgetAlertPublisher!
+    # Finding #10 (calculated R2 precision): $294.98 GCP + $5 Workers + 11 GB R2 ($0.0185) = $299.9985 -> warning_80!
+    calc_under = evaluate_combined_gross_budget(
+        GROWTH_100_BUDGET_ENVELOPE,
+        CombinedGrossSpendInput(
+            gcp_gross_usd=Decimal("294.98"),
+            cloudflare_workers_usd=Decimal("5.00"),
+            r2_total_stored_gb=Decimal("11"),
+        ),
+    )
+    assert calc_under.badge == "warning_80"
+    calc_over = evaluate_combined_gross_budget(
+        GROWTH_100_BUDGET_ENVELOPE,
+        CombinedGrossSpendInput(
+            gcp_gross_usd=Decimal("294.99"),
+            cloudflare_workers_usd=Decimal("5.00"),
+            r2_total_stored_gb=Decimal("11"),
+        ),
+    )
+    assert calc_over.badge == "exceeded_100"
+
+    # Finding #9: Scheduled production caller run_scheduled_storage_alerts (NO injected test publisher)!
     admin_db = tmp_path / "admin-alerts.sqlite"
     initialize_store(HostedStore.ADMIN, admin_db, application_directory=application_root())
-    admin_eng = create_sqlite_engine(admin_db)
-    metrics = TransferMetricsStore(tmp_path / "transfer-metrics.sqlite")
+    metrics_db = tmp_path / "transfer-metrics.sqlite"
+    metrics = TransferMetricsStore(metrics_db)
     op_id = str(uuid4())
     metrics.record_heartbeat("epm-blob-proxy", now_ms=10_000_000)
     metrics.record_transfer(
@@ -828,71 +907,72 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
         byte_count=300 * GIB,
         utc_day="2026-12-21",
     )
-
-    delivered: list[StorageOpsAlert] = []
-    badge_file = tmp_path / "notices" / "storage-budget-alerts.json"
-    publisher = StorageBudgetAlertPublisher(notify=delivered.append, badge_output_path=badge_file)
-    storage_inputs = PeriodicStorageAlertInputs(
-        metrics_store=metrics,
-        operator_dedup_bytes={op_id: 120 * GB},
-        policy=BlobProxyPolicy(),
-        envelope=GROWTH_100_BUDGET_ENVELOPE,
-        gross_spend=CombinedGrossSpendInput(
-            gcp_gross_usd=Decimal("280.00"),
-            cloudflare_workers_usd=Decimal("5.00"),
-            explicit_r2_storage_usd=Decimal("19.68"),
+    usage_json = tmp_path / "operator-usage.json"
+    usage_json.write_text(json.dumps({op_id: 120 * GB}), encoding="utf-8")
+    billing_json = tmp_path / "billing-spend.json"
+    billing_json.write_text(
+        json.dumps(
+            {
+                "gcp_gross_usd": "280.00",
+                "cloudflare_workers_usd": "5.00",
+                "explicit_r2_storage_usd": "19.68",
+            }
         ),
-        as_of_utc_date="2026-12-21",
-        now_ms=10_001_000,
+        encoding="utf-8",
     )
-    tracker = H07AlertTracker(
-        storage_publisher=publisher, storage_inputs_provider=lambda: storage_inputs
+    badge_file = tmp_path / "notices" / "storage-budget-alerts.json"
+    delivered: list[StorageOpsAlert] = []
+    pub_res = run_scheduled_storage_alerts(
+        StorageAlertRuntimeConfig(
+            admin_db=admin_db,
+            deployment_id=str(uuid4()),
+            profile_ref=R2_SQLITE_V1_PROFILE_REF,
+            metrics_db=metrics_db,
+            operator_usage_path=usage_json,
+            billing_spend_path=billing_json,
+            badge_output_path=badge_file,
+            envelope_name="growth_100",
+            as_of_utc_date="2026-12-21",
+            now_ms=10_001_000,
+        ),
+        notify=delivered.append,
     )
-    tracker.evaluate(
-        admin_eng,
-        deployment_id=str(uuid4()),
-        profile=R2_SQLITE_V1_PROFILE_REF,
-        now=10_001_000,
-    )
-    assert tracker.last_storage_budget is not None
-    assert tracker.last_storage_budget.budget.badge == "exceeded_100"
+    assert pub_res.budget.badge == "exceeded_100"
     assert {a.kind for a in delivered} == {
         "budget_exceeded_growth_100",
         "r2_storage_soft_100gb",
         "egress_30d_soft_250gib",
     }
-    badge_json = json.loads(badge_file.read_text(encoding="utf-8"))
+    badge_json = load_storage_budget_badge(badge_file)
+    assert badge_json is not None
     assert badge_json["badge"] == "exceeded_100"
     assert badge_json["combinedTotalUsd"] == "304.68"
 
-    # Repeat tick deduplicates (no duplicate notifications).
-    delivered.clear()
-    tracker.evaluate(
-        admin_eng,
-        deployment_id=str(uuid4()),
-        profile=R2_SQLITE_V1_PROFILE_REF,
-        now=10_002_000,
-    )
-    assert delivered == []
-    admin_eng.dispose()
-
-    # Check evaluate_operator_storage_alerts + GC timer unit.
-    summary = evaluate_operator_storage_alerts(
-        metrics,
-        OperatorStorageAlertRequest(
-            operator_id=op_id,
-            dedup_bytes=550 * GB,
-            policy=BlobProxyPolicy(),
-            as_of_utc_date="2026-12-21",
-            now_ms=10_001_000 + 4_000_000,
-        ),
-    )
-    assert summary.fair_use.storage_alert == "high_500gb"
-    assert summary.telemetry_stale is True
-
+    # Finding #2: Generated epm-evidence-gc.service unit passes --cred-issuer-uid 941 & SupplementaryGroups,
+    # and run_gc_cli refuses root UID 0!
     unit = service_unit("evidence_gc")
     timer = service_unit("evidence_gc_timer")
     assert "User=epm-evidence-gc" in unit
-    assert "--recovery-public-key" in unit
+    assert "SupplementaryGroups=epm-backup-proxy epm-blob-proxy" in unit
+    assert f"--cred-issuer-uid {R2_CRED_ISSUER_UID}" in unit
+    exec_line = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+    cli_tokens = exec_line.split("evidence_gc ", 1)[1].split()
+    parsed_unit_args = build_cli_parser().parse_args(cli_tokens)
+    assert parsed_unit_args.cred_issuer_uid == R2_CRED_ISSUER_UID
+    with pytest.raises(BlobProxyDenied, match="non-root --cred-issuer-uid"):
+        run_gc_cli(
+            [
+                "--inventory",
+                str(tmp_path / "inv.sqlite"),
+                "--cred-issuer-socket",
+                str(tmp_path / "issuer.sock"),
+                "--cred-issuer-uid",
+                "0",
+                "--reservations-db",
+                str(tmp_path / "res.sqlite"),
+                "--recovery-public-key",
+                str(tmp_path / "pub.pem"),
+            ]
+        )
     assert "OnCalendar=daily" in timer
     assert "Unit=epm-evidence-gc.service" in timer

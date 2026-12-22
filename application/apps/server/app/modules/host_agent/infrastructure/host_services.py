@@ -8,6 +8,10 @@ from app.modules.host_agent.application.dispatch import HostAgentDenied
 from app.modules.host_agent.application.ingress import IngressProjection
 from app.platform.hosted_contracts.values import CanonicalId, Contract
 
+R2_CRED_ISSUER_UID = 941
+BLOB_PROXY_UID = 942
+EVIDENCE_GC_UID = 943
+
 
 class TunnelSettings(Contract):
     tunnel_id: CanonicalId
@@ -382,7 +386,9 @@ def _evidence_gc_unit(layout, python):
         + layout.backup_proxy_projection
         + "/inventory.sqlite --cred-issuer-socket "
         + layout.r2_cred_issuer_runtime
-        + "/r2-cred-issuer.sock --reservations-db "
+        + "/r2-cred-issuer.sock --cred-issuer-uid "
+        + str(R2_CRED_ISSUER_UID)
+        + " --reservations-db "
         + layout.blob_proxy_state
         + "/blob-reservations.sqlite --policy-file "
         + layout.blob_proxy_policy
@@ -399,6 +405,7 @@ After=network-online.target epm-r2-cred-issuer.service
 Type=oneshot
 User=epm-evidence-gc
 Group=epm-evidence-gc
+SupplementaryGroups=epm-backup-proxy epm-blob-proxy
 ExecStart={command}
 UMask=0077
 NoNewPrivileges=yes

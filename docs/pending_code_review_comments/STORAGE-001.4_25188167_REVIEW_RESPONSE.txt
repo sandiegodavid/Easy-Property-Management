@@ -85,6 +85,26 @@ All 11 actionable findings (7 P1, 3 P2, 1 P3) have been addressed:
       Updated Main Admin and Hosted Access entries to distinguish the `STORAGE-001.4` development baseline (`quota_mode`, nullable `usable_bytes`, `ck_policy_quota_mode`, `ck_access_quota_mode`) from the deployed Pilot 0 legacy `50,000,000`-byte contract.
 
 Validation Results:
-- ruff check & ruff format --check (all 11 modified Python files): All checks passed / already formatted
+- ruff check & ruff format --check (all modified Python files): All checks passed / already formatted
 - python scripts/check_module_complexity.py: Module findings {} (0 findings)
 - pytest apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py apps/server/app/modules/hosted_admin/tests/test_h04_schema_bootstrap.py apps/server/app/modules/hosted_access/tests/test_h04_source_usage_settings.py -q: 40 passed
+
+Re-review Follow-up (at 7cfe2d95 — Remaining 6 Open Findings #2, #4, #5, #6, #9, #10):
+- Finding #2 (GC service identities & issuer UID):
+  - application/deploy/hosted-mvp/gcp/install_services.py (lines 52–65, 95–107, 220–230, 345–405): Provisioned pinned system accounts `epm-r2-cred-issuer` (UID 941), `epm-blob-proxy` (UID 942), and `epm-evidence-gc` (UID 943), added tmpfiles directories with group-writable `blob_proxy_state` (`0770`), installed `epm-r2-cred-issuer.service`, `epm-blob-proxy.service`, `epm-evidence-gc.service`, and `epm-evidence-gc.timer`, and enabled `epm-r2-cred-issuer.service` + `epm-blob-proxy.service` alongside `epm-evidence-gc.timer`.
+  - application/apps/server/app/modules/host_agent/infrastructure/host_services.py (lines 11–13, 380–415) & evidence_gc.py (lines 51, 540–565): Passed `--cred-issuer-uid 941` and `SupplementaryGroups=epm-backup-proxy epm-blob-proxy` in `epm-evidence-gc.service`, defaulted CLI `--cred-issuer-uid` to `941`, and rejected `<= 0` fail-closed.
+- Finding #4 (In-root cross-operator erasure guard):
+  - application/apps/server/app/modules/host_agent/infrastructure/evidence_erasure.py (lines 380–435): `EvidenceErasureRunner.erase_operator()` now resolves the target binding strictly inside the trusted runner from `inventory_db` + `data_root`, enforces `expected_binding_id`, and revalidates the binding after `fence_and_drain` before any deletion.
+  - Verified with two valid operator bindings A and B under the same `data_root`: mismatching `expected_binding_id` raises `ErasureFailed` with 0 remote deletes and 0 local deletes on both A and B.
+- Finding #5 (Production erasure wiring & idempotent retry after inventory commit):
+  - application/apps/server/app/modules/host_agent/infrastructure/evidence_erasure.py (lines 300–390, 480–545): Added `run_erasure_cli()` production entrypoint wired directly to `persist_erasure_verification()`. `_persist_inventory_cleanup()` preserves an already-committed `cleanup_verified_at` timestamp on retry, and `_persist_admin_erasure_audit()` uses deterministic `uuid5(ERASURE_AUDIT_NAMESPACE, f"{operation_id}:{operator_id}")` with `INSERT OR IGNORE`.
+  - Verified failure injected AFTER `inventory.sqlite` committed `cleanup_verified_at = 2000` -> retry at later clock `2500` via `run_erasure_cli()` preserves exact stable `cleanup_verified_at == 2000` and writes exactly 1 `admin_audit` row with `recorded_at == 2000`.
+- Finding #6 (`qualify_free_sizing` & stale commitment drift):
+  - application/deploy/hosted-mvp/gcp/qualify_free_sizing.py (lines 25–28, 270–288): Switched normal sizing `_mode_limits()` to `r2_sqlite_v1_tree_limits()` while keeping `byte_exhaustion` and `inode_exhaustion` modes intact.
+  - application/deploy/hosted-mvp/gcp/candidate_onboarding.py (lines 330–368): `_ensure_canary_commitment()` now rejects stale existing `capacity_commitments` whose `reserved_json` differs from the active `r2-sqlite-v1` budget.
+- Finding #9 (Scheduled production alert caller & Admin badge reader):
+  - application/apps/server/app/modules/hosted_admin/infrastructure/storage_alerts.py (lines 315–440): Added `run_scheduled_storage_alerts()`, `run_storage_alerts_cli()`, and `load_storage_budget_badge()` wiring `H07AlertTracker` + `StorageBudgetAlertPublisher` directly to file-backed `admin.sqlite`, `transfer-metrics.sqlite`, operator dedup usage JSON, gross billing JSON, and the Admin badge snapshot.
+  - Verified threshold crossing and badge publication through `run_scheduled_storage_alerts()` without injecting a test publisher.
+- Finding #10 (Full-precision calculated R2 spend before threshold check):
+  - application/apps/server/app/modules/hosted_admin/infrastructure/storage_alerts.py (lines 145–160): Kept `calculate_r2_storage_usd()` unrounded (`Decimal(billed_units) * unit_price_usd`) until `_badge_for_amount()` completes.
+  - Verified exact reviewer case: `$294.98` GCP + `$5.00` Workers + `11` GB R2 (`$0.0185`) = `$299.9985` -> `"warning_80"`, and `$294.99` GCP + `$5.00` Workers + `11` GB R2 = `$300.0085` -> `"exceeded_100"`.

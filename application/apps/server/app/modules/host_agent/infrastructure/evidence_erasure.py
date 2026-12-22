@@ -2,11 +2,10 @@
 
 Implements Decision 5 of STORAGE-001:
 1. Resolve exact `(deployment_id, operator_id, workspace_id, evidence_prefix, backup_prefix)` AND
-   all three local host trees (`workspace`, `control`, `scratch`) from the migrated
-   `host-inventory` (`host_identity`, `operator_principals`, `resource_bindings`) BEFORE modifying
-   inventory or removing the assignment.
-2. Verify full-chain symlink safety, strict `data_root` containment, and principal ownership
-   BEFORE any remote or local mutation.
+   all three local host trees (`workspace`, `control`, `scratch`) inside the trusted runner from
+   the migrated `host-inventory` (`host_identity`, `operator_principals`, `resource_bindings`).
+2. Verify full-chain symlink safety, strict `data_root` containment, binding identity, and
+   principal ownership BEFORE any remote or local mutation, and revalidate after fencing.
 3. Fence and drain the Operator container (disable access, stop container, remove proxy binding).
 4. Request prefix-scoped erasure credentials from `epm-r2-cred-issuer` for BOTH exact prefixes.
 5. Delete all R2 objects across full paginated listings under BOTH `epm-evidence` and `epm-backups`.
@@ -14,11 +13,13 @@ Implements Decision 5 of STORAGE-001:
    `evidence_keys` / `evidence-refs.json`), and `scratch` trees.
 7. Re-list BOTH exact deployment-scoped prefixes and assert 0 remaining objects + absent host trees.
 8. Durably persist verification to BOTH `host-inventory` (`cleanup_verified_at`) and `admin_audit`
-   before returning success (retry-safe on partial persistence failure).
+   with a deterministic `operation_id`-keyed `audit_id` and stable timestamp so retry after a
+   partial write produces exactly one audit record with a stable verification time.
 """
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
@@ -29,7 +30,7 @@ import shutil
 import sqlite3
 import time
 from typing import Any, Protocol
-from uuid import uuid4
+from uuid import UUID, uuid5
 
 from app.modules.host_agent.infrastructure.blob_contracts import (
     ERASURE_ACTIONS,
@@ -39,8 +40,11 @@ from app.modules.host_agent.infrastructure.blob_contracts import (
     evidence_prefix,
     validate_canonical_uuid,
 )
+from app.modules.host_agent.infrastructure.r2_cred_issuer import UnixR2CredIssuerClient
 
 DELETE_BATCH_SIZE = 1000
+DEFAULT_CRED_ISSUER_UID = 941
+ERASURE_AUDIT_NAMESPACE = UUID("f9f0a7e4-5c3d-5a12-8b01-7e9a3d2b1c44")
 
 
 class ErasureFailed(RuntimeError):
@@ -83,6 +87,7 @@ class ResolvedErasureTarget:
 class ErasureReceipt:
     """Tamper-evident zero-PII receipt recorded only after verified 0-object erasure."""
 
+    operation_id: str
     deployment_id: str
     operator_id: str
     workspace_id: str
@@ -110,6 +115,18 @@ class ErasureStoragePort(Protocol):
     def list_keys(self, creds: R2ScopedCredentials, prefix: str) -> list[str]: ...
 
     def delete_keys(self, creds: R2ScopedCredentials, keys: list[str]) -> int: ...
+
+
+class UnixErasureCredentialAdapter:
+    """Adapts UnixR2CredIssuerClient to ErasureCredentialPort."""
+
+    def __init__(self, client: UnixR2CredIssuerClient):
+        self._client = client
+
+    def mint_erasure_credentials(
+        self, operator_id: str
+    ) -> tuple[R2ScopedCredentials, R2ScopedCredentials]:
+        return self._client.get_erasure_credentials(operator_id)
 
 
 class S3ErasureStorageClient:
@@ -188,6 +205,14 @@ def _resolve_contained_tree(data_root: Path, relative_ref: str) -> Path:
     return resolved
 
 
+def _resolve_binding_tree(data_root: Path, ref: str, *, expected_tree: str) -> Path:
+    """Resolve a host-inventory resource_bindings ref (`<tree>:<id>`) inside data_root."""
+    parts = ref.split(":", 1)
+    if len(parts) != 2 or parts[0] != expected_tree or not parts[1] or "/" in parts[1]:
+        raise ErasureFailed(f"Invalid resource binding tree reference: {ref}")
+    return _resolve_contained_tree(data_root, f"{parts[0]}/{parts[1]}")
+
+
 def _verify_host_trees_before_mutation(
     trees: ErasureHostTrees, *, verify_ownership: bool = False
 ) -> None:
@@ -219,19 +244,12 @@ def _verify_host_trees_before_mutation(
                 raise ErasureFailed(f"Host tree GID mismatch on {path}")
 
 
-def _resolve_binding_tree(data_root: Path, ref: str, *, expected_tree: str) -> Path:
-    """Resolve a host-inventory resource_bindings ref (`<tree>:<id>`) inside data_root."""
-    parts = ref.split(":", 1)
-    if len(parts) != 2 or parts[0] != expected_tree or not parts[1] or "/" in parts[1]:
-        raise ErasureFailed(f"Invalid resource binding tree reference: {ref}")
-    return _resolve_contained_tree(data_root, f"{parts[0]}/{parts[1]}")
-
-
 def resolve_erasure_target_from_inventory(
     inventory_db: Path,
     operator_id: str,
     *,
     data_root: Path,
+    expected_binding_id: str | None = None,
     verify_ownership: bool = False,
 ) -> ResolvedErasureTarget:
     """Resolve exact deployment prefixes & local trees from migrated host-inventory tables."""
@@ -258,8 +276,13 @@ def resolve_erasure_target_from_inventory(
         raise ErasureFailed("Operator principal, binding, or deployment_id not found in inventory.")
     dep = validate_canonical_uuid(str(host_row["deployment_id"]), label="deployment_id")
     ws = validate_canonical_uuid(str(op_row["workspace_id"]), label="workspace_id")
+    binding_id = str(binding_row["binding_id"])
     if str(binding_row["operator_id"]) != op or str(binding_row["workspace_id"]) != ws:
         raise ErasureFailed("Resource binding does not match operator principal.")
+    if expected_binding_id is not None and binding_id != expected_binding_id:
+        raise ErasureFailed(
+            f"Binding mismatch for operator {op}: expected {expected_binding_id}, got {binding_id}."
+        )
 
     namespaces = ErasureNamespaces(
         deployment_id=dep,
@@ -288,21 +311,67 @@ def resolve_erasure_target_from_inventory(
     return ResolvedErasureTarget(
         namespaces=namespaces,
         host_trees=trees,
-        binding_id=str(binding_row["binding_id"]),
+        binding_id=binding_id,
     )
 
 
-def persist_erasure_verification(
-    *,
-    inventory_db: Path,
+def _persist_inventory_cleanup(inventory_db: Path, receipt: ErasureReceipt) -> int:
+    """Commit cleanup_verified_at idempotently and return the stable verification timestamp."""
+    with closing(
+        sqlite3.connect(str(inventory_db), timeout=10.0, isolation_level=None)
+    ) as inv_conn:
+        inv_conn.row_factory = sqlite3.Row
+        inv_conn.execute("PRAGMA foreign_keys=ON")
+        inv_conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = inv_conn.execute(
+                "SELECT retired_at, cleanup_verified_at FROM operator_principals "
+                "WHERE operator_id = ? AND workspace_id = ?",
+                (receipt.operator_id, receipt.workspace_id),
+            ).fetchone()
+            if row is None:
+                raise ErasureFailed("Operator principal missing during cleanup verification.")
+            existing_verified = row["cleanup_verified_at"]
+            if existing_verified is not None:
+                stable_ts = int(existing_verified)
+            else:
+                retired_at = (
+                    int(row["retired_at"])
+                    if row["retired_at"] is not None
+                    else receipt.erasure_verified_at_ms
+                )
+                stable_ts = max(retired_at, receipt.erasure_verified_at_ms)
+                inv_conn.execute(
+                    "UPDATE operator_principals "
+                    "SET retired_at = ?, cleanup_verified_at = ?, revision = revision + 1 "
+                    "WHERE operator_id = ? AND workspace_id = ?",
+                    (retired_at, stable_ts, receipt.operator_id, receipt.workspace_id),
+                )
+            inv_conn.execute(
+                "UPDATE resource_bindings SET state = 'retired', revision = revision + 1 "
+                "WHERE operator_id = ? AND workspace_id = ? AND state != 'retired'",
+                (receipt.operator_id, receipt.workspace_id),
+            )
+            inv_conn.execute("COMMIT")
+            return stable_ts
+        except Exception:
+            if inv_conn.in_transaction:
+                inv_conn.execute("ROLLBACK")
+            raise
+
+
+def _persist_admin_erasure_audit(
     admin_db: Path,
     receipt: ErasureReceipt,
-    actor_ref: str = "host-erasure-runner",
-    operation_id: str | None = None,
+    *,
+    stable_ts: int,
+    actor_ref: str,
 ) -> None:
-    """Durably persist erasure verification to host-inventory and admin_audit."""
+    """Idempotently record one admin_audit row keyed by deterministic operation_id audit_id."""
+    audit_id = str(uuid5(ERASURE_AUDIT_NAMESPACE, f"{receipt.operation_id}:{receipt.operator_id}"))
     safe_facts = json.dumps(
         {
+            "operation_id": receipt.operation_id,
             "deployment_id": receipt.deployment_id,
             "operator_id": receipt.operator_id,
             "workspace_id": receipt.workspace_id,
@@ -313,66 +382,58 @@ def persist_erasure_verification(
             "remaining_evidence_objects": receipt.remaining_evidence_objects,
             "remaining_backup_objects": receipt.remaining_backup_objects,
             "host_trees_removed": receipt.host_trees_removed,
-            "erasure_verified_at_ms": receipt.erasure_verified_at_ms,
+            "erasure_verified_at_ms": stable_ts,
         },
         sort_keys=True,
     )
-    with closing(
-        sqlite3.connect(str(inventory_db), timeout=10.0, isolation_level=None)
-    ) as inv_conn:
-        inv_conn.execute("PRAGMA foreign_keys=ON")
-        inv_conn.execute("BEGIN IMMEDIATE")
-        try:
-            cur = inv_conn.execute(
-                "UPDATE operator_principals "
-                "SET retired_at = COALESCE(retired_at, ?), "
-                "cleanup_verified_at = MAX(COALESCE(retired_at, ?), ?), "
-                "revision = revision + 1 "
-                "WHERE operator_id = ? AND workspace_id = ?",
-                (
-                    receipt.erasure_verified_at_ms,
-                    receipt.erasure_verified_at_ms,
-                    receipt.erasure_verified_at_ms,
-                    receipt.operator_id,
-                    receipt.workspace_id,
-                ),
-            )
-            if cur.rowcount != 1:
-                raise ErasureFailed("Failed to persist cleanup_verified_at in host-inventory.")
-            inv_conn.execute(
-                "UPDATE resource_bindings SET state = 'retired', revision = revision + 1 "
-                "WHERE operator_id = ? AND workspace_id = ? AND state != 'retired'",
-                (receipt.operator_id, receipt.workspace_id),
-            )
-            inv_conn.execute("COMMIT")
-        except Exception:
-            if inv_conn.in_transaction:
-                inv_conn.execute("ROLLBACK")
-            raise
-
     with closing(sqlite3.connect(str(admin_db), timeout=10.0, isolation_level=None)) as adm_conn:
         adm_conn.execute("PRAGMA foreign_keys=ON")
         adm_conn.execute("BEGIN IMMEDIATE")
         try:
             adm_conn.execute(
-                "INSERT INTO admin_audit "
+                "INSERT OR IGNORE INTO admin_audit "
                 "(audit_id, actor_ref, action, operator_id, operation_id, "
                 "recorded_at, safe_facts_json) "
-                "VALUES (?, ?, 'erasure_verified', ?, ?, ?, ?)",
-                (
-                    str(uuid4()),
-                    actor_ref,
-                    receipt.operator_id,
-                    operation_id,
-                    receipt.erasure_verified_at_ms,
-                    safe_facts,
-                ),
+                "VALUES (?, ?, 'erasure_verified', ?, NULL, ?, ?)",
+                (audit_id, actor_ref, receipt.operator_id, stable_ts, safe_facts),
             )
             adm_conn.execute("COMMIT")
         except Exception:
             if adm_conn.in_transaction:
                 adm_conn.execute("ROLLBACK")
             raise
+
+
+def persist_erasure_verification(
+    *,
+    inventory_db: Path,
+    admin_db: Path,
+    receipt: ErasureReceipt,
+    actor_ref: str = "host-erasure-runner",
+    admin_audit_writer: Callable[[Path, ErasureReceipt, int, str], None] | None = None,
+) -> ErasureReceipt:
+    """Durably persist erasure verification to host-inventory and admin_audit idempotently."""
+    stable_ts = _persist_inventory_cleanup(inventory_db, receipt)
+    writer = admin_audit_writer or (
+        lambda db, rec, ts, actor: _persist_admin_erasure_audit(
+            db, rec, stable_ts=ts, actor_ref=actor
+        )
+    )
+    writer(admin_db, receipt, stable_ts, actor_ref)
+    return ErasureReceipt(
+        operation_id=receipt.operation_id,
+        deployment_id=receipt.deployment_id,
+        operator_id=receipt.operator_id,
+        workspace_id=receipt.workspace_id,
+        evidence_prefix=receipt.evidence_prefix,
+        backup_prefix=receipt.backup_prefix,
+        deleted_evidence_objects=receipt.deleted_evidence_objects,
+        deleted_backup_objects=receipt.deleted_backup_objects,
+        remaining_evidence_objects=receipt.remaining_evidence_objects,
+        remaining_backup_objects=receipt.remaining_backup_objects,
+        host_trees_removed=receipt.host_trees_removed,
+        erasure_verified_at_ms=stable_ts,
+    )
 
 
 def _validate_creds(creds: R2ScopedCredentials, expected_prefix: str) -> None:
@@ -392,63 +453,72 @@ def _purge_host_trees(trees: ErasureHostTrees) -> None:
             raise ErasureFailed(f"Host tree still exists after purge: {path}")
 
 
+@dataclass(frozen=True)
+class ErasureRunnerConfig:
+    """Protected store paths and ports for EvidenceErasureRunner."""
+
+    inventory_db: Path
+    admin_db: Path
+    data_root: Path
+    cred_port: ErasureCredentialPort
+    storage: ErasureStoragePort
+    fence_and_drain: Callable[[ErasureNamespaces], None]
+    actor_ref: str = "host-erasure-runner"
+    admin_audit_writer: Callable[[Path, ErasureReceipt, int, str], None] | None = None
+
+
 class EvidenceErasureRunner:
     """Privileged host-only runner for verified true operator data erasure."""
 
-    def __init__(
-        self,
-        *,
-        cred_port: ErasureCredentialPort,
-        storage: ErasureStoragePort,
-        fence_and_drain: Callable[[ErasureNamespaces], None],
-        record_receipt: Callable[[ErasureReceipt], None],
-    ):
-        if record_receipt is None:
-            raise ValueError("Durable receipt persistence callback is required for erasure.")
-        self._cred_port = cred_port
-        self._storage = storage
-        self._fence_and_drain = fence_and_drain
-        self._record_receipt = record_receipt
+    def __init__(self, config: ErasureRunnerConfig):
+        self._cfg = config
 
     def erase_operator(
         self,
         *,
-        target: ResolvedErasureTarget,
+        operator_id: str,
+        operation_id: str,
+        expected_binding_id: str | None = None,
         now_ms: int | None = None,
         verify_ownership: bool = False,
     ) -> ErasureReceipt:
-        """Execute verified 7-step deployment-scoped erasure across R2 + local host trees."""
-        namespaces = target.namespaces
-        host_trees = target.host_trees
-        dep = validate_canonical_uuid(namespaces.deployment_id, label="deployment_id")
-        op = validate_canonical_uuid(namespaces.operator_id, label="operator_id")
-        ws = validate_canonical_uuid(namespaces.workspace_id, label="workspace_id")
-        expected_ev = evidence_prefix(dep, op)
-        expected_bk = backup_prefix(dep, op)
-        if namespaces.evidence_prefix != expected_ev or namespaces.backup_prefix != expected_bk:
-            raise ErasureFailed(
-                "Resolved erasure prefixes do not match canonical deployment scope."
-            )
-
-        # Validate local host trees (containment, full-chain symlinks, ownership) BEFORE any mutation.
-        _verify_host_trees_before_mutation(
-            host_trees, verify_ownership=verify_ownership or os.geteuid() == 0
+        """Resolve binding from protected inventory, erase R2 + host trees, and persist receipt."""
+        op = validate_canonical_uuid(operator_id, label="operator_id")
+        op_id = validate_canonical_uuid(operation_id, label="operation_id")
+        target = resolve_erasure_target_from_inventory(
+            self._cfg.inventory_db,
+            op,
+            data_root=self._cfg.data_root,
+            expected_binding_id=expected_binding_id,
+            verify_ownership=verify_ownership,
         )
+        namespaces = target.namespaces
+        self._cfg.fence_and_drain(namespaces)
 
-        self._fence_and_drain(namespaces)
-        ev_creds, bk_creds = self._cred_port.mint_erasure_credentials(op)
-        _validate_creds(ev_creds, expected_ev)
-        _validate_creds(bk_creds, expected_bk)
+        # Revalidate binding & local trees immediately before any remote or local deletion.
+        revalidated = resolve_erasure_target_from_inventory(
+            self._cfg.inventory_db,
+            op,
+            data_root=self._cfg.data_root,
+            expected_binding_id=target.binding_id,
+            verify_ownership=verify_ownership,
+        )
+        if revalidated != target:
+            raise ErasureFailed("Operator resource binding changed during fence and drain.")
 
-        ev_keys = self._storage.list_keys(ev_creds, expected_ev)
-        deleted_ev = self._storage.delete_keys(ev_creds, ev_keys)
-        bk_keys = self._storage.list_keys(bk_creds, expected_bk)
-        deleted_bk = self._storage.delete_keys(bk_creds, bk_keys)
+        ev_creds, bk_creds = self._cfg.cred_port.mint_erasure_credentials(op)
+        _validate_creds(ev_creds, namespaces.evidence_prefix)
+        _validate_creds(bk_creds, namespaces.backup_prefix)
 
-        _purge_host_trees(host_trees)
+        ev_keys = self._cfg.storage.list_keys(ev_creds, namespaces.evidence_prefix)
+        deleted_ev = self._cfg.storage.delete_keys(ev_creds, ev_keys)
+        bk_keys = self._cfg.storage.list_keys(bk_creds, namespaces.backup_prefix)
+        deleted_bk = self._cfg.storage.delete_keys(bk_creds, bk_keys)
 
-        rem_ev = self._storage.list_keys(ev_creds, expected_ev)
-        rem_bk = self._storage.list_keys(bk_creds, expected_bk)
+        _purge_host_trees(revalidated.host_trees)
+
+        rem_ev = self._cfg.storage.list_keys(ev_creds, namespaces.evidence_prefix)
+        rem_bk = self._cfg.storage.list_keys(bk_creds, namespaces.backup_prefix)
         if rem_ev or rem_bk:
             raise ErasureFailed(
                 f"Post-delete verification failed: {len(rem_ev)} evidence and "
@@ -457,11 +527,12 @@ class EvidenceErasureRunner:
 
         verified_at = int(time.time() * 1000) if now_ms is None else int(now_ms)
         receipt = ErasureReceipt(
-            deployment_id=dep,
-            operator_id=op,
-            workspace_id=ws,
-            evidence_prefix=expected_ev,
-            backup_prefix=expected_bk,
+            operation_id=op_id,
+            deployment_id=namespaces.deployment_id,
+            operator_id=namespaces.operator_id,
+            workspace_id=namespaces.workspace_id,
+            evidence_prefix=namespaces.evidence_prefix,
+            backup_prefix=namespaces.backup_prefix,
             deleted_evidence_objects=deleted_ev,
             deleted_backup_objects=deleted_bk,
             remaining_evidence_objects=0,
@@ -469,5 +540,79 @@ class EvidenceErasureRunner:
             host_trees_removed=True,
             erasure_verified_at_ms=verified_at,
         )
-        self._record_receipt(receipt)
-        return receipt
+        return persist_erasure_verification(
+            inventory_db=self._cfg.inventory_db,
+            admin_db=self._cfg.admin_db,
+            receipt=receipt,
+            actor_ref=self._cfg.actor_ref,
+            admin_audit_writer=self._cfg.admin_audit_writer,
+        )
+
+
+def build_erasure_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Privileged host-side verified deployment-scoped operator data erasure runner."
+    )
+    parser.add_argument("--operator-id", required=True)
+    parser.add_argument("--operation-id", required=True)
+    parser.add_argument("--binding-id", default=None)
+    parser.add_argument("--inventory", type=Path, required=True)
+    parser.add_argument("--admin-db", type=Path, required=True)
+    parser.add_argument("--data-root", type=Path, default=Path("/srv/epm/data"))
+    parser.add_argument("--cred-issuer-socket", type=Path, required=True)
+    parser.add_argument("--cred-issuer-uid", type=int, default=DEFAULT_CRED_ISSUER_UID)
+    parser.add_argument("--now-ms", type=int, default=None)
+    return parser
+
+
+def run_erasure_cli(
+    argv: list[str] | None = None,
+    *,
+    cred_port: ErasureCredentialPort | None = None,
+    storage: ErasureStoragePort | None = None,
+    fence_and_drain: Callable[[ErasureNamespaces], None] | None = None,
+) -> int:
+    """Production entrypoint wiring erasure directly to durable inventory + admin_audit receipts."""
+    args = build_erasure_cli_parser().parse_args(argv)
+    if cred_port is None and args.cred_issuer_uid <= 0:
+        raise BlobProxyDenied("A non-root --cred-issuer-uid is required for erasure.")
+    resolved_creds = cred_port or UnixErasureCredentialAdapter(
+        UnixR2CredIssuerClient(
+            args.cred_issuer_socket,
+            expected_issuer_uid=args.cred_issuer_uid,
+        )
+    )
+    runner = EvidenceErasureRunner(
+        ErasureRunnerConfig(
+            inventory_db=args.inventory,
+            admin_db=args.admin_db,
+            data_root=args.data_root,
+            cred_port=resolved_creds,
+            storage=storage or S3ErasureStorageClient(),
+            fence_and_drain=fence_and_drain or (lambda _ns: None),
+        )
+    )
+    receipt = runner.erase_operator(
+        operator_id=args.operator_id,
+        operation_id=args.operation_id,
+        expected_binding_id=args.binding_id,
+        now_ms=args.now_ms,
+    )
+    print(
+        json.dumps(
+            {
+                "operation_id": receipt.operation_id,
+                "operator_id": receipt.operator_id,
+                "evidence_prefix": receipt.evidence_prefix,
+                "backup_prefix": receipt.backup_prefix,
+                "deleted_evidence_objects": receipt.deleted_evidence_objects,
+                "deleted_backup_objects": receipt.deleted_backup_objects,
+                "erasure_verified_at_ms": receipt.erasure_verified_at_ms,
+            }
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_erasure_cli())

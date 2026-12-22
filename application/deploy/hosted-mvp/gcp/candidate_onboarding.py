@@ -327,6 +327,43 @@ def _register_profile_for_bootstrap(
         register_capacity_profile(db, prof, budget, created_at=clock())
 
 
+def _ensure_canary_commitment(
+    engine, config: CandidateOnboardingConfig, budget: OperatorBudget, clock
+) -> None:
+    if not (config.canary_operator_id and config.canary_workspace_id):
+        return
+    expected_reserved = budget.reservation().model_dump_json()
+    with immediate_transaction(engine) as db:
+        existing_reserved = db.scalar(
+            text(
+                "SELECT reserved_json FROM capacity_commitments "
+                "WHERE operator_id=:op AND workspace_id=:ws"
+            ),
+            {"op": config.canary_operator_id, "ws": config.canary_workspace_id},
+        )
+        if existing_reserved is not None:
+            if existing_reserved != expected_reserved:
+                raise ValueError(
+                    "Existing capacity commitment differs from active r2-sqlite-v1 budget."
+                )
+            return
+        db.execute(
+            text(
+                "INSERT INTO capacity_commitments ("
+                "operator_id, workspace_id, state, "
+                "reserved_json, observed_json, updated_at, revision"
+                ") VALUES (:op, :ws, 'active', :reserved, :observed, :now, 1)"
+            ),
+            {
+                "op": config.canary_operator_id,
+                "ws": config.canary_workspace_id,
+                "reserved": expected_reserved,
+                "observed": Resources().model_dump_json(),
+                "now": clock(),
+            },
+        )
+
+
 def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> int:
     config.auth_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     priv_path = config.auth_dir / "sender-private"
@@ -374,31 +411,7 @@ def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> i
     engine = create_sqlite_engine(config.admin_db)
     budget = free_budget()
     try:
-        if config.canary_operator_id and config.canary_workspace_id:
-            with immediate_transaction(engine) as db:
-                existing = db.scalar(
-                    text(
-                        "SELECT count(*) FROM capacity_commitments "
-                        "WHERE operator_id=:op AND workspace_id=:ws"
-                    ),
-                    {"op": config.canary_operator_id, "ws": config.canary_workspace_id},
-                )
-                if not existing:
-                    db.execute(
-                        text(
-                            "INSERT INTO capacity_commitments ("
-                            "operator_id, workspace_id, state, "
-                            "reserved_json, observed_json, updated_at, revision"
-                            ") VALUES (:op, :ws, 'active', :reserved, :observed, :now, 1)"
-                        ),
-                        {
-                            "op": config.canary_operator_id,
-                            "ws": config.canary_workspace_id,
-                            "reserved": budget.reservation().model_dump_json(),
-                            "observed": Resources().model_dump_json(),
-                            "now": clock(),
-                        },
-                    )
+        _ensure_canary_commitment(engine, config, budget, clock)
 
         with immediate_transaction(engine) as db:
             _register_profile_for_bootstrap(db, config, budget, clock)

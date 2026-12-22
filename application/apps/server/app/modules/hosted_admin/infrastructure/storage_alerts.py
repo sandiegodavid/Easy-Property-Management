@@ -13,6 +13,7 @@ Implements Decision 6.3 of STORAGE-001:
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
@@ -20,10 +21,16 @@ import json
 import math
 import os
 from pathlib import Path
+import time
 from typing import Literal
 
 from app.modules.host_agent.infrastructure.blob_contracts import BlobProxyPolicy
-from app.modules.host_agent.infrastructure.blob_metrics import FairUseAlerts, TransferMetricsStore
+from app.modules.host_agent.infrastructure.blob_metrics import (
+    FairUseAlerts,
+    ReloadablePolicyLoader,
+    TransferMetricsStore,
+)
+from app.platform.sqlite_engine import create_sqlite_engine
 
 R2_FREE_TIER_GB = 10
 DEFAULT_R2_FORWARD_USD_PER_GB = Decimal("0.0185")
@@ -156,13 +163,11 @@ def calculate_r2_storage_usd(
     unit_price_usd: Decimal = DEFAULT_R2_FORWARD_USD_PER_GB,
     free_tier_gb: int = R2_FREE_TIER_GB,
 ) -> Decimal:
-    """Compute R2 monthly storage bill using single ceil(total_GB) rounding minus 10 GB free."""
+    """Compute exact unrounded R2 monthly storage cost (ceil(total_GB) minus 10 GB free)."""
     if total_stored_gb <= 0:
-        return Decimal("0.00")
+        return Decimal("0")
     billed_units = max(0, math.ceil(total_stored_gb) - free_tier_gb)
-    return (Decimal(billed_units) * unit_price_usd).quantize(
-        Decimal("0.01"), rounding=ROUND_HALF_UP
-    )
+    return Decimal(billed_units) * unit_price_usd
 
 
 def _badge_for_amount(amount: Decimal, limit: Decimal) -> BudgetBadge:
@@ -365,3 +370,154 @@ class StorageBudgetAlertPublisher:
             for alert in new_alerts:
                 self._notify(alert)
         return result
+
+
+def load_storage_budget_badge(badge_path: Path) -> dict[str, object] | None:
+    """Read the latest published Admin storage/budget badge JSON snapshot."""
+    if not badge_path.is_file():
+        return None
+    return json.loads(badge_path.read_text(encoding="utf-8"))
+
+
+@dataclass(frozen=True)
+class StorageAlertRuntimeConfig:
+    """File-backed inputs for one scheduled production storage & budget alert evaluation."""
+
+    admin_db: Path
+    deployment_id: str
+    profile_ref: str
+    metrics_db: Path
+    operator_usage_path: Path
+    billing_spend_path: Path
+    badge_output_path: Path
+    policy_file: Path | None = None
+    envelope_name: Literal["pilot_0", "growth_100"] = "pilot_0"
+    as_of_utc_date: str | None = None
+    now_ms: int | None = None
+
+
+def _load_gross_spend(path: Path) -> CombinedGrossSpendInput:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    explicit_r2 = raw.get("explicit_r2_storage_usd")
+    return CombinedGrossSpendInput(
+        gcp_gross_usd=Decimal(str(raw["gcp_gross_usd"])),
+        cloudflare_workers_usd=Decimal(
+            str(raw.get("cloudflare_workers_usd", DEFAULT_WORKERS_PAID_USD))
+        ),
+        r2_total_stored_gb=Decimal(str(raw.get("r2_total_stored_gb", "0"))),
+        r2_unit_price_usd=Decimal(str(raw.get("r2_unit_price_usd", DEFAULT_R2_FORWARD_USD_PER_GB))),
+        r2_ops_overage_usd=Decimal(str(raw.get("r2_ops_overage_usd", "0.00"))),
+        explicit_r2_storage_usd=Decimal(str(explicit_r2)) if explicit_r2 is not None else None,
+    )
+
+
+def _load_operator_dedup_bytes(path: Path) -> dict[str, int]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("Operator R2 usage JSON must be a mapping of operator_id -> dedup_bytes.")
+    return {str(k): int(v) for k, v in raw.items()}
+
+
+def run_scheduled_storage_alerts(
+    config: StorageAlertRuntimeConfig,
+    *,
+    notify: Callable[[StorageOpsAlert], None] | None = None,
+) -> StorageBudgetPublishResult:
+    """Scheduled production caller wiring H07AlertTracker to real metrics, billing & badge file."""
+    from app.modules.hosted_admin.infrastructure.h07_alerts import H07AlertTracker
+
+    envelope = (
+        GROWTH_100_BUDGET_ENVELOPE
+        if config.envelope_name == "growth_100"
+        else PILOT_0_BUDGET_ENVELOPE
+    )
+    now = int(time.time() * 1000) if config.now_ms is None else int(config.now_ms)
+    metrics_store = TransferMetricsStore(config.metrics_db)
+    policy = ReloadablePolicyLoader(config.policy_file).get()
+    dedup_map = _load_operator_dedup_bytes(config.operator_usage_path)
+    gross_spend = _load_gross_spend(config.billing_spend_path)
+
+    publisher = StorageBudgetAlertPublisher(
+        notify=notify,
+        badge_output_path=config.badge_output_path,
+    )
+    inputs = PeriodicStorageAlertInputs(
+        metrics_store=metrics_store,
+        operator_dedup_bytes=dedup_map,
+        policy=policy,
+        envelope=envelope,
+        gross_spend=gross_spend,
+        as_of_utc_date=config.as_of_utc_date,
+        now_ms=now,
+    )
+    tracker = H07AlertTracker(
+        storage_publisher=publisher,
+        storage_inputs_provider=lambda: inputs,
+    )
+    engine = create_sqlite_engine(config.admin_db)
+    try:
+        tracker.evaluate(
+            engine,
+            deployment_id=config.deployment_id,
+            profile=config.profile_ref,
+            now=now,
+        )
+    finally:
+        engine.dispose()
+    assert tracker.last_storage_budget is not None
+    return tracker.last_storage_budget
+
+
+def build_storage_alerts_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Scheduled production evaluator for R2 fair-use & combined cloud budget alerts."
+    )
+    parser.add_argument("--admin-db", type=Path, required=True)
+    parser.add_argument("--deployment-id", required=True)
+    parser.add_argument("--profile-ref", default="r2-sqlite-v1")
+    parser.add_argument("--metrics-db", type=Path, required=True)
+    parser.add_argument("--operator-usage", type=Path, required=True)
+    parser.add_argument("--billing-spend", type=Path, required=True)
+    parser.add_argument("--badge-output", type=Path, required=True)
+    parser.add_argument("--policy-file", type=Path, default=None)
+    parser.add_argument("--envelope", choices=("pilot_0", "growth_100"), default="pilot_0")
+    parser.add_argument("--as-of-utc-date", default=None)
+    parser.add_argument("--now-ms", type=int, default=None)
+    return parser
+
+
+def run_storage_alerts_cli(argv: list[str] | None = None) -> int:
+    args = build_storage_alerts_cli_parser().parse_args(argv)
+    emitted: list[dict[str, str]] = []
+    result = run_scheduled_storage_alerts(
+        StorageAlertRuntimeConfig(
+            admin_db=args.admin_db,
+            deployment_id=args.deployment_id,
+            profile_ref=args.profile_ref,
+            metrics_db=args.metrics_db,
+            operator_usage_path=args.operator_usage,
+            billing_spend_path=args.billing_spend,
+            badge_output_path=args.badge_output,
+            policy_file=args.policy_file,
+            envelope_name=args.envelope,
+            as_of_utc_date=args.as_of_utc_date,
+            now_ms=args.now_ms,
+        ),
+        notify=lambda a: emitted.append(
+            {"scope": a.scope, "kind": a.kind, "severity": a.severity, "summary": a.summary}
+        ),
+    )
+    print(
+        json.dumps(
+            {
+                "badge": result.budget.badge,
+                "combined_total_usd": str(result.budget.combined_total_usd),
+                "emitted_alerts": emitted,
+            }
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_storage_alerts_cli())

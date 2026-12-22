@@ -52,6 +52,7 @@ from app.modules.workspace.infrastructure.r2_recovery import (
 
 DEFAULT_GC_GRACE_SECONDS = 7 * 86400
 DEFAULT_MAX_INVENTORY_AGE_SECONDS = 48 * 3600
+DEFAULT_CRED_ISSUER_UID = 941
 REQUIRED_EVIDENCE_TABLES = frozenset({"file_records", "file_content_locations"})
 
 
@@ -538,7 +539,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--inventory", type=Path, required=True)
     parser.add_argument("--cred-issuer-socket", type=Path, required=True)
-    parser.add_argument("--cred-issuer-uid", type=int, default=0)
+    parser.add_argument("--cred-issuer-uid", type=int, default=DEFAULT_CRED_ISSUER_UID)
     parser.add_argument("--reservations-db", type=Path, required=True)
     parser.add_argument("--policy-file", type=Path, default=None)
     parser.add_argument("--data-root", type=Path, default=Path("/srv/epm/data"))
@@ -555,6 +556,8 @@ def run_gc_cli(
 ) -> int:
     """Execute one fenced GC sweep across all active operators in host-inventory."""
     args = build_cli_parser().parse_args(argv)
+    if cred_port is None and args.cred_issuer_uid <= 0:
+        raise BlobProxyDenied("A non-root --cred-issuer-uid is required for epm-evidence-gc.")
     pub_key = _load_ed25519_public_key(args.recovery_public_key)
     loaded_policy = ReloadablePolicyLoader(args.policy_file).get()
     gc_policy = GcPolicyConfig(grace_period_seconds=loaded_policy.orphan_grace_days * 86400)
