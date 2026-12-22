@@ -43,6 +43,7 @@ from app.modules.host_agent.infrastructure.blob_contracts import (
     validate_canonical_uuid,
 )
 from app.modules.host_agent.infrastructure.r2_cred_issuer import UnixR2CredIssuerClient
+from app.modules.host_agent.infrastructure.stop_registry import StopRegistry
 
 DELETE_BATCH_SIZE = 1000
 DEFAULT_CRED_ISSUER_UID = 941
@@ -660,19 +661,10 @@ def _docker_fence_and_drain(
     container_name: str,
     *,
     docker_bin: str = "docker",
-    stops_dir: Path | None = None,
 ) -> None:
-    """Hold a restart fence, disable restart policy, stop container, and positively verify shutdown."""
+    """Disable restart policy, stop container, and positively verify shutdown."""
     if not container_name or not container_name.strip():
         raise ErasureFailed("Container name must be non-empty for erasure drain.")
-    if stops_dir is not None:
-        stops_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fence_path = stops_dir / f"erasure-fence-{container_name}.json"
-        fence_path.write_text(
-            json.dumps({"container": container_name, "fenced": True}, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        os.chmod(fence_path, 0o600)
 
     def _inspect() -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -747,7 +739,7 @@ def build_erasure_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--operation-id", required=True)
     parser.add_argument("--binding-id", default=None)
     parser.add_argument("--container-name", default=None)
-    parser.add_argument("--stops-dir", type=Path, default=None)
+    parser.add_argument("--stops-dir", type=Path, required=True)
     parser.add_argument("--inventory", type=Path, required=True)
     parser.add_argument("--admin-db", type=Path, required=True)
     parser.add_argument("--data-root", type=Path, default=Path("/srv/epm/data"))
@@ -785,7 +777,13 @@ def run_erasure_cli(
                 f"Container name {args.container_name!r} does not match protected inventory "
                 f"container_ref {resolved.container_ref!r}."
             )
-        _docker_fence_and_drain(resolved.container_ref, stops_dir=args.stops_dir)
+        registry = StopRegistry(args.stops_dir)
+        registry.fence_binding_for_erasure(
+            resolved.binding_id,
+            operator_id=namespaces.operator_id,
+            operation_id=args.operation_id,
+        )
+        _docker_fence_and_drain(resolved.container_ref)
 
     resolved_creds = cred_port or UnixErasureCredentialAdapter(
         UnixR2CredIssuerClient(

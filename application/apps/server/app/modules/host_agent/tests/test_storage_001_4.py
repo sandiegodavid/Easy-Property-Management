@@ -33,6 +33,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.modules.files.infrastructure.upload_scratch import UploadScratchPool
 from app.modules.host_agent.application.capacity import CandidateCapacityProfile, Resources
+from app.modules.host_agent.application.dispatch import HostAgentDenied
 from app.modules.host_agent.infrastructure.blob_contracts import (
     ERASURE_ACTIONS,
     GC_ACTIONS,
@@ -64,6 +65,7 @@ from app.modules.host_agent.infrastructure.evidence_gc import (
     run_gc_cli,
 )
 from app.modules.host_agent.infrastructure.host_services import R2_CRED_ISSUER_UID, service_unit
+from app.modules.host_agent.infrastructure.stop_registry import StopRegistry
 from app.modules.hosted_access.application.source_contracts import (
     AdmittedWorkspacePolicy,
     ApplyPolicy,
@@ -96,10 +98,12 @@ from app.modules.hosted_admin.infrastructure.storage_alerts import (
     PILOT_0_BUDGET_ENVELOPE,
     CombinedGrossSpendInput,
     build_storage_alerts_cli_parser,
-    ensure_storage_alert_inputs,
+    collect_operator_r2_usage,
     evaluate_combined_gross_budget,
     load_storage_budget_badge,
     run_storage_alerts_cli,
+    write_deployment_id_file,
+    write_gross_billing_snapshot,
 )
 from app.modules.workspace.infrastructure.r2_recovery import (
     EVIDENCE_REFS_FILENAME,
@@ -611,7 +615,10 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
             == 0
         )
 
-    # Finding #5: run_erasure_cli without protected container_ref fails closed (0 deletes)!
+    # Finding #5: run_erasure_cli requires --stops-dir & protected container_ref (0 deletes)!
+    stops_dir = tmp_path / "stops"
+    stops_dir.mkdir(mode=0o700)
+    os.chmod(stops_dir, 0o700)
     delete_calls_before_guard = len(delete_calls)
     with pytest.raises(ErasureFailed, match="Protected inventory resource_bindings.container_ref"):
         run_erasure_cli(
@@ -622,6 +629,8 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
                 str(uuid4()),
                 "--binding-id",
                 binding_b,
+                "--stops-dir",
+                str(stops_dir),
                 "--inventory",
                 str(inv_db),
                 "--admin-db",
@@ -654,6 +663,8 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
         str(uuid4()),
         "--binding-id",
         binding_b,
+        "--stops-dir",
+        str(stops_dir),
         "--inventory",
         str(inv_db),
         "--admin-db",
@@ -705,6 +716,46 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
         )
     assert len(delete_calls) == delete_calls_before_guard
     assert (target_b.host_trees.workspace_dir / "keep.txt").exists()
+
+    # 5d. Explicit start attempted AFTER shutdown confirmation while deletion is paused MUST fail!
+    def _mock_clean_stop(cmd, **_kw):
+        if "inspect" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "exited|false\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", _mock_clean_stop)
+    stop_reg = StopRegistry(stops_dir)
+    start_blocked = [False]
+
+    class _PausingErasureStorage(_FakeErasureStorage):
+        def list_keys(self, creds: R2ScopedCredentials, prefix: str) -> list[str]:
+            if not start_blocked[0]:
+                # Simulate an explicit HostAgent/NativeEffects start via StopRegistry.starting()
+                # right after shutdown confirmation while deletion is paused!
+                class _StubAlloc:
+                    binding_id = binding_b
+                    image_digest = "a" * 64
+                    host_uid = 100002
+                    host_gid = 100002
+
+                with stop_reg.owner_lease() as ready:
+                    ready()
+                    with pytest.raises(HostAgentDenied):
+                        with stop_reg.starting(object(), _StubAlloc(), {"Id": "b" * 64}):
+                            pass  # pragma: no cover
+                start_blocked[0] = True
+                raise RuntimeError("Paused deletion after verifying start fence")
+            return super().list_keys(creds, prefix)
+
+    with pytest.raises(RuntimeError, match="Paused deletion"):
+        run_erasure_cli(
+            [*base_b_argv, "--container-name", op_b_container],
+            cred_port=_FakeErasureCreds(),
+            storage=_PausingErasureStorage(),
+        )
+    assert start_blocked[0] is True
+    assert stop_reg.is_erasure_fenced(binding_b) is True
+    assert (target_b.host_trees.workspace_dir / "keep.txt").exists()
     monkeypatch.undo()
 
     # Retry with a LATER clock (2500) via production run_erasure_cli -> replays ONLY missing admin_audit
@@ -719,6 +770,8 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
             erasure_op_id,
             "--binding-id",
             target.binding_id,
+            "--stops-dir",
+            str(stops_dir),
             "--inventory",
             str(inv_db),
             "--admin-db",
@@ -1057,18 +1110,7 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
         utc_day="2026-12-21",
     )
     usage_json = tmp_path / "operator-usage.json"
-    usage_json.write_text(json.dumps({op_id: 120 * GB}), encoding="utf-8")
     billing_json = tmp_path / "billing-spend.json"
-    billing_json.write_text(
-        json.dumps(
-            {
-                "gcp_gross_usd": "280.00",
-                "cloudflare_workers_usd": "5.00",
-                "explicit_r2_storage_usd": "19.68",
-            }
-        ),
-        encoding="utf-8",
-    )
     badge_file = tmp_path / "notices" / "storage-budget-alerts.json"
     state_file = tmp_path / "metrics" / "storage-alert-state.json"
     notify_log = tmp_path / "metrics" / "storage-alert-notifications.jsonl"
@@ -1097,27 +1139,76 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
         "--as-of-utc-date",
         "2026-12-21",
     ]
+    # Tick 0 (missing inputs): must publish "unavailable" badge, NEVER a false "ok"!
+    assert run_storage_alerts_cli([*base_argv, "--now-ms", "10000500"]) == 0
+    unavail_badge = load_storage_budget_badge(badge_file)
+    assert unavail_badge is not None
+    assert unavail_badge["badge"] == "unavailable"
+    assert unavail_badge["inputsStatus"] == "unavailable"
+
+    # Measure real operator R2 usage from inventory + business DB, and write timestamped billing snapshot!
+    inv_usage_db = tmp_path / "usage-inv" / "inventory.sqlite"
+    ws_id_usage = str(uuid4())
+    _seed_migrated_inventory(inv_usage_db, dep_id=dep_id, op_id=op_id, ws_id=ws_id_usage)
+    usage_data_root = tmp_path / "usage-data"
+    op_biz_db = (
+        usage_data_root / "workspace" / op_id / "live" / "database" / "property-management.sqlite"
+    )
+    op_biz_db.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(op_biz_db)) as conn:
+        conn.execute(
+            "CREATE TABLE file_records (id TEXT PRIMARY KEY, content_sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE file_content_locations (file_id TEXT PRIMARY KEY, storage_provider TEXT NOT NULL)"
+        )
+        conn.execute("INSERT INTO file_records VALUES ('f1', ?, ?)", (_sha("big-r2"), 120 * GB))
+        conn.execute("INSERT INTO file_content_locations VALUES ('f1', 'r2')")
+        conn.commit()
+    collected = collect_operator_r2_usage(
+        inventory_db=inv_usage_db,
+        data_root=usage_data_root,
+        output_path=usage_json,
+        now_ms=10_000_900,
+    )
+    assert collected["operators"] == {op_id: 120 * GB}
+    write_gross_billing_snapshot(
+        billing_json,
+        spend=CombinedGrossSpendInput(
+            gcp_gross_usd=Decimal("280.00"),
+            cloudflare_workers_usd=Decimal("5.00"),
+            explicit_r2_storage_usd=Decimal("19.68"),
+        ),
+        collected_at_ms=10_000_900,
+        source="gcp-cf-billing-export",
+    )
+
     assert run_storage_alerts_cli([*base_argv, "--now-ms", "10001000"]) == 0
     tick1_events = [
         json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()
     ]
-    assert len(tick1_events) == 3
-    assert {e["kind"] for e in tick1_events if e["event"] == "alert"} == {
+    assert {e["kind"] for e in tick1_events if e["event"] == "alert"} >= {
+        "storage_alert_inputs_unavailable",
         "budget_exceeded_growth_100",
         "r2_storage_soft_100gb",
         "egress_30d_soft_250gib",
     }
+    assert any(
+        e["event"] == "recovered" and e["kind"] == "storage_alert_inputs_unavailable"
+        for e in tick1_events
+    )
     badge_json = load_storage_budget_badge(badge_file)
     assert badge_json is not None
     assert badge_json["badge"] == "exceeded_100"
     assert badge_json["combinedTotalUsd"] == "304.68"
 
     # Tick 2 (still above threshold): persisted dedup produces 0 additional notifications!
+    count_after_tick1 = len(tick1_events)
     assert run_storage_alerts_cli([*base_argv, "--now-ms", "10061000"]) == 0
     tick2_events = [
         json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()
     ]
-    assert len(tick2_events) == 3
+    assert len(tick2_events) == count_after_tick1
 
     # Admin HTTP GET /api/admin/storage-budget reads the published badge snapshot!
     admin_http_eng = create_sqlite_engine(admin_db)
@@ -1162,17 +1253,20 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     assert body["badge"] == "exceeded_100"
     assert body["combinedTotalUsd"] == "304.68"
 
-    # Tick 3 (spend & usage drop below threshold): emits recovery events and clears badge to "ok"!
-    usage_json.write_text(json.dumps({op_id: 10 * GB}), encoding="utf-8")
-    billing_json.write_text(
-        json.dumps(
-            {
-                "gcp_gross_usd": "100.00",
-                "cloudflare_workers_usd": "5.00",
-                "explicit_r2_storage_usd": "0.00",
-            }
-        ),
+    # Tick 3 (fresh measured spend & usage drop below threshold): emits recovery & clears badge to "ok"!
+    usage_json.write_text(
+        json.dumps({"collected_at_ms": 10_120_000, "operators": {op_id: 10 * GB}}),
         encoding="utf-8",
+    )
+    write_gross_billing_snapshot(
+        billing_json,
+        spend=CombinedGrossSpendInput(
+            gcp_gross_usd=Decimal("100.00"),
+            cloudflare_workers_usd=Decimal("5.00"),
+            explicit_r2_storage_usd=Decimal("0.00"),
+        ),
+        collected_at_ms=10_120_000,
+        source="gcp-cf-billing-export",
     )
     assert run_storage_alerts_cli([*base_argv, "--now-ms", "10121000"]) == 0
     tick3_events = [
@@ -1185,11 +1279,12 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     assert resp_ok.json()["badge"] == "ok"
     admin_http_eng.dispose()
 
-    # Finding #9b: Generated epm-storage-alerts.service uses dedicated writable badge dir aligned
-    # with Admin endpoint, reads --deployment-id-file, and ensure_storage_alert_inputs provisions inputs.
+    # Finding #9b: Generated epm-storage-alerts.service uses LoadCredential=deployment-id (no /etc/epm
+    # traversal needed by epm-blob-proxy) & dedicated writable badge dir aligned with Admin endpoint!
     alerts_unit = service_unit("storage_alerts")
     alerts_timer = service_unit("storage_alerts_timer")
     assert "User=epm-blob-proxy" in alerts_unit
+    assert "LoadCredential=deployment-id:/etc/epm/deployment-id" in alerts_unit
     assert f"--badge-output {DEFAULT_STORAGE_BUDGET_BADGE_PATH}" in alerts_unit
     assert (
         f"ReadWritePaths=/srv/epm/data/host/metrics {DEFAULT_STORAGE_BUDGET_BADGE_PATH.parent}"
@@ -1200,23 +1295,14 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     alerts_exec = next(line for line in alerts_unit.splitlines() if line.startswith("ExecStart="))
     alerts_tokens = alerts_exec.split("storage_alerts ", 1)[1].split()
     parsed_alerts_args = build_storage_alerts_cli_parser().parse_args(alerts_tokens)
-    assert parsed_alerts_args.deployment_id_file == Path("/etc/epm/deployment-id")
     assert parsed_alerts_args.badge_output == DEFAULT_STORAGE_BUDGET_BADGE_PATH
     assert parsed_alerts_args.state_file is not None
     assert parsed_alerts_args.notify_log is not None
 
-    prov_metrics = tmp_path / "prov-metrics"
     prov_dep_id = tmp_path / "prov-etc" / "deployment-id"
-    ensure_storage_alert_inputs(
-        metrics_dir=prov_metrics,
-        deployment_id_path=prov_dep_id,
-        deployment_id=dep_id,
-    )
+    write_deployment_id_file(prov_dep_id, dep_id)
     assert prov_dep_id.read_text(encoding="utf-8").strip() == dep_id
-    assert json.loads((prov_metrics / "operator-r2-usage.json").read_text(encoding="utf-8")) == {}
-    assert "gcp_gross_usd" in json.loads(
-        (prov_metrics / "gross-billing.json").read_text(encoding="utf-8")
-    )
+    assert stat.S_IMODE(prov_dep_id.stat().st_mode) == 0o600
 
     # Finding #2: Shared group permissions across r2_cred_issuer, blob_proxy, and evidence_gc!
     issuer_unit = service_unit("r2_cred_issuer")

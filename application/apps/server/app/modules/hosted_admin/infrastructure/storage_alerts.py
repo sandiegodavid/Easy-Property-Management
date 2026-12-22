@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 import json
 import math
 import os
 from pathlib import Path
+import sqlite3
 import time
 from typing import Literal
 
@@ -37,8 +39,9 @@ DEFAULT_R2_FORWARD_USD_PER_GB = Decimal("0.0185")
 DEFAULT_WORKERS_PAID_USD = Decimal("5.00")
 BUDGET_WARN_PERCENT = Decimal("80")
 BUDGET_EXCEEDED_PERCENT = Decimal("100")
+DEFAULT_MAX_INPUT_STALENESS_MS = 24 * 3600 * 1000
 
-BudgetBadge = Literal["ok", "warning_80", "exceeded_100"]
+BudgetBadge = Literal["ok", "warning_80", "exceeded_100", "unavailable"]
 
 
 @dataclass(frozen=True)
@@ -431,28 +434,228 @@ class StorageAlertRuntimeConfig:
     envelope_name: Literal["pilot_0", "growth_100"] = "pilot_0"
     as_of_utc_date: str | None = None
     now_ms: int | None = None
+    max_input_staleness_ms: int = DEFAULT_MAX_INPUT_STALENESS_MS
 
 
-def _load_gross_spend(path: Path) -> CombinedGrossSpendInput:
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    explicit_r2 = raw.get("explicit_r2_storage_usd")
-    return CombinedGrossSpendInput(
-        gcp_gross_usd=Decimal(str(raw["gcp_gross_usd"])),
-        cloudflare_workers_usd=Decimal(
-            str(raw.get("cloudflare_workers_usd", DEFAULT_WORKERS_PAID_USD))
-        ),
-        r2_total_stored_gb=Decimal(str(raw.get("r2_total_stored_gb", "0"))),
-        r2_unit_price_usd=Decimal(str(raw.get("r2_unit_price_usd", DEFAULT_R2_FORWARD_USD_PER_GB))),
-        r2_ops_overage_usd=Decimal(str(raw.get("r2_ops_overage_usd", "0.00"))),
-        explicit_r2_storage_usd=Decimal(str(explicit_r2)) if explicit_r2 is not None else None,
+def write_deployment_id_file(path: Path, deployment_id: str) -> None:
+    """Atomically write root-only 0600 deployment-id file for systemd LoadCredential."""
+    cleaned = deployment_id.strip()
+    if not cleaned:
+        raise ValueError("deployment_id must be non-empty.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(f"{cleaned}\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+
+
+def _atomic_write_json(
+    path: Path,
+    payload: dict[str, object],
+    *,
+    mode: int = 0o640,
+    owner: tuple[int, int] | None = None,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.chmod(tmp, mode)
+    if owner is not None:
+        os.chown(tmp, owner[0], owner[1])
+    tmp.replace(path)
+
+
+def _sum_operator_r2_bytes(workspace_dir: Path) -> int:
+    for rel in ("live/database/property-management.sqlite", "live/property-management.sqlite"):
+        db_path = workspace_dir / rel
+        if db_path.is_file():
+            with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(sz), 0) FROM ("
+                    "  SELECT fr.content_sha256, MAX(fr.size_bytes) AS sz "
+                    "  FROM file_records fr "
+                    "  JOIN file_content_locations fcl ON fcl.file_id = fr.id "
+                    "  WHERE fcl.storage_provider = 'r2' "
+                    "  GROUP BY fr.content_sha256"
+                    ")"
+                ).fetchone()
+                return int(row[0]) if row and row[0] is not None else 0
+    return 0
+
+
+def collect_operator_r2_usage(
+    *,
+    inventory_db: Path,
+    data_root: Path,
+    output_path: Path,
+    now_ms: int | None = None,
+    owner: tuple[int, int] | None = None,
+) -> dict[str, object]:
+    """Measure deduplicated R2 evidence bytes per active operator and write usage snapshot."""
+    ts = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    operators: dict[str, int] = {}
+    with closing(sqlite3.connect(inventory_db.as_uri() + "?mode=ro", uri=True)) as conn:
+        rows = conn.execute(
+            "SELECT rb.operator_id, rb.workspace_relative_ref "
+            "FROM resource_bindings rb "
+            "JOIN operator_principals op ON op.operator_id = rb.operator_id "
+            "WHERE op.retired_at IS NULL AND rb.role = 'active'"
+        ).fetchall()
+    for op_id, ws_ref in rows:
+        parts = str(ws_ref).split(":", 1)
+        if len(parts) == 2 and parts[0] == "workspace" and parts[1]:
+            operators[str(op_id)] = _sum_operator_r2_bytes(data_root / "workspace" / parts[1])
+    payload: dict[str, object] = {"collected_at_ms": ts, "operators": operators}
+    _atomic_write_json(output_path, payload, owner=owner)
+    return payload
+
+
+def write_gross_billing_snapshot(
+    output_path: Path,
+    *,
+    spend: CombinedGrossSpendInput,
+    collected_at_ms: int,
+    source: str,
+    owner: tuple[int, int] | None = None,
+) -> dict[str, object]:
+    """Write a timestamped measured cloud billing snapshot for storage alert evaluation."""
+    payload: dict[str, object] = {
+        "collected_at_ms": int(collected_at_ms),
+        "source": source,
+        "gcp_gross_usd": str(spend.gcp_gross_usd),
+        "cloudflare_workers_usd": str(spend.cloudflare_workers_usd),
+        "r2_total_stored_gb": str(spend.r2_total_stored_gb),
+        "r2_unit_price_usd": str(spend.r2_unit_price_usd),
+        "r2_ops_overage_usd": str(spend.r2_ops_overage_usd),
+    }
+    if spend.explicit_r2_storage_usd is not None:
+        payload["explicit_r2_storage_usd"] = str(spend.explicit_r2_storage_usd)
+    _atomic_write_json(output_path, payload, owner=owner)
+    return payload
+
+
+def _is_fresh_timestamp(raw: object, *, now_ms: int, max_staleness_ms: int) -> bool:
+    if not isinstance(raw, int) or isinstance(raw, bool):
+        return False
+    return 0 <= (now_ms - raw) <= max_staleness_ms
+
+
+def _load_gross_spend(
+    path: Path, *, now_ms: int, max_staleness_ms: int
+) -> tuple[CombinedGrossSpendInput | None, str | None]:
+    if not path.is_file():
+        return None, "billing_spend:missing"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or not _is_fresh_timestamp(
+            raw.get("collected_at_ms"), now_ms=now_ms, max_staleness_ms=max_staleness_ms
+        ):
+            return None, "billing_spend:stale"
+        explicit_r2 = raw.get("explicit_r2_storage_usd")
+        return (
+            CombinedGrossSpendInput(
+                gcp_gross_usd=Decimal(str(raw["gcp_gross_usd"])),
+                cloudflare_workers_usd=Decimal(
+                    str(raw.get("cloudflare_workers_usd", DEFAULT_WORKERS_PAID_USD))
+                ),
+                r2_total_stored_gb=Decimal(str(raw.get("r2_total_stored_gb", "0"))),
+                r2_unit_price_usd=Decimal(
+                    str(raw.get("r2_unit_price_usd", DEFAULT_R2_FORWARD_USD_PER_GB))
+                ),
+                r2_ops_overage_usd=Decimal(str(raw.get("r2_ops_overage_usd", "0.00"))),
+                explicit_r2_storage_usd=(
+                    Decimal(str(explicit_r2)) if explicit_r2 is not None else None
+                ),
+            ),
+            None,
+        )
+    except OSError, ValueError, KeyError, TypeError:
+        return None, "billing_spend:invalid"
+
+
+def _load_operator_dedup_bytes(
+    path: Path, *, now_ms: int, max_staleness_ms: int
+) -> tuple[dict[str, int] | None, str | None]:
+    if not path.is_file():
+        return None, "operator_usage:missing"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or not _is_fresh_timestamp(
+            raw.get("collected_at_ms"), now_ms=now_ms, max_staleness_ms=max_staleness_ms
+        ):
+            return None, "operator_usage:stale"
+        ops = raw.get("operators")
+        if not isinstance(ops, dict):
+            return None, "operator_usage:invalid"
+        return {str(k): int(v) for k, v in ops.items()}, None
+    except OSError, ValueError, TypeError:
+        return None, "operator_usage:invalid"
+
+
+def _publish_unavailable_inputs(
+    config: StorageAlertRuntimeConfig,
+    *,
+    envelope: CombinedBudgetEnvelope,
+    problems: list[str],
+    callbacks: tuple[Callable[[StorageOpsAlert], None], Callable[[tuple[str, str]], None]],
+) -> StorageBudgetPublishResult:
+    emit_alert, emit_recovery = callbacks
+    alert = StorageOpsAlert(
+        "account",
+        "storage_alert_inputs_unavailable",
+        "warning",
+        "Storage/billing alert inputs are missing or stale: " + ", ".join(problems),
     )
-
-
-def _load_operator_dedup_bytes(path: Path) -> dict[str, int]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        raise ValueError("Operator R2 usage JSON must be a mapping of operator_id -> dedup_bytes.")
-    return {str(k): int(v) for k, v in raw.items()}
+    active_keys = _load_active_alert_keys(config.state_path) if config.state_path else set()
+    current = {alert.dedup_key: alert}
+    new_alerts = tuple(a for k, a in current.items() if k not in active_keys)
+    recovered = tuple(sorted(k for k in active_keys if k not in current))
+    if config.state_path is not None:
+        _save_active_alert_keys(config.state_path, set(current))
+    budget = CombinedBudgetEvaluation(
+        envelope_name=envelope.name,
+        envelope_usd=envelope.total_monthly_usd,
+        gcp_sub_budget_usd=envelope.gcp_sub_budget_usd,
+        gcp_gross_usd=Decimal("0.00"),
+        r2_storage_usd=Decimal("0.00"),
+        cloudflare_total_usd=Decimal("0.00"),
+        combined_total_usd=Decimal("0.00"),
+        percent_of_envelope=Decimal("0.00"),
+        badge="unavailable",
+        gcp_sub_budget_badge="unavailable",
+    )
+    result = StorageBudgetPublishResult(
+        budget=budget,
+        operator_summaries=(),
+        active_alerts=(alert,),
+        new_alerts=new_alerts,
+        recovered_keys=recovered,
+    )
+    payload = {
+        "envelope": envelope.name,
+        "badge": "unavailable",
+        "gcpSubBudgetBadge": "unavailable",
+        "inputsStatus": "unavailable",
+        "missingOrStaleInputs": problems,
+        "combinedTotalUsd": None,
+        "envelopeUsd": str(envelope.total_monthly_usd),
+        "gcpGrossUsd": None,
+        "cloudflareTotalUsd": None,
+        "activeAlerts": [
+            {
+                "scope": alert.scope,
+                "kind": alert.kind,
+                "severity": alert.severity,
+                "summary": alert.summary,
+            }
+        ],
+    }
+    _atomic_write_json(config.badge_output_path, payload, mode=0o644)
+    for item in new_alerts:
+        emit_alert(item)
+    for key in recovered:
+        emit_recovery(key)
+    return result
 
 
 def run_scheduled_storage_alerts(
@@ -470,10 +673,6 @@ def run_scheduled_storage_alerts(
         else PILOT_0_BUDGET_ENVELOPE
     )
     now = int(time.time() * 1000) if config.now_ms is None else int(config.now_ms)
-    metrics_store = TransferMetricsStore(config.metrics_db)
-    policy = ReloadablePolicyLoader(config.policy_file).get()
-    dedup_map = _load_operator_dedup_bytes(config.operator_usage_path)
-    gross_spend = _load_gross_spend(config.billing_spend_path)
 
     def _emit_alert(alert: StorageOpsAlert) -> None:
         if config.notify_log_path is not None:
@@ -500,6 +699,23 @@ def run_scheduled_storage_alerts(
         if notify_recovery is not None:
             notify_recovery(key)
 
+    dedup_map, usage_err = _load_operator_dedup_bytes(
+        config.operator_usage_path, now_ms=now, max_staleness_ms=config.max_input_staleness_ms
+    )
+    gross_spend, billing_err = _load_gross_spend(
+        config.billing_spend_path, now_ms=now, max_staleness_ms=config.max_input_staleness_ms
+    )
+    problems = [err for err in (usage_err, billing_err) if err is not None]
+    if problems or dedup_map is None or gross_spend is None:
+        return _publish_unavailable_inputs(
+            config,
+            envelope=envelope,
+            problems=problems,
+            callbacks=(_emit_alert, _emit_recovery),
+        )
+
+    metrics_store = TransferMetricsStore(config.metrics_db)
+    policy = ReloadablePolicyLoader(config.policy_file).get()
     publisher = StorageBudgetAlertPublisher(
         notify=_emit_alert,
         notify_recovery=_emit_recovery,
@@ -533,43 +749,26 @@ def run_scheduled_storage_alerts(
     return tracker.last_storage_budget
 
 
-def ensure_storage_alert_inputs(
-    *,
-    metrics_dir: Path,
-    deployment_id_path: Path,
-    deployment_id: str,
-    owner_uid: int | None = None,
-    owner_gid: int | None = None,
-) -> None:
-    """Provision baseline deployment-id, operator-r2-usage.json, and gross-billing.json inputs."""
-    deployment_id_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_id = deployment_id_path.with_suffix(".tmp")
-    tmp_id.write_text(f"{deployment_id.strip()}\n", encoding="utf-8")
-    os.chmod(tmp_id, 0o644)
-    tmp_id.replace(deployment_id_path)
-
-    metrics_dir.mkdir(parents=True, exist_ok=True)
-    defaults = {
-        metrics_dir / "operator-r2-usage.json": "{}\n",
-        metrics_dir / "gross-billing.json": (
-            json.dumps(
-                {
-                    "gcp_gross_usd": "0.00",
-                    "cloudflare_workers_usd": str(DEFAULT_WORKERS_PAID_USD),
-                    "r2_total_stored_gb": "0",
-                },
-                indent=2,
-                sort_keys=True,
-            )
-            + "\n"
-        ),
-    }
-    for path, content in defaults.items():
-        if not path.exists():
-            path.write_text(content, encoding="utf-8")
-            os.chmod(path, 0o640)
-            if owner_uid is not None and owner_gid is not None:
-                os.chown(path, owner_uid, owner_gid)
+def _resolve_deployment_id(args: argparse.Namespace) -> str:
+    if args.deployment_id:
+        cleaned = str(args.deployment_id).strip()
+        if cleaned:
+            return cleaned
+    if args.deployment_id_file is not None:
+        cleaned = args.deployment_id_file.read_text(encoding="utf-8").strip()
+        if cleaned:
+            return cleaned
+    creds_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    if creds_dir:
+        cred_path = Path(creds_dir) / "deployment-id"
+        if cred_path.is_file():
+            cleaned = cred_path.read_text(encoding="utf-8").strip()
+            if cleaned:
+                return cleaned
+    raise ValueError(
+        "A non-empty deployment_id is required via --deployment-id, --deployment-id-file, "
+        "or $CREDENTIALS_DIRECTORY/deployment-id."
+    )
 
 
 def build_storage_alerts_cli_parser() -> argparse.ArgumentParser:
@@ -577,7 +776,7 @@ def build_storage_alerts_cli_parser() -> argparse.ArgumentParser:
         description="Scheduled production evaluator for R2 fair-use & combined cloud budget alerts."
     )
     parser.add_argument("--admin-db", type=Path, required=True)
-    dep_group = parser.add_mutually_exclusive_group(required=True)
+    dep_group = parser.add_mutually_exclusive_group(required=False)
     dep_group.add_argument("--deployment-id", default=None)
     dep_group.add_argument("--deployment-id-file", type=Path, default=None)
     parser.add_argument("--profile-ref", default="r2-sqlite-v1")
@@ -591,18 +790,15 @@ def build_storage_alerts_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--envelope", choices=("pilot_0", "growth_100"), default="pilot_0")
     parser.add_argument("--as-of-utc-date", default=None)
     parser.add_argument("--now-ms", type=int, default=None)
+    parser.add_argument(
+        "--max-input-staleness-ms", type=int, default=DEFAULT_MAX_INPUT_STALENESS_MS
+    )
     return parser
 
 
 def run_storage_alerts_cli(argv: list[str] | None = None) -> int:
     args = build_storage_alerts_cli_parser().parse_args(argv)
-    deployment_id = (
-        args.deployment_id_file.read_text(encoding="utf-8").strip()
-        if args.deployment_id_file is not None
-        else str(args.deployment_id).strip()
-    )
-    if not deployment_id:
-        raise ValueError("A non-empty deployment_id is required for storage alert evaluation.")
+    deployment_id = _resolve_deployment_id(args)
     emitted: list[dict[str, str]] = []
     recovered: list[list[str]] = []
     result = run_scheduled_storage_alerts(
@@ -620,6 +816,7 @@ def run_storage_alerts_cli(argv: list[str] | None = None) -> int:
             envelope_name=args.envelope,
             as_of_utc_date=args.as_of_utc_date,
             now_ms=args.now_ms,
+            max_input_staleness_ms=args.max_input_staleness_ms,
         ),
         notify=lambda a: emitted.append(
             {"scope": a.scope, "kind": a.kind, "severity": a.severity, "summary": a.summary}
@@ -630,7 +827,11 @@ def run_storage_alerts_cli(argv: list[str] | None = None) -> int:
         json.dumps(
             {
                 "badge": result.budget.badge,
-                "combined_total_usd": str(result.budget.combined_total_usd),
+                "combined_total_usd": (
+                    None
+                    if result.budget.badge == "unavailable"
+                    else str(result.budget.combined_total_usd)
+                ),
                 "emitted_alerts": emitted,
                 "recovered_keys": recovered,
             }

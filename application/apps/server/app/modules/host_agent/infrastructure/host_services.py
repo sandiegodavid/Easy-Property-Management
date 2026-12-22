@@ -466,7 +466,7 @@ def _storage_alerts_unit(layout, python):
         + " -B -m app.modules.hosted_admin.infrastructure.storage_alerts"
         + " --admin-db "
         + layout.data
-        + "/host/admin.sqlite --deployment-id-file /etc/epm/deployment-id"
+        + "/host/admin.sqlite"
         + " --metrics-db "
         + layout.blob_proxy_metrics
         + "/transfer-metrics.sqlite --operator-usage "
@@ -491,12 +491,13 @@ After=network-online.target
 Type=oneshot
 User=epm-blob-proxy
 Group=epm-blob-proxy
+LoadCredential=deployment-id:/etc/epm/deployment-id
 ExecStart={command}
 UMask=0022
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths={layout.blob_proxy_metrics} {layout.storage_alerts_runtime}
-ReadOnlyPaths={layout.blob_proxy_policy} {layout.data}/host /etc/epm/deployment-id
+ReadOnlyPaths={layout.blob_proxy_policy} {layout.data}/host
 """
 
 

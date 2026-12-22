@@ -25,7 +25,7 @@ from app.modules.host_agent.infrastructure.tunnel_credentials import validate_tu
 from app.modules.host_agent.application.dispatch import HostAgentDenied
 from app.modules.host_agent.application.build_inputs import PrincipalRange
 from app.modules.hosted_admin.infrastructure.project_quota import verify_project_filesystem
-from app.modules.hosted_admin.infrastructure.storage_alerts import ensure_storage_alert_inputs
+from app.modules.hosted_admin.infrastructure.storage_alerts import write_deployment_id_file
 from app.modules.workspace.infrastructure.portable_export import provision_shared_export_spool
 from app.platform.config import application_root
 from app.platform.hosted_schema import initialize_store
@@ -356,14 +356,7 @@ def publish_units(config, identities, backup_proxy_identity):
     )
     Path("/etc/tmpfiles.d/epm-host.conf").write_text("\n".join(tmpfiles) + "\n")
     call("systemd-tmpfiles", "--create", "/etc/tmpfiles.d/epm-host.conf")
-    blob_proxy_pw = pwd.getpwnam("epm-blob-proxy")
-    ensure_storage_alert_inputs(
-        metrics_dir=Path(layout.blob_proxy_metrics),
-        deployment_id_path=Path("/etc/epm/deployment-id"),
-        deployment_id=config.metadata.deployment_id,
-        owner_uid=blob_proxy_pw.pw_uid,
-        owner_gid=blob_proxy_pw.pw_gid,
-    )
+    write_deployment_id_file(Path("/etc/epm/deployment-id"), config.metadata.deployment_id)
     for component, name in {
         "network": "network-policy",
         "projection": "ingress-projection",

@@ -218,10 +218,56 @@ class StopRegistry:
         finally:
             os.close(descriptor)
 
+    def fence_binding_for_erasure(
+        self,
+        binding_id: str,
+        *,
+        operator_id: str,
+        operation_id: str,
+    ) -> Path:
+        """Persist a mandatory per-binding erasure fence under gate.lock (kept through retirement)."""
+        name = f"{binding_id}.erasure-fence"
+        payload = json.dumps(
+            {
+                "binding_id": binding_id,
+                "operator_id": operator_id,
+                "operation_id": operation_id,
+                "fenced": True,
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+        with self.lock("gate.lock", wait=True):
+            fence_path = self.directory / name
+            if fence_path.exists():
+                existing = json.loads(self.read(name).decode("utf-8"))
+                if (
+                    existing.get("binding_id") != binding_id
+                    or existing.get("operator_id") != operator_id
+                ):
+                    raise HostAgentDenied()
+                return fence_path
+            self.publish(name, payload, immutable=True)
+            return fence_path
+
+    def is_erasure_fenced(self, binding_id: str) -> bool:
+        """Return True if binding_id has an active erasure fence."""
+        self._directory()
+        name = f"{binding_id}.erasure-fence"
+        if not (self.directory / name).exists():
+            return False
+        # Validate fence file integrity; any readable fence blocks starts.
+        self.read(name)
+        return True
+
+    def assert_not_erasure_fenced(self, binding_id: str) -> None:
+        if self.is_erasure_fenced(binding_id):
+            raise HostAgentDenied()
+
     @contextmanager
     def starting(self, command, allocation, actual):
         with self.lock("gate.lock"):
             self._owner_live()
+            self.assert_not_erasure_fenced(allocation.binding_id)
             target = StopTarget(
                 command=command,
                 container_id=actual["Id"],
@@ -231,8 +277,9 @@ class StopRegistry:
             )
             self.register(target)
             yield
-            # Still current after an in-flight start? A dead owner is not readiness.
+            # Still current after an in-flight start? A dead owner or erasure fence is not readiness.
             self._owner_live()
+            self.assert_not_erasure_fenced(allocation.binding_id)
 
     @contextmanager
     def owner_lease(self):
