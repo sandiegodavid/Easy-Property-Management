@@ -1,15 +1,15 @@
-STORAGE-001.3 | b33efb09 re-reviewed at 624b5765 | 2026-12-21
+STORAGE-001.3 | b33efb09 re-reviewed at 5a240ecc | 2026-12-21
 Paths are relative to application/apps/server/app/. Scope limited to finding 7.
 
 Spec — Export capacity
 
-7. [P2] still open — Cross-UID admission coverage remains missing.
-modules/hosted_recovery/tests/test_storage_001_3.py:2092–2120, 2239–2246, 2290–2304
-application/deploy/hosted-mvp/gcp/launch_operator.py:28, 99–102
+7. [P2] still open — The Linux cross-UID pytest fails before starting either worker.
+modules/hosted_recovery/tests/test_storage_001_3.py:2394–2401
+application/deploy/hosted-mvp/gcp/qualify_export_spool.py:3, 40–41
 
-The P1 deployment defect is fixed. The installer provisions the group and spool, the guardian only checks for the directory, and the GCP launcher passes the mount and group (application/deploy/hosted-mvp/gcp/install_services.py:263–281, modules/host_agent/infrastructure/supervisor.py:165–178, application/deploy/hosted-mvp/gcp/launch_operator.py:99–123).
+The new qualification script covers both budget cases and retry after release. The test executes the module without registering it in sys.modules. With postponed annotations, @dataclass looks up ChildRunSpec's module during import and raises AttributeError on None.__dict__. The Linux root runner will fail before reaching qualify_cross_uid_export_spool().
 
-The two operator UIDs appear only in container specifications. Both concurrent exporters run as the test runner, and the GCP launcher uses UID 65532 for both operators. A reservation readable only by its creator would therefore pass these tests. Add a Linux qualification case with two distinct unprivileged UIDs and separate primary groups sharing the spool GID. Hold the first reservation while the second succeeds within budget and is refused for capacity over budget. Confirm admission succeeds after release.
+Register the module with monkeypatch.setitem(sys.modules, qual_spec.name, qual_mod) before exec_module, or invoke the script via sys.executable and assert its JSON report. Run the import check outside the Linux-only gate and verify the full qualification on Linux as root.
 
 Resolved at 6ed598a9 — 2026-12-21
 
@@ -26,4 +26,4 @@ Standards — resolved 2026-12-21
 2. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:623–626, 953, 1056, 1413. Startup, dirty detection and capture use the same provider-aware fingerprint.
 4. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:751–774, 2490–2510. Switched restores preserve the reconciliation requirement and inventory errors no longer bypass restore failure cleanup.
 
-Validation — Both focused spool tests passed (2 passed, 8 deselected). No live GCP or cross-UID run was performed.
+Validation — Reproduced the exact loader failure on Python 3.14.8 independently of the platform guard. Focused spool tests on macOS yielded 2 passed and 1 skipped. Linux cross-UID execution remains unverified.
