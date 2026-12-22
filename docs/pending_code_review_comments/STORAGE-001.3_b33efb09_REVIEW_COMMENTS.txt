@@ -1,19 +1,19 @@
-STORAGE-001.3 | b33efb09 re-reviewed at b162768e | 2026-12-21
-Paths are relative to application/apps/server/app/. Scope limited to findings 3, 5, 6 and 7.
+STORAGE-001.3 | b33efb09 re-reviewed at 9685be3e | 2026-12-21
+Paths are relative to application/apps/server/app/. Scope limited to findings 5 and 7.
 
 Spec — Restore and export capacity
 
-5. [P1] still open — Upload and restore admission can still overcommit scratch.
-modules/hosted_access/infrastructure/operator_entry.py:496–509, 629–641, 667–670
-modules/hosted_access/api/managed_business.py:66, 235
-modules/files/infrastructure/upload_scratch.py:65–88, 102–130
-modules/workspace/infrastructure/hosted_recovery.py:746–758
-The launcher passes the recovery pool to the file service but leaves ManagedBusinessInputs with a separate default pool. Incoming multipart reservations are invisible to recovery until parsing finishes. The restore admission check also adds current upload commitments to an earlier net-free reading, masking uploads admitted since that reading. Conversely, reserve() ignores held recovery capacity. A local pool probe with 800 MiB free admitted a 704 MiB recovery reservation plus two 95 MiB uploads, totaling 894 MiB.
-Use one shared admission pool. Reserve once before receiving the body, carry the reservation through the route, and atomically check current headroom and outstanding commitments in both directions. Test an in-progress request at preflight, one arriving before acquisition and one during staging.
+5. [P1] still open — Each hosted upload reserves two slots in the shared pool.
+modules/hosted_access/infrastructure/operator_entry.py:369–371, 496–512
+modules/hosted_access/api/managed_business.py:233–250
+bootstrap/api.py:270–271, 357
+modules/files/api/router.py:168–173 and modules/inspections/api/router.py:722–727
+The previous 894 MiB overcommit against 800 MiB free is now blocked. However, middleware holds its reservation through the application call, and each route reserves the same payload again. Two concurrent 95 MiB requests can consume both large slots before either handler runs. A local pool probe confirmed that the first handler's additional reservation then fails despite 1,280 MiB free. Pass a request-scoped reservation through to the route and reserve there only when middleware did not. Exercise overlapping HTTP requests across both routes and verify one slot per request through cleanup.
 
-7. [P1] still open — Shared spool reservations can disappear across operators.
-modules/workspace/infrastructure/portable_export.py:279–312, 340–358
-The new ledger is written with mode 0600. A second operator UID unable to read it treats the read error as an empty ledger. A process in a different PID namespace can also discard a live reservation when its local PID lookup reports no such process. The lock serializes those updates but cannot preserve missing entries. Use a host-owned reservation coordinator or lifetime locks visible to all operators. Fail closed on unreadable or invalid state. Run concurrent exports as separate operator UIDs in different PID namespaces and verify the second waits or fails when their combined peak would exceed the budget.
+7. [P1] still open — The default export directory prevents sharing across operator UIDs.
+modules/workspace/infrastructure/portable_export.py:62, 296–317, 331–350, 681
+modules/hosted_recovery/tests/test_storage_001_3.py:1970–2008
+Lifetime locks eliminate the PID lookup and unreadable reservations now fail closed. However, if the shared directory is absent the first exporter creates it with mode 0700. A different operator UID cannot traverse it to open the mutex or create its own reservation even with spare capacity. The subprocess test inherits the parent's UID. Provision a common host-owned directory with controlled group access and sticky-bit protection, mount it consistently and validate it before use. Run two distinct UIDs against that directory, checking both successful concurrent admission and refusal when combined demand exceeds the budget.
 
 Resolved at b162768e — 2026-12-21
 
@@ -26,4 +26,4 @@ Standards — resolved 2026-12-21
 2. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:623–626, 953, 1056, 1413. Startup, dirty detection and capture use the same provider-aware fingerprint.
 4. [P1] resolved — modules/workspace/infrastructure/hosted_recovery.py:751–774, 2490–2510. Switched restores preserve the reconciliation requirement and inventory errors no longer bypass restore failure cleanup.
 
-Validation — 22 focused STORAGE-001.3 and workspace audit tests passed. The additional local pool probe reproduced finding 5. Cross-container export admission was reviewed statically. No live hosted operations were performed.
+Validation — All 22 focused recovery and workspace audit tests passed. Local pool probes confirmed the original overcommit is blocked and reproduced duplicate slot exhaustion. Cross-UID behavior was reviewed statically. No hosted operations were performed.
