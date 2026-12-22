@@ -2382,21 +2382,33 @@ def test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool(tmp_pa
     env["access_engine"].dispose()
 
 
+def _load_gcp_module(name: str, filename: str, monkeypatch):
+    import importlib.util
+
+    gcp_dir = application_root() / "deploy" / "hosted-mvp" / "gcp"
+    spec = importlib.util.spec_from_file_location(name, gcp_dir / filename)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, mod)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_qualify_export_spool_module_loads_cleanly(monkeypatch):
+    """Ensure qualify_export_spool.py (with postponed annotations + @dataclass) loads cleanly."""
+    qual_mod = _load_gcp_module("gcp_qualify_export_spool", "qualify_export_spool.py", monkeypatch)
+    assert qual_mod.SPOOL_GID == 945
+    assert hasattr(qual_mod, "ChildRunSpec")
+    assert callable(qual_mod.qualify_cross_uid_export_spool)
+
+
 @pytest.mark.skipif(
     sys.platform != "linux" or os.geteuid() != 0,
     reason="Linux root qualification required to drop to distinct unprivileged UIDs.",
 )
-def test_linux_cross_uid_shared_export_spool_qualification():
+def test_linux_cross_uid_shared_export_spool_qualification(monkeypatch):
     """Linux qualification: two distinct unprivileged UIDs & primary GIDs sharing spool GID."""
-    import importlib.util
-
-    gcp_dir = application_root() / "deploy" / "hosted-mvp" / "gcp"
-    qual_spec = importlib.util.spec_from_file_location(
-        "gcp_qualify_export_spool", gcp_dir / "qualify_export_spool.py"
-    )
-    assert qual_spec is not None and qual_spec.loader is not None
-    qual_mod = importlib.util.module_from_spec(qual_spec)
-    qual_spec.loader.exec_module(qual_mod)
+    qual_mod = _load_gcp_module("gcp_qualify_export_spool", "qualify_export_spool.py", monkeypatch)
 
     report = qual_mod.qualify_cross_uid_export_spool()
     assert report["status"] == "passed"

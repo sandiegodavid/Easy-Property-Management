@@ -57,21 +57,16 @@ All 7 actionable P1 findings have been addressed:
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool`):
      Exercised `app.__main__.main()` `export` without `--deployment` (refused) and with `--deployment` (exports R2 workspace and restores offline via `BackupService.restore()` with zero proxy/KMS).
 
-7. [P2] Cross-UID admission coverage remains missing (re-review follow-up at 624b5765).
+7. [P2] The Linux cross-UID pytest fails before starting either worker (re-review follow-up at 5a240ecc).
    Changes:
+   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (lines 2385–2420):
+     Added `_load_gcp_module(name, filename, monkeypatch)` which registers `monkeypatch.setitem(sys.modules, spec.name, mod)` before calling `spec.loader.exec_module(mod)` so `@dataclass` with `from __future__ import annotations` resolves its module cleanly.
+     Added unconditional `test_qualify_export_spool_module_loads_cleanly(monkeypatch)` (runs on macOS and Linux) to verify `qualify_export_spool.py` loads without error outside the Linux-only gate, and updated `test_linux_cross_uid_shared_export_spool_qualification(monkeypatch)` to use `_load_gcp_module(...)`.
    - application/deploy/hosted-mvp/gcp/qualify_export_spool.py (lines 1–336):
-     Added checked-in Linux root qualification suite (`qualify_cross_uid_export_spool()`) that provisions a sticky-bit `0o1770` export spool owned by `root:945` with a `0o660` admission mutex, drops child processes via `subprocess.Popen(..., user=uid, group=gid, extra_groups=...)` to distinct unprivileged Linux UIDs and separate primary GIDs (`UID_A=20001/GID_A=20001`, `UID_B=20002/GID_B=20002`) sharing supplementary spool GID `945` (plus unauthorized `UID_UNAUTH=20003/GID_UNAUTH=20003` with no spool group), and verifies:
-     1) unauthorized UID `20003` is denied (`PermissionError`);
-     2) while UID `20001` holds a reservation, UID `20002` succeeds concurrently within budget;
-     3) while UID `20001` holds a reservation exceeding half the budget, UID `20002` reads UID `20001`'s reservation and is refused for capacity (`PortableExportError: ... already reserved ...`);
-     4) after UID `20001` releases cleanly, UID `20002` is admitted;
-     5) after `SIGKILL` of UID `20001` in the sticky `0o1770` directory, UID `20002` detects the kernel-released `flock` and is admitted without failing on sticky-bit `EPERM`.
-   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_linux_cross_uid_shared_export_spool_qualification`, lines 2384–2407):
-     Wired `qualify_cross_uid_export_spool()` directly into pytest (automatically executed under Linux root, skipped on non-Linux/non-root hosts).
+     Linux root qualification suite exercising distinct unprivileged UIDs/primary GIDs (`20001:20001`, `20002:20002`) sharing spool GID `945` plus unauthorized `20003:20003` across within-budget concurrency, over-budget refusal, clean release retry, and `SIGKILL` recovery in a sticky `0o1770` directory.
 
-Validation Results (re-review follow-up at 624b5765):
-- ruff check & ruff format --check (qualify_export_spool.py, test_storage_001_3.py): All checks passed / 2 files already formatted
+Validation Results (re-review follow-up at 5a240ecc):
+- ruff check & ruff format --check (test_storage_001_3.py): All checks passed / 1 file already formatted
 - python scripts/check_module_complexity.py: Module findings {} (0 findings)
-- pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py -q (macOS non-root): 10 passed, 1 skipped
-- Live Linux root execution of checked-in `application/deploy/hosted-mvp/gcp/qualify_export_spool.py` inside Docker (`docker run --rm --user 0:0 -e PYTHONPATH=/work/app/apps/server -v .../application:/work/app:ro --entrypoint /opt/epm/venv/bin/python epm-local-hosting-test:dev -B /work/app/deploy/hosted-mvp/gcp/qualify_export_spool.py`):
-  `status: "passed"`, `spool_gid: 945`, `unauthorized: PermissionError`, `within_budget: uid 20001/gid 20001 + uid 20002/gid 20002 both ok with groups [945]`, `over_budget_and_release: refused ("5515264 bytes (5515264 already reserved), exceeding the 10485760-byte export spool budget") then after_release ok`, `sigkill_recovery: ok`.
+- pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py -k "spool" -q (macOS Python 3.14): 3 passed, 1 skipped, 8 deselected (`test_qualify_export_spool_module_loads_cleanly` passed)
+- Live Linux root loader + full qualification inside Docker (`epm-local-hosting-test:dev` with `spec_from_file_location` + `sys.modules[spec.name] = mod` + `exec_module` + `qualify_cross_uid_export_spool()`): `LINUX_LOADER_AND_QUAL_PASSED: passed 945`.
