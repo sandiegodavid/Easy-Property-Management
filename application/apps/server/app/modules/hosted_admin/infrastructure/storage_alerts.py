@@ -15,14 +15,12 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Mapping
-from contextlib import closing
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 import json
 import math
 import os
 from pathlib import Path
-import sqlite3
 import time
 from typing import Literal
 
@@ -465,51 +463,6 @@ def _atomic_write_json(
     tmp.replace(path)
 
 
-def _sum_operator_r2_bytes(workspace_dir: Path) -> int:
-    for rel in ("live/database/property-management.sqlite", "live/property-management.sqlite"):
-        db_path = workspace_dir / rel
-        if db_path.is_file():
-            with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
-                row = conn.execute(
-                    "SELECT COALESCE(SUM(sz), 0) FROM ("
-                    "  SELECT fr.content_sha256, MAX(fr.size_bytes) AS sz "
-                    "  FROM file_records fr "
-                    "  JOIN file_content_locations fcl ON fcl.file_id = fr.id "
-                    "  WHERE fcl.storage_provider = 'r2' "
-                    "  GROUP BY fr.content_sha256"
-                    ")"
-                ).fetchone()
-                return int(row[0]) if row and row[0] is not None else 0
-    return 0
-
-
-def collect_operator_r2_usage(
-    *,
-    inventory_db: Path,
-    data_root: Path,
-    output_path: Path,
-    now_ms: int | None = None,
-    owner: tuple[int, int] | None = None,
-) -> dict[str, object]:
-    """Measure deduplicated R2 evidence bytes per active operator and write usage snapshot."""
-    ts = int(time.time() * 1000) if now_ms is None else int(now_ms)
-    operators: dict[str, int] = {}
-    with closing(sqlite3.connect(inventory_db.as_uri() + "?mode=ro", uri=True)) as conn:
-        rows = conn.execute(
-            "SELECT rb.operator_id, rb.workspace_relative_ref "
-            "FROM resource_bindings rb "
-            "JOIN operator_principals op ON op.operator_id = rb.operator_id "
-            "WHERE op.retired_at IS NULL AND rb.role = 'active'"
-        ).fetchall()
-    for op_id, ws_ref in rows:
-        parts = str(ws_ref).split(":", 1)
-        if len(parts) == 2 and parts[0] == "workspace" and parts[1]:
-            operators[str(op_id)] = _sum_operator_r2_bytes(data_root / "workspace" / parts[1])
-    payload: dict[str, object] = {"collected_at_ms": ts, "operators": operators}
-    _atomic_write_json(output_path, payload, owner=owner)
-    return payload
-
-
 def write_gross_billing_snapshot(
     output_path: Path,
     *,
@@ -521,6 +474,7 @@ def write_gross_billing_snapshot(
     """Write a timestamped measured cloud billing snapshot for storage alert evaluation."""
     payload: dict[str, object] = {
         "collected_at_ms": int(collected_at_ms),
+        "complete": True,
         "source": source,
         "gcp_gross_usd": str(spend.gcp_gross_usd),
         "cloudflare_workers_usd": str(spend.cloudflare_workers_usd),
@@ -547,7 +501,11 @@ def _load_gross_spend(
         return None, "billing_spend:missing"
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict) or not _is_fresh_timestamp(
+        if not isinstance(raw, dict):
+            return None, "billing_spend:invalid"
+        if raw.get("complete") is False:
+            return None, f"billing_spend:{raw.get('error', 'unavailable')}"
+        if not _is_fresh_timestamp(
             raw.get("collected_at_ms"), now_ms=now_ms, max_staleness_ms=max_staleness_ms
         ):
             return None, "billing_spend:stale"
@@ -580,7 +538,11 @@ def _load_operator_dedup_bytes(
         return None, "operator_usage:missing"
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict) or not _is_fresh_timestamp(
+        if not isinstance(raw, dict):
+            return None, "operator_usage:invalid"
+        if raw.get("complete") is False:
+            return None, "operator_usage:unreadable"
+        if not _is_fresh_timestamp(
             raw.get("collected_at_ms"), now_ms=now_ms, max_staleness_ms=max_staleness_ms
         ):
             return None, "operator_usage:stale"

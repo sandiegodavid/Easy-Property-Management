@@ -461,6 +461,18 @@ WantedBy=timers.target
 
 
 def _storage_alerts_unit(layout, python):
+    collector = (
+        python
+        + " -B -m app.modules.hosted_admin.infrastructure.storage_alert_collectors"
+        + " --inventory "
+        + layout.inventory
+        + " --data-root "
+        + layout.data
+        + " --metrics-dir "
+        + layout.blob_proxy_metrics
+        + " --billing-config /etc/epm/billing-collector.json"
+        + f" --owner-uid {BLOB_PROXY_UID} --owner-gid {BLOB_PROXY_UID}"
+    )
     command = (
         python
         + " -B -m app.modules.hosted_admin.infrastructure.storage_alerts"
@@ -492,6 +504,7 @@ Type=oneshot
 User=epm-blob-proxy
 Group=epm-blob-proxy
 LoadCredential=deployment-id:/etc/epm/deployment-id
+ExecStartPre=+{collector}
 ExecStart={command}
 UMask=0022
 NoNewPrivileges=yes

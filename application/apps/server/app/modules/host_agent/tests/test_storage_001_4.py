@@ -93,17 +93,19 @@ from app.modules.hosted_admin.api.router import (
     DEFAULT_STORAGE_BUDGET_BADGE_PATH,
     build_admin_lite_router,
 )
+from app.modules.hosted_admin.infrastructure.storage_alert_collectors import (
+    build_collectors_cli_parser,
+    run_collectors_cli,
+)
 from app.modules.hosted_admin.infrastructure.storage_alerts import (
     GROWTH_100_BUDGET_ENVELOPE,
     PILOT_0_BUDGET_ENVELOPE,
     CombinedGrossSpendInput,
     build_storage_alerts_cli_parser,
-    collect_operator_r2_usage,
     evaluate_combined_gross_budget,
     load_storage_budget_badge,
     run_storage_alerts_cli,
     write_deployment_id_file,
-    write_gross_billing_snapshot,
 )
 from app.modules.workspace.infrastructure.r2_recovery import (
     EVIDENCE_REFS_FILENAME,
@@ -1109,11 +1111,13 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
         byte_count=300 * GIB,
         utc_day="2026-12-21",
     )
-    usage_json = tmp_path / "operator-usage.json"
-    billing_json = tmp_path / "billing-spend.json"
+    metrics_dir = tmp_path / "metrics"
+    metrics_dir.mkdir(parents=True, exist_ok=True)
+    usage_json = metrics_dir / "operator-r2-usage.json"
+    billing_json = metrics_dir / "gross-billing.json"
     badge_file = tmp_path / "notices" / "storage-budget-alerts.json"
-    state_file = tmp_path / "metrics" / "storage-alert-state.json"
-    notify_log = tmp_path / "metrics" / "storage-alert-notifications.jsonl"
+    state_file = metrics_dir / "storage-alert-state.json"
+    notify_log = metrics_dir / "storage-alert-notifications.jsonl"
     dep_id = str(uuid4())
     base_argv = [
         "--admin-db",
@@ -1139,20 +1143,47 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
         "--as-of-utc-date",
         "2026-12-21",
     ]
-    # Tick 0 (missing inputs): must publish "unavailable" badge, NEVER a false "ok"!
+    # Tick 0 (clean scheduled run with NO prewritten snapshots & NO billing config): must publish "unavailable"!
+    inv_usage_db = tmp_path / "usage-inv" / "inventory.sqlite"
+    ws_id_usage = str(uuid4())
+    _seed_migrated_inventory(inv_usage_db, dep_id=dep_id, op_id=op_id, ws_id=ws_id_usage)
+    usage_data_root = tmp_path / "usage-data"
+    billing_cfg = tmp_path / "billing-collector.json"
+    collector_base_argv = [
+        "--inventory",
+        str(inv_usage_db),
+        "--data-root",
+        str(usage_data_root),
+        "--metrics-dir",
+        str(metrics_dir),
+        "--billing-config",
+        str(billing_cfg),
+    ]
+    # Unreadable operator DB (missing recovery.sqlite & business DB) -> collector writes complete=False -> unavailable!
+    assert run_collectors_cli([*collector_base_argv, "--now-ms", "10000500"]) == 0
     assert run_storage_alerts_cli([*base_argv, "--now-ms", "10000500"]) == 0
     unavail_badge = load_storage_budget_badge(badge_file)
     assert unavail_badge is not None
     assert unavail_badge["badge"] == "unavailable"
     assert unavail_badge["inputsStatus"] == "unavailable"
+    assert "operator_usage:unreadable" in unavail_badge["missingOrStaleInputs"]
 
-    # Measure real operator R2 usage from inventory + business DB, and write timestamped billing snapshot!
-    inv_usage_db = tmp_path / "usage-inv" / "inventory.sqlite"
-    ws_id_usage = str(uuid4())
-    _seed_migrated_inventory(inv_usage_db, dep_id=dep_id, op_id=op_id, ws_id=ws_id_usage)
-    usage_data_root = tmp_path / "usage-data"
+    # Place active business DB in an incarnation OUTSIDE live/ (`incarnation-7`) via recovery.sqlite!
+    ctrl_rec_db = usage_data_root / "control" / op_id / "recovery.sqlite"
+    ctrl_rec_db.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(ctrl_rec_db)) as conn:
+        conn.execute(
+            "CREATE TABLE recovery_meta (id INTEGER PRIMARY KEY, active_business_ref TEXT)"
+        )
+        conn.execute("INSERT INTO recovery_meta VALUES (1, 'incarnation-7')")
+        conn.commit()
     op_biz_db = (
-        usage_data_root / "workspace" / op_id / "live" / "database" / "property-management.sqlite"
+        usage_data_root
+        / "workspace"
+        / op_id
+        / "incarnation-7"
+        / "database"
+        / "property-management.sqlite"
     )
     op_biz_db.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(op_biz_db)) as conn:
@@ -1165,24 +1196,37 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
         conn.execute("INSERT INTO file_records VALUES ('f1', ?, ?)", (_sha("big-r2"), 120 * GB))
         conn.execute("INSERT INTO file_content_locations VALUES ('f1', 'r2')")
         conn.commit()
-    collected = collect_operator_r2_usage(
-        inventory_db=inv_usage_db,
-        data_root=usage_data_root,
-        output_path=usage_json,
-        now_ms=10_000_900,
-    )
-    assert collected["operators"] == {op_id: 120 * GB}
-    write_gross_billing_snapshot(
-        billing_json,
-        spend=CombinedGrossSpendInput(
-            gcp_gross_usd=Decimal("280.00"),
-            cloudflare_workers_usd=Decimal("5.00"),
-            explicit_r2_storage_usd=Decimal("19.68"),
+    # Configure a real billing producer command returning live spend JSON (no prewritten snapshot)!
+    spend_state_file = tmp_path / "live-spend-source.json"
+    spend_state_file.write_text(
+        json.dumps(
+            {
+                "gcp_gross_usd": "280.00",
+                "cloudflare_workers_usd": "5.00",
+                "explicit_r2_storage_usd": "19.68",
+                "source": "live-billing-cmd",
+            }
         ),
-        collected_at_ms=10_000_900,
-        source="gcp-cf-billing-export",
+        encoding="utf-8",
     )
+    billing_cfg.write_text(
+        json.dumps(
+            {
+                "command": [
+                    sys.executable,
+                    "-c",
+                    f"from pathlib import Path; print(Path({str(spend_state_file)!r}).read_text())",
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Remove any prior snapshots to prove a clean scheduled run works without prewritten files!
+    usage_json.unlink(missing_ok=True)
+    billing_json.unlink(missing_ok=True)
 
+    # Tick 1: scheduled ExecStartPre collector + ExecStart evaluator resolves incarnation-7 & crosses threshold!
+    assert run_collectors_cli([*collector_base_argv, "--now-ms", "10001000"]) == 0
     assert run_storage_alerts_cli([*base_argv, "--now-ms", "10001000"]) == 0
     tick1_events = [
         json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()
@@ -1204,6 +1248,7 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
 
     # Tick 2 (still above threshold): persisted dedup produces 0 additional notifications!
     count_after_tick1 = len(tick1_events)
+    assert run_collectors_cli([*collector_base_argv, "--now-ms", "10061000"]) == 0
     assert run_storage_alerts_cli([*base_argv, "--now-ms", "10061000"]) == 0
     tick2_events = [
         json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()
@@ -1253,38 +1298,42 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     assert body["badge"] == "exceeded_100"
     assert body["combinedTotalUsd"] == "304.68"
 
-    # Tick 3 (fresh measured spend & usage drop below threshold): emits recovery & clears badge to "ok"!
-    usage_json.write_text(
-        json.dumps({"collected_at_ms": 10_120_000, "operators": {op_id: 10 * GB}}),
+    # Tick 3 (past the 24h freshness window): without collector refresh, evaluator reports "unavailable";
+    # then scheduled collector + evaluator refreshes inputs & recovers to "ok"!
+    after_window_ms = 10_061_000 + 25 * 3600 * 1000
+    assert run_storage_alerts_cli([*base_argv, "--now-ms", str(after_window_ms)]) == 0
+    assert client.get("/api/admin/storage-budget").json()["badge"] == "unavailable"
+
+    with closing(sqlite3.connect(op_biz_db)) as conn:
+        conn.execute("UPDATE file_records SET size_bytes = ? WHERE id = 'f1'", (10 * GB,))
+        conn.commit()
+    spend_state_file.write_text(
+        json.dumps(
+            {
+                "gcp_gross_usd": "100.00",
+                "cloudflare_workers_usd": "5.00",
+                "explicit_r2_storage_usd": "0.00",
+                "source": "live-billing-cmd",
+            }
+        ),
         encoding="utf-8",
     )
-    write_gross_billing_snapshot(
-        billing_json,
-        spend=CombinedGrossSpendInput(
-            gcp_gross_usd=Decimal("100.00"),
-            cloudflare_workers_usd=Decimal("5.00"),
-            explicit_r2_storage_usd=Decimal("0.00"),
-        ),
-        collected_at_ms=10_120_000,
-        source="gcp-cf-billing-export",
-    )
-    assert run_storage_alerts_cli([*base_argv, "--now-ms", "10121000"]) == 0
-    tick3_events = [
-        json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()
-    ]
-    recovered_kinds = {e["kind"] for e in tick3_events if e["event"] == "recovered"}
-    assert {"budget_exceeded_growth_100", "r2_storage_soft_100gb"} <= recovered_kinds
+    metrics.record_heartbeat("epm-blob-proxy", now_ms=after_window_ms)
+    assert run_collectors_cli([*collector_base_argv, "--now-ms", str(after_window_ms)]) == 0
+    assert run_storage_alerts_cli([*base_argv, "--now-ms", str(after_window_ms)]) == 0
     resp_ok = client.get("/api/admin/storage-budget")
     assert resp_ok.status_code == 200
     assert resp_ok.json()["badge"] == "ok"
     admin_http_eng.dispose()
 
-    # Finding #9b: Generated epm-storage-alerts.service uses LoadCredential=deployment-id (no /etc/epm
-    # traversal needed by epm-blob-proxy) & dedicated writable badge dir aligned with Admin endpoint!
+    # Finding #9b: Generated epm-storage-alerts.service schedules ExecStartPre=+ collectors before
+    # ExecStart= evaluator, uses LoadCredential=deployment-id, and aligns with Admin endpoint!
     alerts_unit = service_unit("storage_alerts")
     alerts_timer = service_unit("storage_alerts_timer")
     assert "User=epm-blob-proxy" in alerts_unit
     assert "LoadCredential=deployment-id:/etc/epm/deployment-id" in alerts_unit
+    assert "ExecStartPre=+" in alerts_unit
+    assert "storage_alert_collectors" in alerts_unit
     assert f"--badge-output {DEFAULT_STORAGE_BUDGET_BADGE_PATH}" in alerts_unit
     assert (
         f"ReadWritePaths=/srv/epm/data/host/metrics {DEFAULT_STORAGE_BUDGET_BADGE_PATH.parent}"
@@ -1292,6 +1341,10 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     )
     assert "OnCalendar=hourly" in alerts_timer
     assert "Unit=epm-storage-alerts.service" in alerts_timer
+    pre_exec = next(line for line in alerts_unit.splitlines() if line.startswith("ExecStartPre=+"))
+    pre_tokens = pre_exec.split("storage_alert_collectors ", 1)[1].split()
+    parsed_pre_args = build_collectors_cli_parser().parse_args(pre_tokens)
+    assert parsed_pre_args.owner_uid == 942
     alerts_exec = next(line for line in alerts_unit.splitlines() if line.startswith("ExecStart="))
     alerts_tokens = alerts_exec.split("storage_alerts ", 1)[1].split()
     parsed_alerts_args = build_storage_alerts_cli_parser().parse_args(alerts_tokens)
