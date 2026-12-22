@@ -1,27 +1,22 @@
-STORAGE-001.4 | 25188167 re-reviewed at 6e3f3085 | 2026-12-21
+STORAGE-001.4 | 25188167 re-reviewed at 14ac0bd7 (implementation 86a2e0b6) | 2026-12-21
 Module paths are relative to application/apps/server/app/modules/. Scope limited to the three previously open findings.
-
-Spec — Erasure
-
-5. [P1] still open — The restart fence does not prevent an explicit start during erasure.
-host_agent/infrastructure/evidence_erasure.py:605–625, 668–675, 702–705, 728–750
-host_agent/infrastructure/runtime_effects.py:272–282
-The inventory identity and Docker error checks are fixed. However, --stops-dir is optional and no start path reads the erasure-fence marker. Disabling Docker automatic restart still permits the host agent to start the container after the final inspect and before deletion finishes. Register a mandatory per-binding fence under the same gate used by starting(), enforce it on every start and keep it through retirement. Test an attempted start after shutdown confirmation while deletion is paused.
-
-Spec — Capacity
-
-6. [P1] still open — The default qualification fails before restore and rollback.
-application/deploy/hosted-mvp/gcp/qualify_r2_sqlite_v1.py:136–148, 165–174, 213–235, 250–254
-workspace/infrastructure/r2_recovery.py:513–522
-Reproduced from application with PYTHONPATH=apps/server .venv/bin/python deploy/hosted-mvp/gcp/qualify_r2_sqlite_v1.py --allow-simulation. RestoreHeadroomError reported 739,524,608 bytes required and 132,890,624 available. Both backup copies remain on scratch when preflight requests space for another archive and restored DB. Complete backup and release its staging files before restore preflight, retain the backup outside scratch and stage it again during restore. Cover the default 320 MiB DB and 512 MiB uploads, not just the reduced fixture. Before reporting project_quota_verified, verify each tree's project ID, inheritance and actual hard limits. Checking the mount alone leaves newly created directories potentially unconstrained.
 
 Spec — Monitoring
 
-9. [P1] still open — The service cannot read its deployment ID and the installed usage inputs remain placeholders.
-application/deploy/hosted-mvp/gcp/install_services.py:43–51, 295, 352–366
-host_agent/infrastructure/host_services.py:469–498
-hosted_admin/infrastructure/storage_alerts.py:536–574, 599–606
-The dedicated badge directory fixes publication permissions. The installer sets /etc/epm to root:root 0700, so epm-blob-proxy cannot traverse it to read the 0644 deployment-id. ReadOnlyPaths does not grant traversal. Provide the ID through a service credential or an accessible, protected file and test UID 942 with the installed parent permissions. The only writers of operator-r2-usage.json and gross-billing.json seed empty usage and zero spend. Connect measured usage and billing producers, and expose unavailable or stale inputs instead of reporting a healthy budget from defaults.
+9. [P1] still open — The hourly job has no production source for either measured snapshot.
+host_agent/infrastructure/host_services.py:463–500
+hosted_admin/infrastructure/storage_alerts.py:468–530, 702–715
+host_agent/tests/test_storage_001_4.py:1168–1175, 1261
+workspace/infrastructure/hosted_recovery.py:821–829
+
+LoadCredential fixes deployment ID access, and missing or stale files now show unavailable. Only tests invoke collect_operator_r2_usage and write_gross_billing_snapshot. The installed timer consumes those files without collecting them, so a fresh installation remains unavailable and manually supplied readings expire. The usage collector also assumes live/ and silently reports zero when the active database resides in another incarnation.
+
+Schedule usage collection and measured billing ingestion before evaluation, with appropriate access for each producer. Resolve the active business database from recovery metadata and treat unreadable usage as unavailable. Test a clean scheduled run without prewritten snapshots, an active incarnation outside live/, threshold crossing and refresh after the freshness window.
+
+Resolved — 2026-12-21 at 86a2e0b6
+
+5. [P1] resolved — host_agent/infrastructure/evidence_erasure.py:742, 772–786 and host_agent/infrastructure/stop_registry.py:221–282. The CLI requires the registry and fences the protected binding before draining. Starts check the same persistent fence under gate.lock.
+6. [P1] resolved — application/deploy/hosted-mvp/gcp/qualify_r2_sqlite_v1.py:155–192, 248–294. Backup staging is released before restore preflight and the archive is staged again for restore. Strict qualification verifies each project and hard limits. The default simulation completed backup, restore and rollback.
 
 Resolved — 2026-12-21 at d9df11a3
 
@@ -40,4 +35,4 @@ Resolved — 2026-12-21 at 7cfe2d95
 8. [P2] resolved — hosted_access/application/source_contracts.py:47–50, 69–72 and hosted_access/infrastructure/schema_store.py:48–51. Both modes reject non-null byte limits before persistence.
 11. [P3] resolved — docs/database/overview.md:41–44 and docs/database/schema-resources.md:155–159, 177–182. Both indexes now describe the revised quota contract.
 
-Validation — 28 focused tests passed across test_storage_001_4.py, test_host_services.py, test_h07_alerts.py and test_admin_lite_http.py. The separate default-size simulation failed as described in finding 6. No live systemd, Docker erasure, R2 or ext4 project-quota run.
+Validation — 28 focused tests passed across test_storage_001_4.py, test_host_services.py, test_h07_alerts.py and test_admin_lite_http.py. Default-size --allow-simulation returned simulated_pass with a 336,207,872-byte database and 536,870,912 upload bytes. No live systemd, Docker erasure, billing or ext4 project-quota run.
