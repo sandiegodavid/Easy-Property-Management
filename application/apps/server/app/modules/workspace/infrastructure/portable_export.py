@@ -8,6 +8,7 @@ scratch usage bounded to the SQLite snapshot only (O(1) inodes, <= 4 MiB RAM per
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import io
 import json
@@ -16,8 +17,8 @@ import shutil
 import sqlite3
 import struct
 import zipfile
-from collections.abc import Callable, Mapping
-from contextlib import closing, nullcontext
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -58,10 +59,13 @@ from app.platform.sqlite_engine import create_sqlite_engine
 
 SQLITE_SNAPSHOT_MAX_BYTES = 320 * 1024 * 1024
 SQLITE_SNAPSHOT_MIN_INODES = 3
+DEFAULT_HOST_EXPORT_SPOOL_DIR = Path("/srv/epm/export-spool")
 DEFAULT_EXPORT_SPOOL_BUDGET_BYTES = 2 * 1024 * 1024 * 1024
 _EXPORT_OVERHEAD_BASE_BYTES = 256 * 1024
 _EXPORT_OVERHEAD_PER_ENTRY_BYTES = 512
 _AES_BLOCK_BYTES = 16
+_SPOOL_LOCK_NAME = ".spool-reservations.lock"
+_SPOOL_LEDGER_NAME = ".spool-reservations.json"
 
 
 class PortableExportError(BackupError):
@@ -272,32 +276,99 @@ def _check_scratch_headroom(config: PortableExportConfig, db_size_bytes: int) ->
         )
 
 
-def _check_spool_admission(
-    config: PortableExportConfig,
-    *,
-    db_size_bytes: int,
-    distinct_blobs: list[_RetainedBlobRow],
-) -> None:
-    """Reserve independent host export spool budget for worst-case incompressible payload."""
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _load_live_spool_ledger(ledger_path: Path) -> dict[str, dict[str, int]]:
+    if not ledger_path.is_file():
+        return {}
+    try:
+        raw = json.loads(ledger_path.read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError:
+        return {}
+    return {
+        eid: {"bytes": int(entry["bytes"]), "pid": int(entry["pid"])}
+        for eid, entry in raw.items()
+        if isinstance(entry, dict) and _pid_alive(int(entry.get("pid", 0)))
+    }
+
+
+def _save_spool_ledger(ledger_path: Path, entries: dict[str, dict[str, int]]) -> None:
+    if not entries:
+        ledger_path.unlink(missing_ok=True)
+        return
+    tmp_path = ledger_path.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(entries, sort_keys=True), encoding="utf-8")
+    os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, ledger_path)
+
+
+def _required_spool_bytes(db_size_bytes: int, distinct_blobs: list[_RetainedBlobRow]) -> int:
+    """Peak spool footprint: encrypted archive + coexisting extracted validation SQLite DB."""
     total_blob_bytes = sum(blob.size_bytes for blob in distinct_blobs)
-    required_bytes = (
-        db_size_bytes
+    return (
+        (2 * db_size_bytes)
         + total_blob_bytes
         + _EXPORT_OVERHEAD_BASE_BYTES
         + (len(distinct_blobs) + 3) * _EXPORT_OVERHEAD_PER_ENTRY_BYTES
     )
-    if required_bytes > config.spool_budget_bytes:
-        raise PortableExportError(
-            f"Portable export requires {required_bytes} bytes, exceeding the "
-            f"{config.spool_budget_bytes}-byte export spool budget."
-        )
+
+
+@contextmanager
+def _reserve_export_spool(
+    config: PortableExportConfig,
+    *,
+    export_id: str,
+    db_size_bytes: int,
+    distinct_blobs: list[_RetainedBlobRow],
+) -> Iterator[int]:
+    """Atomically reserve full peak spool footprint across concurrent workspaces through cleanup."""
+    required_bytes = _required_spool_bytes(db_size_bytes, distinct_blobs)
     spool_probe = config.spool_headroom_probe or _default_spool_headroom_probe
-    available_spool = spool_probe(config.export_spool_dir)
-    if available_spool < required_bytes:
-        raise PortableExportError(
-            f"Insufficient export spool headroom: need {required_bytes} bytes, "
-            f"have {available_spool} bytes."
-        )
+    lock_path = config.export_spool_dir / _SPOOL_LOCK_NAME
+    ledger_path = config.export_spool_dir / _SPOOL_LEDGER_NAME
+
+    with lock_path.open("a+b") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            entries = _load_live_spool_ledger(ledger_path)
+            committed = sum(entry["bytes"] for entry in entries.values())
+            if committed + required_bytes > config.spool_budget_bytes:
+                raise PortableExportError(
+                    f"Portable export requires {required_bytes} bytes "
+                    f"({committed} already reserved), exceeding the "
+                    f"{config.spool_budget_bytes}-byte export spool budget."
+                )
+            available_disk = spool_probe(config.export_spool_dir)
+            if available_disk - committed < required_bytes:
+                raise PortableExportError(
+                    f"Insufficient export spool headroom: need {required_bytes} bytes, "
+                    f"have {max(0, available_disk - committed)} bytes after reservations."
+                )
+            entries[export_id] = {"bytes": required_bytes, "pid": os.getpid()}
+            _save_spool_ledger(ledger_path, entries)
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    try:
+        yield required_bytes
+    finally:
+        with lock_path.open("a+b") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                entries = _load_live_spool_ledger(ledger_path)
+                entries.pop(export_id, None)
+                _save_spool_ledger(ledger_path, entries)
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def _snapshot_sqlite(source_db: Path, detached_db: Path) -> None:
@@ -572,37 +643,37 @@ class StreamedPortableExporter:
                     verified_at_iso=verified_at_iso,
                     policy_registry=policy_registry,
                 )
-                _check_spool_admission(
+                with _reserve_export_spool(
                     self.config,
+                    export_id=export_id,
                     db_size_bytes=detached_db.stat().st_size,
                     distinct_blobs=distinct_blobs,
-                )
-
-                header = make_header(workspace_id=workspace_id, package_type="export")
-                self._stream_encrypted_archive(
-                    _EncryptedExportStreamJob(
-                        spool_archive_path=spool_archive_path,
-                        header=header,
-                        passphrase=passphrase,
-                        detached_db=detached_db,
-                        distinct_blobs=distinct_blobs,
-                        workspace_id=workspace_id,
-                        on_blob_streamed=on_blob_streamed,
+                ):
+                    header = make_header(workspace_id=workspace_id, package_type="export")
+                    self._stream_encrypted_archive(
+                        _EncryptedExportStreamJob(
+                            spool_archive_path=spool_archive_path,
+                            header=header,
+                            passphrase=passphrase,
+                            detached_db=detached_db,
+                            distinct_blobs=distinct_blobs,
+                            workspace_id=workspace_id,
+                            on_blob_streamed=on_blob_streamed,
+                        )
                     )
-                )
 
-                validation_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-                contents = _stream_validate_export_archive(
-                    spool_archive_path, passphrase, validation_dir, policy_registry
-                )
-                _publish_archive(spool_archive_path, output_path)
-                return PortableExportResult(
-                    export_id=export_id,
-                    archive_path=output_path,
-                    archive_contents=contents,
-                    rewritten_r2_records=rewritten_count,
-                    exported_blobs=len(distinct_blobs),
-                )
+                    validation_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    contents = _stream_validate_export_archive(
+                        spool_archive_path, passphrase, validation_dir, policy_registry
+                    )
+                    _publish_archive(spool_archive_path, output_path)
+                    return PortableExportResult(
+                        export_id=export_id,
+                        archive_path=output_path,
+                        archive_contents=contents,
+                        rewritten_r2_records=rewritten_count,
+                        exported_blobs=len(distinct_blobs),
+                    )
             except PortableExportError:
                 raise
             except Exception as error:

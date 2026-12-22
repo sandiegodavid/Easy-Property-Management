@@ -21,6 +21,7 @@ from app.bootstrap.api import create_app
 from app.bootstrap.r2_evidence import HostedR2EvidenceConfig
 from app.hosted_candidates.runtime import inspect
 from app.modules.files.infrastructure.evidence_keys import EvidenceKeyStore
+from app.modules.files.infrastructure.upload_scratch import UploadScratchPool
 from app.modules.host_agent.infrastructure.backup_proxy import UnixBackupProxyClient
 from app.modules.host_agent.infrastructure.blob_proxy import UnixBlobProxyClient
 from app.modules.hosted_access.api.managed_business import ManagedBusinessInputs
@@ -82,6 +83,7 @@ class _RecoveryStartup:
     engine: Engine
     scratch: Path
     signer: IdentitySigner
+    upload_scratch_pool: UploadScratchPool
     workspace: Path
 
 
@@ -121,6 +123,8 @@ class OperatorDeployment(Contract):
     blob_proxy_uid: Uid | None = None
     evidence_kms_key_ref: str | None = None
     container_instance_id: Reference | None = None
+    export_spool_directory: Path | None = None
+    export_spool_budget_bytes: int | None = None
 
     def check_private_network(self):
         if any(
@@ -148,6 +152,8 @@ def _r2_evidence_config(
         blob_proxy_socket=configuration.blob_proxy_socket,
         expected_proxy_uid=configuration.blob_proxy_uid,
         scratch_dir=configuration.scratch_directory or configuration.access_database.parent,
+        export_spool_dir=configuration.export_spool_directory,
+        export_spool_budget_bytes=configuration.export_spool_budget_bytes,
     )
 
 
@@ -360,6 +366,7 @@ def candidate(configuration):
             if configuration.scratch_directory is not None
             else (Path("/scratch") if Path("/scratch").is_dir() else control)
         )
+        upload_scratch_pool = UploadScratchPool()
         recovery_engine, recovery_service, startup_recovery_mode, live_business_engine_holder = (
             _prepare_recovery(
                 _RecoveryStartup(
@@ -370,6 +377,7 @@ def candidate(configuration):
                     engine=engine,
                     scratch=scratch,
                     signer=signer,
+                    upload_scratch_pool=upload_scratch_pool,
                     workspace=workspace,
                 )
             )
@@ -498,6 +506,7 @@ def candidate(configuration):
                                 writer_lock=HostedWriterLock(configuration.writer_lock),
                                 usage_reader=usage_store.read_usage,
                                 r2_evidence_config=_r2_evidence_config(configuration, binding),
+                                upload_scratch_pool=upload_scratch_pool,
                                 protection_reader=(
                                     recovery_service.protection_section
                                     if recovery_service is not None
@@ -617,11 +626,19 @@ def _live_binding(binding, engine):
     return current_binding
 
 
-def _read_restore_headroom(scratch: Path, workspace: Path) -> tuple[int, int]:
+def _read_restore_headroom(
+    scratch: Path, workspace: Path, upload_scratch_pool: UploadScratchPool | None = None
+) -> tuple[int, int]:
     scratch_stat = os.statvfs(scratch)
     ws_stat = os.statvfs(workspace)
+    raw_scratch_free = int(scratch_stat.f_bavail * scratch_stat.f_frsize)
+    scratch_recovery_free = (
+        upload_scratch_pool.available_recovery_bytes(raw_scratch_free)
+        if upload_scratch_pool is not None
+        else raw_scratch_free
+    )
     return (
-        int(scratch_stat.f_bavail * scratch_stat.f_frsize),
+        scratch_recovery_free,
         int(ws_stat.f_bavail * ws_stat.f_frsize),
     )
 
@@ -647,8 +664,9 @@ def _r2_recovery_dependencies(context: _RecoveryStartup) -> dict[str, object]:
         "evidence_refs_path": cfg.access_database.parent / EVIDENCE_REFS_FILENAME,
         "blob_proxy": blob_proxy,
         "evidence_key_store": key_store,
+        "upload_scratch_pool": context.upload_scratch_pool,
         "restore_headroom_reader": lambda: _read_restore_headroom(
-            context.scratch, context.workspace
+            context.scratch, context.workspace, context.upload_scratch_pool
         ),
     }
 

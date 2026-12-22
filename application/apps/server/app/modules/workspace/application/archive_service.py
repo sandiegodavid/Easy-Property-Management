@@ -201,6 +201,11 @@ class WorkspaceArchiveService:
         ) in records:
             if storage_state != "available":
                 raise BackupError("Only available managed file content can be archived.")
+            if storage_provider == "r2":
+                raise BackupError(
+                    "Workspace contains R2 evidence records; hosted R2 export requires "
+                    "configured R2 exporter dependencies."
+                )
             if storage_provider != "local" or relative_path != f"managed/{expected_hash}":
                 raise BackupError("A file record has an unsupported content location.")
             path = files_root / relative_path

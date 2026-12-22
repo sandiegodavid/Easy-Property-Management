@@ -22,12 +22,12 @@ All 7 actionable P1 findings have been addressed:
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_1_and_2_launcher_parity_restart_and_dirty_detection`):
      Verified an unchanged R2 workspace stays `healthy` (`dirty_since is None`) across `reconcile_startup()` and `mark_dirty_if_diverged()`, and transitions dirty immediately after adding a second R2 attachment.
 
-3. [P1] Catalog reconstruction can leave retained evidence unprotected from collection.
+3. [P1] Catalog reconstruction can leave retained evidence unprotected from collection (re-review follow-up at 012a7385).
    Changes:
-   - application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py (lines 650–695, 2555–2675):
-     Added `_r2_scan_prior_incarnations()` and resumable `reconcile_evidence_inventory()`. Updated `reconstruct_catalog()` to call `mark_reconciliation_required(now)` BEFORE scanning manifests, rebuild `retained_point_refs` across all verified points (restoring embedded `evidence_keys`) plus on-disk prior incarnations, and clear `reconciliation_required = 0` only after publishing the signed `evidence-refs.json`.
-   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps`):
-     Verified `reconstruct_catalog()` on a fresh control store followed by a subsequent capture keeps a digest unique to the older reconstructed point pinned in `evidence-refs.json`.
+   - application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py (lines 285–290, 660–702, 2600–2720):
+     Updated `reconstruct_catalog()` to track `unresolved_manifests` separately from already-present points and ONLY invoke `reconcile_evidence_inventory()` when `not unresolved`. Updated `reconcile_evidence_inventory()` to perform a complete remote `list_objects("manifests/")` scan (failing closed and preserving `reconciliation_required = 1` on any unreadable remote manifest or missing verified point), restoring embedded `evidence_keys` and scanning on-disk prior incarnations before clearing `reconciliation_required = 0` on signed `evidence-refs.json` publication.
+   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_finding_3_incomplete_reconstruction_keeps_gc_blocked_across_restart`):
+     Verified transient failure on a remote manifest with unique evidence keeps `reconciliation_required == 1` across `reconcile_startup()` restart until a complete retry succeeds and pins the unique digest.
 
 4. [P1] An inventory failure after the restore switch can prevent recovery cleanup.
    Changes:
@@ -36,33 +36,39 @@ All 7 actionable P1 findings have been addressed:
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps`):
      Injected post-switch prior-DB read failure and persistent publication failure, proving restore cleanup runs, `reconciliation_required == 1` with `in_flight_restore_refs` preserved, and `reconcile_evidence_inventory()` resumes cleanly once healthy.
 
-5. [P1] Restore silently skips required safeguards when dependencies are absent.
+5. [P1] Restore silently skips required safeguards / production headroom checks ignore reservations (re-review follow-up at 012a7385).
    Changes:
-   - application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py (lines 697–702, 2740–2755) and r2_recovery.py (lines 95, 505–510):
-     Required `restore_headroom_reader` when `evidence_storage_provider == "r2"`, failing closed with `RestoreHeadroomError` (`restore_insufficient_headroom`) before staging if absent. Removed the `blob_proxy is not None` guard so an absent `blob_proxy` runs `reconcile_restored_r2_evidence()` in deferred mode, marking all restored R2 rows `integrity_check_state = 'verification_pending'` (never leaving them `verified`) and reporting `transient_outage = True`.
-   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps`):
-     Tested missing `restore_headroom_reader` and missing `blob_proxy` independently.
+   - application/apps/server/app/modules/files/infrastructure/upload_scratch.py (lines 60–140):
+     Added `committed_upload_bytes()`, `recovery_reserved_bytes()`, `available_recovery_bytes(raw_scratch_free_bytes)`, and `reserve_recovery(required_bytes, raw_scratch_free_bytes=...)` on `UploadScratchPool`.
+   - application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py (lines 380–395, 520, 620–668),
+     application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py (line 119),
+     application/apps/server/app/bootstrap/api.py (line 270),
+     and application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py (lines 704–758, 2491–2520):
+     Shared one `UploadScratchPool` instance between uploads and recovery in `operator_entry.candidate()`. Updated `_read_restore_headroom()` to subtract uncommitted upload reservations (`available_recovery_bytes`), required `restore_headroom_reader`, held `_r2_hold_recovery_admission()` through restore staging, and treated `blob_proxy=None` as deferred `verification_pending`.
+   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_finding_5_reservation_aware_production_headroom_reader`):
+     Verified `_read_restore_headroom()` with 900 MiB raw free and 512 MiB committed uploads reports 388 MiB and rejects a 704 MiB restore fail-closed, then passes and holds `recovery_reserved_bytes` once uploads release.
 
-6. [P1] The normal export command never invokes the R2 exporter.
+6. [P1] The normal export command / CLI export bypasses R2 materialization (re-review follow-up at 012a7385).
    Changes:
-   - application/apps/server/app/modules/workspace/application/backup_service.py (lines 48–52, 70–75, 102–130),
-     application/apps/server/app/bootstrap/r2_evidence.py (lines 42–43, 93–114),
-     application/apps/server/app/bootstrap/api.py (lines 52, 369–375),
-     and application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py (line 148):
-     Added `portable_exporter` support to `BackupService` so `BackupService.create_backup(..., package_type="export")` routes hosted R2 workspaces through `StreamedPortableExporter` (preserving local exports unchanged), and wired `build_portable_exporter()` into `create_app()`.
-   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_6_and_7_public_export_command_zero_plaintext_and_spool_admission`):
-     Exercised `BackupService.create_backup(package_type="export")` and restored its output completely offline via `BackupService.restore()` with zero proxy or KMS.
+   - application/apps/server/app/__main__.py (lines 70–75, 111–145, 285–292),
+     application/apps/server/app/modules/workspace/application/archive_service.py (lines 204–209),
+     application/apps/server/app/modules/workspace/application/backup_service.py (lines 48–52, 70–75, 102–130),
+     application/apps/server/app/bootstrap/r2_evidence.py (lines 42–45, 95–120),
+     and application/apps/server/app/bootstrap/api.py (lines 52, 369–375):
+     Added `--deployment` on the CLI `export` command routing through `_r2_evidence_config()` + `build_content_stores()` + `build_portable_exporter()` into `BackupService`, and refused the generic archive path explicitly when R2 rows exist without R2 exporter dependencies.
+   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool`):
+     Exercised `app.__main__.main()` `export` without `--deployment` (refused) and with `--deployment` (exports R2 workspace and restores offline via `BackupService.restore()` with zero proxy/KMS).
 
-7. [P1] Export writes full plaintext archives and has no independent spool admission.
+7. [P1] Export writes full plaintext archives and has no independent spool admission (re-review follow-up at 012a7385).
    Changes:
-   - application/apps/server/app/modules/workspace/infrastructure/portable_export.py (lines 110–255, 295–318, 430–495, 550–660)
-     and encrypted_archive.py (line 182):
-     Added `_check_spool_admission()` enforcing `spool_budget_bytes` and `spool_headroom_probe` for worst-case incompressible payloads BEFORE writing to `export_spool_dir`. Replaced plaintext ZIP staging with forward-only `_EncryptingArchiveStream` (encrypting ZIP bytes directly to AES-256-GCM ciphertext on disk) and replaced plaintext validation extraction with `_authenticate_gcm_stream()` + seekable in-memory `_AuthenticatedCtrReader` passed to `inspect_payload_zip()`, so ZERO plaintext ZIP archives ever touch disk.
-   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_6_and_7_public_export_command_zero_plaintext_and_spool_admission`):
-     Tested incompressible 512 KiB random evidence against tight spool budget (fail-closed with empty spool), asserted zero `.zip` files on disk during streaming and validation, verified offline restore byte-for-byte, and verified interrupted export cleanup.
+   - application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py (lines 121–122, 148–150),
+     application/apps/server/app/bootstrap/r2_evidence.py (lines 95–120),
+     and application/apps/server/app/modules/workspace/infrastructure/portable_export.py (lines 56–65, 290–390, 620–675):
+     Defaulted hosted `export_spool_dir` to dedicated `/srv/epm/export-spool` (never under `workspace_root.parent`), included the coexisting extracted validation SQLite DB (`2 * db_size + blob_bytes + overhead`) in `_required_spool_bytes()`, and added cross-workspace `fcntl.flock`-guarded `_reserve_export_spool()` holding the full peak footprint through export, validation, publish, and cleanup alongside zero-plaintext `_EncryptingArchiveStream` + `_AuthenticatedCtrReader`.
+   - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool`):
+     Verified dedicated default host spool path and two concurrent exports that fit individually but exceed shared `spool_budget_bytes` together (second fails closed until first releases).
 
-Validation Results:
-- pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py apps/server/app/modules/hosted_recovery/tests/test_pilot0_nightly_backup.py apps/server/app/modules/workspace/tests/test_backup_service.py -q: 67 passed
-- pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/hosted_recovery/tests/test_pilot0_nightly_backup.py -q (post-refactor): 12 passed
+Validation Results (re-review follow-up at 012a7385):
+- pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py apps/server/app/modules/files/tests/test_storage_001_2.py -q: 28 passed
 - ruff check & ruff format --check (all 10 modified Python files): All checks passed / 10 files already formatted
 - python scripts/check_module_complexity.py: Module findings {} (0 findings)

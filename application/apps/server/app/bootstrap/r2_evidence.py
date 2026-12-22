@@ -23,6 +23,8 @@ from app.modules.host_agent.infrastructure.blob_proxy import UnixBlobProxyClient
 from app.modules.hosted_access.application.configuration import HostedConfigurationError
 from app.modules.hosted_recovery.domain.models import validate_kms_key_ref
 from app.modules.workspace.infrastructure.portable_export import (
+    DEFAULT_EXPORT_SPOOL_BUDGET_BYTES,
+    DEFAULT_HOST_EXPORT_SPOOL_DIR,
     PortableExportConfig,
     StreamedPortableExporter,
 )
@@ -44,6 +46,7 @@ class HostedR2EvidenceConfig:
     blob_proxy_client: BlobProxyClientPort | None = None
     scratch_dir: Path | None = None
     export_spool_dir: Path | None = None
+    export_spool_budget_bytes: int | None = None
 
 
 def build_content_stores(
@@ -104,15 +107,24 @@ def build_portable_exporter(
     """Build a StreamedPortableExporter for R2 workspaces; return None for local mode."""
     if not isinstance(primary_store, R2ProxyContentStore) or r2_config is None:
         return None
-    scratch_dir = r2_config.scratch_dir or (workspace_root.parent / ".export-scratch")
-    export_spool_dir = r2_config.export_spool_dir or (workspace_root.parent / ".export-spool")
+    if r2_config.scratch_dir is None:
+        raise HostedConfigurationError(
+            "Hosted R2 portable export requires an explicit scratch_dir outside workspace."
+        )
+    export_spool_dir = r2_config.export_spool_dir or DEFAULT_HOST_EXPORT_SPOOL_DIR
+    spool_budget = (
+        r2_config.export_spool_budget_bytes
+        if r2_config.export_spool_budget_bytes is not None
+        else DEFAULT_EXPORT_SPOOL_BUDGET_BYTES
+    )
     return StreamedPortableExporter(
         PortableExportConfig(
             workspace_root=workspace_root,
-            scratch_dir=scratch_dir,
+            scratch_dir=r2_config.scratch_dir,
             export_spool_dir=export_spool_dir,
             blob_proxy=primary_store.blob_proxy,
             key_store=primary_store.key_store,
             cse_context=primary_store.context,
+            spool_budget_bytes=spool_budget,
         )
     )

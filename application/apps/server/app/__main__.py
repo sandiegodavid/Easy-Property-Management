@@ -68,6 +68,10 @@ def _build_parser() -> argparse.ArgumentParser:
     backup.add_argument("--output", help="Optional external path for this backup archive.")
     export = commands.add_parser("export", help="Create an encrypted portable export package.")
     export.add_argument("output", help="External path for the export archive.")
+    export.add_argument(
+        "--deployment",
+        help="Path to hosted OperatorDeployment JSON when exporting an R2-backed workspace.",
+    )
     for name, help_text in (
         ("validate-archive", "Decrypt and validate an archive without restoring it."),
         ("restore", "Restore an archive into a new or empty external folder."),
@@ -109,14 +113,33 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _backup_service(
-    service: WorkspaceService, staging_directory: Path | None = None
+    service: WorkspaceService,
+    staging_directory: Path | None = None,
+    *,
+    portable_exporter: object | None = None,
 ) -> BackupService:
     return BackupService(
         service,
         AuditRecorder(SQLiteAuditRepository(service.paths.database)),
         lambda database: AuditRecorder(SQLiteAuditRepository(database)),
         archive_staging_directory=staging_directory,
+        portable_exporter=portable_exporter,
     )
+
+
+def _cli_portable_exporter(args: argparse.Namespace, service: WorkspaceService) -> object | None:
+    deployment_arg = getattr(args, "deployment", None)
+    if args.command != "export" or not deployment_arg:
+        return None
+    operator_entry = import_module("app.modules.hosted_access.infrastructure.operator_entry")
+    shared_entry = import_module("app.modules.hosted_access.infrastructure.shared_identity_entry")
+    r2_evidence = import_module("app.bootstrap.r2_evidence")
+    cfg = operator_entry.OperatorDeployment.model_validate_json(
+        shared_entry.read_private(Path(deployment_arg))
+    )
+    r2_cfg = operator_entry._r2_evidence_config(cfg, cfg.binding)
+    primary_store, _ = r2_evidence.build_content_stores(service.paths.files, r2_cfg)
+    return r2_evidence.build_portable_exporter(service.paths.root, primary_store, r2_cfg)
 
 
 def _run_workspace_command(command: str, service: WorkspaceService) -> bool:
@@ -261,7 +284,8 @@ def main() -> None:
     if _run_workspace_command(args.command, service):
         return
     staging = _archive_staging(args)
-    backups = _backup_service(service, staging)
+    portable_exporter = _cli_portable_exporter(args, service)
+    backups = _backup_service(service, staging, portable_exporter=portable_exporter)
     if _run_hosted_archive(args, parser, backups):
         return
     if _run_backup_command(args, parser, backups):

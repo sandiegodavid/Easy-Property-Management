@@ -59,6 +59,7 @@ class UploadScratchPool:
         self.large_video_threshold_bytes = large_video_threshold_bytes
         self._lock = threading.Lock()
         self._used_bytes = 0
+        self._recovery_reserved_bytes = 0
         self._active = 0
         self._active_large = 0
 
@@ -94,6 +95,43 @@ class UploadScratchPool:
                 self._active = max(0, self._active - 1)
                 if is_large:
                     self._active_large = max(0, self._active_large - 1)
+
+    def committed_upload_bytes(self) -> int:
+        with self._lock:
+            return self._used_bytes
+
+    def available_recovery_bytes(self, raw_scratch_free_bytes: int) -> int:
+        """Return scratch free bytes net of outstanding upload and recovery reservations."""
+        with self._lock:
+            return max(
+                0,
+                int(raw_scratch_free_bytes) - self._used_bytes - self._recovery_reserved_bytes,
+            )
+
+    @contextmanager
+    def reserve_recovery(
+        self, required_bytes: int, *, raw_scratch_free_bytes: int
+    ) -> Iterator[int]:
+        needed = max(0, int(required_bytes))
+        with self._lock:
+            available = (
+                int(raw_scratch_free_bytes) - self._used_bytes - self._recovery_reserved_bytes
+            )
+            if available < needed:
+                raise ValueError(
+                    f"Insufficient scratch recovery-lane headroom after reservations: "
+                    f"need {needed} bytes, have {max(0, available)} bytes."
+                )
+            self._recovery_reserved_bytes += needed
+        try:
+            yield needed
+        finally:
+            with self._lock:
+                self._recovery_reserved_bytes = max(0, self._recovery_reserved_bytes - needed)
+
+    def recovery_reserved_bytes(self) -> int:
+        with self._lock:
+            return self._recovery_reserved_bytes
 
     def snapshot(self) -> dict[str, int]:
         with self._lock:

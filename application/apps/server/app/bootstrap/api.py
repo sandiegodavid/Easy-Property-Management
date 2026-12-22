@@ -267,7 +267,9 @@ def create_app(  # noqa: C901, PLR0915
     )
     r2_cfg = getattr(operator_identity_inputs, "r2_evidence_config", None)
     primary_store, additional_stores = build_content_stores(service.paths.files, r2_cfg)
-    upload_scratch_pool = UploadScratchPool()
+    upload_scratch_pool = (
+        getattr(operator_identity_inputs, "upload_scratch_pool", None) or UploadScratchPool()
+    )
     party_operations = SQLitePartyOperations(service.paths.database)
     file_link_reader = SQLiteFileLinkReader()
     task_transaction_operations = SQLiteTaskTransactionOperations()

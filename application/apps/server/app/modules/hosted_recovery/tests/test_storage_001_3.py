@@ -754,7 +754,8 @@ def test_streamed_detached_portable_export_offline_restore_and_late_failure_clea
     with pytest.raises(PortableExportError):
         exporter.export(PASSPHRASE, failed_out, on_blob_streamed=_inject_late_failure)
     assert not failed_out.exists()
-    assert list(spool_dir.iterdir()) == []
+    assert [p for p in spool_dir.iterdir() if not p.name.startswith(".")] == []
+    assert not (spool_dir / ".spool-reservations.json").exists()
     assert list(env["scratch"].iterdir()) == []
 
     # 2. Full export of 1,205 blobs succeeds with O(1) scratch files (only 1 detached SQLite snapshot!).
@@ -770,7 +771,8 @@ def test_streamed_detached_portable_export_offline_restore_and_late_failure_clea
     assert result.rewritten_r2_records == blob_count
     assert result.exported_blobs == blob_count
     assert max_scratch_files[0] == 1  # Strictly O(1) scratch inode usage!
-    assert list(spool_dir.iterdir()) == []
+    assert [p for p in spool_dir.iterdir() if not p.name.startswith(".")] == []
+    assert not (spool_dir / ".spool-reservations.json").exists()
     assert list(env["scratch"].iterdir()) == []
 
     # Live hosted DB remains completely untouched ('r2').
@@ -788,6 +790,10 @@ def test_streamed_detached_portable_export_offline_restore_and_late_failure_clea
 
     monkeypatch.setattr(
         "app.platform.product_migrations.build_file_link_policy_registry",
+        lambda: _RegistryStub(),
+    )
+    monkeypatch.setattr(
+        "app.modules.workspace.infrastructure.portable_export.build_file_link_policy_registry",
         lambda: _RegistryStub(),
     )
     offline_dest = tmp_path / "offline-restored"
@@ -1445,7 +1451,8 @@ def test_review_findings_6_and_7_public_export_command_zero_plaintext_and_spool_
     )
     with pytest.raises(PortableExportError, match="spool budget"):
         tight_exporter.export(PASSPHRASE, tmp_path / "too-big.epm-export")
-    assert list(spool_dir.iterdir()) == []
+    assert [p for p in spool_dir.iterdir() if not p.name.startswith(".")] == []
+    assert not (spool_dir / ".spool-reservations.json").exists()
 
     # Finding #6 & #7b: Public BackupService.create_backup(package_type='export') invokes R2 exporter
     # and NEVER writes a plaintext .zip file on disk during streaming or validation.
@@ -1457,6 +1464,10 @@ def test_review_findings_6_and_7_public_export_command_zero_plaintext_and_spool_
 
     monkeypatch.setattr(
         "app.platform.product_migrations.build_file_link_policy_registry",
+        lambda: _RegistryStub(),
+    )
+    monkeypatch.setattr(
+        "app.modules.workspace.infrastructure.portable_export.build_file_link_policy_registry",
         lambda: _RegistryStub(),
     )
 
@@ -1496,7 +1507,8 @@ def test_review_findings_6_and_7_public_export_command_zero_plaintext_and_spool_
     )
     assert backup_res.archive_path == public_out
     assert observed_zip_files == []
-    assert list(spool_dir.iterdir()) == []
+    assert [p for p in spool_dir.iterdir() if not p.name.startswith(".")] == []
+    assert not (spool_dir / ".spool-reservations.json").exists()
     assert list(env["scratch"].iterdir()) == []
 
     # Restore completely offline without proxy or KMS and verify exact incompressible bytes.
@@ -1504,6 +1516,449 @@ def test_review_findings_6_and_7_public_export_command_zero_plaintext_and_spool_
     restored = backup_service.restore(public_out, PASSPHRASE, offline_dest)
     restored_blob = restored.workspace_path / "files" / "managed" / sha
     assert restored_blob.read_bytes() == incompressible
+
+    env["rec_engine"].dispose()
+    env["access_engine"].dispose()
+
+
+def test_rereview_finding_3_incomplete_reconstruction_keeps_gc_blocked_across_restart(tmp_path):
+    """Re-review #3: transient manifest read failure keeps GC blocked across restart until complete scan succeeds."""
+    env = _init_hosted_recovery_env(tmp_path)
+    now = [60_000]
+    signer_key = Ed25519PrivateKey.generate()
+    transport = _FakeBackupTransport()
+    backup_engine = ChunkedAeadBackupEngine(transport)
+    proxy = _FakeBlobAndKmsProxy()
+    key_store = EvidenceKeyStore(env["rec_db"], kms_proxy=proxy, kms_key_ref=KMS_KEY_REF)
+    kek_id, kek = key_store.ensure_active_key()
+    ctx = CseContext(
+        deployment_id=env["dep_id"], operator_id=env["op_id"], workspace_id=env["ws_id"]
+    )
+    refs_path = env["control"] / EVIDENCE_REFS_FILENAME
+
+    b1 = b"%PDF-1.7\nunique-point-1"
+    sha1, ct1 = _encrypt_blob(b1, ctx, kek_id, kek)
+    proxy.objects[sha1] = ct1
+    _insert_file_row(
+        env["ws_service"].paths.database,
+        dep_id=env["dep_id"],
+        op_id=env["op_id"],
+        sha256_hex=sha1,
+        size_bytes=len(b1),
+        kek_id=kek_id,
+    )
+    svc = HostedWorkspaceRecoveryService(
+        deployment_id=env["dep_id"],
+        clock=lambda: now[0],
+        recovery_engine=env["rec_engine"],
+        access_engine=env["access_engine"],
+        backup_engine=backup_engine,
+        operator_id=env["op_id"],
+        workspace_id=env["ws_id"],
+        workspace_root=env["ws_root"],
+        scratch_root=env["scratch"],
+        release_ref="rel-1",
+        business_schema_revision="20260401_0001",
+        access_schema_revision="access_0001_initial",
+        summary_signer_key=signer_key,
+        evidence_storage_provider="r2",
+        evidence_refs_path=refs_path,
+        blob_proxy=proxy,
+    )
+    svc_actor = ServiceAuthority(
+        deployment_id=env["dep_id"],
+        scope=WorkspaceScope(operator_id=env["op_id"], workspace_id=env["ws_id"]),
+        service="operator_backup",
+        authenticated_channel_ref="channel:local",
+    )
+    pt1 = svc.execute(
+        svc_actor, _make_capture_cmd(env["dep_id"], env["op_id"], env["ws_id"], "cap-p1")
+    ).result.point_id
+
+    # Capture a second point so one manifest succeeds while pt1 transiently fails.
+    now[0] += 1000
+    b2 = b"%PDF-1.7\nunique-point-2"
+    sha2, ct2 = _encrypt_blob(b2, ctx, kek_id, kek)
+    proxy.objects[sha2] = ct2
+    _insert_file_row(
+        env["ws_service"].paths.database,
+        dep_id=env["dep_id"],
+        op_id=env["op_id"],
+        sha256_hex=sha2,
+        size_bytes=len(b2),
+        kek_id=kek_id,
+    )
+    pt2 = svc.execute(
+        svc_actor, _make_capture_cmd(env["dep_id"], env["op_id"], env["ws_id"], "cap-p2")
+    ).result.point_id
+
+    # Fresh control store simulating rebuild, with transient error on pt1 manifest.
+    fresh_ctrl = (tmp_path / "fresh-f3").resolve()
+    fresh_ctrl.mkdir(mode=0o700)
+    fresh_rec_db = fresh_ctrl / "recovery.sqlite"
+    initialize_store(HostedStore.RECOVERY, fresh_rec_db, application_directory=application_root())
+    fresh_eng = create_sqlite_engine(fresh_rec_db)
+    with immediate_transaction(fresh_eng) as conn:
+        conn.execute(
+            text(
+                "INSERT INTO recovery_meta ("
+                "id, workspace_id, deployment_ref, source_generation, restore_generation, "
+                "active_business_ref, encryption_key_ref, namespace_prefix, revision"
+                ") VALUES (1, :w, :dref, 1, 1, 'live', :kref, 'epm/demo', 1)"
+            ),
+            {
+                "w": env["ws_id"],
+                "dref": f"dep:{env['dep_id']}",
+                "kref": kms_ref_to_db_ref(KMS_KEY_REF),
+            },
+        )
+        conn.execute(
+            text(
+                "INSERT INTO backup_state ("
+                "id, last_point_id, protected_business_revision, protected_files_generation, "
+                "protected_source_generation, protection_state, dirty_since, last_checked_at, "
+                "last_backup_attempt_at, consecutive_failures, last_error_code, revision"
+                ") VALUES (1, NULL, NULL, NULL, NULL, 'unavailable', NULL, 1000, NULL, 0, NULL, 1)"
+            )
+        )
+
+    orig_get = transport.get_object
+    fail_key = f"manifests/{pt1}.json.enc"
+    transient_fail = [True]
+
+    def _flaky_get(key: str):
+        if transient_fail[0] and key == fail_key:
+            from app.modules.hosted_recovery.domain.models import BackupProxyUnavailable
+
+            raise BackupProxyUnavailable("Transient R2 error on pt1 manifest")
+        return orig_get(key)
+
+    transport.get_object = _flaky_get  # type: ignore[method-assign]
+    fresh_refs = fresh_ctrl / EVIDENCE_REFS_FILENAME
+    recon_svc = HostedWorkspaceRecoveryService(
+        deployment_id=env["dep_id"],
+        clock=lambda: now[0],
+        recovery_engine=fresh_eng,
+        access_engine=env["access_engine"],
+        backup_engine=backup_engine,
+        operator_id=env["op_id"],
+        workspace_id=env["ws_id"],
+        workspace_root=env["ws_root"],
+        scratch_root=env["scratch"],
+        release_ref="rel-1",
+        business_schema_revision="20260401_0001",
+        access_schema_revision="access_0001_initial",
+        summary_signer_key=signer_key,
+        evidence_storage_provider="r2",
+        evidence_refs_path=fresh_refs,
+        blob_proxy=proxy,
+    )
+    op_auth = OperatorAuthority(
+        deployment_id=env["dep_id"],
+        scope=WorkspaceScope(operator_id=env["op_id"], workspace_id=env["ws_id"]),
+        identity_proof_ref="sess:1",
+    )
+    partial = recon_svc.reconstruct_catalog(op_auth)
+    assert pt2 in partial.imported_points
+    assert partial.unresolved_manifests == [fail_key]
+    assert recon_svc.evidence_inventory.needs_reconciliation() is True
+
+    # Restart (reconcile_startup) while pt1 is still failing MUST keep GC blocked!
+    recon_svc.reconcile_startup()
+    assert recon_svc.evidence_inventory.needs_reconciliation() is True
+
+    # Once transient error clears, retry reconstruct_catalog -> clears block & pins pt1's unique sha1.
+    transient_fail[0] = False
+    completed = recon_svc.reconstruct_catalog(op_auth)
+    assert pt1 in completed.imported_points
+    assert completed.unresolved_manifests == []
+    assert recon_svc.evidence_inventory.needs_reconciliation() is False
+    scope = InventoryScope(env["dep_id"], env["op_id"], env["ws_id"])
+    refs = verify_signed_evidence_refs(fresh_refs, signer_key.public_key(), scope)
+    assert refs["retained_point_refs"][pt1] == [sha1]
+    assert set(refs["retained_point_refs"][pt2]) == {sha1, sha2}
+
+    fresh_eng.dispose()
+    env["rec_engine"].dispose()
+    env["access_engine"].dispose()
+
+
+def test_rereview_finding_5_reservation_aware_production_headroom_reader(tmp_path, monkeypatch):
+    """Re-review #5: production _read_restore_headroom subtracts uncommitted upload reservations."""
+    from types import SimpleNamespace
+    from app.modules.files.infrastructure.upload_scratch import UploadScratchPool
+    from app.modules.hosted_access.infrastructure import operator_entry
+
+    mib = 1024 * 1024
+    scratch = tmp_path / "scratch"
+    ws = tmp_path / "ws"
+    scratch.mkdir()
+    ws.mkdir()
+
+    def _fake_statvfs(path):
+        p = Path(path)
+        if p == scratch:
+            return SimpleNamespace(f_bavail=900, f_frsize=mib)  # 900 MiB raw free
+        return SimpleNamespace(f_bavail=800, f_frsize=mib)  # 800 MiB workspace free
+
+    monkeypatch.setattr(operator_entry.os, "statvfs", _fake_statvfs)
+    pool = UploadScratchPool()
+
+    # Reserve 512 MiB for concurrent uploads BEFORE any bytes are written to disk.
+    with pool.reserve(512 * mib):
+        scratch_free, ws_free = operator_entry._read_restore_headroom(scratch, ws, pool)
+        assert scratch_free == 388 * mib
+        assert ws_free == 800 * mib
+        # 704 MiB restore (320 + 320 + 64 MiB) MUST fail closed with only 388 MiB available!
+        with pytest.raises(RestoreHeadroomError):
+            preflight_restore_headroom(
+                RestoreHeadroomRequest(
+                    scratch_recovery_free_bytes=scratch_free,
+                    workspace_free_bytes=ws_free,
+                    backup_archive_bytes=320 * mib,
+                    restored_db_bytes=320 * mib,
+                )
+            )
+
+    # Once uploads release, 900 MiB is available and 704 MiB restore passes & holds reservation.
+    scratch_free_after, ws_free_after = operator_entry._read_restore_headroom(scratch, ws, pool)
+    assert scratch_free_after == 900 * mib
+    preflight_restore_headroom(
+        RestoreHeadroomRequest(
+            scratch_recovery_free_bytes=scratch_free_after,
+            workspace_free_bytes=ws_free_after,
+            backup_archive_bytes=320 * mib,
+            restored_db_bytes=320 * mib,
+        )
+    )
+    with pool.reserve_recovery(704 * mib, raw_scratch_free_bytes=900 * mib):
+        assert pool.recovery_reserved_bytes() == 704 * mib
+        assert operator_entry._read_restore_headroom(scratch, ws, pool)[0] == 196 * mib
+    assert pool.recovery_reserved_bytes() == 0
+
+
+def test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool(tmp_path, monkeypatch):
+    """Re-review #6 & #7: CLI `export` refuses R2 without deployment, succeeds with deployment + restores offline; concurrent shared spool admission."""
+    from ipaddress import IPv4Address
+    import os
+    import sys
+    import threading
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding,
+        NoEncryption,
+        PrivateFormat,
+        PublicFormat,
+    )
+    import app.__main__ as cli_main
+    from app.bootstrap.r2_evidence import HostedR2EvidenceConfig, build_portable_exporter
+    from app.modules.files.infrastructure.r2_content_store import R2ProxyContentStore
+    from app.modules.hosted_access.application.identity_evidence import IdentityBinding
+    from app.modules.hosted_access.infrastructure.operator_entry import OperatorDeployment
+    from app.modules.workspace.application.backup_models import BackupError
+    from app.modules.workspace.infrastructure.portable_export import (
+        DEFAULT_HOST_EXPORT_SPOOL_DIR,
+        _required_spool_bytes,
+        _RetainedBlobRow,
+    )
+
+    env = _init_hosted_recovery_env(tmp_path)
+    proxy = _FakeBlobAndKmsProxy()
+    key_store = EvidenceKeyStore(env["rec_db"], kms_proxy=proxy, kms_key_ref=KMS_KEY_REF)
+    kek_id, kek = key_store.ensure_active_key()
+    ctx = CseContext(
+        deployment_id=env["dep_id"], operator_id=env["op_id"], workspace_id=env["ws_id"]
+    )
+    payload = os.urandom(384 * 1024)
+    sha, ct = _encrypt_blob(payload, ctx, kek_id, kek)
+    proxy.objects[sha] = ct
+    _insert_file_row(
+        env["ws_service"].paths.database,
+        dep_id=env["dep_id"],
+        op_id=env["op_id"],
+        sha256_hex=sha,
+        size_bytes=len(payload),
+        kek_id=kek_id,
+    )
+
+    # Verify default export_spool_dir is dedicated host spool, never under workspace parent.
+    r2_store = R2ProxyContentStore(
+        context=ctx, blob_proxy=proxy, key_store=key_store, owner_container_instance_id="ctr-1"
+    )
+    default_exp = build_portable_exporter(
+        env["live_dir"],
+        r2_store,
+        HostedR2EvidenceConfig(enabled=True, scratch_dir=env["scratch"]),
+    )
+    assert default_exp is not None
+    assert default_exp.config.export_spool_dir == DEFAULT_HOST_EXPORT_SPOOL_DIR
+
+    class _RegistryStub:
+        def as_mapping(self):
+            return {"property": _AllowPropertyValidator()}
+
+    monkeypatch.setattr(
+        "app.platform.product_migrations.build_file_link_policy_registry",
+        lambda: _RegistryStub(),
+    )
+    monkeypatch.setattr(
+        "app.modules.workspace.infrastructure.portable_export.build_file_link_policy_registry",
+        lambda: _RegistryStub(),
+    )
+
+    # Finding #6a: CLI `export` without --deployment refuses generic archive path for R2 rows.
+    ws_cfg_path = env["control"] / "workspace-config.json"
+    ws_cfg_path.write_text(
+        json.dumps({"localWorkspacePath": str(env["live_dir"])}), encoding="utf-8"
+    )
+    os.chmod(ws_cfg_path, 0o600)
+    monkeypatch.setattr(cli_main, "getpass", lambda _prompt="": PASSPHRASE)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["epm", "--config", str(ws_cfg_path), "export", str(tmp_path / "cli-no-dep.epm-backup")],
+    )
+    with pytest.raises(BackupError, match="R2 evidence records"):
+        cli_main.main()
+
+    # Finding #6b: CLI `export --deployment <deployment.json>` runs StreamedPortableExporter and restores offline.
+    spool_dir = (tmp_path / "host-export-spool").resolve()
+    signing_key = Ed25519PrivateKey.generate()
+    signing_key_path = env["control"] / "signing.key"
+    signing_key_path.write_bytes(
+        signing_key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+    )
+    os.chmod(signing_key_path, 0o600)
+    central_pub = (
+        Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+    )
+    binding = IdentityBinding(
+        deployment_id=env["dep_id"],
+        scope=WorkspaceScope(operator_id=env["op_id"], workspace_id=env["ws_id"]),
+        binding_id=str(uuid4()),
+        resource_generation=1,
+        access_epoch=1,
+        assignment_revision=1,
+        registered_origin_id=str(uuid4()),
+        target_origin="https://demo-a.example.invalid",
+        issuer="iss",
+        subject="sub-1",
+    )
+    dep_cfg = OperatorDeployment(
+        binding=binding,
+        workspace_configuration=ws_cfg_path,
+        writer_lock=env["control"] / "writer.lock",
+        access_database=env["control"] / "access.sqlite",
+        recovery_database=env["rec_db"],
+        signing_key=signing_key_path,
+        signing_key_id="op-key-1",
+        central_origin="https://auth.example.invalid",
+        central_key=central_pub,
+        central_key_id="central-key-1",
+        central_relay=env["control"] / "relay.sock",
+        relay_uid=1000,
+        socket_directory=env["control"],
+        gateway_address=IPv4Address("127.0.0.1"),
+        listen_address=IPv4Address("127.0.0.1"),
+        scratch_directory=env["scratch"],
+        evidence_storage_provider="r2",
+        blob_proxy_socket=env["control"] / "blob.sock",
+        blob_proxy_uid=1001,
+        evidence_kms_key_ref=KMS_KEY_REF,
+        container_instance_id="ctr-cli-1",
+        export_spool_directory=spool_dir,
+        export_spool_budget_bytes=32 * 1024 * 1024,
+    )
+    dep_path = env["control"] / "deployment.json"
+    dep_path.write_text(dep_cfg.model_dump_json(), encoding="utf-8")
+    os.chmod(dep_path, 0o600)
+
+    monkeypatch.setattr(
+        "app.bootstrap.r2_evidence.UnixBlobProxyClient",
+        lambda _sock, *, expected_proxy_uid: proxy,
+    )
+    cli_out = tmp_path / "cli-r2-export.epm-backup"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "epm",
+            "--config",
+            str(ws_cfg_path),
+            "export",
+            str(cli_out),
+            "--deployment",
+            str(dep_path),
+        ],
+    )
+    cli_main.main()
+    assert cli_out.is_file()
+
+    # Restore CLI output completely offline (zero proxy/KMS).
+    bs = BackupService(
+        env["ws_service"],
+        AuditRecorder(SQLiteAuditRepository(env["ws_service"].paths.database)),
+        lambda db: AuditRecorder(SQLiteAuditRepository(db)),
+    )
+    restored = bs.restore(cli_out, PASSPHRASE, tmp_path / "cli-offline-restored")
+    assert (restored.workspace_path / "files" / "managed" / sha).read_bytes() == payload
+
+    # Finding #7: Two concurrent exports that fit individually but exceed shared spool budget together.
+    db_size = env["ws_service"].paths.database.stat().st_size
+    single_need = _required_spool_bytes(db_size, [_RetainedBlobRow("r2", sha, len(payload))])
+    shared_budget = int(single_need * 1.5)  # Fits 1 export, NOT 2 concurrent exports!
+
+    entered = threading.Event()
+    release = threading.Event()
+    first_result: list[object] = []
+
+    exp1 = StreamedPortableExporter(
+        PortableExportConfig(
+            workspace_root=env["live_dir"],
+            scratch_dir=env["scratch"],
+            export_spool_dir=spool_dir,
+            blob_proxy=proxy,
+            key_store=key_store,
+            cse_context=ctx,
+            policy_registry={"property": _AllowPropertyValidator()},
+            spool_budget_bytes=shared_budget,
+        )
+    )
+    exp2 = StreamedPortableExporter(
+        PortableExportConfig(
+            workspace_root=env["live_dir"],
+            scratch_dir=env["scratch"],
+            export_spool_dir=spool_dir,
+            blob_proxy=proxy,
+            key_store=key_store,
+            cse_context=ctx,
+            policy_registry={"property": _AllowPropertyValidator()},
+            spool_budget_bytes=shared_budget,
+        )
+    )
+
+    def _run_first():
+        def _pause(_sha: str) -> None:
+            entered.set()
+            release.wait(timeout=5.0)
+
+        first_result.append(
+            exp1.export(PASSPHRASE, tmp_path / "conc-1.epm-backup", on_blob_streamed=_pause)
+        )
+
+    t1 = threading.Thread(target=_run_first)
+    t1.start()
+    assert entered.wait(timeout=5.0)
+    try:
+        with pytest.raises(PortableExportError, match="already reserved"):
+            exp2.export(PASSPHRASE, tmp_path / "conc-2.epm-backup", acquire_lock=False)
+    finally:
+        release.set()
+        t1.join(timeout=5.0)
+    assert len(first_result) == 1
+    # After first export releases its reservation, second export succeeds!
+    res2 = exp2.export(PASSPHRASE, tmp_path / "conc-2.epm-backup")
+    assert res2.archive_path.is_file()
+    assert not (spool_dir / ".spool-reservations.json").exists()
 
     env["rec_engine"].dispose()
     env["access_engine"].dispose()

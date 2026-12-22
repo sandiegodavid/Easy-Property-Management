@@ -164,6 +164,7 @@ class WorkspaceRecoveryConfiguration(_RequiredWorkspaceRecoveryConfiguration, to
     blob_proxy: BlobProxyClientPort | None
     evidence_key_store: EvidenceKeyStore | None
     restore_headroom_reader: Callable[[], tuple[int, int]] | None
+    upload_scratch_pool: object | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
@@ -321,6 +322,7 @@ class ReconstructResult:
     scanned_manifests: int
     imported_points: list[str]
     skipped_points: list[str]
+    unresolved_manifests: list[str] = ()  # type: ignore[assignment]
 
 
 def compute_restore_request_hash(
@@ -584,6 +586,7 @@ class HostedWorkspaceRecoveryService:
         self.blob_proxy = options.get("blob_proxy")
         self.evidence_key_store = options.get("evidence_key_store")
         self.restore_headroom_reader = options.get("restore_headroom_reader")
+        self.upload_scratch_pool = options.get("upload_scratch_pool")
         self.evidence_inventory: EvidenceRefInventoryStore | None = (
             EvidenceRefInventoryStore(
                 self.recovery_engine,
@@ -660,32 +663,41 @@ class HostedWorkspaceRecoveryService:
         return prior_refs
 
     def reconcile_evidence_inventory(self) -> int | None:
-        """Resumable reconciliation of retained manifests + on-disk prior incarnations."""
+        """Complete remote-manifest + prior-incarnation reconciliation before clearing GC block."""
         if self.evidence_inventory is None:
             return None
         with self.recovery_engine.connect() as conn:
-            verified_rows = (
-                conn.execute(
-                    text(
-                        "SELECT point_id, manifest_ref FROM recovery_points WHERE state = 'verified'"
-                    )
-                )
-                .mappings()
-                .all()
-            )
+            local_states = {
+                str(r["point_id"]): str(r["state"])
+                for r in conn.execute(
+                    text("SELECT point_id, state FROM recovery_points")
+                ).mappings()
+            }
+        manifest_keys = self.backup_engine.transport.list_objects("manifests/")
         retained_refs: dict[str, list[str]] = {}
-        for row in verified_rows:
+        for key in manifest_keys:
             manifest, _, _, _ = self.backup_engine.load_manifest(
-                manifest_ref=object_key_for_manifest_ref(str(row["manifest_ref"])),
+                manifest_ref=key,
                 expected_deployment_id=self.deployment_id,
                 expected_scope_kind="operator",
                 expected_operator_id=self.operator_id,
                 expected_workspace_id=self.workspace_id,
-                expected_point_id=str(row["point_id"]),
             )
+            if local_states.get(manifest.point_id) == "pruned":
+                continue
             if manifest.evidence_keys:
                 restore_evidence_keys_snapshot(self.recovery_engine, manifest.evidence_keys)
             retained_refs[manifest.point_id] = [ref.content_sha256 for ref in manifest.blob_refs]
+        missing_verified = [
+            pid
+            for pid, state in local_states.items()
+            if state == "verified" and pid not in retained_refs
+        ]
+        if missing_verified:
+            raise HostedRecoveryError(
+                "Remote manifest inventory is incomplete for verified local recovery points.",
+                code="evidence_inventory_incomplete",
+            )
         prior_refs = self._r2_scan_prior_incarnations()
         return self.evidence_inventory.reconcile_and_publish(
             retained_point_refs=retained_refs,
@@ -695,9 +707,9 @@ class HostedWorkspaceRecoveryService:
 
     def _r2_preflight_and_record_restore_start(
         self, op_id: str, manifest_ref: str, manifest_sha256: str, point_id: str
-    ) -> None:
+    ) -> tuple[int, int]:
         if self.evidence_storage_provider != "r2":
-            return
+            return 0, 0
         if self.restore_headroom_reader is None:
             raise RestoreHeadroomError(
                 "Restore headroom measurement is required before staging an R2 workspace restore."
@@ -731,6 +743,21 @@ class HostedWorkspaceRecoveryService:
                     conn, op_id, [ref.content_sha256 for ref in manifest.blob_refs], now
                 )
             self._publish_evidence_inventory(now)
+        return backup_archive_bytes + restored_db_bytes + (64 * 1024 * 1024), scratch_free
+
+    @contextmanager
+    def _r2_hold_recovery_admission(self, required_scratch: int, scratch_free: int):
+        pool = self.upload_scratch_pool
+        if pool is None or required_scratch <= 0:
+            yield
+            return
+        try:
+            # scratch_free is already net of committed uploads; pass raw equivalent for atomic check.
+            raw_equiv = scratch_free + pool.committed_upload_bytes()
+            with pool.reserve_recovery(required_scratch, raw_scratch_free_bytes=raw_equiv):
+                yield
+        except ValueError as error:
+            raise RestoreHeadroomError(str(error)) from error
 
     def _r2_read_incarnation_digests(self, business_ref: str) -> list[str]:
         incarnation_dir = (self.workspace_root / business_ref).resolve()
@@ -2461,29 +2488,32 @@ class HostedWorkspaceRecoveryService:
             prepared = True
             self._previews.pop(preview_id, None)
 
-            # STORAGE-001.3: preflight incremental headroom & record in-flight restore refs BEFORE fencing.
-            self._r2_preflight_and_record_restore_start(
-                op_id, manifest_ref, manifest_sha256, point_id
-            )
+            # STORAGE-001.3: preflight incremental headroom & hold admission through staging.
+            with self._r2_hold_recovery_admission(
+                *self._r2_preflight_and_record_restore_start(
+                    op_id, manifest_ref, manifest_sha256, point_id
+                )
+            ):
+                # Enforce D4 execution authorization TTL before fencing (#16).
+                _fence_for_restore(self, op_id, auth_expires_at)
 
-            # Enforce D4 execution authorization TTL before fencing (#16).
-            _fence_for_restore(self, op_id, auth_expires_at)
+                # Phase: restored -> download, verify AEAD + digests into fresh sibling directory.
+                target_dir = _create_restore_target(self, target_ref)
 
-            # Phase: restored -> download, verify AEAD + digests into fresh sibling directory.
-            target_dir = _create_restore_target(self, target_ref)
+                self._stage_restored_workspace(
+                    op_id,
+                    target_dir,
+                    _RestoreManifest(
+                        manifest_ref=manifest_ref,
+                        manifest_sha256=manifest_sha256,
+                        point_id=point_id,
+                    ),
+                )
+                _require_restore_switch(
+                    self, options.get("before_switch_hook"), target_dir, auth_expires_at
+                )
 
-            self._stage_restored_workspace(
-                op_id,
-                target_dir,
-                _RestoreManifest(
-                    manifest_ref=manifest_ref, manifest_sha256=manifest_sha256, point_id=point_id
-                ),
-            )
-            _require_restore_switch(
-                self, options.get("before_switch_hook"), target_dir, auth_expires_at
-            )
-
-            self._mark_validated(op_id)
+                self._mark_validated(op_id)
 
             # Phase: switched -> commit active_business_ref in recovery.sqlite FIRST while
             # maintenance_operation_id still fences traffic (#12), THEN run verify_restore_binding.
@@ -2603,7 +2633,8 @@ class HostedWorkspaceRecoveryService:
             self.evidence_inventory.mark_reconciliation_required(now)
         manifest_keys = self.backup_engine.transport.list_objects("manifests/")
         imported: list[str] = []
-        skipped: list[str] = []
+        already_present: list[str] = []
+        unresolved: list[str] = []
 
         for key in manifest_keys:
             try:
@@ -2615,7 +2646,7 @@ class HostedWorkspaceRecoveryService:
                     expected_workspace_id=self.workspace_id,
                 )
             except HostedRecoveryError:
-                skipped.append(key)
+                unresolved.append(key)
                 continue
 
             with immediate_transaction(self.recovery_engine) as conn:
@@ -2624,7 +2655,7 @@ class HostedWorkspaceRecoveryService:
                     {"pid": manifest.point_id},
                 ).scalar_one_or_none()
                 if exists is not None:
-                    skipped.append(manifest.point_id)
+                    already_present.append(manifest.point_id)
                     continue
                 op_id = str(uuid4())
                 result = WorkspaceRecoveryResult(
@@ -2706,13 +2737,14 @@ class HostedWorkspaceRecoveryService:
                 )
                 imported.append(manifest.point_id)
 
-        if self.evidence_inventory is not None:
+        if self.evidence_inventory is not None and not unresolved:
             self.reconcile_evidence_inventory()
 
         return ReconstructResult(
             scanned_manifests=len(manifest_keys),
             imported_points=imported,
-            skipped_points=skipped,
+            skipped_points=[*already_present, *unresolved],
+            unresolved_manifests=unresolved,
         )
 
     def _retain_unchanged_capture(self, actor, command, last_point_id, op_id):
