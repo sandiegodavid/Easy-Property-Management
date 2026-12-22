@@ -752,9 +752,9 @@ class HostedWorkspaceRecoveryService:
             yield
             return
         try:
-            # scratch_free is already net of committed uploads; pass raw equivalent for atomic check.
-            raw_equiv = scratch_free + pool.committed_upload_bytes()
-            with pool.reserve_recovery(required_scratch, raw_scratch_free_bytes=raw_equiv):
+            # When pool has a live scratch_free_reader it reads current free bytes atomically
+            # under its lock; otherwise scratch_free is used directly without adding uploads back.
+            with pool.reserve_recovery(required_scratch, raw_scratch_free_bytes=scratch_free):
                 yield
         except ValueError as error:
             raise RestoreHeadroomError(str(error)) from error

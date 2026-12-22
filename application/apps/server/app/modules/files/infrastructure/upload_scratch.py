@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,11 +52,13 @@ class UploadScratchPool:
         max_concurrent: int = UPLOAD_MAX_CONCURRENT,
         max_large_videos: int = UPLOAD_MAX_CONCURRENT_LARGE_VIDEOS,
         large_video_threshold_bytes: int = LARGE_VIDEO_THRESHOLD_BYTES,
+        scratch_free_reader: Callable[[], int] | None = None,
     ) -> None:
         self.max_bytes = max_bytes
         self.max_concurrent = max_concurrent
         self.max_large_videos = max_large_videos
         self.large_video_threshold_bytes = large_video_threshold_bytes
+        self._scratch_free_reader = scratch_free_reader
         self._lock = threading.Lock()
         self._used_bytes = 0
         self._recovery_reserved_bytes = 0
@@ -83,6 +85,13 @@ class UploadScratchPool:
                     "Upload staging pool is temporarily full; retry shortly.",
                     retry_after_seconds=10,
                 )
+            if self._scratch_free_reader is not None:
+                raw_free = int(self._scratch_free_reader())
+                if self._used_bytes + self._recovery_reserved_bytes + size > raw_free:
+                    raise UploadScratchPoolExhausted(
+                        "Scratch space is temporarily reserved by active operations; retry shortly.",
+                        retry_after_seconds=10,
+                    )
             self._used_bytes += size
             self._active += 1
             if is_large:
@@ -100,23 +109,31 @@ class UploadScratchPool:
         with self._lock:
             return self._used_bytes
 
-    def available_recovery_bytes(self, raw_scratch_free_bytes: int) -> int:
+    def available_recovery_bytes(self, raw_scratch_free_bytes: int | None = None) -> int:
         """Return scratch free bytes net of outstanding upload and recovery reservations."""
         with self._lock:
+            raw_free = (
+                int(self._scratch_free_reader())
+                if raw_scratch_free_bytes is None and self._scratch_free_reader is not None
+                else int(raw_scratch_free_bytes or 0)
+            )
             return max(
                 0,
-                int(raw_scratch_free_bytes) - self._used_bytes - self._recovery_reserved_bytes,
+                raw_free - self._used_bytes - self._recovery_reserved_bytes,
             )
 
     @contextmanager
     def reserve_recovery(
-        self, required_bytes: int, *, raw_scratch_free_bytes: int
+        self, required_bytes: int, *, raw_scratch_free_bytes: int | None = None
     ) -> Iterator[int]:
         needed = max(0, int(required_bytes))
         with self._lock:
-            available = (
-                int(raw_scratch_free_bytes) - self._used_bytes - self._recovery_reserved_bytes
+            raw_free = (
+                int(self._scratch_free_reader())
+                if self._scratch_free_reader is not None
+                else int(raw_scratch_free_bytes or 0)
             )
+            available = raw_free - self._used_bytes - self._recovery_reserved_bytes
             if available < needed:
                 raise ValueError(
                     f"Insufficient scratch recovery-lane headroom after reservations: "

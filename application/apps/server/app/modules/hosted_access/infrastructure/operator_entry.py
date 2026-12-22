@@ -366,7 +366,9 @@ def candidate(configuration):
             if configuration.scratch_directory is not None
             else (Path("/scratch") if Path("/scratch").is_dir() else control)
         )
-        upload_scratch_pool = UploadScratchPool()
+        upload_scratch_pool = UploadScratchPool(
+            scratch_free_reader=lambda: _raw_free_bytes(scratch)
+        )
         recovery_engine, recovery_service, startup_recovery_mode, live_business_engine_holder = (
             _prepare_recovery(
                 _RecoveryStartup(
@@ -502,6 +504,7 @@ def candidate(configuration):
                                     maintenance_active=lambda: _is_maintenance_active(
                                         engine, configuration.maintenance_notice_path, clock
                                     ),
+                                    upload_scratch_pool=upload_scratch_pool,
                                 ),
                                 writer_lock=HostedWriterLock(configuration.writer_lock),
                                 usage_reader=usage_store.read_usage,
@@ -626,12 +629,15 @@ def _live_binding(binding, engine):
     return current_binding
 
 
+def _raw_free_bytes(path: Path) -> int:
+    stat = os.statvfs(path)
+    return int(stat.f_bavail * stat.f_frsize)
+
+
 def _read_restore_headroom(
     scratch: Path, workspace: Path, upload_scratch_pool: UploadScratchPool | None = None
 ) -> tuple[int, int]:
-    scratch_stat = os.statvfs(scratch)
-    ws_stat = os.statvfs(workspace)
-    raw_scratch_free = int(scratch_stat.f_bavail * scratch_stat.f_frsize)
+    raw_scratch_free = _raw_free_bytes(scratch)
     scratch_recovery_free = (
         upload_scratch_pool.available_recovery_bytes(raw_scratch_free)
         if upload_scratch_pool is not None
@@ -639,7 +645,7 @@ def _read_restore_headroom(
     )
     return (
         scratch_recovery_free,
-        int(ws_stat.f_bavail * ws_stat.f_frsize),
+        _raw_free_bytes(workspace),
     )
 
 

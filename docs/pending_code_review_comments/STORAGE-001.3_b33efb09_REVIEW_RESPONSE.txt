@@ -36,17 +36,15 @@ All 7 actionable P1 findings have been addressed:
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps`):
      Injected post-switch prior-DB read failure and persistent publication failure, proving restore cleanup runs, `reconciliation_required == 1` with `in_flight_restore_refs` preserved, and `reconcile_evidence_inventory()` resumes cleanly once healthy.
 
-5. [P1] Restore silently skips required safeguards / production headroom checks ignore reservations (re-review follow-up at 012a7385).
+5. [P1] Restore silently skips required safeguards / upload and restore admission can overcommit scratch (re-review follow-up at b162768e).
    Changes:
-   - application/apps/server/app/modules/files/infrastructure/upload_scratch.py (lines 60–140):
-     Added `committed_upload_bytes()`, `recovery_reserved_bytes()`, `available_recovery_bytes(raw_scratch_free_bytes)`, and `reserve_recovery(required_bytes, raw_scratch_free_bytes=...)` on `UploadScratchPool`.
-   - application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py (lines 380–395, 520, 620–668),
-     application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py (line 119),
-     application/apps/server/app/bootstrap/api.py (line 270),
-     and application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py (lines 704–758, 2491–2520):
-     Shared one `UploadScratchPool` instance between uploads and recovery in `operator_entry.candidate()`. Updated `_read_restore_headroom()` to subtract uncommitted upload reservations (`available_recovery_bytes`), required `restore_headroom_reader`, held `_r2_hold_recovery_admission()` through restore staging, and treated `blob_proxy=None` as deferred `verification_pending`.
+   - application/apps/server/app/modules/files/infrastructure/upload_scratch.py (lines 48–138):
+     Added live `scratch_free_reader` to `UploadScratchPool` so BOTH `reserve()` (upload admission) and `reserve_recovery()` (restore admission) atomically read live free bytes under `self._lock` and enforce `used_bytes + recovery_reserved_bytes + requested <= raw_free` in both directions.
+   - application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py (lines 382–385, 496–509, 629–646, 667–670)
+     and application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py (lines 746–758):
+     Passed the single shared `UploadScratchPool(scratch_free_reader=lambda: _raw_free_bytes(scratch))` into `ManagedBusinessInputs`, `OperatorIdentityInputs`, and `HostedWorkspaceRecoveryService`, and removed the stale net-free + committed-upload addition from `_r2_hold_recovery_admission()`.
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_finding_5_reservation_aware_production_headroom_reader`):
-     Verified `_read_restore_headroom()` with 900 MiB raw free and 512 MiB committed uploads reports 388 MiB and rejects a 704 MiB restore fail-closed, then passes and holds `recovery_reserved_bytes` once uploads release.
+     Verified all three races: (1) in-progress 512 MiB upload at preflight, (2) 150 MiB upload arriving after preflight before `reserve_recovery()` acquisition, and (3) exact reviewer probe (`800 MiB` free + `704 MiB` recovery held during staging admits first `95 MiB` upload and rejects second `95 MiB` upload with `UploadScratchPoolExhausted`).
 
 6. [P1] The normal export command / CLI export bypasses R2 materialization (re-review follow-up at 012a7385).
    Changes:
@@ -59,16 +57,14 @@ All 7 actionable P1 findings have been addressed:
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool`):
      Exercised `app.__main__.main()` `export` without `--deployment` (refused) and with `--deployment` (exports R2 workspace and restores offline via `BackupService.restore()` with zero proxy/KMS).
 
-7. [P1] Export writes full plaintext archives and has no independent spool admission (re-review follow-up at 012a7385).
+7. [P1] Export writes full plaintext archives / shared spool reservations can disappear across operators (re-review follow-up at b162768e).
    Changes:
-   - application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py (lines 121–122, 148–150),
-     application/apps/server/app/bootstrap/r2_evidence.py (lines 95–120),
-     and application/apps/server/app/modules/workspace/infrastructure/portable_export.py (lines 56–65, 290–390, 620–675):
-     Defaulted hosted `export_spool_dir` to dedicated `/srv/epm/export-spool` (never under `workspace_root.parent`), included the coexisting extracted validation SQLite DB (`2 * db_size + blob_bytes + overhead`) in `_required_spool_bytes()`, and added cross-workspace `fcntl.flock`-guarded `_reserve_export_spool()` holding the full peak footprint through export, validation, publish, and cleanup alongside zero-plaintext `_EncryptingArchiveStream` + `_AuthenticatedCtrReader`.
+   - application/apps/server/app/modules/workspace/infrastructure/portable_export.py (lines 62–65, 279–410):
+     Replaced the mode-`0600` PID-checked JSON ledger with per-export kernel lifetime `flock` reservation files (`.res-<export_id>.lock`, mode `0o644`, serialized by `.spool-admission.lock`). Eliminated all `os.kill(pid, 0)` PID-namespace assumptions: liveness is kernel-enforced via non-blocking `flock(LOCK_EX | LOCK_NB)`, stale crashed lock files are pruned automatically, and any unreadable or malformed live reservation file fails closed with `PortableExportError` (never treated as empty).
    - application/apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py (`test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool`):
-     Verified dedicated default host spool path and two concurrent exports that fit individually but exceed shared `spool_budget_bytes` together (second fails closed until first releases).
+     Added separate-process kernel lifetime lock test (verifying rejection while held and automatic stale pruning after process kill without unlink) and corrupt live reservation fail-closed test.
 
-Validation Results (re-review follow-up at 012a7385):
-- pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py apps/server/app/modules/files/tests/test_storage_001_2.py -q: 28 passed
-- ruff check & ruff format --check (all 10 modified Python files): All checks passed / 10 files already formatted
+Validation Results (re-review follow-up at b162768e):
+- pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/files/tests/test_storage_001_2.py apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py -q: 28 passed
+- ruff check & ruff format --check (all 5 modified Python files): All checks passed / 5 files already formatted
 - python scripts/check_module_complexity.py: Module findings {} (0 findings)

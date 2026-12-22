@@ -1684,9 +1684,12 @@ def test_rereview_finding_3_incomplete_reconstruction_keeps_gc_blocked_across_re
 
 
 def test_rereview_finding_5_reservation_aware_production_headroom_reader(tmp_path, monkeypatch):
-    """Re-review #5: production _read_restore_headroom subtracts uncommitted upload reservations."""
+    """Re-review #5: single shared bidirectional scratch admission pool across uploads and recovery."""
     from types import SimpleNamespace
-    from app.modules.files.infrastructure.upload_scratch import UploadScratchPool
+    from app.modules.files.infrastructure.upload_scratch import (
+        UploadScratchPool,
+        UploadScratchPoolExhausted,
+    )
     from app.modules.hosted_access.infrastructure import operator_entry
 
     mib = 1024 * 1024
@@ -1695,21 +1698,22 @@ def test_rereview_finding_5_reservation_aware_production_headroom_reader(tmp_pat
     scratch.mkdir()
     ws.mkdir()
 
+    raw_scratch_mib = [900]
+
     def _fake_statvfs(path):
         p = Path(path)
         if p == scratch:
-            return SimpleNamespace(f_bavail=900, f_frsize=mib)  # 900 MiB raw free
-        return SimpleNamespace(f_bavail=800, f_frsize=mib)  # 800 MiB workspace free
+            return SimpleNamespace(f_bavail=raw_scratch_mib[0], f_frsize=mib)
+        return SimpleNamespace(f_bavail=800, f_frsize=mib)
 
     monkeypatch.setattr(operator_entry.os, "statvfs", _fake_statvfs)
-    pool = UploadScratchPool()
+    pool = UploadScratchPool(scratch_free_reader=lambda: operator_entry._raw_free_bytes(scratch))
 
-    # Reserve 512 MiB for concurrent uploads BEFORE any bytes are written to disk.
+    # 1. In-progress upload at preflight: 900 MiB raw free - 512 MiB committed = 388 MiB -> 704 MiB fails.
     with pool.reserve(512 * mib):
         scratch_free, ws_free = operator_entry._read_restore_headroom(scratch, ws, pool)
         assert scratch_free == 388 * mib
         assert ws_free == 800 * mib
-        # 704 MiB restore (320 + 320 + 64 MiB) MUST fail closed with only 388 MiB available!
         with pytest.raises(RestoreHeadroomError):
             preflight_restore_headroom(
                 RestoreHeadroomRequest(
@@ -1720,20 +1724,23 @@ def test_rereview_finding_5_reservation_aware_production_headroom_reader(tmp_pat
                 )
             )
 
-    # Once uploads release, 900 MiB is available and 704 MiB restore passes & holds reservation.
-    scratch_free_after, ws_free_after = operator_entry._read_restore_headroom(scratch, ws, pool)
-    assert scratch_free_after == 900 * mib
-    preflight_restore_headroom(
-        RestoreHeadroomRequest(
-            scratch_recovery_free_bytes=scratch_free_after,
-            workspace_free_bytes=ws_free_after,
-            backup_archive_bytes=320 * mib,
-            restored_db_bytes=320 * mib,
-        )
-    )
-    with pool.reserve_recovery(704 * mib, raw_scratch_free_bytes=900 * mib):
+    # 2. Upload arriving AFTER preflight BEFORE reserve_recovery acquisition -> reserve_recovery rejects!
+    raw_scratch_mib[0] = 800
+    assert operator_entry._read_restore_headroom(scratch, ws, pool)[0] == 800 * mib
+    with pool.reserve(150 * mib):
+        with pytest.raises(ValueError, match="Insufficient scratch recovery-lane headroom"):
+            with pool.reserve_recovery(704 * mib):
+                pass
+
+    # 3. Exact reviewer probe: 800 MiB free + 704 MiB recovery held during staging ->
+    #    1st 95 MiB upload (799 <= 800) fits; 2nd 95 MiB upload (894 > 800) is REJECTED!
+    with pool.reserve_recovery(704 * mib):
         assert pool.recovery_reserved_bytes() == 704 * mib
-        assert operator_entry._read_restore_headroom(scratch, ws, pool)[0] == 196 * mib
+        assert operator_entry._read_restore_headroom(scratch, ws, pool)[0] == 96 * mib
+        with pool.reserve(95 * mib):
+            with pytest.raises(UploadScratchPoolExhausted):
+                with pool.reserve(95 * mib):
+                    pass
     assert pool.recovery_reserved_bytes() == 0
 
 
@@ -1958,7 +1965,78 @@ def test_rereview_findings_6_and_7_cli_export_and_concurrent_shared_spool(tmp_pa
     # After first export releases its reservation, second export succeeds!
     res2 = exp2.export(PASSPHRASE, tmp_path / "conc-2.epm-backup")
     assert res2.archive_path.is_file()
-    assert not (spool_dir / ".spool-reservations.json").exists()
+    assert [p for p in spool_dir.iterdir() if p.name.startswith(".res-")] == []
+
+    # Finding #7b: Separate-process kernel lifetime lock (PID-namespace & UID independent) + fail-closed on corrupt/unreadable reservation.
+    import subprocess
+
+    holder_ready = spool_dir / "holder.ready"
+    holder_script = (
+        "import fcntl, json, os, sys, time\n"
+        "p = sys.argv[1]; sz = int(sys.argv[2]); ready = sys.argv[3]\n"
+        "fd = os.open(p, os.O_CREAT | os.O_RDWR, 0o644)\n"
+        "os.chmod(p, 0o644)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "os.write(fd, json.dumps({'bytes': sz}).encode('utf-8'))\n"
+        "os.fsync(fd)\n"
+        "open(ready, 'w').write('ok')\n"
+        "time.sleep(30)\n"
+    )
+    other_res = spool_dir / ".res-other-operator.lock"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", holder_script, str(other_res), str(single_need), str(holder_ready)]
+    )
+    try:
+        for _ in range(100):
+            if holder_ready.exists():
+                break
+            import time
+
+            time.sleep(0.05)
+        assert holder_ready.exists()
+        with pytest.raises(PortableExportError, match="already reserved"):
+            exp2.export(PASSPHRASE, tmp_path / "conc-cross-proc.epm-backup")
+    finally:
+        proc.kill()
+        proc.wait(timeout=5.0)
+        holder_ready.unlink(missing_ok=True)
+
+    # Once the other process crashed/exited without unlinking, kernel released flock -> stale file pruned & export succeeds!
+    res3 = exp2.export(PASSPHRASE, tmp_path / "conc-after-crash.epm-backup")
+    assert res3.archive_path.is_file()
+    assert not other_res.exists()
+
+    # Corrupt live reservation file fails closed (never treated as empty).
+    corrupt_ready = spool_dir / "corrupt.ready"
+    corrupt_script = (
+        "import fcntl, os, sys, time\n"
+        "p = sys.argv[1]; ready = sys.argv[2]\n"
+        "fd = os.open(p, os.O_CREAT | os.O_RDWR, 0o644)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "os.write(fd, b'not-valid-json')\n"
+        "os.fsync(fd)\n"
+        "open(ready, 'w').write('ok')\n"
+        "time.sleep(30)\n"
+    )
+    corrupt_res = spool_dir / ".res-corrupt.lock"
+    proc2 = subprocess.Popen(
+        [sys.executable, "-c", corrupt_script, str(corrupt_res), str(corrupt_ready)]
+    )
+    try:
+        for _ in range(100):
+            if corrupt_ready.exists():
+                break
+            import time
+
+            time.sleep(0.05)
+        assert corrupt_ready.exists()
+        with pytest.raises(PortableExportError, match="unreadable or invalid"):
+            exp2.export(PASSPHRASE, tmp_path / "conc-corrupt.epm-backup")
+    finally:
+        proc2.kill()
+        proc2.wait(timeout=5.0)
+        corrupt_ready.unlink(missing_ok=True)
+        corrupt_res.unlink(missing_ok=True)
 
     env["rec_engine"].dispose()
     env["access_engine"].dispose()

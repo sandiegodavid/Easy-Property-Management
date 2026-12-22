@@ -64,8 +64,9 @@ DEFAULT_EXPORT_SPOOL_BUDGET_BYTES = 2 * 1024 * 1024 * 1024
 _EXPORT_OVERHEAD_BASE_BYTES = 256 * 1024
 _EXPORT_OVERHEAD_PER_ENTRY_BYTES = 512
 _AES_BLOCK_BYTES = 16
-_SPOOL_LOCK_NAME = ".spool-reservations.lock"
-_SPOOL_LEDGER_NAME = ".spool-reservations.json"
+_SPOOL_ADMISSION_LOCK = ".spool-admission.lock"
+_SPOOL_RES_PREFIX = ".res-"
+_SPOOL_RES_SUFFIX = ".lock"
 
 
 class PortableExportError(BackupError):
@@ -276,40 +277,86 @@ def _check_scratch_headroom(config: PortableExportConfig, db_size_bytes: int) ->
         )
 
 
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
+def _read_live_reservation_bytes(res_path: Path) -> int:
+    """Read reservation bytes from a kernel-locked file; fail closed on any read/parse error."""
     try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
+        payload = json.loads(res_path.read_text(encoding="utf-8"))
+        reserved = payload["bytes"]
+    except Exception as error:
+        raise PortableExportError(
+            f"Export spool reservation state is unreadable or invalid: {res_path.name}"
+        ) from error
+    if not isinstance(reserved, int) or isinstance(reserved, bool) or reserved <= 0:
+        raise PortableExportError(
+            f"Export spool reservation state has invalid byte count: {res_path.name}"
+        )
+    return reserved
+
+
+def _scan_live_spool_commitments(spool_dir: Path) -> int:
+    """Sum bytes across all kernel-flock-held reservation files (PID-namespace & UID safe)."""
+    committed = 0
+    for entry in sorted(spool_dir.iterdir()):
+        if not (
+            entry.name.startswith(_SPOOL_RES_PREFIX)
+            and entry.name.endswith(_SPOOL_RES_SUFFIX)
+            and entry.is_file()
+        ):
+            continue
+        try:
+            fd = os.open(entry, os.O_RDONLY)
+        except OSError as error:
+            raise PortableExportError(
+                f"Export spool reservation file is unreadable: {entry.name}"
+            ) from error
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # Kernel confirms holding process is alive regardless of UID or PID namespace.
+                committed += _read_live_reservation_bytes(entry)
+            else:
+                # Lock acquired immediately -> previous holder exited/crashed; prune stale file.
+                try:
+                    entry.unlink(missing_ok=True)
+                except PermissionError:
+                    pass
+                finally:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+    return committed
+
+
+def _open_admission_mutex(spool_dir: Path) -> int:
+    lock_path = spool_dir / _SPOOL_ADMISSION_LOCK
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o666)
+        try:
+            os.chmod(lock_path, 0o666)
+        except PermissionError:
+            pass
+        return fd
     except PermissionError:
-        return True
+        return os.open(lock_path, os.O_RDONLY)
 
 
-def _load_live_spool_ledger(ledger_path: Path) -> dict[str, dict[str, int]]:
-    if not ledger_path.is_file():
-        return {}
+def _create_lifetime_reservation_file(
+    spool_dir: Path, export_id: str, required_bytes: int
+) -> tuple[Path, int]:
+    res_path = spool_dir / f"{_SPOOL_RES_PREFIX}{export_id}{_SPOOL_RES_SUFFIX}"
+    fd = os.open(res_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
     try:
-        raw = json.loads(ledger_path.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
-        return {}
-    return {
-        eid: {"bytes": int(entry["bytes"]), "pid": int(entry["pid"])}
-        for eid, entry in raw.items()
-        if isinstance(entry, dict) and _pid_alive(int(entry.get("pid", 0)))
-    }
-
-
-def _save_spool_ledger(ledger_path: Path, entries: dict[str, dict[str, int]]) -> None:
-    if not entries:
-        ledger_path.unlink(missing_ok=True)
-        return
-    tmp_path = ledger_path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(entries, sort_keys=True), encoding="utf-8")
-    os.chmod(tmp_path, 0o600)
-    os.replace(tmp_path, ledger_path)
+        os.chmod(res_path, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        data = json.dumps({"bytes": required_bytes}, sort_keys=True).encode("utf-8")
+        os.write(fd, data)
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        res_path.unlink(missing_ok=True)
+        raise
+    return res_path, fd
 
 
 def _required_spool_bytes(db_size_bytes: int, distinct_blobs: list[_RetainedBlobRow]) -> int:
@@ -331,17 +378,17 @@ def _reserve_export_spool(
     db_size_bytes: int,
     distinct_blobs: list[_RetainedBlobRow],
 ) -> Iterator[int]:
-    """Atomically reserve full peak spool footprint across concurrent workspaces through cleanup."""
+    """Atomically reserve full peak spool footprint via kernel lifetime locks across operators."""
     required_bytes = _required_spool_bytes(db_size_bytes, distinct_blobs)
     spool_probe = config.spool_headroom_probe or _default_spool_headroom_probe
-    lock_path = config.export_spool_dir / _SPOOL_LOCK_NAME
-    ledger_path = config.export_spool_dir / _SPOOL_LEDGER_NAME
+    res_path: Path | None = None
+    res_fd: int | None = None
 
-    with lock_path.open("a+b") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+    mutex_fd = _open_admission_mutex(config.export_spool_dir)
+    try:
+        fcntl.flock(mutex_fd, fcntl.LOCK_EX)
         try:
-            entries = _load_live_spool_ledger(ledger_path)
-            committed = sum(entry["bytes"] for entry in entries.values())
+            committed = _scan_live_spool_commitments(config.export_spool_dir)
             if committed + required_bytes > config.spool_budget_bytes:
                 raise PortableExportError(
                     f"Portable export requires {required_bytes} bytes "
@@ -354,21 +401,23 @@ def _reserve_export_spool(
                     f"Insufficient export spool headroom: need {required_bytes} bytes, "
                     f"have {max(0, available_disk - committed)} bytes after reservations."
                 )
-            entries[export_id] = {"bytes": required_bytes, "pid": os.getpid()}
-            _save_spool_ledger(ledger_path, entries)
+            res_path, res_fd = _create_lifetime_reservation_file(
+                config.export_spool_dir, export_id, required_bytes
+            )
         finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            fcntl.flock(mutex_fd, fcntl.LOCK_UN)
+    finally:
+        os.close(mutex_fd)
     try:
         yield required_bytes
     finally:
-        with lock_path.open("a+b") as lock_file:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        if res_path is not None:
+            res_path.unlink(missing_ok=True)
+        if res_fd is not None:
             try:
-                entries = _load_live_spool_ledger(ledger_path)
-                entries.pop(export_id, None)
-                _save_spool_ledger(ledger_path, entries)
+                fcntl.flock(res_fd, fcntl.LOCK_UN)
             finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                os.close(res_fd)
 
 
 def _snapshot_sqlite(source_db: Path, detached_db: Path) -> None:
