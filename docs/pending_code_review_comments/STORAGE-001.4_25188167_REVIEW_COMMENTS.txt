@@ -1,45 +1,39 @@
-STORAGE-001.4 | 25188167 re-reviewed at 7cfe2d95 | 2026-12-21
-Module paths are relative to application/apps/server/app/modules/. Scope limited to the preceding 11 findings.
+STORAGE-001.4 | 25188167 re-reviewed at a5d37ca1 | 2026-12-21
+Module paths are relative to application/apps/server/app/modules/. Scope limited to the six previously open findings.
 
 Spec — Garbage collection
 
-2. [P1] still open — The installed GC service cannot authenticate to the issuer.
-host_agent/infrastructure/host_services.py:263–264, 378–401
-host_agent/infrastructure/evidence_gc.py:541, 561–565
-host_agent/infrastructure/r2_cred_issuer.py:586
-application/deploy/hosted-mvp/gcp/install_services.py:265–266, 331–350, 391–392
-The CLI and timer now exist. The installer enables the timer without provisioning epm-evidence-gc or installing its required issuer unit. Even with both provisioned separately, the command omits --cred-issuer-uid, so the client expects UID 0 and rejects the non-root issuer. Provision both service identities, authorize the GC UID, pass the actual issuer UID and ensure the GC user can read the inventory, verification key and databases and write fences. Exercise the generated unit with the real Unix client under those identities.
+2. [P1] still open — The installed services cannot share the inventory and reservation store.
+host_agent/infrastructure/host_services.py:255–268, 338–346, 406–410
+host_agent/infrastructure/service_runtime.py:154–179
+host_agent/infrastructure/blob_reservations.py:96–101
+application/deploy/hosted-mvp/gcp/install_services.py:348–352
+The UID and service registration fixes are present. The issuer still reads a root:epm-backup-proxy 0640 inventory without that group. The proxy and GC also create the shared SQLite file under different UIDs with UMask=0077. The first creator leaves a private file, even though the directory is group writable. Give the issuer read access to the projection and provision the reservation DB and SQLite sidecars with restricted shared write access. Test both startup orders under the installed identities with actual credential issuance and fence writes.
 
 Spec — Erasure
 
-4. [P1] still open — An in-root tree belonging to another operator still passes validation.
-host_agent/infrastructure/evidence_erasure.py:62–79, 191–219, 413–448
-host_agent/tests/test_storage_001_4.py:540–560
-The runner accepts a caller-constructed ResolvedErasureTarget and never checks its binding_id. Pairing A's namespaces with B's complete host_trees also supplies B's expected UID/GID, so ownership checks pass. The test only substitutes a directory outside data_root. Resolve the target inside the trusted operation from an operator ID and protected inventory, revalidate the binding before deletion, and test two valid bindings under the same root with zero mutations on mismatch.
-
-5. [P1] still open — Receipt persistence and retry remain disconnected from cleanup.
-host_agent/infrastructure/evidence_erasure.py:320–375, 398–411, 458–473
-host_agent/tests/test_storage_001_4.py:562–581
-The callback is mandatory, but no production cleanup or retirement caller connects it to persist_erasure_verification. Inventory commits cleanup_verified_at before the Admin insert. If that insert fails, retry generates a new timestamp and audit ID. The test raises before either transaction. Wire the production operation, retain a durable pending receipt keyed by operation, and retry the missing write idempotently. Inject failure after the inventory commit and verify a single audit record and stable verification time.
+5. [P1] still open — The production CLI skips draining and retries recreate the receipt after deletion.
+host_agent/infrastructure/evidence_erasure.py:318–356, 371–398, 488–518, 529–549, 585–599
+host_agent/tests/test_storage_001_4.py:581–642
+The CLI substitutes a no-op for fence_and_drain, so an active writer can publish after verification. The stable timestamp and audit ID fixes also leave a partial-write gap. If the Admin insert fails after inventory commits, retry repeats both remote deletes and local cleanup. The second listing now produces zero deleted objects, replacing the original counts in the audit. Require a real fence and drain before mutation. Persist the original pending receipt by operation and scope with the inventory update, then replay only the missing audit write. Assert the original counts and no further delete calls after an injected Admin failure.
 
 Spec — Capacity
 
-6. [P1] still open — New reservations use the revised limits, but qualification still exercises the old profile.
-application/deploy/hosted-mvp/gcp/candidate_onboarding.py:187–189, 316–327, 375–404
-application/deploy/hosted-mvp/gcp/qualify_free_sizing.py:281–286
-host_agent/tests/test_storage_001_4.py:747–778
-The default sizing harness still applies 256 MiB workspace and 128 MiB scratch. The new test supplies calculated free bytes to preflight without enforcing project quotas. Use r2_sqlite_v1_tree_limits for normal sizing, retain intentional exhaustion modes and run peak upload, backup, restore and rollback with the actual limits. Reject stale existing commitments instead of skipping them on presence alone.
+6. [P1] still open — The qualification run still targets 50 MB and defers restore.
+application/deploy/hosted-mvp/gcp/qualify_free_sizing.py:30, 79–82, 182–189, 206–208, 283, 348
+The normal tree limits and stale commitment check are fixed. The harness still passes 50,000,000 bytes to the actor, rejects higher logical usage and requires a report marking recovery deferred. This cannot demonstrate the 320 MiB database and concurrent 512 MiB upload load. Add a runnable r2-sqlite-v1 qualification that exercises peak uploads, backup, restore and rollback under enforced project quotas and validates measured headroom.
 
 Spec — Monitoring
 
-9. [P1] still open — The periodic tracker still has no configured production inputs.
-hosted_admin/infrastructure/h07_alerts.py:205–215, 230–233
-hosted_admin/infrastructure/storage_alerts.py:283–317
-The tracker silently skips evaluation unless both optional dependencies are supplied. Only tests supply them. Wire the scheduled production caller to measured operator usage, gross billing inputs, notification delivery and the Admin badge reader. Verify threshold crossing through that caller without injecting a test publisher.
+9. [P1] still open — The evaluator has no deployed schedule, notification sink or Admin reader.
+hosted_admin/infrastructure/storage_alerts.py:375–383, 421–455, 489–523
+application/deploy/hosted-mvp/gcp/install_services.py:355–370, 412–419
+The new CLI reads supplied files, writes a snapshot and prints alerts. No deployed job invokes it or delivers those events, and no production Admin consumer calls load_storage_budget_badge. Each invocation also recreates the publisher, so process-local deduplication is lost between ticks. Wire a recurring job to measured inputs, publish through the notification channel and surface the snapshot in Admin. Verify one notification across two scheduled ticks above threshold and recovery below it.
 
-10. [P2] still open — Computed R2 charges still round before threshold evaluation.
-hosted_admin/infrastructure/storage_alerts.py:153–165, 182–191, 198–204
-The percentage comparison is fixed. Reproduced exceeded_100 with $294.98 GCP, $5 Workers and 11 GB total R2. One billable GB costs $0.0185, so actual spend is $299.9985. The helper rounds storage to $0.02 before summing. Keep the calculated storage amount at full precision until the badge is determined and add a regression using calculated rather than explicit R2 spend.
+Resolved — 2026-12-21 at a5d37ca1
+
+4. [P1] resolved — host_agent/infrastructure/evidence_erasure.py:478–507 and host_agent/tests/test_storage_001_4.py:537–578. The runner derives trees from protected inventory, rechecks the binding and rejects a different in-root operator binding before deletion.
+10. [P2] resolved — hosted_admin/infrastructure/storage_alerts.py:160–177 and host_agent/tests/test_storage_001_4.py:877–896. Calculated R2 cost retains fractional cents through threshold evaluation. Both sides of the $300 boundary passed.
 
 Resolved — 2026-12-21 at 7cfe2d95
 
@@ -49,4 +43,4 @@ Resolved — 2026-12-21 at 7cfe2d95
 8. [P2] resolved — hosted_access/application/source_contracts.py:47–50, 69–72 and hosted_access/infrastructure/schema_store.py:48–51. Both modes reject non-null byte limits before persistence.
 11. [P3] resolved — docs/database/overview.md:41–44 and docs/database/schema-resources.md:155–159, 177–182. Both indexes now describe the revised quota contract.
 
-Validation — 33 tests passed across test_storage_001_4.py, test_host_services.py, test_h04_source_usage_settings.py and test_h04_schema_bootstrap.py. Reproduced finding 10 directly with evaluate_combined_gross_budget. No live systemd, R2 or ext4 project-quota run.
+Validation — 23 tests passed across test_storage_001_4.py, test_host_services.py and test_h07_alerts.py. No live systemd, R2, notification or ext4 project-quota qualification was run.
