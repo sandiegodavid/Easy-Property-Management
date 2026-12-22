@@ -2677,7 +2677,7 @@ class LeaseTerminationTests(unittest.TestCase):
             self.assertEqual(boot.json()["state"], "ready", boot.text)
 
     def test_void_same_day_superseded_occupancy_restores_vacancy_and_initial_period(self) -> None:
-        today = date.today()
+        today = datetime.now(UTC).date()
         # Scenario A: Back-to-back turnover on today. Lease A ends on today -> Lease B starts today -> void B.
         prop_turnover = inventory_command(
             self.portfolio,
@@ -2857,7 +2857,7 @@ class LeaseTerminationTests(unittest.TestCase):
     def test_correct_start_date_forward_on_same_day_executed_lease_preserves_space_status(
         self,
     ) -> None:
-        today = date.today()
+        today = datetime.now(UTC).date()
         tomorrow = (today + timedelta(days=1)).isoformat()
         day_after = (today + timedelta(days=2)).isoformat()
 

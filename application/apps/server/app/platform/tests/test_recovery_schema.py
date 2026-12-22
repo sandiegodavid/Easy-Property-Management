@@ -211,6 +211,8 @@ def test_recovery_tables_and_valid_lifecycle_pass_validation(recovery_conn):
         "backup_state",
         "restore_operations",
         "recovery_audit",
+        "evidence_keys",
+        "evidence_ref_publication_state",
     }
     _seed_recovery_meta(recovery_conn)
     _seed_backup_op_and_point(recovery_conn)
