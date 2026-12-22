@@ -33,6 +33,7 @@ application/apps/web/dist/
 application/packages/*/dist/
 coverage/
 *.tsbuildinfo
+application/build/
 application/dist/
 **/test-results/
 **/playwright-report/
