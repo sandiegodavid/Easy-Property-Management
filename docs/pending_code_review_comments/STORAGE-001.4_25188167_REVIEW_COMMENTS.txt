@@ -1,17 +1,24 @@
-STORAGE-001.4 | 25188167 re-reviewed at 14ac0bd7 (implementation 86a2e0b6) | 2026-12-21
-Module paths are relative to application/apps/server/app/modules/. Scope limited to the three previously open findings.
+STORAGE-001.4 | 25188167 re-reviewed at fabaf215 | 2026-12-21
+Module paths are relative to application/apps/server/app/modules/. Scope: finding 9 and regression checks.
 
 Spec — Monitoring
 
-9. [P1] still open — The hourly job has no production source for either measured snapshot.
-host_agent/infrastructure/host_services.py:463–500
-hosted_admin/infrastructure/storage_alerts.py:468–530, 702–715
-host_agent/tests/test_storage_001_4.py:1168–1175, 1261
-workspace/infrastructure/hosted_recovery.py:821–829
+9. [P1] still open — Collector failures can leave the previous badge visible or report a false recovery.
+The scheduled job now collects both inputs and resolves the active incarnation. Three gaps remain.
 
-LoadCredential fixes deployment ID access, and missing or stale files now show unavailable. Only tests invoke collect_operator_r2_usage and write_gross_billing_snapshot. The installed timer consumes those files without collecting them, so a fresh installation remains unavailable and manually supplied readings expire. The usage collector also assumes live/ and silently reports zero when the active database resides in another incarnation.
+9a. [P1] regressed — Billing errors can prevent the evaluator from running.
+host_agent/infrastructure/host_services.py:507–508
+hosted_admin/infrastructure/storage_alert_collectors.py:145–153, 212–236, 275–290
+Reproduced with a fresh feed missing gcp_gross_usd (KeyError) and a missing command executable (FileNotFoundError). Neither wrote an incomplete billing snapshot. A failed ExecStartPre prevents ExecStart from replacing the last badge. Catch command errors and timeouts, validate required fields and finite amounts, and write complete=false for expected producer failures so evaluation publishes unavailable. Test both cases after a healthy tick.
 
-Schedule usage collection and measured billing ingestion before evaluation, with appropriate access for each producer. Resolve the active business database from recovery metadata and treat unreadable usage as unavailable. Test a clean scheduled run without prewritten snapshots, an active incarnation outside live/, threshold crossing and refresh after the freshness window.
+9b. [P1] still open — Missing measurements clear active alerts.
+hosted_admin/infrastructure/storage_alerts.py:570–576, 615–619, 663–676
+The unavailable branch replaces all active keys with the input warning and emits recovered for every previous threshold breach. A billing outage can therefore report a storage or budget recovery without a new measurement. Retain unresolved keys until fresh measurements confirm recovery. Test exceeded, unavailable, still exceeded, then below threshold. Only the last tick should clear the breach.
+
+9c. [P2] regressed — A retired binding can override current operator usage.
+hosted_admin/infrastructure/storage_alert_collectors.py:111–116, 127–139
+application/database/host-inventory-migrations/versions/host_inventory_0001_initial.py:96–106
+The new query filters the principal and binding role but omits the active index's state != 'retired' predicate. A retired generation can overwrite current bytes in the operator map or cause a missing old database to invalidate the whole snapshot. Match the index predicate and test a retired and current binding for the same operator with the retired tree removed.
 
 Resolved — 2026-12-21 at 86a2e0b6
 
@@ -35,4 +42,4 @@ Resolved — 2026-12-21 at 7cfe2d95
 8. [P2] resolved — hosted_access/application/source_contracts.py:47–50, 69–72 and hosted_access/infrastructure/schema_store.py:48–51. Both modes reject non-null byte limits before persistence.
 11. [P3] resolved — docs/database/overview.md:41–44 and docs/database/schema-resources.md:155–159, 177–182. Both indexes now describe the revised quota contract.
 
-Validation — 28 focused tests passed across test_storage_001_4.py, test_host_services.py, test_h07_alerts.py and test_admin_lite_http.py. Default-size --allow-simulation returned simulated_pass with a 336,207,872-byte database and 536,870,912 upload bytes. No live systemd, Docker erasure, billing or ext4 project-quota run.
+Validation — 45 tests passed across STORAGE-001.4, host services, H07 alerts, Admin HTTP, source usage/settings and Admin bootstrap. Separately reproduced both 9a exceptions with temporary inputs. Findings 9b and 9c were traced statically. No live systemd or cloud billing run.

@@ -561,7 +561,7 @@ def _publish_unavailable_inputs(
     problems: list[str],
     callbacks: tuple[Callable[[StorageOpsAlert], None], Callable[[tuple[str, str]], None]],
 ) -> StorageBudgetPublishResult:
-    emit_alert, emit_recovery = callbacks
+    emit_alert, _emit_recovery = callbacks
     alert = StorageOpsAlert(
         "account",
         "storage_alert_inputs_unavailable",
@@ -569,11 +569,11 @@ def _publish_unavailable_inputs(
         "Storage/billing alert inputs are missing or stale: " + ", ".join(problems),
     )
     active_keys = _load_active_alert_keys(config.state_path) if config.state_path else set()
-    current = {alert.dedup_key: alert}
-    new_alerts = tuple(a for k, a in current.items() if k not in active_keys)
-    recovered = tuple(sorted(k for k in active_keys if k not in current))
+    # Retain all unresolved breach keys until fresh measurements confirm recovery (never clear on outage).
+    merged_keys = active_keys | {alert.dedup_key}
+    new_alerts = (alert,) if alert.dedup_key not in active_keys else ()
     if config.state_path is not None:
-        _save_active_alert_keys(config.state_path, set(current))
+        _save_active_alert_keys(config.state_path, merged_keys)
     budget = CombinedBudgetEvaluation(
         envelope_name=envelope.name,
         envelope_usd=envelope.total_monthly_usd,
@@ -591,7 +591,7 @@ def _publish_unavailable_inputs(
         operator_summaries=(),
         active_alerts=(alert,),
         new_alerts=new_alerts,
-        recovered_keys=recovered,
+        recovered_keys=(),
     )
     payload = {
         "envelope": envelope.name,
@@ -615,8 +615,6 @@ def _publish_unavailable_inputs(
     _atomic_write_json(config.badge_output_path, payload, mode=0o644)
     for item in new_alerts:
         emit_alert(item)
-    for key in recovered:
-        emit_recovery(key)
     return result
 
 

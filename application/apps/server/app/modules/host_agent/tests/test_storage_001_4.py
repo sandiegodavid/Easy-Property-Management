@@ -1225,6 +1225,31 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     usage_json.unlink(missing_ok=True)
     billing_json.unlink(missing_ok=True)
 
+    # 9c: Seed a RETIRED binding (removed tree) alongside the current active binding for the SAME operator!
+    with closing(sqlite3.connect(inv_usage_db)) as conn:
+        conn.execute(
+            "INSERT INTO resource_bindings ("
+            "binding_id, operator_id, workspace_id, resource_generation, role, "
+            "workspace_relative_ref, access_relative_ref, scratch_relative_ref, "
+            "container_ref, image_digest, "
+            "workspace_byte_ceiling, workspace_inode_ceiling, "
+            "control_byte_ceiling, control_inode_ceiling, "
+            "scratch_byte_ceiling, scratch_inode_ceiling, "
+            "state, provision_operation_id, last_verified_at, revision"
+            ") VALUES (?, ?, ?, 2, 'active', ?, ?, ?, NULL, ?, 1, 1, 1, 1, 1, 1, 'retired', ?, 900, 1)",
+            (
+                str(uuid4()),
+                op_id,
+                ws_id_usage,
+                "workspace:retired-removed-tree",
+                "control:retired-removed-tree",
+                "scratch:retired-removed-tree",
+                "a" * 64,
+                str(uuid4()),
+            ),
+        )
+        conn.commit()
+
     # Tick 1: scheduled ExecStartPre collector + ExecStart evaluator resolves incarnation-7 & crosses threshold!
     assert run_collectors_cli([*collector_base_argv, "--now-ms", "10001000"]) == 0
     assert run_storage_alerts_cli([*base_argv, "--now-ms", "10001000"]) == 0
@@ -1298,9 +1323,49 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     assert body["badge"] == "exceeded_100"
     assert body["combinedTotalUsd"] == "304.68"
 
-    # Tick 3 (past the 24h freshness window): without collector refresh, evaluator reports "unavailable";
-    # then scheduled collector + evaluator refreshes inputs & recovers to "ok"!
-    after_window_ms = 10_061_000 + 25 * 3600 * 1000
+    # Tick 3a (9a + 9b): Billing feed missing gcp_gross_usd AND missing command executable both exit 0
+    # with complete=false so evaluator replaces badge with "unavailable" WITHOUT clearing active breach keys!
+    bad_feed = tmp_path / "bad-feed.json"
+    bad_feed.write_text(json.dumps({"collected_at_ms": 10_070_000}), encoding="utf-8")
+    saved_billing_cfg = billing_cfg.read_text(encoding="utf-8")
+    billing_cfg.write_text(json.dumps({"feed_path": str(bad_feed)}), encoding="utf-8")
+    assert run_collectors_cli([*collector_base_argv, "--now-ms", "10071000"]) == 0
+    assert run_storage_alerts_cli([*base_argv, "--now-ms", "10071000"]) == 0
+    assert client.get("/api/admin/storage-budget").json()["badge"] == "unavailable"
+
+    billing_cfg.write_text(
+        json.dumps({"command": ["/nonexistent/epm-missing-billing-cmd"]}), encoding="utf-8"
+    )
+    assert run_collectors_cli([*collector_base_argv, "--now-ms", "10081000"]) == 0
+    assert run_storage_alerts_cli([*base_argv, "--now-ms", "10081000"]) == 0
+    assert client.get("/api/admin/storage-budget").json()["badge"] == "unavailable"
+    events_during_outage = [
+        json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()
+    ]
+    assert not any(
+        e["event"] == "recovered"
+        and e["kind"] in {"budget_exceeded_growth_100", "r2_storage_soft_100gb"}
+        for e in events_during_outage
+    )
+
+    # Tick 3b (9b): Billing returns STILL EXCEEDED -> only inputs_unavailable recovers, 0 duplicate breaches!
+    billing_cfg.write_text(saved_billing_cfg, encoding="utf-8")
+    events_before_restore = len(events_during_outage)
+    assert run_collectors_cli([*collector_base_argv, "--now-ms", "10091000"]) == 0
+    assert run_storage_alerts_cli([*base_argv, "--now-ms", "10091000"]) == 0
+    assert client.get("/api/admin/storage-budget").json()["badge"] == "exceeded_100"
+    events_after_restore = [
+        json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()
+    ]
+    delta_restore = events_after_restore[events_before_restore:]
+    assert [e["kind"] for e in delta_restore if e["event"] == "recovered"] == [
+        "storage_alert_inputs_unavailable"
+    ]
+    assert [e for e in delta_restore if e["event"] == "alert"] == []
+
+    # Tick 4 (past the 24h freshness window): without collector refresh, evaluator reports "unavailable";
+    # then scheduled collector + evaluator refreshes inputs below threshold -> ONLY now do breaches clear!
+    after_window_ms = 10_091_000 + 25 * 3600 * 1000
     assert run_storage_alerts_cli([*base_argv, "--now-ms", str(after_window_ms)]) == 0
     assert client.get("/api/admin/storage-budget").json()["badge"] == "unavailable"
 
@@ -1324,6 +1389,11 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     resp_ok = client.get("/api/admin/storage-budget")
     assert resp_ok.status_code == 200
     assert resp_ok.json()["badge"] == "ok"
+    final_events = [
+        json.loads(line) for line in notify_log.read_text(encoding="utf-8").splitlines()
+    ]
+    recovered_kinds = {e["kind"] for e in final_events if e["event"] == "recovered"}
+    assert {"budget_exceeded_growth_100", "r2_storage_soft_100gb"} <= recovered_kinds
     admin_http_eng.dispose()
 
     # Finding #9b: Generated epm-storage-alerts.service schedules ExecStartPre=+ collectors before

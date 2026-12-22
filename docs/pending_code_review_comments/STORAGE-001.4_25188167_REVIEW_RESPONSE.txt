@@ -212,3 +212,23 @@ Validation Results (Follow-up 5):
 - python scripts/check_module_complexity.py: Module findings {} (0 findings)
 - pytest -q apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py: 28 passed in 11.00s
 - Linux Docker E2E verification (`epm-h078-admin:google-only`, executing rendered `ExecStartPre=+` as root against `0600 100001:100001` `recovery.sqlite` + `incarnation-7` business DB + `0600 root:root` `/etc/epm/billing-collector.json`, then `ExecStart=` as real UID 942 with `root:root 0700 /etc/epm` + `LoadCredential=deployment-id`, with NO prewritten snapshots, through threshold crossing -> 25h expiry (`unavailable`) -> scheduled refresh -> `"ok"` readable by Admin UID 1000): SCHEDULED_COLLECTORS_E2E_PASSED
+
+Re-review Follow-up 6 (at fabaf215 — Remaining Finding 9: 9a, 9b, 9c):
+- Finding 9a [P1] (Expected billing producer failures write complete=false so ExecStart= publishes unavailable):
+  - application/apps/server/app/modules/hosted_admin/infrastructure/storage_alert_collectors.py (lines 146–158, 200–275):
+    - Wrapped `subprocess.run(...)` in `_read_billing_command()` to catch `(OSError, subprocess.SubprocessError)` (missing executable, permission error, timeout) and return `(None, f"billing_command:{type(exc).__name__}")`.
+    - Added `_parse_finite_usd()` and `_build_spend_from_source()` validating required `gcp_gross_usd` and finite non-negative `Decimal` amounts, writing `{"collected_at_ms": ts, "complete": False, "error": ...}` and exiting `0` on failure so `ExecStart=` always runs and replaces any previous badge with `"unavailable"`.
+- Finding 9b [P1] (Retain unresolved breach keys across unavailable outages):
+  - application/apps/server/app/modules/hosted_admin/infrastructure/storage_alerts.py (lines 557–612):
+    - `_publish_unavailable_inputs()` now merges `active_keys | {alert.dedup_key}` instead of replacing `active_keys`, emitting `recovered_keys = ()` during an outage. Unresolved threshold breaches remain active through `exceeded -> unavailable -> still exceeded` (0 false recoveries, 0 duplicate breach alerts) and emit `"recovered"` only when fresh measurements drop below threshold.
+- Finding 9c [P2] (Exclude retired bindings from active usage query):
+  - application/apps/server/app/modules/hosted_admin/infrastructure/storage_alert_collectors.py (lines 111–116):
+    - Added `AND rb.state != 'retired'` to the `resource_bindings` query in `collect_operator_r2_usage()`, matching the active index predicate in `host_inventory_0001_initial.py`.
+- Tests:
+  - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py (`test_exact_budget_thresholds_production_alert_delivery_and_gc_timer`):
+    - Verified retired binding with removed tree alongside current binding for the same operator (9c); fresh billing feed missing `gcp_gross_usd` and missing command executable both exit `0` and flip badge to `"unavailable"` (9a); full `exceeded -> unavailable -> still exceeded -> below threshold` lifecycle confirms breaches clear only on the final below-threshold tick (9b).
+
+Validation Results (Follow-up 6):
+- ruff check & ruff format --check (3 modified Python files): All checks passed / 3 files already formatted
+- python scripts/check_module_complexity.py: Module findings {} (0 findings)
+- pytest -q apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h07_alerts.py apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py: 28 passed in 11.07s

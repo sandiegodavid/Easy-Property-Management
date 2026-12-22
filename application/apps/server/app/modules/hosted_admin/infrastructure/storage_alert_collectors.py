@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 import os
 from pathlib import Path
@@ -112,7 +112,7 @@ def collect_operator_r2_usage(
                 "SELECT rb.operator_id, rb.workspace_relative_ref, rb.access_relative_ref "
                 "FROM resource_bindings rb "
                 "JOIN operator_principals op ON op.operator_id = rb.operator_id "
-                "WHERE op.retired_at IS NULL AND rb.role = 'active'"
+                "WHERE op.retired_at IS NULL AND rb.role = 'active' AND rb.state != 'retired'"
             ).fetchall()
     except (OSError, sqlite3.Error) as exc:
         payload: dict[str, object] = {
@@ -143,7 +143,10 @@ def collect_operator_r2_usage(
 
 
 def _read_billing_command(command: list[str]) -> tuple[dict[str, object] | None, str | None]:
-    res = subprocess.run(command, capture_output=True, text=True, check=False, timeout=30)
+    try:
+        res = subprocess.run(command, capture_output=True, text=True, check=False, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"billing_command:{type(exc).__name__}"
     if res.returncode != 0:
         return None, f"billing_command:exit_{res.returncode}"
     try:
@@ -199,6 +202,45 @@ def _read_billing_source(
     return None, "billing_config:no_producer"
 
 
+def _parse_finite_usd(value: object, *, field: str) -> Decimal:
+    if isinstance(value, bool) or value is None:
+        raise ValueError(f"{field}:missing")
+    amount = Decimal(str(value))
+    if not amount.is_finite() or amount < 0:
+        raise ValueError(f"{field}:non_finite_or_negative")
+    return amount
+
+
+def _build_spend_from_source(
+    source_data: dict[str, object], *, measured_r2_gb: Decimal
+) -> CombinedGrossSpendInput:
+    if "gcp_gross_usd" not in source_data:
+        raise ValueError("gcp_gross_usd:missing")
+    explicit_r2_raw = source_data.get("explicit_r2_storage_usd")
+    explicit_r2 = (
+        _parse_finite_usd(explicit_r2_raw, field="explicit_r2_storage_usd")
+        if explicit_r2_raw is not None
+        else None
+    )
+    return CombinedGrossSpendInput(
+        gcp_gross_usd=_parse_finite_usd(source_data["gcp_gross_usd"], field="gcp_gross_usd"),
+        cloudflare_workers_usd=_parse_finite_usd(
+            source_data.get("cloudflare_workers_usd", DEFAULT_WORKERS_PAID_USD),
+            field="cloudflare_workers_usd",
+        ),
+        r2_total_stored_gb=measured_r2_gb,
+        r2_unit_price_usd=_parse_finite_usd(
+            source_data.get("r2_unit_price_usd", DEFAULT_R2_FORWARD_USD_PER_GB),
+            field="r2_unit_price_usd",
+        ),
+        r2_ops_overage_usd=_parse_finite_usd(
+            source_data.get("r2_ops_overage_usd", "0.00"),
+            field="r2_ops_overage_usd",
+        ),
+        explicit_r2_storage_usd=explicit_r2,
+    )
+
+
 def collect_gross_billing(
     *,
     operator_usage: dict[str, object],
@@ -220,19 +262,16 @@ def collect_gross_billing(
     ops = operator_usage.get("operators") if isinstance(operator_usage, dict) else None
     total_r2_bytes = sum(int(v) for v in ops.values()) if isinstance(ops, dict) else 0
     measured_r2_gb = Decimal(total_r2_bytes) / BYTES_PER_GB
-    explicit_r2 = source_data.get("explicit_r2_storage_usd")
-    spend = CombinedGrossSpendInput(
-        gcp_gross_usd=Decimal(str(source_data["gcp_gross_usd"])),
-        cloudflare_workers_usd=Decimal(
-            str(source_data.get("cloudflare_workers_usd", DEFAULT_WORKERS_PAID_USD))
-        ),
-        r2_total_stored_gb=measured_r2_gb,
-        r2_unit_price_usd=Decimal(
-            str(source_data.get("r2_unit_price_usd", DEFAULT_R2_FORWARD_USD_PER_GB))
-        ),
-        r2_ops_overage_usd=Decimal(str(source_data.get("r2_ops_overage_usd", "0.00"))),
-        explicit_r2_storage_usd=Decimal(str(explicit_r2)) if explicit_r2 is not None else None,
-    )
+    try:
+        spend = _build_spend_from_source(source_data, measured_r2_gb=measured_r2_gb)
+    except (InvalidOperation, KeyError, TypeError, ValueError) as exc:
+        payload = {
+            "collected_at_ms": ts,
+            "complete": False,
+            "error": f"billing_source:{exc}",
+        }
+        _atomic_write_json(output_path, payload, owner=owner)
+        return payload
     return write_gross_billing_snapshot(
         output_path,
         spend=spend,
