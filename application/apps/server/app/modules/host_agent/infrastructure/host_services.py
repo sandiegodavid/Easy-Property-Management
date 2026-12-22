@@ -54,6 +54,7 @@ def service_unit(component, layout=None):
         "backup_proxy",
         "r2_cred_issuer",
         "blob_proxy",
+        "evidence_gc",
     }:
         raise HostAgentDenied()
     python = layout.installation + "/bin/python"
@@ -63,6 +64,8 @@ def service_unit(component, layout=None):
         return _r2_cred_issuer_unit(layout, python, runner, config)
     if component == "blob_proxy":
         return _blob_proxy_unit(layout, python, runner, config)
+    if component == "evidence_gc":
+        return _evidence_gc_unit(layout, python)
     containment = (
         python
         + " -B -m app.modules.host_agent.infrastructure.supervisor --registry "
@@ -366,6 +369,60 @@ TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target
+"""
+
+
+def _evidence_gc_unit(layout, python):
+    command = (
+        python
+        + " -B -m app.modules.host_agent.infrastructure.evidence_gc --inventory "
+        + layout.backup_proxy_projection
+        + "/inventory.sqlite --cred-issuer-socket "
+        + layout.r2_cred_issuer_runtime
+        + "/r2-cred-issuer.sock --reservations-db "
+        + layout.blob_proxy_state
+        + "/blob-reservations.sqlite --policy-file "
+        + layout.blob_proxy_policy
+    )
+    return f"""[Unit]
+Description=EPM fenced R2 evidence orphan garbage collector
+Requires=epm-r2-cred-issuer.service
+After=network-online.target epm-r2-cred-issuer.service
+
+[Service]
+Type=oneshot
+User=epm-evidence-gc
+Group=epm-evidence-gc
+ExecStart={command}
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ProcSubset=pid
+ProtectProc=invisible
+ReadWritePaths={layout.blob_proxy_state}
+ReadOnlyPaths={layout.backup_proxy_projection} {layout.r2_cred_issuer_runtime} {layout.blob_proxy_policy} {layout.data}/workspace {layout.data}/control
+InaccessiblePaths={layout.data}/scratch {layout.stops} -/run/docker.sock {path_parent(layout.r2_cred_issuer_secret)} {path_parent(layout.tunnel_secret)} {layout.gateway_runtime} {layout.tunnel_runtime} {layout.proxy_runtime} -/run/credentials/epm-r2-cred-issuer.service -/run/credentials/epm-tunnel.service
+LimitNOFILE=512
+TasksMax=32
+MemoryMax=256M
+CPUQuota=50%
+TimeoutStartSec=300
 """
 
 

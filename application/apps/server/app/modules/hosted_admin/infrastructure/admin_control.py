@@ -45,7 +45,6 @@ from app.modules.hosted_admin.infrastructure.capacity_store import evaluate_admi
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
     FREE_V1_PLAN_CODE,
     FREE_V1_POLICY_VERSION,
-    FREE_V1_USABLE_BYTES,
 )
 from app.platform.hosted_contracts.authority import (
     AdminAuthority,
@@ -121,7 +120,7 @@ class SourceObservationReading:
 
     effective_enabled: bool
     usage_bytes: int
-    usable_bytes: int
+    usable_bytes: int | None
     source_revision: int
     observed_at: int
 
@@ -777,7 +776,7 @@ class AdminControlService:
         policy = (
             connection.execute(
                 text(
-                    "SELECT policy_id, plan_code, policy_version, usable_bytes "
+                    "SELECT policy_id, plan_code, policy_version, quota_mode, usable_bytes "
                     "FROM main.storage_policies WHERE policy_id = :id"
                 ),
                 {"id": payload.policy_id},
@@ -789,10 +788,11 @@ class AdminControlService:
             policy is None
             or policy["plan_code"] != FREE_V1_PLAN_CODE
             or policy["policy_version"] != FREE_V1_POLICY_VERSION
-            or policy["usable_bytes"] != FREE_V1_USABLE_BYTES
+            or policy["quota_mode"] != "unmetered_fair_use"
+            or policy["usable_bytes"] is not None
         ):
             raise AdminNotFoundError(
-                "policy_not_found", "Pinned Free v1 storage policy is required."
+                "policy_not_found", "Pinned Free unmetered storage policy is required."
             )
         release = (
             connection.execute(

@@ -32,18 +32,28 @@ from app.platform.hosted_contracts.values import (
     RequestHash,
 )
 
+QuotaMode = Literal["unmetered_fair_use", "unit_limited"]
+Positive = Annotated[int, Field(strict=True, ge=1)]
 
-class AdmittedFreePolicy(SemanticRequest):
+
+class AdmittedWorkspacePolicy(SemanticRequest):
     policy_id: CanonicalId
     policy_revision: Revision
-    usable_bytes: Literal[50_000_000] = 50_000_000
+    quota_mode: QuotaMode = "unmetered_fair_use"
+    usable_bytes: Positive | None = None
     admission_hash: RequestHash
+
+    @model_validator(mode="after")
+    def validate_quota_mode(self):
+        if self.quota_mode == "unmetered_fair_use" and self.usable_bytes is not None:
+            raise ValueError("unmetered_fair_use policy must have usable_bytes = None.")
+        return self
 
 
 class InitializeDisabled(SemanticRequest):
     action: Literal["initialize_disabled"] = "initialize_disabled"
     binding_id: CanonicalId
-    policy: AdmittedFreePolicy
+    policy: AdmittedWorkspacePolicy
     assignment_id: CanonicalId
 
 
@@ -51,7 +61,15 @@ class ApplyPolicy(SemanticRequest):
     action: Literal["apply_policy"] = "apply_policy"
     policy_id: CanonicalId
     policy_revision: Revision
+    quota_mode: QuotaMode = "unmetered_fair_use"
+    usable_bytes: Positive | None = None
     admission_hash: RequestHash
+
+    @model_validator(mode="after")
+    def validate_quota_mode(self):
+        if self.quota_mode == "unmetered_fair_use" and self.usable_bytes is not None:
+            raise ValueError("unmetered_fair_use policy must have usable_bytes = None.")
+        return self
 
 
 class Rebind(SemanticRequest):

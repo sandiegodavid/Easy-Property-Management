@@ -64,16 +64,16 @@ the source records the verified applied policy separately.
 | `policy_id` | `ID` | No | — | Immutable storage policy identity. PK. |
 | `plan_code` | `TEXT` | No | — | Plan to which this policy applies. (Pilot 0 CHECK = `free`). |
 | `policy_version` | `INTEGER` | No | — | Version of the plan policy. > 0. |
-| `usable_bytes` | `BYTES` | No | — | Advertised logical workspace allowance in bytes. > 0. |
+| `quota_mode` | `TEXT` | No | `'unmetered_fair_use'` | Quota enforcement mode. CHECK IN (`unmetered_fair_use`, `unit_limited`). |
+| `usable_bytes` | `BYTES` | Yes | — | Nullable logical workspace allowance in bytes (`> 0` when set). CHECK requires `usable_bytes IS NULL` for `unmetered_fair_use` and `unit_limited` (`STORAGE-001.4`). |
 | `backup_interval_seconds` | `COUNT` | No | — | Scheduled backup interval in seconds; not a recovery SLA. > 0. |
 | `retained_nightly_points` | `COUNT` | No | — | Number of nightly recovery points to retain. > 0. |
 | `keep_warm` | `BOOLEAN` | No | — | Whether the policy keeps the runtime running. |
 | `created_at` | `TIME` | No | — | Creation time. |
 
-UNIQUE `(plan_code, policy_version)`. H04 inserts Free v1: 50,000,000 bytes,
-86,400-second scheduling baseline, seven nightly points, keep_warm=1 for Pilot 0.
+UNIQUE `(plan_code, policy_version)`. `STORAGE-001.4` replaces the legacy `50,000,000`-byte cap with Free v1 (`quota_mode = 'unmetered_fair_use'`, `usable_bytes IS NULL`), 86,400-second scheduling baseline, seven nightly points, and `keep_warm = 1` for Pilot 0.
 Actual protection health uses completed-point age; the interval is not an SLA.
-No MB/MiB conversion ambiguity. No paid rows before H08; no arbitrary policy editor.
+No paid rows before H08; no arbitrary policy editor.
 
 ### `qualified_releases` — H02 release qualification
 

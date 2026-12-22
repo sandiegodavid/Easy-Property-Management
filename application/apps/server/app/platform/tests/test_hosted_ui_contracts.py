@@ -131,7 +131,7 @@ def test_settings_sections_fail_independently_without_hiding_support():
     assert view.usage.state == "ready" and view.protection.state == "failed"
     assert view.support_contact == "support@example.invalid"
     stale = validate_case(fixture("operator_settings_stale_over_allowance_retains_reads"))
-    assert stale.usage.data.used_bytes > stale.usage.data.usable_bytes
+    assert stale.usage.data.used_bytes > FREE_USABLE_BYTES
     assert stale.maintenance.state == "loading"
 
 

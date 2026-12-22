@@ -129,8 +129,8 @@ detail reads.
 | `workspace_id` | `ID` | No | — | Logical owning workspace; FK `(operator_id, workspace_id)` to `operators`. |
 | `access_epoch` | `REV` | No | — | Verified reporting source epoch. |
 | `effective_enabled` | `BOOLEAN` | Yes | — | Cached source `effective_access = enabled` state when known/stale. |
-| `usage_bytes` | `COUNT` | Yes | — | Cached logical usage bytes when known/stale. |
-| `usable_bytes` | `POSITIVE` | Yes | — | Cached logical allowance bytes when known/stale. |
+| `usage_bytes` | `COUNT` | Yes | — | Cached internal logical SQLite/local usage bytes when known/stale. |
+| `usable_bytes` | `POSITIVE` | Yes | — | Nullable cached logical allowance bytes (`NULL` under `unmetered_fair_use` in `STORAGE-001.4`). |
 | `source_revision` | `REV` | Yes | — | Source revision at observation capture when known/stale. |
 | `observed_at` | `TIME` | Yes | — | Timestamp of source capture when known/stale; `checked_at >= observed_at`. |
 | `checked_at` | `TIME` | No | — | Timestamp Admin last evaluated or recorded the observation. |

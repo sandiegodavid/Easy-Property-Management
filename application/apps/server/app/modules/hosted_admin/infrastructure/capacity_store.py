@@ -15,11 +15,115 @@ from app.modules.host_agent.application.capacity import (
     Resources,
     plan_reservation,
 )
+from app.modules.host_agent.application.dispatch import ResourceLimits, TreeLimits
 from app.modules.hosted_admin.application.errors import (
     AdminConflictError,
     AdminUnavailableError,
 )
 from app.modules.hosted_admin.application.pilot_contracts import AdmissionCommitment
+
+R2_SQLITE_V1_PROFILE_REF = "r2-sqlite-v1"
+R2_SQLITE_V1_PROFILE_REVISION = 1
+R2_SQLITE_V1_WORKSPACE_BYTES = 1024 * 1024 * 1024  # 1,024 MiB (1 GiB)
+R2_SQLITE_V1_WORKSPACE_INODES = 2_048
+R2_SQLITE_V1_CONTROL_BYTES = 64 * 1024 * 1024  # 64 MiB
+R2_SQLITE_V1_CONTROL_INODES = 768
+R2_SQLITE_V1_SCRATCH_BYTES = 1280 * 1024 * 1024  # 1,280 MiB (1.25 GiB)
+R2_SQLITE_V1_SCRATCH_INODES = 1_024
+R2_SQLITE_V1_TOTAL_BYTES = (
+    R2_SQLITE_V1_WORKSPACE_BYTES + R2_SQLITE_V1_CONTROL_BYTES + R2_SQLITE_V1_SCRATCH_BYTES
+)
+R2_SQLITE_V1_TOTAL_INODES = (
+    R2_SQLITE_V1_WORKSPACE_INODES + R2_SQLITE_V1_CONTROL_INODES + R2_SQLITE_V1_SCRATCH_INODES
+)
+
+
+def r2_sqlite_v1_tree_limits() -> ResourceLimits:
+    """Flat ext4 prjquota ceilings for STORAGE-001 (1 GiB workspace / 64 MiB control / 1.25 GiB scratch)."""
+    return ResourceLimits(
+        workspace=TreeLimits(
+            byte_ceiling=R2_SQLITE_V1_WORKSPACE_BYTES,
+            inode_ceiling=R2_SQLITE_V1_WORKSPACE_INODES,
+        ),
+        control=TreeLimits(
+            byte_ceiling=R2_SQLITE_V1_CONTROL_BYTES,
+            inode_ceiling=R2_SQLITE_V1_CONTROL_INODES,
+        ),
+        scratch=TreeLimits(
+            byte_ceiling=R2_SQLITE_V1_SCRATCH_BYTES,
+            inode_ceiling=R2_SQLITE_V1_SCRATCH_INODES,
+        ),
+    )
+
+
+def r2_sqlite_v1_operator_budget(
+    *,
+    memory_bytes: int = 256 * 1024 * 1024,
+    cpu_millicores: int = 500,
+    pids: int = 128,
+) -> OperatorBudget:
+    """Build the flat r2-sqlite-v1 OperatorBudget using exact STORAGE-001 prjquota ceilings."""
+    return OperatorBudget(
+        trees=r2_sqlite_v1_tree_limits(),
+        memory_bytes=memory_bytes,
+        cpu_millicores=cpu_millicores,
+        pids=pids,
+        shared_memory_bytes=32 * 1024 * 1024,
+        log_bytes=10 * 1024 * 1024,
+        log_files=3,
+        boot_metadata_bytes=4 * 1024 * 1024,
+        boot_metadata_inodes=256,
+    )
+
+
+def bootstrap_r2_sqlite_v1_capacity_profile(
+    connection: Connection,
+    *,
+    profile: CandidateCapacityProfile,
+    created_at: int,
+    budget: OperatorBudget | None = None,
+) -> tuple[OperatorBudget, bool]:
+    """Idempotently register the immutable r2-sqlite-v1 capacity profile in admin.sqlite."""
+    if (
+        profile.reference != R2_SQLITE_V1_PROFILE_REF
+        or profile.revision != R2_SQLITE_V1_PROFILE_REVISION
+    ):
+        raise AdminConflictError(
+            "invalid_capacity_profile",
+            "Expected immutable r2-sqlite-v1 revision 1 capacity profile.",
+        )
+    resolved_budget = budget or r2_sqlite_v1_operator_budget()
+    if resolved_budget.trees != r2_sqlite_v1_tree_limits():
+        raise AdminConflictError(
+            "invalid_capacity_profile",
+            "r2-sqlite-v1 budget must match exact flat 1 GiB / 64 MiB / 1.25 GiB tree ceilings.",
+        )
+    existing = (
+        connection.execute(
+            text(
+                "SELECT measurement_sha256, source_sha256, runtime_policy_sha256, "
+                "free_budget_json FROM main.capacity_profiles "
+                "WHERE profile_ref = :ref AND profile_revision = :rev"
+            ),
+            {"ref": profile.reference, "rev": profile.revision},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if existing is not None:
+        if (
+            existing["measurement_sha256"] != profile.measurement_sha256
+            or existing["source_sha256"] != profile.source_sha256
+            or existing["runtime_policy_sha256"] != profile.runtime_policy_sha256
+            or existing["free_budget_json"] != resolved_budget.model_dump_json()
+        ):
+            raise AdminConflictError(
+                "capacity_profile_drift",
+                "Existing immutable r2-sqlite-v1 capacity profile differs from expected values.",
+            )
+        return resolved_budget, False
+    register_capacity_profile(connection, profile, resolved_budget, created_at=created_at)
+    return resolved_budget, True
 
 
 @dataclass(frozen=True)

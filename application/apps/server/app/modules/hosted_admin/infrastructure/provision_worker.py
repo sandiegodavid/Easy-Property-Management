@@ -353,7 +353,6 @@ class Worker:
 
     def _validated(self, db, row, result, now):
         from app.modules.host_agent.application.assignment_contracts import Assignment
-        from app.modules.hosted_admin.infrastructure.policy_bootstrap import FREE_V1_USABLE_BYTES
 
         proof = result.protection
         scope = self.host.deployment
@@ -377,7 +376,6 @@ class Worker:
             or proof.profile != scope.profile
             or proof.assignment != assignment.digest
             or proof.reference != result.evidence_ref
-            or proof.usage > FREE_V1_USABLE_BYTES
             or not now - LEASE_MS <= proof.verified <= now
             or max(proof.captured, proof.control_captured) > proof.verified
         ):

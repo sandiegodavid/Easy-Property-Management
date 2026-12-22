@@ -16,7 +16,7 @@ from app.modules.hosted_admin.infrastructure.synthetic_seed import (
     seed_synthetic_workspace,
     SEED_BUNDLE_PREFIX,
 )
-from app.modules.hosted_access.infrastructure.source_lifecycle import FREE_V1_USABLE_BYTES
+from app.modules.hosted_access.infrastructure.source_lifecycle import UNMETERED_QUOTA_MODE
 from app.modules.hosted_access.infrastructure.usage_accounting import (
     UsageAccountingStore,
     measure_logical_usage,
@@ -68,10 +68,11 @@ def _access(db, assignment):
         AND operator_id=:operator_id AND workspace_id=:workspace_id AND issuer=:issuer
         AND binding_id=:binding AND policy_revision=1 AND resource_generation=1
         AND email_key=:email_key AND subject IS NULL AND effective_access='disabled'
-        AND access_epoch=:access_epoch AND effective_policy_id=:policy_id AND usable_bytes=:limit"""),
+        AND access_epoch=:access_epoch AND effective_policy_id=:policy_id
+        AND quota_mode=:quota_mode AND usable_bytes IS NULL"""),
         assignment.model_dump()
         | dict(
-            limit=FREE_V1_USABLE_BYTES,
+            quota_mode=UNMETERED_QUOTA_MODE,
             binding=initial_binding_id(assignment.operator_id),
         ),
     ):
@@ -153,6 +154,4 @@ class AssignmentWorkspace:
             or usage.used_bytes != measured.committed_db_bytes + measured.retained_file_bytes
         ):
             raise ValueError("Workspace usage disagrees with source")
-        if usage.used_bytes > FREE_V1_USABLE_BYTES:
-            raise ValueError("Workspace exceeds allowance")
         return usage

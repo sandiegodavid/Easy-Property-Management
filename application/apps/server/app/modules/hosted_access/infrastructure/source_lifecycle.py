@@ -43,7 +43,8 @@ RECEIPT_KINDS = {
     "drain": "drain",
     "verify_restore_binding": "restore_binding",
 }
-FREE_V1_USABLE_BYTES = 50_000_000
+UNMETERED_QUOTA_MODE = "unmetered_fair_use"
+UNMETERED_USABLE_BYTES = None
 
 
 class LifecycleAuthorization(TypedDict, total=False):
@@ -263,7 +264,8 @@ class SourceLifecycle:
                 or binding.deployment_id != intent.deployment_id
                 or binding.scope != intent.scope
                 or binding.binding_id != payload.binding_id
-                or payload.policy.usable_bytes != FREE_V1_USABLE_BYTES
+                or payload.policy.quota_mode != UNMETERED_QUOTA_MODE
+                or payload.policy.usable_bytes is not None
                 or not isinstance(resolved_email, str)
                 or not 1 <= len(resolved_email) <= 254
                 or not resolved_email.startswith(binding.issuer + ":")
@@ -275,13 +277,13 @@ class SourceLifecycle:
                     id, deployment_id, operator_id, workspace_id, binding_id,
                     resource_generation, issuer, subject, email_key, effective_access,
                     access_epoch, session_generation, not_before, effective_policy_id,
-                    usable_bytes, policy_revision, maintenance_operation_id,
+                    quota_mode, usable_bytes, policy_revision, maintenance_operation_id,
                     restore_generation, revision
                 ) VALUES (
                     1, :deployment_id, :operator_id, :workspace_id, :binding_id,
                     :resource_generation, :issuer, NULL, :email_key, 'disabled',
                     :access_epoch, 1, :now, :policy_id,
-                    :usable_bytes, :policy_revision, NULL,
+                    :quota_mode, :usable_bytes, :policy_revision, NULL,
                     1, 1
                 )
             """),
@@ -296,6 +298,7 @@ class SourceLifecycle:
                     "access_epoch": intent.access_epoch,
                     "now": now,
                     "policy_id": payload.policy.policy_id,
+                    "quota_mode": payload.policy.quota_mode,
                     "usable_bytes": payload.policy.usable_bytes,
                     "policy_revision": payload.policy.policy_revision,
                 },
@@ -397,7 +400,8 @@ class SourceLifecycle:
             return {
                 "effective_policy_id": change.policy_id,
                 "policy_revision": change.policy_revision,
-                "usable_bytes": FREE_V1_USABLE_BYTES,
+                "quota_mode": change.quota_mode,
+                "usable_bytes": change.usable_bytes,
             }
         if kind == "disable":
             return self._fence(meta, now, epoch) | {"effective_access": "disabled"}

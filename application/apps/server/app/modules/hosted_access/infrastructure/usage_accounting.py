@@ -28,7 +28,7 @@ class LogicalUsageMeasurement:
 
 @dataclass(frozen=True)
 class UsageSnapshot:
-    usable_bytes: int
+    usable_bytes: int | None
     committed_db_bytes: int
     retained_file_bytes: int
     reserved_bytes: int
@@ -36,13 +36,16 @@ class UsageSnapshot:
     business_revision: str
     measurement_version: str
     revision: int
+    quota_mode: str = "unmetered_fair_use"
 
     @property
     def used_bytes(self) -> int:
         return self.committed_db_bytes + self.retained_file_bytes
 
     @property
-    def remaining_bytes(self) -> int:
+    def remaining_bytes(self) -> int | None:
+        if self.usable_bytes is None:
+            return None
         return max(0, self.usable_bytes - self.used_bytes - self.reserved_bytes)
 
 
@@ -117,7 +120,9 @@ class UsageAccountingStore:
     def read_usage(self) -> UsageSnapshot | None:
         with self.access_engine.connect() as connection:
             meta = (
-                connection.execute(text("SELECT usable_bytes FROM main.access_meta WHERE id = 1"))
+                connection.execute(
+                    text("SELECT quota_mode, usable_bytes FROM main.access_meta WHERE id = 1")
+                )
                 .mappings()
                 .one_or_none()
             )
@@ -139,6 +144,7 @@ class UsageAccountingStore:
             )
             return UsageSnapshot(
                 usable_bytes=meta["usable_bytes"],
+                quota_mode=meta["quota_mode"],
                 committed_db_bytes=state["committed_db_bytes"],
                 retained_file_bytes=state["retained_file_bytes"],
                 reserved_bytes=reserved,
@@ -155,7 +161,9 @@ class UsageAccountingStore:
             rev_label = business_revision or measured.business_revision
             now = self.clock()
             meta = (
-                connection.execute(text("SELECT usable_bytes FROM main.access_meta WHERE id = 1"))
+                connection.execute(
+                    text("SELECT quota_mode, usable_bytes FROM main.access_meta WHERE id = 1")
+                )
                 .mappings()
                 .one_or_none()
             )
@@ -217,6 +225,7 @@ class UsageAccountingStore:
             )
             return UsageSnapshot(
                 usable_bytes=meta["usable_bytes"],
+                quota_mode=meta["quota_mode"],
                 committed_db_bytes=measured.committed_db_bytes,
                 retained_file_bytes=measured.retained_file_bytes,
                 reserved_bytes=reserved,
@@ -258,7 +267,10 @@ class UsageAccountingStore:
 
             meta = (
                 connection.execute(
-                    text("SELECT usable_bytes, access_epoch FROM main.access_meta WHERE id = 1")
+                    text(
+                        "SELECT quota_mode, usable_bytes, access_epoch "
+                        "FROM main.access_meta WHERE id = 1"
+                    )
                 )
                 .mappings()
                 .one_or_none()
@@ -293,10 +305,14 @@ class UsageAccountingStore:
                     )
                 ).scalar_one()
             )
-            if used + active_reserved + reserved_bytes > meta["usable_bytes"]:
+            if (
+                meta["quota_mode"] != "unmetered_fair_use"
+                and meta["usable_bytes"] is not None
+                and used + active_reserved + reserved_bytes > meta["usable_bytes"]
+            ):
                 raise HostedAccessError(
                     "hosted_storage_quota_exceeded",
-                    "Free pilot storage limit (50 MB) would be exceeded. "
+                    "Workspace storage limit would be exceeded. "
                     "Keep your input and contact the administrator.",
                     507,
                 )
@@ -341,7 +357,9 @@ class UsageAccountingStore:
             rev_label = result_revision or measured.business_revision
             now = self.clock()
             meta = (
-                connection.execute(text("SELECT usable_bytes FROM main.access_meta WHERE id = 1"))
+                connection.execute(
+                    text("SELECT quota_mode, usable_bytes FROM main.access_meta WHERE id = 1")
+                )
                 .mappings()
                 .one()
             )
@@ -389,6 +407,7 @@ class UsageAccountingStore:
             )
             return UsageSnapshot(
                 usable_bytes=meta["usable_bytes"],
+                quota_mode=meta["quota_mode"],
                 committed_db_bytes=measured.committed_db_bytes,
                 retained_file_bytes=measured.retained_file_bytes,
                 reserved_bytes=reserved,
@@ -427,7 +446,9 @@ class UsageAccountingStore:
             measured = measure_logical_usage(self.business_engine)
             now = self.clock()
             meta = (
-                connection.execute(text("SELECT usable_bytes FROM main.access_meta WHERE id = 1"))
+                connection.execute(
+                    text("SELECT quota_mode, usable_bytes FROM main.access_meta WHERE id = 1")
+                )
                 .mappings()
                 .one()
             )
@@ -475,6 +496,7 @@ class UsageAccountingStore:
             return (
                 UsageSnapshot(
                     usable_bytes=meta["usable_bytes"],
+                    quota_mode=meta["quota_mode"],
                     committed_db_bytes=measured.committed_db_bytes,
                     retained_file_bytes=measured.retained_file_bytes,
                     reserved_bytes=reserved,

@@ -35,7 +35,7 @@ class SourceInspection(Contract):
     binding: IdentityBinding
     effective_enabled: bool
     usage_bytes: Count
-    usable_bytes: Count
+    usable_bytes: Count | None = None
     source_revision: Revision
     observed_at: EpochMillis
 

@@ -117,7 +117,8 @@ class Gate(Contract):
 
 class FreeUsage(Contract):
     plan: Literal["free"] = "free"
-    usable_bytes: Literal[50_000_000] = 50_000_000
+    quota_mode: Literal["unmetered_fair_use", "unit_limited"] = "unmetered_fair_use"
+    usable_bytes: Count | None = None
     used_bytes: Count
 
 

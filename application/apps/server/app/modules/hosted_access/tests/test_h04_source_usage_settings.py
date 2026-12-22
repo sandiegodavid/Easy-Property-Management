@@ -21,14 +21,13 @@ from app.modules.hosted_access.api.operator_settings import (
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
 from app.modules.hosted_access.application.managed_provider import ProviderDenied
 from app.modules.hosted_access.application.source_contracts import (
-    AdmittedFreePolicy,
+    AdmittedWorkspacePolicy,
     ApplyPolicy,
     InitializeDisabled,
     SourceCommand,
 )
-from app.modules.hosted_access.domain.models import HostedAccessError
 from app.modules.hosted_access.infrastructure.source_lifecycle import (
-    FREE_V1_USABLE_BYTES,
+    UNMETERED_QUOTA_MODE,
     SourceLifecycle,
 )
 from app.modules.hosted_access.infrastructure.source_sessions import SessionExpired
@@ -152,10 +151,11 @@ def stores(tmp_path):
 def _init_command(*, key: str = "init-1", policy_id: str = POLICY_V1_ID) -> SourceCommand:
     payload = InitializeDisabled(
         binding_id=BINDING_ID,
-        policy=AdmittedFreePolicy(
+        policy=AdmittedWorkspacePolicy(
             policy_id=policy_id,
             policy_revision=1,
-            usable_bytes=FREE_V1_USABLE_BYTES,
+            quota_mode=UNMETERED_QUOTA_MODE,
+            usable_bytes=None,
             admission_hash=HASH_A,
         ),
         assignment_id=ASSIGNMENT_ID,
@@ -260,7 +260,7 @@ def test_initialize_binding_and_apply_policy_fencing_and_idempotency(stores):
         )
         assert row["effective_policy_id"] == POLICY_V2_ID
         assert row["policy_revision"] == POLICY_REV_2
-        assert row["usable_bytes"] == FREE_V1_USABLE_BYTES
+        assert row["usable_bytes"] is None
 
 
 def test_logical_usage_deduplication_reservations_507_and_reconciliation(stores):
@@ -292,9 +292,10 @@ def test_logical_usage_deduplication_reservations_507_and_reconciliation(stores)
 
     snap = usage.refresh_usage_state()
     assert snap.retained_file_bytes == EXPECTED_DEDUP_FILE_BYTES
-    assert snap.usable_bytes == FREE_V1_USABLE_BYTES
+    assert snap.usable_bytes is None
+    assert snap.remaining_bytes is None
 
-    # Reserve within 50 MB succeeds and replays idempotently; changed hash conflicts.
+    # Reserve succeeds and replays idempotently; changed hash conflicts; >50 MB is unmetered.
     op1 = str(uuid4())
     res1 = usage.reserve(op1, HASH_A, reserved_bytes=40_000_000, purpose="upload", source_epoch=1)
     assert (
@@ -304,25 +305,19 @@ def test_logical_usage_deduplication_reservations_507_and_reconciliation(stores)
     with pytest.raises(SemanticConflict):
         usage.reserve(op1, HASH_B, reserved_bytes=40_000_000, purpose="upload", source_epoch=1)
 
-    # Second concurrent reservation exceeding 50,000,000 bytes fails with HTTP 507.
-    with pytest.raises(HostedAccessError) as exc:
-        usage.reserve(
-            str(uuid4()), HASH_B, reserved_bytes=15_000_000, purpose="upload", source_epoch=1
-        )
-    assert exc.value.status == HTTP_INSUFFICIENT_STORAGE
-    assert exc.value.code == "hosted_storage_quota_exceeded"
+    # Under unmetered_fair_use, reservations above 50 MB succeed without 507 quota blocks.
+    res_over = usage.reserve(
+        str(uuid4()), HASH_B, reserved_bytes=15_000_000, purpose="upload", source_epoch=1
+    )
+    assert res_over.state == "held"
+    usage.release(res_over.reservation_id)
 
-    # Release frees headroom; unknown retains headroom until reconciled.
+    # Release frees reserved bytes; unknown retains reserved bytes until reconciled.
     usage.release(res1.reservation_id)
     res2 = usage.reserve(
         str(uuid4()), HASH_B, reserved_bytes=45_000_000, purpose="upload", source_epoch=1
     )
     usage.mark_unknown(res2.reservation_id)
-    with pytest.raises(HostedAccessError) as exc2:
-        usage.reserve(
-            str(uuid4()), HASH_A, reserved_bytes=10_000_000, purpose="upload", source_epoch=1
-        )
-    assert exc2.value.status == HTTP_INSUFFICIENT_STORAGE
 
     reconciled_snap, count = usage.reconcile_unknown()
     assert count == 1
@@ -390,8 +385,9 @@ def test_operator_settings_endpoint_auth_usage_and_honest_protection(stores):
     assert body["delivery_owner"] == "H04"
     assert body["usage"]["state"] == "ready"
     assert body["usage"]["data"]["plan"] == "free"
-    assert body["usage"]["data"]["usable_bytes"] == FREE_V1_USABLE_BYTES
-    assert body["usageBreakdown"]["remainingBytes"] <= FREE_V1_USABLE_BYTES
+    assert body["usage"]["data"]["quota_mode"] == UNMETERED_QUOTA_MODE
+    assert body["usage"]["data"]["usable_bytes"] is None
+    assert body["usageBreakdown"]["remainingBytes"] is None
     assert body["protection"]["state"] == "unavailable"
     assert body["protection"]["data"] is None
     assert body["support_contact"] == "support@epmdemo.xyz"

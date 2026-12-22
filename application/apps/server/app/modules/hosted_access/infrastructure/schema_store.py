@@ -3,12 +3,21 @@
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from sqlalchemy import Connection
 
-from app.modules.hosted_access.application.source_contracts import AdmittedFreePolicy
+from app.modules.hosted_access.application.source_contracts import (
+    AdmittedWorkspacePolicy,
+    Positive,
+    QuotaMode,
+)
 from app.platform.hosted_contracts.semantic import SemanticRequest
-from app.platform.hosted_contracts.values import CanonicalId, EpochMillis, Reference, Revision
+from app.platform.hosted_contracts.values import (
+    CanonicalId,
+    EpochMillis,
+    Reference,
+    Revision,
+)
 from app.platform.hosted_metadata import bind_metadata
 from app.platform.schema_resources import HostedStore
 
@@ -28,11 +37,18 @@ class DisabledAccessMetadata(SemanticRequest):
     session_generation: Revision
     not_before: EpochMillis
     effective_policy_id: CanonicalId
-    usable_bytes: Literal[50_000_000] = 50_000_000
+    quota_mode: QuotaMode = "unmetered_fair_use"
+    usable_bytes: Positive | None = None
     policy_revision: Revision
     maintenance_operation_id: None = None
     restore_generation: Revision
     revision: Revision
+
+    @model_validator(mode="after")
+    def validate_quota_mode(self):
+        if self.quota_mode == "unmetered_fair_use" and self.usable_bytes is not None:
+            raise ValueError("unmetered_fair_use metadata must have usable_bytes = None.")
+        return self
 
 
 class DisabledAccessBinding(SemanticRequest):
@@ -53,7 +69,7 @@ class DisabledAccessBinding(SemanticRequest):
     access_epoch: Revision
     session_generation: Revision
     not_before: EpochMillis
-    policy: AdmittedFreePolicy
+    policy: AdmittedWorkspacePolicy
     restore_generation: Revision
     revision: Revision
 
@@ -62,6 +78,7 @@ class DisabledAccessBinding(SemanticRequest):
         return DisabledAccessMetadata(
             **fields,
             effective_policy_id=self.policy.policy_id,
+            quota_mode=self.policy.quota_mode,
             usable_bytes=self.policy.usable_bytes,
             policy_revision=self.policy.policy_revision,
         )
