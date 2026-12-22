@@ -72,6 +72,7 @@ from app.modules.hosted_admin.infrastructure.provision_channel import Channel, h
 from app.modules.hosted_admin.infrastructure.provision_service import open_worker, supervise
 from app.modules.hosted_admin.infrastructure.provision_worker import ASSIGNMENTS, Host, Retryable
 from app.modules.workspace.infrastructure.hosted_recovery import manifest_ref_for_point
+from app.platform.config import application_root
 from app.platform.hosted_schema import initialize_store
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
@@ -364,7 +365,32 @@ def _ensure_canary_commitment(
         )
 
 
+def _verify_schema_tree_alignment(configured_app_dir: Path) -> None:
+    """Fail fast if configured schema-lib migrations diverge from the venv application_root."""
+    runtime_root = application_root().resolve()
+    configured_root = configured_app_dir.resolve()
+    if runtime_root == configured_root:
+        return
+    for rel in (
+        "database/hosted_ddl.py",
+        "database/sqlite-migrations/versions/0001_initial_schema.py",
+    ):
+        cfg_file = configured_root / rel
+        rt_file = runtime_root / rel
+        if not cfg_file.is_file() or not rt_file.is_file():
+            continue
+        if (
+            hashlib.sha256(cfg_file.read_bytes()).digest()
+            != hashlib.sha256(rt_file.read_bytes()).digest()
+        ):
+            raise ValueError(
+                f"Schema tree mismatch between {configured_root / rel} and {runtime_root / rel}. "
+                "Sync the onboarding venv database/ directory before bootstrapping."
+            )
+
+
 def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> int:
+    _verify_schema_tree_alignment(config.application_dir)
     config.auth_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     priv_path = config.auth_dir / "sender-private"
     pub_path = config.auth_dir / "sender-public"

@@ -86,9 +86,23 @@ class AssignmentWorkspace:
         self.key = key
         self.clock = clock
 
+    def _initialize_fresh_workspace(
+        self, service: WorkspaceService, assignment, pending: Path
+    ) -> None:
+        try:
+            service.initialize(in_place=True, assigned_id=UUID(assignment.workspace_id))
+        except Exception:
+            if (
+                not any(self.paths.workspace_root.iterdir())
+                and not (self.paths.control_root / "access.sqlite").exists()
+            ):
+                pending.unlink(missing_ok=True)
+            raise
+
     def prepare(self, assignment, *, create):
         paths = self.paths
         marker = paths.control_root / "initialized.sha256"
+        pending = paths.control_root / "initializing"
         fresh = not marker.exists()
         if fresh:
             if not create or any(
@@ -96,17 +110,18 @@ class AssignmentWorkspace:
                 for root in (paths.workspace_root, paths.control_root, paths.scratch_root)
             ):
                 raise ValueError("Incomplete workspace requires inspection")
-            (paths.control_root / "initializing").touch(exist_ok=False)
+            pending.touch(exist_ok=False)
         elif marker.read_text() != assignment.digest:
             raise ValueError("Mismatched initialization receipt")
         service = WorkspaceService(
             LocalConfig(
                 config_path=paths.control_root / "workspace.json",
                 workspace_path=paths.workspace_root,
-            )
+            ),
+            application_directory=self.application,
         )
         if fresh:
-            service.initialize(in_place=True, assigned_id=UUID(assignment.workspace_id))
+            self._initialize_fresh_workspace(service, assignment, pending)
         if service.open(integrity_check=True).workspace_id != assignment.workspace_id:
             raise ValueError("Unexpected workspace")
         with ExitStack() as stack:
