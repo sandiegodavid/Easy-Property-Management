@@ -103,8 +103,8 @@ from app.modules.hosted_admin.infrastructure.capacity_store import (
     register_capacity_profile,
 )
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
-    FREE_V1_USABLE_BYTES,
-    bootstrap_free_v1_policy,
+    PILOT_V1_USABLE_BYTES,
+    bootstrap_pilot_v1_policy,
 )
 from app.modules.hosted_admin.infrastructure.provisioning_admission import AdminEffectAdmission
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
@@ -184,7 +184,7 @@ def _load_h04_9_sizing(sizing_path: Path) -> tuple[dict, str]:
     return doc, sha256(raw).hexdigest()
 
 
-FREE_LOGICAL_BYTES = FREE_V1_USABLE_BYTES
+FREE_LOGICAL_BYTES = PILOT_V1_USABLE_BYTES
 
 
 MIB = 1024 * 1024
@@ -237,7 +237,7 @@ def _seed_admin_db(engine, application_directory: Path, sizing: dict, now_ms: in
             ),
             application_directory=application_directory,
         )
-        policy, _ = bootstrap_free_v1_policy(
+        policy, _ = bootstrap_pilot_v1_policy(
             connection, created_at=now_ms, application_directory=application_directory
         )
         connection.execute(

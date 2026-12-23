@@ -82,10 +82,9 @@ the source records the verified applied policy separately. Prices stay outside e
 
 UNIQUE `(plan_code, policy_version)`. Immutable (append-only; updates, deletes, and
 `INSERT OR REPLACE` are rejected by triggers). `SUB-001` generalizes `storage_policies`
-to `workspace_policies`, removes `unit_limited` as a storage mode, seeds unlimited Pilot v1
-(`plan_code = 'pilot'`, `max_units IS NULL`, `is_test_only = 0`) and test-only commercial
-definitions (`is_test_only = 1`), and binds legacy `free` v1 assignments to Pilot v1 only
-through an explicit verified transition.
+to `workspace_policies`, removes `unit_limited` as a storage mode, and seeds unlimited
+Pilot v1 (`plan_code = 'pilot'`, `max_units IS NULL`, `is_test_only = 0`) and test-only
+commercial definitions (`is_test_only = 1`).
 
 ### `workspace_subscriptions` — SUB-001 desired and effective assignments
 

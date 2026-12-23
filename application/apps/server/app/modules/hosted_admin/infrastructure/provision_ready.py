@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from app.modules.hosted_admin.application.pilot_contracts import AdminResult
 from app.modules.hosted_admin.infrastructure.admin_control import INVITATION_TTL_MS
-from app.modules.hosted_admin.infrastructure.policy_bootstrap import FREE_V1_USABLE_BYTES
+from app.modules.hosted_admin.infrastructure.policy_bootstrap import PILOT_V1_USABLE_BYTES
 
 
 def sealed_generation(key, params):
@@ -78,7 +78,7 @@ def finalize(db, row, receipt, key, now):
         origin=f"https://{row.workspace_slug}.{receipt.effect.deployment.domain}",
         deployment=row.deployment_id,
         usage=proof.usage,
-        limit=FREE_V1_USABLE_BYTES,
+        limit=PILOT_V1_USABLE_BYTES,
         point=proof.operator_point,
         captured=proof.captured,
         verified=proof.verified,

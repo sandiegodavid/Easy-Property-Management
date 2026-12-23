@@ -19,7 +19,7 @@ from app.modules.host_agent.application.dispatch import (
     ResourcePlan,
 )
 from app.modules.hosted_admin.application.pilot_contracts import AdminResult
-from app.modules.hosted_admin.infrastructure.policy_bootstrap import FREE_V1_USABLE_BYTES
+from app.modules.hosted_admin.infrastructure.policy_bootstrap import PILOT_V1_USABLE_BYTES
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.sqlite_engine import immediate_transaction
 
@@ -51,13 +51,13 @@ class ProvisioningIntent:
     access_epoch: int
     deployment_id: str
     plan: ResourcePlan
-    plan_code: str = "pilot"
-    policy_version: int = 1
-    max_units: int | None = None
-    storage_mode: str = "unmetered_fair_use"
-    subscription_lifecycle: str = "active"
-    subscription_effective_at: int = 1
-    subscription_expires_at: int | None = None
+    plan_code: str
+    policy_version: int
+    max_units: int | None
+    storage_mode: str
+    subscription_lifecycle: str
+    subscription_effective_at: int
+    subscription_expires_at: int | None
 
 
 _MANUAL_ONLY = (
@@ -154,8 +154,8 @@ class AdminEffectAdmission:
                         "  o.issuer, o.desired_policy_id, o.desired_access, "
                         "  o.access_epoch AS operator_access_epoch, o.setup_state, o.created_at, "
                         "  wp.plan_code, wp.policy_version, wp.max_units, wp.storage_mode, "
-                        "  COALESCE(ws.desired_lifecycle, 'active') AS subscription_lifecycle, "
-                        "  COALESCE(ws.desired_effective_at, o.created_at) AS subscription_effective_at, "
+                        "  ws.desired_lifecycle AS subscription_lifecycle, "
+                        "  ws.desired_effective_at AS subscription_effective_at, "
                         "  ws.desired_expires_at AS subscription_expires_at, "
                         "  cd.component_deployment_id, cd.desired_release_id, "
                         "  r.artifact_digest, r.state AS release_state, r.component AS rel_comp, "
@@ -163,7 +163,8 @@ class AdminEffectAdmission:
                         "FROM main.operations op "
                         "JOIN main.operators o ON o.operator_id = op.operator_id "
                         "JOIN main.workspace_policies wp ON wp.policy_id = o.desired_policy_id "
-                        "LEFT JOIN main.workspace_subscriptions ws ON ws.operator_id = o.operator_id "
+                        "JOIN main.workspace_subscriptions ws "
+                        "  ON ws.operator_id = o.operator_id AND ws.workspace_id = o.workspace_id "
                         "JOIN main.component_deployments cd "
                         "  ON cd.component_deployment_id = op.component_deployment_id "
                         "JOIN main.qualified_releases r ON r.release_id = cd.desired_release_id "
@@ -431,7 +432,7 @@ class AdminEffectAdmission:
                 "ws": row["workspace_id"],
                 "epoch": row["access_epoch"],
                 "usage": observed_usage_bytes,
-                "usable": FREE_V1_USABLE_BYTES,
+                "usable": PILOT_V1_USABLE_BYTES,
                 "obs_at": observed_at,
                 "checked_at": max(now, observed_at),
                 "rev": 1 if existing_obs is None else int(existing_obs) + 1,

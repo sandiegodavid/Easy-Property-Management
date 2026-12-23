@@ -42,8 +42,8 @@ from app.modules.hosted_admin.infrastructure.capacity_store import (
     register_capacity_profile,
 )
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
-    FREE_V1_USABLE_BYTES,
-    bootstrap_free_v1_policy,
+    PILOT_V1_USABLE_BYTES,
+    bootstrap_pilot_v1_policy,
 )
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
 from app.modules.hosted_admin.tests.test_admin_control import (
@@ -85,7 +85,7 @@ def _seed_admin_control(service, tick, domain="epmdemo.xyz") -> tuple[AdminContr
             ),
             application_directory=APPLICATION,
         )
-        policy, _ = bootstrap_free_v1_policy(
+        policy, _ = bootstrap_pilot_v1_policy(
             connection, created_at=100, application_directory=APPLICATION
         )
         connection.execute(
@@ -129,7 +129,7 @@ def _seed_admin_control(service, tick, domain="epmdemo.xyz") -> tuple[AdminContr
         source_inspector=lambda _op, _ws, _ep: SourceObservationReading(
             effective_enabled=False,
             usage_bytes=EXPECTED_USAGE_BYTES,
-            usable_bytes=FREE_V1_USABLE_BYTES,
+            usable_bytes=PILOT_V1_USABLE_BYTES,
             source_revision=2,
             observed_at=tick[0] - 100,
         ),
@@ -190,7 +190,7 @@ def test_admin_lite_http_create_list_detail_and_refresh(composition):
     assert boot_data["provisioning"]["automationMode"] == "disabled"
     assert boot_data["provisioning"]["environment"] == "hosted"
     assert boot_data["deploymentId"] == DEPLOYMENT_ID
-    assert boot_data["freePolicy"]["usable_bytes"] == FREE_V1_USABLE_BYTES
+    assert boot_data["freePolicy"]["usable_bytes"] == PILOT_V1_USABLE_BYTES
     assert len(boot_data["qualifiedOperatorReleases"]) == 1
 
     operator_id = str(uuid4())

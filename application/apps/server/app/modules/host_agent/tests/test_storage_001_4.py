@@ -95,8 +95,8 @@ from app.modules.hosted_admin.infrastructure.capacity_store import (
     bootstrap_r2_sqlite_v1_capacity_profile,
 )
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
-    FREE_UNMETERED_QUOTA_MODE,
-    bootstrap_free_unmetered_policy,
+    UNMETERED_STORAGE_MODE,
+    bootstrap_pilot_v1_policy,
 )
 from app.modules.hosted_admin.api.router import (
     DEFAULT_STORAGE_BUDGET_BADGE_PATH,
@@ -489,7 +489,7 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
             ),
             {"dep": dep_id},
         )
-        pol, _ = bootstrap_free_unmetered_policy(
+        pol, _ = bootstrap_pilot_v1_policy(
             conn, created_at=1000, application_directory=application_root()
         )
         conn.execute(
@@ -899,11 +899,11 @@ def test_policy_null_limit_across_both_modes_and_above_50mb_workspace(tmp_path):
             ),
             {"dep": dep_id},
         )
-        policy, inserted = bootstrap_free_unmetered_policy(
+        policy, inserted = bootstrap_pilot_v1_policy(
             conn, created_at=1000, application_directory=application_root()
         )
         assert inserted is True
-        assert policy.storage_mode == FREE_UNMETERED_QUOTA_MODE
+        assert policy.storage_mode == UNMETERED_STORAGE_MODE
         assert policy.usable_bytes is None
     with pytest.raises(IntegrityError):
         with immediate_transaction(admin_eng) as conn:

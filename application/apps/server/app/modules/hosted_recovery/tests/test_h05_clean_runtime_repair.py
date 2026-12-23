@@ -25,7 +25,7 @@ from app.modules.hosted_admin.api.router import build_admin_lite_router
 from app.modules.hosted_admin.application.errors import AdminConflictError
 from app.modules.hosted_admin.application.pilot_contracts import AdminCommand, RepairRuntime
 from app.modules.hosted_admin.infrastructure.admin_control import AdminControlService
-from app.modules.hosted_admin.infrastructure.policy_bootstrap import bootstrap_free_v1_policy
+from app.modules.hosted_admin.infrastructure.policy_bootstrap import bootstrap_pilot_v1_policy
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
 from app.modules.hosted_recovery.tests.test_h05_backup_runner_and_alerting import (
     APP_DIR,
@@ -75,7 +75,7 @@ def _seed_admin_db(tmp_path: Path, *, now_ms: int):
             ),
             application_directory=APP_DIR,
         )
-        policy, _ = bootstrap_free_v1_policy(conn, created_at=now_ms, application_directory=APP_DIR)
+        policy, _ = bootstrap_pilot_v1_policy(conn, created_at=now_ms, application_directory=APP_DIR)
     with engine.begin() as conn:
         conn.execute(
             text(

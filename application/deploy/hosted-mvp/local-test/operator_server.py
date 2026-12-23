@@ -44,7 +44,7 @@ from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
     OperatorIdentityInputs,
 )
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
-from app.modules.hosted_admin.infrastructure.policy_bootstrap import FREE_V1_USABLE_BYTES
+from app.modules.hosted_admin.infrastructure.policy_bootstrap import PILOT_V1_USABLE_BYTES
 from app.modules.hosted_admin.infrastructure.synthetic_seed import (
     canonical_seed_bundle_ref,
     seed_synthetic_workspace,
@@ -199,7 +199,7 @@ def _ensure_access_database(access_db_path: Path) -> None:
                     "email": f"{REALM_ALIAS}:{OPERATOR_EMAIL}",
                     "not_before": now - 60_000,
                     "policy_id": POLICY_ID,
-                    "usable_bytes": FREE_V1_USABLE_BYTES,
+                    "usable_bytes": PILOT_V1_USABLE_BYTES,
                 },
             )
             conn.execute(

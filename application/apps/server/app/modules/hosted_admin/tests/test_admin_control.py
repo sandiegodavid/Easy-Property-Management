@@ -49,7 +49,7 @@ from app.modules.hosted_admin.infrastructure.capacity_store import (
     record_capacity_snapshot,
     register_capacity_profile,
 )
-from app.modules.hosted_admin.infrastructure.policy_bootstrap import bootstrap_free_v1_policy
+from app.modules.hosted_admin.infrastructure.policy_bootstrap import bootstrap_pilot_v1_policy
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
 from app.platform.hosted_contracts.authority import AdminAuthority, ObservationQuery
 from app.platform.hosted_contracts.operations import (
@@ -202,7 +202,7 @@ def env(tmp_path, request):
             ),
             application_directory=APPLICATION,
         )
-        policy, _ = bootstrap_free_v1_policy(
+        policy, _ = bootstrap_pilot_v1_policy(
             connection, created_at=100, application_directory=APPLICATION
         )
         connection.execute(

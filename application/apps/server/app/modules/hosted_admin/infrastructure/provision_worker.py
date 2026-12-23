@@ -32,8 +32,8 @@ ASSIGNMENTS = """
 SELECT j.*,c.reserved_json,p.desired_access,p.access_epoch AS current_epoch,o.request_hash,o.effect_reference,
  r.artifact_digest,p.support_contact,p.workspace_slug,p.email_key,p.issuer,p.desired_policy_id AS policy_id,
  wp.plan_code,wp.policy_version,wp.max_units,wp.storage_mode,
- COALESCE(ws.desired_lifecycle,'active') AS subscription_lifecycle,
- COALESCE(ws.desired_effective_at,p.created_at) AS subscription_effective_at,
+ ws.desired_lifecycle AS subscription_lifecycle,
+ ws.desired_effective_at AS subscription_effective_at,
  ws.desired_expires_at AS subscription_expires_at,
  d.component_deployment_id
 FROM provisioning_jobs j JOIN operations o USING(operation_id)
@@ -42,7 +42,7 @@ JOIN admission_attempts a ON a.operation_id=j.operation_id AND a.review_ref=j.au
  AND a.profile=j.profile AND a.deployment_id=j.deployment_id AND a.state='committed'
 JOIN operators p ON p.operator_id=j.operator_id AND p.workspace_id=j.workspace_id
 JOIN workspace_policies wp ON wp.policy_id=p.desired_policy_id
-LEFT JOIN workspace_subscriptions ws ON ws.operator_id=p.operator_id
+JOIN workspace_subscriptions ws ON ws.operator_id=p.operator_id AND ws.workspace_id=p.workspace_id
 JOIN capacity_commitments c ON c.operator_id=p.operator_id AND c.workspace_id=p.workspace_id
 JOIN component_deployments d ON d.component_deployment_id=o.component_deployment_id
  AND d.operator_id=p.operator_id AND d.workspace_id=p.workspace_id

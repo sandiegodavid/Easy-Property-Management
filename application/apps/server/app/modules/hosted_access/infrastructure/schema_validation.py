@@ -196,6 +196,16 @@ def _admin_relationships(connection):
             OR op.kind NOT IN ('provision','apply_policy')
             OR op.idempotency_key!=ws.last_idempotency_key
         )
+        UNION ALL
+        SELECT 1 FROM main.operators o
+        LEFT JOIN main.workspace_subscriptions ws ON ws.operator_id=o.operator_id
+        WHERE ws.operator_id IS NULL AND (
+            o.setup_state IN ('ready_for_claim', 'active')
+            OR EXISTS (
+                SELECT 1 FROM main.component_deployments cd
+                WHERE cd.operator_id=o.operator_id AND cd.state='applied'
+            )
+        )
         LIMIT 1
     """).first()
     if invalid is not None:

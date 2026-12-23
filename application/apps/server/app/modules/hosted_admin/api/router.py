@@ -44,9 +44,9 @@ from app.modules.hosted_admin.infrastructure.automation import (
     prerequisites,
 )
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
-    FREE_V1_PLAN_CODE,
-    FREE_V1_POLICY_VERSION,
-    FREE_V1_USABLE_BYTES,
+    PILOT_V1_PLAN_CODE,
+    PILOT_V1_POLICY_VERSION,
+    PILOT_V1_USABLE_BYTES,
 )
 from app.modules.hosted_admin.infrastructure.storage_alerts import load_storage_budget_badge
 from app.platform.hosted_contracts.authority import AdminAuthority, ObservationQuery
@@ -138,7 +138,7 @@ def _bootstrap_payload(control: AdminControlService) -> dict[str, Any]:
                     "FROM main.workspace_policies "
                     "WHERE plan_code = :plan AND policy_version = :ver AND is_test_only = 0"
                 ),
-                {"plan": FREE_V1_PLAN_CODE, "ver": FREE_V1_POLICY_VERSION},
+                {"plan": PILOT_V1_PLAN_CODE, "ver": PILOT_V1_POLICY_VERSION},
             )
             .mappings()
             .one_or_none()
@@ -167,7 +167,7 @@ def _bootstrap_payload(control: AdminControlService) -> dict[str, Any]:
             meta=meta,
             defaults=SetupChecks(
                 installed=policy is not None
-                and policy["usable_bytes"] == FREE_V1_USABLE_BYTES
+                and policy["usable_bytes"] == PILOT_V1_USABLE_BYTES
                 and bool(releases),
                 qualified=qualified,
                 qualification=control.qualification,

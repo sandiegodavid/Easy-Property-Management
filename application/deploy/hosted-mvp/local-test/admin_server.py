@@ -56,7 +56,7 @@ from app.modules.hosted_admin.infrastructure.capacity_store import (
     register_capacity_profile,
 )
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
-    bootstrap_free_v1_policy,
+    bootstrap_pilot_v1_policy,
 )
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
 from app.platform.hosted_schema import initialize_store
@@ -235,7 +235,7 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
                 ),
                 application_directory=APPLICATION_DIR,
             )
-            policy, _ = bootstrap_free_v1_policy(
+            policy, _ = bootstrap_pilot_v1_policy(
                 connection, created_at=now, application_directory=APPLICATION_DIR
             )
             connection.execute(

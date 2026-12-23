@@ -267,6 +267,41 @@ def _audit_hosted_access_store(
         engine.dispose()
 
 
+def _check_subscription_row(sub: dict | None, access_meta: dict) -> Check:
+    if sub is None:
+        return Check("hosted_admin_store", "failed", "missing_workspace_subscription")
+    if sub["workspace_id"] != access_meta["workspace_id"]:
+        return Check("hosted_admin_store", "failed", "subscription_workspace_mismatch")
+    if (
+        sub["effective_policy_revision"] is not None
+        and access_meta["policy_revision"] < sub["effective_policy_revision"]
+    ):
+        return Check("hosted_admin_store", "failed", "stale_access_policy_revision")
+    if sub["dispatch_status"] == "confirmed" and (
+        sub["effective_policy_id"],
+        sub["effective_plan_code"],
+        sub["effective_policy_version"],
+        sub["effective_max_units"],
+        sub["effective_storage_mode"],
+        sub["effective_lifecycle"],
+        sub["effective_starts_at"],
+        sub["effective_expires_at"],
+        sub["effective_policy_revision"],
+    ) != (
+        access_meta["effective_policy_id"],
+        access_meta["plan_code"],
+        access_meta["policy_version"],
+        access_meta["max_units"],
+        access_meta["storage_mode"],
+        access_meta["subscription_lifecycle"],
+        access_meta["subscription_effective_at"],
+        access_meta["subscription_expires_at"],
+        access_meta["policy_revision"],
+    ):
+        return Check("hosted_admin_store", "failed", "confirmed_subscription_mismatch")
+    return Check("hosted_admin_store", "passed")
+
+
 def _check_admin_assignment_rows(connection, access_meta: dict) -> Check:
     operator = (
         connection.exec_driver_sql(
@@ -314,37 +349,7 @@ def _check_admin_assignment_rows(connection, access_meta: dict) -> Check:
         .mappings()
         .one_or_none()
     )
-    if sub is not None:
-        if sub["workspace_id"] != access_meta["workspace_id"]:
-            return Check("hosted_admin_store", "failed", "subscription_workspace_mismatch")
-        if (
-            sub["effective_policy_revision"] is not None
-            and access_meta["policy_revision"] < sub["effective_policy_revision"]
-        ):
-            return Check("hosted_admin_store", "failed", "stale_access_policy_revision")
-        if sub["dispatch_status"] == "confirmed" and (
-            sub["effective_policy_id"],
-            sub["effective_plan_code"],
-            sub["effective_policy_version"],
-            sub["effective_max_units"],
-            sub["effective_storage_mode"],
-            sub["effective_lifecycle"],
-            sub["effective_starts_at"],
-            sub["effective_expires_at"],
-            sub["effective_policy_revision"],
-        ) != (
-            access_meta["effective_policy_id"],
-            access_meta["plan_code"],
-            access_meta["policy_version"],
-            access_meta["max_units"],
-            access_meta["storage_mode"],
-            access_meta["subscription_lifecycle"],
-            access_meta["subscription_effective_at"],
-            access_meta["subscription_expires_at"],
-            access_meta["policy_revision"],
-        ):
-            return Check("hosted_admin_store", "failed", "confirmed_subscription_mismatch")
-    return Check("hosted_admin_store", "passed")
+    return _check_subscription_row(dict(sub) if sub is not None else None, access_meta)
 
 
 def _audit_hosted_admin_store(

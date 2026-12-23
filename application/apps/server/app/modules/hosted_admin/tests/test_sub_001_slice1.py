@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import importlib.util
 from pathlib import Path
 import sqlite3
+import sys
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
@@ -12,6 +14,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from app.modules.host_agent.application.assignment_contracts import Assignment
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
 from app.modules.hosted_access.application.source_contracts import (
     AdmittedWorkspacePolicy,
@@ -20,17 +23,17 @@ from app.modules.hosted_access.application.source_contracts import (
     InitializeDisabled,
     SourceCommand,
 )
+from app.modules.hosted_access.infrastructure.claim_grant import GrantOwner
 from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
-    PILOT_V1_PLAN_CODE,
     UNMETERED_STORAGE_MODE,
     WorkspacePolicy,
-    bind_legacy_free_to_pilot,
     bootstrap_pilot_v1_policy,
     bootstrap_workspace_policies,
     pilot_v1_policy_id,
     seed_workspace_policy,
 )
+from app.modules.hosted_admin.infrastructure.provisioning_admission import ProvisioningIntent
 from app.modules.workspace.application.service import WorkspaceService
 from app.platform.config import LocalConfig
 from app.platform.hosted_contracts.authority import ServiceAuthority
@@ -286,41 +289,146 @@ def test_omitted_max_units_is_rejected_distinctly_from_explicit_null():
         ApplyPolicy.model_validate(base | {"max_units": None, "storage_mode": "unit_limited"})
 
 
-def test_legacy_free_transition_requires_verified_transition_ref():
-    pilot = WorkspacePolicy(
-        policy_id=pilot_v1_policy_id(DEPLOYMENT_ID),
-        plan_code=PILOT_V1_PLAN_CODE,
-        policy_version=1,
-        max_units=None,
-        storage_mode=UNMETERED_STORAGE_MODE,
-        usable_bytes=None,
-        backup_interval_seconds=86_400,
-        retained_nightly_points=7,
-        keep_warm=1,
-        is_test_only=0,
-        created_at=NOW,
-    )
-    with pytest.raises(ValueError):
-        bind_legacy_free_to_pilot(
-            legacy_plan_code="free",
-            legacy_policy_version=1,
-            verified_transition_ref=None,
-            pilot_policy=pilot,
+def test_outer_provisioning_contracts_require_explicit_subscription_terms():
+    base_assignment = {
+        "deployment_id": DEPLOYMENT_ID,
+        "operator_id": OPERATOR_ID,
+        "workspace_id": WORKSPACE_ID,
+        "operation_id": str(uuid4()),
+        "component_deployment_id": ASSIGNMENT_ID,
+        "policy_id": pilot_v1_policy_id(DEPLOYMENT_ID),
+        "plan_code": "pilot",
+        "policy_version": 1,
+        "max_units": None,
+        "storage_mode": UNMETERED_STORAGE_MODE,
+        "subscription_lifecycle": "active",
+        "subscription_effective_at": NOW,
+        "subscription_expires_at": None,
+        "release_id": str(uuid4()),
+        "artifact_digest": "a" * 64,
+        "seed_digest": None,
+        "access_epoch": 1,
+        "workspace_slug": "pilot-sub001",
+        "issuer": ISSUER,
+        "support_contact": "support@epmdemo.xyz",
+        "email_key": EMAIL_KEY,
+        "domain": "epmdemo.xyz",
+        "reservation_digest": "b" * 64,
+    }
+    valid = Assignment.model_validate(base_assignment)
+    assert valid.plan_code == "pilot"
+    assert valid.max_units is None
+
+    # Omitted max_units or omitted subscription_effective_at must fail at the outer boundary.
+    for omitted in ("max_units", "plan_code", "subscription_effective_at", "storage_mode"):
+        incomplete = dict(base_assignment)
+        incomplete.pop(omitted)
+        with pytest.raises(ValidationError):
+            Assignment.model_validate(incomplete)
+
+    # Invalid unlimited/finite combinations and dates rejected at outer boundary.
+    with pytest.raises(ValidationError):
+        Assignment.model_validate(base_assignment | {"max_units": 10})
+    with pytest.raises(ValidationError):
+        Assignment.model_validate(base_assignment | {"plan_code": "starter", "max_units": None})
+    with pytest.raises(ValidationError):
+        Assignment.model_validate(base_assignment | {"subscription_expires_at": NOW})
+
+    # ProvisioningIntent dataclass requires all explicit subscription fields (no implicit defaults).
+    with pytest.raises(TypeError):
+        ProvisioningIntent(  # type: ignore[call-arg]
+            operation_id=str(uuid4()),
+            operation_state="pending",
+            idempotency_key="k1",
+            request_hash="a" * 64,
+            operator_id=OPERATOR_ID,
+            workspace_id=WORKSPACE_ID,
+            component_deployment_id=ASSIGNMENT_ID,
+            workspace_slug="pilot-sub001",
+            public_origin="https://pilot-sub001.epmdemo.xyz",
+            email_key=EMAIL_KEY,
+            issuer=ISSUER,
+            policy_id=pilot_v1_policy_id(DEPLOYMENT_ID),
+            release_id=str(uuid4()),
+            initial_data="empty",
+            seed_bundle=None,
+            access_epoch=1,
+            deployment_id=DEPLOYMENT_ID,
+            plan=None,  # type: ignore[arg-type]
         )
-    with pytest.raises(ValueError):
-        bind_legacy_free_to_pilot(
-            legacy_plan_code="starter",
-            legacy_policy_version=1,
-            verified_transition_ref="transition:pilot-001",
-            pilot_policy=pilot,
-        )
-    bound = bind_legacy_free_to_pilot(
-        legacy_plan_code="free",
-        legacy_policy_version=1,
-        verified_transition_ref="transition:pilot-001",
-        pilot_policy=pilot,
+
+
+def test_claim_grant_and_gcp_sizing_actor_use_storage_mode_and_full_pilot_terms(tmp_path):
+    # Load free_sizing_actor.build_provision_command directly and run it against a fresh access DB.
+    actor_path = APPLICATION / "deploy/hosted-mvp/gcp/free_sizing_actor.py"
+    spec = importlib.util.spec_from_file_location("free_sizing_actor_test", actor_path)
+    assert spec is not None and spec.loader is not None
+    sizing_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = sizing_mod
+    try:
+        spec.loader.exec_module(sizing_mod)
+    finally:
+        sys.modules.pop(spec.name, None)
+
+    access_db = _init_access_db(tmp_path)
+    engine = create_sqlite_engine(access_db)
+    scope = WorkspaceScope(operator_id=OPERATOR_ID, workspace_id=WORKSPACE_ID)
+    binding = IdentityBinding(
+        deployment_id=DEPLOYMENT_ID,
+        scope=scope,
+        binding_id=BINDING_ID,
+        resource_generation=1,
+        assignment_revision=1,
+        access_epoch=1,
+        registered_origin_id=ORIGIN_ID,
+        issuer=ISSUER,
+        subject="sub-op-1",
+        target_origin="https://pilot-sub001.epmdemo.xyz",
     )
-    assert bound == pilot
+
+    @contextmanager
+    def mutation():
+        with immediate_transaction(engine) as conn:
+            yield conn
+
+    try:
+        cmd = sizing_mod.build_provision_command(binding, effective_at=NOW)
+        assert cmd.intent.payload.policy.plan_code == "pilot"
+        assert cmd.intent.payload.policy.policy_version == 1
+        assert cmd.intent.payload.policy.max_units is None
+        assert cmd.intent.payload.policy.storage_mode == UNMETERED_STORAGE_MODE
+        assert cmd.intent.payload.policy.subscription_lifecycle == "active"
+        assert cmd.intent.payload.policy.subscription_effective_at == NOW
+        assert cmd.intent.payload.policy.subscription_expires_at is None
+
+        lifecycle = SourceLifecycle(
+            engine, mutation=mutation, binding=lambda: binding, clock=lambda: NOW
+        )
+        actor = ServiceAuthority(
+            deployment_id=DEPLOYMENT_ID,
+            scope=scope,
+            service="admin",
+            authenticated_channel_ref="admin:test",
+        )
+        # Fresh provisioning + idempotent retry both succeed with explicit Pilot v1 terms.
+        first = lifecycle.execute(actor, cmd, email_key=EMAIL_KEY)
+        retry = lifecycle.execute(actor, cmd, email_key=EMAIL_KEY)
+        assert first.result == retry.result
+
+        # Hosted GrantOwner.verify succeeds against the fresh access_meta (storage_mode column).
+        owner = GrantOwner(
+            {
+                "policy": cmd.intent.payload.policy.policy_id,
+                "email": EMAIL_KEY,
+                "epoch": 1,
+                "expires": NOW + 10_000,
+            },
+            engine,
+        )
+        proof = owner.verify(cmd, binding)
+        assert proof.email_key == EMAIL_KEY
+    finally:
+        engine.dispose()
 
 
 def test_apply_policy_persists_subscription_snapshot_without_changing_session_generation(tmp_path):
@@ -572,6 +680,50 @@ def test_workspace_audit_stays_standalone_and_checks_hosted_cross_store_consiste
         assert drifted_map["hosted_access_store"].status == "passed"
         assert drifted_map["hosted_admin_store"].status == "failed"
         assert drifted_map["hosted_admin_store"].reason == "effective_policy_mismatch"
+
+        # 5. Deleting a provisioned operator's workspace_subscriptions row fails both
+        # retained schema validation (for ready_for_claim/active operators) and cross-store audit.
+        access_eng = create_sqlite_engine(access_db)
+        with immediate_transaction(access_eng) as conn:
+            conn.execute(
+                text(
+                    "UPDATE main.access_meta SET plan_code='pilot', max_units=NULL, "
+                    "policy_revision=1 WHERE id=1"
+                )
+            )
+        access_eng.dispose()
+        _flush_standalone_snapshot(access_db)
+
+        admin_eng = create_sqlite_engine(admin_db)
+        with immediate_transaction(admin_eng) as conn:
+            conn.execute(
+                text("DELETE FROM main.workspace_subscriptions WHERE operator_id=:op"),
+                {"op": OPERATOR_ID},
+            )
+        admin_eng.dispose()
+        _flush_standalone_snapshot(admin_db)
+
+        missing_sub = audit_hosted_assignment(
+            ws_root,
+            access_db=access_db,
+            admin_db=admin_db,
+            application_directory=APPLICATION,
+        )
+        missing_map = {check.name: check for check in missing_sub}
+        assert missing_map["hosted_access_store"].status == "passed"
+        assert missing_map["hosted_admin_store"].status == "failed"
+        assert missing_map["hosted_admin_store"].reason == "missing_workspace_subscription"
+
+        admin_eng = create_sqlite_engine(admin_db)
+        with immediate_transaction(admin_eng) as conn:
+            conn.execute(
+                text(
+                    "UPDATE main.operators SET setup_state='ready_for_claim' WHERE operator_id=:op"
+                ),
+                {"op": OPERATOR_ID},
+            )
+            with pytest.raises(HostedSchemaError):
+                validate_schema(conn, HostedStore.ADMIN, application_directory=APPLICATION)
     finally:
         admin_eng.dispose()
         access_eng.dispose()

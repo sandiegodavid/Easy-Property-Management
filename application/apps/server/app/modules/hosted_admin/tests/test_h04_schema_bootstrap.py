@@ -12,14 +12,14 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
-    FREE_V1_BACKUP_INTERVAL_SECONDS,
-    FREE_V1_KEEP_WARM,
-    FREE_V1_PLAN_CODE,
-    FREE_V1_POLICY_VERSION,
-    FREE_V1_RETAINED_NIGHTLY_POINTS,
-    FREE_V1_USABLE_BYTES,
-    bootstrap_free_v1_policy,
-    free_v1_policy_id,
+    PILOT_V1_BACKUP_INTERVAL_SECONDS,
+    PILOT_V1_KEEP_WARM,
+    PILOT_V1_PLAN_CODE,
+    PILOT_V1_POLICY_VERSION,
+    PILOT_V1_RETAINED_NIGHTLY_POINTS,
+    PILOT_V1_USABLE_BYTES,
+    bootstrap_pilot_v1_policy,
+    pilot_v1_policy_id,
 )
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
 from app.platform.hosted_schema import (
@@ -154,7 +154,7 @@ def source_observation(**changes):
             access_epoch=1,
             effective_enabled=1,
             usage_bytes=1234,
-            usable_bytes=FREE_V1_USABLE_BYTES,
+            usable_bytes=PILOT_V1_USABLE_BYTES,
             source_revision=3,
             observed_at=200,
             checked_at=210,
@@ -189,20 +189,20 @@ def test_free_v1_policy_bootstrap_is_idempotent_and_deterministic(admin_db):
     with write_tx(admin_db) as connection:
         bind_default_deployment(connection)
         created_at = 500
-        policy, inserted = bootstrap_free_v1_policy(
+        policy, inserted = bootstrap_pilot_v1_policy(
             connection, created_at=created_at, application_directory=APPLICATION
         )
         assert inserted is True
-        assert policy.policy_id == free_v1_policy_id(DEPLOYMENT_ID)
-        assert policy.plan_code == FREE_V1_PLAN_CODE
-        assert policy.policy_version == FREE_V1_POLICY_VERSION
-        assert policy.usable_bytes == FREE_V1_USABLE_BYTES
-        assert policy.backup_interval_seconds == FREE_V1_BACKUP_INTERVAL_SECONDS
-        assert policy.retained_nightly_points == FREE_V1_RETAINED_NIGHTLY_POINTS
-        assert policy.keep_warm == FREE_V1_KEEP_WARM
+        assert policy.policy_id == pilot_v1_policy_id(DEPLOYMENT_ID)
+        assert policy.plan_code == PILOT_V1_PLAN_CODE
+        assert policy.policy_version == PILOT_V1_POLICY_VERSION
+        assert policy.usable_bytes == PILOT_V1_USABLE_BYTES
+        assert policy.backup_interval_seconds == PILOT_V1_BACKUP_INTERVAL_SECONDS
+        assert policy.retained_nightly_points == PILOT_V1_RETAINED_NIGHTLY_POINTS
+        assert policy.keep_warm == PILOT_V1_KEEP_WARM
         assert policy.created_at == created_at
 
-        again, inserted_again = bootstrap_free_v1_policy(
+        again, inserted_again = bootstrap_pilot_v1_policy(
             connection, created_at=999, application_directory=APPLICATION
         )
         assert inserted_again is False
@@ -212,10 +212,10 @@ def test_free_v1_policy_bootstrap_is_idempotent_and_deterministic(admin_db):
 def test_free_v1_policy_bootstrap_rejects_unbound_deployment_or_drift(admin_db):
     with write_tx(admin_db) as connection:
         with pytest.raises(HostedSchemaError):
-            bootstrap_free_v1_policy(connection, created_at=500, application_directory=APPLICATION)
+            bootstrap_pilot_v1_policy(connection, created_at=500, application_directory=APPLICATION)
 
         bind_default_deployment(connection)
-        policy, inserted = bootstrap_free_v1_policy(
+        policy, inserted = bootstrap_pilot_v1_policy(
             connection,
             created_at=500,
             policy_id=CUSTOM_POLICY_ID,
@@ -226,7 +226,7 @@ def test_free_v1_policy_bootstrap_rejects_unbound_deployment_or_drift(admin_db):
 
         # Mismatched expected policy_id fails closed.
         with pytest.raises(HostedSchemaError):
-            bootstrap_free_v1_policy(connection, created_at=500, application_directory=APPLICATION)
+            bootstrap_pilot_v1_policy(connection, created_at=500, application_directory=APPLICATION)
 
     # Drifted policy row fails closed.
     with write_tx(admin_db) as connection:
@@ -235,7 +235,7 @@ def test_free_v1_policy_bootstrap_rejects_unbound_deployment_or_drift(admin_db):
             connection,
             "workspace_policies",
             dict(
-                policy_id=free_v1_policy_id(DEPLOYMENT_ID),
+                policy_id=pilot_v1_policy_id(DEPLOYMENT_ID),
                 plan_code="pilot",
                 policy_version=1,
                 max_units=None,
@@ -249,18 +249,20 @@ def test_free_v1_policy_bootstrap_rejects_unbound_deployment_or_drift(admin_db):
             ),
         )
         with pytest.raises(HostedSchemaError):
-            bootstrap_free_v1_policy(connection, created_at=500, application_directory=APPLICATION)
+            bootstrap_pilot_v1_policy(connection, created_at=500, application_directory=APPLICATION)
 
 
 def test_free_v1_policy_bootstrap_rollback_leaves_no_row(admin_db):
     with write_tx(admin_db) as connection:
         bind_default_deployment(connection)
-        _, inserted = bootstrap_free_v1_policy(
+        _, inserted = bootstrap_pilot_v1_policy(
             connection, created_at=500, application_directory=APPLICATION
         )
         assert inserted is True
     with write_tx(admin_db) as connection:
-        count = connection.execute(text("SELECT count(*) FROM main.workspace_policies")).scalar_one()
+        count = connection.execute(
+            text("SELECT count(*) FROM main.workspace_policies")
+        ).scalar_one()
         assert count == 0
 
 
@@ -268,13 +270,13 @@ def test_free_v1_policy_bootstrap_rejects_invalid_inputs(admin_db):
     with write_tx(admin_db) as connection:
         bind_default_deployment(connection)
         with pytest.raises(ValidationError):
-            bootstrap_free_v1_policy(
+            bootstrap_pilot_v1_policy(
                 connection,
                 created_at=-1,
                 application_directory=APPLICATION,
             )
         with pytest.raises(ValidationError):
-            bootstrap_free_v1_policy(
+            bootstrap_pilot_v1_policy(
                 connection,
                 created_at=100,
                 policy_id="not-a-uuid",
@@ -285,7 +287,7 @@ def test_free_v1_policy_bootstrap_rejects_invalid_inputs(admin_db):
 def test_operations_kind_accepts_h04_kinds_and_rejects_unknown(admin_db):
     with write_tx(admin_db) as connection:
         bind_default_deployment(connection)
-        policy, _ = bootstrap_free_v1_policy(
+        policy, _ = bootstrap_pilot_v1_policy(
             connection, created_at=100, application_directory=APPLICATION
         )
         seed_operator(connection, policy_id=policy.policy_id)
@@ -336,7 +338,7 @@ def test_operations_kind_accepts_h04_kinds_and_rejects_unknown(admin_db):
 def test_capacity_tables_constraints_and_immutability(admin_db):
     with write_tx(admin_db) as connection:
         bind_default_deployment(connection)
-        policy, _ = bootstrap_free_v1_policy(
+        policy, _ = bootstrap_pilot_v1_policy(
             connection, created_at=100, application_directory=APPLICATION
         )
         seed_operator(connection, policy_id=policy.policy_id)
@@ -425,7 +427,7 @@ def test_capacity_tables_constraints_and_immutability(admin_db):
 def test_operator_source_observations_rejects_invalid_freshness_combinations(admin_db, changes):
     with write_tx(admin_db) as connection:
         bind_default_deployment(connection)
-        policy, _ = bootstrap_free_v1_policy(
+        policy, _ = bootstrap_pilot_v1_policy(
             connection, created_at=100, application_directory=APPLICATION
         )
         seed_operator(connection, policy_id=policy.policy_id)
@@ -436,7 +438,7 @@ def test_operator_source_observations_rejects_invalid_freshness_combinations(adm
 def test_operator_source_observations_accepts_known_and_unavailable(admin_db):
     with write_tx(admin_db) as connection:
         bind_default_deployment(connection)
-        policy, _ = bootstrap_free_v1_policy(
+        policy, _ = bootstrap_pilot_v1_policy(
             connection, created_at=100, application_directory=APPLICATION
         )
         seed_operator(connection, policy_id=policy.policy_id)

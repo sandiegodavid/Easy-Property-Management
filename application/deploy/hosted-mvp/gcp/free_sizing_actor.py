@@ -33,7 +33,7 @@ from app.modules.hosted_access.infrastructure.free_storage_admission import (
     FreeStorageAdmission,
 )
 from app.modules.hosted_access.infrastructure.source_lifecycle import (
-    UNMETERED_QUOTA_MODE,
+    UNMETERED_STORAGE_MODE,
     SourceLifecycle,
 )
 from app.modules.hosted_access.infrastructure.usage_accounting import (
@@ -101,6 +101,41 @@ def _update_peaks(peaks: dict[str, dict[str, int]], trees: dict[str, Path]) -> N
 DEFAULT_SIZING_TARGET_BYTES = 50_000_000
 
 
+def build_provision_command(binding: IdentityBinding, *, effective_at: int) -> SourceCommand:
+    """Build the full unlimited Pilot v1 initialize_disabled command for sizing runs."""
+    payload = InitializeDisabled(
+        binding_id=binding.binding_id,
+        policy=AdmittedWorkspacePolicy(
+            policy_id="00000000-0000-4000-8000-000000000905",
+            plan_code="pilot",
+            policy_version=1,
+            max_units=None,
+            storage_mode=UNMETERED_STORAGE_MODE,
+            usable_bytes=None,
+            subscription_lifecycle="active",
+            subscription_effective_at=effective_at,
+            subscription_expires_at=None,
+            policy_revision=1,
+            admission_hash=sha256(b"h04-sizing-pilot-v1").hexdigest(),
+        ),
+        assignment_id="00000000-0000-4000-8000-000000000907",
+    )
+    intent = CommandIntent[InitializeDisabled](
+        deployment_id=binding.deployment_id,
+        scope=binding.scope,
+        kind="initialize_disabled",
+        expected_revision=1,
+        access_epoch=binding.access_epoch,
+        payload=payload,
+    )
+    return SourceCommand(
+        operation_id="00000000-0000-4000-8000-000000000906",
+        idempotency_key="init-sizing-1",
+        intent=intent,
+        request_hash=semantic_hash(intent),
+    )
+
+
 def _init_access_store(
     control_dir: Path,
     business_engine: Engine,
@@ -153,31 +188,7 @@ def _init_access_store(
         service="admin",
         authenticated_channel_ref="local-sizing",
     )
-    payload = InitializeDisabled(
-        binding_id=binding.binding_id,
-        policy=AdmittedWorkspacePolicy(
-            policy_id="00000000-0000-4000-8000-000000000905",
-            policy_revision=1,
-            quota_mode=UNMETERED_QUOTA_MODE,
-            usable_bytes=None,
-            admission_hash=sha256(b"h04-sizing-free-v1").hexdigest(),
-        ),
-        assignment_id="00000000-0000-4000-8000-000000000907",
-    )
-    intent = CommandIntent[InitializeDisabled](
-        deployment_id=binding.deployment_id,
-        scope=scope,
-        kind="initialize_disabled",
-        expected_revision=1,
-        access_epoch=1,
-        payload=payload,
-    )
-    command = SourceCommand(
-        operation_id="00000000-0000-4000-8000-000000000906",
-        idempotency_key="init-sizing-1",
-        intent=intent,
-        request_hash=semantic_hash(intent),
-    )
+    command = build_provision_command(binding, effective_at=next_ms())
     lifecycle.execute(admin, command, email_key="firebase:h04-sizing:sizing@example.invalid")
     del usable_bytes
     usage = UsageAccountingStore(access_engine, business_engine, clock=next_ms)

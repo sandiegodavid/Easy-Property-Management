@@ -1,0 +1,49 @@
+SUB-001 slice 1 | 1a0921d3 — Review Response (2026-12-22)
+
+All 6 findings in SUB-001_1a0921d3_REVIEW_COMMENTS.txt have been addressed.
+
+1. P1 | Hosted and local Docker activation
+- Updated application/apps/server/app/modules/hosted_access/infrastructure/claim_grant.py:8-12,71-76 to import UNMETERED_STORAGE_MODE and query access_meta.storage_mode instead of quota_mode.
+- Updated application/deploy/hosted-mvp/local-test/local_claim.py:19-23,132-137 to import UNMETERED_STORAGE_MODE and query access_meta.storage_mode instead of quota_mode.
+- Verified with application/apps/server/app/modules/host_agent/tests/test_assignment_host.py (including test_hosted_protection_and_ready[stedana.com]) and GrantOwner.verify against a fresh access store in application/apps/server/app/modules/hosted_admin/tests/test_sub_001_slice1.py:358-420.
+
+2. P2 | GCP sizing
+- Updated application/deploy/hosted-mvp/gcp/free_sizing_actor.py:33-36,104-137,190-191 to import UNMETERED_STORAGE_MODE and extract build_provision_command(binding, effective_at=...) constructing the full Pilot v1 AdmittedWorkspacePolicy (plan_code='pilot', policy_version=1, explicit max_units=None, storage_mode='unmetered_fair_use', usable_bytes=None, subscription_lifecycle='active', subscription_effective_at=effective_at, subscription_expires_at=None).
+- Exercised build_provision_command directly and executed it against a fresh access store in application/apps/server/app/modules/hosted_admin/tests/test_sub_001_slice1.py:358-420.
+
+3. P2 | Retained assignment integrity
+- Updated application/apps/server/app/workspace_audit.py:317-349 so _check_admin_assignment_rows fails with missing_workspace_subscription when sub is None instead of falling through to passed; skipped checks remain reserved for unavailable stores.
+- Updated application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:192-201 (_admin_relationships) to reject provisioned operators (setup_state IN ('ready_for_claim', 'active') or applied component_deployments) missing a workspace_subscriptions row.
+- Updated application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:32-47 and application/apps/server/app/modules/hosted_admin/infrastructure/provisioning_admission.py:156-168 to INNER JOIN workspace_subscriptions and select desired_lifecycle/desired_effective_at/desired_expires_at directly without COALESCE synthesis.
+- Added deletion tests with both stores present in application/apps/server/app/modules/hosted_admin/tests/test_sub_001_slice1.py:678-725.
+
+4. P3 | Remove obsolete Free compatibility code
+- Removed bind_legacy_free_to_pilot, LEGACY_FREE_PLAN_CODE, FREE_POLICY_NAMESPACE, FREE_V1_*, FREE_UNMETERED_QUOTA_MODE, FreeUnmeteredPolicy, FreeV1Policy, free_v1_policy_id, bootstrap_free_unmetered_policy, and bootstrap_free_v1_policy from application/apps/server/app/modules/hosted_admin/infrastructure/policy_bootstrap.py.
+- Updated all callers and tests to PILOT_V1_*, UNMETERED_STORAGE_MODE, WorkspacePolicy, pilot_v1_policy_id, and bootstrap_pilot_v1_policy:
+  - application/apps/server/app/modules/hosted_admin/api/router.py:46-50,141,170
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_ready.py:17,81
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provisioning_admission.py:22,435
+  - application/deploy/hosted-mvp/local-test/operator_server.py:47,202
+  - application/deploy/hosted-mvp/local-test/admin_server.py:59,238
+  - application/deploy/hosted-mvp/gcp/qualify_h06_pilot0.py:44,217
+  - application/deploy/hosted-mvp/gcp/qualify_h04_handoff.py:106-107,187,240
+  - application/apps/server/app/modules/hosted_admin/tests/test_h04_schema_bootstrap.py
+  - application/apps/server/app/modules/hosted_admin/tests/test_admin_control.py
+  - application/apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py
+  - application/apps/server/app/modules/hosted_recovery/tests/test_h05_clean_runtime_repair.py
+  - application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py
+  - application/apps/server/app/modules/files/tests/test_storage_001_5_review.py
+- Replaced legacy transition tests in test_sub_001_slice1.py with fresh Pilot v1 provisioning and idempotent retry tests; updated docs/database/admin-registry.md and docs/active/SUB-001_DESIGN.md.
+
+5. P2 | Provisioning contracts
+- Removed implicit defaults on plan_code, policy_version, max_units, storage_mode, subscription_lifecycle, subscription_effective_at, and subscription_expires_at in application/apps/server/app/modules/host_agent/application/assignment_contracts.py:24-61 (with explicit @model_validator invariants) and application/apps/server/app/modules/hosted_admin/infrastructure/provisioning_admission.py:51-60.
+- Added outer-boundary missing-field and invalid-combination tests for Assignment and ProvisioningIntent in application/apps/server/app/modules/hosted_admin/tests/test_sub_001_slice1.py:293-355.
+
+6. P3 | Usage accounting (DRY recommendation)
+- Extracted _ACCESS_POLICY_SELECT, _read_access_policy(connection), _UsageMetrics, and _snapshot_from_policy(meta, metrics) in application/apps/server/app/modules/hosted_access/infrastructure/usage_accounting.py:143-189 and reused them across read_usage, refresh_usage_state, settle_commit, and reconcile_unknown.
+
+Validation Results
+- pytest:
+  - test_assignment_host.py, test_sub_001_slice1.py, test_h04_schema_bootstrap.py, test_admin_control.py, test_admin_lite_http.py, test_provision_worker.py, test_h04_source_usage_settings.py, test_h05_clean_runtime_repair.py, test_workspace_audit.py: 82 passed, 1 skipped
+  - test_hosted_schema.py -k "test_table_column_closure or test_validation_query_budget": passed
+- ruff format --check, ruff check, and scripts/check_module_complexity.py (Module findings {}): all passed.

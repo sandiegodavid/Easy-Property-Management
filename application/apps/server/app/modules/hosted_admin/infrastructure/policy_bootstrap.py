@@ -1,4 +1,4 @@
-"""Idempotent workspace policy catalog bootstrap and legacy Free transition for Admin."""
+"""Idempotent workspace policy catalog bootstrap for the main Admin store."""
 
 from __future__ import annotations
 
@@ -16,12 +16,11 @@ from app.modules.hosted_access.application.source_contracts import (
     StorageMode,
 )
 from app.platform.hosted_contracts.semantic import SemanticRequest
-from app.platform.hosted_contracts.values import CanonicalId, EpochMillis, Reference
+from app.platform.hosted_contracts.values import CanonicalId, EpochMillis
 from app.platform.hosted_schema import HostedSchemaError, validate_schema
 from app.platform.schema_resources import HostedStore
 
 POLICY_CATALOG_NAMESPACE = UUID("d4c68f27-6a4b-5e32-9b19-2f48e1a0c5d3")
-FREE_POLICY_NAMESPACE = POLICY_CATALOG_NAMESPACE
 
 PILOT_V1_PLAN_CODE: PlanCode = "pilot"
 PILOT_V1_POLICY_VERSION = 1
@@ -31,18 +30,8 @@ PILOT_V1_BACKUP_INTERVAL_SECONDS = 86_400
 PILOT_V1_RETAINED_NIGHTLY_POINTS = 7
 PILOT_V1_KEEP_WARM = 1
 
-LEGACY_FREE_PLAN_CODE = "free"
-FREE_V1_PLAN_CODE = PILOT_V1_PLAN_CODE
-FREE_V1_POLICY_VERSION = PILOT_V1_POLICY_VERSION
-FREE_UNMETERED_QUOTA_MODE = UNMETERED_STORAGE_MODE
-FREE_V1_USABLE_BYTES = PILOT_V1_USABLE_BYTES
-FREE_V1_BACKUP_INTERVAL_SECONDS = PILOT_V1_BACKUP_INTERVAL_SECONDS
-FREE_V1_RETAINED_NIGHTLY_POINTS = PILOT_V1_RETAINED_NIGHTLY_POINTS
-FREE_V1_KEEP_WARM = PILOT_V1_KEEP_WARM
-
 _CANONICAL_ID = TypeAdapter(CanonicalId)
 _EPOCH_MILLIS = TypeAdapter(EpochMillis)
-_REFERENCE = TypeAdapter(Reference)
 
 
 @dataclass(frozen=True)
@@ -107,10 +96,6 @@ class WorkspacePolicy(SemanticRequest):
         return self
 
 
-FreeUnmeteredPolicy = WorkspacePolicy
-FreeV1Policy = WorkspacePolicy
-
-
 def policy_id_for(deployment_id: str, plan_code: str, policy_version: int) -> str:
     """Derive a deterministic immutable policy ID for one deployment and plan/version."""
     canonical = _CANONICAL_ID.validate_python(deployment_id)
@@ -120,36 +105,6 @@ def policy_id_for(deployment_id: str, plan_code: str, policy_version: int) -> st
 def pilot_v1_policy_id(deployment_id: str) -> str:
     """Derive the deterministic Pilot v1 policy ID for one deployment."""
     return policy_id_for(deployment_id, PILOT_V1_PLAN_CODE, PILOT_V1_POLICY_VERSION)
-
-
-free_v1_policy_id = pilot_v1_policy_id
-
-
-def bind_legacy_free_to_pilot(
-    *,
-    legacy_plan_code: str,
-    legacy_policy_version: int,
-    verified_transition_ref: str | None,
-    pilot_policy: WorkspacePolicy,
-) -> WorkspacePolicy:
-    """Bind a legacy free v1 assignment to unlimited Pilot v1 only via a verified transition."""
-    if legacy_plan_code != LEGACY_FREE_PLAN_CODE or legacy_policy_version != 1:
-        raise ValueError("Only legacy free v1 assignments may transition to Pilot v1.")
-    if not verified_transition_ref:
-        raise ValueError(
-            "A verified transition reference is required to bind legacy free to Pilot."
-        )
-    _REFERENCE.validate_python(verified_transition_ref)
-    if (
-        pilot_policy.plan_code != PILOT_V1_PLAN_CODE
-        or pilot_policy.policy_version != PILOT_V1_POLICY_VERSION
-        or pilot_policy.max_units is not None
-        or pilot_policy.storage_mode != UNMETERED_STORAGE_MODE
-        or pilot_policy.usable_bytes is not None
-        or pilot_policy.is_test_only != 0
-    ):
-        raise ValueError("Target policy must be the production unlimited Pilot v1 policy.")
-    return pilot_policy
 
 
 def _deployment_id(connection: Connection) -> str:
@@ -211,7 +166,8 @@ def _seed_policy_row(
             "backup_interval_seconds, retained_nightly_points, keep_warm, is_test_only, created_at"
             ") VALUES ("
             ":policy_id, :plan_code, :policy_version, :max_units, :storage_mode, :usable_bytes, "
-            ":backup_interval_seconds, :retained_nightly_points, :keep_warm, :is_test_only, :created_at"
+            ":backup_interval_seconds, :retained_nightly_points, :keep_warm, :is_test_only, "
+            ":created_at"
             ")"
         ),
         seed.model_dump(),
@@ -302,7 +258,3 @@ def bootstrap_pilot_v1_policy(
         created_at=validated_created_at,
     )
     return _seed_policy_row(connection, seed)
-
-
-bootstrap_free_unmetered_policy = bootstrap_pilot_v1_policy
-bootstrap_free_v1_policy = bootstrap_pilot_v1_policy
