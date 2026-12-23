@@ -18,7 +18,7 @@ Provision before granting business access. Show effective policy and pending, co
 
 **Slice 2 checkpoint (2026-12-22)**
 
-Manual and automatic provisioning confirm the initial Pilot assignment at revision 1 in the Ready transaction. Admin detail shows the confirmed snapshot alongside the desired assignment and delivery status. The shared identity service scans unfinished Pilot operations on startup and periodically during normal operation. It checks original receipts before retrying uncertain deliveries. Recovery mode does not start this worker. Finite production plans remain disabled.
+Manual and automatic provisioning confirm the initial Pilot assignment at revision 1 in the Ready transaction. The 2026-12-22 follow-up requires both a confirmed effective revision and a ready-for-claim or active Operator before admitting a new policy change. Existing operations still replay first. The provisioning and handoff regression checks passed. Admin detail shows the confirmed snapshot alongside the desired assignment and delivery status. The shared identity service scans unfinished Pilot operations on startup and periodically during normal operation. It checks original receipts before retrying uncertain deliveries. Recovery mode does not start this worker. Finite production plans remain disabled.
 
 Hosted Access checks the requested binding, resource generation, access epoch and revision under the shared workspace guard. Maintenance defers delivery. A policy update leaves sessions unchanged. Admin confirms only matching operation receipts and complete policy snapshots. Conditional updates protect newer assignments and terminal results from stale workers.
 

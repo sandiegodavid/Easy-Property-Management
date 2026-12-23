@@ -269,11 +269,11 @@ def initial_binding_id(operator_id: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"binding:{operator_id}:1"))
 
 
-def initialize_disabled(access_engine, intent, clock, *, inspect_only=False):
+def initial_binding(intent) -> IdentityBinding:
     binding_id = initial_binding_id(intent.operator_id)
     origin_id = str(uuid5(NAMESPACE_URL, f"origin:{intent.operator_id}:1"))
     scope = WorkspaceScope(operator_id=intent.operator_id, workspace_id=intent.workspace_id)
-    binding = IdentityBinding(
+    return IdentityBinding(
         deployment_id=intent.deployment_id,
         scope=scope,
         binding_id=binding_id,
@@ -285,6 +285,12 @@ def initialize_disabled(access_engine, intent, clock, *, inspect_only=False):
         subject="unbound-initial",
         target_origin=intent.public_origin,
     )
+
+
+def initialize_disabled(access_engine, intent, clock, *, inspect_only=False):
+    binding = initial_binding(intent)
+    binding_id = binding.binding_id
+    scope = binding.scope
 
     @contextmanager
     def mutation():

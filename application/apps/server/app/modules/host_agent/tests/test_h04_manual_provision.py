@@ -144,6 +144,13 @@ def test_manual_provision_empty_workspace_and_idempotent_retry(env, tmp_path, mo
         ),
     )
 
+    from app.modules.hosted_admin.tests.provision_policy import (
+        refused_correction,
+        verify_ready_delivery,
+    )
+
+    assignment = admission.load_provision_intent(op_id)
+    correction = refused_correction(env, assignment)
     # First run fails during start_container (external host effect) -> unknown state & commitment.
     first = provisioner.provision(op_id)
     assert first.state == "unknown"
@@ -219,6 +226,12 @@ def test_manual_provision_empty_workspace_and_idempotent_retry(env, tmp_path, mo
             ).scalar_one()
             == "known"
         )
+    verify_ready_delivery(
+        env,
+        assignment,
+        correction,
+        provisioner.paths_for(assignment).control_root / "access.sqlite",
+    )
 
 
 def test_manual_provision_synthetic_seed_pin_and_mismatch_rejection(env, tmp_path):

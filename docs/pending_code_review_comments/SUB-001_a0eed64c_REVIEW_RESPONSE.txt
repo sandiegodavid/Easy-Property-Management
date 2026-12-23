@@ -1,5 +1,5 @@
 SUB-001 Slice 2 | a0eed64c | 2026-12-22
-Paths are relative to application/apps/server/app/. All nine findings resolved locally.
+Paths are relative to application/apps/server/app/. Original review and follow-up resolved locally.
 
 1. Resolved. modules/hosted_access/application/source_contracts.py:106 and
 modules/hosted_admin/infrastructure/policy_dispatch.py:231 carry binding and generation.
@@ -66,3 +66,31 @@ files. Module complexity and git diff --check passed.
 No hosted deployment or browser changes. No Operator workspace schema or persisted
 business invariant changed. The new checks concern private commands and hosted control
 stores only, so the workspace audit registry needs no change.
+
+Follow-up to b9b5f923 | 2026-12-22
+
+3. Resolved. modules/hosted_admin/infrastructure/policy_dispatch.py:359,429-449
+resolves retries before checking readiness in the admission transaction. A new
+correction requires ready_for_claim or active and a confirmed effective revision.
+Refusal leaves revision 1 pending and creates no policy operation. The identical
+request can be delivered at revision 2 after Ready using the initial binding
+from modules/host_agent/infrastructure/manual_provision.py:272.
+Coverage in modules/hosted_admin/tests/provision_policy.py:21,52,
+modules/hosted_admin/tests/test_provision_worker.py:474 and
+modules/host_agent/tests/test_h04_manual_provision.py:147,229 exercises both paths.
+modules/hosted_admin/tests/test_sub_001_slice2.py:861 isolates each prerequisite.
+
+3a. Resolved. modules/hosted_access/tests/central_fixtures.py:35-64 now inserts
+the confirmed Pilot subscription with the source fixture's terms, revision and
+synthetic initialization receipt before marking the Operator ready. Production
+validation remains unchanged. The Google handoff and replay regression at
+modules/hosted_access/tests/test_handoff.py:135 passed.
+
+Follow-up validation | 86 focused tests passed
+46 provisioning worker, manual provisioning, Slice 2 and workspace audit tests,
+2 additional independent readiness cases and 38 handoff and central login tests.
+The last group passed with temporary Unix socket access after sandbox restrictions
+blocked four cases. Ruff check and format check passed for seven Python files.
+Module complexity reported zero findings. git diff --check passed.
+Admission applies to new Admin commands only. No persisted Operator workspace
+invariant, audit registry, database schema or hosted environment changed.

@@ -429,7 +429,7 @@ class AdminPolicyDispatcher:
         sub = (
             connection.execute(
                 text(
-                    "SELECT desired_assignment_revision, dispatch_status "
+                    "SELECT desired_assignment_revision, effective_policy_revision "
                     "FROM main.workspace_subscriptions WHERE operator_id = :op"
                 ),
                 {"op": request.operator_id},
@@ -439,6 +439,14 @@ class AdminPolicyDispatcher:
         )
         if sub is None:
             raise PolicyDispatchError("subscription_missing", "Workspace subscription is missing.")
+        if (
+            operator["setup_state"] not in {"ready_for_claim", "active"}
+            or sub["effective_policy_revision"] is None
+        ):
+            raise PolicyDispatchError(
+                "policy_not_ready",
+                "Complete provisioning and confirm the initial policy before changing it.",
+            )
         if sub["desired_assignment_revision"] != request.expected_assignment_revision:
             raise PolicyDispatchError(
                 "assignment_revision_conflict",

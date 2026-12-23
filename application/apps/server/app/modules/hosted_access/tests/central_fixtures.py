@@ -16,7 +16,9 @@ from app.modules.hosted_access.tests.test_firebase_provider import NOW
 from app.platform.hosted_schema import initialize_store
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
-from app.platform.tests.test_hosted_schema import seed_admin, FIRST
+from app.platform.tests.test_hosted_schema import seed_admin, FIRST, SECOND, insert
+from app.modules.hosted_access.application.source_contracts import initialization_id
+from app.modules.hosted_access.tests.test_identity_persistence import binding
 
 pytest_plugins = ("app.modules.hosted_access.tests.test_firebase_provider",)
 APPLICATION = Path(__file__).resolve().parents[6]
@@ -31,6 +33,34 @@ def central(tmp_path, provider):
     tick = [(NOW - 30) * 1000]
     with immediate_transaction(engine) as connection:
         seed_admin(connection)
+        policy = binding(workspace_id=SECOND).policy
+        insert(
+            connection,
+            "workspace_subscriptions",
+            dict(
+                operator_id=FIRST,
+                workspace_id=SECOND,
+                desired_policy_id=policy.policy_id,
+                desired_lifecycle=policy.subscription_lifecycle,
+                desired_effective_at=policy.subscription_effective_at,
+                desired_assignment_revision=policy.policy_revision,
+                authorization_basis="pilot_grant",
+                dispatch_status="confirmed",
+                effective_policy_id=policy.policy_id,
+                effective_plan_code=policy.plan_code,
+                effective_policy_version=policy.policy_version,
+                effective_max_units=policy.max_units,
+                effective_storage_mode=policy.storage_mode,
+                effective_lifecycle=policy.subscription_lifecycle,
+                effective_starts_at=policy.subscription_effective_at,
+                effective_policy_revision=policy.policy_revision,
+                effective_receipt_ref="source-receipt:" + initialization_id(FIRST),
+                effective_confirmed_at=100,
+                created_at=100,
+                updated_at=100,
+                revision=1,
+            ),
+        )
         connection.execute(
             text(
                 "UPDATE main.operators SET issuer=:issuer, email_key=:email, subject=NULL, "

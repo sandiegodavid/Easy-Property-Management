@@ -855,3 +855,23 @@ with FileWorkspaceGuard(Path(sys.argv[1])).acquire():
     for reader in readers:
         with pytest.raises(HostedEntitlementUnavailableError):
             reader.read()
+
+
+@pytest.mark.parametrize("missing", ["ready_state", "initial_confirmation"])
+def test_policy_admission_requires_both_readiness_signals(queued_policy, missing):
+    from app.modules.hosted_admin.infrastructure.policy_dispatch import PolicyDispatchError
+
+    env, _, _, queue = queued_policy
+    with immediate_transaction(env["admin_engine"]) as db:
+        if missing == "ready_state":
+            db.execute(text("UPDATE operators SET setup_state='preparing'"))
+        else:
+            db.execute(
+                text("""UPDATE workspace_subscriptions SET dispatch_status='pending',
+                effective_policy_id=NULL,effective_plan_code=NULL,effective_policy_version=NULL,
+                effective_storage_mode=NULL,effective_lifecycle=NULL,effective_starts_at=NULL,
+                effective_policy_revision=NULL,effective_receipt_ref=NULL,effective_confirmed_at=NULL""")
+            )
+    with pytest.raises(PolicyDispatchError) as error:
+        queue()
+    assert error.value.code == "policy_not_ready"
