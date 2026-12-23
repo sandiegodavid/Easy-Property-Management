@@ -1,0 +1,26 @@
+SUB-003 Slice 3 review response for 533b25c6
+Paths below are relative to application/.
+
+1. Resolved — committed WAL archives and restore timers
+apps/server/app/platform/sqlite_engine.py:23 and apps/server/app/modules/hosted_access/infrastructure/restored_units.py:14
+The fenced recount opens SQLite in read-only mode with WAL visibility. Offline snapshot readers retain immutable mode. A committed archive that brought usage within the limit resets the timer on renewed excess. Continuous excess and unreadable prior data preserve the original start.
+Regression coverage in apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:853 keeps the writer open with a nonempty WAL.
+
+2. Resolved — subscription eligibility
+apps/server/app/modules/hosted_access/application/source_contracts.py:41 and unit_capacity.py:53 in the same directory
+The shared access check includes activation and excludes expiry. Settings evaluates it with the server clock in apps/server/app/modules/hosted_access/infrastructure/usage_accounting.py:210. Admin projects both effective dates and checks them before requesting review in apps/server/app/modules/hosted_admin/infrastructure/unit_observations.py:10,30.
+apps/web/src/app/hosted-settings.tsx:105,278 uses the returned access_allowed flag. Usage remains visible outside the grant window.
+Boundary tests in apps/server/app/modules/hosted_access/tests/test_h04_source_usage_settings.py:494 and apps/server/app/modules/hosted_admin/tests/test_sub_002_observations.py:491 cover future, current and expired grants. apps/web/component-tests/hosted-settings.spec.ts:400 verifies restricted guidance.
+
+3. Resolved — denied session storage
+apps/web/src/app/hosted-settings.tsx:116,129 guards reads and writes independently. In-memory dismissal works when persistence fails. apps/web/component-tests/hosted-settings.spec.ts:360 exercises each failure and checks for browser errors.
+
+4. Resolved — paused previews
+apps/web/src/workflows/unit-capacity.tsx:26 treats a paused query as unavailable, blocking submission and showing retry guidance. apps/web/tests/portfolio-status.spec.ts:2256 exercises offline changes with uncached and cached deltas and verifies recovery on reconnect.
+
+Validation
+Focused backend tests for subscription usage, capacity, Admin observations, recovery and workspace audit. 82 passed.
+Packaged Chromium capacity workflows. 4 passed.
+No Operator workspace schema or stored-data invariants changed. The workspace audit registry remains unchanged.
+Hosted Settings Chromium component tests. 23 passed.
+Ruff lint and formatting on 11 Python files, module complexity, frontend lint, formatting, type checking, contract reproducibility, wheel verification and git diff --check passed.
