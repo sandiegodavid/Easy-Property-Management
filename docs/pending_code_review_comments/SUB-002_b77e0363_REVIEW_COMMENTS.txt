@@ -1,16 +1,15 @@
-SUB-002 Slice 2 | b77e0363 | Re-review of a2b728af | 2026-12-23
+SUB-002 Slice 2 | b77e0363 | Re-review of b6a91458 | 2026-12-23
 Server paths relative to application/apps/server/app/.
 
 Observation ordering and refresh status
 
-3. regressed | P2 | Two overlapping failures can produce a successful manual refresh
-modules/hosted_admin/infrastructure/unit_observations.py:188-192
-modules/hosted_admin/infrastructure/admin_control.py:1337-1351,1391-1397
-modules/hosted_admin/infrastructure/unit_refresh.py:74-87
+3a. P2 | regressed | A valid overlapping report can be mistaken for an unreachable source
+modules/hosted_admin/infrastructure/unit_observations.py:142-150,163-172,200-211
+modules/hosted_admin/infrastructure/admin_control.py:1337-1351
 
-Reproduced using the paired-store fixture with no observation. Start manual refresh A. While A awaits its source, run manual refresh B and fail both inspections with OSError. B returns needs_attention/source_unreachable and creates an unavailable observation. A sees the changed revision, returns superseded and records succeeded/source_refreshed despite neither inspection returning data. A scheduled failure that marks a known count stale also causes a concurrent failed manual request to report success.
+Start manual refresh A. While A waits, let a scheduled refresh return valid access and storage data with no unit measurement. Then have A raise OSError. With no prior count, A returns succeeded. With a prior count of 3, the same sequence returns needs_attention/source_unreachable. The scheduled report was accepted in both runs. Only the presence of a cached count differed.
 
-Keep the revision guard so A cannot overwrite B. Distinguish a failed request with no successful replacement from a valid response superseded by newer data. Return unavailable without updating the projection when the competing write was also a failure. Test manual/manual and manual/scheduled failures, plus the existing success-overtakes-failure and success-overtakes-success cases.
+_replacement_status treats stale units as evidence that the competing inspection failed. A successful report with an unavailable count also produces stale units when retaining an earlier count. Track successful report acceptance separately from unit freshness, for example by comparing the prior and current accepted report timestamps alongside the revision guard. Test both cache states. Preserve the stale count, recognize the accepted replacement and keep both-failed scenarios unsuccessful.
 
 Resolved on 2026-12-23
 
@@ -18,6 +17,7 @@ Resolved on 2026-12-23
 2. resolved | Manual and scheduled failure updates check the captured revision and preserve concurrent successes. modules/hosted_admin/infrastructure/unit_observations.py:188-190 and unit_refresh.py:68-87
 4. resolved | Private polling reloads an idle restored workspace on the app loop and checks for a second switch. application/deploy/hosted-mvp/local-test/operator_server.py:352-370,397-433
 5. resolved | The sweep pause starts after the final batch completes. modules/hosted_admin/infrastructure/unit_refresh.py:55-66
+3. resolved | Two overlapping failures now return needs_attention/source_unreachable without overwriting the competing observation. See modules/hosted_admin/tests/test_sub_002_observations.py:396-422.
 
-Validation
-63 focused tests passed across unit observations, Admin control, Admin Lite HTTP, provisioning worker and SUB-001 Slice 1. Separate temporary-store probes reproduced both variants of #3. The private polling test used simulated workspace references. No live Docker restore or hosted deployment.
+Validation | 2026-12-23
+37 focused tests passed across unit observations, Admin control and Admin Lite HTTP. Eight additional paired-store probes covered manual failure, scheduled failure, full success and partial success with and without a prior count. Only the partial-success pair produced inconsistent status. No live deployment.
