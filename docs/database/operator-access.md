@@ -55,7 +55,8 @@ metadata. Such projections report status; they never become access authority.
 | `session_generation` | `REV` | No | — | Generation used to invalidate prior sessions. |
 | `not_before` | `TIME` | No | — | Authentication validity boundary rejecting older proof. |
 | `effective_policy_id` | `ID` | No | — | Verified applied policy; logical Admin-store reference. |
-| `usable_bytes` | `BYTES` | No | — | Advertised logical workspace allowance in bytes. > 0. |
+| `quota_mode` | `TEXT` | No | `'unmetered_fair_use'` | Applied quota mode (`unmetered_fair_use`, `unit_limited`). |
+| `usable_bytes` | `BYTES` | Yes | — | Nullable logical workspace allowance in bytes (`> 0` when set); CHECK enforces `NULL` when `quota_mode IN ('unmetered_fair_use', 'unit_limited')` (`STORAGE-001.4`). |
 | `policy_revision` | `REV` | No | — | Applied policy revision. |
 | `maintenance_operation_id` | `ID` | Yes | — | Operation owning the current maintenance gate, if any. |
 | `restore_generation` | `REV` | No | — | Generation advanced for restored source authority. |

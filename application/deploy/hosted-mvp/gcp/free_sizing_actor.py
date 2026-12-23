@@ -24,7 +24,7 @@ from sqlalchemy import Engine, text
 
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
 from app.modules.hosted_access.application.source_contracts import (
-    AdmittedFreePolicy,
+    AdmittedWorkspacePolicy,
     InitializeDisabled,
     SourceCommand,
 )
@@ -33,7 +33,7 @@ from app.modules.hosted_access.infrastructure.free_storage_admission import (
     FreeStorageAdmission,
 )
 from app.modules.hosted_access.infrastructure.source_lifecycle import (
-    FREE_V1_USABLE_BYTES,
+    UNMETERED_QUOTA_MODE,
     SourceLifecycle,
 )
 from app.modules.hosted_access.infrastructure.usage_accounting import (
@@ -98,6 +98,9 @@ def _update_peaks(peaks: dict[str, dict[str, int]], trees: dict[str, Path]) -> N
         peaks[role]["peak_inodes"] = max(peaks[role]["peak_inodes"], sample["inodes"])
 
 
+DEFAULT_SIZING_TARGET_BYTES = 50_000_000
+
+
 def _init_access_store(
     control_dir: Path,
     business_engine: Engine,
@@ -152,10 +155,11 @@ def _init_access_store(
     )
     payload = InitializeDisabled(
         binding_id=binding.binding_id,
-        policy=AdmittedFreePolicy(
+        policy=AdmittedWorkspacePolicy(
             policy_id="00000000-0000-4000-8000-000000000905",
             policy_revision=1,
-            usable_bytes=FREE_V1_USABLE_BYTES,
+            quota_mode=UNMETERED_QUOTA_MODE,
+            usable_bytes=None,
             admission_hash=sha256(b"h04-sizing-free-v1").hexdigest(),
         ),
         assignment_id="00000000-0000-4000-8000-000000000907",
@@ -175,12 +179,7 @@ def _init_access_store(
         request_hash=semantic_hash(intent),
     )
     lifecycle.execute(admin, command, email_key="firebase:h04-sizing:sizing@example.invalid")
-    if usable_bytes != FREE_V1_USABLE_BYTES:
-        with immediate_transaction(access_engine) as conn:
-            conn.execute(
-                text("UPDATE main.access_meta SET usable_bytes = :limit"),
-                {"limit": usable_bytes},
-            )
+    del usable_bytes
     usage = UsageAccountingStore(access_engine, business_engine, clock=next_ms)
     usage.refresh_usage_state()
     admission = FreeStorageAdmission(usage)
@@ -379,7 +378,7 @@ def run_workload(
     workspace_dir: Path,
     control_dir: Path,
     scratch_dir: Path,
-    target_bytes: int = FREE_V1_USABLE_BYTES,
+    target_bytes: int = DEFAULT_SIZING_TARGET_BYTES,
 ) -> dict[str, object]:
     """Execute one H04.9 sizing workload shape and return measured high-water marks."""
     for directory in (workspace_dir, control_dir, scratch_dir):
@@ -475,7 +474,7 @@ def run_exhaustion_fault(
     """Run independent physical byte or inode exhaustion + rollback/reconciliation proof."""
     paths, business_engine = _init_workspace(workspace_dir, scratch_dir)
     access_engine, usage, admission = _init_access_store(
-        control_dir, business_engine, usable_bytes=FREE_V1_USABLE_BYTES
+        control_dir, business_engine, usable_bytes=DEFAULT_SIZING_TARGET_BYTES
     )
     try:
         with immediate_transaction(business_engine) as conn:
@@ -505,7 +504,7 @@ def run_exhaustion_fault(
             ack_label = raw.execute("SELECT label FROM _h04_ack WHERE id = 1").fetchone()[0]
 
         http_507_observed = _probe_logical_507(
-            admission, FREE_V1_USABLE_BYTES + 1, f"post_fault_507_{kind}"
+            admission, DEFAULT_SIZING_TARGET_BYTES + 1, f"post_fault_507_{kind}"
         )
         return {
             "kind": kind,
@@ -535,7 +534,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workspace", type=Path, default=Path("/workspace"))
     parser.add_argument("--control", type=Path, default=Path("/control"))
     parser.add_argument("--scratch", type=Path, default=Path("/scratch"))
-    parser.add_argument("--target-bytes", type=int, default=FREE_V1_USABLE_BYTES)
+    parser.add_argument("--target-bytes", type=int, default=DEFAULT_SIZING_TARGET_BYTES)
     args = parser.parse_args(argv)
 
     if args.mode in ("byte_exhaustion", "inode_exhaustion"):

@@ -55,7 +55,8 @@ def _meta():
         f("session_generation", "REV"),
         f("not_before", "TIME"),
         f("effective_policy_id", "ID"),
-        f("usable_bytes", "POSITIVE"),
+        f("quota_mode", "CODE", default="unmetered_fair_use"),
+        f("usable_bytes", "POSITIVE", nullable=True),
         f("policy_revision", "REV"),
         f("maintenance_operation_id", "ID", nullable=True),
         f("restore_generation", "REV"),
@@ -66,6 +67,12 @@ def _meta():
             name="ck_subject",
         ),
         c("effective_access", "disabled enabled"),
+        c("quota_mode", "unmetered_fair_use unit_limited"),
+        sa.CheckConstraint(
+            "(quota_mode='unmetered_fair_use' AND usable_bytes IS NULL) "
+            "OR (quota_mode='unit_limited' AND usable_bytes IS NULL)",
+            name="ck_access_quota_mode",
+        ),
         sa.CheckConstraint(
             "effective_access!='enabled' OR (subject IS NOT NULL AND binding_id IS NOT NULL)",
             name="ck_enabled_identity",

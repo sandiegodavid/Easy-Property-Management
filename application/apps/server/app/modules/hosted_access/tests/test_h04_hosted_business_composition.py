@@ -42,7 +42,7 @@ from app.modules.hosted_access.infrastructure.operator_entry import (
 from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
     OperatorIdentityInputs,
 )
-from app.modules.hosted_access.infrastructure.source_lifecycle import FREE_V1_USABLE_BYTES
+from app.modules.hosted_access.infrastructure.source_lifecycle import UNMETERED_USABLE_BYTES
 from app.modules.hosted_access.infrastructure.source_sessions import observation_hash
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
 from app.modules.workspace.application.service import WorkspaceService
@@ -183,7 +183,7 @@ def hosted_app(tmp_path):
                 "email": EMAIL_KEY,
                 "now": NOW - 10_000,
                 "policy": POLICY_ID,
-                "usable": FREE_V1_USABLE_BYTES,
+                "usable": UNMETERED_USABLE_BYTES,
             },
         )
         conn.execute(
@@ -404,7 +404,7 @@ def test_two_device_portfolio_settings_and_forbidden_routes(hosted_app):
         assert settings.status_code == HTTP_OK
         body = settings.json()
         assert body["usage"]["state"] == "ready"
-        assert body["usage"]["data"]["usable_bytes"] == FREE_V1_USABLE_BYTES
+        assert body["usage"]["data"]["usable_bytes"] == UNMETERED_USABLE_BYTES
         assert body["usage"]["data"]["used_bytes"] > 0
         assert body["usageBreakdown"]["reservedBytes"] == 0
         assert body["protection"]["state"] == "unavailable"
@@ -469,20 +469,30 @@ def test_507_physical_and_logical_exhaustion_preserves_state_and_closed_readines
         byte_resp = client.post("/api/properties", json=payload, headers=dev_a)
         assert byte_resp.status_code == HTTP_INSUFFICIENT_STORAGE
 
-        # Restore healthy physical headroom; exhaust logical 50 MB allowance -> 507.
+        # Zero properties committed after physical 507 rejections.
+        with hosted_app["business_engine"].connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM properties")).scalar_one() == 0
+
+        # Restore healthy physical headroom; under unmetered_fair_use high logical usage still admits writes.
         hosted_app["state"]["headroom"] = _healthy_headroom()
         with immediate_transaction(hosted_app["access_engine"]) as conn:
             conn.execute(
                 text("UPDATE main.usage_state SET committed_db_bytes = :used WHERE id = 1"),
-                {"used": FREE_V1_USABLE_BYTES - 1024},
+                {"used": 50_000_000},
             )
-        logical_resp = client.post("/api/properties", json=payload, headers=dev_a)
-        assert logical_resp.status_code == HTTP_INSUFFICIENT_STORAGE
-        assert logical_resp.json()["detail"]["code"] == "hosted_storage_quota_exceeded"
-
-        # Zero properties committed after all three 507 rejections.
-        with hosted_app["business_engine"].connect() as conn:
-            assert conn.execute(text("SELECT count(*) FROM properties")).scalar_one() == 0
+        unmetered_resp = client.post(
+            "/api/parties",
+            json={
+                "idempotencyKey": str(uuid4()),
+                "expectedRevision": 0,
+                "confirmedNewParty": True,
+                "partyKind": "individual",
+                "displayName": "Unmetered Owner",
+                "contacts": [{"methodKind": "email", "value": "unmetered@example.invalid"}],
+            },
+            headers=dev_a,
+        )
+        assert unmetered_resp.status_code == HTTP_CREATED, unmetered_resp.text
 
         # When readiness is False (missing H05 protection), business routes return 503.
         hosted_app["state"]["ready"] = False
@@ -668,7 +678,7 @@ def test_ensure_initial_usage_state_bootstraps_once_for_initialized_workspace(
                 "access_epoch, session_generation, not_before, effective_policy_id, usable_bytes, "
                 "policy_revision, maintenance_operation_id, restore_generation, revision) "
                 "VALUES (1, :d, :o, :w, :b, 1, NULL, :i, NULL, :e, 'disabled', 1, 1, 0, :p, "
-                "50000000, 1, NULL, 1, 1)"
+                "NULL, 1, NULL, 1, 1)"
             ),
             {
                 "d": str(uuid4()),

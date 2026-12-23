@@ -1,0 +1,186 @@
+PR #2 | Response to docs/pending_code_review_comments/PR_2_7cd58617_REVIEW_COMMENTS.txt
+Date: 2026-12-22
+
+All 6 findings (4 P1, 1 P2, 1 P3) have been addressed.
+
+------------------------------------------------------------------------
+Standards
+------------------------------------------------------------------------
+
+1. [P1] Evidence status on Money and maintenance records
+   - Backend projections now preserve `integrityCheckState` alongside `storageState`:
+     * application/apps/server/app/modules/maintenance/api/router.py:291-293
+     * application/apps/server/app/modules/maintenance/application/service.py:1621-1623
+     * application/apps/server/app/modules/maintenance/application/work_journal_service.py:57-59
+     * application/apps/server/app/modules/finance/api/expense_router.py:239-241
+     * application/apps/server/app/modules/finance/infrastructure/expense_unit_of_work.py:483-485
+     * application/apps/server/app/modules/finance/api/deposit_router.py:331-333
+     * application/apps/server/app/modules/finance/application/deposit_service.py:3665-3667
+   - Regenerated OpenAPI/TypeScript contracts via `npm run contracts:generate`.
+   - Frontend views now use a single shared `evidenceStates()` helper and `EvidenceItem`
+     mapping with a separate `archivedAssociation` badge:
+     * application/apps/web/src/workflows/evidence-item.tsx:18-85
+     * application/apps/web/src/workflows/money-records.tsx:814-860
+     * application/apps/web/src/workflows/work-records.tsx:1837-1865
+     * application/apps/web/src/workflows/work-journal.tsx:206-231
+   - Verified all three states (`verification_pending`, `missing`, `quarantined`) plus
+     separate archived association rendering on Money, Maintenance issue, and Work Journal
+     screens in:
+     * application/apps/web/component-tests/storage-001-5-fixture.tsx:285-380
+     * application/apps/web/component-tests/storage-001-5.spec.ts:455-547
+     * application/apps/server/app/modules/files/tests/test_pr2_review_fixes.py:456-501
+
+2. [P3] Workspace audit row contract
+   - Removed 3-column fallback guessing in `application/apps/server/app/workspace_audit.py:98-123`.
+     Unpacks all four selected columns (`provider, state, digest, size`) directly and
+     raises `ValueError` for missing or unsupported `storage_provider` values instead of
+     falling back to local checks.
+   - Updated test doubles with explicit `"local"` providers and added contract-error tests
+     for 3-column rows and `None`/unknown providers in
+     `application/apps/server/app/platform/tests/test_workspace_audit.py:148-235`.
+
+------------------------------------------------------------------------
+Spec
+------------------------------------------------------------------------
+
+3. [P1] Hosted garbage collection cannot read the authoritative inventory
+   - Added narrowly scoped read-only host reader service `epm-evidence-gc-reader`:
+     * application/apps/server/app/modules/host_agent/infrastructure/evidence_gc_reader.py
+       (`GcInventoryReaderHandler`, `GcInventoryReaderServer`, `UnixGcInventoryReaderClient`)
+     * Runs with `CapabilityBoundingSet=CAP_DAC_READ_SEARCH`, `AmbientCapabilities=CAP_DAC_READ_SEARCH`,
+       `PrivateNetwork=yes`, `RestrictAddressFamilies=AF_UNIX`, and read-only paths to
+       `workspace`/`control` — preserving strict `0700` private directory permissions.
+     * Enforces `SO_PEERCRED` caller UID == `EVIDENCE_GC_UID` (943), resolves paths strictly
+       from `host-inventory`, and returns only verified SHA-256 digest sets.
+   - Updated systemd unit definitions and layout:
+     * application/apps/server/app/modules/host_agent/infrastructure/service_config.py:55
+     * application/apps/server/app/modules/host_agent/infrastructure/host_services.py:11-15,59-78,390-515
+       (`epm-evidence-gc` keeps empty `CapabilityBoundingSet=` / `AmbientCapabilities=`,
+       moves `workspace`/`control` to `InaccessiblePaths=`, and queries
+       `--inventory-reader-socket` / `--inventory-reader-uid 944`).
+   - Updated `EvidenceGcRunner` and `run_gc_cli` to use `inventory_reader` under each
+     exclusive deletion fence:
+     * application/apps/server/app/modules/host_agent/infrastructure/evidence_gc.py:368-420,545-610
+   - Added unit and real AF_UNIX end-to-end tests against mode-0700 provisioned directories
+     with both a referenced and an expired orphan object verifying unauthorized UID denial,
+     0700 permission preservation, and deletion of only the orphan:
+     * application/apps/server/app/modules/host_agent/tests/test_storage_001_4.py:1525-1690
+
+4. [P1] Authenticated corruption leaves the file available
+   - Full downloads (`content_path`) and range downloads (`content_range_path`) now catch
+     `file_integrity_failed` and record an audited quarantine transition
+     (`storage_state='quarantined'`, audit action `storage_quarantined`) via
+     `FileUnitOfWork.replace_storage_verification(...)`:
+     * application/apps/server/app/modules/files/application/service.py:213-220,668-748
+     * application/apps/server/app/bootstrap/api.py:366-374
+   - Range downloads now decrypt and authenticate all requested bytes into a bounded
+     scratch snapshot (`download_range_snapshot`) before committing HTTP 206, using
+     thread-safe `UploadScratchPool.acquire()` / `release()` and `_SnapshotResponse`:
+     * application/apps/server/app/modules/files/infrastructure/r2_content_store.py:160-175,335-425
+     * application/apps/server/app/modules/files/infrastructure/upload_scratch.py:73-120
+     * application/apps/server/app/modules/files/api/router.py:25-42,290-395
+     * application/apps/server/app/bootstrap/r2_evidence.py:93-100
+   - Tested full download corruption, range first-chunk corruption, range later-chunk
+     corruption (multi-chunk > 1 MiB), audit event recording, temp file cleanup, and
+     subsequent reads returning 409 `file_content_unavailable` without hitting the proxy in
+     `application/apps/server/app/modules/files/tests/test_pr2_review_fixes.py:232-326`.
+
+5. [P1] Interrupted proxy downloads bypass provider error handling
+   - Normalized `BackupProxyUnavailable` and `OSError` to `BlobProxyUnavailable` inside
+     `_socket_chunk_reader`, `_recv_stream_header`, `UnixBlobProxyClient._rpc`, and
+     `UnixBlobProxyClient.get_blob_stream`:
+     * application/apps/server/app/modules/host_agent/infrastructure/blob_proxy.py:235-275,690-775
+   - Mapped `BlobProxyError` raised during stream iteration in `R2ProxyContentStore`
+     (`_verify_winning_object`, `verify_content`, `download_snapshot`,
+     `download_range_snapshot`, `read_range`) to retryable 503 `file_provider_unavailable`
+     (or 429 `file_rate_limited`) without quarantining, while unlinking temporary snapshots:
+     * application/apps/server/app/modules/files/infrastructure/r2_content_store.py:278-425
+   - Tested mid-body socket disconnect over a real AF_UNIX socket verifying HTTP 503
+     `file_provider_unavailable`, `storage_state == "available"` (not quarantined), and
+     zero leftover temp files in `scratch_dir`:
+     * application/apps/server/app/modules/files/tests/test_pr2_review_fixes.py:329-384
+
+6. [P2] Upload throttling can lose Retry-After
+   - Added an explicit `expect_continue` admission handshake for `put_blob`: the server
+     validates headers, acquires upload rate-limit slots, and mints the Worker write token
+     before sending `{"ok": True, "continue": True}`, and `UnixBlobProxyClient.put_blob`
+     reads the admission header before transmitting any body chunks:
+     * application/apps/server/app/modules/host_agent/infrastructure/blob_proxy.py:280-345,555-570,680-730
+   - Tested a throttled 4 MiB upload over a real AF_UNIX socket verifying `BlobRateLimited`
+     preserves `retry_after_seconds == 42` instead of failing with broken pipe / 503:
+     * application/apps/server/app/modules/files/tests/test_pr2_review_fixes.py:387-453
+
+------------------------------------------------------------------------
+Validation Results
+------------------------------------------------------------------------
+- ruff check (all 22 modified/added Python files): passed
+- ruff format --check (all 22 modified/added Python files): passed
+- .venv/bin/python scripts/check_module_complexity.py: passed (Module findings {})
+- Focused backend pytest:
+    apps/server/app/platform/tests/test_workspace_audit.py
+    apps/server/app/modules/files/tests/test_pr2_review_fixes.py
+    apps/server/app/modules/files/tests/test_storage_001_2.py
+    apps/server/app/modules/host_agent/tests/test_storage_001_4.py
+    apps/server/app/modules/host_agent/tests/test_blob_storage_001_1.py
+  -> 42 passed
+- Playwright component tests:
+    npx playwright test --config=playwright.components.config.ts apps/web/component-tests/storage-001-5.spec.ts
+  -> 7 passed
+- Frontend checks (`npm run lint`, `npm run format:check`, `npm run typecheck`): passed (277 source files)
+
+------------------------------------------------------------------------
+Re-review Follow-up (2026-12-22) — Finding 3 (P1)
+------------------------------------------------------------------------
+
+3. [P1] Hosted garbage collection cannot read the authoritative inventory (installer & live systemd)
+   - Registered fixed UID 944 (`EVIDENCE_GC_READER_UID`) and provisioned the
+     `epm-evidence-gc-reader` system account alongside `epm-evidence-gc`:
+     * application/deploy/hosted-mvp/gcp/install_services.py:56-72,226-234
+   - Installed `epm-evidence-gc-reader.service`, its tmpfiles runtime directory
+     (`0750 epm-evidence-gc-reader epm-evidence-gc`), and enabled + started it
+     before `epm-evidence-gc.timer`:
+     * application/deploy/hosted-mvp/gcp/install_services.py:356-380,425-445
+   - Hardened the rendered systemd units and GC reader/CLI based on live Linux
+     systemd execution:
+     * application/apps/server/app/modules/host_agent/infrastructure/host_services.py:424-426,456-515
+       (prefixed optional/sibling `InaccessiblePaths=` entries with `-` to avoid
+       `226/NAMESPACE` boot-ordering failures; removed `/etc/epm/recovery-summary.pub`
+       from `epm-evidence-gc.service` since signature verification runs inside
+       `epm-evidence-gc-reader`; delivered `blob-proxy-policy.json` via
+       `LoadCredential=blob-proxy-policy.json:...` so UID 943 does not need to
+       traverse mode-0700 `/etc/epm`).
+     * application/apps/server/app/modules/host_agent/infrastructure/evidence_gc.py:209-245,316-390,590-655
+       (added `_open_readonly_sqlite()` so closed/idle WAL SQLite DBs on
+       `ReadOnlyPaths` do not fail trying to create `-shm`; made
+       `--recovery-public-key` optional when `--inventory-reader-socket` is
+       configured; read `$CREDENTIALS_DIRECTORY/blob-proxy-policy.json` when
+       `--policy-file` is omitted).
+   - Added installer tests verifying fixed UIDs (941-944), account provisioning,
+     unit installation, tmpfiles entry, `Requires=` satisfaction, and enable/start
+     ordering:
+     * application/scripts/tests/test_hosted_gcp.py:495-585
+   - Live systemd verification on provisioned Linux host `epm-h07-candidate`
+     (Ubuntu 24.04 AMD64, systemd):
+     * Provisioned pinned accounts `epm-evidence-gc` (UID 943) and
+       `epm-evidence-gc-reader` (UID 944) via `install_services.account()`.
+     * Seeded mode-0700 `workspace/<op>` and `control/<op>` owned by UID 100099
+       with WAL-mode `property-management.sqlite` + `recovery.sqlite` + signed
+       `evidence-refs.json`, plus a two-object (referenced + 8-day-old orphan)
+       R2 fixture.
+     * Confirmed UID 943 is denied direct access to `control/<op>/recovery.sqlite`.
+     * Confirmed live `epm-evidence-gc-reader` process ran as UID 944 with
+       `CapEff: 0000000000000004` (`CAP_DAC_READ_SEARCH` only).
+     * Ran `epm-evidence-gc` via `systemctl start` as UID 943 (empty capabilities,
+       `InaccessiblePaths` on `workspace`/`control`): exited 0 with
+       `swept_operators=1, blocked=false, scanned_objects=2, deleted_count=1,
+       skipped_referenced=1`; mode-0700 dirs and referenced object preserved;
+       only the expired orphan was deleted. Temporary test units and fixture were
+       cleaned up immediately after verification.
+
+Re-review Validation:
+- ruff check & ruff format --check on all 5 modified Python files: passed
+- .venv/bin/python scripts/check_module_complexity.py: passed (Module findings {})
+- Focused pytest (`scripts/tests/test_hosted_gcp.py` +
+  `apps/server/app/modules/host_agent/tests/test_storage_001_4.py`): 42 passed
+- Live systemd host verification on `epm-h07-candidate`: passed
+

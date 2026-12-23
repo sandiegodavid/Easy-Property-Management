@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager
-from importlib import import_module
 from pathlib import Path
 
 from fastapi import Depends, FastAPI
@@ -50,7 +49,8 @@ from app.modules.files.domain.audit_policy import (
     FILE_COMMAND_ACTIVITY_SNAPSHOT_POLICY,
     FILE_LINK_ACTIVITY_SNAPSHOT_POLICY,
 )
-from app.modules.files.infrastructure.content_store import FilesystemContentStore, S3ContentStore
+from app.bootstrap.r2_evidence import build_content_stores, build_portable_exporter
+from app.modules.files.infrastructure.upload_scratch import UploadScratchPool
 from app.modules.files.infrastructure.file_link_reader import SQLiteFileLinkReader
 from app.modules.files.infrastructure.sqlite_repository import SQLiteFileUnitOfWork
 from app.modules.finance.api.deposit_router import build_router as build_deposit_router
@@ -265,32 +265,11 @@ def create_app(  # noqa: C901, PLR0915
         service,
         writer_lock=operator_identity_inputs.writer_lock if operator_identity_inputs else None,
     )
-    local_store = FilesystemContentStore(service.paths.files)
-    additional_stores = {}
-    primary_store = local_store
-    s3_store = None
-    # Existing file records own their bucket/key. Keep this adapter available
-    # whenever an S3 bucket is configured, even if new uploads default local.
-    if service.config.s3_bucket:
-        try:
-            boto3 = import_module("boto3")
-        except ImportError as error:
-            raise RuntimeError("S3 file storage requires the boto3 package.") from error
-        # The stable manifest ID is resolved only when a ready workspace uses
-        # S3; adapter construction itself never initializes a workspace.
-        s3_store = S3ContentStore(
-            boto3.client("s3"),
-            service.config.s3_bucket,
-            service.config.s3_prefix,
-            service.paths.root / ".file-content-locks",
-            lambda: service.open().workspace_id,
-        )
-        additional_stores["s3"] = s3_store
-    if service.config.file_storage_provider == "s3":
-        if s3_store is None:
-            raise RuntimeError("S3 file storage requires an available S3 adapter.")
-        primary_store = s3_store
-        additional_stores["local"] = local_store
+    r2_cfg = getattr(operator_identity_inputs, "r2_evidence_config", None)
+    primary_store, additional_stores = build_content_stores(service.paths.files, r2_cfg)
+    upload_scratch_pool = (
+        getattr(operator_identity_inputs, "upload_scratch_pool", None) or UploadScratchPool()
+    )
     party_operations = SQLitePartyOperations(service.paths.database)
     file_link_reader = SQLiteFileLinkReader()
     task_transaction_operations = SQLiteTaskTransactionOperations()
@@ -372,11 +351,10 @@ def create_app(  # noqa: C901, PLR0915
         service,
         primary_store,
         SQLiteFileUnitOfWork(service.paths.database, recorder),
-        additional_stores,
-        # Inspection evidence is intentionally not a generic FILE-001 upload.
-        # Its dedicated endpoint owns the report audit event and correlation ID.
-        file_link_policies,
+        additional_stores=additional_stores,
+        link_validators=file_link_policies,
     )
+    files.upload_scratch_pool = upload_scratch_pool
     intake_source_reader = SQLiteIntakeSourceReader()
     intake_unit_of_work = SQLiteIntakeUnitOfWork(service.paths.database, recorder, file_link_reader)
     intake = IntakeService(
@@ -385,17 +363,18 @@ def create_app(  # noqa: C901, PLR0915
         attention_operations=SQLiteIntakeAttentionOperations(recorder, intake_source_reader),
     )
     intake_admission = TrustedIntakeAdmission(intake)
+    intake_integrity_consequences = SQLiteIntakeIntegrityConsequences(recorder, file_link_reader)
+    files.verification_consequences = intake_integrity_consequences
     file_verification = FileStorageVerificationService(
         files.unit_of_work,
         files.content_stores,
-        SQLiteIntakeIntegrityConsequences(recorder, file_link_reader),
+        intake_integrity_consequences,
     )
-    remote_materializer = s3_store.materialize if s3_store is not None else None
     backups = BackupService(
         service,
         recorder,
         lambda database: AuditRecorder(SQLiteAuditRepository(database)),
-        remote_materializer=remote_materializer,
+        portable_exporter=build_portable_exporter(service.paths.root, primary_store, r2_cfg),
     )
     tasks = TaskService(
         SQLiteTaskUnitOfWork(service.paths.database, recorder, relations=compose_task_locations())

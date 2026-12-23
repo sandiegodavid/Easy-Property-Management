@@ -162,6 +162,9 @@ def build_supervision_agent(
         if Path(inputs.layout.backup_proxy_runtime).is_dir()
         else None
     )
+    export_spool_runtime = (
+        inputs.layout.export_spool if Path(inputs.layout.export_spool).is_dir() else None
+    )
     effects = NativeEffects(
         storage,
         engine,
@@ -171,6 +174,8 @@ def build_supervision_agent(
         stops=registry,
         networks=networks,
         backup_proxy_runtime=backup_proxy_runtime,
+        export_spool_runtime=export_spool_runtime,
+        export_spool_gid=inputs.export_spool_gid,
     )
     return HostAgent(
         inventory,

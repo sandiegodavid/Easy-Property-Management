@@ -19,7 +19,7 @@ from app.modules.hosted_access.infrastructure.claim_source import command, check
 from app.modules.hosted_access.infrastructure.source_lifecycle import (
     SourceLifecycle,
     LifecycleProof,
-    FREE_V1_USABLE_BYTES,
+    UNMETERED_QUOTA_MODE,
 )
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
 from app.platform.hosted_contracts.values import WorkspaceScope
@@ -131,9 +131,9 @@ class Owner:
         with self.access.connect() as db:
             if not db.scalar(
                 text("""SELECT 1 FROM access_meta WHERE effective_policy_id=:policy
-            AND access_epoch=:epoch AND usable_bytes=:limit AND
+            AND access_epoch=:epoch AND quota_mode=:quota_mode AND usable_bytes IS NULL AND
             maintenance_operation_id IS NULL"""),
-                dict(policy=row.policy, epoch=row.epoch, limit=FREE_V1_USABLE_BYTES),
+                dict(policy=row.policy, epoch=row.epoch, quota_mode=UNMETERED_QUOTA_MODE),
             ):
                 raise ValueError
 

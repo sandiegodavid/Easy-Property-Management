@@ -1,8 +1,15 @@
 """Bounded H07 provisioning/delivery alerting, deduplication, recovery notices, and metrics."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from sqlalchemy import text
+
+from app.modules.hosted_admin.infrastructure.storage_alerts import (
+    PeriodicStorageAlertInputs,
+    StorageBudgetAlertPublisher,
+    StorageBudgetPublishResult,
+)
 
 
 @dataclass(frozen=True)
@@ -195,8 +202,16 @@ def _collect_metrics(db, *, deployment_id: str, profile: str, now: int) -> list[
 class H07AlertTracker:
     """Deduplicates H07 alerts by (operation_id, stage) and emits recovery notices."""
 
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        storage_publisher: StorageBudgetAlertPublisher | None = None,
+        storage_inputs_provider: Callable[[], PeriodicStorageAlertInputs] | None = None,
+    ):
         self._active: dict[tuple[str, str], H07Alert] = {}
+        self._storage_publisher = storage_publisher
+        self._storage_inputs_provider = storage_inputs_provider
+        self.last_storage_budget: StorageBudgetPublishResult | None = None
 
     def evaluate(
         self,
@@ -212,6 +227,10 @@ class H07AlertTracker:
                 db, deployment_id, profile, now, thresholds
             ) + _collect_delivery_alerts(db, deployment_id=deployment_id, profile=profile)
             metrics = _collect_metrics(db, deployment_id=deployment_id, profile=profile, now=now)
+        if self._storage_publisher is not None and self._storage_inputs_provider is not None:
+            self.last_storage_budget = self._storage_publisher.evaluate_and_publish(
+                self._storage_inputs_provider()
+            )
         current: dict[tuple[str, str], H07Alert] = {}
         for alert in found:
             current.setdefault(alert.dedup_key, alert)

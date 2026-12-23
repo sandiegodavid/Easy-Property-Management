@@ -2,7 +2,12 @@ import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import type { WorkspaceScope } from "../app/workspace-scope";
 import { canonicalRequest, mutation, MutationFailure, type ApiProblem } from "./mutations";
-import { hostedMode, hostedWritesAllowed, managedHostedMode } from "../app/hosted-session-state";
+import {
+  ensureHostedWritesAllowed,
+  hostedMode,
+  hostedWritesAllowed,
+  managedHostedMode,
+} from "../app/hosted-session-state";
 
 export type Recovery = components["schemas"]["RecoveryResponse"];
 export type RecoveryInput = components["schemas"]["RecoveryInput"];
@@ -405,13 +410,13 @@ export class RecoveryController {
       this.snapshot.draft === "conflicted"
     )
       throw new Error("Resolve the current attempt or conflict before editing.");
-    this.scope.requireWrite();
     this.payload = JSON.parse(canonicalRequest(payload)) as Record<string, unknown>;
     this.publish({
       draft: canonicalRequest(this.payload) === this.acknowledged ? "saved" : "dirty",
       error: undefined,
     });
     clearTimeout(this.timer);
+    if (!this.scope.canWrite || !hostedWritesAllowed()) return;
     this.timer = setTimeout(() => {
       void this.flush().catch(() => undefined);
     }, delay);
@@ -428,6 +433,7 @@ export class RecoveryController {
   private async saveLoop() {
     if (this.snapshot.draft === "conflicted") throw new Error("Review latest before saving.");
     while (this.pendingSave || canonicalRequest(this.payload) !== this.acknowledged) {
+      await ensureHostedWritesAllowed();
       this.scope.requireWrite();
       if (this.disposed || this.snapshot.command === "outcome_unknown")
         throw new Error("Form is unavailable.");
@@ -544,6 +550,7 @@ export class RecoveryController {
     this.locked = true;
     const fence = this.leaseFence;
     try {
+      await ensureHostedWritesAllowed();
       await this.flush();
       this.scope.requireWrite();
       const current = this.snapshot.record;

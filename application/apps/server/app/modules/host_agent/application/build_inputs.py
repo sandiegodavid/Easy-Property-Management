@@ -15,6 +15,11 @@ from app.platform.hosted_contracts.values import CanonicalId, Reference, Request
 HostPrincipal = Annotated[StrictInt, Field(gt=0, lt=4294967295)]
 
 MAIN_ADMIN_TABLES = (
+    "admission_attempts",
+    "capacity_refresh_requests",
+    "invitation_outbox",
+    "provisioning_receipts",
+    "provisioning_jobs",
     "control_meta",
     "storage_policies",
     "capacity_profiles",

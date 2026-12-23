@@ -203,7 +203,7 @@ test("search failure is independent and stale continuations restart with filters
       !url.searchParams.has("cursor")
     );
   });
-  await group.getByRole("button", { name: "Restart group" }).click();
+  await group.getByRole("button", { name: "Reset pagination" }).click();
   const fresh = new URL((await restarted).url());
   await restartedResponse;
   expect(fresh.searchParams.get("q")).toBe("Search54 independent");
@@ -230,7 +230,7 @@ test("archived metadata remains opt-in and opens the retained contextual record"
   await expect(group).toContainText("0 matches");
   await page.getByLabel("Include archived records").click();
   await expect(page.getByLabel("Include archived records")).toBeChecked();
-  await expect(group).toContainText("1 matches");
+  await expect(group).toContainText("1 match");
   await expect(group).toContainText("Archived");
   await expect(group.locator(".search-result-card .record-pill")).toHaveText("Archived");
   await group.getByRole("link", { name: "Archived OPS acceptance property", exact: true }).click();

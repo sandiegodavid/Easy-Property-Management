@@ -12,12 +12,12 @@ from uuid import NAMESPACE_URL, uuid5
 from app.modules.host_agent.application.dispatch import HostAgentDenied
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
 from app.modules.hosted_access.application.source_contracts import (
-    AdmittedFreePolicy,
+    AdmittedWorkspacePolicy,
     InitializeDisabled,
     SourceCommand,
 )
 from app.modules.hosted_access.infrastructure.source_lifecycle import (
-    FREE_V1_USABLE_BYTES,
+    UNMETERED_QUOTA_MODE,
     SourceLifecycle,
 )
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
@@ -138,11 +138,6 @@ class ManualProvisioner:
                 )
             usage_store = UsageAccountingStore(access_engine, business_engine, clock=self.clock)
             usage_snap = usage_store.refresh_usage_state()
-            if usage_snap.used_bytes > FREE_V1_USABLE_BYTES:
-                raise SeedBundleError(
-                    "seed_exceeds_free_allowance",
-                    "Initial workspace usage exceeds the Free 50,000,000-byte allowance.",
-                )
             return usage_snap
         finally:
             business_engine.dispose()
@@ -293,7 +288,7 @@ def initialize_disabled(access_engine, intent, clock) -> None:
         access_engine, mutation=mutation, binding=lambda: binding, clock=clock
     )
     admission_hash = sha256(
-        f"{intent.deployment_id}:{intent.policy_id}:{FREE_V1_USABLE_BYTES}".encode()
+        f"{intent.deployment_id}:{intent.policy_id}:{UNMETERED_QUOTA_MODE}".encode()
     ).hexdigest()
     cmd_intent = CommandIntent[InitializeDisabled](
         deployment_id=intent.deployment_id,
@@ -303,10 +298,11 @@ def initialize_disabled(access_engine, intent, clock) -> None:
         access_epoch=intent.access_epoch,
         payload=InitializeDisabled(
             binding_id=binding_id,
-            policy=AdmittedFreePolicy(
+            policy=AdmittedWorkspacePolicy(
                 policy_id=intent.policy_id,
                 policy_revision=1,
-                usable_bytes=FREE_V1_USABLE_BYTES,
+                quota_mode=UNMETERED_QUOTA_MODE,
+                usable_bytes=None,
                 admission_hash=admission_hash,
             ),
             assignment_id=intent.component_deployment_id,

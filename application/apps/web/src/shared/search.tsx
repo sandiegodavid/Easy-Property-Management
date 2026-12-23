@@ -113,7 +113,9 @@ function SearchGroup({ initial, q, archived }: { initial: Group; q: string; arch
       ) : (
         <>
           <PageAsOf asOf={group.asOf} priority={1} />
-          <p>{group.matchingTotal} matches</p>
+          <p>
+            {group.matchingTotal} {group.matchingTotal === 1 ? "match" : "matches"}
+          </p>
           {!group.items?.length && <p>No matching records on this page.</p>}
           <ul className="result-card-list">
             {group.items?.map((hit) => (

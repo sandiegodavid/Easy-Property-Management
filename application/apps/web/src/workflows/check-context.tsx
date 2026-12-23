@@ -668,7 +668,9 @@ export function CheckFilters() {
         >
           <option value="">Any</option>
           {["scheduled", "deposited", "returned", "voided", "replaced"].map((value) => (
-            <option key={value}>{value}</option>
+            <option key={value} value={value}>
+              {label(value)}
+            </option>
           ))}
         </select>
       </label>

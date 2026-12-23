@@ -179,7 +179,7 @@ export function IdentityWorkspace() {
       !!sourceId &&
       ((!!party.data &&
         !definition &&
-        (party.data.activeRoles?.includes("tenant") || location.pathname === "/tenants")) ||
+        (party.data.activeRoles?.includes("tenant") || routeLocation.pathname === "/tenants")) ||
         (!!definition?.formKey.startsWith("tenant.") && definition.formKey !== "tenant.designate")),
     queryFn: async ({ signal }) => {
       const response = await api.GET("/api/tenants/{party_id}", {
@@ -426,6 +426,7 @@ export function IdentityWorkspace() {
         <CommandLoader
           onSaved={onSaved}
           definition={commandDefinition}
+          showParentLink={!(personEdit && party.data)}
           submitLabel={makingPrimary ? "Make primary" : undefined}
           submitBlockedReason={
             archivingTenant

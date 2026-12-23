@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-s3 = [
+r2 = [
   "boto3>=1.35,<2.0",
 ]
 dev = [

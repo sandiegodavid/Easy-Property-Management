@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import type { components } from "@epm/contracts/generated";
 import axe from "axe-core";
 import { leaseExclusiveEnd } from "../src/shared/lease-dates";
@@ -2713,11 +2713,11 @@ for (const mode of ["existing", "create"] as const)
       .check();
     if (receipt)
       await page
-        .getByRole("combobox", { name: "Existing receipt id", exact: true })
+        .getByRole("combobox", { name: "Existing receipt (required)", exact: true })
         .selectOption(receipt.id);
     else {
-      await page.getByLabel("Expectation id (required)").selectOption(synced.items[0].id);
-      await page.getByLabel("Amount minor (required)").fill("40000");
+      await page.getByLabel("Rent period (required)").selectOption(synced.items[0].id);
+      await page.getByLabel("Amount (USD) (required)").fill("400.00");
     }
     await page.getByLabel("Review note (required)").fill("Verified exact payment evidence");
     await page.getByRole("checkbox", { name: /I confirm/i }).check();
@@ -2742,10 +2742,11 @@ test("owner report creation, correction and rejection remain claims rather than 
 }) => {
   const f = await fixture(request);
   await page.goto(`/money?workflow=owner_rent_report.create&leaseId=${f.lease.id}`);
-  await page.getByLabel("Owner party id (required)").fill(f.owner);
+  await page.getByLabel("Owner (required)").selectOption(f.owner);
   await page.getByLabel("Received on (required)").fill(f.today);
-  await page.getByLabel("Amount minor (required)").fill("12345");
-  await page.getByLabel("Payment method kind (required)").selectOption("cash");
+  await page.getByLabel("Amount (USD) (required)").fill("123.45");
+  await page.getByLabel("Payment method (required)").selectOption("cash");
+  await page.getByLabel("Masked reference").fill("CHK-001");
   await expect(page.getByLabel("Reported at utc (required)", { exact: true })).toHaveCount(0);
   await save(page, "Record owner rent report");
   const items = await get<Schemas["OwnerRentReportPageResponse"]>(
@@ -2772,6 +2773,7 @@ test("owner report creation, correction and rejection remain claims rather than 
   expect(labels.indexOf("Received on")).toBeLessThan(labels.indexOf("Recorded"));
   await page.goto(`/money?workflow=owner_rent_report.patch&target=${items.items[0].id}`);
   await expect(page.getByLabel("Reported at utc", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Masked reference", { exact: true }).fill("");
   await page.getByLabel("Source note", { exact: true }).fill("Corrected source note");
   await save(page, "Edit owner rent report");
   const edited = await get<Schemas["OwnerRentReportResponse"]>(
@@ -2779,6 +2781,7 @@ test("owner report creation, correction and rejection remain claims rather than 
     `/api/owner-rent-reports/${items.items[0].id}`,
   );
   expect(edited.reportedAtUtc).toBe(items.items[0].reportedAtUtc);
+  expect(edited.maskedReference).toBeNull();
   await page.goto(`/money?workflow=owner_rent_report.reject&target=${items.items[0].id}`);
   await page.getByLabel("Reason (required)").fill("Owner withdrew the claim");
   await page.getByRole("checkbox", { name: "I confirm this action", exact: true }).check();
@@ -2789,9 +2792,9 @@ test("owner report creation, correction and rejection remain claims rather than 
   ).toHaveLength(0);
   await page.goto(`/money?record=report&id=${items.items[0].id}`);
   await page.getByRole("link", { name: "Record correction report", exact: true }).click();
-  await expect(page.getByLabel("Owner party id (required)")).toHaveValue(f.owner);
+  await expect(page.getByLabel("Owner (required)")).toHaveValue(f.owner);
   await expect(page.getByLabel("Received on (required)")).toHaveValue(f.today);
-  await page.getByLabel("Amount minor (required)").fill("12300");
+  await page.getByLabel("Amount (USD) (required)").fill("123.00");
   await expect(page.getByLabel("Reported at utc (required)", { exact: true })).toHaveCount(0);
   await save(page, "Record owner rent report");
   const replacement = (
@@ -2831,15 +2834,18 @@ test("Owner duplicate creation cannot add income; explicit adoption recovers its
   });
   await page.goto(`/money?workflow=owner_rent_report.verify&target=${report.id}`);
   await expect(
+    page.getByRole("heading", { name: "Verify owner rent report", exact: true }),
+  ).toBeVisible();
+  await expect(
     page.getByText(/operation's receipt key|server checks date-effective ownership/),
   ).toHaveCount(0);
   await page.getByLabel("Create a new receipt").check();
-  await page.getByLabel("Expectation id (required)").selectOption(synced.items[0].id);
-  await page.getByLabel("Amount minor (required)").fill("39999");
+  await page.getByLabel("Rent period (required)").selectOption(synced.items[0].id);
+  await page.getByLabel("Amount (USD) (required)").fill("399.99");
   await expect(
     page.getByRole("button", { name: "Verify owner rent report", exact: true }),
   ).toBeDisabled();
-  await page.getByLabel("Amount minor (required)").fill("40000");
+  await page.getByLabel("Amount (USD) (required)").fill("400.00");
   await page.getByLabel("Review note (required)").fill("Reviewed duplicate evidence");
   await page.getByLabel("I confirm this action", { exact: true }).check();
   await page.getByRole("button", { name: "Verify owner rent report", exact: true }).click();
@@ -2854,7 +2860,7 @@ test("Owner duplicate creation cannot add income; explicit adoption recovers its
   const discard = page.getByRole("button", { name: "Discard changes", exact: true });
   if (await discard.isVisible()) await discard.click();
   await page
-    .getByRole("combobox", { name: "Existing receipt id", exact: true })
+    .getByRole("combobox", { name: "Existing receipt (required)", exact: true })
     .selectOption(receipt.id);
   await page.getByLabel("Review note (required)").fill("Explicit adoption of matching receipt");
   await page.getByLabel("I confirm this action", { exact: true }).check();
@@ -3012,12 +3018,12 @@ test("Archived historical client owner can report a past payment without creatin
   });
   await page.goto(`/money?workflow=owner_rent_report.create&leaseId=${lease.id}`);
   await page.getByLabel("Received on (required)").fill(property.effectiveLocalDate);
-  await page.getByLabel("Owner party id (required)").fill(ownerId);
+  await page.getByLabel("Owner (required)").selectOption(ownerId);
   await expect(
     page.getByRole("region", { name: "Owner report review", exact: true }),
   ).toContainText("· Archived");
-  await page.getByLabel("Amount minor (required)").fill("12300");
-  await page.getByLabel("Payment method kind (required)").selectOption("cash");
+  await page.getByLabel("Amount (USD) (required)").fill("123.00");
+  await page.getByLabel("Payment method (required)").selectOption("cash");
   await expect(page.getByLabel("Reported at utc (required)", { exact: true })).toHaveCount(0);
   await save(page, "Record owner rent report");
   const reports = await get<Schemas["OwnerRentReportPageResponse"]>(
@@ -5412,6 +5418,22 @@ test("scheduled checks group ready, upcoming, and review work and link to rent d
   ).toBeVisible();
 });
 
+async function selectPaginatedOption(
+  page: Page,
+  select: Locator,
+  optionValue: string,
+  loadMoreLabel: string,
+) {
+  const loadMore = page.getByRole("button", { name: loadMoreLabel, exact: true });
+  while ((await select.locator(`option[value="${optionValue}"]`).count()) === 0) {
+    if (!(await loadMore.isVisible())) break;
+    const before = await select.locator("option").count();
+    await loadMore.click();
+    await expect(select.locator("option")).not.toHaveCount(before);
+  }
+  await select.selectOption(optionValue);
+}
+
 test("future check queue filters preserve eligibility and reminder context without income", async ({
   page,
   request,
@@ -5470,14 +5492,14 @@ test("future check queue filters preserve eligibility and reminder context witho
   const rental = page.getByRole("combobox", { name: "Home, unit or suite", exact: true });
   const payer = page.getByRole("combobox", { name: "Payer", exact: true });
   await rental.selectOption({ label: f.property.spaces[0].displayName });
-  await payer.selectOption({ label: f.tenant.displayName });
+  await selectPaginatedOption(page, payer, f.tenant.id, "Load more payers");
   await expect(page).toHaveURL(new RegExp(`spaceId=${f.property.spaces[0].id}`));
   await expect(page).toHaveURL(new RegExp(`payerPartyId=${f.tenant.id}`));
   await expect(page.getByText("More filters · 2 active", { exact: true })).toBeVisible();
   await expect(dateTitle).toBeVisible();
-  await payer.selectOption(f.owner);
+  await selectPaginatedOption(page, payer, f.owner, "Load more payers");
   await expect(card).toHaveCount(0);
-  await payer.selectOption({ label: f.tenant.displayName });
+  await selectPaginatedOption(page, payer, f.tenant.id, "Load more payers");
   await expect(dateTitle).toBeVisible();
   const period = page.getByRole("combobox", { name: "Rent period", exact: true });
   await period.selectOption({
@@ -5694,8 +5716,8 @@ test("owner verification refreshes both revisions after a stale ledger without l
   await upload(request, "owner_rent_report", report.id);
   await page.goto(`/money?workflow=owner_rent_report.verify&target=${report.id}`);
   await page.getByLabel("Create a new receipt").check();
-  await page.getByLabel("Expectation id (required)").selectOption(synced.items[0].id);
-  await page.getByLabel("Amount minor (required)").fill("40000");
+  await page.getByLabel("Rent period (required)").selectOption(synced.items[0].id);
+  await page.getByLabel("Amount (USD) (required)").fill("400.00");
   await page.getByLabel("Review note (required)").fill("Reviewed original report");
   await page.getByLabel("I confirm this action", { exact: true }).check();
   await post(request, "/api/rent-receipts", {

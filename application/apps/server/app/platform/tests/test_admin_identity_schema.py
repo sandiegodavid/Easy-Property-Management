@@ -288,7 +288,7 @@ def test_continuation_and_handoff_checks(database):
             policy_id=FIRST,
             plan_code="free",
             policy_version=1,
-            usable_bytes=1,
+            usable_bytes=None,
             backup_interval_seconds=1,
             retained_nightly_points=1,
             keep_warm=0,

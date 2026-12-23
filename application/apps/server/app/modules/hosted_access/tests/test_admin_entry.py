@@ -288,49 +288,59 @@ def test_shared_identity_uses_packaged_hosts_only(deployment, monkeypatch):
         return b"synthetic provider helper", "text/html"
 
     monkeypatch.setattr(entry.FirebaseHelpers, "fetch", helper)
-    settings = {
-        "admin_configuration": str(configuration),
-        "signing_key": write("ed25519", Ed25519PrivateKey.generate().private_bytes_raw()),
-        "signing_key_id": selected.central_signing_key_ref,
-        "source_registry": write("source-registry.json", b'{"sources": []}'),
-        "host_relay_socket": str(private / "absent.sock"),
-        "host_relay_uid": 0,
-        "socket_directory": str(private),
-        "gateway_address": "10.3.0.2",
-        "listen_address": "10.3.0.3",
-        "provider_proxy": "http://10.3.0.1:1080",
-    }
-    path = Path(write("shared.json", json.dumps(settings).encode()))
-    app, _ = entry.create_app(path)
-    ingress = {"X-Forwarded-Proto": "https"}
-    with TestClient(app, base_url=selected.origins.admin, client=("10.3.0.2", 12345)) as client:
-        assert client.get("/", headers=ingress).status_code == 200
-        assert (
-            client.get("/", headers=ingress | {"X-Forwarded-Host": "attacker.invalid"}).status_code
-            == 421
-        )
-        assert client.get("/", headers={}).status_code == 421
-        assert client.get("/assets/main.js", headers=ingress).status_code == 200
-        assert client.get("/assets/central.js", headers=ingress).status_code in {401, 404}
-        central = selected.origins.central
-        assert client.get(central + "/assets/central.js", headers=ingress).status_code == 200
-        assert client.get(central + "/assets/main.js", headers=ingress).status_code in {401, 404}
-        assert client.get(central + "/api/admin/session", headers=ingress).status_code == 404
-        result = client.get(central + "/__/auth/handler?flow=opaque", headers=ingress)
-        assert result.content == b"synthetic provider helper"
-        assert result.headers["Cache-Control"] == "no-store"
-        init = client.get(central + "/__/firebase/init.json", headers=ingress)
-        assert init.status_code == 200
-        assert init.json() == {
-            "apiKey": client.get("/auth/start", headers=ingress).json()["firebase"]["apiKey"],
-            "authDomain": central.removeprefix("https://"),
-            "projectId": selected.realm.project_id,
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="epm-sock-") as raw_sock_dir:
+        sock_dir = Path(raw_sock_dir).resolve()
+        sock_dir.chmod(0o700)
+        settings = {
+            "admin_configuration": str(configuration),
+            "signing_key": write("ed25519", Ed25519PrivateKey.generate().private_bytes_raw()),
+            "signing_key_id": selected.central_signing_key_ref,
+            "source_registry": write("source-registry.json", b'{"sources": []}'),
+            "host_relay_socket": str(sock_dir / "absent.sock"),
+            "host_relay_uid": 0,
+            "socket_directory": str(sock_dir),
+            "gateway_address": "10.3.0.2",
+            "listen_address": "10.3.0.3",
+            "provider_proxy": "http://10.3.0.1:1080",
         }
-        assert calls == [("/__/auth/handler", b"flow=opaque")]
-        assert client.post(central + "/__/auth/handler", headers=ingress).status_code == 404
-    app, _ = entry.create_app(path)
-    with TestClient(app, base_url=selected.origins.admin, client=("10.3.0.4", 12345)) as client:
-        assert client.get("/", headers=ingress).status_code == 421
+        path = Path(write("shared.json", json.dumps(settings).encode()))
+        app, _ = entry.create_app(path)
+        ingress = {"X-Forwarded-Proto": "https"}
+        with TestClient(app, base_url=selected.origins.admin, client=("10.3.0.2", 12345)) as client:
+            assert client.get("/", headers=ingress).status_code == 200
+            assert (
+                client.get(
+                    "/", headers=ingress | {"X-Forwarded-Host": "attacker.invalid"}
+                ).status_code
+                == 421
+            )
+            assert client.get("/", headers={}).status_code == 421
+            assert client.get("/assets/main.js", headers=ingress).status_code == 200
+            assert client.get("/assets/central.js", headers=ingress).status_code in {401, 404}
+            central = selected.origins.central
+            assert client.get(central + "/assets/central.js", headers=ingress).status_code == 200
+            assert client.get(central + "/assets/main.js", headers=ingress).status_code in {
+                401,
+                404,
+            }
+            assert client.get(central + "/api/admin/session", headers=ingress).status_code == 404
+            result = client.get(central + "/__/auth/handler?flow=opaque", headers=ingress)
+            assert result.content == b"synthetic provider helper"
+            assert result.headers["Cache-Control"] == "no-store"
+            init = client.get(central + "/__/firebase/init.json", headers=ingress)
+            assert init.status_code == 200
+            assert init.json() == {
+                "apiKey": client.get("/auth/start", headers=ingress).json()["firebase"]["apiKey"],
+                "authDomain": central.removeprefix("https://"),
+                "projectId": selected.realm.project_id,
+            }
+            assert calls == [("/__/auth/handler", b"flow=opaque")]
+            assert client.post(central + "/__/auth/handler", headers=ingress).status_code == 404
+        app, _ = entry.create_app(path)
+        with TestClient(app, base_url=selected.origins.admin, client=("10.3.0.4", 12345)) as client:
+            assert client.get("/", headers=ingress).status_code == 421
 
 
 def test_firebase_helpers_use_only_the_selected_project_peer(deployment, monkeypatch):

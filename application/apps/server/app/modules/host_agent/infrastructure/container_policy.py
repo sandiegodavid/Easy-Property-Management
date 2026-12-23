@@ -17,6 +17,8 @@ MiB = 1024 * 1024
 class ContainerServices(TypedDict, total=False):
     network: object
     backup_proxy_runtime: object
+    export_spool_runtime: object
+    export_spool_gid: int | None
 
 
 class RuntimeProfile(SemanticRequest):
@@ -100,6 +102,8 @@ def container_spec(command, allocation, targets, profile, **options: Unpack[Cont
     validate_keywords(ContainerServices, options)
     network = options.get("network", None)
     backup_proxy_runtime = options.get("backup_proxy_runtime", None)
+    export_spool_runtime = options.get("export_spool_runtime", None)
+    export_spool_gid = options.get("export_spool_gid", None)
     if allocation.limits is None:
         raise HostAgentDenied()
     bindings = targets.bindings(allocation)
@@ -146,6 +150,19 @@ def container_spec(command, allocation, targets, profile, **options: Unpack[Cont
                 "BindOptions": {"Propagation": "rprivate"},
             }
         )
+    group_add: list[str] = []
+    if export_spool_runtime is not None:
+        mounts.append(
+            {
+                "Type": "bind",
+                "Source": str(export_spool_runtime),
+                "Target": "/srv/epm/export-spool",
+                "ReadOnly": False,
+                "BindOptions": {"Propagation": "rprivate"},
+            }
+        )
+        if export_spool_gid is not None:
+            group_add.append(str(export_spool_gid))
     spec = {
         "Image": "sha256:" + allocation.image_digest,
         "User": f"{allocation.host_uid}:{allocation.host_gid}",
@@ -179,7 +196,7 @@ def container_spec(command, allocation, targets, profile, **options: Unpack[Cont
             "Binds": [],
             "VolumesFrom": [],
             "Links": [],
-            "GroupAdd": [],
+            "GroupAdd": group_add,
             "Devices": [],
             "DeviceRequests": [],
             "Mounts": mounts,

@@ -1,125 +1,45 @@
-"""Regression tests for S3 verification continuation (Finding 2) and upload replay rollback (Finding 3)."""
+"""Regression tests for local verification tokens and upload replay rollback."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
+
+from app.modules.files.application.errors import FileError
 from app.modules.files.application.service import FileService
 from app.modules.files.application.verification import FileStorageVerificationService
 
 
-@dataclass(frozen=True)
-class _FakeRecord:
-    id: str
-    storage_provider: str = "s3"
-    storage_state: str = "available"
-    verified_at: str | None = None
-    local_relative_path: str | None = None
-    s3_bucket: str | None = "bucket"
-    s3_object_key: str | None = "prefix/obj-1"
-    s3_version_id: str | None = "v1"
-
-
 class _FakeVerificationUoW:
-    def __init__(self, records: list[_FakeRecord]) -> None:
-        self._records = records
-        self.updates = 0
+    def __init__(self) -> None:
         self.resolved = 0
 
     def files_for_verification(self):
-        return list(self._records)
-
-    def replace_storage_verification(self, *_args):
-        self.updates += 1
+        return []
 
     def record_cleanup_resolved(self, _correlation: str, *, started_at: str):
         self.resolved += 1
 
 
-class _CountingS3Store:
-    def __init__(self, tmp_path: Path) -> None:
-        self.tmp_path = tmp_path
-        self.path_for_calls = 0
-        self.reconcile_calls = 0
-
-    def path_for(self, item: _FakeRecord) -> Path:
-        self.path_for_calls += 1
-        p = self.tmp_path / f"{item.id}.tmp"
-        p.write_bytes(b"ok")
-        return p
-
-    def reconcile(self, retained, continuation=None):
-        self.reconcile_calls += 1
-        if continuation is None:
-            return SimpleNamespace(
-                referenced=set(),
-                orphaned=set(),
-                unverifiable=set(),
-                continuation="page-2",
-                incomplete=True,
-            )
-        return SimpleNamespace(
-            referenced=set(retained),
-            orphaned=set(),
-            unverifiable=set(),
-            continuation=None,
-            incomplete=False,
-        )
-
-
-def test_s3_verification_continuation_does_not_rehash_files_on_subsequent_pages(tmp_path: Path):
-    records = [
-        _FakeRecord(id=str(uuid4()), s3_object_key="prefix/obj-1", s3_version_id="v1"),
-        _FakeRecord(id=str(uuid4()), s3_object_key="prefix/obj-2", s3_version_id="v2"),
-    ]
-    uow = _FakeVerificationUoW(records)
-    store = _CountingS3Store(tmp_path)
-    verifier = FileStorageVerificationService(uow, {"s3": store})
-
-    first = verifier.verify()
-    assert first["complete"] is False
-    assert first["continuation"] is not None
-    assert store.path_for_calls == 2
-    assert uow.updates == 2
-
-    second = verifier.verify(continuation=first["continuation"])
-    assert second["complete"] is True
-    assert second["continuation"] is None
-    # Per-file content verification must NOT re-run on continuation pages.
-    assert store.path_for_calls == 2
-    assert uow.updates == 2
-    assert store.reconcile_calls == 2
-    assert uow.resolved == 1
-
-
-def test_resume_keeps_local_orphans_and_rejects_forged_or_reused_tokens(tmp_path):
-    import pytest
-    from app.modules.files.application.errors import FileError
-
-    uow = _FakeVerificationUoW([])
+def test_verification_keeps_local_orphans_and_rejects_continuation_tokens():
+    uow = _FakeVerificationUoW()
     uow.outstanding_cleanup_attentions = lambda: [{"publicationId": "pending"}]
     verifier = FileStorageVerificationService(
         uow,
-        {
-            "s3": _CountingS3Store(tmp_path),
-            "local": SimpleNamespace(reconcile=lambda _: {"orphaned": ["x"]}),
-        },
+        {"local": SimpleNamespace(reconcile=lambda _: {"orphaned": ["x"]})},
     )
     for token in ("", "e30", "invalid"):
         with pytest.raises(FileError):
             verifier.verify(continuation=token)
-    token = verifier.verify()["continuation"]
-    assert len(token) < 64
-    result = verifier.verify(continuation=token)
+    result = verifier.verify()
     assert result["scanComplete"] and not result["complete"]
+    assert result["continuation"] is None
     assert result["reconciliation"]["local"]["orphaned"] == 1
     assert result["cleanupAttention"]["outstanding"] == 1
     assert uow.resolved == 0
-    with pytest.raises(FileError):
-        verifier.verify(continuation=token)
 
 
 def test_upload_replay_rollback_failure_does_not_double_rollback_and_records_cleanup_attention(
@@ -135,9 +55,6 @@ def test_upload_replay_rollback_failure_does_not_double_rollback_and_records_cle
         content_sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         size_bytes = 5
         local_relative_path = "objects/aa/bb"
-        s3_bucket = None
-        s3_object_key = None
-        s3_version_id = None
         provider_etag = None
 
         def rollback(self):

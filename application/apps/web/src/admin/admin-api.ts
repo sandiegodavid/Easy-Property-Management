@@ -45,7 +45,15 @@ export interface OperatorSummary {
   setup_state: string;
   desired_enabled: boolean;
   access: Section<{ effective_enabled: boolean }>;
-  usage: Section<{ plan: "free"; usable_bytes: number; used_bytes: number }>;
+  usage: Section<{
+    plan: "free";
+    quota_mode?: "unmetered_fair_use" | "unit_limited";
+    usable_bytes?: number | null;
+    used_bytes: number;
+    sqlite_bytes?: number | null;
+    r2_dedup_bytes?: number | null;
+    r2_object_count?: number | null;
+  }>;
   protection: Section<{
     status: "protected" | "degraded";
     state?: string;
@@ -179,7 +187,8 @@ export interface AdminBootstrapResponse {
     policy_id: string;
     plan_code: string;
     policy_version: number;
-    usable_bytes: number;
+    quota_mode?: "unmetered_fair_use" | "unit_limited";
+    usable_bytes: number | null;
   } | null;
   qualifiedOperatorReleases: {
     release_id: string;
@@ -197,6 +206,27 @@ export interface AdminBootstrapResponse {
     observedAt?: number;
     commitmentCount?: number;
   };
+}
+
+export interface StorageBudgetAlertItem {
+  scope: string;
+  kind: string;
+  severity: string;
+  summary: string;
+}
+
+export interface StorageBudgetResponse {
+  available: boolean;
+  envelope?: string | null;
+  badge: "ok" | "warning_80" | "exceeded_100" | "unavailable" | null;
+  gcpSubBudgetBadge?: "ok" | "warning_80" | "exceeded_100" | "unavailable" | null;
+  inputsStatus?: string | null;
+  missingOrStaleInputs?: string[];
+  combinedTotalUsd?: string | null;
+  envelopeUsd?: string | null;
+  gcpGrossUsd?: string | null;
+  cloudflareTotalUsd?: string | null;
+  activeAlerts: StorageBudgetAlertItem[];
 }
 
 export interface IssuedInvitationResponse {

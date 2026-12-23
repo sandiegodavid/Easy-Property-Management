@@ -19,6 +19,8 @@ class RuntimeServices(TypedDict, total=False):
     stops: object
     networks: object
     backup_proxy_runtime: object
+    export_spool_runtime: object
+    export_spool_gid: int | None
 
 
 class RuntimeAuthority(Protocol):
@@ -58,6 +60,8 @@ class NativeEffects:
         self.stops = options.get("stops")
         self.networks = options.get("networks")
         self.backup_proxy_runtime = options.get("backup_proxy_runtime")
+        self.export_spool_runtime = options.get("export_spool_runtime")
+        self.export_spool_gid = options.get("export_spool_gid")
 
     def _policy_hash(self):
         value = policy_hash(self.profile)
@@ -78,6 +82,8 @@ class NativeEffects:
             self.profile,
             network=network,
             backup_proxy_runtime=self.backup_proxy_runtime,
+            export_spool_runtime=self.export_spool_runtime,
+            export_spool_gid=self.export_spool_gid,
         )
         spec["Labels"]["epm.policy"] = self._policy_hash()
         return spec

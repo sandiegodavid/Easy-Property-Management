@@ -36,7 +36,6 @@ export function useInspectionParticipants(leaseId: string) {
   return useQuery({
     queryKey: scope.key("inspection-acknowledgment-names", leaseId),
     enabled: Boolean(leaseId),
-    retry: false,
     queryFn: async ({ signal }) => {
       const lease = readResult(
         await api.GET("/api/leases/{lease_id}", {
@@ -87,6 +86,18 @@ export function InspectionFinalizationSummary({
   const { scope } = useWorkspace();
   const participants = useInspectionParticipants(report.leaseId);
   const facts = query.data;
+  const leaseReadiness = useQuery({
+    queryKey: scope.key("inspection-lease-move-out", report.leaseId),
+    enabled: Boolean(facts?.moveOutMissing && report.leaseId),
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/leases/{lease_id}/action-readiness", {
+          signal,
+          params: { path: { lease_id: report.leaseId } },
+        }),
+      ),
+  });
   if (query.isPending) return <p role="status">Checking finalization requirements…</p>;
   if (query.isError || !facts)
     return (
@@ -111,12 +122,23 @@ export function InspectionFinalizationSummary({
           {formatDate(facts.boundaryOn)}
         </p>
       )}
-      {facts.moveOutMissing && (
-        <p>
-          <Link to={`/leases/${report.leaseId}#move-out`}>Record actual move-out</Link> before
-          finalizing.
-        </p>
-      )}
+      {facts.moveOutMissing &&
+        (leaseReadiness.data?.earlyMoveOutOn ? (
+          <p>
+            Early move-out was recorded for {formatDate(leaseReadiness.data.earlyMoveOutOn)}, but
+            the lease is still active.{" "}
+            <Link to={`/leases/${report.leaseId}#lease-termination`}>
+              Complete early termination
+            </Link>{" "}
+            or <Link to={`/leases/${report.leaseId}#move-out`}>end the lease</Link> before
+            finalizing.
+          </p>
+        ) : (
+          <p>
+            <Link to={`/leases/${report.leaseId}#move-out`}>Record actual move-out</Link> before
+            finalizing.
+          </p>
+        ))}
       {facts.walkthroughInFuture && (
         <p>The planned walkthrough date is in the future. Edit the report after the visit.</p>
       )}
@@ -162,7 +184,10 @@ export function InspectionFinalizationSummary({
               const person = participants.data?.get(id);
               return (
                 <li key={id}>
-                  {person?.name ?? "Participant name unavailable"}
+                  {person?.name ??
+                    (participants.isPending
+                      ? "Loading participant name…"
+                      : "Participant name unavailable")}
                   {person?.role ? ` · ${label(person.role.replaceAll("_", " "))}` : ""}
                 </li>
               );

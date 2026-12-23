@@ -619,7 +619,9 @@ test("new Provider identity is created through the saved form and remains separa
   const name = `New Provider ${crypto.randomUUID()}`;
   await page.goto("/providers?workflow=provider.create");
   await page.getByLabel("Display name (required)", { exact: true }).fill(name);
-  await page.getByRole("combobox", { name: "Preference", exact: true }).selectOption("preferred");
+  await page
+    .getByRole("combobox", { name: "Provider preference", exact: true })
+    .selectOption("preferred");
   await saved(page, "Create provider");
   const response = await request.get("/api/providers", { params: { search: name } });
   expect(response.ok(), await response.text()).toBe(true);
@@ -730,7 +732,9 @@ test("existing shared identity becomes a Provider without duplicating identity a
   });
   expect(invalid.status()).toBe(400);
   await page.goto(`/providers?workflow=provider.profile.patch&target=${identity.id}`);
-  await page.getByRole("combobox", { name: "Preference", exact: true }).selectOption("avoid");
+  await page
+    .getByRole("combobox", { name: "Provider preference", exact: true })
+    .selectOption("avoid");
   await page.getByLabel("Preference reason", { exact: true }).fill("Operator recorded concern");
   await saved(page, "Edit provider profile");
   await page.goto(`/providers?workflow=provider.archive&target=${identity.id}`);
@@ -1344,10 +1348,7 @@ test("Provider area, work, reference and reputation forms record independently o
     {
       key: "area",
       title: "service area",
-      values: [
-        ["Display name (required)", "Portland metro"],
-        ["Country code", "US"],
-      ],
+      values: [["Display name (required)", "Portland metro"]],
     },
     {
       key: "work_history",
@@ -1377,10 +1378,10 @@ test("Provider area, work, reference and reputation forms record independently o
   ];
   for (const job of jobs) {
     await page.goto(`/providers?workflow=provider.${job.key}.add&target=${id}`);
-    for (const [label, value] of job.values)
-      await page.getByLabel(label, { exact: true }).fill(value);
     for (const [label, value] of job.selects ?? [])
       await page.getByRole("combobox", { name: label, exact: true }).selectOption(value);
+    for (const [label, value] of job.values)
+      await page.getByLabel(label, { exact: true }).fill(value);
     await saved(page, `Add ${job.title}`);
   }
   const response = await request.get(`/api/providers/${id}`);

@@ -1191,6 +1191,18 @@ export function PortfolioCommand() {
       )}
       <CommandLoader
         onSaved={onSaved}
+        showParentLink={
+          !(
+            ((changingOwners || editingProperty || archivingProperty || restoringProperty) &&
+              source.data?.property) ||
+            (creatingRental && source.data?.property) ||
+            ((editingRental || archivingRental || restoringRental) &&
+              source.data?.property &&
+              selectedUnit) ||
+            ((statusCommand || otherOccupancyCommand) && source.data?.space) ||
+            definition.formKey === "portfolio.property.create"
+          )
+        }
         definition={
           editingSchedule
             ? {

@@ -7,7 +7,7 @@ to the capacity-qualified Free-only Pilot 0. Use the [hosted foundation](../host
 
 ## Development and deployment
 
-Tenant and Owner portals must run locally for development/testing, while their customer-facing production deployment is hosted-only. Admin has the same boundary; Operator supports both hosted and single-operator local production. See the [deployment matrix](../hosting/design/mvp/scope.md#development-and-production-deployment-boundary). Include isolated synthetic fixtures, local launch configuration and role/origin tests in each portal's detailed design before implementation. Development-only test adapters cannot authorize production access or real transfers. The production local application must not register tenant/owner APIs or expose these portals. This does not change paid-hosted entitlements or include portals in Pilot 0.
+All four portals (Admin, Operator, Tenant, Owner) are **hosted-only in production** (hosted-first decision, December 11, 2026) and support local development and testing. See the [deployment matrix](../hosting/design/mvp/scope.md#development-and-production-deployment-boundary). Include isolated synthetic fixtures, local launch configuration, and role/origin tests in each portal's detailed design before implementation. Development-only test adapters cannot authorize production access or real transfers. Standalone local dev Operator launches must not register tenant/owner APIs or expose those portals. This does not change paid-hosted entitlements or include portals in Pilot 0.
 
 ## Independent portal releases
 
@@ -41,9 +41,9 @@ show unavailable/as-of rather than zero, with independent section loading/errors
 Reuse responsive light/dark components, keyboard navigation, clear selected workspace/
 property/lease, revision conflicts and original-operation recovery. Multiple devices may
 act as the same identity; unknown outcomes require status lookup, never a new payment.
-Only operators buy EPM subscriptions. Tenant access uses both paid operator tiers;
-owner access is provisionally included on those same tiers, subject to commercial
-confirmation before launch. Free operators retain their manual business workflows.
+Only operators subscribe. Under the [subscription contract](../hosting/design/mvp/workspace-subscriptions.md), basic tenant and owner access is included on all paid tiers and eligible commercial trials once qualified.
+Pilot 0 remains excluded. Provider eligibility, grants and payment reconciliation stay independent.
+Unit capacity alone never revokes portal grants. On expiry stop new paid operations while preserving required historical access and payment wind-down.
 
 Managed identity verifies issuer/subject; an operator-issued effective lease/owner
 relationship grant authorizes access. Invite/revoke/rebind with revision and audit,

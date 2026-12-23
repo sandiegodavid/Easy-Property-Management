@@ -1,5 +1,8 @@
 # Shared notification service and rent notice delivery plan
 
+Under the [subscription contract](../hosting/design/mvp/workspace-subscriptions.md), basic email is included on active commercial tiers and qualified trials. Check channel availability, permissions and effective entitlement at dispatch. SMS needs a separately authorized allocation. No automatic overages. Preserve the draft and offer eligible email fallback when exhausted. Pilot 0 tests remain capture-only.
+
+
 **Accepted design · all slices planned.** Stedana is the external product name. EPM is internal. This design owns hosted ingestion, dispatch, reconciliation and operational acceptance. The [rent notice contract](RENT_NOTICES_DESIGN.md) owns eligibility, billing behavior and operator/tenant workflows. Implementation follows the [hosted platform](../hosting/design/mvp/delivery-plan.md), [application architecture](../ARCHITECTURE.md) and [workspace schema catalog](../database/overview.md). Provider selection, registration, spending allowances and production queue settings require qualification.
 
 ## Architecture and ownership

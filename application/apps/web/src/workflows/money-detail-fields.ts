@@ -79,6 +79,7 @@ export const moneyChildFields: Record<string, string[]> = {
     "amountMinor",
     "recipientName",
     "receivedFromName",
+    "maskedReference",
     "lifecycleStatus",
     "notes",
     "voidedAt",

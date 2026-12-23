@@ -125,6 +125,7 @@ class SQLiteFileLinkReader:
                 FileRecordModel.size_bytes,
                 FileRecordModel.content_sha256,
                 FileContentLocationModel.storage_state,
+                FileContentLocationModel.integrity_check_state,
                 FileContentLocationModel.verified_at,
             )
             .join(FileRecordModel, FileRecordModel.id == FileLinkModel.file_id)
@@ -169,6 +170,7 @@ class SQLiteFileLinkReader:
                 FileRecordModel.size_bytes,
                 FileRecordModel.content_sha256,
                 FileContentLocationModel.storage_state,
+                FileContentLocationModel.integrity_check_state,
                 FileContentLocationModel.verified_at,
             )
             .join(FileRecordModel, FileRecordModel.id == FileLinkModel.file_id)
@@ -191,6 +193,7 @@ class SQLiteFileLinkReader:
                     "linkId": row["link_id"],
                     "purpose": row["purpose"],
                     "storageState": row["storage_state"],
+                    "integrityCheckState": row["integrity_check_state"],
                     "available": row["storage_state"] == "available",
                     "verifiedAt": row["verified_at"],
                 }
@@ -218,6 +221,7 @@ class SQLiteFileLinkReader:
                 FileRecordModel.created_at.label("file_created_at"),
                 FileContentLocationModel.storage_provider,
                 FileContentLocationModel.storage_state,
+                FileContentLocationModel.integrity_check_state,
                 FileContentLocationModel.verified_at,
             )
             .join(FileRecordModel, FileRecordModel.id == FileLinkModel.file_id)
@@ -238,6 +242,7 @@ class SQLiteFileLinkReader:
                     "contentSha256": row["content_sha256"],
                     "storageProvider": row["storage_provider"],
                     "storageState": row["storage_state"],
+                    "integrityCheckState": row["integrity_check_state"],
                     "available": row["storage_state"] == "available",
                     "verifiedAt": row["verified_at"],
                     "createdAt": row["file_created_at"],
@@ -311,6 +316,7 @@ class SQLiteFileLinkReader:
                 FileRecordModel.size_bytes,
                 FileRecordModel.content_sha256,
                 FileContentLocationModel.storage_state,
+                FileContentLocationModel.integrity_check_state,
                 FileContentLocationModel.verified_at,
             )
             .join(FileRecordModel, FileRecordModel.id == FileLinkModel.file_id)

@@ -64,10 +64,17 @@ class WorkspacePaths:
 
 
 class WorkspaceService:
-    def __init__(self, config: LocalConfig, workspace_store_factory=create_workspace_store) -> None:
+    def __init__(
+        self,
+        config: LocalConfig,
+        workspace_store_factory=create_workspace_store,
+        *,
+        application_directory: Path | None = None,
+    ) -> None:
         self.config = config
         self.paths = WorkspacePaths(root=config.workspace_path)
         self.workspace_store_factory = workspace_store_factory
+        self.application_directory = application_directory
 
     @classmethod
     def from_local_config(cls, config_path: Path | None) -> "WorkspaceService":
@@ -101,7 +108,9 @@ class WorkspaceService:
         staging_paths = WorkspacePaths(root=self._staging_root())
         try:
             self._create_workspace_layout(staging_paths)
-            initialize_latest_schema(staging_paths.database)
+            initialize_latest_schema(
+                staging_paths.database, application_directory=self.application_directory
+            )
             self.workspace_store_factory(staging_paths.database).persist_identity(manifest)
             self._secure_file(staging_paths.database)
             self._write_manifest(staging_paths, manifest)
@@ -118,7 +127,9 @@ class WorkspaceService:
         """Initialize inside an existing prepared workspace root without replacing its inode."""
         try:
             self._create_workspace_layout(self.paths)
-            initialize_latest_schema(self.paths.database)
+            initialize_latest_schema(
+                self.paths.database, application_directory=self.application_directory
+            )
             self.workspace_store_factory(self.paths.database).persist_identity(manifest)
             self._secure_file(self.paths.database)
             self._write_manifest(self.paths, manifest)
@@ -181,8 +192,8 @@ class WorkspaceService:
             raise WorkspaceError(f"Unable to secure workspace permissions: {error}") from error
         return manifest, degraded
 
-    @staticmethod
     def _validate_workspace_database(
+        self,
         paths: WorkspacePaths,
         manifest: WorkspaceManifest,
         *,
@@ -191,8 +202,10 @@ class WorkspaceService:
     ) -> dict[str, ModuleIntegrityReport]:
         SQLiteWorkspaceStore(paths.database).verify(manifest, integrity_check=integrity_check)
         if allow_degraded:
-            return validate_tiered_schema(paths.database)
-        validate_latest_schema(paths.database)
+            return validate_tiered_schema(
+                paths.database, application_directory=self.application_directory
+            )
+        validate_latest_schema(paths.database, application_directory=self.application_directory)
         return {}
 
     def _validate_external_location(self) -> None:

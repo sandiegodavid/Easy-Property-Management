@@ -113,6 +113,10 @@ async function loadBootstrap(signal: AbortSignal): Promise<Bootstrap> {
 
 const Workspace = createContext<{ scope: WorkspaceScope; bootstrap: Bootstrap } | null>(null);
 
+export function useOptionalWorkspace() {
+  return useContext(Workspace);
+}
+
 export function useWorkspace() {
   const value = useContext(Workspace);
   if (!value) throw new Error("Domain reads require an admitted workspace.");

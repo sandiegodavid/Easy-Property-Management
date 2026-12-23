@@ -45,6 +45,18 @@ class ServiceLayout(Contract):
     backup_proxy_projection: Absolute = "/run/epm-projections/backup-proxy"
     backup_proxy_secret: Absolute = "/etc/epm/secrets/r2.json"
     backup_proxy_config: Absolute = "/etc/epm/backup-proxy.json"
+    r2_cred_issuer_runtime: Absolute = "/run/epm-r2-cred-issuer"
+    r2_cred_issuer_secret: Absolute = "/etc/epm/secrets/r2-parent.json"
+    r2_worker_signing_key: Absolute = "/etc/epm/secrets/worker-signing.key"
+    r2_cred_issuer_config: Absolute = "/etc/epm/r2-cred-issuer.json"
+    blob_proxy_runtime: Absolute = "/run/epm-blob-proxy"
+    blob_proxy_state: Absolute = "/srv/epm/data/host/blob-proxy"
+    blob_proxy_metrics: Absolute = "/srv/epm/data/host/metrics"
+    evidence_gc_reader_runtime: Absolute = "/run/epm-evidence-gc-reader"
+    storage_alerts_runtime: Absolute = "/run/epm-storage-alerts"
+    blob_proxy_policy: Absolute = "/etc/epm/blob-proxy-policy.json"
+    blob_proxy_config: Absolute = "/etc/epm/blob-proxy.json"
+    export_spool: Absolute = "/srv/epm/export-spool"
     installation: Absolute = "/opt/epm/host-agent"
     tools: Absolute = "/opt/epm/tools"
     config: Absolute = "/etc/epm/host-services.json"
@@ -71,6 +83,7 @@ class ServiceInputs(Contract):
     auth_registration: Absolute | None = None
     identity_socket_root: Absolute = "/run/epm-source-identity"
     identity_relay: IdentityRelaySettings | None = None
+    export_spool_gid: IdentityPrincipal | None = None
     outbound_hosts: Annotated[tuple[StrictStr, ...], Field(max_length=64)] = ()
 
     @model_validator(mode="after")
@@ -92,4 +105,8 @@ class ServiceInputs(Contract):
                 or self.gids.first <= gid <= self.gids.last
             ):
                 raise ValueError("The identity relay requires a separate central principal.")
+        if self.export_spool_gid is not None and (
+            self.gids.first <= self.export_spool_gid <= self.gids.last
+        ):
+            raise ValueError("The export spool GID must be outside the Operator GID range.")
         return self

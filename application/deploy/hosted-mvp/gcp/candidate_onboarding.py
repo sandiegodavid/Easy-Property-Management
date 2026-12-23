@@ -40,8 +40,6 @@ from app.modules.host_agent.application.capacity import (
 from app.modules.host_agent.application.dispatch import (
     HostAgentDenied,
     HostAgentUnavailable,
-    ResourceLimits,
-    TreeLimits,
 )
 from app.modules.host_agent.infrastructure.assignment_controller import Controller
 from app.modules.host_agent.infrastructure.assignment_workspace import (
@@ -61,6 +59,9 @@ from app.modules.hosted_admin.infrastructure.automation import (
     Qualification,
 )
 from app.modules.hosted_admin.infrastructure.capacity_store import (
+    R2_SQLITE_V1_PROFILE_REF,
+    bootstrap_r2_sqlite_v1_capacity_profile,
+    r2_sqlite_v1_tree_limits,
     record_capacity_snapshot,
     register_capacity_profile,
 )
@@ -71,6 +72,7 @@ from app.modules.hosted_admin.infrastructure.provision_channel import Channel, h
 from app.modules.hosted_admin.infrastructure.provision_service import open_worker, supervise
 from app.modules.hosted_admin.infrastructure.provision_worker import ASSIGNMENTS, Host, Retryable
 from app.modules.workspace.infrastructure.hosted_recovery import manifest_ref_for_point
+from app.platform.config import application_root
 from app.platform.hosted_schema import initialize_store
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
@@ -86,7 +88,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 MIB = 1024 * 1024
 CENTRAL_UID = 65532
-PROFILE_REF = "gcp-amd64-candidate-onboarding-v1"
+PROFILE_REF = R2_SQLITE_V1_PROFILE_REF
 
 
 @dataclass(frozen=True)
@@ -185,11 +187,7 @@ def now_ms() -> int:
 
 def free_budget() -> OperatorBudget:
     return OperatorBudget(
-        trees=ResourceLimits(
-            workspace=TreeLimits(byte_ceiling=256 * MIB, inode_ceiling=8192),
-            control=TreeLimits(byte_ceiling=64 * MIB, inode_ceiling=4096),
-            scratch=TreeLimits(byte_ceiling=128 * MIB, inode_ceiling=4096),
-        ),
+        trees=r2_sqlite_v1_tree_limits(),
         memory_bytes=768 * MIB,
         cpu_millicores=500,
         pids=64,
@@ -316,7 +314,83 @@ def publish_snapshot(
     return prev_rev + 1
 
 
+def _register_profile_for_bootstrap(
+    db, config: CandidateOnboardingConfig, budget: OperatorBudget, clock
+) -> None:
+    prof = capacity_profile(profile_ref=config.profile_ref)
+    if prof.reference == R2_SQLITE_V1_PROFILE_REF:
+        bootstrap_r2_sqlite_v1_capacity_profile(db, profile=prof, created_at=clock(), budget=budget)
+        return
+    if not db.scalar(
+        text("SELECT 1 FROM capacity_profiles WHERE profile_ref=:ref AND profile_revision=:rev"),
+        {"ref": prof.reference, "rev": prof.revision},
+    ):
+        register_capacity_profile(db, prof, budget, created_at=clock())
+
+
+def _ensure_canary_commitment(
+    engine, config: CandidateOnboardingConfig, budget: OperatorBudget, clock
+) -> None:
+    if not (config.canary_operator_id and config.canary_workspace_id):
+        return
+    expected_reserved = budget.reservation().model_dump_json()
+    with immediate_transaction(engine) as db:
+        existing_reserved = db.scalar(
+            text(
+                "SELECT reserved_json FROM capacity_commitments "
+                "WHERE operator_id=:op AND workspace_id=:ws"
+            ),
+            {"op": config.canary_operator_id, "ws": config.canary_workspace_id},
+        )
+        if existing_reserved is not None:
+            if existing_reserved != expected_reserved:
+                raise ValueError(
+                    "Existing capacity commitment differs from active r2-sqlite-v1 budget."
+                )
+            return
+        db.execute(
+            text(
+                "INSERT INTO capacity_commitments ("
+                "operator_id, workspace_id, state, "
+                "reserved_json, observed_json, updated_at, revision"
+                ") VALUES (:op, :ws, 'active', :reserved, :observed, :now, 1)"
+            ),
+            {
+                "op": config.canary_operator_id,
+                "ws": config.canary_workspace_id,
+                "reserved": expected_reserved,
+                "observed": Resources().model_dump_json(),
+                "now": clock(),
+            },
+        )
+
+
+def _verify_schema_tree_alignment(configured_app_dir: Path) -> None:
+    """Fail fast if configured schema-lib migrations diverge from the venv application_root."""
+    runtime_root = application_root().resolve()
+    configured_root = configured_app_dir.resolve()
+    if runtime_root == configured_root:
+        return
+    for rel in (
+        "database/hosted_ddl.py",
+        "database/sqlite-migrations/versions/0001_initial_schema.py",
+    ):
+        cfg_file = configured_root / rel
+        rt_file = runtime_root / rel
+        if not cfg_file.is_file() or not rt_file.is_file():
+            continue
+        if (
+            hashlib.sha256(cfg_file.read_bytes()).digest()
+            != hashlib.sha256(rt_file.read_bytes()).digest()
+        ):
+            raise ValueError(
+                f"Schema tree mismatch between {configured_root / rel} and {runtime_root / rel}. "
+                "Sync the onboarding venv database/ directory before bootstrapping."
+            )
+
+
 def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> int:
+    _verify_schema_tree_alignment(config.application_dir)
     config.auth_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     priv_path = config.auth_dir / "sender-private"
     pub_path = config.auth_dir / "sender-public"
@@ -363,42 +437,10 @@ def bootstrap_candidate(config: CandidateOnboardingConfig, *, clock=now_ms) -> i
     engine = create_sqlite_engine(config.admin_db)
     budget = free_budget()
     try:
-        if config.canary_operator_id and config.canary_workspace_id:
-            with immediate_transaction(engine) as db:
-                existing = db.scalar(
-                    text(
-                        "SELECT count(*) FROM capacity_commitments "
-                        "WHERE operator_id=:op AND workspace_id=:ws"
-                    ),
-                    {"op": config.canary_operator_id, "ws": config.canary_workspace_id},
-                )
-                if not existing:
-                    db.execute(
-                        text(
-                            "INSERT INTO capacity_commitments ("
-                            "operator_id, workspace_id, state, "
-                            "reserved_json, observed_json, updated_at, revision"
-                            ") VALUES (:op, :ws, 'active', :reserved, :observed, :now, 1)"
-                        ),
-                        {
-                            "op": config.canary_operator_id,
-                            "ws": config.canary_workspace_id,
-                            "reserved": budget.reservation().model_dump_json(),
-                            "observed": Resources().model_dump_json(),
-                            "now": clock(),
-                        },
-                    )
+        _ensure_canary_commitment(engine, config, budget, clock)
 
         with immediate_transaction(engine) as db:
-            prof = capacity_profile(profile_ref=config.profile_ref)
-            if not db.scalar(
-                text(
-                    "SELECT 1 FROM capacity_profiles "
-                    "WHERE profile_ref=:ref AND profile_revision=:rev"
-                ),
-                {"ref": prof.reference, "rev": prof.revision},
-            ):
-                register_capacity_profile(db, prof, budget, created_at=clock())
+            _register_profile_for_bootstrap(db, config, budget, clock)
 
         rev = publish_snapshot(
             engine, data_path=config.data_root, profile_ref=config.profile_ref, clock=clock

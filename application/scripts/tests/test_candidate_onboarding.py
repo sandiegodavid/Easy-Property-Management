@@ -566,3 +566,22 @@ def test_scoped_proxy_reuses_single_worker_across_requests(monkeypatch):
         pid = proxy._proc.pid
         assert pid == spawns[0]
     assert proxy._proc is None
+
+
+def test_verify_schema_tree_alignment_fails_on_divergent_migrations(tmp_path: Path, monkeypatch):
+    runtime_dir = tmp_path / "runtime"
+    configured_dir = tmp_path / "schema-lib"
+    for base, body in ((runtime_dir, "v1"), (configured_dir, "v1")):
+        target = base / "database/sqlite-migrations/versions/0001_initial_schema.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf-8")
+        (base / "database/hosted_ddl.py").write_text("ddl", encoding="utf-8")
+
+    monkeypatch.setattr(co, "application_root", lambda: runtime_dir)
+    co._verify_schema_tree_alignment(configured_dir)
+
+    (configured_dir / "database/sqlite-migrations/versions/0001_initial_schema.py").write_text(
+        "v2-divergent", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="Schema tree mismatch"):
+        co._verify_schema_tree_alignment(configured_dir)

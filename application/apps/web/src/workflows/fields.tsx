@@ -36,6 +36,11 @@ export function label(name: string) {
     leaseLastCoveredOn: "Lease end (last covered day)",
     lastCoveredOn: "Last covered day",
     mailing_address: "Mailing address",
+    sms: "SMS",
+    "sms message": "SMS message",
+    sms_message: "SMS message",
+    local_operator: "You",
+    "local operator": "You",
     methodKind: "Contact type",
     isPrimary: "Make primary for this contact type",
     contractEndsOn: "Contract end boundary (exclusive)",
@@ -592,6 +597,7 @@ export function Fields({
             ? "This date is before today in the property’s time zone."
             : fieldHints[key];
           const hintId = hint ? `${arrayId}-hint-${key}` : undefined;
+          const fieldId = `${arrayId}-field-${key}`;
           return (
             <div className="workflow-field" key={key}>
               {childShape.type === "boolean" ? (
@@ -606,11 +612,13 @@ export function Fields({
                   {name}
                 </label>
               ) : (
-                <label>
+                <label htmlFor={fieldId}>
                   {name}
                   {shape.required?.includes(key) && " (required)"}
                   {childShape.enum || options ? (
                     <select
+                      id={fieldId}
+                      name={key}
                       aria-describedby={hintId}
                       disabled={disabled || clearedWithControl}
                       value={typeof current === "string" ? current : ""}
@@ -638,6 +646,7 @@ export function Fields({
                                   party: "Person or business",
                                   individual: "Person",
                                   organization: "Organization",
+                                  nsf_fee: "NSF fee",
                                 }[String(option)] ??
                                 label(String(option).replaceAll("_", " "))}
                             </option>
@@ -652,6 +661,8 @@ export function Fields({
                     childShape.maxLength > 500 &&
                     (key !== "value" || values.methodKind === "mailing_address") ? (
                     <textarea
+                      id={fieldId}
+                      name={key}
                       aria-describedby={hintId}
                       disabled={disabled || clearedWithControl}
                       maxLength={childShape.maxLength}
@@ -660,6 +671,8 @@ export function Fields({
                     />
                   ) : (
                     <input
+                      id={fieldId}
+                      name={key}
                       aria-describedby={hintId}
                       aria-invalid={beforeMinimum || undefined}
                       disabled={disabled || clearedWithControl}

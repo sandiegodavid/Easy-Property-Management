@@ -440,7 +440,12 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
                     source_origin=binding.target_origin,
                     central_origin=login_origin,
                     usage_reader=lambda: SimpleNamespace(
-                        used_bytes=123, usable_bytes=50_000_000, revision=1
+                        used_bytes=123,
+                        committed_db_bytes=123,
+                        r2_dedup_bytes=0,
+                        r2_object_count=0,
+                        usable_bytes=50_000_000,
+                        revision=1,
                     ),
                 ),
             )

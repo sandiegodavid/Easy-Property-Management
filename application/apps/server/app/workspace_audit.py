@@ -101,24 +101,26 @@ def _attachments(connection, root: Path | None) -> list[Check]:
         FROM file_content_locations JOIN file_records ON file_records.id=file_id
     """)
     checks = []
-    remote = False
-    retained = set()
-    available = set()
+    retained_local = set()
+    available_local = set()
+    has_r2 = False
     for provider, state, digest, size in rows:
-        if provider == "s3":
-            remote = True
-        else:
-            retained.add(f"managed/{digest}")
+        if provider == "r2":
+            has_r2 = True
+        elif provider == "local":
+            retained_local.add(f"managed/{digest}")
             if state == "available":
-                available.add((digest, size))
+                available_local.add((digest, size))
+        else:
+            raise ValueError(f"Unsupported file storage provider in audit row: {provider!r}")
         if state != "available" and not checks:
             checks.append(Check("attachments", "failed", "missing_or_quarantined"))
-    if remote:
-        checks.append(Check("remote_content", "skipped", "offline"))
     if root is None:
         checks.append(Check("local_content", "skipped", "database_only"))
     else:
-        checks.append(_verify_content(root, retained, available))
+        checks.append(_verify_content(root, retained_local, available_local))
+    if has_r2:
+        checks.append(Check("r2_content", "skipped", "offline_r2_unverified"))
     return checks
 
 

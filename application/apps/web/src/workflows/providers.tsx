@@ -349,12 +349,17 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
                           )}
                           <Fields
                             schema={
-                              workHistoryForm
+                              workHistoryForm ||
+                              definition.formKey === "provider.area.add" ||
+                              definition.formKey === "provider.area.update"
                                 ? {
                                     ...definition.schema,
                                     properties: Object.fromEntries(
                                       Object.entries(definition.schema.properties ?? {}).filter(
-                                        ([key]) => key !== "propertyId",
+                                        ([key]) =>
+                                          workHistoryForm
+                                            ? key !== "propertyId"
+                                            : key !== "countryCode",
                                       ),
                                     ),
                                   }

@@ -639,6 +639,9 @@ function MoneyDirectory({
   const { scope } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const [filterReset, setFilterReset] = useState(0);
+  const [rentMoreFiltersOpen, setRentMoreFiltersOpen] = useState(() =>
+    ["timeliness", "dueFrom", "dueTo"].some((key) => Boolean(params.get(key))),
+  );
   const readParams = new URLSearchParams(params);
   readParams.delete("rentPage");
   readParams.delete("checkPages");
@@ -1033,7 +1036,11 @@ function MoneyDirectory({
               ))}
             </select>
           </label>
-          <MoneyMoreFilters fields={["timeliness", "dueFrom", "dueTo"]}>
+          <MoneyMoreFilters
+            fields={["timeliness", "dueFrom", "dueTo"]}
+            open={rentMoreFiltersOpen}
+            onOpenChange={setRentMoreFiltersOpen}
+          >
             <label>
               Payment timing
               <select

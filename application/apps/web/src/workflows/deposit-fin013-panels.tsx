@@ -6,7 +6,7 @@ import { scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { formatDate, formatUsd } from "../shared/presentation";
 import { label } from "./fields";
-import { readResult } from "./reads";
+import { fetchOptionalLeaseDeposit, readResult } from "./reads";
 
 export function DepositReceiptNsfAction({
   accountId,
@@ -468,13 +468,7 @@ export function RenewalDepositCarryOver({
   const successor = useQuery({
     queryKey: scope.key("carryover-destination", toLeaseId),
     enabled: scope.canWrite,
-    queryFn: async ({ signal }) => {
-      const result = await api.GET("/api/leases/{lease_id}/security-deposit", {
-        params: { path: { lease_id: toLeaseId } },
-        signal,
-      });
-      return result.response.status === 404 ? null : readResult(result);
-    },
+    queryFn: ({ signal }) => fetchOptionalLeaseDeposit(toLeaseId, signal),
   });
   const request = useRef<{ fingerprint: string; key: string }>(undefined);
 

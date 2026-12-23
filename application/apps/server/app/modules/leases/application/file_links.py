@@ -27,6 +27,9 @@ class LeaseFileLinkValidator:
     def __init__(self, leases: LeaseUnitOfWork) -> None:
         self.leases = leases
 
+    def allowed_purposes(self, entity_type: str) -> frozenset[str]:
+        return self._purposes[entity_type]
+
     def validate_create(self, connection, link: FileLink) -> None:
         self._validate(connection, link)
 

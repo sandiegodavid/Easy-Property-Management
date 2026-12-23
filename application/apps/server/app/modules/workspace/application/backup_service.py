@@ -47,6 +47,7 @@ class BackupEvent(TypedDict, total=False):
 
 class ArchiveLocation(TypedDict, total=False):
     archive_staging_directory: Path | None
+    portable_exporter: Any | None
 
 
 class BackupService:
@@ -58,7 +59,6 @@ class BackupService:
         audit_recorder: AuditRecorder,
         restored_audit_recorder: Callable[[Path], AuditRecorder],
         secret_store: BackupSecretStore | None = None,
-        remote_materializer=None,
         **options: Unpack[ArchiveLocation],
     ) -> None:
         validate_keywords(ArchiveLocation, options)
@@ -70,8 +70,9 @@ class BackupService:
             if not archive_staging_directory.is_dir() or archive_staging_directory.is_symlink():
                 raise BackupError("Archive staging must be an existing external directory.")
         self.archives = WorkspaceArchiveService(
-            workspace_service, remote_materializer, staging_directory=archive_staging_directory
+            workspace_service, staging_directory=archive_staging_directory
         )
+        self.portable_exporter = options.get("portable_exporter", None)
         self.destinations = BackupDestinationPolicy(workspace_service)
         self.locks = WorkspaceLockCoordinator(workspace_service.paths)
         self.state = BackupStateStore(workspace_service.paths.backups)
@@ -100,20 +101,37 @@ class BackupService:
             archive_published = False
             correlation_id = str(uuid4())
             try:
-                manifest, degraded_modules = self.archives.validate_workspace_tiered(
-                    allow_degraded=allow_degraded_capture
-                )
-                archive_path = self.destinations.resolve_output(
-                    manifest.workspace_id, package_type, output_path
-                )
-                result = self.archives.create(
-                    passphrase,
-                    package_type,
-                    archive_path,
-                    validated_manifest=manifest,
-                    allow_degraded=allow_degraded_capture,
-                    degraded_modules=degraded_modules,
-                )
+                if package_type == "export" and self.portable_exporter is not None:
+                    manifest, degraded_modules = self.workspace_service.open_tiered(
+                        integrity_check=True, allow_degraded=allow_degraded_capture
+                    )
+                    archive_path = self.destinations.resolve_output(
+                        manifest.workspace_id, package_type, output_path
+                    )
+                    exported = self.portable_exporter.export(
+                        passphrase, archive_path, acquire_lock=False
+                    )
+                    result = BackupResult(
+                        archive_path=exported.archive_path,
+                        archive_contents=exported.archive_contents,
+                        package_type=package_type,
+                        degraded_modules=tuple(sorted(degraded_modules)),
+                    )
+                else:
+                    manifest, degraded_modules = self.archives.validate_workspace_tiered(
+                        allow_degraded=allow_degraded_capture
+                    )
+                    archive_path = self.destinations.resolve_output(
+                        manifest.workspace_id, package_type, output_path
+                    )
+                    result = self.archives.create(
+                        passphrase,
+                        package_type,
+                        archive_path,
+                        validated_manifest=manifest,
+                        allow_degraded=allow_degraded_capture,
+                        degraded_modules=degraded_modules,
+                    )
                 archive_published = True
                 audit_payload: dict[str, Any] = {
                     "archiveName": result.archive_path.name,

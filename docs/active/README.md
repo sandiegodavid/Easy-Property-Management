@@ -8,6 +8,8 @@ The [agent triage design](agent-triage-design.md) is the accepted direction for 
 
 ## Immediate hosted and portal delivery
 
+[Subscription design](../hosting/design/mvp/workspace-subscriptions.md) · Pilot foundation in order — [SUB-001 policy](SUB-001_DESIGN.md), [SUB-002 usage](SUB-002_DESIGN.md), [SUB-003 enforcement](SUB-003_DESIGN.md).
+
 - [H07 remaining production rollout gates](h07-8-qualification.md) — cleanly deployed to `epm-h02-host` (`h07-20261220-r3`, 0 operators, live email disabled); awaiting first canary + `SMOKE-01`–`SMOKE-05` (see [H07 Qualification & Candidate Status](../hosting/design/mvp/h07-8-checkpoint.md)).
 
 - [Hosted Live Architecture](../hosting/ARCHITECTURE.md) and [database schema master](../database/overview.md): delivered Pilot 0 (`H01–H06`) architecture, 6-store schema, and accepted decisions.
@@ -30,7 +32,7 @@ Each functional backlog includes its own UI and browser acceptance. The former U
 
 ## Proposed domain and integration changes
 
-These retain their domain contracts. HOSTED-001 and the portals above have immediate priority; other statuses/dependencies remain in the backlog. Local-only assumptions in older designs describe their original composition, not permission to expose their routes or file/credential paths in hosting. A feature needs explicit hosted actor, secret/storage, source-fence and recovery qualification before availability there; imports remain all-tier when delivered. Older baseline observations are design-time context.
+These retain their domain contracts. Stedana is **hosted-first** (December 11, 2026; see [agent triage addendum](agent-triage-design.md#15-hosted-first-addendum-2026-12-11)): HOSTED-001 and the portals above have immediate priority; other statuses/dependencies remain in the backlog. Local-first transport, file-bridge, and local-installation assumptions in October 2026 designs are superseded for production; any feature requires explicit hosted actor, secret/storage, source-fence, and recovery qualification before availability there. Imports remain all-tier when delivered. Older baseline observations are design-time context.
 
 - [PAY-001](PAY-001_DESIGN.md): accepted hosted premium tenant rent-payment design; tenant/operator UI, identity and entitlement, processor qualification, Finance extensions, lifecycle/recovery and nine ordered slices. Design only.
 - [Shared notification service and delivery plan](NOTIFY-001_DESIGN.md) and [automated rent notices](RENT_NOTICES_DESIGN.md) cover planned paid hosted delivery and lease workflows.
@@ -41,16 +43,17 @@ These retain their domain contracts. HOSTED-001 and the portals above have immed
 - [INGEST-002](INGEST-002_DESIGN.md).
 - [LEGAL-001](LEGAL-001_DESIGN.md).
 - [AI-DRAFT-001](AI-DRAFT-001_DESIGN.md): contextual draft from an EPM-invoked model, without assistant pairing.
-- [ASST-001](ASST-001_DESIGN.md): shared connected-assistant technical design and included UI, seven ordered slices and fourteen proposed decisions; real-client qualification remains transport-owned.
-- [MCP-001](MCP-001_DESIGN.md): local MCP transport.
-- [ASST-FILE-001](ASST-FILE-001_DESIGN.md): proposed file transport and operator workflow, isolation/identity qualification, consistent exchange backup/restore, seven sequential slices and twelve open decisions.
-- [ASST-INTAKE-001](ASST-INTAKE-001_DESIGN.md): separately qualified scheduled source discovery and proposal admission.
-- [OBS-001](OBS-001_DESIGN.md): local diagnostics and opt-in, privacy-bounded product usage aggregation.
+- [ASST-001](ASST-001_DESIGN.md): shared connected-assistant technical design and included UI (external-agent interoperability contract; hosted-first note added).
+- [MCP-001](MCP-001_DESIGN.md): local MCP transport (demoted to dev/showcase under hosted-first; product MCP would be a remote Streamable HTTP gateway).
+- [ASST-FILE-001](ASST-FILE-001_DESIGN.md): proposed file transport (demoted to local/demo intake channel under hosted-first).
+- [ASST-INTAKE-001](ASST-INTAKE-001_DESIGN.md): scheduled source discovery and proposal admission (superseded in part by hosted-first native intake; proposal/ack semantics remain).
+- [OBS-001](OBS-001_DESIGN.md): local diagnostics and opt-in usage aggregation (hosted operational observability is owned by HOSTED-001).
 
 Universal Reader has a [UR-001 baseline technical design](UR-001_DESIGN.md), with seven implementation slices and twelve proposed decisions, supported by [research](../research/universal-reader/UNIVERSAL_READER_RESEARCH.md); its parallel work does not replace DATA scopes/dependencies. See [backlog](../FEATURE_BACKLOG.md) for all undesigned/planned features and hard dependencies.
 
 ## Completing active work
 
+- [UI interaction test remediation (2026-12-22)](INTERACTION_TEST_REMEDIATION_2026-12-22.md): prioritized 4-batch remediation plan covering all confirmed defects, product gaps, CSP/autosave/routing bugs, copy/formatting issues, and test-plan drift from the live hosted Pilot 0 pass on `https://demo-a.epmdemo.xyz/`. Results are in [the 2026-12-22 test report](../ui/live-interaction-test-results-2026-12-22.md).
 - [UI interaction test remediation (2026-12-14)](INTERACTION_TEST_REMEDIATION_2026-12-14.md): **Batches 1–4 implemented (2026-12-15)** — all confirmed blockers, crashes, hosted recovery/session gaps, UI/routing defects, and plan discrepancies from the 2026-12-14 local Docker pass are fixed and unit/lint/typecheck verified (pending live Docker re-pass for `MT-02`–`MT-04` and `S-06`). Results are in [the 2026-12-14 test report](../ui/interaction-test-results-2026-12-14.md).
 - [UI interaction test follow-up (2026-12-13)](INTERACTION_TEST_FOLLOW_UP_2026-12-13.md): completes the partial local hosted interaction pass and tracks remaining route, branch, observability, and cleanup checks. Results are in [the test report](../ui/interaction-test-results-2026-12-13.md).
 - [Local Docker hosted fault & state testing harness](LOCAL_DOCKER_HOSTED_FAULT_TESTING_DESIGN.md): **Implemented (2026-12-14)** — local-test-only control surface (`local-test/`) to deterministically test `G-07`, `G-10`, `G-11`, `S-05`/`S-06`, `S-01`, and path-/query-scoped pagination end-to-end on local Docker without touching production code.

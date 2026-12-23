@@ -4,19 +4,19 @@
 
 Part of the schema master. Executable baseline: [`recovery_0001_initial.py`](../../application/database/recovery-migrations/versions/recovery_0001_initial.py) (implemented in H05.1). Executable definitions belong exclusively under `application/database/`; see [resource ownership](overview.md#required-schema-definition-location).
 
-In this guide: [Per-operator recovery store — H05, normal and recovery modes](#per-operator-recovery-store--h05-normal-and-recovery-modes) · [`recovery_meta` — H05](#recovery_meta--h05) · [`recovery_operations` — H05](#recovery_operations--h05) · [`recovery_points` — H05](#recovery_points--h05) · [`backup_state` — H05](#backup_state--h05) · [`restore_operations` — H05](#restore_operations--h05) · [`recovery_audit` — H05](#recovery_audit--h05)
+In this guide: [Per-operator recovery store — H05, normal and recovery modes](#per-operator-recovery-store--h05-normal-and-recovery-modes) · [`recovery_meta` — H05](#recovery_meta--h05) · [`recovery_operations` — H05](#recovery_operations--h05) · [`recovery_points` — H05](#recovery_points--h05) · [`backup_state` — H05](#backup_state--h05) · [`restore_operations` — H05](#restore_operations--h05) · [`recovery_audit` — H05](#recovery_audit--h05) · [`evidence_keys` — STORAGE-001](#evidence_keys--storage-001) · [`evidence_ref_publication_state` — STORAGE-001](#evidence_ref_publication_state--storage-001)
 
 ## Per-operator recovery store — H05, normal and recovery modes
 
 This file is in private persistent control storage, outside the replaceable business
 DB/files and excluded from the advertised usable-workspace allowance. It has its own
 bounded reserve and schema resources under `application/database/recovery-migrations/`
-(revision `recovery_0001_initial`, six tables, greenfield no-downgrade).
+(revision `recovery_0001_initial`, eight tables, greenfield no-downgrade).
 The operator service owns it in normal and authenticated minimal recovery mode. No
 offline customer restore/decrypt tool or alternate executor is included; never run a
-second recovery executor against the same workspace. Local production uses
-its supported loopback/OS-owner boundary; hosted mode requires current identity/access
-checks from the separate auth store. No new hosted login is imposed on local use.
+second recovery executor against the same workspace. Hosted production requires
+current identity/access checks from the separate auth store; local dev/test mode
+uses its loopback/OS-owner boundary without hosted login.
 
 ```mermaid
 erDiagram
@@ -264,4 +264,35 @@ Append-only (update/delete triggers abort); indexes `recovery_audit_operation (o
 mutation/result/checkpoint/audit commit together; audit failure rolls back that local
 transaction. Registry status may lag and never controls the outcome. Control storage
 must have bounded reserved space for required receipts even at the business allowance.
+
+### `evidence_keys` — STORAGE-001
+
+| Column | Type | Nullable | Default | Description / column rules |
+| --- | --- | --- | --- | --- |
+| `kek_id` | `ID` | No | — | PK; canonical UUID identifying this wrapped workspace evidence KEK. |
+| `kms_key_ref` | `REF` | No | — | GCP Cloud KMS key resource reference used to wrap `evidence_kek`. |
+| `kms_key_version_uri` | `REF` | No | — | Cloud KMS key version URI recorded at wrap time. |
+| `wrapped_kek_ciphertext` | `TEXT` | No | — | Base64-encoded Cloud KMS wrapped 256-bit workspace KEK (`1..8192` chars). |
+| `created_at` | `TIME` | No | — | Creation timestamp (ms). |
+| `state` | `CODE` | No | — | `active` or `retired`. |
+
+Immutable key columns (`kek_id`, `kms_key_ref`, `kms_key_version_uri`, `wrapped_kek_ciphertext`, `created_at`) and retained rows (delete trigger aborts); index `evidence_keys_state (state, created_at)`. Committed durably before first R2 evidence blob publication.
+
+### `evidence_ref_publication_state` — STORAGE-001
+
+Authoritative singleton publication fence (`id = 1`) closing the crash window between committing recovery lifecycle transitions in `recovery.sqlite` and publishing the Ed25519-signed `control/evidence-refs.json` snapshot consumed by `epm-evidence-gc`.
+
+| Column | Type | Nullable | Default | Description / column rules |
+| --- | --- | --- | --- | --- |
+| `id` | `INTEGER` | No | — | PK CHECK = 1 (`ck_evidence_ref_pub_singleton`); singleton. |
+| `deployment_id` | `ID` | No | — | Immutable canonical deployment UUID. |
+| `operator_id` | `ID` | No | — | Immutable canonical operator UUID. |
+| `workspace_id` | `ID` | No | — | Immutable canonical workspace UUID. |
+| `committed_generation` | `INTEGER` | No | `0` | Monotonic generation incremented in the same transaction as every backup/retention/restore/prior-N lifecycle transition (`ck_committed_generation`: `>= 0`). |
+| `published_generation` | `INTEGER` | No | `0` | Monotonic generation updated only after signed `evidence-refs.json` is atomically replaced and fsynced (`ck_published_generation`: `0 <= published_generation <= committed_generation`). |
+| `reconciliation_required` | `INTEGER` | No | `0` | CHECK `IN (0, 1)`; set to `1` after control-store recovery and cleared to `0` only after reconciling live manifests and `prior-N` directories and publishing a matching snapshot. |
+| `inventory_json` | `JSON` | No | — | Canonical JSON buckets: `pending_capture_refs`, `retained_point_refs`, `in_flight_restore_refs`, `prior_incarnation_refs`. |
+| `updated_at` | `TIME` | No | — | Last update timestamp (ms). |
+
+Triggers enforce retention (`BEFORE DELETE` abort), immutability of `(id, deployment_id, operator_id, workspace_id)`, and monotonicity (`evidence_ref_publication_state_monotonic`) of `committed_generation` and `published_generation`.
 

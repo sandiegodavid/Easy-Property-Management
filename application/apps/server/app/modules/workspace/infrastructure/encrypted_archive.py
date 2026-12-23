@@ -179,7 +179,7 @@ def decrypt_archive_to_zip(archive_path: Path, passphrase: str, zip_path: Path) 
     return header
 
 
-def inspect_payload_zip(zip_path: Path, header: dict[str, Any]) -> ArchiveContents:
+def inspect_payload_zip(zip_path: Path | Any, header: dict[str, Any]) -> ArchiveContents:
     """Verify ZIP safety plus the encrypted payload manifest and file hashes."""
     try:
         with zipfile.ZipFile(zip_path) as package:

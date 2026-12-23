@@ -399,6 +399,60 @@ class LeaseTerminationTests(unittest.TestCase):
             self.service.get(self.lease["id"])["actualMoveOutOn"], moved_out.isoformat()
         )
 
+    def test_backdated_non_renewal_lease_executes_after_ended_lease_vacancy(self):
+        moved_out = date.fromisoformat(self.lease["contractEndsOn"]) + timedelta(days=2)
+        other = self.tenants.create(
+            TenantCreateCommand(
+                "individual",
+                "Subsequent Historical Tenant",
+                official_ids=(
+                    {"document_type": "passport", "issuing_country": "US", "last_four": "HIST"},
+                ),
+            ),
+            expected_revision=0,
+            idempotency_key=str(uuid4()),
+        )
+        start = moved_out + timedelta(days=5)
+        with patch(
+            "app.modules.leases.application.service._property_today",
+            return_value=(start + timedelta(days=10)).isoformat(),
+        ):
+            lease_command(
+                self.service,
+                "end",
+                self.lease["id"],
+                actual_move_out_on=moved_out,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+            subsequent = lease_command(
+                self.service,
+                "create",
+                LeaseCreateCommand(
+                    self.lease["spaceId"],
+                    "residential",
+                    start,
+                    start + timedelta(days=180),
+                    start,
+                    TermCommand(150_000, "USD", "monthly", 1, 150_000),
+                    (ParticipantCommand(other["id"], "primary_tenant"),),
+                ),
+            )
+            readiness = self.service.action_readiness(subsequent["id"])
+            self.assertIsNone(readiness["existingBlocker"])
+            self.assertEqual(readiness["existingOccupancy"]["status"], "vacant")
+            self.assertEqual(readiness["existingOccupancy"]["startsOn"], moved_out.isoformat())
+            executed = lease_command(
+                self.service,
+                "execute",
+                subsequent["id"],
+                executed_on=start,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+        self.assertEqual(executed["status"], "executed")
+        self.assertTrue(executed["recordedAfterMoveIn"])
+
     def test_voided_renewal_attempts_release_the_original_successor_slot(self):
         _, command = self._exercise_renewal()
         first = lease_command(self.service, "create", command)
@@ -502,7 +556,7 @@ class LeaseTerminationTests(unittest.TestCase):
         action,
         expected_revision,
         idempotency_key,
-        committed_at="2025-01-01T12:00:00+00:00",
+        committed_at: str | None = None,
     ):
         return SourceTimelineChangeSet(
             space_id=self.space_id,
@@ -514,7 +568,7 @@ class LeaseTerminationTests(unittest.TestCase):
             expected_revision=expected_revision,
             idempotency_key=idempotency_key,
             correlation_id="correlation",
-            committed_at=committed_at,
+            committed_at=committed_at or f"{date.today().isoformat()}T12:00:00+00:00",
             request_context={"action": action},
         )
 
@@ -539,9 +593,10 @@ class LeaseTerminationTests(unittest.TestCase):
                 )
             )
 
+        today = date.today().isoformat()
         first = self.service.unit_of_work.write(apply)
         self.assertEqual(first["revision"], before["revision"] + 1)
-        self.assertEqual(first["updatedAt"], "2025-01-01T12:00:00+00:00")
+        self.assertEqual(first["updatedAt"], f"{today}T12:00:00+00:00")
         replay = self.service.unit_of_work.write(apply)
         self.assertEqual(replay, first)
         self.assertEqual(
@@ -560,7 +615,7 @@ class LeaseTerminationTests(unittest.TestCase):
                     action="test",
                     expected_revision=first["revision"],
                     idempotency_key=key,
-                    committed_at="2025-01-01T12:05:00+00:00",
+                    committed_at=f"{today}T12:05:00+00:00",
                 )
             )
 
@@ -2676,7 +2731,7 @@ class LeaseTerminationTests(unittest.TestCase):
             self.assertEqual(boot.json()["state"], "ready", boot.text)
 
     def test_void_same_day_superseded_occupancy_restores_vacancy_and_initial_period(self) -> None:
-        today = date.today()
+        today = datetime.now(UTC).date()
         # Scenario A: Back-to-back turnover on today. Lease A ends on today -> Lease B starts today -> void B.
         prop_turnover = inventory_command(
             self.portfolio,
@@ -2856,7 +2911,7 @@ class LeaseTerminationTests(unittest.TestCase):
     def test_correct_start_date_forward_on_same_day_executed_lease_preserves_space_status(
         self,
     ) -> None:
-        today = date.today()
+        today = datetime.now(UTC).date()
         tomorrow = (today + timedelta(days=1)).isoformat()
         day_after = (today + timedelta(days=2)).isoformat()
 

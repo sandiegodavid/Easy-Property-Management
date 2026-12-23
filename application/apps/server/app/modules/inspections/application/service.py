@@ -1162,13 +1162,35 @@ class InspectionService:
         validate_keywords(AttachEvidenceInputs, inputs)
         expected_revision = inputs["expected_revision"]
         idempotency_key = inputs["idempotency_key"]
-        original_name, media_type, content_hash, size = _evidence_content(
-            source, original_name, media_type, expected_revision, idempotency_key
-        )
         if self.files is None:
             raise InspectionError("Inspection evidence storage is not configured.")
         if purpose not in {"condition_photo", "supporting_document"}:
             raise InspectionError("Unsupported evidence purpose.")
+        validate_command(expected_revision, idempotency_key)
+        original_name, media_type, content_hash, size = _evidence_content(
+            source, original_name, media_type, max_bytes=self.files.max_upload_bytes
+        )
+        command_payload = {
+            "original_name": original_name,
+            "media_type": media_type,
+            "purpose": purpose,
+            "content_sha256": content_hash,
+            "size_bytes": size,
+        }
+        prior = self.unit_of_work.command_lookup(idempotency_key=idempotency_key)
+        if prior is not None:
+            return prior.replay(
+                "evidence.attach",
+                {
+                    "targetKind": "observation",
+                    "targetId": observation_id,
+                    "expectedRevision": expected_revision,
+                    "payload": command_payload,
+                },
+            )
+        # Validate and publish outside SQLite's writer lock (STORAGE-001 Decision 5 & 10.2).
+        self.files.validate_upload_content(source, original_name, media_type)
+        prepared_content = self.files.content_store.store(source)
         correlation = str(uuid4())
         batch = None
 
@@ -1176,6 +1198,7 @@ class InspectionService:
             nonlocal batch
             context = _require_draft_observation(tx, observation_id)
             batch = self.files.attachment_batch(tx.file_transaction())
+            batch.reserve_prepared(content_hash, prepared_content)
             item = batch.add(
                 source,
                 original_name,
@@ -1225,12 +1248,16 @@ class InspectionService:
                     batch.rollback(error)
                 finally:
                     batch.persist_cleanup_attention()
+            else:
+                prepared_content.rollback()
             raise
         if batch is not None:
             try:
                 batch.commit()
             finally:
                 batch.persist_cleanup_attention()
+        else:
+            prepared_content.rollback()
         return result
 
     def _require_live_lease(self, tx, lease_id):
@@ -1594,22 +1621,22 @@ def _plan_comparisons(values, current, lease_id, pair, now):
     return planned, retained
 
 
-def _evidence_content(source, original_name, media_type, expected_revision, idempotency_key):
+def _evidence_content(source, original_name, media_type, *, max_bytes: int | None = None):
     from app.modules.files.application.errors import (
-        MAX_FILE_BYTES,
+        LOCAL_MAX_FILE_BYTES,
         normalize_filename,
         normalize_media_type,
     )
 
-    validate_command(expected_revision, idempotency_key)
+    limit = LOCAL_MAX_FILE_BYTES if max_bytes is None else max_bytes
     original_name = normalize_filename(original_name)
     media_type = normalize_media_type(media_type)
     digest, size = hashlib.sha256(), 0
     with source.open("rb") as stream:
         while chunk := stream.read(1024 * 1024):
             size += len(chunk)
-            if size > MAX_FILE_BYTES:
-                raise InspectionError("Evidence exceeds the 50 MiB limit.")
+            if size > limit:
+                raise InspectionError("Evidence exceeds the upload size limit.")
             digest.update(chunk)
     content_hash = digest.hexdigest()
     return original_name, media_type, content_hash, size

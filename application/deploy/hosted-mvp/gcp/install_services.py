@@ -2,6 +2,8 @@
 
 import argparse
 import base64
+from dataclasses import dataclass
+import grp
 import json
 import os
 from pathlib import Path
@@ -23,6 +25,8 @@ from app.modules.host_agent.infrastructure.tunnel_credentials import validate_tu
 from app.modules.host_agent.application.dispatch import HostAgentDenied
 from app.modules.host_agent.application.build_inputs import PrincipalRange
 from app.modules.hosted_admin.infrastructure.project_quota import verify_project_filesystem
+from app.modules.hosted_admin.infrastructure.storage_alerts import write_deployment_id_file
+from app.modules.workspace.infrastructure.portable_export import provision_shared_export_spool
 from app.platform.config import application_root
 from app.platform.hosted_schema import initialize_store
 from app.platform.schema_resources import HostedStore
@@ -47,17 +51,72 @@ def directory(path, mode, uid=0, gid=0):
 
 
 PROXY_UID = 940
+R2_CRED_ISSUER_UID = 941
+BLOB_PROXY_UID = 942
+EVIDENCE_GC_UID = 943
+EVIDENCE_GC_READER_UID = 944
+EXPORT_SPOOL_GROUP = "epm-export-spool"
+EXPORT_SPOOL_GID = 945
+PINNED_SERVICE_UIDS = {
+    "epm-backup-proxy": PROXY_UID,
+    "epm-r2-cred-issuer": R2_CRED_ISSUER_UID,
+    "epm-blob-proxy": BLOB_PROXY_UID,
+    "epm-evidence-gc": EVIDENCE_GC_UID,
+    "epm-evidence-gc-reader": EVIDENCE_GC_READER_UID,
+}
+STORAGE_SERVICE_ACCOUNTS = (
+    "epm-r2-cred-issuer",
+    "epm-blob-proxy",
+    "epm-evidence-gc",
+    "epm-evidence-gc-reader",
+)
+
+
+def export_spool_group():
+    try:
+        group = grp.getgrnam(EXPORT_SPOOL_GROUP)
+    except KeyError:
+        call("groupadd", "--system", "--gid", str(EXPORT_SPOOL_GID), EXPORT_SPOOL_GROUP)
+        group = grp.getgrnam(EXPORT_SPOOL_GROUP)
+    if group.gr_gid != EXPORT_SPOOL_GID:
+        raise ValueError(f"Export spool group requires GID {EXPORT_SPOOL_GID}")
+    return group
+
+
+@dataclass(frozen=True)
+class HostServiceInputsSpec:
+    layout: ServiceLayout
+    metadata: HostMetadata
+    domain: str
+    tunnel_id: str
+    service_uids: tuple[int, ...]
+    export_spool_gid: int = EXPORT_SPOOL_GID
+
+
+def build_service_inputs(spec: HostServiceInputsSpec) -> ServiceInputs:
+    return ServiceInputs(
+        layout=spec.layout,
+        metadata=spec.metadata,
+        uids=PrincipalRange(first=100000, last=165535),
+        gids=PrincipalRange(first=100000, last=165535),
+        projects=PrincipalRange(first=1001, last=65535),
+        public_domain=spec.domain,
+        network=NetworkSettings("10.246.0.0/16", "fd47:6570:7000::/48", 1001, *spec.service_uids),
+        tunnel=TunnelSettings(tunnel_id=spec.tunnel_id),
+        export_spool_gid=spec.export_spool_gid,
+    )
 
 
 def account(name):
+    pinned_uid = PINNED_SERVICE_UIDS.get(name)
     try:
         value = pwd.getpwnam(name)
     except KeyError:
-        uid = ["--uid", str(PROXY_UID)] if name == "epm-backup-proxy" else []
+        uid = ["--uid", str(pinned_uid)] if pinned_uid is not None else []
         call("useradd", "--system", *uid, "--no-create-home", "--shell", "/usr/sbin/nologin", name)
         value = pwd.getpwnam(name)
-    if name == "epm-backup-proxy" and value.pw_uid != PROXY_UID:
-        raise ValueError("Backup proxy requires UID 940")
+    if pinned_uid is not None and value.pw_uid != pinned_uid:
+        raise ValueError(f"{name} requires UID {pinned_uid}")
     if value.pw_uid == 0 or value.pw_shell != "/usr/sbin/nologin":
         raise ValueError("A separate non-login host service principal is required")
     return value
@@ -167,6 +226,14 @@ def prepare_credentials(project, layout, tunnel_id):
         install_ops_agent_config(ops_yaml)
 
 
+def _provision_service_accounts():
+    backup_proxy_identity = account("epm-backup-proxy")
+    for storage_svc in STORAGE_SERVICE_ACCOUNTS:
+        account(storage_svc)
+    identities = [account(name) for name in ("epm-caddy", "epm-tunnel", "epm-proxy")]
+    return backup_proxy_identity, identities
+
+
 def install(project, domain, tunnel_id):
     if os.geteuid() != 0 or os.environ.get("EPM_H02_QUALIFICATION") != "1":
         raise ValueError("Explicit protected qualification setup is required")
@@ -220,19 +287,18 @@ def install(project, domain, tunnel_id):
     finally:
         engine.dispose()
     directory(Path(layout.stops), 0o700)
-    backup_proxy_identity = account("epm-backup-proxy")
-    identities = [account(name) for name in ("epm-caddy", "epm-tunnel", "epm-proxy")]
-    config = ServiceInputs(
-        layout=layout,
-        metadata=metadata,
-        uids=PrincipalRange(first=100000, last=165535),
-        gids=PrincipalRange(first=100000, last=165535),
-        projects=PrincipalRange(first=1001, last=65535),
-        public_domain=domain,
-        network=NetworkSettings(
-            "10.246.0.0/16", "fd47:6570:7000::/48", 1001, *(i.pw_uid for i in identities)
-        ),
-        tunnel=TunnelSettings(tunnel_id=tunnel_id),
+    spool_group = export_spool_group()
+    provision_shared_export_spool(Path(layout.export_spool), gid=spool_group.gr_gid)
+    backup_proxy_identity, identities = _provision_service_accounts()
+    config = build_service_inputs(
+        HostServiceInputsSpec(
+            layout=layout,
+            metadata=metadata,
+            domain=domain,
+            tunnel_id=tunnel_id,
+            service_uids=tuple(i.pw_uid for i in identities),
+            export_spool_gid=spool_group.gr_gid,
+        )
     )
     directory("/etc/epm", 0o700)
     path = Path(layout.config)
@@ -289,10 +355,17 @@ def publish_units(config, identities, backup_proxy_identity):
         [
             f"d {layout.backup_proxy_runtime} 0711 {bp_name} {bp_name} -",
             f"d {layout.backup_proxy_projection} 0750 root {bp_name} -",
+            f"d {layout.r2_cred_issuer_runtime} 0755 epm-r2-cred-issuer epm-r2-cred-issuer -",
+            f"d {layout.blob_proxy_runtime} 0711 epm-blob-proxy epm-blob-proxy -",
+            f"d {layout.blob_proxy_state} 2770 epm-blob-proxy epm-blob-proxy -",
+            f"d {layout.blob_proxy_metrics} 0750 epm-blob-proxy epm-blob-proxy -",
+            f"d {layout.evidence_gc_reader_runtime} 0750 epm-evidence-gc-reader epm-evidence-gc -",
+            f"d {layout.storage_alerts_runtime} 0755 epm-blob-proxy epm-blob-proxy -",
         ]
     )
     Path("/etc/tmpfiles.d/epm-host.conf").write_text("\n".join(tmpfiles) + "\n")
     call("systemd-tmpfiles", "--create", "/etc/tmpfiles.d/epm-host.conf")
+    write_deployment_id_file(Path("/etc/epm/deployment-id"), config.metadata.deployment_id)
     for component, name in {
         "network": "network-policy",
         "projection": "ingress-projection",
@@ -300,10 +373,21 @@ def publish_units(config, identities, backup_proxy_identity):
         "tunnel": "tunnel",
         "egress": "egress",
         "backup_proxy": "backup-proxy",
+        "r2_cred_issuer": "r2-cred-issuer",
+        "blob_proxy": "blob-proxy",
+        "evidence_gc_reader": "evidence-gc-reader",
+        "evidence_gc": "evidence-gc",
+        "storage_alerts": "storage-alerts",
     }.items():
         Path(f"/etc/systemd/system/epm-{name}.service").write_text(
             installation_unit(component, layout)
         )
+    Path("/etc/systemd/system/epm-evidence-gc.timer").write_text(
+        service_unit("evidence_gc_timer", layout)
+    )
+    Path("/etc/systemd/system/epm-storage-alerts.timer").write_text(
+        service_unit("storage_alerts_timer", layout)
+    )
     runner = (
         layout.installation + "/bin/python -B -m app.modules.host_agent.infrastructure.supervisor"
     )
@@ -344,6 +428,13 @@ WantedBy=multi-user.target
         enabled_units.append("epm-host-guardian.service")
     if Path(layout.backup_proxy_secret).exists() and Path(layout.backup_proxy_config).exists():
         enabled_units.append("epm-backup-proxy.service")
+    if Path(layout.r2_cred_issuer_secret).exists() and Path(layout.r2_cred_issuer_config).exists():
+        enabled_units.append("epm-r2-cred-issuer.service")
+        if Path(layout.blob_proxy_config).exists():
+            enabled_units.append("epm-blob-proxy.service")
+        enabled_units.append("epm-evidence-gc-reader.service")
+        enabled_units.append("epm-evidence-gc.timer")
+        enabled_units.append("epm-storage-alerts.timer")
     call("systemctl", "enable", *enabled_units)
     call("systemctl", "start", "epm-network-policy.service", "epm-ingress-projection.service")
     for name in enabled_units:

@@ -731,6 +731,7 @@ function ReviewEditor({
                 draft={state.draft}
                 command={state.command}
                 savedAt={state.record?.savedAt}
+                pristine={controller.isPristine}
               />
             </div>
           </form>

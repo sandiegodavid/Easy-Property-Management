@@ -55,6 +55,7 @@ def _file_view(item):
         "sizeBytes": item.size_bytes,
         "contentSha256": item.content_sha256,
         "storageState": item.storage_state,
+        "integrityCheckState": item.integrity_check_state,
         "available": item.storage_state == "available",
         "verifiedAt": item.verified_at,
     }

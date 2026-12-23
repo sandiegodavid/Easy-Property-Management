@@ -1,4 +1,5 @@
 import { choicePages } from "./choice-pages";
+import { defaultUploadPurpose, uploadPurposeChoicesFor } from "./file-upload-purposes";
 import { RentScheduleCheck } from "./rent-readiness";
 import { RentCreditFields, RentCreditPreview, rentChangeProblem } from "./rent-change-fields";
 import {
@@ -17,7 +18,7 @@ import { useWorkspace } from "../app/workspace-gate";
 import { CommandLoader } from "./command";
 import { approvalChanges } from "./deposit-approval-review";
 import { useSaveCompletion } from "./saved-command";
-import { readResult } from "./reads";
+import { fetchOptionalLeaseDeposit, readResult } from "./reads";
 import {
   CombinedReceiptForm,
   LeasePendingRecoveryBanner,
@@ -39,6 +40,7 @@ import {
   expenseRefundMatches,
 } from "./expense-form-values";
 import { RentReceiptVoidImpact } from "./rent-receipt-detail";
+import { OwnerRentReportFields, OwnerRentReportVerifyFields } from "./owner-report-fields";
 import {
   CheckContext,
   depositPrepaidCheckProblem,
@@ -513,6 +515,12 @@ async function commandSource(
         id: item.id,
         label: `${formatDate(item.receivedOn)} · ${formatUsd(cents(item.amountMinor))} · ${label(item.paymentMethodKind.replaceAll("_", " "))}`,
       }));
+      source.choices.replacesReceiptId = receipts.items
+        .filter((item) => Boolean(item.voidedAt))
+        .map((item) => ({
+          id: item.id,
+          label: `${formatDate(item.receivedOn)} · ${formatUsd(cents(item.amountMinor))} · ${label(item.paymentMethodKind.replaceAll("_", " "))} (voided)`,
+        }));
     }
   }
   if (leaseId && !definition.sourceKind) {
@@ -752,15 +760,9 @@ export function MoneyCommand() {
     refetchOnWindowFocus: false,
     retry: false,
     queryFn: async ({ signal }) => {
-      const response = await api.GET("/api/leases/{lease_id}/security-deposit", {
-        signal,
-        params: { path: { lease_id: leaseId! } },
-      });
-      if (response.response.status === 404) {
-        setStartedWithoutDeposit(leaseId!);
-        return null;
-      }
-      return readResult(response);
+      const account = await fetchOptionalLeaseDeposit(leaseId!, signal);
+      if (!account) setStartedWithoutDeposit(leaseId!);
+      return account;
     },
   });
   const storedCreditPeriods =
@@ -1017,23 +1019,7 @@ export function MoneyCommand() {
     definition?.formKey === "file.upload"
       ? scalar(saved.data?.payload.entityType ?? params.get("entityType"))
       : "";
-  const uploadPurposeChoices =
-    uploadEntityType === "lease"
-      ? [
-          { id: "executed_lease", label: "Signed lease agreement" },
-          { id: "addendum", label: "Lease addendum" },
-          { id: "renewal_offer", label: "Renewal offer" },
-          { id: "supporting_document", label: "Supporting document" },
-        ]
-      : uploadEntityType === "lease_termination_case"
-        ? [
-            { id: "termination_request", label: "Termination request" },
-            { id: "relocation_support", label: "Relocation or supporting notice" },
-            { id: "termination_proposal", label: "Termination proposal" },
-            { id: "signed_termination_agreement", label: "Signed termination agreement" },
-            { id: "supporting_document", label: "Supporting document" },
-          ]
-        : undefined;
+  const uploadPurposeChoices = uploadPurposeChoicesFor(uploadEntityType);
   const choices = {
     ...state.choices,
     ...(expandedCheckPeriods
@@ -1060,13 +1046,27 @@ export function MoneyCommand() {
     saved.data.payload[definition.childKey] === selectedChild &&
     (saved.data.status === "outcome_unknown" || !!saved.data.receipt);
   if (definition.childKey && !selected && !recoverMissing) {
-    if (definition.formKey === "finance.deposit_deduction.delete" && target) {
+    if (
+      (definition.formKey === "finance.deposit_deduction.delete" ||
+        definition.formKey === "finance.deposit_credit.delete") &&
+      target
+    ) {
+      const isCredit = definition.formKey === "finance.deposit_credit.delete";
+      const settlementId = scalar(state.value.settlementId);
+      const backHref = settlementId
+        ? moneyRecordUrl("settlement", settlementId)
+        : moneyRecordUrl("deposit", target);
       return (
-        <section className="workflow-receipt" aria-label="Deduction removed">
-          <h3>Deduction removed</h3>
-          <p role="status">This deposit deduction has been deleted from the settlement.</p>
-          <Link className="button-link" to={moneyRecordUrl("settlement", target)}>
-            Back to settlement
+        <section
+          className="workflow-receipt"
+          aria-label={isCredit ? "Credit removed" : "Deduction removed"}
+        >
+          <h3>{isCredit ? "Credit removed" : "Deduction removed"}</h3>
+          <p role="status">
+            This deposit {isCredit ? "credit" : "deduction"} has been deleted from the settlement.
+          </p>
+          <Link className="button-link" to={backHref}>
+            {settlementId ? "Back to settlement" : "Back to security deposit"}
           </Link>
         </section>
       );
@@ -1362,7 +1362,7 @@ export function MoneyCommand() {
       entityId: params.get("entityId"),
       purpose: attachmentConcernId
         ? "supporting_document"
-        : (params.get("purpose") ?? "supporting_document"),
+        : defaultUploadPurpose(uploadEntityType, params.get("purpose")),
     });
   if (state.ledgerRevision !== undefined) initial.expectedRentLedgerRevision = state.ledgerRevision;
   const verification = definition.formKey === "owner_rent_report.verify";
@@ -1575,6 +1575,7 @@ export function MoneyCommand() {
           )}
           {verification && (
             <>
+              {!selectedMode && <h2>{definition.title}</h2>}
               {Number(state.value.evidenceCount) < 1 && (
                 <p role="alert">
                   Attach evidence to verify this report.{" "}
@@ -2362,25 +2363,53 @@ export function MoneyCommand() {
                                                   </div>
                                                 );
                                               }
-                                            : definition.formKey.startsWith("owner_rent_report.")
+                                            : definition.formKey === "owner_rent_report.create" ||
+                                                definition.formKey === "owner_rent_report.patch"
                                               ? (values, locked, onChange) => (
-                                                  <div className="tidy-form-sections">
-                                                    <section
-                                                      className="tidy-form-section"
-                                                      aria-label="Owner rent report details"
-                                                    >
-                                                      <Fields
-                                                        schema={editor.schema}
-                                                        value={values}
-                                                        onChange={(next) => onChange(record(next))}
-                                                        choices={state.choices}
-                                                        disabled={locked}
-                                                        showChangeControls={false}
-                                                      />
-                                                    </section>
-                                                  </div>
+                                                  <OwnerRentReportFields
+                                                    values={values}
+                                                    creating={
+                                                      definition.formKey ===
+                                                      "owner_rent_report.create"
+                                                    }
+                                                    disabled={locked}
+                                                    onChange={onChange}
+                                                  />
                                                 )
-                                              : undefined
+                                              : definition.formKey === "owner_rent_report.verify" &&
+                                                  selectedMode
+                                                ? (values, locked, onChange) => (
+                                                    <OwnerRentReportVerifyFields
+                                                      values={values}
+                                                      mode={selectedMode}
+                                                      choices={state.choices}
+                                                      disabled={locked}
+                                                      onChange={onChange}
+                                                    />
+                                                  )
+                                                : definition.formKey.startsWith(
+                                                      "owner_rent_report.",
+                                                    )
+                                                  ? (values, locked, onChange) => (
+                                                      <div className="tidy-form-sections">
+                                                        <section
+                                                          className="tidy-form-section"
+                                                          aria-label="Owner rent report details"
+                                                        >
+                                                          <Fields
+                                                            schema={editor.schema}
+                                                            value={values}
+                                                            onChange={(next) =>
+                                                              onChange(record(next))
+                                                            }
+                                                            choices={state.choices}
+                                                            disabled={locked}
+                                                            showChangeControls={false}
+                                                          />
+                                                        </section>
+                                                      </div>
+                                                    )
+                                                  : undefined
             }
             choicesForValues={(values) => ({
               ...choices,

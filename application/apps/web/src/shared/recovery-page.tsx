@@ -42,6 +42,7 @@ export function RecoveryPage() {
   const navigate = useNavigate();
   const [cursor, setCursor] = useState<string>();
   const [error, setError] = useState<string>();
+  const [committedNotice, setCommittedNotice] = useState<{ message: string; to: string }>();
   const [pending, setPending] = useState(false);
   const records = useQuery({
     queryKey: scope.key("recovery-list", cursor),
@@ -51,6 +52,7 @@ export function RecoveryPage() {
     const { id } = record;
     setPending(true);
     setError(undefined);
+    setCommittedNotice(undefined);
     try {
       scope.requireWrite();
       const current = await api.GET("/api/operator/recovery/{record_id}", {
@@ -92,6 +94,15 @@ export function RecoveryPage() {
         }
       } catch (cause) {
         if (controller.getSnapshot().command === "committed") {
+          if (discard) {
+            await records.refetch();
+            setCommittedNotice({
+              message:
+                "This submission already completed. Discarding input does not delete the official record.",
+              to: resumeUrl(saved),
+            });
+            return;
+          }
           await navigate(resumeUrl(saved));
           return;
         }
@@ -116,6 +127,11 @@ export function RecoveryPage() {
       {records.isPending && <p role="status">Loading unfinished forms…</p>}
       {records.error && <p role="alert">{records.error.message}</p>}
       {error && <p role="alert">{error}</p>}
+      {committedNotice && (
+        <p role="status">
+          {committedNotice.message} <Link to={committedNotice.to}>View completed result</Link>
+        </p>
+      )}
       {records.data && (
         <>
           <PageAsOf asOf={records.data.asOf} />

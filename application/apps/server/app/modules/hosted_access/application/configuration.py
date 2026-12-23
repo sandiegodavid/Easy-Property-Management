@@ -11,7 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 
 DEMO_DURATION = timedelta(days=14)
 SESSION_DURATION = timedelta(hours=8)
-MAX_FILE_BYTES = 50 * 1024 * 1024
+MAX_FILE_BYTES = 100_000_000
 WORKSPACE_BYTES = 250 * 1024 * 1024
 
 

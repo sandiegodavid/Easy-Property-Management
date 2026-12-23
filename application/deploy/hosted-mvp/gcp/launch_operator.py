@@ -1,5 +1,6 @@
 """Launch a provisioned Pilot 0 Operator container and register it for Central + Caddy/Tunnel."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import fcntl
 import tempfile
@@ -25,6 +26,9 @@ BASELINE_RELEASE_ID = "00000000-0000-4000-8000-000000000610"
 BASELINE_CATALOG_DIGEST = "7b0e6791a60ddf3faac7d7633e992fcbcb0fd557021aaf001b2f144a7427864e"
 BASELINE_IMAGE_ID = "sha256:280ed69c7d9f9323ab4af1e0dbc1b423101dec53cca9835f17f4634fd99af1b7"
 CENTRAL_UID = 65532
+HOST_SERVICES_CONFIG = Path("/etc/epm/host-services.json")
+DEFAULT_EXPORT_SPOOL_PATH = Path("/srv/epm/export-spool")
+DEFAULT_EXPORT_SPOOL_GID = 945
 RESOLVE_ARGC = 3
 LAUNCH_ARGC = 2
 OPERATOR_ENTRY_CMD = (
@@ -45,6 +49,90 @@ def write_private(path: Path, data: bytes, mode: int = 0o600) -> None:
     os.chown(tmp, CENTRAL_UID, CENTRAL_UID)
     tmp.chmod(mode)
     tmp.replace(path)
+
+
+def resolve_export_spool_config(
+    config_path: Path = HOST_SERVICES_CONFIG,
+) -> tuple[Path, int]:
+    """Read host-provisioned export spool path and GID from host-services.json."""
+    if config_path.is_file():
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+        spool_path = Path(
+            (data.get("layout") or {}).get("export_spool") or str(DEFAULT_EXPORT_SPOOL_PATH)
+        )
+        spool_gid = data.get("export_spool_gid")
+        if isinstance(spool_gid, int) and spool_gid > 0:
+            return spool_path, spool_gid
+    return DEFAULT_EXPORT_SPOOL_PATH, DEFAULT_EXPORT_SPOOL_GID
+
+
+@dataclass(frozen=True)
+class OperatorContainerSpec:
+    ctr_name: str
+    net_name: str
+    op_ip: str
+    op_dir: Path
+    operator_id: str
+    image_id: str
+
+
+def build_docker_create_args(
+    spec: OperatorContainerSpec,
+    *,
+    export_spool_path: Path | None = None,
+    export_spool_gid: int | None = None,
+) -> list[str]:
+    spool_path, spool_gid = (
+        (export_spool_path, export_spool_gid)
+        if export_spool_path is not None and export_spool_gid is not None
+        else resolve_export_spool_config()
+    )
+    return [
+        "docker",
+        "create",
+        "--name",
+        spec.ctr_name,
+        "--restart",
+        "no",
+        "--pull",
+        "never",
+        "--user",
+        f"{CENTRAL_UID}:{CENTRAL_UID}",
+        "--group-add",
+        str(spool_gid),
+        "--network",
+        spec.net_name,
+        "--ip",
+        spec.op_ip,
+        "--read-only",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,noexec,size=32m",
+        "--mount",
+        f"type=bind,source={spec.op_dir},target=/control,readonly",
+        "--mount",
+        f"type=bind,source=/srv/epm/data/workspace/{spec.operator_id},target=/data/workspace",
+        "--mount",
+        f"type=bind,source=/srv/epm/data/control/{spec.operator_id},target=/data/control",
+        "--mount",
+        f"type=bind,source=/srv/epm/data/scratch/{spec.operator_id},target=/data/scratch",
+        "--mount",
+        f"type=bind,source={spool_path},target=/srv/epm/export-spool",
+        "--mount",
+        "type=bind,source=/run/epm-notices,target=/run/epm,readonly",
+        "--mount",
+        "type=bind,source=/run/epm-central-identity,target=/run/epm-central-identity",
+        "--mount",
+        f"type=bind,source=/run/epm-operator-sockets/{spec.operator_id},target=/run/epm-identity-sockets",
+        "--entrypoint",
+        "/bin/sh",
+        spec.image_id,
+        "-ec",
+        OPERATOR_ENTRY_CMD,
+    ]
 
 
 def run(*args: str, check: bool = True) -> str:
@@ -175,46 +263,16 @@ def _start_container(
         )
 
     ctr_id = run(
-        "docker",
-        "create",
-        "--name",
-        ctr_name,
-        "--restart",
-        "no",
-        "--pull",
-        "never",
-        "--user",
-        f"{CENTRAL_UID}:{CENTRAL_UID}",
-        "--network",
-        net_name,
-        "--ip",
-        op_ip,
-        "--read-only",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
-        "--tmpfs",
-        "/tmp:rw,nosuid,nodev,noexec,size=32m",
-        "--mount",
-        f"type=bind,source={op_dir},target=/control,readonly",
-        "--mount",
-        f"type=bind,source=/srv/epm/data/workspace/{operator_id},target=/data/workspace",
-        "--mount",
-        f"type=bind,source=/srv/epm/data/control/{operator_id},target=/data/control",
-        "--mount",
-        f"type=bind,source=/srv/epm/data/scratch/{operator_id},target=/data/scratch",
-        "--mount",
-        "type=bind,source=/run/epm-notices,target=/run/epm,readonly",
-        "--mount",
-        "type=bind,source=/run/epm-central-identity,target=/run/epm-central-identity",
-        "--mount",
-        f"type=bind,source=/run/epm-operator-sockets/{operator_id},target=/run/epm-identity-sockets",
-        "--entrypoint",
-        "/bin/sh",
-        image_id,
-        "-ec",
-        OPERATOR_ENTRY_CMD,
+        *build_docker_create_args(
+            OperatorContainerSpec(
+                ctr_name=ctr_name,
+                net_name=net_name,
+                op_ip=op_ip,
+                op_dir=op_dir,
+                operator_id=operator_id,
+                image_id=image_id,
+            )
+        )
     )
     try:
         run(

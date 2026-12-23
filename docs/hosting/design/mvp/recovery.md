@@ -110,11 +110,9 @@ key reference. Never copy an actively changing SQLite file as though it were a s
 Use supported consistent capture and stable/versioned file references; hold writer gates
 only as required for consistency, not throughout a slow upload. Publish the point last.
 
-Free has a roughly 24-hour recovery-point objective while nightly protection is healthy.
-Paid has a 15-minute objective for recent data. Schedule frequent enough to include
-capture/upload/verification time; “cron every 15 minutes” alone cannot prove it. Retain
-fine-grained paid points for 24 hours and thin older points to the daily history in the
-catalog. Do not promise every historical 15-minute point throughout 30/90 days.
+Pilot 0 keeps its 24-hour objective and seven nightly points. All commercial plans and trials target six-hour protection once qualified. Retain up to four intraday points over the most recent 24 hours plus seven nightly points, deduplicating overlaps. Never prune the last verified point or required maintenance, hold or evidence references. Verified unchanged work can skip republication. Intraday runs never invoke nightly Finance or notification generation.
+
+Stagger workspaces and budget for queue delay, capture, encryption, transfer, verification and retry within the objective. Test contention and failed runs at representative density. Measure uploaded bytes, storage, requests, key operations and restore time. Preserve pre-restart and pre-maintenance protection. Do not advertise the target until proven. [Subscription recovery](workspace-subscriptions.md#protection-and-operations) applies across tiers.
 
 Monitor the latest **completed recoverable off-host point**, current-versus-protected
 source/file generations and proof freshness, and test restores. Show genuinely verified
@@ -150,8 +148,7 @@ operator signs in again to inspect and accept the restored workspace. Retain pre
 state until acceptance and the defined recovery cleanup; restoring that state requires
 another explicit reviewed operation if newer writes exist. Future payment collection
 stays fenced until provider/mandate reconciliation succeeds. Tenant/owner sessions
-have no authority to restore a workspace. This self-service capability applies to Free
-and paid plans alike; available recovery points follow their plan/retained history.
+have no authority to restore a workspace. Self-service recovery applies to active Pilot, trial and paid workspaces. Expired workspaces use controlled recovery. Only verified, retained points are eligible.
 
 ### Authenticated recovery mode and failure handling
 
@@ -296,7 +293,7 @@ Distinguish **Disable access**, **Cancel subscription** and **Retire workspace**
 Retirement needs explicit workspace confirmation, reason, export opportunity and scheduled
 deletion date, with an initial seven-day recovery window. Explain primary versus backup
 expiry and retained operational audit. Do not immediately recycle ownership or slugs.
-An inactive Free account is not automatically deleted; Admin reviews retirement.
+Follow the [expiry and retention stages](workspace-subscriptions.md#customer-lifecycle). Retirement requires review and verified export access.
 Retained disabled data still consumes monitored capacity.
 
 

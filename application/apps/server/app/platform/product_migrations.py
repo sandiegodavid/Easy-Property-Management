@@ -116,23 +116,29 @@ class ForeignKeyIntegrityError(ProductSchemaError):
     """A retained row references a missing parent."""
 
 
-def _config() -> Config:
-    root = Path(__file__).resolve().parents[4]
+def _config(application_directory: Path | None = None) -> Config:
+    root = (
+        application_directory
+        if application_directory is not None
+        else Path(__file__).resolve().parents[4]
+    )
     config = Config(str(root / "alembic.ini"))
     config.set_main_option("script_location", str(root / "database" / "sqlite-migrations"))
     return config
 
 
-def current_revision() -> str:
-    return ScriptDirectory.from_config(_config()).get_current_head()
+def current_revision(*, application_directory: Path | None = None) -> str:
+    return ScriptDirectory.from_config(_config(application_directory)).get_current_head()
 
 
-def initialize_latest_schema(database_path: Path) -> None:
+def initialize_latest_schema(
+    database_path: Path, *, application_directory: Path | None = None
+) -> None:
     """Apply the current baseline to a newly created, empty database."""
     engine = create_sqlite_engine(database_path)
     try:
         with immediate_transaction(engine) as connection:
-            config = _config()
+            config = _config(application_directory)
             config.attributes["connection"] = connection
             command.upgrade(config, "head")
     except Exception as error:
@@ -143,7 +149,7 @@ def initialize_latest_schema(database_path: Path) -> None:
         engine.dispose()
 
 
-def validate_tier1_structure(connection) -> None:
+def validate_tier1_structure(connection, *, application_directory: Path | None = None) -> None:
     """Tier 1 hard workspace structural gates (DDL-only + foundational audit/preferences)."""
     if connection.execute(text("PRAGMA foreign_key_check")).first() is not None:
         raise ForeignKeyIntegrityError("Workspace database failed foreign-key integrity check.")
@@ -274,7 +280,7 @@ def validate_tier1_structure(connection) -> None:
     if actual_tables != expected_tables:
         raise ProductSchemaError("Workspace database contains unsupported application tables.")
     revisions = connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    if revisions != [current_revision()]:
+    if revisions != [current_revision(application_directory=application_directory)]:
         raise ProductSchemaError("Workspace database is not at the current schema revision.")
     for validator in (
         validate_workspace_schema,
@@ -358,12 +364,14 @@ def tier2_validators(connection) -> list[tuple[str, Callable[[], None]]]:
     ]
 
 
-def validate_latest_schema(database_path: Path) -> None:
+def validate_latest_schema(
+    database_path: Path, *, application_directory: Path | None = None
+) -> None:
     """Strict validation: accept only exact Tier 1 structure and all Tier 2 data invariants."""
     engine = create_sqlite_engine(database_path)
     try:
         with engine.connect() as connection:
-            validate_tier1_structure(connection)
+            validate_tier1_structure(connection, application_directory=application_directory)
             for _module_key, check in tier2_validators(connection):
                 check()
     except ProductSchemaError:
@@ -375,7 +383,10 @@ def validate_latest_schema(database_path: Path) -> None:
 
 
 def validate_tiered_schema(
-    database_path: Path, *, modules: set[str] | None = None
+    database_path: Path,
+    *,
+    modules: set[str] | None = None,
+    application_directory: Path | None = None,
 ) -> dict[str, ModuleIntegrityReport]:
     """Enforce Tier 1 structure strictly; isolate Tier 2 data-integrity failures per module."""
     degraded: dict[str, ModuleIntegrityReport] = {}
@@ -383,7 +394,7 @@ def validate_tiered_schema(
     try:
         with engine.connect() as connection:
             try:
-                validate_tier1_structure(connection)
+                validate_tier1_structure(connection, application_directory=application_directory)
             except ProductSchemaError:
                 raise
             except Exception as error:

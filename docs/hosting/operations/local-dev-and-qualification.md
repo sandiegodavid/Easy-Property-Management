@@ -19,7 +19,7 @@ npm run test:recovery
 # npm run test:smoke
 
 # Core hosted Python proofs & contracts
-PYTHONPATH=apps/server .venv/bin/pytest \
+.venv/bin/python -m pytest \
   apps/server/app/platform/tests/test_hosted_artifacts.py \
   apps/server/app/platform/tests/test_hosted_proofs.py \
   apps/server/app/platform/tests/test_hosted_ui_contracts.py \
@@ -35,24 +35,9 @@ PYTHONPATH=apps/server .venv/bin/pytest \
 
 ## 2. Mac Docker Desktop Development Lab
 
-```bash
-export PATH="/Applications/Docker.app/Contents/Resources/bin:$PATH"
-export EPM_LAB="$HOME/Desktop/Property-Management-Data/hosted-mvp-qualification/dev"
+### 2.1 Interactive Local Hosting Test Containers (Admin + Operator Only)
 
-# Verify pinned AMD64 candidate images outside checkout (no tags)
-.venv/bin/python deploy/hosted-mvp/lab/desktop.py \
-  --admin "$(cat "$EPM_LAB/admin-image-id")" \
-  --operator "$(cat "$EPM_LAB/operator-image-id")" \
-  --output "$EPM_LAB/desktop-check.json"
-
-# Inspect loopback unavailable pages (Admin :18801, Operator :18802)
-docker compose -p epm-h02-dev -f deploy/hosted-mvp/lab/compose.yaml up -d
-docker compose -p epm-h02-dev -f deploy/hosted-mvp/lab/compose.yaml down
-```
-
-### Interactive Local Hosting Test Containers (Admin + Operator Only)
-
-Runs interactive local Docker containers for **Admin** and **Operator** with their real compiled React UIs, real FastAPI routers, and schema-validated SQLite stores (`admin.sqlite`, `hosted-access.sqlite`, `property-management.sqlite`), while intentionally skipping Caddy, Cloudflare Tunnel, Firebase, `epm-backup-proxy`, `epm-egress-proxy`, `epm-host-guardian`, and Ops Agent.
+Self-contained local dev stack — no pre-built OCI image IDs required. Runs interactive local Docker containers for **Admin** and **Operator** with their real compiled React UIs, real FastAPI routers, and schema-validated SQLite stores (`admin.sqlite`, `hosted-access.sqlite`, `property-management.sqlite`), while intentionally skipping Caddy, Cloudflare Tunnel, Firebase, `epm-backup-proxy`, `epm-egress-proxy`, `epm-host-guardian`, and Ops Agent.
 
 > **Test-only environment:** Production builds and host deployments continue to use `Dockerfile.admin`, `Dockerfile.operator`, `shared_identity_entry.py`, and `operator_entry.py`.
 
@@ -72,18 +57,69 @@ Runs interactive local Docker containers for **Admin** and **Operator** with the
    # Wipe synthetic SQLite volumes to re-seed cleanly after schema changes
    docker compose -f deploy/hosted-mvp/local-test/compose.yaml down -v
    ```
-3. **Local URLs:**
+2. **Local URLs:**
    - **Admin** (`epm-local-admin`): `http://localhost:18801` — Real Admin-lite UI & APIs backed by `admin.sqlite` (Free v1 policy, capacity snapshot, seeded `demo` operator)
    - **Operator** (`epm-local-operator`): `http://localhost:18802` — Real Operator UI & APIs backed by `hosted-access.sqlite` + synthetic `demo/seed.py` business workspace
-4. **Local auth & health helper routes:**
+3. **Local auth & health helper routes:**
    - By default (`EPM_LOCAL_AUTO_LOGIN=1`), visiting `/` automatically mints a real SQLite-backed session cookie and loads the authenticated UI. Set `EPM_LOCAL_AUTO_LOGIN=0` to start unauthenticated and sign in manually via `/__local__/sign-in`.
    - `GET /__local__/sign-in` — Mint a fresh real session cookie and redirect to `/`.
    - `GET /__local__/sign-out` — Revoke the current session cookie and redirect to `/?signed_out=1`.
    - `GET /__local__/status` — Inspect container status, IDs, and session state.
    - `GET /health/live` and `GET /health/ready` — Liveness and readiness probes.
-5. **Testing Add Operator locally (Empty workspace & Sample portfolio):**
+4. **Testing Add Operator locally (Empty workspace & Sample portfolio):**
    - By default, the local stack keeps **Automatic onboarding disabled** (3 setup checks) because `/run/epm/qualification.json` is not mounted.
    - See [Testing Add Operator Locally](local-docker-test-stack.md#testing-add-operator-locally) for both **Option A** (automated disposable rehearsal via `onboarding_smoke.py`) and **Option B** (interactive browser walkthrough on `http://localhost:18801` with a short-lived local `qualification.json`).
+
+### 2.2 Candidate OCI Image Probe (`desktop.py`) & Unavailable-Page Lab
+
+**Prerequisite:** Run [host-provisioning-and-packaging.md §3.1](host-provisioning-and-packaging.md#31-resolve-linux-amd64-dependencies-once-pinned-base-image) once to populate `$EPM_ARTIFACTS/linux-amd64/{dependencies.lock,wheels}`.
+
+From `application/` on macOS:
+
+```bash
+export PATH="/Applications/Docker.app/Contents/Resources/bin:$PATH"
+export EPM_ARTIFACTS="$HOME/Desktop/Property-Management-Data/hosted-mvp-qualification/build-new"
+export EPM_LAB="$HOME/Desktop/Property-Management-Data/hosted-mvp-qualification/dev"
+mkdir -p "$EPM_LAB"
+
+# 1. Build frontend bundles
+npm run build && npm run build:admin && npm run build:central
+
+# 2. Package admin & operator build contexts (clean prior dirs if re-running)
+rm -rf "$EPM_LAB/build-admin" "$EPM_LAB/build-operator"
+.venv/bin/python scripts/hosted_package.py \
+  --component admin --identity --architecture amd64 \
+  --lock "$EPM_ARTIFACTS/linux-amd64/dependencies.lock" \
+  --wheelhouse "$EPM_ARTIFACTS/linux-amd64/wheels" \
+  --output "$EPM_LAB/build-admin"
+
+.venv/bin/python scripts/hosted_package.py \
+  --component operator --architecture amd64 \
+  --lock "$EPM_ARTIFACTS/linux-amd64/dependencies.lock" \
+  --wheelhouse "$EPM_ARTIFACTS/linux-amd64/wheels" \
+  --output "$EPM_LAB/build-operator"
+
+# 3. Build immutable AMD64 candidate images and write their sha256 IDs
+docker buildx build --platform linux/amd64 --network=none --provenance=false \
+  --load --iidfile "$EPM_LAB/admin-image-id" "$EPM_LAB/build-admin"
+
+docker buildx build --platform linux/amd64 --network=none --provenance=false \
+  --load --iidfile "$EPM_LAB/operator-image-id" "$EPM_LAB/build-operator"
+
+# 4. Run the Mac Docker Desktop candidate probe (use a fresh --output path each run)
+.venv/bin/python deploy/hosted-mvp/lab/desktop.py \
+  --admin "$(cat "$EPM_LAB/admin-image-id")" \
+  --operator "$(cat "$EPM_LAB/operator-image-id")" \
+  --output "$EPM_LAB/desktop-check.json"
+
+# 5. Optional: inspect loopback unavailable pages (Admin :18801, Operator :18802)
+#    Shares ports 18801/18802 with §2.1; stop the local-test stack first if running:
+#    docker compose -f deploy/hosted-mvp/local-test/compose.yaml down
+export EPM_ADMIN_IMAGE="$(cat "$EPM_LAB/admin-image-id")"
+export EPM_OPERATOR_IMAGE="$(cat "$EPM_LAB/operator-image-id")"
+docker compose -p epm-h02-dev -f deploy/hosted-mvp/lab/compose.yaml up -d
+docker compose -p epm-h02-dev -f deploy/hosted-mvp/lab/compose.yaml down
+```
 
 ---
 

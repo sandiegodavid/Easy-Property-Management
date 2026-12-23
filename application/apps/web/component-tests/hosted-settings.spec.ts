@@ -14,7 +14,8 @@ const READY_SETTINGS = {
     state: "ready",
     data: {
       plan: "free",
-      usable_bytes: 50_000_000,
+      quota_mode: "unmetered_fair_use",
+      usable_bytes: null,
       used_bytes: 12_500_000,
     },
     freshness: {
@@ -45,26 +46,35 @@ const READY_SETTINGS = {
     committedDbBytes: 2_500_000,
     retainedFileBytes: 10_000_000,
     reservedBytes: 0,
-    remainingBytes: 37_500_000,
+    remainingBytes: null,
     measurementVersion: "logical-v1",
   },
 };
 
-test("hosted mode displays Free pilot plan, usage, unavailable protection, support contact, and zero upgrade controls", async ({
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/hosted/recovery/status", (route) =>
+    route.fulfill({ status: 503, json: { detail: { code: "recovery_unavailable" } } }),
+  );
+});
+
+test("hosted mode displays Free pilot fair-use summary without 50 MB quota bar, unavailable protection, support contact, and zero upgrade controls", async ({
   page,
 }) => {
   await page.route("**/api/hosted/settings", (route) => route.fulfill({ json: READY_SETTINGS }));
 
   await page.goto(`${fixture}?mode=hosted`);
 
-  await expect(page.getByRole("heading", { name: "Workspace plan and storage" })).toBeVisible();
-  await expect(page.getByText("Free pilot (50.00 MB logical storage)")).toBeVisible();
-  await expect(page.getByRole("progressbar", { name: "Free pilot storage usage" })).toBeVisible();
-  await expect(
-    page.getByText("12.50 MB of 50.00 MB used (25%) — 37.50 MB remaining."),
-  ).toBeVisible();
-  await expect(page.getByText("Database: 2.50 MB · Retained files: 10.00 MB")).toBeVisible();
-  await expect(page.getByText("Observed at 2026-11-22T20:00:00.000Z")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Workspace plan and protection" })).toBeVisible();
+  await expect(page.getByTestId("hosted-plan-summary")).toContainText(
+    "Free pilot · Unmetered fair-use evidence storage",
+  );
+  await expect(page.getByTestId("hosted-fair-use-summary")).toContainText(
+    "No user-facing storage cap applies",
+  );
+  // STORAGE-001.5: 50 MB storage quota bar is retired.
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+  await expect(page.getByText("50.00 MB logical storage")).toHaveCount(0);
+  await expect(page.getByText("Last checked at 2026-11-22T20:00:00.000Z")).toBeVisible();
   await expect(page.getByText("Unavailable — backup protection is not yet active.")).toBeVisible();
   await expect(page.getByText("pilot-support@example.com")).toBeVisible();
 
@@ -74,7 +84,7 @@ test("hosted mode displays Free pilot plan, usage, unavailable protection, suppo
   await expect(page.getByText("Maintenance notice")).toHaveCount(0);
 });
 
-test("hosted mode reports unavailable storage usage honestly without fabricating zero bytes", async ({
+test("hosted mode surfaces restored evidence verification_pending, missing, and quarantined states alongside degraded protection", async ({
   page,
 }) => {
   await page.route("**/api/hosted/settings", (route) =>
@@ -91,6 +101,11 @@ test("hosted mode reports unavailable storage usage honestly without fabricating
           data: { status: "degraded", last_verified_at: 1795377600000 },
         },
         usageBreakdown: null,
+        evidenceIntegrity: {
+          verificationPendingCount: 3,
+          missingCount: 1,
+          quarantinedCount: 2,
+        },
         maintenance: {
           state: "ready",
           data: { message: "Planned maintenance Sunday 02:00 UTC." },
@@ -101,7 +116,15 @@ test("hosted mode reports unavailable storage usage honestly without fabricating
 
   await page.goto(`${fixture}?mode=hosted`);
 
-  await expect(page.getByText("Unavailable (usage_state_unreadable).")).toBeVisible();
+  await expect(page.getByTestId("hosted-evidence-integrity-summary")).toContainText(
+    "3 file(s) pending full integrity verification after restore.",
+  );
+  await expect(page.getByTestId("hosted-evidence-integrity-summary")).toContainText(
+    "1 restored file(s) are missing from evidence storage.",
+  );
+  await expect(page.getByTestId("hosted-evidence-integrity-summary")).toContainText(
+    "2 file(s) failed integrity verification and are quarantined.",
+  );
   await expect(
     page.getByText("Degraded — latest verified point: 2026-11-22T20:00:00.000Z"),
   ).toBeVisible();
@@ -121,7 +144,7 @@ test("local mode does not render HostedSettings or call /api/hosted/settings", a
   await page.goto(`${fixture}?mode=local`);
 
   await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Workspace plan and storage" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Workspace plan and protection" })).toHaveCount(0);
   expect(settingsCalls).toBe(0);
 });
 

@@ -48,7 +48,13 @@ export function useRecoverableForm<T extends FieldValues>({
   useEffect(() => {
     return form.subscribe({
       formState: { values: true },
-      callback: ({ values }) => controller.edit(project(values)),
+      callback: ({ values }) => {
+        try {
+          controller.edit(project(values));
+        } catch {
+          // Locked or conflicted forms reject edits until resolved; do not throw uncaught.
+        }
+      },
     });
   }, [controller, form, project]);
   useEffect(() => {

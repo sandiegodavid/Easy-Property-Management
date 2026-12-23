@@ -87,10 +87,14 @@ function InventoryPage({ occupancy }: { occupancy: InventoryKind }) {
             <p>
               {read.value.matchingTotal} matching{" "}
               {occupancy === "opening"
-                ? "leasing openings"
+                ? read.value.matchingTotal === 1
+                  ? "leasing opening"
+                  : "leasing openings"
                 : occupancy === "scheduled"
-                  ? "scheduled vacancies"
-                  : `${occupancy} rental units`}{" "}
+                  ? read.value.matchingTotal === 1
+                    ? "scheduled vacancy"
+                    : "scheduled vacancies"
+                  : `${occupancy} rental ${read.value.matchingTotal === 1 ? "unit" : "units"}`}{" "}
               · As of <time dateTime={read.value.asOf}>{formatHomeTime(read.value.asOf)}</time>
             </p>
             {read.value.items.length === 0 && <p>No matching rental units at this capture.</p>}

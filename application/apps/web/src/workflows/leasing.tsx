@@ -19,7 +19,7 @@ import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLinks, CommandLoader, workflowUrl } from "./command";
 import { useSaveCompletion } from "./saved-command";
-import { History, readResult } from "./reads";
+import { fetchOptionalLeaseDeposit, History, readResult } from "./reads";
 import { InspectionWork } from "./inspection-work";
 import { InspectionList, useLeaseInspectionReports } from "./inspections";
 import { ReadableFacts } from "./readable-facts";
@@ -689,14 +689,7 @@ function useLeaseDepositAccount(id: string, lease: Lease | undefined) {
     queryKey: scope.key("lease-deposit-account", id),
     enabled: !!lease && ["executed", "ended", "terminated", "void"].includes(lease.status),
     retry: false,
-    queryFn: async ({ signal }) => {
-      const response = await api.GET("/api/leases/{lease_id}/security-deposit", {
-        signal,
-        params: { path: { lease_id: id } },
-      });
-      if (response.response.status === 404) return null;
-      return readResult(response);
-    },
+    queryFn: ({ signal }) => fetchOptionalLeaseDeposit(id, signal),
   });
 }
 
@@ -870,7 +863,10 @@ function LeaseRecord({ id }: { id: string }) {
     if (!anchor) return;
     const target = document.getElementById(anchor);
     if (!target) return;
-    const disclosure = target instanceof HTMLDetailsElement ? target : target.closest("details");
+    const disclosure =
+      target instanceof HTMLDetailsElement
+        ? target
+        : (target.closest("details") ?? target.querySelector(":scope > details"));
     if (disclosure) disclosure.open = true;
     target.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [location.hash, location.key, lease.data]);
@@ -2307,6 +2303,7 @@ function TerminationCases({
   earlyMoveOutRecorded: boolean;
 }) {
   const { scope } = useWorkspace();
+  const location = useLocation();
   const closed = (status: string) => ["withdrawn", "declined", "completed"].includes(status);
   const orderedCases = cases.data
     ?.slice()
@@ -2315,6 +2312,7 @@ function TerminationCases({
     <section id="lease-termination" aria-label="Termination requests" className="lease-termination">
       <details
         open={
+          location.hash.startsWith("#lease-termination") ||
           earlyMoveOutRecorded ||
           cases.isPending ||
           !!cases.error ||

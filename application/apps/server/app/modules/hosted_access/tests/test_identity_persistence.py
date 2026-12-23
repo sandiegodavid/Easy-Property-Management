@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import create_engine, event, text
 
 from app.modules.hosted_access.application.identity_setup import DAY
-from app.modules.hosted_access.application.source_contracts import AdmittedFreePolicy
+from app.modules.hosted_access.application.source_contracts import AdmittedWorkspacePolicy
 from app.modules.hosted_access.infrastructure.identity_cleanup import cleanup_identity
 from app.modules.hosted_access.infrastructure.schema_store import (
     DisabledAccessBinding,
@@ -66,7 +66,7 @@ def binding(**changes):
                 access_epoch=1,
                 session_generation=1,
                 not_before=100,
-                policy=AdmittedFreePolicy(
+                policy=AdmittedWorkspacePolicy(
                     policy_id=FIRST, policy_revision=1, admission_hash="a" * 64
                 ),
                 restore_generation=1,
@@ -123,8 +123,8 @@ def test_binding_rolls_back_without_inventing_policy_or_usage(store):
     assert conn.exec_driver_sql("SELECT count(*) FROM access_meta").scalar_one() == 0
     with pytest.raises(ValidationError):
         binding(
-            policy=AdmittedFreePolicy(
-                policy_id=FIRST, policy_revision=1, admission_hash="a" * 64, usable_bytes=0
+            policy=AdmittedWorkspacePolicy(
+                policy_id=FIRST, policy_revision=1, admission_hash="a" * 64, usable_bytes=50_000_000
             )
         )
 

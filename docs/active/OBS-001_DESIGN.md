@@ -2,6 +2,8 @@
 
 ## Outcome and boundary
 
+> **Hosted-first update (2026-12-11):** Stedana is hosted-first. Production operational observability, redacted structured logging, alerting, and `$250/mo` budget tracking are owned by `HOSTED-001` (see [Observability and budgets](../hosting/operations/observability-and-budgets.md)). This October 2026 design retains local-dev diagnostics and Home performance measurement guidance; any hosted product-analytics extension requires its own explicit design.
+
 Proposed design, October 20, 2026. OBS-001 helps the product owner diagnose failures and measure adoption without turning a local property-management workspace into a behavioral data feed. The app remains fully usable offline and with reporting disabled. Local diagnostics and optional product reporting are separate switches and stores. This is operational telemetry, not the source-owned audit record; it never replaces audit, issue evidence, or command receipts.
 
 The MVP has one operator per local workspace and no application user accounts. A cross-installation figure such as “how many users use Dark mode?” cannot be measured exactly. The supported figure is **active opt-in reporting installations by effective theme**, with the reporting-installation denominator, period, and unknown/non-reporting population stated. It is not a count of unique people or all installed copies. HOSTED-001 now owns hosted operational health/cost monitoring and identity. This OBS-001 design remains local diagnostics/opt-in product aggregation; do not infer hosted unique-person counts or new analytics consent from the presence of hosted identities. Any hosted product-analytics extension needs explicit design rather than delaying Pilot 0 operational monitoring.

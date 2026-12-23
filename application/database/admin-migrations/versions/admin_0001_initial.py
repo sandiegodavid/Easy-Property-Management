@@ -75,12 +75,19 @@ def _registry():
         f("policy_id", "ID", primary=True),
         f("plan_code", "CODE"),
         f("policy_version", "POSITIVE"),
-        f("usable_bytes", "POSITIVE"),
+        f("quota_mode", "CODE", default="unmetered_fair_use"),
+        f("usable_bytes", "POSITIVE", nullable=True),
         f("backup_interval_seconds", "POSITIVE"),
         f("retained_nightly_points", "POSITIVE"),
         f("keep_warm", "BOOLEAN"),
         f("created_at", "TIME"),
         c("plan_code", "free"),
+        c("quota_mode", "unmetered_fair_use unit_limited"),
+        sa.CheckConstraint(
+            "(quota_mode='unmetered_fair_use' AND usable_bytes IS NULL) "
+            "OR (quota_mode='unit_limited' AND usable_bytes IS NULL)",
+            name="ck_policy_quota_mode",
+        ),
         sa.UniqueConstraint("plan_code", "policy_version"),
     )
     op.create_table(
@@ -534,6 +541,9 @@ def _operations():
         f("effective_enabled", "BOOLEAN", nullable=True),
         f("usage_bytes", "COUNT", nullable=True),
         f("usable_bytes", "POSITIVE", nullable=True),
+        f("sqlite_bytes", "COUNT", nullable=True),
+        f("r2_dedup_bytes", "COUNT", nullable=True),
+        f("r2_object_count", "COUNT", nullable=True),
         f("source_revision", "REV", nullable=True),
         f("observed_at", "TIME", nullable=True),
         f("checked_at", "TIME"),
@@ -544,11 +554,12 @@ def _operations():
         sa.CheckConstraint(
             (
                 "(freshness_state IN ('known','stale') AND effective_enabled IS NOT NULL AND "
-                "usage_bytes IS NOT NULL AND usable_bytes IS NOT NULL AND "
+                "usage_bytes IS NOT NULL AND "
                 "source_revision IS NOT NULL AND observed_at IS NOT NULL AND "
                 "checked_at>=observed_at) OR "
                 "(freshness_state IN ('unknown','unavailable') AND effective_enabled IS NULL AND "
                 "usage_bytes IS NULL AND usable_bytes IS NULL AND "
+                "sqlite_bytes IS NULL AND r2_dedup_bytes IS NULL AND r2_object_count IS NULL AND "
                 "source_revision IS NULL AND observed_at IS NULL)"
             ),
             name="ck_source_obs_freshness",

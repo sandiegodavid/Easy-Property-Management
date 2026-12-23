@@ -2,21 +2,21 @@
 
 ## System at a glance
 
-Easy Property Management is a local single-operator modular monolith for US portfolios. It uses React/Vite/TypeScript, FastAPI/Python, SQLAlchemy, a current Alembic SQLite baseline and an external workspace file store. Modules deploy together and keep separate business ownership.
+Easy Property Management (Stedana) is a **hosted-first** single-operator modular monolith for US portfolios. It uses React/Vite/TypeScript, FastAPI/Python, SQLAlchemy, a current Alembic SQLite baseline, and a private workspace file store. In production, each operator runs in an isolated hosted container behind the Cloudflare Tunnel + Caddy gateway with managed identity, Admin provisioning, and off-host encrypted Cloudflare R2 + GCP Cloud KMS recovery (see [Hosted Live Architecture](hosting/ARCHITECTURE.md)). Local mode remains supported for development, testing, and synthetic demos. Modules deploy together and keep separate business ownership.
 
 ```text
-Browser on the local machine
+Browser (Operator / Admin · HTTPS via Cloudflare + Caddy · or local dev loopback)
     │ same-origin REST / generated OpenAPI contracts
     ▼
-FastAPI · loopback transport policy · packaged web assets
+FastAPI · hosted origin/session policy (or local dev loopback) · packaged web assets
     │
     ├─ source-owned domain services and application ports
     ├─ Operator compositions, preferences and form recovery
     └─ shared runtime, audit, errors and storage mechanics
     │
-    ├─ external workspace SQLite database
-    ├─ managed evidence files (local; optional version-pinned S3)
-    └─ OS credential store / host credentials, outside portable data
+    ├─ private workspace SQLite database (persistent container mount / local dev folder)
+    ├─ managed evidence files (private mount; planned Cloudflare R2 blob storage)
+    └─ off-host encrypted recovery (Cloudflare R2 + GCP Cloud KMS; platform secret custody)
 ```
 
 The backend and core UI-001 browser workflows are implemented, including Money, Maintenance, Tasks/communications, search and information review, manual Intake and capability-gated AI Settings/review. [Current UI guides](ui/operator-experience.md) describe behavior; [validation evidence](ui/validation.md) records completed packaged-browser and restart/restore acceptance. DASH-001 Home aggregation is delivered. DATA-002/003 and INGEST-002 include their intake/review UI; ASST-001 and its transport/source features include assistant setup and health. LEGAL-001 and HOA-001 include their deferred interfaces. A bounded EPM-invoked drafting action may be delivered independently of assistant connection. The [product brief](PRODUCT_BRIEF.md) describes intended scope and the [backlog](FEATURE_BACKLOG.md) tracks delivery; production AI availability remains separately registered and gated.
@@ -71,11 +71,11 @@ Source authority must remain visible across coordination:
 
 ## Shared platform contracts
 
-[Persistence](platform/persistence.md) defines immediate writes, deferred snapshots, current-schema validation, original-result replay and portable validation. [Command history](platform/command-history.md) defines the shared `app/platform/command_history/` spec, envelope, and chain validation kit. [API contracts](platform/api-contracts.md) defines the shared problem envelope and generated-contract boundary. [Local security](platform/security-and-audit.md) defines Host/Origin controls, secrets and disclosure.
+[Persistence](platform/persistence.md) defines immediate writes, deferred snapshots, current-schema validation, original-result replay and portable validation. [Command history](platform/command-history.md) defines the shared `app/platform/command_history/` spec, envelope, and chain validation kit. [API contracts](platform/api-contracts.md) defines the shared problem envelope and generated-contract boundary. [Transport and security](platform/security-and-audit.md) defines hosted gateway/session references, local dev Host/Origin controls, secrets and disclosure.
 
 Store monetary values as integer USD cents and exact formatted decimal strings. Use stored Property zones for business dates, aware UTC instants for event time and explicit captured `asOf` for read classifications. Keep aggregate revisions, append markers and runtime epochs distinct.
 
-One server owns the writer lock. SQLite suits the local single-operator workload; network shares/cloud-synchronized live database access are unsupported operating assumptions. Backups use validated consistent snapshots rather than copying live journal files independently. No distributed queue or background job framework is assumed; the configured backup scheduler is an explicit local service.
+One server process per workspace owns the writer lock. SQLite in WAL mode suits the single-operator hosted container workload; network shares/cloud-synchronized live database access are unsupported operating assumptions. Backups use validated consistent snapshots rather than copying live journal files independently. No distributed queue or background job framework is assumed; hosted containers run internal jittered backup/watchdog loops and local dev uses an explicit optional backup scheduler.
 
 ## Optional AI and future integrations
 
@@ -85,17 +85,19 @@ Research and planned feature designs separate an EPM-invoked draft action, a sha
 
 ## Frontend and deployment
 
-[Frontend architecture](ui/frontend-architecture.md) maps bootstrap, route/capability registry, server/form/recovery state and packaged delivery. The server serves trusted compiled assets and restricted HTML fallback on loopback. Development explicitly allows an exact loopback Vite origin. External workspace data never enters the public bundle or Git.
+[Frontend architecture](ui/frontend-architecture.md) maps bootstrap, route/capability registry, server/form/recovery state and packaged delivery. In hosted production, each container serves trusted compiled assets behind the Cloudflare Tunnel + Caddy gateway with registered origins and managed sessions; local development explicitly allows an exact loopback Vite origin. Workspace data never enters the public bundle or Git.
 
-## Planned hosted composition
+## Hosted composition
 
-[HOSTED-001](hosting/design/mvp/delivery-plan.md#implementation-slices) is the immediate delivery track. Reuse the modular business core in dedicated non-root operator containers with persistent private SQLite/files, one authoritative writer, registered subdomains and shared Cloudflare gateway/central managed login. Admin/control jobs, protected inventory/host agent and effective hosted-access authority remain distinct from each business workspace. PostgreSQL, Kubernetes, staff collaboration and local/cloud sync are not prerequisites.
+[HOSTED-001](hosting/design/mvp/delivery-plan.md#implementation-slices) and [Hosted Live Architecture](hosting/ARCHITECTURE.md) define the primary production runtime. The modular business core runs in dedicated non-root operator containers with persistent private SQLite/files, one authoritative writer, registered subdomains, and shared Cloudflare gateway + central managed login. Admin/control jobs, protected inventory/host agent, and effective hosted-access authority remain distinct from each business workspace. PostgreSQL, Kubernetes, staff collaboration, and local/cloud sync are not prerequisites.
 
-Pilot 0 releases at H06 to invited Free operators within qualified capacity after isolation, identity, usage safeguards and nightly verified off-host/control recovery proofs. Admin-lite supported manual completion is allowed; runtimes remain warm and updates use one announced maintenance window. No Stripe, individual scheduling or idle-wake automation. H07–H12 deliver broader automation and paid qualification. These are planned changes, not current runtime guarantees.
+Pilot 0 (`H01–H06`) is **LIVE / GO** for invited Free operators within qualified capacity with isolation, identity, usage safeguards, and nightly verified off-host/control recovery proofs. H07–H12 cover automated provisioning, unit entitlements, later provider billing, releases, runtime management and growth qualification.
+
+**Planned [workspace subscriptions](hosting/design/mvp/workspace-subscriptions.md).** Admin owns versioned assignments and terms. Hosted Access applies trusted revisions independently of session revocation. Portfolio counts active Spaces under active parents in the business transaction. A shared workspace guard serializes policy changes and capacity writes across the two stores. Admin displays asynchronous observations. Restore preserves current grants. Unit caps, infrastructure safeguards and service permissions are independent. Standalone local operation has an explicit unlimited policy without online licensing.
 
 PORTAL-001/002 add tenant/owner grants and scoped source compositions after hosting. No portal reuses the broad operator actor or opens another workspace/control database. Operator, tenant and owner rent/lease/payment views share source facts; Maintenance owns tenant issues, Owner management owns owner concerns and Finance owns rent/late-fee accounting. [Portal plan](active/PORTALS_IMPLEMENTATION_PLAN.md) defines UI/backend acceptance; [Finance](modules/late-fees.md) owns reviewed late-fee assessment and publishes source-owned explanations.
 
-All portals support local development with isolated fixtures and explicit test origins. Production Admin/Tenant/Owner remain hosted-only; production Operator runs hosted or locally. Production local composition must not register hosted portal APIs or test-auth adapters. The [deployment matrix](hosting/design/mvp/scope.md#development-and-production-deployment-boundary) governs composition; development preserves separate store and actor authority.
+All four portals (Admin, Operator, Tenant, Owner) are **hosted-only in production** and support local development/testing with isolated fixtures and explicit test origins. Local dev/demo composition must not expose test-auth adapters in production. The [deployment matrix](hosting/design/mvp/scope.md#development-and-production-deployment-boundary) governs composition; development preserves separate store and actor authority.
 
 Admin, Operator and future Tenant/Owner have independently deployable qualified release artifacts and assignments. Operator versions remain per workspace; shared Admin/portal artifacts use their own deployment assignment. Compatibility manifests gate API/auth/schema combinations; shared source ownership and a single business writer remain unchanged. Frontend-only releases do not run DDL or restore business data. See the [release policy](hosting/design/mvp/releases.md#independently-scheduled-release-upgrades).
 

@@ -397,10 +397,8 @@ test("late fees end-to-end: policy, automatic assessment, partial waiver, combin
   await paymentForm.getByLabel("Amount USD (required)").fill("10.00");
   await paymentForm.getByRole("button", { name: "Save late-fee payment" }).click();
   await expect(paymentForm).toBeHidden();
-  await page
-    .getByRole("region", { name: "Money record", exact: true })
-    .getByRole("link", { name: /Back to Home/ })
-    .click();
+  await expect(page.getByRole("link", { name: "← Back to Home", exact: true })).toHaveCount(1);
+  await page.getByRole("link", { name: "← Back to Home", exact: true }).click();
   await expect(rentCard).toContainText("Unpaid late feesUSD 30.00");
   await expect(rentCard).toContainText("Total dueUSD 1,030.00");
 
@@ -701,6 +699,9 @@ test("late fees end-to-end: policy, automatic assessment, partial waiver, combin
   await expect(source.locator("xpath=ancestor::article")).toContainText("USD 30.00");
   await source.click();
   await expect(page.getByRole("heading", { name: "Late-fee payment", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Recorded receipt for this allocation", exact: true }).first(),
+  ).toHaveAttribute("href", `/money?record=late_fee_receipt&id=${receipt.lateFeeReceipt.id}`);
   await page.getByRole("link", { name: /Back to (Reports|Money)/ }).click();
   await expect(source).toBeFocused();
 });

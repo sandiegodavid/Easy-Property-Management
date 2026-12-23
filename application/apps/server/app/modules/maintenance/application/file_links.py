@@ -32,6 +32,9 @@ class MaintenanceFileLinkValidator:
         self.operations = operations
         self.links = links
 
+    def allowed_purposes(self, entity_type: str) -> frozenset[str]:
+        return frozenset(self._rules[entity_type][0])
+
     def validate_create(self, connection, link: FileLink):
         purposes, limit = self._rules[link.entity_type]
         if link.purpose not in purposes:

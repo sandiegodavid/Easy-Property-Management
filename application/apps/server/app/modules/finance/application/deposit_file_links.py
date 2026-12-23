@@ -33,6 +33,9 @@ class DepositFileLinkValidator:
         self.operations = operations
         self.links = links
 
+    def allowed_purposes(self, entity_type: str) -> frozenset[str]:
+        return self._purposes[entity_type]
+
     def validate_create(self, connection, link: FileLink):
         self._target(connection, link)
         self._require_draft_deduction(connection, link)

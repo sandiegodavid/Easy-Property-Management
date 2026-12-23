@@ -228,7 +228,7 @@ def test_free_v1_policy_bootstrap_rejects_unbound_deployment_or_drift(admin_db):
         with pytest.raises(HostedSchemaError):
             bootstrap_free_v1_policy(connection, created_at=500, application_directory=APPLICATION)
 
-    # Drifted usable_bytes row fails closed.
+    # Drifted policy row fails closed.
     with write_tx(admin_db) as connection:
         bind_default_deployment(connection)
         insert(
@@ -238,9 +238,10 @@ def test_free_v1_policy_bootstrap_rejects_unbound_deployment_or_drift(admin_db):
                 policy_id=free_v1_policy_id(DEPLOYMENT_ID),
                 plan_code="free",
                 policy_version=1,
-                usable_bytes=10_000_000,
+                quota_mode="unmetered_fair_use",
+                usable_bytes=None,
                 backup_interval_seconds=86_400,
-                retained_nightly_points=7,
+                retained_nightly_points=3,
                 keep_warm=1,
                 created_at=500,
             ),

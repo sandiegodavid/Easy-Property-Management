@@ -237,6 +237,7 @@ class EvidenceResponse(Contract):
     archivedAt: AwareDatetime | None
     archiveReason: str | None
     storageState: Literal["available", "missing", "quarantined"]
+    integrityCheckState: Literal["verified", "verification_pending"] = "verified"
     available: StrictBool
     verifiedAt: AwareDatetime
 

@@ -129,16 +129,22 @@ detail reads.
 | `workspace_id` | `ID` | No | — | Logical owning workspace; FK `(operator_id, workspace_id)` to `operators`. |
 | `access_epoch` | `REV` | No | — | Verified reporting source epoch. |
 | `effective_enabled` | `BOOLEAN` | Yes | — | Cached source `effective_access = enabled` state when known/stale. |
-| `usage_bytes` | `COUNT` | Yes | — | Cached logical usage bytes when known/stale. |
-| `usable_bytes` | `POSITIVE` | Yes | — | Cached logical allowance bytes when known/stale. |
+| `usage_bytes` | `COUNT` | Yes | — | Cached combined logical SQLite + retained local file usage bytes when known/stale. |
+| `usable_bytes` | `POSITIVE` | Yes | — | Nullable cached logical allowance bytes (`NULL` under `unmetered_fair_use` in `STORAGE-001.4`). |
+| `sqlite_bytes` | `COUNT` | Yes | — | Nullable measured committed SQLite database bytes (`STORAGE-001.5`); `NULL` when unavailable. |
+| `r2_dedup_bytes` | `COUNT` | Yes | — | Nullable measured deduplicated R2 evidence bytes (`STORAGE-001.5`); `NULL` when unavailable. |
+| `r2_object_count` | `COUNT` | Yes | — | Nullable measured distinct R2 evidence object count (`STORAGE-001.5`); `NULL` when unavailable. |
 | `source_revision` | `REV` | Yes | — | Source revision at observation capture when known/stale. |
 | `observed_at` | `TIME` | Yes | — | Timestamp of source capture when known/stale; `checked_at >= observed_at`. |
 | `checked_at` | `TIME` | No | — | Timestamp Admin last evaluated or recorded the observation. |
 | `freshness_state` | `TEXT` | No | — | CHECK `known`, `stale`, `unknown`, or `unavailable`. |
 | `revision` | `REV` | No | — | Monotonic Admin projection revision. |
 
-When `freshness_state` is `unknown` or `unavailable`, all observed value columns must be
-`NULL`; when `known` or `stale`, all observed value columns must be non-null. Indexes
+When `freshness_state` is `unknown` or `unavailable`, all observed value columns (including
+`sqlite_bytes`, `r2_dedup_bytes`, and `r2_object_count`) must be `NULL`; when `known` or
+`stale`, core observed columns (`effective_enabled`, `usage_bytes`, `source_revision`,
+`observed_at`) must be non-null while `usable_bytes`, `sqlite_bytes`, `r2_dedup_bytes`, and
+`r2_object_count` may be `NULL` when not measured. Indexes
 `(freshness_state, checked_at, operator_id)` and `(operator_id, workspace_id)` support
 bounded directory reads and FK checks.
 

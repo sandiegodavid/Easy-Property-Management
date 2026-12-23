@@ -27,7 +27,7 @@ import { RentExpectationDetail } from "./rent-expectation-detail";
 import { RentReceiptDetail } from "./rent-receipt-detail";
 import { findExpenseReplacement } from "./expense-form-values";
 import { ExpenseDetail, ExpenseCategoryDetail } from "./expense-detail";
-import { EvidenceItem } from "./evidence-item";
+import { EvidenceItem, evidenceStates } from "./evidence-item";
 import { LateFeeReceiptActions } from "./late-fees";
 import { moneyDetailFields, moneyChildFields } from "./money-detail-fields";
 
@@ -631,15 +631,25 @@ export function MoneyRecord({
                         />
                       </details>
                     )}
-                    {!!child.expectationId && (
-                      <Link to={moneyRecordUrl("expectation", scalar(child.expectationId))}>
-                        Allocated expectation
-                      </Link>
-                    )}
-                    {!!child.receiptId && (
-                      <Link to={moneyRecordUrl("receipt", scalar(child.receiptId))}>
-                        Recorded receipt for this allocation
-                      </Link>
+                    {(!!child.expectationId || !!child.receiptId) && (
+                      <div className="money-record-links">
+                        {!!child.expectationId && (
+                          <Link to={moneyRecordUrl("expectation", scalar(child.expectationId))}>
+                            Allocated expectation
+                          </Link>
+                        )}
+                        {!!child.expectationId && !!child.receiptId && " "}
+                        {!!child.receiptId && (
+                          <Link
+                            to={moneyRecordUrl(
+                              kind === "late_fee_receipt" ? "late_fee_receipt" : "receipt",
+                              scalar(child.receiptId),
+                            )}
+                          >
+                            Recorded receipt for this allocation
+                          </Link>
+                        )}
+                      </div>
                     )}
                     {kind === "settlement" &&
                       item.status === "draft" &&
@@ -801,7 +811,7 @@ export function MoneyRecord({
     </section>
   );
 }
-function MoneyEvidence({
+export function MoneyEvidence({
   value,
   history = false,
   allowArchive = false,
@@ -821,17 +831,15 @@ function MoneyEvidence({
         .map((value) => {
           const item = record(value),
             fileId = scalar(item.fileId ?? item.file_id ?? item.id);
-          const available =
-            (item.available === true ||
-              item.storageState === "available" ||
-              item.storage_state === "available") &&
-            !item.archivedAt &&
-            !item.archived_at;
+          const { storageState, integrityState, isAvailable } = evidenceStates(item);
+          const canDownload = isAvailable && !history;
           return (
             <EvidenceItem
               key={scalar(item.linkId ?? item.id ?? fileId)}
               name={scalar(item.originalName ?? item.original_name, "Supporting evidence")}
-              state={history ? "Archived association" : available ? "Available" : "Unavailable"}
+              state={storageState}
+              integrityState={integrityState}
+              archivedAssociation={history}
             >
               {history && (
                 <p className="evidence-item-note">
@@ -839,12 +847,12 @@ function MoneyEvidence({
                   {scalar(item.archiveReason ?? item.archive_reason, "Retained history")}
                 </p>
               )}
-              {!history && !available && (
+              {!history && !isAvailable && (
                 <p className="evidence-item-note">
                   Content availability must be verified before opening.
                 </p>
               )}
-              {available && <FileDownload fileId={fileId}>Download evidence</FileDownload>}{" "}
+              {canDownload && <FileDownload fileId={fileId}>Download evidence</FileDownload>}{" "}
               <Link to={`/money?file=${fileId}`}>Evidence metadata and history</Link>
               {allowArchive && !history && (
                 <Link
@@ -1056,18 +1064,19 @@ function DepositHistory({
           ...payment,
           status:
             payment.kind === "receipt" && payment.reversalKind === "nsf_return"
-              ? "returned (NSF)"
+              ? "Returned (NSF)"
               : payment.voidedAt
                 ? "voided"
                 : "recorded",
         }}
         fields={
           payment.kind === "receipt" && payment.returnedOn
-            ? ["date", "amount", "person", "status", "returnedOn", "voidReason"]
-            : ["date", "amount", "person", "status", "voidReason"]
+            ? ["date", "amount", "person", "maskedReference", "status", "returnedOn", "voidReason"]
+            : ["date", "amount", "person", "maskedReference", "status", "voidReason"]
         }
         labels={{
           person: payment.kind === "receipt" ? "Paid by" : "Refunded to",
+          maskedReference: "Reference",
           returnedOn: "Bank return date",
         }}
       />

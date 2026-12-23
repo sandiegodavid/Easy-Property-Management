@@ -16,7 +16,7 @@ from app.modules.hosted_admin.infrastructure.synthetic_seed import (
     seed_synthetic_workspace,
     SEED_BUNDLE_PREFIX,
 )
-from app.modules.hosted_access.infrastructure.source_lifecycle import FREE_V1_USABLE_BYTES
+from app.modules.hosted_access.infrastructure.source_lifecycle import UNMETERED_QUOTA_MODE
 from app.modules.hosted_access.infrastructure.usage_accounting import (
     UsageAccountingStore,
     measure_logical_usage,
@@ -68,10 +68,11 @@ def _access(db, assignment):
         AND operator_id=:operator_id AND workspace_id=:workspace_id AND issuer=:issuer
         AND binding_id=:binding AND policy_revision=1 AND resource_generation=1
         AND email_key=:email_key AND subject IS NULL AND effective_access='disabled'
-        AND access_epoch=:access_epoch AND effective_policy_id=:policy_id AND usable_bytes=:limit"""),
+        AND access_epoch=:access_epoch AND effective_policy_id=:policy_id
+        AND quota_mode=:quota_mode AND usable_bytes IS NULL"""),
         assignment.model_dump()
         | dict(
-            limit=FREE_V1_USABLE_BYTES,
+            quota_mode=UNMETERED_QUOTA_MODE,
             binding=initial_binding_id(assignment.operator_id),
         ),
     ):
@@ -85,9 +86,23 @@ class AssignmentWorkspace:
         self.key = key
         self.clock = clock
 
+    def _initialize_fresh_workspace(
+        self, service: WorkspaceService, assignment, pending: Path
+    ) -> None:
+        try:
+            service.initialize(in_place=True, assigned_id=UUID(assignment.workspace_id))
+        except Exception:
+            if (
+                not any(self.paths.workspace_root.iterdir())
+                and not (self.paths.control_root / "access.sqlite").exists()
+            ):
+                pending.unlink(missing_ok=True)
+            raise
+
     def prepare(self, assignment, *, create):
         paths = self.paths
         marker = paths.control_root / "initialized.sha256"
+        pending = paths.control_root / "initializing"
         fresh = not marker.exists()
         if fresh:
             if not create or any(
@@ -95,17 +110,18 @@ class AssignmentWorkspace:
                 for root in (paths.workspace_root, paths.control_root, paths.scratch_root)
             ):
                 raise ValueError("Incomplete workspace requires inspection")
-            (paths.control_root / "initializing").touch(exist_ok=False)
+            pending.touch(exist_ok=False)
         elif marker.read_text() != assignment.digest:
             raise ValueError("Mismatched initialization receipt")
         service = WorkspaceService(
             LocalConfig(
                 config_path=paths.control_root / "workspace.json",
                 workspace_path=paths.workspace_root,
-            )
+            ),
+            application_directory=self.application,
         )
         if fresh:
-            service.initialize(in_place=True, assigned_id=UUID(assignment.workspace_id))
+            self._initialize_fresh_workspace(service, assignment, pending)
         if service.open(integrity_check=True).workspace_id != assignment.workspace_id:
             raise ValueError("Unexpected workspace")
         with ExitStack() as stack:
@@ -153,6 +169,4 @@ class AssignmentWorkspace:
             or usage.used_bytes != measured.committed_db_bytes + measured.retained_file_bytes
         ):
             raise ValueError("Workspace usage disagrees with source")
-        if usage.used_bytes > FREE_V1_USABLE_BYTES:
-            raise ValueError("Workspace exceeds allowance")
         return usage

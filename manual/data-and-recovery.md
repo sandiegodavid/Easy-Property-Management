@@ -30,7 +30,7 @@ docker run --rm --network none --read-only \
   -B -m app.workspace_audit /snapshot --json
 ```
 
-A workspace directory contains `workspace.json`, `files/` and either `database/property-management.sqlite` or a single top-level `property-management.sqlite`. The audit checks SQLite integrity, foreign keys, current schema, metadata and registered module rules including financial and lease consistency. With a directory it also compares the manifest and checks local managed content for missing, orphaned, unsafe or altered objects. A database-only run skips the external manifest and file bytes. Remote S3 content is always offline and appears as skipped when referenced.
+A workspace directory contains `workspace.json`, `files/` and either `database/property-management.sqlite` or a single top-level `property-management.sqlite`. The audit checks SQLite integrity, foreign keys, current schema, metadata and registered module rules including financial and lease consistency. With a directory it also compares the manifest and checks local managed content for missing, orphaned, unsafe or altered objects. A database-only run skips the external manifest and file bytes.
 
 | Exit | Meaning | Next step |
 | --- | --- | --- |
@@ -121,15 +121,9 @@ Restore is into a new/empty destination; never delete live records to make room 
 
 For a safe move, use the backup/restore sequence above into the new folder, validate, then switch configuration with the server stopped. Do not move the open SQLite files in a file browser. Keep the old copy until verified. Switching among already valid workspaces similarly requires stopping the server, updating the absolute config path, validating and restarting. Browser folder selection alone cannot switch the server.
 
-## Optional S3-managed files
+## Managed files
 
-Ask the installer to configure this optional adapter. From `application/`:
-
-```bash
-python -m pip install -e '.[dev,s3]'
-```
-
-Set `fileStorageProvider` to `"s3"`, configure `s3Bucket` and optionally `s3Prefix`, and use a versioned bucket with host-managed AWS credentials. Do not write AWS secrets into app configuration. Keep `s3Bucket` configured when changing new uploads back to local so existing remote files remain readable. Backups need access to the exact retained object versions. Changing the provider does not automatically relocate existing documents.
+Managed photos, attachments and evidence files are stored locally under `files/` in the external workspace (`fileStorageProvider` set to `"local"`). AWS S3 file storage is not supported; remote photo, attachment and evidence blob storage will migrate to Cloudflare R2.
 
 ## Setup completion check
 

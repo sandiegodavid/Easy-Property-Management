@@ -152,7 +152,7 @@ The H07.7 fresh-store revisions add the [claim fields and partial unique indexes
 
 [Resources](../../application/database/admin-migrations/) · [Dictionary](admin-registry.md) · [Live Architecture](../hosting/ARCHITECTURE.md#2-state--store-ownership-6-sqlite-stores)
 
-`admin_0001_initial` contains 27 tables including the [H07.6 outbox watermark, unique provider and reissue keys, budget and delivery evidence](admin-operations.md#invitation_outbox), [H07.2 admission](admin-operations.md#admission_attempts) and [H07.1 automation](admin-operations.md#provisioning_jobs) across control metadata, identity flows, admission, and operational audit. The owning
+`admin_0001_initial` contains 27 tables including the [H07.6 outbox watermark, unique provider and reissue keys, budget and delivery evidence](admin-operations.md#invitation_outbox), [H07.2 admission](admin-operations.md#admission_attempts) and [H07.1 automation](admin-operations.md#provisioning_jobs) across control metadata, identity flows, admission, and operational audit. In `STORAGE-001.4`, the development baseline revises `storage_policies` to require explicit `quota_mode` (`unmetered_fair_use`, `unit_limited`) with `usable_bytes IS NULL` (`ck_policy_quota_mode`) and allows `operator_source_observations.usable_bytes IS NULL` on `known`/`stale` rows, and in `STORAGE-001.5` adds nullable `sqlite_bytes`, `r2_dedup_bytes`, and `r2_object_count` columns to `operator_source_observations` so Admin projects SQLite and R2 measurements separately, replacing the deployed Pilot 0 legacy `50,000,000`-byte contract. The owning
 revision and [shared column helper](../../application/database/hosted_ddl.py) define
 all DDL. Schema creation seeds no identity, policy, operator, release assignment or
 session. Protected deployment binding is separate and cannot grant authentication.
@@ -177,7 +177,10 @@ schema readiness for the host agent's operational qualification.
 `access_0001_initial` contains nine initially empty tables. Schema creation seeds no
 operator, policy, usage measurement or session. The owning initialize-binding command
 supplies verified identity and fixed Free applied policy, inserting disabled,
-subject-null metadata with the admitted epoch. Structural readiness grants no login.
+subject-null metadata with the admitted epoch. In `STORAGE-001.4`, the development baseline
+revises `access_meta` to require explicit `quota_mode` (`unmetered_fair_use`, `unit_limited`)
+with `usable_bytes IS NULL` (`ck_access_quota_mode`), replacing the deployed Pilot 0 legacy
+`50,000,000`-byte contract. Structural readiness grants no login.
 
 Local audit-to-receipt and replacement-to-predecessor FKs use RESTRICT. Central,
 business and inventory references remain logical, including draft session ownership.
@@ -213,9 +216,9 @@ and duplicate-key-free JSON validation.
 
 [Resources](../../application/database/recovery-migrations/) · [Dictionary](operator-recovery.md)
 
-`recovery_0001_initial` (implemented in H05.1) contains six initially empty tables in
+`recovery_0001_initial` (implemented in H05.1, extended in STORAGE-001.2) contains seven initially empty tables in
 the `recovery_` revision namespace: `recovery_meta`, `recovery_operations`,
-`recovery_points`, `backup_state`, `restore_operations` and `recovery_audit`. The owning
+`recovery_points`, `backup_state`, `restore_operations`, `recovery_audit` and `evidence_keys`. The owning
 revision and [shared column helper](../../application/database/hosted_ddl.py) define all
 DDL separately from business and hosted-access data. Schema creation seeds no workspace
 binding, encryption key reference, recovery points or operations. Triggers enforce

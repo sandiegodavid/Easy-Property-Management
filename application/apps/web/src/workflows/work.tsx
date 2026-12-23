@@ -571,7 +571,7 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
               : undefined
           }
           className={
-            kind === "issue" || kind === "communication"
+            kind === "issue" || kind === "communication" || kind === "task"
               ? "maintenance-directory-filters"
               : undefined
           }
@@ -580,7 +580,9 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
               ? "Maintenance filters"
               : kind === "communication"
                 ? "Conversation filters"
-                : undefined
+                : kind === "task"
+                  ? "Task filters"
+                  : undefined
           }
           onSubmit={(event) => {
             event.preventDefault();

@@ -12,6 +12,9 @@ class OwnerConcernFileLinkValidator:
         self.exists = exists
         self.links = links
 
+    def allowed_purposes(self, entity_type: str) -> frozenset[str]:
+        return frozenset({"supporting_document"})
+
     def _validate_target(self, connection, link: FileLink) -> None:
         if link.purpose != "supporting_document":
             raise ValueError("Choose Supporting document for an owner concern attachment.")

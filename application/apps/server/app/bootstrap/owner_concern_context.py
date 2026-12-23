@@ -362,6 +362,7 @@ class SQLiteOwnerConcernContext:
                 "fileId": item.file_id,
                 "originalName": item.original_name,
                 "storageState": item.storage_state,
+                "integrityCheckState": item.integrity_check_state,
                 "createdAt": item.created_at,
                 "archivedAt": item.archived_at,
                 "archiveReason": item.archive_reason,

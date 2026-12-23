@@ -131,7 +131,7 @@ def test_settings_sections_fail_independently_without_hiding_support():
     assert view.usage.state == "ready" and view.protection.state == "failed"
     assert view.support_contact == "support@example.invalid"
     stale = validate_case(fixture("operator_settings_stale_over_allowance_retains_reads"))
-    assert stale.usage.data.used_bytes > stale.usage.data.usable_bytes
+    assert stale.usage.data.used_bytes > FREE_USABLE_BYTES
     assert stale.maintenance.state == "loading"
 
 
@@ -348,7 +348,10 @@ def test_setup_vocabulary_follows_the_owning_dictionary_not_effective_access():
     states = set(re.findall(r"`([a-z_]+)`", row)) - {"setup_state"}
     assert set(get_args(get_type_hints(OperatorSummary)["setup_state"])) == states
     assert set(get_args(get_type_hints(admin.AdminObservation)["setup_state"])) == states
-    assert set(get_args(get_type_hints(AdminFilters)["setup_state"])) == states | {"all"}
+    assert set(get_args(get_type_hints(AdminFilters)["setup_state"])) == states | {
+        "all",
+        "in_progress",
+    }
 
 
 def test_published_action_map_tracks_typed_bindings():

@@ -78,7 +78,7 @@ def lifecycle_env(tmp_path):
                 1, :dep, :op, :ws, :bind,
                 1, 'firebase-google', NULL, 'firebase-google:op@example.test', 'disabled',
                 1, 1, 1000, :pol,
-                50000000, 1, NULL,
+                NULL, 1, NULL,
                 1, 1
             )
         """),
@@ -362,6 +362,8 @@ def test_admin_projection_treats_unchanged_as_protected_and_overdue_as_degraded(
         "op_updated": None,
         "op_error": None,
         "op_scope": None,
+        "delivery": None,
+        "provision_op": None,
     }
 
     summary = AdminControlService._summary_from_row(

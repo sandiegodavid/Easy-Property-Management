@@ -636,9 +636,11 @@ export function TaskRelatedRecord({
         <div>
           <label htmlFor={`${id}-select`}>{groups[group]}</label>
           {preloaded.isPending ? (
-            <p role="status">Loading {groups[group].toLowerCase()}s…</p>
+            <p role="status">Loading {groups[group].toLowerCase().replace(/y$/, "ie")}s…</p>
           ) : preloaded.data && preloaded.data.items.length === 0 ? (
-            <p className="field-hint">No {groups[group].toLowerCase()}s available.</p>
+            <p className="field-hint">
+              No {groups[group].toLowerCase().replace(/y$/, "ie")}s available.
+            </p>
           ) : (
             <select
               id={`${id}-select`}

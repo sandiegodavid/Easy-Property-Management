@@ -1,5 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import type { components } from "@epm/contracts/generated";
+import { TabPreviewCache } from "../shared/preview-cache";
 import { hostedWritesAllowed } from "./hosted-session-state";
 
 export type Bootstrap = components["schemas"]["BootstrapResponse"];
@@ -26,13 +27,15 @@ export function queryClient() {
   });
 }
 
-// A scope owns query pages/continuations and is never persisted across workspaces.
+// A scope owns query pages/continuations and decrypted preview URLs and is never persisted across workspaces.
 export class WorkspaceScope {
   readonly client = queryClient();
+  readonly previews = new TabPreviewCache();
   private active = true;
   private listenerTarget: Window | null = null;
   private pause = () => {
     void this.client.cancelQueries();
+    this.previews.clear();
   };
   constructor(
     readonly workspaceId: string,
@@ -46,6 +49,7 @@ export class WorkspaceScope {
 
   activate() {
     this.active = true;
+    this.previews.activate();
     this.listenerTarget = window;
     this.listenerTarget.addEventListener("epm-session-paused", this.pause);
   }
@@ -59,6 +63,7 @@ export class WorkspaceScope {
     this.active = false;
     this.listenerTarget?.removeEventListener("epm-session-paused", this.pause);
     this.listenerTarget = null;
+    this.previews.dispose();
     void this.client.cancelQueries();
     this.client.clear();
   }

@@ -481,6 +481,7 @@ def _expense_evidence_view(link: FileLinkWithFile) -> dict[str, object]:
         "archivedAt": link.archived_at,
         "archiveReason": link.archive_reason,
         "storageState": link.storage_state,
+        "integrityCheckState": link.integrity_check_state,
         "available": link.storage_state == "available",
         "verifiedAt": link.verified_at,
     }

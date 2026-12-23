@@ -1,0 +1,50 @@
+PR #2 | Re-review 2026-12-22 | Local fixes through 06df0cb2 | c018cb92 excluded
+Original range 3ebd93e7...7cd58617. Status applies to local fixes only.
+Server paths relative to application/apps/server/app/modules/.
+Web paths relative to application/apps/web/src/.
+
+Spec
+
+4. P1 resolved — Authenticated corruption leaves the file available
+Server files/application/service.py:673-750, files/api/router.py:314-333
+Full and range reads record audited quarantine. Range snapshots authenticate
+before HTTP 206. First and later chunk corruption tests passed.
+
+5. P1 resolved — Interrupted proxy downloads bypass provider error handling
+Server host_agent/infrastructure/blob_proxy.py:235-245,
+files/infrastructure/r2_content_store.py:325-425
+Mid-body disconnects return retryable 503 and clean up without quarantine.
+
+6. P2 resolved — Upload throttling can lose Retry-After
+Server host_agent/infrastructure/blob_proxy.py:323-331,564-569,692-725
+The client waits for admission before sending the body. The throttled
+4 MiB socket test preserved the retry delay.
+
+3. P1 resolved 2026-12-22 — Hosted GC inventory reader installation
+application/deploy/hosted-mvp/gcp/install_services.py:57-72,230-234,362,378,435-441
+application/scripts/tests/test_hosted_gcp.py:505-603
+Commit 06df0cb2 provisions UID 944 and the runtime directory, publishes
+the required reader service and starts it before the GC timer. The installer
+tests cover identities, unit dependencies and startup. The live host result
+recorded in PR_2_7cd58617_REVIEW_RESPONSE.txt:162-178 confirms the referenced
+object survived and only the expired orphan was deleted.
+
+Standards
+
+1. P1 resolved — Evidence status on Money and maintenance records
+Web workflows/evidence-item.tsx:18-85, workflows/money-records.tsx:834-855,
+workflows/work-records.tsx:1843-1865, workflows/work-journal.tsx:206-231
+The projections and shared rendering preserve integrity and storage state
+independently of archived association status.
+
+2. P3 resolved — Workspace audit row contract
+application/apps/server/app/workspace_audit.py:107-115
+application/apps/server/app/platform/tests/test_workspace_audit.py:148-235
+Four-column unpacking and explicit provider checks replace the fallback.
+
+Earlier validation on 2026-12-22 — 42 focused backend tests passed. Frontend
+reviewed statically. No live systemd installation or deployment performed.
+
+Follow-up 2026-12-22 — Finding 3 only. All 42 tests in test_hosted_gcp.py
+and test_storage_001_4.py passed locally. Reviewed the recorded live result
+without repeating the host run. All six findings are resolved locally.

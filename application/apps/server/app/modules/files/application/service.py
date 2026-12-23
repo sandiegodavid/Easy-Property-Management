@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import tempfile
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,9 +26,10 @@ from app.modules.files.application.commands import (
     link_fields as _link_fields,
 )
 from app.modules.files.application.errors import (
-    MAX_FILE_BYTES,
+    LOCAL_MAX_FILE_BYTES,
     FileError,
     PublicationCleanupIncomplete,
+    max_upload_bytes_for_provider,
     normalize_filename,
     normalize_media_type,
 )
@@ -40,6 +42,7 @@ from app.modules.files.application.ports import (
     FileLinkValidator,
     FileUnitOfWork,
 )
+from app.modules.files.application.upload_verifier import verify_upload_file
 from app.modules.files.domain.models import StoredFile
 from app.modules.workspace.application.service import WorkspaceService
 from app.platform.command_history import EmittedAudit, SpecAuditScope, VariantContext
@@ -58,10 +61,18 @@ class FileAttachmentBatch:
         self.connection = connection
         self._leases: list[Any] = []
         self._by_digest: dict[str, Any] = {}
+        self._confirmed_digests: set[str] = set()
         self._reserved = False
         self._closed: str | None = None
         self._correlation_id: str | None = None
         self._cleanup_incomplete: PublicationCleanupIncomplete | None = None
+
+    def reserve_prepared(self, digest: str, content: Any) -> None:
+        """Attach a pre-validated, pre-published lease prepared outside the writer lock."""
+        if digest not in self._by_digest:
+            self._by_digest[digest] = content
+            self._leases.append(content)
+        self._reserved = True
 
     def reserve(self, sources, correlation):
         self._correlation_id = correlation
@@ -105,9 +116,14 @@ class FileAttachmentBatch:
         self._correlation_id = self._correlation_id or correlation_id
         link = self.service._new_link(entity_type, entity_id, purpose)
         self.service._validate_link(self.connection, link, generic_upload=not owning_workflow)
-        digest = _source_digest(source)
+        name, mime = normalize_filename(original_name), normalize_media_type(media_type)
+        self.service.validate_upload_content(source, name, mime)
+        digest = _source_digest(source, max_bytes=self.service.max_upload_bytes)
         content = self._publish(digest, source)
-        item = self.service._stored_item(content, original_name, media_type)
+        if digest not in self._confirmed_digests:
+            self.service._confirm_lease_if_supported(content)
+            self._confirmed_digests.add(digest)
+        item = self.service._stored_item(content, name, mime)
         self.service._write_on_connection(self.connection, item, link, correlation_id)
         # The caller-owned batch needs the stable association ID to create
         # its own immutable aggregate reference without rereading the link.
@@ -199,6 +215,8 @@ class FileService:
         self.workspace = workspace
         self.content_store = content_store
         self.unit_of_work = unit_of_work
+        self.upload_scratch_pool: Any = None
+        self.verification_consequences: Any = None
         self.content_stores = {
             getattr(content_store, "storage_provider", "local"): content_store,
             **(additional_stores or {}),
@@ -206,6 +224,16 @@ class FileService:
         self._archive_handlers = {}
         self.policy_registry = FileLinkPolicyRegistry(link_validators)
         self.link_validators = self.policy_registry.as_mapping()
+
+    @property
+    def max_upload_bytes(self) -> int:
+        return max_upload_bytes_for_provider(
+            getattr(self.content_store, "storage_provider", "local")
+        )
+
+    def validate_upload_content(self, source: Path, name: str, mime: str) -> None:
+        if getattr(self.content_store, "storage_provider", "local") == "r2":
+            verify_upload_file(source, original_name=name, declared_media_type=mime)
 
     def _cleanup_failed_upload(self, content, committed, error, correlation):
         if content is not None:
@@ -282,6 +310,20 @@ class FileService:
     def attachment_batch(self, connection: Any) -> FileAttachmentBatch:
         return FileAttachmentBatch(self, connection)
 
+    def _validate_upload_preconditions(self, source: Path, name: str, mime: str) -> None:
+        if len(name.encode("utf-8")) > 180 or "#" in name or "%" in name:
+            raise FileError(
+                "Filename must be at most 180 bytes and cannot contain #, %, slashes, or control characters."
+            )
+        if getattr(self.content_store, "storage_provider", "local") == "r2":
+            verify_upload_file(source, original_name=name, declared_media_type=mime)
+
+    @staticmethod
+    def _confirm_lease_if_supported(content: Any) -> None:
+        confirm = getattr(content, "confirm_for_commit", None)
+        if confirm is not None:
+            confirm()
+
     def upload(
         self,
         source: Path,
@@ -299,15 +341,15 @@ class FileService:
         name, mime = normalize_filename(original_name), normalize_media_type(media_type)
         entity_type, entity_id, purpose = _link_fields(entity_type, entity_id, purpose)
         request = upload_request(
-            name, mime, _source_digest(source), (entity_type, entity_id, purpose)
+            name,
+            mime,
+            _source_digest(source, max_bytes=self.max_upload_bytes),
+            (entity_type, entity_id, purpose),
         )
         prior = self.unit_of_work.command_receipt(key=key)
         if prior is not None:
             return prior.replay("upload", request)
-        if len(name.encode("utf-8")) > 180 or "#" in name or "%" in name:
-            raise FileError(
-                "Filename must be at most 180 bytes and cannot contain #, %, slashes, or control characters."
-            )
+        self._validate_upload_preconditions(source, name, mime)
         validator = self._validator(entity_type, generic_upload=True)
         link = self._new_link(entity_type, entity_id, purpose)
         correlation = str(uuid4())
@@ -328,6 +370,7 @@ class FileService:
                     result = existing.replay("upload", request)
                     replayed = True
                     return result
+                self._confirm_lease_if_supported(content)
                 return self._persist_upload(
                     tx, item, linked, (key, request, correlation, validator)
                 )
@@ -478,13 +521,20 @@ class FileService:
         persisted = False
         correlation = correlation_id or str(uuid4())
         try:
+            name, mime = normalize_filename(original_name), normalize_media_type(media_type)
+            self.validate_upload_content(source, name, mime)
             content = self.content_store.store(source)
-            item = self._stored_item(content, original_name, media_type)
+            item = self._stored_item(content, name, mime)
+
+            def _validate_and_confirm(connection, candidate):
+                validator.validate_create(connection, candidate)
+                self._confirm_lease_if_supported(content)
+
             self.unit_of_work.write(
                 item,
                 link,
                 self._audit_changes(item, link, correlation),
-                lambda connection, candidate: validator.validate_create(connection, candidate),
+                _validate_and_confirm,
             )
             persisted = True
             content.commit()
@@ -620,6 +670,28 @@ class FileService:
             raise FileError(str(error), "file_lifecycle_conflict") from error
         return _link_snapshot(archived) | {"id": archived.id}
 
+    def _quarantine_corrupt_file(self, item: StoredFile) -> None:
+        if item.storage_state == "quarantined":
+            return
+        before = {"storageState": item.storage_state, "verifiedAt": item.verified_at}
+        after = {"storageState": "quarantined", "verifiedAt": item.verified_at}
+        self.unit_of_work.replace_storage_verification(
+            item,
+            "quarantined",
+            item.verified_at,
+            FileAuditChange(
+                "file",
+                item.id,
+                "storage_quarantined",
+                after,
+                "file_integrity_failed",
+                str(uuid4()),
+                before,
+                actor_kind="system",
+            ),
+            self.verification_consequences,
+        )
+
     def content_path(self, item: StoredFile, *, download=False) -> Path:
         if item.storage_state != "available":
             raise FileError(
@@ -631,9 +703,71 @@ class FileService:
                 "The configured content store cannot retrieve this file.",
                 "file_provider_unavailable",
             )
-        if download:
-            return store.download_snapshot(item)
-        return store.path_for(item)
+        try:
+            if download:
+                return store.download_snapshot(item)
+            return store.path_for(item)
+        except FileError as error:
+            if error.code == "file_integrity_failed":
+                self._quarantine_corrupt_file(item)
+            raise
+
+    def supports_content_range(self, item: StoredFile) -> bool:
+        store = self.content_stores.get(item.storage_provider)
+        return store is not None and (
+            callable(getattr(store, "download_range_snapshot", None))
+            or callable(getattr(store, "read_range", None))
+        )
+
+    def content_range_path(self, item: StoredFile, *, start: int, end: int) -> Path:
+        if item.storage_state != "available":
+            raise FileError(
+                "Only available file content can be retrieved.", "file_content_unavailable"
+            )
+        store = self.content_stores.get(item.storage_provider)
+        if store is None:
+            raise FileError(
+                "The configured content store cannot retrieve this file.",
+                "file_provider_unavailable",
+            )
+        download_range = getattr(store, "download_range_snapshot", None)
+        try:
+            if callable(download_range):
+                return download_range(item, start=start, end=end)
+            chunks = self.read_content_range(item, start=start, end=end)
+            with tempfile.NamedTemporaryFile(delete=False, prefix="epm-rng-") as output:
+                out_path = Path(output.name)
+                try:
+                    for chunk in chunks:
+                        output.write(chunk)
+                    output.flush()
+                    return out_path
+                except BaseException:
+                    out_path.unlink(missing_ok=True)
+                    raise
+        except FileError as error:
+            if error.code == "file_integrity_failed":
+                self._quarantine_corrupt_file(item)
+            raise
+
+    def read_content_range(self, item: StoredFile, *, start: int, end: int):
+        if item.storage_state != "available":
+            raise FileError(
+                "Only available file content can be retrieved.", "file_content_unavailable"
+            )
+        store = self.content_stores.get(item.storage_provider)
+        if store is None:
+            raise FileError(
+                "The configured content store cannot retrieve this file.",
+                "file_provider_unavailable",
+            )
+        read_range = getattr(store, "read_range", None)
+        if not callable(read_range):
+            raise FileError(
+                "Range streaming is not supported for this content store.",
+                "file_provider_unavailable",
+            )
+        return read_range(item, start=start, end=end)
 
     def _new_link(self, entity_type: str, entity_id: str, purpose: str) -> FileLink:
         entity_type, entity_id, purpose = _link_fields(entity_type, entity_id, purpose)
@@ -666,12 +800,13 @@ class FileService:
             content.storage_provider,
             content.storage_state,
             content.local_relative_path,
-            content.s3_bucket,
-            content.s3_object_key,
-            content.s3_version_id,
             content.provider_etag,
             now,
             now,
+            r2_object_key=getattr(content, "r2_object_key", None),
+            encryption_format=getattr(content, "encryption_format", None),
+            kek_id=getattr(content, "kek_id", None),
+            integrity_check_state=getattr(content, "integrity_check_state", "verified"),
         )
 
     def _audit_changes(
@@ -728,15 +863,19 @@ class FileService:
             error.attention_recording_failure = attention_error
 
 
-def _source_digest(source: Path) -> str:
+def _source_digest(source: Path, *, max_bytes: int = LOCAL_MAX_FILE_BYTES) -> str:
     digest = hashlib.sha256()
     size = 0
     try:
         with source.open("rb") as input_file:
             while chunk := input_file.read(1024 * 1024):
                 size += len(chunk)
-                if size > MAX_FILE_BYTES:
-                    raise FileError("File exceeds the 50 MiB upload limit.", "file_too_large")
+                if size > max_bytes:
+                    raise FileError(
+                        f"File exceeds the {max_bytes // (1024 * 1024) if max_bytes == LOCAL_MAX_FILE_BYTES else max_bytes // 1_000_000} "
+                        f"{'MiB local' if max_bytes == LOCAL_MAX_FILE_BYTES else 'MB'} upload limit.",
+                        "file_too_large",
+                    )
                 digest.update(chunk)
     except OSError as error:
         raise FileError("Unable to read upload content.", "file_provider_unavailable") from error

@@ -6,9 +6,9 @@ Files owns immutable logical metadata/hash, exact storage location/state, valida
 
 ## Storage and publication
 
-Default local storage is `files/managed/<sha256>` under the external workspace. Upload bounds are 50 MiB; safe display names are NFC and at most 255 UTF-8 bytes, with separators/control characters rejected. Names never choose paths. Verify regular files, exact size/hash and symlink boundaries before reuse/read.
+Managed local storage is `files/managed/<sha256>` under the external workspace. Upload bounds are 50 MiB; safe display names are NFC and at most 255 UTF-8 bytes, with separators/control characters rejected. Names never choose paths. Verify regular files, exact size/hash and symlink boundaries before reuse/read.
 
-The optional S3 adapter requires versioning, operation-owned no-overwrite keys and exact version IDs. Hash-verify that version before committing metadata; ETags are not content hashes. Use host SDK credentials, never portable workspace secrets or a latest-version fallback.
+AWS S3 file storage is not supported. Photo, attachment and evidence blobs are planned to migrate to Cloudflare R2.
 
 Publish and verify before committing available metadata. Caller-owned attachment batches retain leases through database commit, coalesce local digest locks, release after success and roll back only operation-owned content in reverse order after failure. A process stop can leave orphan bytes; explicit verification reports them without inventing metadata or deleting automatically. Cleanup failures remain visible, with bounded safe audit attention.
 
@@ -24,7 +24,7 @@ Content GET streams a private verified snapshot and removes it when delivery fin
 
 Upload/archive retain immutable original receipts. Fingerprints include verified content identity and normalized metadata/context, or link revision/confirmation/reason. Same-key replay precedes later target-state changes. Key/ID lookup is indexed and never republishes bytes. Lost upload responses are reconciled before another attempt.
 
-Storage verification is a separate explicit operation with paged remote reconciliation, not an OPS recoverable business command. S3 scans are bounded to 1,000 versions per page; incomplete scans cannot report clean. Verification keeps up to eight pending scans in memory per service. Each continuation is a single-use random token valid for 15 minutes. Restart the scan after a process restart, token expiry, eviction or file inventory change. Cleanup resolution requires a clean result across all stores and excludes warnings opened after the scan started. Startup validates schema/retained data without an unbounded remote scan. Restoring local availability requires the exact original bytes; corrupt immutable remote content requires a new logical file and an explicit corrected association.
+Storage verification is a separate explicit operation, not an OPS recoverable business command. A full verification checks retained local file bytes against recorded SHA-256 digests and sizes and reconciles the `files/managed/` directory for missing, orphaned or unverifiable entries. Cleanup resolution requires a clean result across configured stores and excludes warnings opened after the scan started. Startup validates schema and retained metadata without rewriting file states. Restoring local availability requires the exact original bytes.
 
 ## API families
 

@@ -228,21 +228,27 @@ def upgrade() -> None:
         sa.Column("storage_provider", sa.String(), nullable=False),
         sa.Column("storage_state", sa.String(), nullable=False),
         sa.Column("local_relative_path", sa.String()),
-        sa.Column("s3_bucket", sa.String()),
-        sa.Column("s3_object_key", sa.String()),
-        sa.Column("s3_version_id", sa.String()),
+        sa.Column("r2_object_key", sa.String()),
+        sa.Column("encryption_format", sa.String()),
+        sa.Column("kek_id", sa.String()),
+        sa.Column("integrity_check_state", sa.String(), nullable=False, server_default="verified"),
         sa.Column("provider_etag", sa.String()),
         sa.Column("verified_at", sa.String(), nullable=False),
-        sa.CheckConstraint("storage_provider IN ('local', 's3')"),
+        sa.CheckConstraint("storage_provider IN ('local', 'r2')"),
         sa.CheckConstraint("storage_state IN ('available', 'missing', 'quarantined')"),
+        sa.CheckConstraint("integrity_check_state IN ('verified', 'verification_pending')"),
         sa.CheckConstraint(
-            "(storage_provider = 'local' AND local_relative_path IS NOT NULL AND s3_bucket IS NULL AND s3_object_key IS NULL AND s3_version_id IS NULL) OR (storage_provider = 's3' AND local_relative_path IS NULL AND s3_bucket IS NOT NULL AND s3_object_key IS NOT NULL AND s3_version_id IS NOT NULL)"
+            "(storage_provider = 'local' AND local_relative_path IS NOT NULL "
+            "AND r2_object_key IS NULL AND encryption_format IS NULL AND kek_id IS NULL) "
+            "OR (storage_provider = 'r2' AND local_relative_path IS NULL "
+            "AND r2_object_key IS NOT NULL AND encryption_format IS NOT NULL "
+            "AND encryption_format = 'epm-evidence-cse-v1' AND kek_id IS NOT NULL)"
         ),
     )
     op.create_index(
         "file_content_locations_provider",
         "file_content_locations",
-        ["storage_provider", "local_relative_path", "s3_bucket", "s3_object_key"],
+        ["storage_provider", "local_relative_path"],
     )
     op.create_table(
         "file_links",

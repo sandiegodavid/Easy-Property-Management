@@ -9,7 +9,7 @@ import {
   UnlinkConcernConversation,
 } from "./concern-evidence";
 import { useMutation, useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { CoverageLinks } from "../shared/coverage";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { ConversationDetail } from "../shared/source-detail";
@@ -30,7 +30,7 @@ import { TaskOutcome, taskDeadlineLabel } from "./task-controls";
 import { RelatedRecordMissing, useRelatedRecordMeta } from "./task-related-record";
 import { prepaidCheckNextStep } from "./check-context";
 import { ReadableFacts } from "./readable-facts";
-import { EvidenceItem } from "./evidence-item";
+import { EvidenceItem, evidenceStates } from "./evidence-item";
 
 import { workUrl, type WorkKind } from "./work-links";
 function RecordDisclosure({ count, children }: { count: number; children: ReactNode }) {
@@ -890,8 +890,21 @@ function IssueDetails({
   onMutated: () => void;
 }) {
   const id = scalar(value.id);
+  const location = useLocation();
   const navigate = useNavigate();
   const reporter = record(value.reporter);
+  useEffect(() => {
+    if (!location.hash) return;
+    let anchor: string;
+    try {
+      anchor = decodeURIComponent(location.hash.slice(1));
+    } catch {
+      return;
+    }
+    const target = document.getElementById(anchor);
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [location.hash, location.key, id]);
   const transition = useMutation({
     mutationFn: async (action: "start" | "return_to_open") => {
       const body = {
@@ -1494,7 +1507,8 @@ function TaskDetailSections({
 }) {
   const { scope } = useWorkspace();
   const [params] = useSearchParams();
-  const anchor = params.get("reminder") ?? undefined;
+  const rawAnchor = params.get("reminder") ?? undefined;
+  const anchor = rawAnchor && rawAnchor !== id ? rawAnchor : undefined;
   const [selection, setSelection] = useState<{
     anchor?: string;
     view: "pending" | "history" | "all";
@@ -1820,30 +1834,40 @@ function TaskReminders({
     </section>
   );
 }
-function EvidenceLinks({ items, issueId }: { items: Record<string, unknown>[]; issueId?: string }) {
+export function EvidenceLinks({
+  items,
+  issueId,
+}: {
+  items: Record<string, unknown>[];
+  issueId?: string;
+}) {
   return (
     <section aria-label="Evidence references">
       {items
         .filter((item) => !item.archivedAt)
-        .map((item) => (
-          <EvidenceItem
-            key={scalar(item.id)}
-            name={scalar(item.originalName, "Supporting document")}
-            state={item.available === false ? "Unavailable" : scalar(item.storageState, "")}
-          >
-            <Link to={`/money?file=${scalar(item.fileId)}`}>
-              Review evidence metadata: {scalar(item.originalName)}
-            </Link>
-            {item.available === false && " · Content unavailable; opening disabled"}
-            {issueId && (
-              <Link
-                to={`/maintenance?workflow=file.link.archive&target=${scalar(item.id)}&issueId=${issueId}`}
-              >
-                Archive evidence association
+        .map((item) => {
+          const { storageState, integrityState, isAvailable } = evidenceStates(item);
+          return (
+            <EvidenceItem
+              key={scalar(item.id)}
+              name={scalar(item.originalName, "Supporting document")}
+              state={storageState}
+              integrityState={integrityState}
+            >
+              <Link to={`/money?file=${scalar(item.fileId)}`}>
+                Review evidence metadata: {scalar(item.originalName)}
               </Link>
-            )}
-          </EvidenceItem>
-        ))}
+              {!isAvailable && " · Content unavailable; opening disabled"}
+              {issueId && (
+                <Link
+                  to={`/maintenance?workflow=file.link.archive&target=${scalar(item.id)}&issueId=${issueId}`}
+                >
+                  Archive evidence association
+                </Link>
+              )}
+            </EvidenceItem>
+          );
+        })}
     </section>
   );
 }

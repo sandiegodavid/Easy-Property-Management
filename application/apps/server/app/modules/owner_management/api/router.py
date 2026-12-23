@@ -139,6 +139,7 @@ class ConcernFile(Contract):
     fileId: UUID
     originalName: str
     storageState: Literal["available", "missing", "quarantined"]
+    integrityCheckState: Literal["verified", "verification_pending"] = "verified"
     createdAt: AwareDatetime
     archivedAt: AwareDatetime | None = None
     archiveReason: str | None = None

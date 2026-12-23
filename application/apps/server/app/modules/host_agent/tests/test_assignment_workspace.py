@@ -214,3 +214,43 @@ def test_local_capacity_refresh_on_persistent_volume(tmp_path, monkeypatch):
     with engine.connect() as db:
         assert not db.exec_driver_sql("SELECT * FROM capacity_refresh_requests").first()
     engine.dispose()
+
+
+def test_failed_fresh_initialize_cleans_initializing_marker_for_retry(tmp_path, monkeypatch):
+    from app.modules.workspace.application.service import WorkspaceError, WorkspaceService
+
+    target = assignment(False)
+    store = workspace(tmp_path.resolve())
+    original_init = WorkspaceService.initialize
+    calls = {"n": 0}
+
+    def flaky_init(self, *, in_place=False, assigned_id=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise WorkspaceError("simulated migration mismatch")
+        return original_init(self, in_place=in_place, assigned_id=assigned_id)
+
+    monkeypatch.setattr(WorkspaceService, "initialize", flaky_init)
+    with pytest.raises(WorkspaceError, match="simulated migration mismatch"):
+        store.prepare(target, create=True)
+    assert not (store.paths.control_root / "initializing").exists()
+
+    store.prepare(target, create=True)
+    assert (store.paths.control_root / "initialized.sha256").read_text() == target.digest
+
+
+def test_prepare_uses_explicit_application_directory_for_business_migrations(tmp_path, monkeypatch):
+    from app.modules.workspace.application import service as ws_service
+
+    target = assignment(False)
+    store = workspace(tmp_path.resolve())
+    seen_dirs: list[Path | None] = []
+    real_init = ws_service.initialize_latest_schema
+
+    def spy_init(database_path: Path, *, application_directory: Path | None = None):
+        seen_dirs.append(application_directory)
+        return real_init(database_path, application_directory=application_directory)
+
+    monkeypatch.setattr(ws_service, "initialize_latest_schema", spy_init)
+    store.prepare(target, create=True)
+    assert seen_dirs == [ROOT]

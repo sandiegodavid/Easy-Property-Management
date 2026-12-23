@@ -12,11 +12,14 @@ export function DraftSaveStatus({
   draft,
   command,
   savedAt,
+  pristine = false,
 }: {
   draft: string;
   command: string;
   savedAt?: string;
+  pristine?: boolean;
 }) {
+  if (pristine && draft === "dirty" && command === "editing") return null;
   return (
     <p role="status" aria-atomic="true" className="command-save-status">
       {formStatus(draft, command)}

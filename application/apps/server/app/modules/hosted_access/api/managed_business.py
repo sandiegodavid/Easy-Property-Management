@@ -1,8 +1,8 @@
 """Admission for business routes on a managed Operator source."""
 
 import re
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
 from typing import Callable
 from uuid import UUID
 
@@ -10,6 +10,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 from starlette.routing import compile_path
 
+from app.modules.files.infrastructure.upload_scratch import (
+    UploadScratchPool,
+    UploadScratchPoolExhausted,
+)
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
 from app.modules.hosted_access.api.middleware import (
     BUSINESS_ROOTS,
@@ -17,7 +21,11 @@ from app.modules.hosted_access.api.middleware import (
     SAFE_METHODS,
     SENSITIVE_HEADERS,
 )
-from app.modules.hosted_access.api.request_body import MAX_BODY_BYTES, bounded_body
+from app.modules.hosted_access.api.request_body import (
+    HOSTED_UPLOAD_MAX_BODY_BYTES,
+    MAX_BODY_BYTES,
+    bounded_body,
+)
 from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
@@ -36,6 +44,7 @@ from app.platform.hosted_security_headers import (
 from app.platform.sqlite_engine import workspace_mutation_scope
 
 DRAFT_LEASE = re.compile(r"/api/hosted/drafts/[0-9a-f-]{36}/lease")
+EVIDENCE_UPLOAD_ROUTE = re.compile(r"^/api/condition-observations/[0-9a-f-]{36}/evidence$")
 EDIT_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 COOKIE = IdentityCookiePolicy().operator
 SMALL_BODY = 1024 * 1024
@@ -54,6 +63,7 @@ class ManagedBusinessInputs:
     storage: object
     files: bool = False
     maintenance_active: Callable[[], bool] | None = None
+    upload_scratch_pool: UploadScratchPool = field(default_factory=UploadScratchPool)
 
 
 class ManagedSessionLost(RuntimeError):
@@ -61,7 +71,11 @@ class ManagedSessionLost(RuntimeError):
 
 
 def business_error(error):
-    if isinstance(error, PreparedEditRequired):
+    extra_headers: dict[str, str] = {}
+    if isinstance(error, UploadScratchPoolExhausted):
+        extra_headers["Retry-After"] = str(error.retry_after_seconds)
+        error = HostedAccessError(error.code, str(error), 429)
+    elif isinstance(error, PreparedEditRequired):
         error = conflict()
     elif isinstance(error, (ProviderDenied, ManagedSessionLost)):
         error = HostedAccessError("hosted_session_expired", "Sign in again to this workspace.")
@@ -72,7 +86,7 @@ def business_error(error):
     return JSONResponse(
         {"detail": {"code": error.code, "message": str(error)}},
         status_code=error.status,
-        headers=API_SECURITY_HEADERS,
+        headers={**API_SECURITY_HEADERS, **extra_headers},
     )
 
 
@@ -148,14 +162,34 @@ class ManagedBusiness:
                 ) from error
         multipart = headers.get("content-type", "").lower().startswith("multipart/")
         uses_files = root in {"files", "file-links"} or multipart
-        limit = MAX_BODY_BYTES if multipart else SMALL_BODY
+        is_evidence_upload = (
+            method == "POST"
+            and multipart
+            and (path == "/api/files" or bool(EVIDENCE_UPLOAD_ROUTE.fullmatch(path)))
+        )
+        limit = (
+            HOSTED_UPLOAD_MAX_BODY_BYTES
+            if is_evidence_upload
+            else (MAX_BODY_BYTES if multipart else SMALL_BODY)
+        )
         size = _body_size(headers, limit, write)
-        return matches[0], headers.get("x-epm-csrf"), write, uses_files, size, edit, prepared
+        return (
+            matches[0],
+            headers.get("x-epm-csrf"),
+            write,
+            uses_files,
+            is_evidence_upload,
+            size,
+            edit,
+            prepared,
+        )
 
     async def dispatch(self, app, scope, receive, send, origin):
         response_started = False
         try:
-            cookie, csrf, write, files, size, edit, prepared = self._request(scope, origin)
+            cookie, csrf, write, files, is_evidence_upload, size, edit, prepared = self._request(
+                scope, origin
+            )
 
             admit = self._admission(cookie, csrf, files, write)
 
@@ -196,9 +230,14 @@ class ManagedBusiness:
             else:
                 storage_context = self.inputs.storage.reserve(size, write=write)
 
-            with storage_context as outcome_handle:
+            with ExitStack() as stack:
+                if is_evidence_upload:
+                    stack.enter_context(self.inputs.upload_scratch_pool.reserve(size))
+                outcome_handle = stack.enter_context(storage_context)
                 reservation_outcome = outcome_handle
-                async with bounded_body(receive, max_bytes=size) as replay:
+                async with bounded_body(
+                    receive, max_bytes=size, is_upload=is_evidence_upload
+                ) as replay:
                     with (
                         operator_actor_scope(actor),
                         workspace_mutation_scope(
@@ -209,7 +248,12 @@ class ManagedBusiness:
                         ),
                     ):
                         await app(scope, replay, private_send)
-        except (ProviderDenied, ProviderUnavailable, HostedAccessError) as error:
+        except (
+            ProviderDenied,
+            ProviderUnavailable,
+            HostedAccessError,
+            UploadScratchPoolExhausted,
+        ) as error:
             if response_started:
                 raise
             await business_error(error)(scope, receive, send)

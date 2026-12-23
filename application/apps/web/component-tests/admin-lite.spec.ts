@@ -58,7 +58,12 @@ const READY_OPERATOR = {
   },
   usage: {
     state: "ready",
-    data: { plan: "free", usable_bytes: 50_000_000, used_bytes: 1_250_000 },
+    data: {
+      plan: "free",
+      usable_bytes: 50_000_000,
+      used_bytes: 3_500_000,
+      sqlite_bytes: 1_250_000,
+    },
     freshness: { state: "known", as_of: 1_700_000_000_000, source_revision: "source:2" },
   },
   protection: {
@@ -92,6 +97,9 @@ test("Admin-lite directory, add operator preservation on 409, and detail invitat
     }),
   );
   await page.route("**/api/admin/bootstrap", (route) => route.fulfill({ json: BOOTSTRAP }));
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
+  );
   await page.route("**/api/admin/operators?*", (route) =>
     route.fulfill({
       json: {
@@ -181,6 +189,26 @@ test("Admin-lite directory, add operator preservation on 409, and detail invitat
       },
     });
   });
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({
+      json: {
+        available: true,
+        envelope: "growth_100",
+        badge: "warning_80",
+        gcpSubBudgetBadge: "warning_80",
+        combinedTotalUsd: "245.00",
+        envelopeUsd: "300.00",
+        activeAlerts: [
+          {
+            scope: OPERATOR_ID,
+            kind: "r2_storage_soft_100gb",
+            severity: "warning",
+            summary: "Operator R2 storage >= 100 GB.",
+          },
+        ],
+      },
+    }),
+  );
   await page.route(
     `**/api/admin/operators/${OPERATOR_ID}/invitations/${INVITATION_ID}/delivered`,
     (route) => route.fulfill({ json: { invitationId: INVITATION_ID, revision: 2, state: "sent" } }),
@@ -190,13 +218,15 @@ test("Admin-lite directory, add operator preservation on 409, and detail invitat
   await page.goto("/admin/index.html");
   await expect(page.getByRole("heading", { name: "Operators (1)" })).toBeVisible();
   await expect(page.getByText("Cedar Crest")).toBeVisible();
-  await expect(page.getByText("1.25 MB / 50.00 MB")).toBeVisible();
+  await expect(page.getByText("SQLite 1.25 MB")).toBeVisible();
+  await expect(page.getByTestId("admin-storage-budget-summary")).toContainText("warning_80");
+  await expect(page.getByTestId("admin-storage-budget-summary")).toContainText("$245.00 / $300.00");
 
   await page.getByText("Automatic onboarding disabled", { exact: false }).click();
   await expect(page.getByText("Verify host readiness.")).toBeVisible();
   // Add operator preserves input on 409 capacity conflict, then succeeds on retry.
   await page.getByRole("button", { name: "Add operator" }).click();
-  await expect(page.getByText("Free pilot (50.00 MB logical storage allowance)")).toBeVisible();
+  await expect(page.getByText("Free pilot (unmetered fair-use evidence storage)")).toBeVisible();
   await page.getByLabel("Display name").fill("Maple Grove");
   await page.getByLabel("Invited email").fill("maple@example.invalid");
   await page.getByLabel("Workspace slug").fill("maple-grove");
@@ -235,6 +265,9 @@ test("H06.5 Admin-lite cohort overview renders cleanly at 390px, 900px, and 1440
     }),
   );
   await page.route("**/api/admin/bootstrap", (route) => route.fulfill({ json: BOOTSTRAP }));
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
+  );
   await page.route("**/api/admin/operators?*", (route) =>
     route.fulfill({
       json: {
@@ -278,6 +311,9 @@ test("H06.5 Admin-lite cohort overview handles empty cohort and mixed protection
     }),
   );
   await page.route("**/api/admin/bootstrap", (route) => route.fulfill({ json: BOOTSTRAP }));
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
+  );
   await page.route("**/api/admin/operators?*", (route) =>
     route.fulfill({
       json: {
@@ -311,6 +347,9 @@ test("Local Docker keeps the directory open and blocks unqualified creation", as
         provisioning: { environment: "local_docker", blockers: ["Set up the Docker controller."] },
       },
     }),
+  );
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
   );
   await page.route("**/api/admin/operators?*", (route) =>
     route.fulfill({
@@ -351,6 +390,9 @@ for (const local of [true, false]) {
           },
         },
       }),
+    );
+    await page.route("**/api/admin/storage-budget", (route) =>
+      route.fulfill({ json: { available: false } }),
     );
     await page.route("**/api/admin/operators?*", (route) =>
       route.fulfill({
@@ -558,6 +600,9 @@ test("Reload keeps an uncertain assignment locked through offline and lost closu
         provisioning: { environment: "hosted", automationMode: "review", blockers: [] },
       },
     }),
+  );
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
   );
   await page.route("**/api/admin/operators?*", (route) =>
     route.fulfill({

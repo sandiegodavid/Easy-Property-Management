@@ -1992,7 +1992,7 @@ summary {
 }
 .money-record-card .workflow-facts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
   gap: 0.75rem;
 }
 .money-record-card .workflow-facts > div {
@@ -3549,10 +3549,18 @@ a.directory-coverage-card:focus-visible {
   background: var(--row);
 }
 .late-fee-action-form
-  > :is(h5, p, .late-fee-action-wide, .late-fee-action-check, .command-form-actions) {
+  > :is(
+    h4,
+    h5,
+    p,
+    .late-fee-action-wide,
+    .late-fee-action-check,
+    .command-form-actions,
+    .form-actions
+  ) {
   grid-column: 1 / -1;
 }
-.late-fee-action-form > :is(h5, p) {
+.late-fee-action-form > :is(h4, h5, p) {
   margin: 0;
 }
 .late-fee-action-form h5 {
@@ -6415,6 +6423,45 @@ details.issue-detail-section > summary {
 
 .inspection-print-item {
   break-inside: avoid;
+}
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+}
+
+.form-actions > label {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.form-actions > label:has(> input[type="checkbox"]) {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.lease-name-picker > label,
+.tidy-form-grid > label,
+.tidy-form-section > .workflow-field > label,
+.maintenance-create-section > label,
+.task-scope-filter label,
+#task-reminders > label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-inline-size: 0;
+}
+
+.tidy-form-grid > label:has(> input[type="checkbox"]),
+.tidy-form-section > .workflow-field > label:has(> input[type="checkbox"]),
+.maintenance-create-section > label:has(> input[type="checkbox"]) {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.45rem;
 }
 
 @media print {

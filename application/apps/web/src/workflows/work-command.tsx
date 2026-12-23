@@ -138,7 +138,7 @@ async function source(
           .filter((item) => item.isEffective)
           .map((item) => ({
             id: item.id,
-            label: `${item.effectiveKind} · ${item.summary}`,
+            label: `${label(item.effectiveKind.replaceAll("_", " "))} · ${item.summary}`,
           }));
       }
     }
@@ -748,20 +748,35 @@ export function WorkCommand() {
   const hasOpenAssignment = workChildren(context.value, "assignments").some(
     (item) => !item.endedAt,
   );
-  const resolveChoicesForValues = (values: Record<string, unknown>): Choices =>
-    context.properties
-      ? {
-          ...choices,
-          spaceId:
-            context.properties
-              .find((property) => property.id === values.propertyId)
-              ?.spaces.filter((space) => space.status === "active")
-              .map((space) => ({
-                id: space.id,
-                label: `${space.displayName}${space.status === "archived" ? " · Archived" : ""}`,
-              })) ?? [],
-        }
-      : choices;
+  const resolveChoicesForValues = (values: Record<string, unknown>): Choices => {
+    let next: Choices = choices;
+    if (context.properties) {
+      next = {
+        ...next,
+        spaceId:
+          context.properties
+            .find((property) => property.id === values.propertyId)
+            ?.spaces.filter((space) => space.status === "active")
+            .map((space) => ({
+              id: space.id,
+              label: `${space.displayName}${space.status === "archived" ? " · Archived" : ""}`,
+            })) ?? [],
+      };
+    }
+    if (definition.formKey === "maintenance.cost.create") {
+      const selectedKind = scalar(values.contextKind, "");
+      next = {
+        ...next,
+        replacesCostContextId: workChildren(context.value, "costContexts")
+          .filter((item) => !!item.voidedAt && (!selectedKind || item.contextKind === selectedKind))
+          .map((item) => ({
+            id: scalar(item.id),
+            label: `${scalar(item.label)} · ${label(scalar(item.contextKind).replaceAll("_", " "))}`,
+          })),
+      };
+    }
+    return next;
+  };
   return (
     <div
       className={

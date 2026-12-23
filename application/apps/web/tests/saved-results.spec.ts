@@ -285,7 +285,7 @@ test("standalone property creation and editing show saved data before returning 
 }, info) => {
   await page.goto("/properties?workflow=portfolio.property.create");
   await page.getByLabel("Display name (required)", { exact: true }).fill("Confirmation house");
-  await page.getByLabel("Address line1 (required)").fill("20 Maple Street");
+  await page.getByLabel("Address line1 (required)").fill("240 Confirmation Way");
   await page.getByLabel("City (required)").fill("Portland");
   await page.getByLabel("State", { exact: true }).selectOption("OR");
   const write = page.waitForResponse(

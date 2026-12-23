@@ -5,7 +5,16 @@ from __future__ import annotations
 import re
 import unicodedata
 
-MAX_FILE_BYTES = 50 * 1024 * 1024
+LOCAL_MAX_FILE_BYTES = 50 * 1024 * 1024
+HOSTED_MAX_FILE_BYTES = 100_000_000
+MAX_FILE_BYTES = LOCAL_MAX_FILE_BYTES
+
+
+def max_upload_bytes_for_provider(storage_provider: str) -> int:
+    """Return the upload size ceiling for the active storage provider."""
+    return HOSTED_MAX_FILE_BYTES if storage_provider == "r2" else LOCAL_MAX_FILE_BYTES
+
+
 _MEDIA_TYPE = re.compile(
     r"^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+(?:;[a-z0-9!#$&^_.+-]+=[a-z0-9!#$&^_.+-]+)*$"
 )

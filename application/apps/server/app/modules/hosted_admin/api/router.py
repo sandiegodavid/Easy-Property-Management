@@ -5,6 +5,7 @@ from __future__ import annotations
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections.abc import Awaitable, Callable
 from hmac import compare_digest
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4, uuid5
 
@@ -47,6 +48,7 @@ from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
     FREE_V1_POLICY_VERSION,
     FREE_V1_USABLE_BYTES,
 )
+from app.modules.hosted_admin.infrastructure.storage_alerts import load_storage_budget_badge
 from app.platform.hosted_contracts.authority import AdminAuthority, ObservationQuery
 from app.modules.hosted_admin.infrastructure.provision_progress import enqueue
 from app.platform.hosted_contracts.operations import CommandIntent, SemanticConflict
@@ -58,6 +60,7 @@ DEFAULT_PAGE_LIMIT = 20
 MAX_PAGE_LIMIT = 50
 MAX_CURSOR_BYTES = 4096
 ADMIN_HTTP_NAMESPACE = UUID("6b92b5c4-0b8d-5f11-94c8-2a7e4a712301")
+DEFAULT_STORAGE_BUDGET_BADGE_PATH = Path("/run/epm-storage-alerts/storage-budget-alerts.json")
 
 CookieReader = Callable[[Request, str], str]
 BodyReader = Callable[[Request], Awaitable[dict[str, Any]]]
@@ -235,11 +238,13 @@ class _AdminLiteHandlers:
         *,
         read_cookie: CookieReader,
         read_body: BodyReader,
+        storage_budget_badge_path: Path = DEFAULT_STORAGE_BUDGET_BADGE_PATH,
     ) -> None:
         self.control = control
         self.sessions = sessions
         self.read_cookie = read_cookie
         self.read_body = read_body
+        self.storage_budget_badge_path = storage_budget_badge_path
         self.cookies = IdentityCookiePolicy()
 
     def _authenticate(self, request: Request, *, write: bool, sensitive: bool) -> AdminAuthority:
@@ -800,6 +805,18 @@ class _AdminLiteHandlers:
         except (AdminControlError, SemanticConflict, ValidationError) as error:
             return _error_response(error)
 
+    async def storage_budget(self, request: Request) -> JSONResponse:
+        try:
+            self._authenticate(request, write=False, sensitive=False)
+            badge = await run_in_threadpool(
+                load_storage_budget_badge, self.storage_budget_badge_path
+            )
+            if badge is None:
+                return JSONResponse({"available": False, "badge": None, "activeAlerts": []})
+            return JSONResponse({"available": True, **badge})
+        except (AdminControlError, SemanticConflict, ValidationError) as error:
+            return _error_response(error)
+
 
 def build_admin_lite_router(
     control: AdminControlService,
@@ -807,11 +824,19 @@ def build_admin_lite_router(
     *,
     read_cookie: CookieReader,
     read_body: BodyReader,
+    storage_budget_badge_path: Path = DEFAULT_STORAGE_BUDGET_BADGE_PATH,
 ) -> APIRouter:
     """Create the authenticated Admin-lite API router."""
-    handlers = _AdminLiteHandlers(control, sessions, read_cookie=read_cookie, read_body=read_body)
+    handlers = _AdminLiteHandlers(
+        control,
+        sessions,
+        read_cookie=read_cookie,
+        read_body=read_body,
+        storage_budget_badge_path=storage_budget_badge_path,
+    )
     router = APIRouter()
     router.add_api_route("/api/admin/bootstrap", handlers.bootstrap, methods=["GET"])
+    router.add_api_route("/api/admin/storage-budget", handlers.storage_budget, methods=["GET"])
     router.add_api_route("/api/admin/operators", handlers.list_operators, methods=["GET"])
     router.add_api_route("/api/admin/operators/preview", handlers.preview, methods=["POST"])
     router.add_api_route(

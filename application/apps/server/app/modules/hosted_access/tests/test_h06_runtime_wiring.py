@@ -62,7 +62,7 @@ def _seed_admin_db_with_operator(
                 text(
                     "INSERT INTO storage_policies (policy_id, plan_code, policy_version, usable_bytes, "
                     "backup_interval_seconds, retained_nightly_points, keep_warm, created_at) VALUES "
-                    "('00000000-0000-4000-8000-000000000629', 'free', 1, 50000000, 86400, 7, 1, 1000)"
+                    "('00000000-0000-4000-8000-000000000629', 'free', 1, NULL, 86400, 7, 1, 1000)"
                 )
             )
             conn.execute(

@@ -39,9 +39,10 @@ def validate_file_structure(connection) -> None:
             "storage_provider",
             "storage_state",
             "local_relative_path",
-            "s3_bucket",
-            "s3_object_key",
-            "s3_version_id",
+            "r2_object_key",
+            "encryption_format",
+            "kek_id",
+            "integrity_check_state",
             "provider_etag",
             "verified_at",
         },
@@ -70,7 +71,7 @@ def validate_file_structure(connection) -> None:
         indexes.get("file_records_content") != ("content_sha256",)
         or indexes.get("file_links_entity") != ("entity_type", "entity_id")
         or indexes.get("file_content_locations_provider")
-        != ("storage_provider", "local_relative_path", "s3_bucket", "s3_object_key")
+        != ("storage_provider", "local_relative_path")
         or indexes.get("file_links_one_active_association")
         != ("file_id", "entity_type", "entity_id", "purpose")
         or not (
@@ -116,15 +117,21 @@ def validate_file_structure(connection) -> None:
         for item in inspector.get_check_constraints("file_content_locations")
     }
     if location_checks != {
-        "storage_providerin'local','s3'",
+        "storage_providerin'local','r2'",
         "storage_statein'available','missing','quarantined'",
-        "storage_provider='local'andlocal_relative_pathisnotnullands3_bucketisnullands3_object_keyisnullands3_version_idisnullorstorage_provider='s3'andlocal_relative_pathisnullands3_bucketisnotnullands3_object_keyisnotnullands3_version_idisnotnull",
+        "integrity_check_statein'verified','verification_pending'",
+        "storage_provider='local'andlocal_relative_pathisnotnullandr2_object_keyisnullandencryption_formatisnullandkek_idisnullorstorage_provider='r2'andlocal_relative_pathisnullandr2_object_keyisnotnullandencryption_formatisnotnullandencryption_format='epm-evidence-cse-v1'andkek_idisnotnull",
     }:
         raise MigrationSchemaError("file content location constraints are incompatible.")
 
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_R2_OBJECT_KEY = re.compile(
+    r"^deployments/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})"
+    r"/operators/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})"
+    r"/blobs/([0-9a-f]{64})$"
+)
 
 
 def validate_file_data(connection, policy_registry: Mapping[str, object]) -> None:
@@ -138,7 +145,8 @@ def validate_file_data(connection, policy_registry: Mapping[str, object]) -> Non
         connection.execute(
             text(
                 "SELECT r.id, r.original_name, r.media_type, r.size_bytes, r.content_sha256, r.created_at, "
-                "l.storage_provider, l.storage_state, l.local_relative_path, l.s3_bucket, l.s3_object_key, l.s3_version_id, l.verified_at "
+                "l.storage_provider, l.storage_state, l.local_relative_path, l.r2_object_key, "
+                "l.encryption_format, l.kek_id, l.integrity_check_state, l.verified_at "
                 "FROM file_records r LEFT JOIN file_content_locations l ON l.file_id=r.id"
             )
         )
@@ -221,9 +229,9 @@ def _validate_file_column_types(table, actual_columns):
                 and column["name"]
                 in {
                     "local_relative_path",
-                    "s3_bucket",
-                    "s3_object_key",
-                    "s3_version_id",
+                    "r2_object_key",
+                    "encryption_format",
+                    "kek_id",
                     "provider_etag",
                 }
             )
@@ -249,21 +257,20 @@ def _validate_retained_file(row):
     _utc(row["created_at"], "file created_at")
     _utc(row["verified_at"], "file verified_at")
     provider, state = row["storage_provider"], row["storage_state"]
-    if provider not in {"local", "s3"} or state not in {"available", "missing", "quarantined"}:
+    if provider not in {"local", "r2"} or state not in {"available", "missing", "quarantined"}:
         raise MigrationSchemaError("A retained file has unsupported storage state.")
+    if row["integrity_check_state"] not in {"verified", "verification_pending"}:
+        raise MigrationSchemaError("A retained file has unsupported integrity check state.")
     if provider == "local":
-        if row["local_relative_path"] != f"managed/{row['content_sha256']}" or any(
-            row[key] is not None for key in ("s3_bucket", "s3_object_key", "s3_version_id")
+        if (
+            row["local_relative_path"] != f"managed/{row['content_sha256']}"
+            or row["r2_object_key"] is not None
+            or row["encryption_format"] is not None
+            or row["kek_id"] is not None
         ):
             raise MigrationSchemaError("A retained local file has an invalid location.")
-    elif (
-        not all(
-            isinstance(row[key], str) and row[key]
-            for key in ("s3_bucket", "s3_object_key", "s3_version_id")
-        )
-        or row["local_relative_path"] is not None
-    ):
-        raise MigrationSchemaError("A retained S3 file has an invalid exact-version location.")
+    else:
+        _validate_r2_location(row)
 
 
 def _validate_link_fields(row, seen_active):
@@ -309,6 +316,19 @@ def _validate_link_target(connection, policy_registry, row):
         ) from error
 
 
+def _validate_r2_location(row):
+    r2_key = row["r2_object_key"]
+    match = _R2_OBJECT_KEY.fullmatch(r2_key) if isinstance(r2_key, str) else None
+    if (
+        row["local_relative_path"] is not None
+        or match is None
+        or match.group(3) != row["content_sha256"]
+        or row["encryption_format"] != "epm-evidence-cse-v1"
+    ):
+        raise MigrationSchemaError("A retained R2 file has an invalid location.")
+    _uuid(row["kek_id"], "evidence kek_id")
+
+
 def _validate_cleanup_records(connection):
     for row in connection.execute(
         text(
@@ -318,7 +338,7 @@ def _validate_cleanup_records(connection):
         if (
             not isinstance(row["publication_id"], str)
             or not row["publication_id"].strip()
-            or row["provider"] not in {"local", "s3"}
+            or row["provider"] not in {"local", "r2"}
         ):
             raise MigrationSchemaError("A retained file cleanup attention is invalid.")
         _utc(row["opened_at"], "cleanup attention opened_at")

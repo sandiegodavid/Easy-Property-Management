@@ -70,14 +70,15 @@ Standalone tables with no foreign keys in this domain: `file_publication_cleanup
 | `storage_provider` | `VARCHAR` | No | — | — |
 | `storage_state` | `VARCHAR` | No | — | — |
 | `local_relative_path` | `VARCHAR` | Yes | — | — |
-| `s3_bucket` | `VARCHAR` | Yes | — | — |
-| `s3_object_key` | `VARCHAR` | Yes | — | — |
-| `s3_version_id` | `VARCHAR` | Yes | — | — |
+| `r2_object_key` | `VARCHAR` | Yes | — | — |
+| `encryption_format` | `VARCHAR` | Yes | — | — |
+| `kek_id` | `VARCHAR` | Yes | — | — |
+| `integrity_check_state` | `VARCHAR` | No | `'verified'` | — |
 | `provider_etag` | `VARCHAR` | Yes | — | — |
 | `verified_at` | `VARCHAR` | No | — | — |
 
-- **Indexes & uniqueness:** INDEX `file_content_locations_provider` (`storage_provider`, `local_relative_path`, `s3_bucket`, `s3_object_key`)
-- **Check constraints:** `storage_provider IN ('local', 's3')`; `storage_state IN ('available', 'missing', 'quarantined')`; `(storage_provider = 'local' AND local_relative_path IS NOT NULL AND s3_bucket IS NULL AND s3_object_key IS NULL AND s3_version_id IS NULL) OR (storage_provider = 's3' AND local_relative_path IS NULL AND s3_bucket IS NOT NULL AND s3_object_key IS NOT NULL AND s3_version_id IS NOT NULL)`
+- **Indexes & uniqueness:** INDEX `file_content_locations_provider` (`storage_provider`, `local_relative_path`)
+- **Check constraints:** `storage_provider IN ('local', 'r2')`; `storage_state IN ('available', 'missing', 'quarantined')`; `integrity_check_state IN ('verified', 'verification_pending')`; `(storage_provider = 'local' AND local_relative_path IS NOT NULL AND r2_object_key IS NULL AND encryption_format IS NULL AND kek_id IS NULL) OR (storage_provider = 'r2' AND local_relative_path IS NULL AND r2_object_key IS NOT NULL AND encryption_format IS NOT NULL AND encryption_format = 'epm-evidence-cse-v1' AND kek_id IS NOT NULL)`
 
 ### `file_links`
 

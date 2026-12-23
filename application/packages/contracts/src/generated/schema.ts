@@ -7289,7 +7289,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "local" | "s3";
+            provider: "local" | "r2";
             /** Publicationid */
             publicationId: string;
         };
@@ -8130,6 +8130,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /** Originalname */
             originalName: string;
             /**
@@ -11573,6 +11579,12 @@ export interface components {
             createdAt: string;
             /** Id */
             id: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /** Links */
             links: components["schemas"]["EvidenceLinkResponse"][];
             /** Mediatype */
@@ -11592,7 +11604,7 @@ export interface components {
              * Storageprovider
              * @enum {string}
              */
-            storageProvider: "local" | "s3";
+            storageProvider: "local" | "r2";
             /**
              * Storagestate
              * @enum {string}
@@ -12892,6 +12904,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /** Links */
             links: components["schemas"]["FileLinkResponse"][];
             /** Mediatype */
@@ -12904,7 +12922,7 @@ export interface components {
              * Storageprovider
              * @enum {string}
              */
-            storageProvider: "local" | "s3";
+            storageProvider: "local" | "r2";
             /**
              * Storagestate
              * @enum {string}
@@ -12972,6 +12990,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /** Mediatype */
             mediaType: string;
             /** Originalname */
@@ -13005,6 +13029,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /** Links */
             links: components["schemas"]["FileLinkResponse"][];
             /** Mediatype */
@@ -13022,7 +13052,7 @@ export interface components {
              * Storageprovider
              * @enum {string}
              */
-            storageProvider: "local" | "s3";
+            storageProvider: "local" | "r2";
             /**
              * Storagestate
              * @enum {string}
@@ -15471,6 +15501,12 @@ export interface components {
              */
             id: string;
             /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
+            /**
              * Linkid
              * Format: uuid
              */
@@ -17170,6 +17206,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Integrity Check State
+             * @default verified
+             * @enum {string}
+             */
+            integrity_check_state: "verified" | "verification_pending";
             /** Media Type */
             media_type: string;
             /** Original Name */
@@ -24969,6 +25011,12 @@ export interface components {
              */
             fileId: string;
             /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
+            /**
              * Linkid
              * Format: uuid
              */
@@ -25552,6 +25600,12 @@ export interface components {
              * Format: uuid
              */
             fileId: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /**
              * Linkid
              * Format: uuid
@@ -26147,6 +26201,12 @@ export interface components {
             createdAt: string;
             /** Id */
             id: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /** Links */
             links: components["schemas"]["EvidenceLinkResponse"][];
             /** Mediatype */
@@ -26159,7 +26219,7 @@ export interface components {
              * Storageprovider
              * @enum {string}
              */
-            storageProvider: "local" | "s3";
+            storageProvider: "local" | "r2";
             /**
              * Storagestate
              * @enum {string}
@@ -30304,6 +30364,15 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Partial Content */
+            206: {
                 headers: {
                     [name: string]: unknown;
                 };

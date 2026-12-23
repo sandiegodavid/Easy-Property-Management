@@ -25,6 +25,7 @@ from uuid import uuid4
 from app.modules.host_agent.application.dispatch import Allocation, ResourceLimits, TreeLimits
 from app.modules.host_agent.infrastructure.private_storage import PrivateStorage
 from app.modules.host_agent.infrastructure.quota_targets import QuotaTargets
+from app.modules.hosted_admin.infrastructure.capacity_store import r2_sqlite_v1_tree_limits
 
 FREE_LOGICAL_BYTES = 50_000_000
 SHA256_HEX_LEN = 64
@@ -279,11 +280,7 @@ def _mode_limits(mode: str) -> ResourceLimits:
             control=TreeLimits(byte_ceiling=32 * MIB, inode_ceiling=2048),
             scratch=TreeLimits(byte_ceiling=32 * MIB, inode_ceiling=2048),
         )
-    return ResourceLimits(
-        workspace=TreeLimits(byte_ceiling=256 * MIB, inode_ceiling=8192),
-        control=TreeLimits(byte_ceiling=64 * MIB, inode_ceiling=4096),
-        scratch=TreeLimits(byte_ceiling=128 * MIB, inode_ceiling=4096),
-    )
+    return r2_sqlite_v1_tree_limits()
 
 
 def _cleanup_gcp_qualification(

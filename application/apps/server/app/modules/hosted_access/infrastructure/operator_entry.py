@@ -18,8 +18,12 @@ from sqlalchemy import Engine, text
 from starlette.responses import Response
 
 from app.bootstrap.api import create_app
+from app.bootstrap.r2_evidence import HostedR2EvidenceConfig
 from app.hosted_candidates.runtime import inspect
+from app.modules.files.infrastructure.evidence_keys import EvidenceKeyStore
+from app.modules.files.infrastructure.upload_scratch import UploadScratchPool
 from app.modules.host_agent.infrastructure.backup_proxy import UnixBackupProxyClient
+from app.modules.host_agent.infrastructure.blob_proxy import UnixBlobProxyClient
 from app.modules.hosted_access.api.managed_business import ManagedBusinessInputs
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
 from app.modules.hosted_access.application.identity_setup import HttpsOrigin
@@ -58,6 +62,7 @@ from app.modules.hosted_recovery.infrastructure.nightly_assessment_status import
 from app.modules.hosted_recovery.infrastructure.scheduler import WorkspaceBackupScheduler
 from app.modules.workspace.application.service import WorkspacePaths
 from app.modules.workspace.infrastructure.hosted_recovery import HostedWorkspaceRecoveryService
+from app.modules.workspace.infrastructure.r2_recovery import EVIDENCE_REFS_FILENAME
 from app.platform.config import application_root
 from app.platform.hosted_contracts.values import Contract, EmailAddress, Reference
 from app.platform.hosted_logging import configure_hosted_logging, emit_structured_event
@@ -78,6 +83,7 @@ class _RecoveryStartup:
     engine: Engine
     scratch: Path
     signer: IdentitySigner
+    upload_scratch_pool: UploadScratchPool
     workspace: Path
 
 
@@ -112,6 +118,13 @@ class OperatorDeployment(Contract):
     release_ref: Reference = "rel-hosted-mvp"
     business_schema_revision: Reference = "20260401_0001"
     access_schema_revision: Reference = "access_0001_initial"
+    evidence_storage_provider: Literal["local", "r2"] = "local"
+    blob_proxy_socket: Path | None = None
+    blob_proxy_uid: Uid | None = None
+    evidence_kms_key_ref: str | None = None
+    container_instance_id: Reference | None = None
+    export_spool_directory: Path | None = None
+    export_spool_budget_bytes: int | None = None
 
     def check_private_network(self):
         if any(
@@ -119,6 +132,29 @@ class OperatorDeployment(Contract):
             for address in (self.gateway_address, self.listen_address)
         ):
             raise ValueError("Use the protected private peers.")
+
+
+def _r2_evidence_config(
+    configuration: OperatorDeployment, binding: IdentityBinding
+) -> HostedR2EvidenceConfig | None:
+    if configuration.evidence_storage_provider != "r2":
+        return None
+    return HostedR2EvidenceConfig(
+        enabled=True,
+        deployment_id=binding.deployment_id,
+        operator_id=binding.scope.operator_id,
+        workspace_id=binding.scope.workspace_id,
+        recovery_db_path=configuration.recovery_database,
+        kms_key_ref=configuration.evidence_kms_key_ref,
+        owner_container_instance_id=(
+            configuration.container_instance_id or f"op-{binding.scope.operator_id}"
+        ),
+        blob_proxy_socket=configuration.blob_proxy_socket,
+        expected_proxy_uid=configuration.blob_proxy_uid,
+        scratch_dir=configuration.scratch_directory or configuration.access_database.parent,
+        export_spool_dir=configuration.export_spool_directory,
+        export_spool_budget_bytes=configuration.export_spool_budget_bytes,
+    )
 
 
 class TrustedSourceHTTP:
@@ -330,6 +366,9 @@ def candidate(configuration):
             if configuration.scratch_directory is not None
             else (Path("/scratch") if Path("/scratch").is_dir() else control)
         )
+        upload_scratch_pool = UploadScratchPool(
+            scratch_free_reader=lambda: _raw_free_bytes(scratch)
+        )
         recovery_engine, recovery_service, startup_recovery_mode, live_business_engine_holder = (
             _prepare_recovery(
                 _RecoveryStartup(
@@ -340,6 +379,7 @@ def candidate(configuration):
                     engine=engine,
                     scratch=scratch,
                     signer=signer,
+                    upload_scratch_pool=upload_scratch_pool,
                     workspace=workspace,
                 )
             )
@@ -464,9 +504,12 @@ def candidate(configuration):
                                     maintenance_active=lambda: _is_maintenance_active(
                                         engine, configuration.maintenance_notice_path, clock
                                     ),
+                                    upload_scratch_pool=upload_scratch_pool,
                                 ),
                                 writer_lock=HostedWriterLock(configuration.writer_lock),
                                 usage_reader=usage_store.read_usage,
+                                r2_evidence_config=_r2_evidence_config(configuration, binding),
+                                upload_scratch_pool=upload_scratch_pool,
                                 protection_reader=(
                                     recovery_service.protection_section
                                     if recovery_service is not None
@@ -586,6 +629,54 @@ def _live_binding(binding, engine):
     return current_binding
 
 
+def _raw_free_bytes(path: Path) -> int:
+    stat = os.statvfs(path)
+    return int(stat.f_bavail * stat.f_frsize)
+
+
+def _read_restore_headroom(
+    scratch: Path, workspace: Path, upload_scratch_pool: UploadScratchPool | None = None
+) -> tuple[int, int]:
+    raw_scratch_free = _raw_free_bytes(scratch)
+    scratch_recovery_free = (
+        upload_scratch_pool.available_recovery_bytes(raw_scratch_free)
+        if upload_scratch_pool is not None
+        else raw_scratch_free
+    )
+    return (
+        scratch_recovery_free,
+        _raw_free_bytes(workspace),
+    )
+
+
+def _r2_recovery_dependencies(context: _RecoveryStartup) -> dict[str, object]:
+    cfg = context.configuration
+    if cfg.evidence_storage_provider != "r2":
+        return {"evidence_storage_provider": "local"}
+    blob_proxy = None
+    key_store = None
+    if cfg.blob_proxy_socket is not None and cfg.blob_proxy_uid is not None:
+        blob_proxy = UnixBlobProxyClient(
+            cfg.blob_proxy_socket, expected_proxy_uid=cfg.blob_proxy_uid
+        )
+        if cfg.recovery_database is not None and cfg.evidence_kms_key_ref:
+            key_store = EvidenceKeyStore(
+                cfg.recovery_database,
+                kms_proxy=blob_proxy,
+                kms_key_ref=cfg.evidence_kms_key_ref,
+            )
+    return {
+        "evidence_storage_provider": "r2",
+        "evidence_refs_path": cfg.access_database.parent / EVIDENCE_REFS_FILENAME,
+        "blob_proxy": blob_proxy,
+        "evidence_key_store": key_store,
+        "upload_scratch_pool": context.upload_scratch_pool,
+        "restore_headroom_reader": lambda: _read_restore_headroom(
+            context.scratch, context.workspace, context.upload_scratch_pool
+        ),
+    }
+
+
 def _prepare_recovery(context: _RecoveryStartup):
 
     recovery_engine = None
@@ -655,6 +746,7 @@ def _prepare_recovery(context: _RecoveryStartup):
                 summary_publisher=summary_publisher,
                 source_lifecycle=recovery_lifecycle,
                 close_business_connections=_close_business_connections,
+                **_r2_recovery_dependencies(context),
             )
             try:
                 recovery_service.reconcile_startup()

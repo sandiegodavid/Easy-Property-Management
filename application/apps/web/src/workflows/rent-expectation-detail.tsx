@@ -325,7 +325,9 @@ function RentPaymentRows({ entries }: { entries: Record<string, unknown>[] }) {
               <span>Credit applied {formatDate(scalar(entry.appliedOn))}</span>
             )}
             <strong>{formatUsd(cents(scalar(entry.amountMinor)))}</strong>
-            {!!entry.paymentMethodKind && <span>{label(scalar(entry.paymentMethodKind))}</span>}
+            {!!entry.paymentMethodKind && (
+              <span>{label(scalar(entry.paymentMethodKind).replaceAll("_", " "))}</span>
+            )}
             {entry.receiptLifecycleStatus === "voided" && (
               <span className="record-pill">
                 {entry.reversalKind === "nsf_returned"

@@ -23,6 +23,7 @@ import {
   type IssuedInvitationResponse,
   type OperationOutcome,
   type OperatorSummary,
+  type StorageBudgetResponse,
 } from "./admin-api";
 
 type ViewState =
@@ -104,6 +105,7 @@ export function AdminWorkspace({
   }
   const [bootstrap, setBootstrap] = useState<AdminBootstrapResponse | null>(null);
   const [bootstrapError, setBootstrapError] = useState("");
+  const [storageBudget, setStorageBudget] = useState<StorageBudgetResponse | null>(null);
   const [listData, setListData] = useState<AdminListResponse | null>(null);
   const [listError, setListError] = useState("");
   const [loadingList, setLoadingList] = useState(false);
@@ -178,10 +180,25 @@ export function AdminWorkspace({
     }
   }, [onEnvironmentChange]);
 
+  const budgetSeqRef = useRef(0);
+
+  const loadStorageBudget = useCallback(() => {
+    const seq = ++budgetSeqRef.current;
+    return adminFetch<StorageBudgetResponse>("/api/admin/storage-budget").then(
+      (data) => {
+        if (seq === budgetSeqRef.current) setStorageBudget(data);
+      },
+      () => {
+        if (seq === budgetSeqRef.current) setStorageBudget(null);
+      },
+    );
+  }, []);
+
   const loadList = useCallback(
     async (pageCursor: string | null) => {
       setLoadingList(true);
       setListError("");
+      void loadStorageBudget();
       try {
         const params = new URLSearchParams({
           limit: "20",
@@ -198,30 +215,43 @@ export function AdminWorkspace({
         setLoadingList(false);
       }
     },
-    [accessFilter, search, setupFilter],
+    [accessFilter, loadStorageBudget, search, setupFilter],
   );
 
-  const loadDetail = useCallback(async (operatorId: string) => {
-    const owner = currentView.current;
-    if (owner.kind !== "detail" || owner.operatorId !== operatorId) return;
-    setDetailBusy(true);
-    setDetailError("");
-    try {
-      const data = await adminFetch<AdminDetailResponse>(`/api/admin/operators/${operatorId}`);
-      if (data.operator.operator_id !== operatorId) throw new Error("Unexpected operator");
-      if (owner === currentView.current) setDetail(data);
-    } catch (error) {
-      if (owner === currentView.current)
-        setDetailError(
-          error instanceof Error ? error.message : "Operator details are unavailable.",
-        );
-    } finally {
-      if (owner === currentView.current) setDetailBusy(false);
-    }
-  }, []);
+  const loadDetail = useCallback(
+    async (operatorId: string) => {
+      const owner = currentView.current;
+      if (owner.kind !== "detail" || owner.operatorId !== operatorId) return;
+      setDetailBusy(true);
+      setDetailError("");
+      void loadStorageBudget();
+      try {
+        const data = await adminFetch<AdminDetailResponse>(`/api/admin/operators/${operatorId}`);
+        if (data.operator.operator_id !== operatorId) throw new Error("Unexpected operator");
+        if (owner === currentView.current) setDetail(data);
+      } catch (error) {
+        if (owner === currentView.current)
+          setDetailError(
+            error instanceof Error ? error.message : "Operator details are unavailable.",
+          );
+      } finally {
+        if (owner === currentView.current) setDetailBusy(false);
+      }
+    },
+    [loadStorageBudget],
+  );
 
   useEffect(() => {
     let active = true;
+    const seq = ++budgetSeqRef.current;
+    void adminFetch<StorageBudgetResponse>("/api/admin/storage-budget").then(
+      (data) => {
+        if (active && seq === budgetSeqRef.current) setStorageBudget(data);
+      },
+      () => {
+        if (active && seq === budgetSeqRef.current) setStorageBudget(null);
+      },
+    );
     void adminFetch<AdminBootstrapResponse>("/api/admin/bootstrap").then(
       (data) => {
         if (!active) return;
@@ -251,6 +281,15 @@ export function AdminWorkspace({
   useEffect(() => {
     let active = true;
     if (view.kind === "list") {
+      const seq = ++budgetSeqRef.current;
+      void adminFetch<StorageBudgetResponse>("/api/admin/storage-budget").then(
+        (data) => {
+          if (active && seq === budgetSeqRef.current) setStorageBudget(data);
+        },
+        () => {
+          if (active && seq === budgetSeqRef.current) setStorageBudget(null);
+        },
+      );
       const params = new URLSearchParams({
         limit: "20",
         setup_state: setupFilter,
@@ -274,6 +313,15 @@ export function AdminWorkspace({
         },
       );
     } else if (view.kind === "detail") {
+      const seq = ++budgetSeqRef.current;
+      void adminFetch<StorageBudgetResponse>("/api/admin/storage-budget").then(
+        (data) => {
+          if (active && seq === budgetSeqRef.current) setStorageBudget(data);
+        },
+        () => {
+          if (active && seq === budgetSeqRef.current) setStorageBudget(null);
+        },
+      );
       void adminFetch<AdminDetailResponse>(`/api/admin/operators/${view.operatorId}`).then(
         (data) => {
           if (!active) return;
@@ -577,7 +625,7 @@ export function AdminWorkspace({
         <ProvisioningStatus status={bootstrap?.provisioning} />
         <div className="summary-strip" aria-label="Plan and capacity summary">
           <p>
-            <strong>Plan:</strong> Free pilot (50.00 MB logical storage allowance)
+            <strong>Plan:</strong> Free pilot (unmetered fair-use evidence storage)
           </p>
           <p>
             <strong>Host capacity:</strong>{" "}
@@ -773,13 +821,35 @@ export function AdminWorkspace({
             </article>
 
             <article className="card">
-              <h3>Free pilot usage</h3>
+              <h3>Internal storage &amp; protection</h3>
               <p>
-                <strong>Usage:</strong>{" "}
-                {op.usage.data
-                  ? `${formatMegabytes(op.usage.data.used_bytes)} / ${formatMegabytes(op.usage.data.usable_bytes)} (${formatTimestamp(op.usage.freshness?.as_of)})`
+                <strong>SQLite usage:</strong>{" "}
+                {op.usage.data && typeof op.usage.data.sqlite_bytes === "number"
+                  ? `${formatMegabytes(op.usage.data.sqlite_bytes)} (${formatTimestamp(op.usage.freshness?.as_of)})`
                   : "Unavailable"}
               </p>
+              <p>
+                <strong>R2 evidence (internal):</strong>{" "}
+                {op.usage.data && typeof op.usage.data.r2_dedup_bytes === "number"
+                  ? `${formatMegabytes(op.usage.data.r2_dedup_bytes)}${
+                      typeof op.usage.data.r2_object_count === "number"
+                        ? ` (${op.usage.data.r2_object_count} objects)`
+                        : ""
+                    }`
+                  : "Unavailable"}
+              </p>
+              {(() => {
+                const opAlerts = (storageBudget?.activeAlerts ?? []).filter(
+                  (a) => a.scope === op.operator_id,
+                );
+                if (!opAlerts.length) return null;
+                return (
+                  <p role="status" data-testid="admin-operator-fair-use-alerts">
+                    <strong>Fair-use alerts:</strong>{" "}
+                    {opAlerts.map((a) => `${a.kind} (${a.severity})`).join(", ")}
+                  </p>
+                );
+              })()}
               <p>
                 <strong>Backup protection:</strong>{" "}
                 {(() => {
@@ -1259,6 +1329,30 @@ export function AdminWorkspace({
         <p>
           <strong>Maintenance policy:</strong> Shared Pilot 0 announced window (Free pilot)
         </p>
+        <div data-testid="admin-storage-budget-summary">
+          <p>
+            <strong>Cloud storage &amp; budget (internal):</strong>{" "}
+            {storageBudget?.available && storageBudget.badge ? (
+              <>
+                <code>{storageBudget.badge}</code>
+                {storageBudget.combinedTotalUsd && storageBudget.envelopeUsd
+                  ? ` · $${storageBudget.combinedTotalUsd} / $${storageBudget.envelopeUsd} (${storageBudget.envelope ?? "envelope"})`
+                  : ""}
+              </>
+            ) : (
+              "Unavailable"
+            )}
+          </p>
+          {storageBudget?.activeAlerts && storageBudget.activeAlerts.length > 0 && (
+            <ul aria-label="Active storage and budget alerts">
+              {storageBudget.activeAlerts.map((alert) => (
+                <li key={`${alert.scope}:${alert.kind}`}>
+                  <strong>{alert.kind}</strong> ({alert.severity}): {alert.summary}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </section>
 
       <search className="filters" aria-label="Filter operators">
@@ -1331,7 +1425,7 @@ export function AdminWorkspace({
                 <th>Operator</th>
                 <th>Setup</th>
                 <th>Source access</th>
-                <th>Free usage</th>
+                <th>Internal storage</th>
                 <th>Protection</th>
                 <th>Action</th>
               </tr>
@@ -1363,9 +1457,35 @@ export function AdminWorkspace({
                       : "Unavailable"}
                   </td>
                   <td>
-                    {item.usage.data
-                      ? `${formatMegabytes(item.usage.data.used_bytes)} / 50.00 MB`
-                      : "Unavailable"}
+                    {item.usage.data ? (
+                      <>
+                        <span>
+                          SQLite{" "}
+                          {typeof item.usage.data.sqlite_bytes === "number"
+                            ? formatMegabytes(item.usage.data.sqlite_bytes)
+                            : "Unavailable"}
+                        </span>
+                        <div className="muted">
+                          R2{" "}
+                          {typeof item.usage.data.r2_dedup_bytes === "number"
+                            ? `${formatMegabytes(item.usage.data.r2_dedup_bytes)}${
+                                typeof item.usage.data.r2_object_count === "number"
+                                  ? ` · ${item.usage.data.r2_object_count} obj`
+                                  : ""
+                              }`
+                            : "Unavailable"}
+                        </div>
+                        {(storageBudget?.activeAlerts ?? [])
+                          .filter((a) => a.scope === item.operator_id)
+                          .map((a) => (
+                            <div key={a.kind} className="muted">
+                              Alert: {a.kind}
+                            </div>
+                          ))}
+                      </>
+                    ) : (
+                      "Unavailable"
+                    )}
                   </td>
                   <td>
                     {(() => {

@@ -41,8 +41,18 @@ export default defineConfig([
       "scripts/**/*.{js,mjs,cjs,ts,mts,cts}",
       "apps/web/*.{js,mjs,cjs,ts,mts,cts}",
       "packages/*/*.{js,mjs,cjs,ts,mts,cts}",
+      "deploy/hosted-mvp/cloudflare/evidence-worker/test/**/*.{js,mjs}",
     ],
     languageOptions: { globals: globals.node },
+  },
+  {
+    files: ["deploy/hosted-mvp/cloudflare/evidence-worker/src/**/*.{js,mjs}"],
+    languageOptions: {
+      globals: {
+        ...globals.serviceworker,
+        FixedLengthStream: "readonly",
+      },
+    },
   },
   prettier,
 ]);

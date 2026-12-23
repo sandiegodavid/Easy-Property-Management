@@ -305,6 +305,9 @@ test("Admin-lite shows protection status, repair runtime confirmation + status l
   await page.route("**/api/admin/session", (route) =>
     route.fulfill({ json: { expiresAt: Date.now() + 3_600_000, csrfToken: "admin-csrf" } }),
   );
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false } }),
+  );
   await page.route("**/api/admin/bootstrap", (route) =>
     route.fulfill({
       json: {

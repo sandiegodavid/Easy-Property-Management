@@ -2,6 +2,8 @@
 
 ## Status and purpose
 
+> **Hosted-first update (2026-12-11):** Under the hosted-first decision (see [agent triage addendum](agent-triage-design.md#15-hosted-first-addendum-2026-12-11)), a local STDIO/loopback MCP server is a development/showcase exercise only; hosted customers gain no benefit from it. Product MCP, if requested by operators, will be a remote Streamable HTTP gateway with per-operator/workspace OAuth, separate read and propose grants, control-plane routing with no direct DB access, and full audit logging.
+
 Proposed transport design, revised October 20, 2026. The stable backlog ID now owns **one qualified local MCP adapter**, not the whole assistant integration. [ASST-001](ASST-001_DESIGN.md) owns assistant-neutral connections, grants, bounded work requests, proposal admission, receipts, pause/revoke, audit and recovery. [AI-DRAFT-001](AI-DRAFT-001_DESIGN.md) owns the first task action. [ASST-INTAKE-001](ASST-INTAKE-001_DESIGN.md) later qualifies scheduled source discovery and retained-evidence issue proposals. A model API is not an MCP client, and a ChatGPT product connection is not an OpenAI model API key. No named client is assumed compatible without a real test.
 
 MCP is one protocol choice. The [managed file adapter](ASST-FILE-001_DESIGN.md) is independent and must call the same ASST-001 application boundary; it does not become an MCP tool or require this backlog. Neither transport is a direct domain-write path. Manual EPM use and EPM-invoked model drafting work without MCP.

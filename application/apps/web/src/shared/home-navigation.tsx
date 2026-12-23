@@ -137,6 +137,10 @@ function safePath(value: unknown): string | undefined {
 }
 function pageIdentity(href: string) {
   const url = new URL(href, window.location.origin);
+  const issueMatch = /^\/maintenance\/issues\/([^/]+)$/.exec(url.pathname);
+  if (issueMatch) return `/maintenance||||issue|${issueMatch[1]}|||`;
+  const taskMatch = /^\/tasks\/([^/]+)$/.exec(url.pathname);
+  if (taskMatch) return `/tasks||||task|${taskMatch[1]}|||`;
   const context = /^\/(properties|owners|providers|leases)\/[^/]+/.exec(url.pathname)?.[0];
   return (
     (context ?? url.pathname) +
@@ -160,6 +164,8 @@ function parentLabel(href: string) {
     return (
       workflows.find((item) => item.formKey === url.searchParams.get("workflow"))?.title ?? "form"
     );
+  if (/^\/maintenance\/issues\/[^/]+$/.test(path)) return "maintenance issue";
+  if (/^\/tasks\/[^/]+$/.test(path)) return "task";
   if (/^\/properties\//.test(path)) return "property";
   if (/^\/owners\//.test(path)) return "owner";
   if (/^\/providers\/[^/]+\/details$/.test(path)) return "provider";
@@ -337,6 +343,12 @@ export function ParentBackLink({ to, children }: { to: string; children?: ReactN
       ? explicit
       : fallback);
   const home = useReturn();
+  if (
+    home &&
+    isHomeReturnVisible(location.pathname) &&
+    pageIdentity(href) === pageIdentity(home.href)
+  )
+    return null;
   return (
     <Link
       className="parent-back-link"
@@ -552,10 +564,14 @@ export function HomeBackLink({
   );
 }
 
+function isHomeReturnVisible(pathname: string) {
+  return !/^\/(home|coverage)(\/|$)/.test(pathname);
+}
+
 export function HomeReturn() {
   const back = useReturn(),
     location = useLocation();
-  if (!back || /^\/(home|coverage)(\/|$)/.test(location.pathname)) return null;
+  if (!back || !isHomeReturnVisible(location.pathname)) return null;
   const collection = collections.find((key) => back.href.startsWith(`/home/collections/${key}`));
   const title = collection
     ? collectionTitles[collection]

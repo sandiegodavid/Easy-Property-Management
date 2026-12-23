@@ -151,7 +151,9 @@ docker run --rm --platform linux/amd64 --read-only \
   --output /out/linux-amd64 --architecture amd64
 ```
 
-### 3.2 Package & Build Production Admin, Operator & Host Agent Artifacts
+### 3.2 Package & Build Production Admin, Operator & Host Agent Artifacts (Linux Build Host)
+
+> **Mac Docker Desktop vs. Linux build host:** The commands below run on the Linux build/release host (where `/opt/epm/python/bin/python3` is installed and the §3.1 lockfile + wheelhouse are staged under `/opt/epm/agent-bundle/`). For local macOS candidate builds and `desktop.py` probing, use [local-dev-and-qualification.md §2.2](local-dev-and-qualification.md#22-candidate-oci-image-probe-desktoppy--unavailable-page-lab).
 
 1. Build frontend bundles locally (`cd application && npm run build && npm run build:admin && npm run build:central`). If transferring from macOS, archive with `COPYFILE_DISABLE=1 tar --no-xattrs --exclude='._*'`.
 2. Prime `uv`'s offline wheel-builder cache once on the build host (`setuptools==84.0.0`):
