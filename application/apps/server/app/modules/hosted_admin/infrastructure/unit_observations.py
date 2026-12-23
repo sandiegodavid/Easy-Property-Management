@@ -160,6 +160,18 @@ def _unit_values(old, epoch, reading, report):
     )
 
 
+def _replacement_status(row, epoch):
+    # Scheduled failures mark only units stale, leaving access freshness intact.
+    if (
+        row
+        and row["access_epoch"] == epoch
+        and row["freshness_state"] == "known"
+        and row["unit_state"] != "stale"
+    ):
+        return "superseded"
+    return "unavailable"
+
+
 def save_observation(connection, *, scope, access_epoch, reading, window):
     prior_revision, now = window
     target = connection.execute(
@@ -187,7 +199,7 @@ def save_observation(connection, *, scope, access_epoch, reading, window):
         return "conflict"
     if reading is None:
         if (old["revision"] if old else None) != prior_revision:
-            return "superseded"
+            return _replacement_status(old, access_epoch)
     elif not _ordered(old, reading, report, access_epoch):
         return "superseded"
     params = dict(

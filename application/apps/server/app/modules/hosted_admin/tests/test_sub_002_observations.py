@@ -287,7 +287,7 @@ def test_fixed_tick_failure_preserves_concurrent_success(context, existing, sche
     if scheduled:
         c.worker.run_once()
     else:
-        manual(c)
+        assert manual(c).state == OperationState.SUCCEEDED
     assert page(c).unit_totals.active_units == 4
     with c.engine.connect() as db:
         assert db.execute(
@@ -391,3 +391,32 @@ def test_manual_duplicate_and_conflicting_count(context):
     assert result.state == OperationState.NEEDS_ATTENTION
     assert result.error_code == "source_conflict"
     assert page(c).unit_totals.active_units == 3
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_overlapping_failures_never_claim_success(context, scheduled):
+    c = context
+    if scheduled:
+        save(c, reading(c, 4))
+
+    def fail_after_competitor(*args):
+        c.source.side_effect = OSError()
+        if scheduled:
+            c.worker.run_once()
+        else:
+            inner = manual(c)
+            assert inner.state == OperationState.NEEDS_ATTENTION
+            assert inner.error_code == "source_unreachable"
+        raise OSError()
+
+    c.source.side_effect = fail_after_competitor
+    outer = manual(c)
+    assert outer.state == OperationState.NEEDS_ATTENTION
+    assert outer.error_code == "source_unreachable"
+    with c.engine.connect() as db:
+        row = db.execute(
+            text(
+                "SELECT revision, freshness_state, unit_state, active_units FROM operator_source_observations"
+            )
+        ).one()
+    assert row == ((2, "known", "stale", 4) if scheduled else (1, "unavailable", None, None))
