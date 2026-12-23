@@ -5,21 +5,27 @@ export function MoneyMoreFilters({
   fields,
   children,
   onOpen,
+  open: controlledOpen,
+  onOpenChange,
 }: {
   fields: readonly string[];
   children: ReactNode;
   onOpen?: () => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [params] = useSearchParams();
   const activeCount = fields.filter((key) => params.get(key)).length;
-  const [open, setOpen] = useState(activeCount > 0);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(activeCount > 0);
+  const open = controlledOpen ?? uncontrolledOpen;
   return (
     <details
       className="money-more-filters"
       open={open}
       onToggle={(event) => {
         const nextOpen = event.currentTarget.open;
-        setOpen(nextOpen);
+        if (controlledOpen === undefined) setUncontrolledOpen(nextOpen);
+        onOpenChange?.(nextOpen);
         if (nextOpen) onOpen?.();
       }}
     >

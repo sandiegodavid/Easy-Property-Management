@@ -119,7 +119,8 @@ export function OutstandingBalances({ propertyId }: { propertyId?: string }) {
                             )
                       }
                     >
-                      {formatUsd(balance.amount)} · {balance.count} records
+                      {formatUsd(balance.amount)} · {balance.count}{" "}
+                      {balance.count === 1 ? "record" : "records"}
                       <span className="ui-sr-only"> for {title.toLowerCase()}</span>
                     </Link>
                   </dd>
@@ -140,7 +141,7 @@ export function OutstandingBalances({ propertyId }: { propertyId?: string }) {
               property: row.propertyName,
               unit: row.rentalName,
               leaseId: row.leaseId,
-              timing: `Due ${formatDate(row.dueOn)}${row.daysOverdue ? ` · ${row.daysOverdue} days overdue` : ""}`,
+              timing: `Due ${formatDate(row.dueOn)}${row.daysOverdue ? ` · ${row.daysOverdue} ${row.daysOverdue === 1 ? "day" : "days"} overdue` : ""}`,
               amount: row.outstandingAmountMinor,
               url: moneyRecordUrl("expectation", row.id),
             })),

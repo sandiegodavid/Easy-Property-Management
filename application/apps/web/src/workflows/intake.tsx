@@ -151,8 +151,7 @@ function SourceDirectory() {
     params.get("technicalStatus") ||
     extraFilterCount > 0,
   );
-  const formatOption = (value: string) =>
-    value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
+  const formatOption = (value: string) => label(value.replaceAll("_", " "));
 
   return (
     <>
@@ -280,7 +279,13 @@ function SourceDirectory() {
                         {item.attachmentCount === 1 ? "attachment" : "attachments"}
                       </span>
                     )}
-                    {item.provenance?.originSystem && <span>{item.provenance.originSystem}</span>}
+                    {item.provenance?.originSystem && (
+                      <span>
+                        {item.provenance.originSystem === "local_operator"
+                          ? "You"
+                          : item.provenance.originSystem}
+                      </span>
+                    )}
                   </div>
                   <p className="maintenance-issue-reported">
                     Occurred {formatHomeTime(item.occurredAtUtc)}

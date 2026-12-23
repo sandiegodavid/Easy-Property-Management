@@ -304,13 +304,15 @@ function useOpsRecoveryCommand(
   });
 
   const unresolvedAttempt =
-    (recoveryQuery.data ?? []).find(
-      (item) =>
-        item.sourceKind === "lease" &&
-        item.sourceId === leaseId &&
-        item.formKey === formKey &&
-        item.status === "outcome_unknown",
-    ) ?? null;
+    status === "submitting"
+      ? null
+      : ((recoveryQuery.data ?? []).find(
+          (item) =>
+            item.sourceKind === "lease" &&
+            item.sourceId === leaseId &&
+            item.formKey === formKey &&
+            item.status === "outcome_unknown",
+        ) ?? null);
 
   const isOutcomeUnknown = status === "outcome_unknown" || unresolvedAttempt !== null;
   const recoveryCheckFailed = Boolean(recoveryQuery.error);
@@ -406,9 +408,6 @@ function useOpsRecoveryCommand(
         revision: prepared.revision,
         attemptKey: dispatchedKey,
       };
-      void queryClient.invalidateQueries({
-        queryKey: scope.key("lease-late-fee-recovery", leaseId),
-      });
 
       try {
         const dispatchHeaders = leaseToken
@@ -476,6 +475,10 @@ function useOpsRecoveryCommand(
           // Finance already committed; OPS record will reconcile cleanly if checked later.
         }
         activeAttemptRef.current = null;
+        queryClient.setQueryData<components["schemas"]["RecoveryMetadata"][]>(
+          scope.key("lease-late-fee-recovery", leaseId),
+          (previous) => previous?.filter((item) => item.id !== prepared.id),
+        );
         void queryClient.invalidateQueries({
           queryKey: scope.key("lease-late-fee-recovery", leaseId),
         });
@@ -2083,13 +2086,17 @@ function VoidPolicyControl({
     }
   }
   return (
-    <form aria-label="Void late-fee policy" onSubmit={(e) => void handleVoid(e)}>
+    <form
+      className="late-fee-action-form"
+      aria-label="Void late-fee policy"
+      onSubmit={(e) => void handleVoid(e)}
+    >
       <p>
         Use this to correct a policy entered by mistake. You can void it only when no active
         late-fee assessments reference it.
       </p>
       {recovery.errorMessage && <p role="alert">{recovery.errorMessage}</p>}
-      <label>
+      <label className="late-fee-action-wide">
         Void reason (required)
         <input
           type="text"
@@ -2099,7 +2106,7 @@ function VoidPolicyControl({
           onChange={(e) => setReason(e.target.value)}
         />
       </label>
-      <label>
+      <label className="late-fee-action-check">
         <input
           type="checkbox"
           checked={confirmed}
@@ -3636,7 +3643,11 @@ export function LateFeeReceiptActions({
         </button>
       )}
       {mode === "void" && (
-        <form onSubmit={(e) => void submitVoid(e)} aria-label="Void late-fee payment">
+        <form
+          className="late-fee-action-form"
+          onSubmit={(e) => void submitVoid(e)}
+          aria-label="Void late-fee payment"
+        >
           <h4>Void late-fee payment</h4>
           {pairedRentActive && (
             <p>
@@ -3645,7 +3656,7 @@ export function LateFeeReceiptActions({
             </p>
           )}
           {voidRecovery.errorMessage && <p role="alert">{voidRecovery.errorMessage}</p>}
-          <label>
+          <label className="late-fee-action-wide">
             Void reason (required)
             <input
               type="text"
@@ -3655,7 +3666,7 @@ export function LateFeeReceiptActions({
               onChange={(e) => setReason(e.target.value)}
             />
           </label>
-          <label>
+          <label className="late-fee-action-check">
             <input
               type="checkbox"
               checked={confirmed}
@@ -3935,11 +3946,7 @@ export function MoneyLateFeesQueue() {
 
   return (
     <section aria-label="Late fees queue" className="money-directory">
-      {leaseId && (
-        <Link className="parent-back-link" to={`/leases/${leaseId}`}>
-          ← Back to lease
-        </Link>
-      )}
+      {leaseId && <ParentBackLink to={`/leases/${leaseId}`}>← Back to lease</ParentBackLink>}
       <h3>Assessed late fees</h3>
       {managedHostedMode() && <NightlyLateFeeStatus />}
       {ownerScope && (
@@ -4339,11 +4346,11 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
         <form
           onSubmit={(e) => void submitCreate(e)}
           aria-label="Waive late fees at lease level"
-          className="child-record-card"
+          className="child-record-card late-fee-action-form"
         >
           <h5>Waive late fees for this lease</h5>
           {createRecovery.errorMessage && <p role="alert">{createRecovery.errorMessage}</p>}
-          <label>
+          <label className="late-fee-action-wide">
             Reason (required)
             <input
               type="text"
@@ -4353,7 +4360,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
               onChange={(e) => setReason(e.target.value)}
             />
           </label>
-          <label>
+          <label className="late-fee-action-check">
             <input
               type="checkbox"
               checked={waiveOpen}
@@ -4362,7 +4369,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
             Also waive all currently unpaid late fees on this lease (fails if any open fee has a
             processing payment reservation)
           </label>
-          <label>
+          <label className="late-fee-action-check">
             <input
               type="checkbox"
               checked={confirmed}
@@ -4392,7 +4399,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
         <form
           onSubmit={(e) => void submitRevoke(e)}
           aria-label="Resume automatic late-fee assessment"
-          className="child-record-card"
+          className="child-record-card late-fee-action-form"
         >
           <h5>Resume automatic late-fee assessment</h5>
           <p className="record-detail-note">
@@ -4400,7 +4407,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
             the waived interval remains permanently excluded.
           </p>
           {revokeRecovery.errorMessage && <p role="alert">{revokeRecovery.errorMessage}</p>}
-          <label>
+          <label className="late-fee-action-wide">
             Reason (required)
             <input
               type="text"
@@ -4410,7 +4417,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
               onChange={(e) => setReason(e.target.value)}
             />
           </label>
-          <label>
+          <label className="late-fee-action-check">
             <input
               type="checkbox"
               checked={confirmed}

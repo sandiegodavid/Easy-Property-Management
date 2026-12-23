@@ -3,7 +3,7 @@
 **Target:** `https://demo-a.epmdemo.xyz/` (Live Hosted Pilot 0 Operator Workspace)  
 **Plan:** [Comprehensive UI Interaction Test Plan](interaction-test-plan.md)  
 **Scope:** Operator UI only — all live-compatible tests executed against `https://demo-a.epmdemo.xyz/`. `[Local]`, `[Admin Hosted]` (`S-07`), and `EPM_LOCAL_TEST_CONTROLS` fault-injection / container-restart / destructive-restore checks are explicitly marked `Skipped` with rationale.  
-**Remediation Plan:** *(To be linked upon completion of run)*
+**Remediation Plan:** [UI Interaction Test Remediation Plan (2026-12-22)](../active/INTERACTION_TEST_REMEDIATION_2026-12-22.md)
 
 ---
 
@@ -39,9 +39,9 @@
 | G-05 | Responsive Narrow Nav & Sidebar Layout | All | Pass | `375x812` `details.narrow-nav` auto-close + 0 overflow; `768`/`1024`/`1280` vertical sidebar + 0 overflow |
 | G-06 | Invalid Route & Capability Fallbacks | All | Pass | `/nonexistent-route`, `/properties/not-a-uuid/overview`, `/coverage/owner/not-a-uuid/maintenance`, and `/coverage/owner/<valid-owner-uuid>/maintenance` all return `404` with `Page unavailable · Stedana` and working `Return Home` |
 | G-07 | Workspace Gate & Refetch Preservation | All | Skipped | Fault-injection (`workspace_missing`/`busy`/`invalid`/`migration_required`/`503`) requires `EPM_LOCAL_TEST_CONTROLS=1` (not available on live Pilot 0) |
-| G-08 | Generic Command Stale Revision & `outcome_unknown` | All | Pending | Stale revision (`409`) to be exercised live via two-tab test (`P2-CF-01`); `outcome_unknown` (`drop_after_commit`) requires local fault controls |
+| G-08 | Generic Command Stale Revision & `outcome_unknown` | All | Pass (partial live) | Two-tab stale revision conflict verified live on `finance.expense.patch` (`P2-CF-01`: `409` → `Refresh latest record` → `Current source information` → `Keep my edits with this reviewed revision`); `outcome_unknown` (`drop_after_commit`) Skipped (requires `EPM_LOCAL_TEST_CONTROLS=1`); **Defect `G-08-D1`:** `Discard` on committed `Submission needs checking` card auto-navigates away from `/settings/recovery` |
 | G-09 | Managed Hosted Session & Security Panel | `[Managed Hosted]` | Pass (non-destructive) | `header.hosted-session-banner`, `Security` toggle, `GET /api/hosted/sessions` (`200`), expiration, 2 active `Chrome` devices + per-device `Sign out device`, and `Cancel` on both `Sign out this device` / `Sign out all devices` dialogs verified; destructive sign-out skipped to preserve live session |
-| G-10 | Hosted Maintenance Banner, Runtime Epoch & Edit Lock | `[Hosted]` | Pending | Multi-tab edit lock to be tested live (`P2-CF-01`); maintenance banners & runtime epoch faults require local fault controls |
+| G-10 | Hosted Maintenance Banner, Runtime Epoch & Edit Lock | `[Hosted]` | Skipped (maintenance/epoch) | Maintenance banners & runtime epoch faults require `EPM_LOCAL_TEST_CONTROLS=1` (not available on live Pilot 0); multi-tab stale revision covered under `P2-CF-01` |
 | G-11 | Read-Only Workspace & Preferences Unavailable Banners | `[Hosted]` | Skipped | Requires `EPM_LOCAL_TEST_CONTROLS=1` / read-only host mode (not available on live Pilot 0) |
 | S-01 | Appearance, Home Refresh & 409 Conflict | All | Pass (partial live) | Theme auto-save, `Automatic refresh` (`Every 10 minutes` → reload → `Every 5 minutes (default)`), `/settings/appearance` & `/settings/navigation` routes pass; `409` conflict deferred to `P2-CF-01`, `drop_after_commit` skipped on live Pilot 0 |
 | S-02 | Navigation Order, Visibility & Restore Defaults | All | Pass | Uncheck `Providers`, reorder `Tenants` down, `Save preferences` → `More` reveals `Providers`; `Restore defaults` resets refresh (`5`) + all 7 destinations cleanly |
@@ -90,8 +90,27 @@
 | M-02 | Rent Expectation, Receipts, Adjustments & NSF Return | All | Partial | Partial/multi-period receipts (`Allocate remaining…`), unallocated validation, `timeliness_review` `409` guard, NSF adjustment + void, receipt void + replacement, NSF return, and expectation void pass; **Defects `M-02-D1` (raw `Bank_transfer`, `"Nsf fee"`, `"Status recorded"`, `"Status returned ( n s f)"`) and `M-02-D2` (zero gap between `Add follow-up task` & `Log a conversation`)** |
 | M-03 | `Late fees` Tab — Policies, Assessments, Waivers & Combined Receipts | All | Partial | `useAutoLateFeeSync` (`200`), all 4 formula kinds / 3 bases, 6-step breakdown, `Void policy` guard, partial receipt + void, lease waiver + revoke, combined receipt (`USD 80.00`), Policy 2 void pass; **Defects `M-03-D1` (spurious `"unknown outcome"` flash after HTTP `201`), `M-03-D2` (wrong `record=receipt` link on `record=late_fee_receipt`), `M-03-D3` (duplicate `← Back to lease`), `M-03-D4` (inline reason input spacing)** |
 | M-04 | `Expenses` Tab, Duplicate Review, Refunds & Replacements | All | Partial | All filters, `leaseId` scope notice, empty validation, `openExpenseSetup` draft jump, duplicate review, category-change reason, PDF upload/archive, refunds + void-guard + replacement, Expense 2 void + replacement, `task.create` link pass; **Defects `M-04-D1` (`"Deposit refunded · USD 0.00"` mislabel on `Expense saved` screen) and `M-04-D2` (`"Loading propertys…"` typo on `task.create`)** |
+| M-05 | `Deposits` Tab, Account Creation, Receipts & NSF | All | Pass | `DepositQueue` filters, `DepositLeasePicker` auto-create account (`Lease C`), receipt void + replacement, extra receipt overage gate + inline `DepositReceiptNsfAction`, `DepositTimeline`, `Voided payment history (2)` pass; minor `"Returned ( n s f)"` copy & border overlap (`M-05-D1`) |
+| M-06 | Deposit Settlement Lifecycle, Interest Calculator, Notice/Dispute & Statement | All | Partial | Draft/patch, deductions/sources/evidence/archive, credits + `Simple interest calculator` (`Use`/`Clear`/override), approve (`Current source review`), partial/void/replacement/remainder refunds, delivery status, notice/dispute, complete, `DepositStatement`, void + replacement link pass; **Defect `M-06-D1` (HIGH: `"Back to settlement"` after `deposit_deduction.delete` links to deposit account UUID → 404 `"Settlement was not found."`), plus copy/label issues (`M-06-D2`)** |
+| M-07 | `Scheduled checks` Tab (`/money?tab=checks`) | All | Pass | Filters, Check 1 create (`Check date` guard) + deposit + return, Check 2 create + void (auto-cancels task `f9e15804`!) + replace (`Check 3` predecessor/successor links) pass; minor raw lowercase dropdown options & 7 blank payer `<option>`s (`M-07-D1`) |
+| M-08 | `Owner reports` Tab & Verify Modes | All | Partial | Filters, create/patch, evidence blocker, PDF attach, verify (`Create new receipt`), verified-evidence archive guard, reject, correction report, pending evidence archive pass; **Defect `M-08-D1` (HIGH UX gap: `owner_rent_report.create` & `.verify` expose raw cents/UUID/idempotency fields and `.verify` lacks page heading)** |
 | M-09 | `Expense categories` Tab (`/money?tab=categories`) | All | Pass | Create (`[UI-TEST] Testing Fees`), edit, archive, restore pass; minor premature `"Unsaved changes"` badge on opening `Edit expense category` |
+| M-10 | `Reports` Tab & Drill-Downs (`/money?tab=reporting`) | All | Partial | **Exact Home vs Reporting parity** (`USD 28,085.00`, `USD 14,033.00`, `USD 19,840.00`), presets, reversed-date validation, `propertyState`/`propertyId`, all 3 sub-views (`income`/`deposits`/`outstanding`) & drill-downs pass; **Defect `M-10-D1` (Medium: switching `Period` back to `This month to date` after reversed `Custom` keeps `throughOn=2026-12-01` and snaps to `Custom`)** |
 | M-11 | Deposit Carry-Over Restart Regression (`finance.deposit.carry_over_deposit` → reopen) | All | Pass (incidental post-502 check) | After the `19:16 UTC` `502`/recovery event, `Lease A` (`ec2f56a3`) and `Lease A-Renewal` (`53c1d7a4`) both loaded cleanly with matching `USD 1,000.00` transferred-out / transferred-in deposit balances (`0` console errors, `0` failed requests) |
+| MT-01 | `Issues` Filters, Sorting & Pagination (`/maintenance`) | All | Pass | 9 seeded open issues, all 4 status checkboxes checked by default, all filters & `More filters` & `Clear filters` pass (pagination N/A <25 rows) |
+| MT-02 | Report Issue, Status Transitions & Reporter Correction | All | Partial | `categoryDetail` conditional clear, reporter toggle, both routes (`/maintenance?record=issue&id=` & `/maintenance/issues/:id`), `Start work`/`Return to open`, combined patch+reporter correction, resolve/reopen/cancel pass; **Defects `MT-02-D1` (`← Back to Maintenance` links to issue itself!), `MT-02-D2` (empty `id=` during load), `MT-02-D3` (label overlaps input border)** |
+| MT-03 | Quotes, Provider Assignment, Official ID Gate & Avoided Override | All | Pass (partial live) | Quotes create/attach PDF/withdraw/decline/replace, assign non-preferred, reassign (auto-ends prior), end assignment, assign quote pass; Official ID gate & `avoid` override N/A (all 21 active providers have Official IDs and none are `avoid`) |
+| MT-04 | Appointments, Cost Context, Linked Expenses & Work Journal | All | Partial | Appointment schedule/reschedule/complete (Home sync), cost create/void/replace/variance, link/unlink Expense 1 (Finance stays active), work journal (`provider_report`/`work_completed`/correction/terminal `historicalEntryConfirmed`), issue PDF upload/archive, follow-up/conversation links pass; **Defect `MT-04-D1` (`Previous cost record` dropdown unfiltered by kind → `409`)** |
+| MT-05 | `Owner concerns` Directory & Lifecycle (`/maintenance?tab=concerns`) | All | Partial | All filters & date-order guard, create + duplicate override, patch/in_progress/open/follow_up, concern PDF upload/download/archive, link/unlink conversation, resolve (`open task` warning), dismiss + correction link pass; **Defect `MT-05-D1` (HIGH: reproduced `T-03-D1` autosave race in `assets/saved-item-c4d628e8.js:1` → `Uncaught Error: Workspace writes are unavailable.` + `409` loop)** |
+| P2-TK-01 | Tasks Directory, Quick Add, Timed Deadlines & DST (`/tasks`) | All | Partial | Filters, all-day task, DST-skipped time rejection (`2026-03-08T02:30`), timed task, lifecycle (`start`/`edit`/`complete`/`reopen`/`cancel`/`delete` guard) pass; **Defects `P2-TK-01-D1` (`← Back to Tasks` self-link!), `P2-TK-01-D2` (empty `Requested change` fieldset on `task.start`), `P2-TK-01-D3` (label spacing)** |
+| P2-TK-02 | Waiting Context & Home `Waiting` Sync | All | Pass | `task.waiting.set`, Home `Waiting` sync (`1 item`), `task.waiting.reschedule` (`Remove follow-up date` button, zero `422`), `task.waiting.clear` pass |
+| P2-TK-03 | Task Reminders (`#task-reminders`) & Delete Guard | All | Partial | `task.reminder.add`, timezone display, `Delete` guard while Scheduled/Acknowledged, filter, `acknowledge`, `dismiss`, `?reminder=<id>#task-reminders`, `Delete` unlock + delete pass; **Defects `P2-TK-03-D1` (label spacing) and `P2-TK-03-D2` (`target=<taskId>` vs `?reminder=<reminderId>` param ambiguity)** |
+| P2-TK-04 | Conversations Draft → Record → Correct (`/conversations`) | All | Pass | Filters, Draft 1 edit + discard, Draft 2 record + correct (`Superseded` / preserved recorded time / version chain), `Record owner concern` & `Add follow-up task` links pass; minor `"Sms"` casing & missing pre-correction `Record owner concern` link (`P2-TK-04-D1`) |
+| P2-TK-05 | Retained Sources (`/conversations?intake=true`) | All | Pass | Filters, `admit`, `import` PDF (`raw_source` SHA-256 + download), `SourceDetail` audited read, `Mark processed`, `correct`, `dismiss`, `reopen`, `supersede` pass; minor `"Sms"` / `"unprocessed"` / `"local_operator"` copy (`P2-TK-05-D1`) |
+| P2-FL-01 | File Upload Preflight, Server Validation, Rate Limits, Uncertain Recovery & Archive | All | Pass (live-compatible) | Preflight rejects `ui-test-empty.txt` & `ui-test-blocked.html` with **zero `POST /api/files`** and preserves form inputs; server `413`/`415`/`422`, `429`/`503`, and uncertain inspection upload recovery Skipped on live Pilot 0 |
+| P2-FL-02 | Evidence Integrity States, Downloads, Preview Cache & R2 `Range` | All | Pass (live-compatible) | `<EvidenceItem>` `Available` badge & `Download evidence` (`329 bytes`) pass; `503`/`409` outage/quarantine & `>1 MiB` R2 `Range` chunking telemetry Skipped on live Pilot 0; CSP `blob:`/`media-src` preview defect tracked under `L-08-D1` |
+| P2-FL-03 | Upload Purpose Selector, URL Preselection & Draft Resume | All | Partial | Preselection (`invoice`), invalid fallbacks (`executed_lease` → `supporting_document`, `receipt` → `appointment_document`), fixed `owner_concern` purpose, and populated-file draft resume persistence pass; **Defect `P2-FL-03-D1` (Medium: resuming a draft saved with no valid file leaves metadata stuck at `"Not recorded"` and blocks submit)** |
+| P2-CF-01 | Two-Tab Stale Revision Conflicts | All | Pass | Verified live in 2 concurrent tabs on both `/settings` (`Navigation` `409` → `Load current preferences`) and `finance.expense.patch` (`409` → `Refresh latest record` → `Current source information` → `Keep my edits with this reviewed revision`); note `Appearance` & `Automatic refresh` are browser-local |
 
 ---
 
@@ -520,3 +539,187 @@
 3. **M-03 Combined receipt entry point:** Accessed via `"Include assessed late fees with this payment"` checkbox inside `Record rent receipt`.
 4. **M-01 `More filters` collapse:** Selecting a `Property` on `/money?tab=rent` collapses `More filters`. Intermittent missed client navigation when clicking expectation links inside `RentGroupedLists` (direct URL worked reliably).
 5. **M-02 Auto-allocation convenience:** Changing `Amount (USD)` on single-expectation receipt entry automatically syncs `Allocation (USD)`.
+
+---
+
+### Batch 6B — Money: Deposits, Settlements, Checks, Owner Reports & Reporting (`M-05`, `M-06`, `M-07`, `M-08`, `M-10`)
+
+#### Home vs. Reporting Parity Check (`Dec 1–22, 2026`, `All properties`, `propertyState=all`)
+- **Operating receipts:** `/home` = `USD 28,085.00` (`USD 27,975.00 rent` · `USD 110.00 late fees`) == `/money?tab=reporting` = `USD 28,085.00` (**Exact Match**).
+- **Net expenses:** `/home` = `USD 14,033.00` == `/money?tab=reporting` = `USD 14,033.00` (**Exact Match**).
+- **Security deposit obligations:** `/home` = `USD 19,840.00` == `/money?tab=reporting&report=deposits` = `USD 19,840.00` (**Exact Match**).
+
+#### Created / Modified `[UI-TEST]` Records
+- **Deposits (`Lease C` `8daffc1a-65db-4d9e-afda-5c7c2f89d273`):** Deposit Account `3601d82a-b178-494c-9755-97f928a0d412` (Receipt 1 `4d11264f` voided, Receipt 2 `825b41a1` `USD 500.00` active, extra `USD 50.00` receipt NSF-returned).
+- **Settlement 1:** `09ad17b6-4b97-49ac-a193-921b968c6e71` (**Voided** after completing full lifecycle: Deduction 1 `c3d19e6f` `USD 100.00` with `ui-test-deduction-invoice.pdf` `067f04c0` & archived `ui-test-evidence.png` `6f2b0d1d`; Credit 1 `2ace3613` `USD 10.00`; partial/void/replacement/remainder refunds totaling `USD 410.00`; delivery `Issued` → `Cleared`; notice/dispute `open` → `resolved`; statement `DS-09AD17B64B97`).
+- **Scheduled Checks (`Lease A` `ec2f56a3`):** Check 1 `71489d3e-95e9-4527-9c4a-11e1fd2d35ef` (`Feb 2027`, deposited → **Returned**); Check 2 `1a7f106a-ebc1-4938-aae5-0aab8ae8faac` (`Apr 2027`, **Voided**, task `f9e15804` auto-cancelled); Check 3 `b0798e6d-ed3a-4af0-bff8-616d6f94c15a` (**Scheduled** replacement for Check 2 — void during final cleanup).
+- **Owner Reports (Morgan Chen `4c0f9781`):** Report 1 `6062180e-d7cc-457f-bb0c-3546d831cb17` (`USD 1,950.00`, **Verified**, receipt `ac0f957a`); Report 2 `f9126600-52b7-4f37-ba19-27bbd0c7d68d` (`USD 2,350.00`, **Rejected**); Report 3 `ca3e59d4-ea9e-4ca0-85d8-973f6d79082b` (**Pending** correction report, evidence archived).
+
+#### Confirmed Defects
+
+##### Defect `M-06-D1` — Broken `"Back to settlement"` link after deleting a deduction (links to deposit account UUID → 404)
+- **Test ID:** `M-06`
+- **Severity:** High
+- **URL:** `/money?record=settlement&id=3601d82a-b178-494c-9755-97f928a0d412` (instead of `09ad17b6-4b97-49ac-a193-921b968c6e71`)
+- **Steps to Reproduce:**
+  1. Open a draft deposit settlement.
+  2. Add a deduction (`finance.deposit_deduction.create`).
+  3. Delete the deduction (`finance.deposit_deduction.delete`).
+  4. On the `"Deduction removed"` confirmation screen, click `"Back to settlement"`.
+- **Expected Result:** Navigates back to the draft settlement (`?record=settlement&id=<settlementId>`).
+- **Actual Result:** Navigates to `?record=settlement&id=<depositAccountId>`, rendering a 404 `"Settlement was not found."` error page.
+
+##### Defect `M-08-D1` — `owner_rent_report.create` & `owner_rent_report.verify` expose raw technical fields (cents, UUIDs, idempotency keys)
+- **Test ID:** `M-08`
+- **Severity:** High (UX)
+- **URLs:** `/money?workflow=owner_rent_report.create`, `/money?workflow=owner_rent_report.verify...`
+- **Expected Result:** Currency input (USD), human-readable lease/owner/expectation/receipt pickers, and a page heading on `owner_rent_report.verify`.
+- **Actual Result:** Both forms expose raw technical fields (`Amount minor (required)` in cents, `Lease id (required)` raw UUID, `Owner party id (required)` raw UUID, `Replaces report id`, `Expectation id`, `Receipt idempotency key`, `Replaces receipt id`), and `owner_rent_report.verify` lacks a page heading. Additionally, `owner_rent_report.patch` appears to ignore clearing `Masked reference` to an empty string.
+
+##### Defect `M-10-D1` — Switching `Period` back to `This month to date` after reversed `Custom` dates retains stale `throughOn` and snaps to `Custom`
+- **Test ID:** `M-10`
+- **Severity:** Medium
+- **URL:** `https://demo-a.epmdemo.xyz/money?tab=reporting`
+- **Steps to Reproduce:**
+  1. Open `/money?tab=reporting` and select `Period = Custom`.
+  2. Set `Reporting from = 2026-12-22` and `Reporting through = 2026-12-01` (triggers reversed-date validation).
+  3. Select `Period = This month to date`.
+- **Expected Result:** Resets to `2026-12-01` through `2026-12-22` with `Period = This month to date`.
+- **Actual Result:** Retains `throughOn=2026-12-01` (`Dec 1, 2026 through Dec 1, 2026`) and snaps `Period` back to `Custom`.
+
+##### Low / Cosmetic / Copy Findings (Batch 6B)
+- **`M-05-D1`:** `"Returned ( n s f)"` spacing; `DepositLeasePicker` `"Select a lease"` overlaps left border; `DepositReceiptNsfAction` labels touch inputs.
+- **`M-06-D2`:** Draft settlement warning says `"USD 500.00 in new deposit receipts needs a replacement settlement."`; raw strings `"missing pre move in inspection"` / `"missing post move out inspection"`; refund card omits entered masked reference (`CHK-REF-01`); labels touch inputs in `RefundDeliveryStatusControl`.
+- **`M-07-D1`:** `Check lifecycle` dropdown shows raw lowercase values (`scheduled`, `deposited`, `returned`, `voided`, `replaced`); `Deposit eligibility` shows lowercase `eligible`; `Payer` dropdown has 7 trailing blank `<option>` items; `America/Los_Angeles` wraps trailing `s`.
+- **`M-08-D2`:** Lowercase `"Current owner status: active"`, region aria-label `"and rent"`, zero gap between `"Allocated expectation"` and `"Recorded receipt for this allocation"`.
+- **`M-10-D2`:** `"Reason deposit  receipts"` (double space), `"View related leaseView source record"` (zero gap), `"1 records"` pluralization in `Outstanding balances`.
+
+---
+
+### Batch 7A — Maintenance & Owner Concerns (`MT-01`..`MT-05`)
+
+#### Created / Modified `[UI-TEST]` Records
+- **Issue 1:** `2ad28c17-b468-4e71-bbb2-153e773efb52` (`[UI-TEST] Leaking pipe under sink`, `[UI-TEST] Test Plaza / Suite 101`) — **Cancelled** (quotes `6dac1764` w/ `ui-test-quote.pdf`, `390811cd` withdrawn, `f2c9db7e` declined; assignments ended/replaced; appointment `2c4987d3` completed; cost contexts voided/replaced; Expense 1 `cb1fd1a7` linked then unlinked — stays **Active** in Money; journal entry `983e7a3f`; archived `ui-test-issue.pdf`).
+- **Concern 1:** `a0edb8ca-46a2-464b-9c5a-47e1eb082b2d` (`Morgan Chen (Demo)`) — **Resolved** (follow-up task `6a108b3c` **Cancelled**; `ui-test-concern.pdf` downloaded & archived; conversation `8e1ffadf` linked then unlinked).
+- **Concern 2:** `c6c852a5-fd8b-4711-bcaf-4643b7c266f9` (duplicate override) — **Dismissed**.
+
+#### Confirmed Defects
+
+##### Defect `MT-05-D1` (Same root cause as `T-03-D1`) — Autosave race throws `Uncaught Error: Workspace writes are unavailable.` in `assets/saved-item-c4d628e8.js:1`
+- **Test ID:** `MT-05` (`T-03`, `O-03`)
+- **Severity:** High
+- **Console Error:** `Uncaught Error: Workspace writes are unavailable.` at `https://demo-a.epmdemo.xyz/assets/saved-item-c4d628e8.js:1`
+- **Steps to Reproduce:** On duplicate `owner_concern.create`, check `Duplicate confirmed` and click submit while draft autosave is in flight (`"Unsaved changes"`).
+- **Expected Result:** Submit waits for draft save or succeeds cleanly.
+- **Actual Result:** HTTP `409` loop (`"Likely duplicate owner concerns require independent-concern confirmation."`) and uncaught JS error `"Workspace writes are unavailable."`. Re-toggling `Duplicate confirmed` after `"Unfinished form saved"` succeeded (`200`).
+
+##### Defect `MT-02-D1` — `"← Back to Maintenance"` on issue detail points to the issue itself
+- **Test ID:** `MT-02`
+- **Severity:** Medium
+- **URL:** `/maintenance/issues/2ad28c17-b468-4e71-bbb2-153e773efb52`
+- **Expected Result:** Links back to `/maintenance`.
+- **Actual Result:** Links to `/maintenance/issues/2ad28c17-b468-4e71-bbb2-153e773efb52` (self-link).
+
+##### Defect `MT-04-D1` — `Previous cost record` dropdown on `Record cost context` does not filter by `Context kind`
+- **Test ID:** `MT-04`
+- **Severity:** Low
+- **Endpoint:** `POST /api/maintenance-issues/.../cost-contexts` → HTTP `409` `"Replacement must target a voided same-kind context."`
+- **Actual Result:** Allows picking a voided `operator_estimate` while `Context kind = Work reported`. Also displays raw `"operator estimate"` and `"work_completed"` enum strings.
+
+##### Defect `MT-02-D2` / `MT-02-D3` — Incomplete loading `href` & label overlap
+- **`MT-02-D2`:** During `Loading saved maintenance issue details…`, `"Back to maintenance issue"` has an empty `id=` query parameter.
+- **`MT-02-D3`:** `"Reported by (required)"` (`maintenance.issue.create`), `"Reason (required)"` (`maintenance.issue.reopen`), and `"Find conversation by subject"` (`LinkConcernConversation`) overlap or touch input borders.
+- **Plan note:** `maintenance.reporter.correct` is integrated inside `Edit maintenance issue` (`maintenance.issue.patch`) rather than a separate button; `Reassign provider` required `"Why did you choose this provider?"` even for a `Preferred` provider.
+
+---
+
+### Batch 7B — Deep Cross-Cutting Workflows (`P2-TK-01`..`P2-TK-05`, `P2-FL-01`..`P2-FL-03`, `P2-CF-01`)
+
+#### Created / Modified `[UI-TEST]` Records
+- **Tasks (Cleaned up):** Task 1 `fde10eb2-f33b-4806-a8e6-296a98d42cec` (**Deleted**); Task 2 `fc33ac67-0d99-4332-be84-a0e29312561f` (**Deleted**).
+- **Conversations:** Draft 1 `04594a20` (**Discarded**); Draft 2 `c1e86960` (**Superseded** by `6d191733`).
+- **Retained Sources:** Source 1 `495e1070` (**Processed**, v2); Source 2 `b8b19cb3` (**Superseded** by Source 3 `6062d5f5`, **Processed**).
+- **Evidence Purpose Resume (`Expense 1` `cb1fd1a7`):** `ui-test-purpose.pdf` (`2411271c`, persisted `Purpose: Invoice`, link `3254acc8` archived).
+
+#### Confirmed Defects
+
+##### Defect `P2-FL-03-D1` — Resuming a `file.upload` draft saved before picking a valid file leaves file metadata stuck at `"Not recorded"`
+- **Test ID:** `P2-FL-03`
+- **Severity:** Medium
+- **URL:** `/money?workflow=file.upload&entityType=expense&entityId=cb1fd1a7-776a-4aba-bc1a-d3005c6df726&resume=9dd801f1-3315-49ab-b556-0b1a794b6077`
+- **Steps to Reproduce:**
+  1. Open `file.upload` (without picking a valid file, or after a rejected preflight file).
+  2. Click `Save and close` to save the unfinished form.
+  3. Resume the draft from `/settings/recovery`.
+  4. Select a valid PDF (`ui-test-purpose.pdf`) and click submit.
+- **Expected Result:** File metadata (`Original name`, `Media type`, `Size bytes`, `Content sha256`) updates and upload succeeds.
+- **Actual Result:** Metadata fields stay stuck at `"Not recorded"` and submit remains blocked with `"Select the evidence file before submitting."` (Compare: saving a draft *after* picking a valid file resumes and submits cleanly.)
+
+##### Defect `P2-TK-01-D1` — `"← Back to Tasks"` on `/tasks/:id` self-links to `/tasks/:id`
+- **Test ID:** `P2-TK-01`
+- **Severity:** Medium
+- **URL:** `/tasks/fde10eb2-f33b-4806-a8e6-296a98d42cec`
+- **Expected Result:** `href="/tasks"`.
+- **Actual Result:** `href="/tasks/fde10eb2-f33b-4806-a8e6-296a98d42cec"` (same pattern as `MT-02-D1`).
+
+##### Defect `P2-TK-03-D2` — Reminder workflow URLs pass `target=<taskId>` while `?reminder=<id>` expects `<reminderId>`
+- **Test ID:** `P2-TK-03`
+- **Severity:** Low
+- **Actual Result:** Navigating to `/tasks/:id?reminder=<taskId>` returns `404` on the reminder highlight lookup (requires reminder UUID `4040803c-...`).
+
+##### Low / Copy / CSS / Architecture Findings (Batch 7B)
+- **`P2-TK-01-D2`:** Empty `Requested change` fieldset box rendered on `task.start`.
+- **`P2-TK-01-D3` / `P2-TK-03-D1`:** Zero horizontal gap between labels and `<select>` controls on `/tasks` (`Priority`, `Due period`, `Record type`, `Property`) and `#task-reminders` (`Show reminders`).
+- **`P2-TK-04-D1`:** `"Sms"` casing; `Record owner concern` did not render on `c1e86960` before correction (appeared on corrected `6d191733`).
+- **`P2-TK-05-D1`:** `"Sms"` / `"Sms message"` casing, lowercase `"Review status unprocessed"`, raw `"local_operator"` actor label in Retained sources.
+- **`P2-CF-01` architecture note:** `Appearance` and `Home -> Automatic refresh` save automatically to browser-local storage; only `Navigation` preferences participate in server optimistic concurrency (`409` → `Load current preferences`).
+
+---
+
+### Batch 8 — Final Cleanup & End-of-Run Baseline Verification
+
+#### Cleanup Executed
+- **Voided:** Check 3 (`b0798e6d-ed3a-4af0-bff8-616d6f94c15a`, `Lease A` Apr 2027 `USD 1,500.00`, reminder dismissed); Expense 1 (`cb1fd1a7-776a-4aba-bc1a-d3005c6df726`, `USD 125.00`, HTTP `200`).
+- **Archived:** `[UI-TEST] Testing Fees` (`a41c45b5-c888-4f93-a9ad-5f000d4f8c5c`); `[UI-TEST] Acme Plumbing` (`cc37dc84-a90a-4f8f-b0a6-253d03cd286e`). *(Previously archived/deleted: `[UI-TEST] Test Cottage`, `[UI-TEST] Casey Owner`, `[UI-TEST] Testing Trades`, `[UI-TEST] Office Checklist`, `[UI-TEST] Office Checklist Copy`, `Suite 103A`, `Task 1`, `Task 2`.)*
+- **Blocked by active leases (retained safely per archive readiness guards):**
+  - `[UI-TEST] Test Plaza` (`5424f1c1-9d2c-4dc9-b9ca-0a5ef376c045`) — blocked by signed `Lease A` / `Lease A-Renewal` on `Suite 101`.
+  - `[UI-TEST] Jordan Avery` (`4ca54fd3-2e78-4c17-b505-e8bebaf5174b`) — blocked by current/scheduled lease participation (`Lease A` & `Lease A-Renewal`).
+  - Immutable/audit-retained test records remain closed/voided/processed: `Lease D1`/`D2` (Voided), `Lease B` (Ended), `Lease C`/`D` (Terminated), `Policy 1` (Active on `Lease A` — assessment exists), `DepositAccount` `3601d82a` / `Settlement 1` (Voided), `Issue 1` (Cancelled), `Concern 1` (Resolved), `Concern 2` (Dismissed), `Draft 1` (Discarded), `Source 1`/`3` (Processed), `Report 1` (Verified), `Report 2` (Rejected), `Report 3` (Pending).
+- **`/settings/recovery`:** `0 forms`.
+- **`/settings`:** Restored to defaults (`Use system appearance`, `Every 5 minutes (default)`, default Navigation order with all 7 destinations checked).
+
+#### Final End-of-Run Counts (`2026-12-22`, `horizonDays=7`, `Dec 1–22, 2026`)
+- **`/home`:** `Needs action` `38 items`, `Waiting` `0 items`, `Upcoming` `3 items`, `Calendar and appointments` `3 items`, `Information review` `18 items`, `Operating receipts` `USD 28,085.00` (`USD 27,975.00 rent`, `USD 110.00 late fees`), `Net expenses` `USD 13,908.00` *(back to baseline after voiding Expense 1)*, `Security deposit obligations` `USD 19,840.00`, `Vacant rental units` `7`, `Unknown occupancy` `0`.
+- **Directories:** `/properties` `15 active properties · 17 active rental units`, `/owners` `11 matching owners`, `/tenants` `13 tenants`, `/providers` `20 providers on this page` (`[UI-TEST] Acme Plumbing` archived), `/maintenance` `10` issues (`9` Open + `1` Cancelled).
+
+---
+
+### Consolidated Discovered Missing Nested Branches, Test Cases & Plan Updates
+
+1. **Test Plan Drift to Update in [interaction-test-plan.md](interaction-test-plan.md):**
+   - `G-01` / `G-04`: Default theme is `Use system appearance` (`System`), not `Light`.
+   - `G-02`: Group headings are `Rental units`, `Conversations`, and `Maintenance issues`.
+   - `G-03`: Document both distinct discard confirmation messages (form `Discard changes` vs `/settings/recovery` `Discard`), plus the `Save and close` footer action.
+   - `G-06`: `/coverage/owner/:id/maintenance` is not a supported route (always 404).
+   - `H-03` / `H-04`: Include inline `More items` expansion; queue rows are whole-card links (no separate `Review issue`/`View` buttons); `Page size` is `<input type="number">`, pagination links are `<a>`.
+   - `O-02` / `O-03`: `Show completed reviews` is a `<button>`; `Make primary` is an `<a>` link.
+   - `T-03`: `Edit official IDs` and `Edit tenant preferences` both open combined `tenant.profile.patch`; contact restore lives on `/parties?identity=:id` under `Archived contacts (N)`.
+   - `L-01`: `LeaseNamePicker` has no `includeArchived` checkbox.
+   - `L-02` / `L-03`: Heading is `Corrections and voiding`; `Void lease` has no Reason input; note inline `Review participant dates` (`Move matching dates with lease`) helper.
+   - `M-02` / `M-03`: NSF return is restricted to bank/check methods; late-fee policy/waiver setup lives on `/leases/:id`; combined receipt uses `"Include assessed late fees with this payment"` inside `Record rent receipt`.
+   - `MT-02`: `maintenance.reporter.correct` is merged into `Edit maintenance issue` (`maintenance.issue.patch`).
+   - `P2-TK-02`: `Remove follow-up date` is a button, not a checkbox.
+   - `P2-CF-01`: On `/settings`, `Appearance` and `Automatic refresh` are browser-local storage only; server optimistic concurrency applies only to `Navigation`.
+   - `P2-FL-03`: `file.upload` draft saved **without** a file is a distinct branch from populated-file draft resume (`P2-FL-03-D1`); `maintenance_appointment` upload route lives under `/money`, not `/maintenance`.
+2. **Newly Discovered Live Branches / Sub-Components Not Yet in Plan:**
+   - Home slow-refresh copy (`"Updating — showing information from ..."` / `"Still loading ..."`).
+   - Settings `/settings/appearance` & `/settings/navigation` alias routes; `Provider categories` link on `/settings`.
+   - Hosted recovery preview metadata (`Preview expires at`, `Step-up challenge`, `Request hash`, `Open verification page directly`).
+   - `Change ownership` explanatory disclosures (`How the ownership effective date works`, `How ownership percentages work`).
+   - `Restore suite` retained-availability summary (`Retained availability: Not set`).
+   - `DepositReceiptNsfAction` dynamic `Deposit overage confirmation` gate when recording extra deposit receipts.
+   - `M-03` `Source drift warning` on late-fee assessments when rent receipts reduce unpaid rent after assessment.
+   - `M-04` `openExpenseSetup` jump preserves draft via `&expenseDraft=<id>`.
+   - `P2-TK-05` `Authorizing audited evidence read…` loading state and SHA-256 display on retained source attachments.
+   - `G-08` `Submission needs checking` recovery group on `/settings/recovery` when a submit is interrupted.
+   - Empty `<h1>` element rendered inside `<main>` before the page `<aside>`/`<h2>` heading across pages.

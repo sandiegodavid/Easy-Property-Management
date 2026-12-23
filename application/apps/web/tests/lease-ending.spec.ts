@@ -247,6 +247,9 @@ test("accepts a replacement agreement and records rescission in the operator wor
     .fill("The parties agreed to keep the lease.");
   await submitForm(page);
   await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Rescission recorded", exact: true }),
+  ).toBeVisible();
   await page.goto(`/leases/${f.lease.id}`);
   await expect(page.getByRole("link", { name: "Record lease end", exact: true })).toBeVisible();
 });

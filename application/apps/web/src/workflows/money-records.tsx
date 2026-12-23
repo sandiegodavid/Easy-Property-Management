@@ -631,15 +631,25 @@ export function MoneyRecord({
                         />
                       </details>
                     )}
-                    {!!child.expectationId && (
-                      <Link to={moneyRecordUrl("expectation", scalar(child.expectationId))}>
-                        Allocated expectation
-                      </Link>
-                    )}
-                    {!!child.receiptId && (
-                      <Link to={moneyRecordUrl("receipt", scalar(child.receiptId))}>
-                        Recorded receipt for this allocation
-                      </Link>
+                    {(!!child.expectationId || !!child.receiptId) && (
+                      <div className="money-record-links">
+                        {!!child.expectationId && (
+                          <Link to={moneyRecordUrl("expectation", scalar(child.expectationId))}>
+                            Allocated expectation
+                          </Link>
+                        )}
+                        {!!child.expectationId && !!child.receiptId && " "}
+                        {!!child.receiptId && (
+                          <Link
+                            to={moneyRecordUrl(
+                              kind === "late_fee_receipt" ? "late_fee_receipt" : "receipt",
+                              scalar(child.receiptId),
+                            )}
+                          >
+                            Recorded receipt for this allocation
+                          </Link>
+                        )}
+                      </div>
                     )}
                     {kind === "settlement" &&
                       item.status === "draft" &&
@@ -1056,18 +1066,19 @@ function DepositHistory({
           ...payment,
           status:
             payment.kind === "receipt" && payment.reversalKind === "nsf_return"
-              ? "returned (NSF)"
+              ? "Returned (NSF)"
               : payment.voidedAt
                 ? "voided"
                 : "recorded",
         }}
         fields={
           payment.kind === "receipt" && payment.returnedOn
-            ? ["date", "amount", "person", "status", "returnedOn", "voidReason"]
-            : ["date", "amount", "person", "status", "voidReason"]
+            ? ["date", "amount", "person", "maskedReference", "status", "returnedOn", "voidReason"]
+            : ["date", "amount", "person", "maskedReference", "status", "voidReason"]
         }
         labels={{
           person: payment.kind === "receipt" ? "Paid by" : "Refunded to",
+          maskedReference: "Reference",
           returnedOn: "Bank return date",
         }}
       />

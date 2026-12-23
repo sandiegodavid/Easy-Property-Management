@@ -1904,412 +1904,431 @@ function CommandEditor({
           });
         }}
       >
-        <fieldset disabled={locked || !scope.canWrite}>
-          <legend>Requested change</legend>
-          {requiresRemovalConfirmation && (
-            <label>
-              <input
-                type="checkbox"
-                checked={removalConfirmed}
-                onChange={(event) => setRemovalConfirmed(event.target.checked)}
-              />
-              {definition.formKey === "lease.participant.remove"
-                ? "I confirm removal of this Lease participant"
-                : "I confirm deletion of this draft settlement child"}
-            </label>
-          )}
-          {evidence && (
-            <>
-              <p>
-                {leasingEvidence || concernAttachment
-                  ? recovered
-                    ? "Reselect the original file to continue."
-                    : "Keep the original file so you can reselect it if you resume this form."
-                  : "Files are never saved in unfinished forms. After restart, reselect the original file; its name, size and SHA-256 must match before replay."}
-              </p>
-              <label>
-                Evidence file (required)
-                <input
-                  type="file"
-                  disabled={selecting}
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    setAttachment(undefined);
-                    if (!file) return;
-                    setSelecting(true);
-                    void evidenceMetadata(file)
-                      .then((metadata) => {
-                        if (
-                          recovered &&
-                          Object.entries(metadata).some(
-                            ([key, value]) =>
-                              (definition.formKey !== "file.upload" || key !== "sizeBytes") &&
-                              recovered.payload[key] !== value,
-                          )
-                        )
-                          throw new Error("Selected evidence does not match the saved file.");
-                        form.setValue("data", { ...form.getValues("data"), ...metadata });
-                        setAttachment(file);
-                        setError(undefined);
-                      })
-                      .catch((cause: unknown) =>
-                        setError(
-                          cause instanceof Error ? cause.message : "Could not read evidence.",
-                        ),
-                      )
-                      .finally(() => setSelecting(false));
-                  }}
-                />
-              </label>
-              {definition.formKey === "file.upload" &&
-              (values.entityType === "maintenance_issue" || concernAttachment) ? (
-                values.originalName && (
-                  <dl className="money-facts">
-                    <div>
-                      <dt>Selected file</dt>
-                      <dd>{scalar(values.originalName)}</dd>
-                    </div>
-                    <div>
-                      <dt>Type</dt>
-                      <dd>{scalar(values.mediaType)}</dd>
-                    </div>
-                    <div>
-                      <dt>Size</dt>
-                      <dd>{scalar(values.sizeBytes)} bytes</dd>
-                    </div>
-                  </dl>
-                )
-              ) : (
-                <Facts
-                  value={values}
-                  fields={
-                    leasingEvidence
-                      ? ["originalName"]
-                      : ["originalName", "mediaType", "sizeBytes", "contentSha256"]
-                  }
-                />
+        {(() => {
+          const hasRequestedFields =
+            requiresRemovalConfirmation ||
+            evidence ||
+            definition.formKey === "intake.source.import" ||
+            Boolean(renderFields) ||
+            Object.keys(definition.schema.properties ?? {}).some(
+              (key) => !["expectedRevision", "idempotencyKey"].includes(key),
+            );
+          if (!hasRequestedFields) return null;
+          return (
+            <fieldset disabled={locked || !scope.canWrite}>
+              <legend>Requested change</legend>
+              {requiresRemovalConfirmation && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={removalConfirmed}
+                    onChange={(event) => setRemovalConfirmed(event.target.checked)}
+                  />
+                  {definition.formKey === "lease.participant.remove"
+                    ? "I confirm removal of this Lease participant"
+                    : "I confirm deletion of this draft settlement child"}
+                </label>
               )}
-            </>
-          )}
-          {definition.formKey === "intake.source.import" && (
-            <>
-              <p>
-                Files are not saved in unfinished forms. Reselect the original bytes in the same
-                order after restart. Choose the role for each attachment below.
-              </p>
-              <label>
-                Source attachment files
-                <input
-                  type="file"
-                  multiple
-                  disabled={selecting}
-                  onChange={(event) => {
-                    const selected = Array.from(event.target.files ?? []);
-                    setIntakeFiles([]);
-                    if (
-                      selected.length > 20 ||
-                      selected.some((file) => file.size > 50 * 1024 * 1024) ||
-                      selected.reduce((sum, file) => sum + file.size, 0) > 100 * 1024 * 1024
-                    ) {
-                      setError(
-                        "Select at most 20 files, each at most 50 MiB, totaling at most 100 MiB.",
-                      );
-                      return;
-                    }
-                    setSelecting(true);
-                    void Promise.all(selected.map(evidenceMetadata))
-                      .then((metadata) => {
+              {evidence && (
+                <>
+                  <p>
+                    {leasingEvidence || concernAttachment
+                      ? recovered?.payload.contentSha256
+                        ? "Reselect the original file to continue."
+                        : "Keep the original file so you can reselect it if you resume this form."
+                      : "Files are never saved in unfinished forms. After restart, reselect the original file; its name, size and SHA-256 must match before replay."}
+                  </p>
+                  <label>
+                    Evidence file (required)
+                    <input
+                      type="file"
+                      disabled={selecting}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        setAttachment(undefined);
+                        if (!file) return;
+                        setSelecting(true);
+                        void evidenceMetadata(file)
+                          .then((metadata) => {
+                            if (
+                              recovered?.payload.contentSha256 &&
+                              Object.entries(metadata).some(
+                                ([key, value]) =>
+                                  (definition.formKey !== "file.upload" || key !== "sizeBytes") &&
+                                  recovered.payload[key] !== value,
+                              )
+                            )
+                              throw new Error("Selected evidence does not match the saved file.");
+                            form.setValue("data", { ...form.getValues("data"), ...metadata });
+                            setAttachment(file);
+                            setError(undefined);
+                          })
+                          .catch((cause: unknown) =>
+                            setError(
+                              cause instanceof Error ? cause.message : "Could not read evidence.",
+                            ),
+                          )
+                          .finally(() => setSelecting(false));
+                      }}
+                    />
+                  </label>
+                  {definition.formKey === "file.upload" &&
+                  (values.entityType === "maintenance_issue" || concernAttachment) ? (
+                    values.originalName && (
+                      <dl className="money-facts">
+                        <div>
+                          <dt>Selected file</dt>
+                          <dd>{scalar(values.originalName)}</dd>
+                        </div>
+                        <div>
+                          <dt>Type</dt>
+                          <dd>{scalar(values.mediaType)}</dd>
+                        </div>
+                        <div>
+                          <dt>Size</dt>
+                          <dd>{scalar(values.sizeBytes)} bytes</dd>
+                        </div>
+                      </dl>
+                    )
+                  ) : (
+                    <Facts
+                      value={values}
+                      fields={
+                        leasingEvidence
+                          ? ["originalName"]
+                          : ["originalName", "mediaType", "sizeBytes", "contentSha256"]
+                      }
+                    />
+                  )}
+                </>
+              )}
+              {definition.formKey === "intake.source.import" && (
+                <>
+                  <p>
+                    Files are not saved in unfinished forms. Reselect the original bytes in the same
+                    order after restart. Choose the role for each attachment below.
+                  </p>
+                  <label>
+                    Source attachment files
+                    <input
+                      type="file"
+                      multiple
+                      disabled={selecting}
+                      onChange={(event) => {
+                        const selected = Array.from(event.target.files ?? []);
+                        setIntakeFiles([]);
                         if (
                           selected.length > 20 ||
+                          selected.some((file) => file.size > 50 * 1024 * 1024) ||
                           selected.reduce((sum, file) => sum + file.size, 0) > 100 * 1024 * 1024
-                        )
-                          throw new Error("Select at most 20 files totaling at most 100 MiB.");
-                        const previous = (
-                          Array.isArray(state.record?.payload.attachments) &&
-                          state.record.payload.attachments.length > 0
-                            ? state.record.payload.attachments
-                            : (form.getValues("data").attachments ?? [])
-                        ) as {
-                          role: string;
-                          contentSha256: string;
-                        }[];
-                        if (
-                          recovered &&
-                          (previous.length !== metadata.length ||
-                            previous.some(
-                              (entry, index) =>
-                                entry.contentSha256 !== metadata[index].contentSha256,
-                            ))
-                        )
-                          throw new Error(
-                            "Selected evidence does not match the saved attachment manifest.",
+                        ) {
+                          setError(
+                            "Select at most 20 files, each at most 50 MiB, totaling at most 100 MiB.",
                           );
-                        form.setValue("data", {
-                          ...form.getValues("data"),
-                          attachments: metadata.map((item, index) => ({
-                            role: previous[index]?.role ?? "source_attachment",
-                            contentSha256: item.contentSha256,
-                          })),
-                        });
-                        setIntakeFiles(selected);
-                        setError(undefined);
-                      })
-                      .catch((cause: unknown) =>
-                        setError(
-                          cause instanceof Error
-                            ? cause.message
-                            : "Could not read source attachments.",
-                        ),
-                      )
-                      .finally(() => setSelecting(false));
-                  }}
+                          return;
+                        }
+                        setSelecting(true);
+                        void Promise.all(selected.map(evidenceMetadata))
+                          .then((metadata) => {
+                            if (
+                              selected.length > 20 ||
+                              selected.reduce((sum, file) => sum + file.size, 0) > 100 * 1024 * 1024
+                            )
+                              throw new Error("Select at most 20 files totaling at most 100 MiB.");
+                            const previous = (
+                              Array.isArray(state.record?.payload.attachments) &&
+                              state.record.payload.attachments.length > 0
+                                ? state.record.payload.attachments
+                                : (form.getValues("data").attachments ?? [])
+                            ) as {
+                              role: string;
+                              contentSha256: string;
+                            }[];
+                            if (
+                              recovered &&
+                              (previous.length !== metadata.length ||
+                                previous.some(
+                                  (entry, index) =>
+                                    entry.contentSha256 !== metadata[index].contentSha256,
+                                ))
+                            )
+                              throw new Error(
+                                "Selected evidence does not match the saved attachment manifest.",
+                              );
+                            form.setValue("data", {
+                              ...form.getValues("data"),
+                              attachments: metadata.map((item, index) => ({
+                                role: previous[index]?.role ?? "source_attachment",
+                                contentSha256: item.contentSha256,
+                              })),
+                            });
+                            setIntakeFiles(selected);
+                            setError(undefined);
+                          })
+                          .catch((cause: unknown) =>
+                            setError(
+                              cause instanceof Error
+                                ? cause.message
+                                : "Could not read source attachments.",
+                            ),
+                          )
+                          .finally(() => setSelecting(false));
+                      }}
+                    />
+                  </label>
+                  {(Array.isArray(values.attachments) ? values.attachments : []).map(
+                    (entry, index) => (
+                      <label key={index}>
+                        Attachment {index + 1} role
+                        <select
+                          value={scalar(record(entry).role)}
+                          onChange={(event) => {
+                            const attachments = [
+                              ...(values.attachments as Record<string, unknown>[]),
+                            ];
+                            attachments[index] = { ...record(entry), role: event.target.value };
+                            form.setValue("data", { ...values, attachments });
+                          }}
+                        >
+                          <option value="source_attachment">Source attachment</option>
+                          <option value="raw_source">Raw source</option>
+                        </select>
+                        <span>{scalar(record(entry).contentSha256)}</span>
+                      </label>
+                    ),
+                  )}
+                </>
+              )}
+              {concernAttachment ? null : renderFields ? (
+                renderFields(
+                  creatingConcern && !currentConcernReview
+                    ? { ...values, duplicateConfirmed: undefined, duplicateReason: undefined }
+                    : values,
+                  locked,
+                  changeFields,
+                  openExpenseSetup,
+                  openRelatedSetup,
+                )
+              ) : ["maintenance.appointment.create", "maintenance.appointment.update"].includes(
+                  definition.formKey,
+                ) ? (
+                <AppointmentFields
+                  schema={definition.schema}
+                  value={values}
+                  choices={choicesForValues?.(values) ?? choices}
+                  rescheduleRequired={
+                    definition.formKey === "maintenance.appointment.update" &&
+                    (scalar(values.startsAtUtc) !== scalar(initial.startsAtUtc) ||
+                      scalar(values.endsAtUtc) !== scalar(initial.endsAtUtc))
+                  }
+                  onChange={(next) => form.setValue("data", record(next))}
+                  disabled={locked}
                 />
-              </label>
-              {(Array.isArray(values.attachments) ? values.attachments : []).map((entry, index) => (
-                <label key={index}>
-                  Attachment {index + 1} role
-                  <select
-                    value={scalar(record(entry).role)}
-                    onChange={(event) => {
-                      const attachments = [...(values.attachments as Record<string, unknown>[])];
-                      attachments[index] = { ...record(entry), role: event.target.value };
-                      form.setValue("data", { ...values, attachments });
-                    }}
-                  >
-                    <option value="source_attachment">Source attachment</option>
-                    <option value="raw_source">Raw source</option>
-                  </select>
-                  <span>{scalar(record(entry).contentSha256)}</span>
-                </label>
-              ))}
-            </>
-          )}
-          {concernAttachment ? null : renderFields ? (
-            renderFields(
-              creatingConcern && !currentConcernReview
-                ? { ...values, duplicateConfirmed: undefined, duplicateReason: undefined }
-                : values,
-              locked,
-              changeFields,
-              openExpenseSetup,
-              openRelatedSetup,
-            )
-          ) : ["maintenance.appointment.create", "maintenance.appointment.update"].includes(
-              definition.formKey,
-            ) ? (
-            <AppointmentFields
-              schema={definition.schema}
-              value={values}
-              choices={choicesForValues?.(values) ?? choices}
-              rescheduleRequired={
-                definition.formKey === "maintenance.appointment.update" &&
-                (scalar(values.startsAtUtc) !== scalar(initial.startsAtUtc) ||
-                  scalar(values.endsAtUtc) !== scalar(initial.endsAtUtc))
-              }
-              onChange={(next) => form.setValue("data", record(next))}
-              disabled={locked}
-            />
-          ) : hasWorkCommandFields(definition.formKey) &&
-            (definition.formKey !== "file.upload" || values.entityType === "maintenance_issue") ? (
-            <WorkCommandFields
-              formKey={definition.formKey}
-              schema={definition.schema}
-              value={values}
-              onChange={(next) => form.setValue("data", record(next))}
-              choices={choicesForValues?.(values) ?? choices}
-              disabled={locked}
-            />
-          ) : definition.formKey === "task.create" || definition.formKey === "task.edit" ? (
-            <TaskCreateFields
-              schema={definition.schema}
-              value={values}
-              onChange={(next) => form.setValue("data", next)}
-              choices={choicesForValues?.(values) ?? choices}
-              disabled={locked}
-              editing={definition.formKey === "task.edit"}
-            />
-          ) : definition.formKey === "task.waiting.set" ||
-            definition.formKey === "task.waiting.reschedule" ? (
-            <TaskWaitingFields
-              formKey={definition.formKey}
-              value={values}
-              onChange={(next) => form.setValue("data", next)}
-              disabled={locked}
-            />
-          ) : definition.formKey === "task.reminder.add" ? (
-            <TaskReminderFields
-              value={values}
-              onChange={(next) => form.setValue("data", next)}
-              disabled={locked}
-            />
-          ) : definition.formKey === "owner_concern.create" ? (
-            <ConcernIntake
-              schema={definition.schema}
-              value={
-                currentConcernReview
-                  ? values
-                  : {
-                      ...values,
-                      duplicateConfirmed: undefined,
-                      duplicateReason: undefined,
-                    }
-              }
-              disabled={locked}
-              onEligibilityChange={setConcernEligibility}
-              onChange={changeFields}
-            />
-          ) : definition.formKey === "maintenance.issue.create" ? (
-            <MaintenanceCreateFields
-              schema={definition.schema}
-              value={values}
-              onChange={(next) => form.setValue("data", record(next))}
-              choices={choicesForValues?.(values) ?? choices}
-              disabled={locked}
-            />
-          ) : [
-              "maintenance.issue.patch",
-              "finance.expense_category.create",
-              "finance.expense_category.patch",
-            ].includes(definition.formKey) ? (
-            <GroupedCommandFields
-              schema={definition.schema}
-              value={values}
-              onChange={(next) => form.setValue("data", record(next))}
-              choices={choicesForValues?.(values) ?? choices}
-              disabled={locked}
-              formKey={definition.formKey}
-              originalReporter={initial.reporter}
-            />
-          ) : definition.formKey === "portfolio.property.create" ? (
-            <PropertyCreateFields
-              schema={definition.schema}
-              value={values}
-              onChange={changeFields}
-              choices={choicesForValues?.(values) ?? choices}
-              disabled={locked}
-              onAddingChange={setAddingOwner}
-            />
-          ) : definition.formKey === "portfolio.ownerships.replace" ? (
-            <OwnershipFields
-              timeZone={propertyTimeZone}
-              timeline={reviewedOwnershipTimeline ?? ownershipTimeline}
-              reviewRequired={ownershipReviewRequired}
-              onReviewRequired={setOwnershipReviewRequired}
-              value={values}
-              onChange={(next) => form.setValue("data", next)}
-              choices={choices}
-              disabled={locked}
-              onAddingChange={setAddingOwner}
-            />
-          ) : definition.formKey === "portfolio.property.patch" ? (
-            <PropertyEditFields
-              schema={definition.schema}
-              value={values}
-              onChange={(next) => form.setValue("data", next)}
-              disabled={locked}
-            />
-          ) : definition.formKey === "portfolio.space.create" ||
-            definition.formKey === "portfolio.space.patch" ? (
-            <SpaceFields
-              schema={definition.schema}
-              value={values}
-              onChange={(next) => form.setValue("data", next)}
-              disabled={locked}
-              editing={definition.formKey === "portfolio.space.patch"}
-              kind={rentalKind}
-            />
-          ) : (
-            <Fields
-              schema={
-                addingContact || editingContact
-                  ? {
-                      ...definition.schema,
-                      properties: Object.fromEntries(
-                        ["methodKind", "value", "extension", "label", "isPrimary"]
-                          .filter((key) => !!definition.schema.properties?.[key])
-                          .map((key) => [key, definition.schema.properties![key]]),
-                      ),
-                    }
-                  : evidence
-                    ? {
-                        ...definition.schema,
-                        properties: { purpose: definition.schema.properties!.purpose },
-                      }
-                    : definition.formKey.startsWith("intake.")
+              ) : hasWorkCommandFields(definition.formKey) &&
+                (definition.formKey !== "file.upload" ||
+                  values.entityType === "maintenance_issue") ? (
+                <WorkCommandFields
+                  formKey={definition.formKey}
+                  schema={definition.schema}
+                  value={values}
+                  onChange={(next) => form.setValue("data", record(next))}
+                  choices={choicesForValues?.(values) ?? choices}
+                  disabled={locked}
+                />
+              ) : definition.formKey === "task.create" || definition.formKey === "task.edit" ? (
+                <TaskCreateFields
+                  schema={definition.schema}
+                  value={values}
+                  onChange={(next) => form.setValue("data", next)}
+                  choices={choicesForValues?.(values) ?? choices}
+                  disabled={locked}
+                  editing={definition.formKey === "task.edit"}
+                />
+              ) : definition.formKey === "task.waiting.set" ||
+                definition.formKey === "task.waiting.reschedule" ? (
+                <TaskWaitingFields
+                  formKey={definition.formKey}
+                  value={values}
+                  onChange={(next) => form.setValue("data", next)}
+                  disabled={locked}
+                />
+              ) : definition.formKey === "task.reminder.add" ? (
+                <TaskReminderFields
+                  value={values}
+                  onChange={(next) => form.setValue("data", next)}
+                  disabled={locked}
+                />
+              ) : definition.formKey === "owner_concern.create" ? (
+                <ConcernIntake
+                  schema={definition.schema}
+                  value={
+                    currentConcernReview
+                      ? values
+                      : {
+                          ...values,
+                          duplicateConfirmed: undefined,
+                          duplicateReason: undefined,
+                        }
+                  }
+                  disabled={locked}
+                  onEligibilityChange={setConcernEligibility}
+                  onChange={changeFields}
+                />
+              ) : definition.formKey === "maintenance.issue.create" ? (
+                <MaintenanceCreateFields
+                  schema={definition.schema}
+                  value={values}
+                  onChange={(next) => form.setValue("data", record(next))}
+                  choices={choicesForValues?.(values) ?? choices}
+                  disabled={locked}
+                />
+              ) : [
+                  "maintenance.issue.patch",
+                  "finance.expense_category.create",
+                  "finance.expense_category.patch",
+                ].includes(definition.formKey) ? (
+                <GroupedCommandFields
+                  schema={definition.schema}
+                  value={values}
+                  onChange={(next) => form.setValue("data", record(next))}
+                  choices={choicesForValues?.(values) ?? choices}
+                  disabled={locked}
+                  formKey={definition.formKey}
+                  originalReporter={initial.reporter}
+                />
+              ) : definition.formKey === "portfolio.property.create" ? (
+                <PropertyCreateFields
+                  schema={definition.schema}
+                  value={values}
+                  onChange={changeFields}
+                  choices={choicesForValues?.(values) ?? choices}
+                  disabled={locked}
+                  onAddingChange={setAddingOwner}
+                />
+              ) : definition.formKey === "portfolio.ownerships.replace" ? (
+                <OwnershipFields
+                  timeZone={propertyTimeZone}
+                  timeline={reviewedOwnershipTimeline ?? ownershipTimeline}
+                  reviewRequired={ownershipReviewRequired}
+                  onReviewRequired={setOwnershipReviewRequired}
+                  value={values}
+                  onChange={(next) => form.setValue("data", next)}
+                  choices={choices}
+                  disabled={locked}
+                  onAddingChange={setAddingOwner}
+                />
+              ) : definition.formKey === "portfolio.property.patch" ? (
+                <PropertyEditFields
+                  schema={definition.schema}
+                  value={values}
+                  onChange={(next) => form.setValue("data", next)}
+                  disabled={locked}
+                />
+              ) : definition.formKey === "portfolio.space.create" ||
+                definition.formKey === "portfolio.space.patch" ? (
+                <SpaceFields
+                  schema={definition.schema}
+                  value={values}
+                  onChange={(next) => form.setValue("data", next)}
+                  disabled={locked}
+                  editing={definition.formKey === "portfolio.space.patch"}
+                  kind={rentalKind}
+                />
+              ) : (
+                <Fields
+                  schema={
+                    addingContact || editingContact
                       ? {
                           ...definition.schema,
                           properties: Object.fromEntries(
-                            Object.entries(definition.schema.properties ?? {}).filter(
-                              ([key]) =>
-                                ![
-                                  "expectedEvidenceRevisionId",
-                                  "expectedStatus",
-                                  "attachments",
-                                ].includes(key),
-                            ),
+                            ["methodKind", "value", "extension", "label", "isPrimary"]
+                              .filter((key) => !!definition.schema.properties?.[key])
+                              .map((key) => [key, definition.schema.properties![key]]),
                           ),
                         }
-                      : definition.schema
-              }
-              value={values}
-              onChange={(next) => form.setValue("data", record(next))}
-              choices={choicesForValues?.(values) ?? choices}
-              disabled={locked}
-              showChangeControls={
-                definition.method.toLowerCase() === "patch" && !(addingContact || editingContact)
-              }
-              dateMinimums={
-                portfolioLocalDate
-                  ? {
-                      availableOn:
-                        values.availableOn === retainedOpeningDate && retainedOpeningDate
-                          ? retainedOpeningDate
-                          : portfolioLocalDate,
-                      effectiveOn: portfolioLocalDate,
-                    }
-                  : undefined
-              }
-              fieldHints={
-                portfolioLocalDate
-                  ? {
-                      availableOn: `Choose ${formatDate(portfolioLocalDate)} or a later date in the property’s time zone.`,
-                      ...(definition.formKey === "portfolio.occupancy.change" && {
-                        effectiveOn: "Choose a day without another occupancy transition.",
-                      }),
-                    }
-                  : undefined
-              }
-              renderField={
-                occupancyCorrection
-                  ? ({ key }) => {
-                      if (key !== "effectiveOn") return undefined;
-                      const submitted = state.command === "outcome_unknown";
-                      const date = submitted
-                        ? scalar(state.record?.payload.effectiveOn)
-                        : correctionDate;
-                      return (
-                        <>
-                          <p>
-                            {submitted ? "Submitted effective date" : "Recorded effective date"}{" "}
-                            <strong>
-                              <time dateTime={date}>{formatDate(date)}</time>
-                            </strong>
-                          </p>
-                          {!submitted && (
-                            <p className="field-hint">
-                              The occupancy record keeps this date.
-                              {back.startsWith("/leasing?workflow=lease.execute&") &&
-                                " The tenant’s actual move-in date comes from the lease draft."}
-                            </p>
-                          )}
-                        </>
-                      );
-                    }
-                  : undefined
-              }
-            />
-          )}
-        </fieldset>
+                      : evidence
+                        ? {
+                            ...definition.schema,
+                            properties: { purpose: definition.schema.properties!.purpose },
+                          }
+                        : definition.formKey.startsWith("intake.")
+                          ? {
+                              ...definition.schema,
+                              properties: Object.fromEntries(
+                                Object.entries(definition.schema.properties ?? {}).filter(
+                                  ([key]) =>
+                                    ![
+                                      "expectedEvidenceRevisionId",
+                                      "expectedStatus",
+                                      "attachments",
+                                    ].includes(key),
+                                ),
+                              ),
+                            }
+                          : definition.schema
+                  }
+                  value={values}
+                  onChange={(next) => form.setValue("data", record(next))}
+                  choices={choicesForValues?.(values) ?? choices}
+                  disabled={locked}
+                  showChangeControls={
+                    definition.method.toLowerCase() === "patch" &&
+                    !(addingContact || editingContact)
+                  }
+                  dateMinimums={
+                    portfolioLocalDate
+                      ? {
+                          availableOn:
+                            values.availableOn === retainedOpeningDate && retainedOpeningDate
+                              ? retainedOpeningDate
+                              : portfolioLocalDate,
+                          effectiveOn: portfolioLocalDate,
+                        }
+                      : undefined
+                  }
+                  fieldHints={
+                    portfolioLocalDate
+                      ? {
+                          availableOn: `Choose ${formatDate(portfolioLocalDate)} or a later date in the property’s time zone.`,
+                          ...(definition.formKey === "portfolio.occupancy.change" && {
+                            effectiveOn: "Choose a day without another occupancy transition.",
+                          }),
+                        }
+                      : undefined
+                  }
+                  renderField={
+                    occupancyCorrection
+                      ? ({ key }) => {
+                          if (key !== "effectiveOn") return undefined;
+                          const submitted = state.command === "outcome_unknown";
+                          const date = submitted
+                            ? scalar(state.record?.payload.effectiveOn)
+                            : correctionDate;
+                          return (
+                            <>
+                              <p>
+                                {submitted ? "Submitted effective date" : "Recorded effective date"}{" "}
+                                <strong>
+                                  <time dateTime={date}>{formatDate(date)}</time>
+                                </strong>
+                              </p>
+                              {!submitted && (
+                                <p className="field-hint">
+                                  The occupancy record keeps this date.
+                                  {back.startsWith("/leasing?workflow=lease.execute&") &&
+                                    " The tenant’s actual move-in date comes from the lease draft."}
+                                </p>
+                              )}
+                            </>
+                          );
+                        }
+                      : undefined
+                  }
+                />
+              )}
+            </fieldset>
+          );
+        })()}
         {renderContext?.(values, locked, (next) => form.setValue("data", next), openRelatedSetup)}
         {!locked && (
           <div className="command-form-actions" role="group" aria-label="Form actions">
@@ -2318,6 +2337,7 @@ function CommandEditor({
               draft={state.draft}
               command={state.command}
               savedAt={state.record?.savedAt}
+              pristine={controller.isPristine}
             />
           </div>
         )}
@@ -2326,6 +2346,7 @@ function CommandEditor({
             draft={state.draft}
             command={state.command}
             savedAt={state.record?.savedAt}
+            pristine={controller.isPristine}
           />
         )}
       </form>

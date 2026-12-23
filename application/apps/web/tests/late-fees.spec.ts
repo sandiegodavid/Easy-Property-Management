@@ -699,6 +699,9 @@ test("late fees end-to-end: policy, automatic assessment, partial waiver, combin
   await expect(source.locator("xpath=ancestor::article")).toContainText("USD 30.00");
   await source.click();
   await expect(page.getByRole("heading", { name: "Late-fee payment", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Recorded receipt for this allocation", exact: true }).first(),
+  ).toHaveAttribute("href", `/money?record=late_fee_receipt&id=${receipt.lateFeeReceipt.id}`);
   await page.getByRole("link", { name: /Back to (Reports|Money)/ }).click();
   await expect(source).toBeFocused();
 });

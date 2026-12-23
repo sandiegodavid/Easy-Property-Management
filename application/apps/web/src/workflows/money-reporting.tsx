@@ -1,7 +1,7 @@
 import { leaseLastCoveredOn } from "../shared/lease-dates";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { formatHomeTime } from "../shared/home-time";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
@@ -32,7 +32,12 @@ const metricNames: Record<string, string> = {
 };
 const metricName = (value: string) =>
   metricNames[value] ??
-  value.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (letter) => letter.toUpperCase());
+  value
+    .replaceAll("_", " ")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^./, (letter) => letter.toUpperCase());
 const snapshotReports = {
   operatingReceipts: {
     label: "Operating receipts",
@@ -86,6 +91,7 @@ export function MoneyReporting() {
   const location = useLocation();
   const fromInput = useRef<HTMLInputElement>(null);
   const moreFilters = useRef<HTMLDetailsElement>(null);
+  const [presetVersion, setPresetVersion] = useState(0);
   const reportSelectId = useId();
   const navigationState: unknown = location.state;
   const [params, setParams] = useSearchParams();
@@ -417,7 +423,8 @@ export function MoneyReporting() {
                 next.set("throughOn", dates.throughOn);
                 next.set("periodPreset", event.target.value);
                 resetPage(next);
-                setParams(next, { state: navigationState });
+                setPresetVersion((version) => version + 1);
+                setParams(next, { state: navigationState, flushSync: true });
               }}
             >
               <option value="month">This month to date</option>
@@ -453,7 +460,7 @@ export function MoneyReporting() {
                   <label>
                     Reporting from (required)
                     <input
-                      key={fromOn}
+                      key={`${presetVersion}:${fromOn}`}
                       ref={fromInput}
                       name="fromOn"
                       type="date"
@@ -464,7 +471,7 @@ export function MoneyReporting() {
                   <label>
                     Reporting through (required)
                     <input
-                      key={throughOn}
+                      key={`${presetVersion}:${throughOn}`}
                       name="throughOn"
                       type="date"
                       required
@@ -814,7 +821,9 @@ export function MoneyReporting() {
           {sources.data && metric && (
             <>
               <p role="status">
-                {sources.data.matchingTotal} source records · Total {formatUsd(sources.data.total)}
+                {sources.data.matchingTotal}{" "}
+                {sources.data.matchingTotal === 1 ? "source record" : "source records"} · Total{" "}
+                {formatUsd(sources.data.total)}
               </p>
               <div className="money-record-list">
                 {sources.data.items.map((item) => {
@@ -864,6 +873,7 @@ export function MoneyReporting() {
                           {item.leaseId && (
                             <Link to={`/leases/${item.leaseId}`}>View related lease</Link>
                           )}
+                          {item.leaseId && url && " "}
                           {url && (
                             <Link
                               to={url}

@@ -1507,7 +1507,8 @@ function TaskDetailSections({
 }) {
   const { scope } = useWorkspace();
   const [params] = useSearchParams();
-  const anchor = params.get("reminder") ?? undefined;
+  const rawAnchor = params.get("reminder") ?? undefined;
+  const anchor = rawAnchor && rawAnchor !== id ? rawAnchor : undefined;
   const [selection, setSelection] = useState<{
     anchor?: string;
     view: "pending" | "history" | "all";

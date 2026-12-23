@@ -82,8 +82,18 @@ function factDisplay(key: string, raw: unknown): { text: string; kind: FactKind 
     };
   if (typeof raw === "string" && /^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(raw))
     return { text: formatHomeTime(raw), kind: "plain" };
-  if (/(?:Status|Kind)$/.test(key) || ["status", "paymentFrequency", "decision"].includes(key))
-    return { text: label(scalar(raw).replaceAll("_", " ")), kind: "status" };
+  if (
+    /(?:Status|Kind)$/.test(key) ||
+    ["status", "paymentFrequency", "decision", "depositEligibility", "currentOwnerState"].includes(
+      key,
+    )
+  ) {
+    const value = scalar(raw);
+    return {
+      text: /^[A-Z]/.test(value) ? value : label(value.replaceAll("_", " ")),
+      kind: "status",
+    };
+  }
   return { text: scalar(raw), kind: "plain" };
 }
 

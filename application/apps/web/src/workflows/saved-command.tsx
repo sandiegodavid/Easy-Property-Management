@@ -12,7 +12,7 @@ import { loadWorkflowResult } from "./workflow-result";
 import { SavedItem } from "./saved-item";
 import { depositDraftTotals, depositSettlementState } from "./deposit-settlement-state";
 import { MoneyFacts, cents } from "./money-presentation";
-import { readResult } from "./reads";
+import { fetchOptionalLeaseDeposit, readResult } from "./reads";
 import { expenseRefundReportUrl } from "./expense-form-values";
 import { SavedRentReceipt } from "./saved-rent-receipt";
 import { availabilityText } from "../shared/leasing-status";
@@ -241,11 +241,12 @@ function destination(
       to: `/tasks?record=task&id=${scalar(record(item.task ?? item.followUpTask).id, /\.(create|follow_up)$/.test(form) ? id : (source ?? id))}`,
       label: "Back to task",
     };
-  if (form.startsWith("maintenance."))
-    return {
-      to: `/maintenance?record=issue&id=${source || scalar(item.issueId, id)}`,
-      label: "Back to maintenance issue",
-    };
+  if (form.startsWith("maintenance.")) {
+    const issueId = source || scalar(item.issueId, id);
+    return issueId
+      ? { to: `/maintenance?record=issue&id=${issueId}`, label: "Back to maintenance issue" }
+      : { to: "/maintenance", label: "Back to Maintenance" };
+  }
   if (form.startsWith("communication."))
     return {
       to: `/conversations?record=communication&id=${source ?? id}`,
@@ -487,13 +488,7 @@ function SavedLeaseMoneyActions({
     queryKey: scope.key("lease-deposit-account", leaseId),
     enabled: hasDeposit,
     retry: false,
-    queryFn: async ({ signal }) => {
-      const response = await api.GET("/api/leases/{lease_id}/security-deposit", {
-        signal,
-        params: { path: { lease_id: leaseId } },
-      });
-      return response.response.status === 404 ? null : readResult(response);
-    },
+    queryFn: ({ signal }) => fetchOptionalLeaseDeposit(leaseId, signal),
   });
   const lateFeePolicies = useQuery({
     queryKey: scope.key("lease-late-fee-policies", leaseId),
@@ -771,9 +766,10 @@ export function SavedCommand({
   const transitionTitles: Record<string, string> = {
     under_review: "Termination request under review",
     declined: "Termination request declined",
-    withdrawn: record(result.data).acceptedOn
-      ? "Rescission recorded"
-      : "Termination request withdrawn",
+    withdrawn:
+      record(result.data).acceptedOn || definition.title === "Record rescission"
+        ? "Rescission recorded"
+        : "Termination request withdrawn",
     withdraw_replacement: "Replacement proposal withdrawn",
   };
   const terminationTitles: Record<string, string | undefined> = {

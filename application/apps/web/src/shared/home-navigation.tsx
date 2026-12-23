@@ -137,6 +137,10 @@ function safePath(value: unknown): string | undefined {
 }
 function pageIdentity(href: string) {
   const url = new URL(href, window.location.origin);
+  const issueMatch = /^\/maintenance\/issues\/([^/]+)$/.exec(url.pathname);
+  if (issueMatch) return `/maintenance||||issue|${issueMatch[1]}|||`;
+  const taskMatch = /^\/tasks\/([^/]+)$/.exec(url.pathname);
+  if (taskMatch) return `/tasks||||task|${taskMatch[1]}|||`;
   const context = /^\/(properties|owners|providers|leases)\/[^/]+/.exec(url.pathname)?.[0];
   return (
     (context ?? url.pathname) +
@@ -160,6 +164,8 @@ function parentLabel(href: string) {
     return (
       workflows.find((item) => item.formKey === url.searchParams.get("workflow"))?.title ?? "form"
     );
+  if (/^\/maintenance\/issues\/[^/]+$/.test(path)) return "maintenance issue";
+  if (/^\/tasks\/[^/]+$/.test(path)) return "task";
   if (/^\/properties\//.test(path)) return "property";
   if (/^\/owners\//.test(path)) return "owner";
   if (/^\/providers\/[^/]+\/details$/.test(path)) return "provider";

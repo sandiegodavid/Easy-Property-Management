@@ -6,7 +6,11 @@ import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { formatDate } from "../shared/presentation";
 import { workflowUrl } from "./command";
 import { label } from "./fields";
-import { readResult } from "./reads";
+
+function enumLabel(value: string) {
+  return label(value.replaceAll("_", " "));
+}
+import { fetchOptionalLeaseDeposit, readResult } from "./reads";
 import { InspectionLeaseBanner } from "./inspection-fields";
 import { InspectionPhoto } from "./inspection-evidence";
 import type { InspectionReport, InspectionComparison } from "./inspection-review";
@@ -25,13 +29,7 @@ export function InspectionHandoff({
     queryKey: scope.key("inspection-deposit-handoff", leaseId),
     enabled: scope.canWrite,
     retry: false,
-    queryFn: async ({ signal }) => {
-      const response = await api.GET("/api/leases/{lease_id}/security-deposit", {
-        signal,
-        params: { path: { lease_id: leaseId } },
-      });
-      return response.response.status === 404 ? null : readResult(response);
-    },
+    queryFn: ({ signal }) => fetchOptionalLeaseDeposit(leaseId, signal),
   });
   const settlementId = account.data?.settlementId;
   const settlement = useQuery({
@@ -131,7 +129,7 @@ export function InspectionPrint({
       <section ref={sheet} className="deposit-print-sheet" aria-label="Inspection print preview">
         <h3>{report.reportKind === "pre_move_in" ? "Move-in" : "Move-out"} inspection</h3>
         <p>
-          {formatDate(report.walkthroughOn)} · {label(report.status)} · Conducted by{" "}
+          {formatDate(report.walkthroughOn)} · {enumLabel(report.status)} · Conducted by{" "}
           {report.conductedBy}
         </p>
         {report.supersedesReportId && (
@@ -147,8 +145,8 @@ export function InspectionPrint({
             <h4>{area.displayName}</h4>
             {area.observations.map((item) => (
               <div key={item.id} className="inspection-print-item">
-                <strong>{item.itemName}</strong> · {label(item.conditionState)}
-                {item.cleanlinessState && ` · ${label(item.cleanlinessState)}`}
+                <strong>{item.itemName}</strong> · {enumLabel(item.conditionState)}
+                {item.cleanlinessState && ` · ${enumLabel(item.cleanlinessState)}`}
                 {notes && item.notes && <p>{item.notes}</p>}
                 <ul>
                   {[...item.files, ...item.priorFiles].map((file) => (
@@ -170,7 +168,7 @@ export function InspectionPrint({
             {report.acknowledgments.map((item) => (
               <li key={item.id}>
                 {participants?.get(item.leaseParticipantId)?.name ?? "Participant name unavailable"}{" "}
-                · {label(item.status)}
+                · {enumLabel(item.status)}
               </li>
             ))}
           </ul>
@@ -227,8 +225,8 @@ export function InspectionComparisonPanel({
         <strong>{title}</strong>
         {observation && (
           <p>
-            {label(observation.conditionState)}
-            {observation.cleanlinessState && ` · ${label(observation.cleanlinessState)}`}
+            {enumLabel(observation.conditionState)}
+            {observation.cleanlinessState && ` · ${enumLabel(observation.cleanlinessState)}`}
           </p>
         )}
         {print && notes && observation?.notes && <p>{observation.notes}</p>}
@@ -263,7 +261,7 @@ export function InspectionComparisonPanel({
               {observationCell(item?.preReport ?? null, row.preObservationId, print)}
               {observationCell(item?.postReport ?? null, row.postObservationId, print)}
               <td>
-                {label(row.comparisonState)}
+                {enumLabel(row.comparisonState)}
                 {(!print || notes) && row.operatorNotes && <p>{row.operatorNotes}</p>}
               </td>
               {!print && scope.canWrite && (
@@ -374,7 +372,7 @@ export function InspectionComparisonPanel({
                           {comparisonObservation(pre, row.preObservationId).title} /{" "}
                           {comparisonObservation(post, row.postObservationId).title}
                         </summary>
-                        <p>{label(row.comparisonState)}</p>
+                        <p>{enumLabel(row.comparisonState)}</p>
                         {row.operatorNotes && <p>{row.operatorNotes}</p>}
                         <p>
                           <Link to={`/inspections/${row.preReportId}`}>

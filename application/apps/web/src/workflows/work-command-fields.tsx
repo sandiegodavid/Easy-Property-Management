@@ -127,6 +127,13 @@ export function WorkCommandFields({
   const defaultZone = useDefaultTimeZone();
   const assignment = formKey === "maintenance.assignment.create";
   function update(next: unknown) {
+    if (formKey === "maintenance.cost.create") {
+      const updated = { ...record(next) };
+      if (updated.contextKind !== value.contextKind && updated.replacesCostContextId) {
+        delete updated.replacesCostContextId;
+      }
+      return onChange(updated);
+    }
     if (!assignment) return onChange(next);
     const updated = { ...record(next) };
     if (updated.providerPartyId !== value.providerPartyId) {

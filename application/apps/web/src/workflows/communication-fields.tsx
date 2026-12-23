@@ -512,7 +512,7 @@ function AddRelatedRecordPicker({
             >
               <option value="">
                 {preloaded.isPending
-                  ? `Loading ${LINK_GROUPS[group].toLowerCase()}s…`
+                  ? `Loading ${LINK_GROUPS[group].toLowerCase().replace(/y$/, "ie")}s…`
                   : `Choose a ${LINK_GROUPS[group].toLowerCase()} to link`}
               </option>
               {options

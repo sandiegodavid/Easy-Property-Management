@@ -57,6 +57,8 @@ def test_hosted_html_prevents_edge_rewrites_without_changing_asset_caching(build
         assert response.status_code == expected
         assert response.headers["Cache-Control"] == "no-store, no-transform"
         assert "script-src 'self'" in response.headers["Content-Security-Policy"]
+        assert "img-src 'self' data: blob:" in response.headers["Content-Security-Policy"]
+        assert "media-src 'self'" in response.headers["Content-Security-Policy"]
 
     asset = client.get("/assets/app-1234abcd.js")
     assert asset.status_code == status.HTTP_200_OK

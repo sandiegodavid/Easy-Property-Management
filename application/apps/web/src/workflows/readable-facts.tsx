@@ -115,11 +115,15 @@ export function ReadableFacts({ value, fields }: { value: unknown; fields: strin
                     ? formatRecordInstant(text, key, values)
                     : /availabilityStatus$/i.test(key) && leasingStatusLabels[text]
                       ? leasingStatusLabels[text]
-                      : enumeration
-                        ? label(text.replaceAll("_", " "))
-                        : /(?:On|Date|_on|_date)$/.test(key)
-                          ? formatDate(text)
-                          : text}
+                      : text === "local_operator"
+                        ? "You"
+                        : enumeration
+                          ? /^[A-Z]/.test(text)
+                            ? text
+                            : label(text.replaceAll("_", " "))
+                          : /(?:On|Date|_on|_date)$/.test(key)
+                            ? formatDate(text)
+                            : text}
               </dd>
             </div>
           );

@@ -285,11 +285,13 @@ export function MoneyPartyFilter({
     getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
   const partyOptions = (parties.data?.pages ?? []).flatMap((page) =>
-    page.items.map((party) => ({
-      id: party.id,
-      name: party.displayName,
-      archived: Boolean(party.archivedAt),
-    })),
+    page.items
+      .filter((party) => Boolean(party.displayName?.trim()))
+      .map((party) => ({
+        id: party.id,
+        name: party.displayName,
+        archived: Boolean(party.archivedAt),
+      })),
   );
   const partyOutsideList = selectedParty && !partyOptions.some(({ id }) => id === selectedParty);
   const party = useQuery({

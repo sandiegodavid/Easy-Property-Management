@@ -47,6 +47,23 @@ export function readResult<T>(response: { data?: T; error?: unknown; response: R
     throw new Error(normalizeApiError(response.response.status, response.error).message);
   return response.data;
 }
+
+export async function fetchOptionalLeaseDeposit(leaseId: string, signal?: AbortSignal) {
+  const page = readResult(
+    await api.GET("/api/security-deposits", {
+      signal,
+      params: { query: { leaseId, pageSize: 1 } },
+    }),
+  );
+  const summary = page.items[0];
+  if (!summary) return null;
+  return readResult(
+    await api.GET("/api/security-deposits/{account_id}", {
+      signal,
+      params: { path: { account_id: summary.id } },
+    }),
+  );
+}
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function Facts({

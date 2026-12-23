@@ -2772,6 +2772,21 @@ class LeaseService:
             )
 
     @staticmethod
+    def _is_reusable_ended_lease_vacancy(
+        tx: LeaseTransaction, active: SpaceOccupancyPeriod
+    ) -> bool:
+        prior_lease = (
+            tx.lease(active.source_id)
+            if active.source_kind == "lease" and active.source_id
+            else None
+        )
+        return (
+            active.occupancy_status == "vacant"
+            and prior_lease is not None
+            and prior_lease.status in {"ended", "terminated"}
+        )
+
+    @staticmethod
     def _existing_occupancy(
         tx: LeaseTransaction, lease: Lease, today: str
     ) -> tuple[SpaceOccupancyPeriod, ...]:
@@ -2812,9 +2827,11 @@ class LeaseService:
                 "An occupancy transition after move-in needs review on the rental."
             )
         if active is not None and (
-            active.source_kind != "manual"
-            or active.occupancy_status == "vacant"
-            or active.ends_on is not None
+            active.ends_on is not None
+            or (
+                not LeaseService._is_reusable_ended_lease_vacancy(tx, active)
+                and (active.source_kind != "manual" or active.occupancy_status == "vacant")
+            )
         ):
             raise LeaseConflictError(
                 "The recorded occupancy conflicts with this move-in. Review the rental's occupancy history."
