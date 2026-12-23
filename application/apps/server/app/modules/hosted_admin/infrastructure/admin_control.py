@@ -38,6 +38,7 @@ from app.modules.hosted_admin.application.ui_contracts import (
     AdminList,
     OperatorSummary,
     Readiness,
+    WorkspaceSubscriptionDetail,
 )
 from app.modules.hosted_admin.infrastructure.automation import Deployment, Profile, check_startup
 from app.modules.hosted_admin.infrastructure.automation import Qualification
@@ -1715,10 +1716,29 @@ class AdminControlService:
                         "  rf.idempotency_key AS rf_key, rf.request_hash AS rf_hash, "
                         "  rf.request_json AS rf_req_json, rf.state AS rf_state, "
                         "  rf.result_json AS rf_res_json, rf.error_code AS rf_err, "
-                        "  rf.updated_at AS rf_updated, rf.revision AS rf_rev "
+                        "  rf.updated_at AS rf_updated, rf.revision AS rf_rev, "
+                        "  ws.desired_policy_id AS sub_desired_policy_id, "
+                        "  dwp.plan_code AS sub_desired_plan_code, "
+                        "  dwp.policy_version AS sub_desired_policy_version, "
+                        "  dwp.max_units AS sub_desired_max_units, "
+                        "  ws.desired_lifecycle AS sub_desired_lifecycle, "
+                        "  ws.desired_assignment_revision AS sub_desired_assignment_revision, "
+                        "  ws.dispatch_status AS sub_dispatch_status, "
+                        "  ws.effective_policy_id AS sub_effective_policy_id, "
+                        "  ws.effective_plan_code AS sub_effective_plan_code, "
+                        "  ws.effective_policy_version AS sub_effective_policy_version, "
+                        "  ws.effective_max_units AS sub_effective_max_units, "
+                        "  ws.effective_lifecycle AS sub_effective_lifecycle, "
+                        "  ws.effective_policy_revision AS sub_effective_policy_revision, "
+                        "  ws.effective_receipt_ref AS sub_effective_receipt_ref, "
+                        "  ws.effective_confirmed_at AS sub_effective_confirmed_at "
                         f"{DIRECTORY}"
                         "JOIN main.component_deployments cd "
                         "  ON cd.operator_id = o.operator_id AND cd.component = 'operator' "
+                        "LEFT JOIN main.workspace_subscriptions ws "
+                        "  ON ws.operator_id = o.operator_id "
+                        "LEFT JOIN main.workspace_policies dwp "
+                        "  ON dwp.policy_id = ws.desired_policy_id "
                         "LEFT JOIN main.operator_source_observations obs "
                         "  ON obs.operator_id = o.operator_id "
                         "LEFT JOIN main.workspace_recovery_status rec "
@@ -1744,12 +1764,34 @@ class AdminControlService:
             source_revision=f"operator:{row['revision']}",
         )
         refresh_operation = _prefixed_operation(row, "rf", deployment_id=meta["deployment_id"])
+        subscription = (
+            WorkspaceSubscriptionDetail(
+                desired_policy_id=row["sub_desired_policy_id"],
+                desired_plan_code=row["sub_desired_plan_code"],
+                desired_policy_version=row["sub_desired_policy_version"],
+                desired_max_units=row["sub_desired_max_units"],
+                desired_lifecycle=row["sub_desired_lifecycle"],
+                desired_assignment_revision=row["sub_desired_assignment_revision"],
+                dispatch_status=row["sub_dispatch_status"],
+                effective_policy_id=row["sub_effective_policy_id"],
+                effective_plan_code=row["sub_effective_plan_code"],
+                effective_policy_version=row["sub_effective_policy_version"],
+                effective_max_units=row["sub_effective_max_units"],
+                effective_lifecycle=row["sub_effective_lifecycle"],
+                effective_policy_revision=row["sub_effective_policy_revision"],
+                effective_receipt_ref=row["sub_effective_receipt_ref"],
+                effective_confirmed_at=row["sub_effective_confirmed_at"],
+            )
+            if row["sub_desired_policy_id"] is not None
+            else None
+        )
         return (
             AdminDetail(
                 operator=summary,
                 readiness=Section[Readiness](
                     state="ready", data=readiness, freshness=readiness_freshness
                 ),
+                subscription=subscription,
                 refresh_operation=refresh_operation,
                 actions=summary.actions,
             ),

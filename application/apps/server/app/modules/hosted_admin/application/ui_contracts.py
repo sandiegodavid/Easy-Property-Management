@@ -180,11 +180,32 @@ class Readiness(Contract):
         return self
 
 
+class WorkspaceSubscriptionDetail(Contract):
+    """Admin detail projection of desired vs confirmed effective workspace policy."""
+
+    desired_policy_id: CanonicalId
+    desired_plan_code: Annotated[StrictStr, Field(min_length=1, max_length=80)]
+    desired_policy_version: Revision
+    desired_max_units: Revision | None = None
+    desired_lifecycle: Annotated[StrictStr, Field(min_length=1, max_length=80)]
+    desired_assignment_revision: Revision
+    dispatch_status: Literal["pending", "confirmed", "rejected", "checking"]
+    effective_policy_id: CanonicalId | None = None
+    effective_plan_code: Annotated[StrictStr, Field(min_length=1, max_length=80)] | None = None
+    effective_policy_version: Revision | None = None
+    effective_max_units: Revision | None = None
+    effective_lifecycle: Annotated[StrictStr, Field(min_length=1, max_length=80)] | None = None
+    effective_policy_revision: Revision | None = None
+    effective_receipt_ref: Annotated[StrictStr, Field(min_length=1, max_length=1024)] | None = None
+    effective_confirmed_at: int | None = None
+
+
 class AdminDetail(Contract):
     surface: Literal["admin_detail"] = "admin_detail"
     delivery_owner: Literal["H04"] = "H04"
     operator: OperatorSummary
     readiness: Section[Readiness]
+    subscription: WorkspaceSubscriptionDetail | None = None
     refresh_operation: OperationOutcome[AdminResult] | None = None
     source_refresh: Literal["explicit_async_operation"] = "explicit_async_operation"
     preservation: Preservation = Preservation()

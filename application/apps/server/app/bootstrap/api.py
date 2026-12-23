@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI
 from app.bootstrap.communication_context import SQLiteCommunicationContextOperations
 from app.bootstrap.file_link_policies import build_file_link_policy_registry
 from app.bootstrap.hosted_access import compose_hosted_access
+from app.modules.hosted_access.application.standalone_policy import StandaloneUnlimitedPolicy
 from app.bootstrap.operator_home import compose_home_sources, compose_task_locations
 from app.bootstrap.operator_recovery import RecoverySourcePorts
 from app.bootstrap.operator_recovery_composition import compose_attempt_namespaces
@@ -963,8 +964,10 @@ def create_app(  # noqa: C901, PLR0915
         "ai_governance",
     )
     if hosted is not None:
+        app.state.entitlement_policy = None
         hosted_store = compose_hosted_access(app, hosted, runtime)
     elif operator_identity_inputs is None:
+        app.state.entitlement_policy = StandaloneUnlimitedPolicy()
         app.include_router(
             build_local_integrity_router(
                 runtime=runtime,
@@ -974,6 +977,7 @@ def create_app(  # noqa: C901, PLR0915
         app.include_router(build_session_router())
         app.include_router(build_draft_lease_router())
     if operator_identity_inputs is not None:
+        app.state.entitlement_policy = None
         if hosted is not None or transport_policy is not None:
             raise HostedConfigurationError("Managed and legacy hosted identity cannot be combined.")
         serve_operator_identity = compose_operator_identity(

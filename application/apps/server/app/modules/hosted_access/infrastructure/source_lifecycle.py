@@ -1,6 +1,7 @@
 """Fenced source access commands and immutable, scoped original outcomes."""
 
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TypedDict, Unpack
 from uuid import uuid4
@@ -31,6 +32,7 @@ from app.platform.hosted_contracts.operations import (
 )
 from app.platform.hosted_contracts.values import CanonicalId
 from app.platform.keyword_inputs import validate_keywords
+from app.platform.workspace_guard import WorkspaceGuard, WorkspaceGuardUnavailableError
 
 RECEIPT_KINDS = {
     "initialize_disabled": "initialize_binding",
@@ -47,6 +49,12 @@ RECEIPT_KINDS = {
 UNMETERED_STORAGE_MODE = "unmetered_fair_use"
 UNMETERED_QUOTA_MODE = UNMETERED_STORAGE_MODE
 UNMETERED_USABLE_BYTES = None
+
+
+class LifecycleOptions(TypedDict, total=False):
+    proof_owner: object
+    workspace_guard: WorkspaceGuard | None
+    require_policy_guard: bool
 
 
 class LifecycleAuthorization(TypedDict, total=False):
@@ -92,9 +100,13 @@ def source_meta(connection):
 
 
 class SourceLifecycle:
-    def __init__(self, engine, *, mutation, binding, clock, proof_owner=None):
+    def __init__(self, engine, *, mutation, binding, clock, **options: Unpack[LifecycleOptions]):
+        validate_keywords(LifecycleOptions, options)
         self.engine, self.mutation = engine, mutation
-        self.binding, self.clock, self.proof_owner = binding, clock, proof_owner
+        self.binding, self.clock = binding, clock
+        self.proof_owner = options.get("proof_owner")
+        self.workspace_guard = options.get("workspace_guard")
+        self.require_policy_guard = bool(options.get("require_policy_guard", False))
 
     @staticmethod
     def _scope(meta, actor, ref):
@@ -193,7 +205,20 @@ class SourceLifecycle:
                 actor, command, binding, email_key=options.get("email_key")
             )
         proof = self._lifecycle_proof(binding, command, intent)
-        with self.mutation() as connection:
+        if (
+            intent.kind == "apply_policy"
+            and self.require_policy_guard
+            and self.workspace_guard is None
+        ):
+            raise WorkspaceGuardUnavailableError(
+                "Policy changes require a shared crash-released workspace guard."
+            )
+        guard_cm = (
+            self.workspace_guard.acquire()
+            if intent.kind == "apply_policy" and self.workspace_guard is not None
+            else nullcontext()
+        )
+        with guard_cm, self.mutation() as connection:
             meta = source_meta(connection)
             self._scope(meta, actor, ref)
             previous = self._retained(connection, ref)

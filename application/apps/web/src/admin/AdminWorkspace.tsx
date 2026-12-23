@@ -820,6 +820,38 @@ export function AdminWorkspace({
               </ul>
             </article>
 
+            {detail.subscription && (
+              <article className="card" data-testid="admin-subscription-card">
+                <h3>Subscription &amp; policy</h3>
+                <p>
+                  <strong>Effective policy:</strong>{" "}
+                  {detail.subscription.effective_plan_code
+                    ? `${detail.subscription.effective_plan_code} v${detail.subscription.effective_policy_version} · ${
+                        detail.subscription.effective_max_units === null
+                          ? "Unlimited"
+                          : `${detail.subscription.effective_max_units} units`
+                      } (${detail.subscription.effective_lifecycle}, rev ${detail.subscription.effective_policy_revision})`
+                    : "Not confirmed yet"}
+                </p>
+                <p>
+                  <strong>Delivery status:</strong>{" "}
+                  <span data-testid="admin-subscription-status">
+                    {detail.subscription.dispatch_status}
+                  </span>
+                </p>
+                {detail.subscription.dispatch_status !== "confirmed" && (
+                  <p>
+                    <strong>Target policy:</strong>{" "}
+                    {`${detail.subscription.desired_plan_code} v${detail.subscription.desired_policy_version} · ${
+                      detail.subscription.desired_max_units === null
+                        ? "Unlimited"
+                        : `${detail.subscription.desired_max_units} units`
+                    } (${detail.subscription.desired_lifecycle}, rev ${detail.subscription.desired_assignment_revision})`}
+                  </p>
+                )}
+              </article>
+            )}
+
             <article className="card">
               <h3>Internal storage &amp; protection</h3>
               <p>

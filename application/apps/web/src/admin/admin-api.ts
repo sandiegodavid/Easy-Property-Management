@@ -47,7 +47,7 @@ export interface OperatorSummary {
   access: Section<{ effective_enabled: boolean }>;
   usage: Section<{
     plan: "free";
-    quota_mode?: "unmetered_fair_use" | "unit_limited";
+    quota_mode?: "unmetered_fair_use";
     usable_bytes?: number | null;
     used_bytes: number;
     sqlite_bytes?: number | null;
@@ -139,6 +139,24 @@ export interface ReadinessGate {
   evidence_ref?: string | null;
 }
 
+export interface WorkspaceSubscriptionDetail {
+  desired_policy_id: string;
+  desired_plan_code: string;
+  desired_policy_version: number;
+  desired_max_units: number | null;
+  desired_lifecycle: string;
+  desired_assignment_revision: number;
+  dispatch_status: "pending" | "confirmed" | "rejected" | "checking";
+  effective_policy_id: string | null;
+  effective_plan_code: string | null;
+  effective_policy_version: number | null;
+  effective_max_units: number | null;
+  effective_lifecycle: string | null;
+  effective_policy_revision: number | null;
+  effective_receipt_ref: string | null;
+  effective_confirmed_at: number | null;
+}
+
 export interface AdminDetailResponse {
   operator: OperatorSummary;
   operatorRevision?: number;
@@ -146,6 +164,7 @@ export interface AdminDetailResponse {
     state: "pending" | "ready" | "failed" | "unavailable";
     checks: ReadinessGate[];
   }>;
+  subscription?: WorkspaceSubscriptionDetail | null;
   refresh_operation?: OperationOutcome | null;
   actions: ActionState[];
 }
@@ -187,7 +206,7 @@ export interface AdminBootstrapResponse {
     policy_id: string;
     plan_code: string;
     policy_version: number;
-    quota_mode?: "unmetered_fair_use" | "unit_limited";
+    quota_mode?: "unmetered_fair_use";
     usable_bytes: number | null;
   } | null;
   qualifiedOperatorReleases: {
