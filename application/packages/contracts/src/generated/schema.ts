@@ -3729,6 +3729,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/portfolio/unit-capacity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview
+         * @description Preview a net unit change. No units are reserved and no command is submitted.
+         */
+        get: operations["previewUnitCapacity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/prepaid-checks": {
         parameters: {
             query?: never;
@@ -7112,6 +7132,45 @@ export interface components {
             resultMinor: number | null;
             /** Stepcode */
             stepCode: string;
+        };
+        /** CapacityErrorResponse */
+        CapacityErrorResponse: {
+            detail: components["schemas"]["CapacityProblem"];
+        };
+        /** CapacityProblem */
+        CapacityProblem: {
+            /** Allowed */
+            readonly allowed: boolean;
+            /** Available */
+            available: number | null;
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "unit_limit_exceeded" | "subscription_restricted" | "hosted_entitlement_unavailable";
+            /** Current */
+            current: number;
+            /** Delta */
+            delta: number;
+            /** Excess */
+            excess: number | null;
+            /** Limit */
+            limit: number | null;
+            /** Message */
+            message: string;
+            /**
+             * Outcome
+             * @constant
+             */
+            outcome: "rejected";
+            /** Policy Revision */
+            policy_revision: number | null;
+            /** Reason */
+            reason: ("unit_limit_exceeded" | "subscription_restricted" | "hosted_entitlement_unavailable") | null;
+            /** Required */
+            required: number;
+            /** Resulting */
+            resulting: number;
         };
         /** Capture */
         Capture: {
@@ -24332,6 +24391,29 @@ export interface components {
             /** Revision */
             revision: string;
         };
+        /** UnitDecision */
+        UnitDecision: {
+            /** Allowed */
+            readonly allowed: boolean;
+            /** Available */
+            available: number | null;
+            /** Current */
+            current: number;
+            /** Delta */
+            delta: number;
+            /** Excess */
+            excess: number | null;
+            /** Limit */
+            limit: number | null;
+            /** Policy Revision */
+            policy_revision: number | null;
+            /** Reason */
+            reason: ("unit_limit_exceeded" | "subscription_restricted" | "hosted_entitlement_unavailable") | null;
+            /** Required */
+            required: number;
+            /** Resulting */
+            resulting: number;
+        };
         /** UnitProperty */
         UnitProperty: {
             /** Archived */
@@ -39707,6 +39789,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    previewUnitCapacity: {
+        parameters: {
+            query: {
+                delta: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnitDecision"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityErrorResponse"];
                 };
             };
         };

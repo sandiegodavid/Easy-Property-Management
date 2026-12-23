@@ -68,12 +68,16 @@ export function isStorageQuotaRejection(status: number, code: string): boolean {
   );
 }
 
-function isModuleDegradedRejection(status: number, code: string): boolean {
-  return status === 503 && code === "module_degraded";
+function isPrecommitRejection(status: number, code: string, error: unknown): boolean {
+  if (status !== 503) return false;
+  if (code === "module_degraded") return true;
+  return (
+    code === "hosted_entitlement_unavailable" && object(object(error).detail).outcome === "rejected"
+  );
 }
 
 // A transport error, cancellation or server failure cannot establish rollback.
-// HTTP 507 storage quota rejections and HTTP 503 module_degraded guards reject pre-mutation.
+// A missing policy is definitive only with an explicit rejection from the guard.
 export async function mutation<T>(
   request: () => Promise<{ data?: T; error?: unknown; response: Response }>,
 ): Promise<T> {
@@ -83,7 +87,7 @@ export async function mutation<T>(
       const problem = normalizeApiError(result.response.status, result.error);
       const outcomeUnknown =
         !isStorageQuotaRejection(result.response.status, problem.code) &&
-        !isModuleDegradedRejection(result.response.status, problem.code) &&
+        !isPrecommitRejection(result.response.status, problem.code, result.error) &&
         (result.response.status >= 500 || result.response.ok);
       throw new MutationFailure(problem, outcomeUnknown, result.response.status);
     }

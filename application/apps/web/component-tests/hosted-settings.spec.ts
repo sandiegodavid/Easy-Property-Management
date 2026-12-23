@@ -288,3 +288,29 @@ for (const [used, limit, highlight] of [
       await expect(page.getByText("1 over the limit")).toBeVisible();
   });
 }
+
+for (const [status, code, outcome, expected] of [
+  [409, "unit_limit_exceeded", "rejected", "definite"],
+  [503, "hosted_entitlement_unavailable", "rejected", "definite"],
+  [503, "hosted_entitlement_unavailable", undefined, "unknown"],
+  [503, "unit_limit_exceeded", undefined, "unknown"],
+  [0, "interrupted", undefined, "unknown"],
+] as const) {
+  test(`Inventory submission ${status} ${code} stays ${expected}`, async ({ page }) => {
+    await page.route("**/api/hosted/settings", (route) => route.fulfill({ json: READY_SETTINGS }));
+    await page.route("**/api/properties", (route) =>
+      status === 0
+        ? route.abort()
+        : route.fulfill({
+            status,
+            json: { detail: { code, message: "Review your workspace plan.", outcome } },
+          }),
+    );
+    await page.goto(fixture + "?mode=hosted");
+    const field = page.getByLabel("Property name");
+    await field.fill("Maple");
+    await page.getByRole("button", { name: "Save property" }).click();
+    await expect(page.getByTestId("outcome-flag")).toHaveText(expected);
+    await expect(field).toHaveValue("Maple");
+  });
+}

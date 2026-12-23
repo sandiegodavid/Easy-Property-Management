@@ -35,6 +35,8 @@ Local uses the shared business core with an explicit unlimited policy. It does n
 | Archive then create in separate commands | Each command stands alone. No capacity guarantee between commits |
 | Restore backup | Always allow overage. Normal safety and integrity checks still apply |
 
+[SUB-003 Slice 1](../../../active/SUB-003_DESIGN.md#slice-1-checkpoint) implements the evaluation and advisory preview. Transactional writer enforcement follows in Slice 2.
+
 For an authorized, finite active subscription, permit a resulting count no greater than the larger of the current count and the limit. At 23/25 adding four suites rejects the whole operation. At 32/25 a correction or net-neutral replacement is allowed, even though adding one is blocked. Preserve existing-unit leasing, money, maintenance, evidence and inspections. Historical corrections follow domain rules. Archive churn can be audited without cooldowns or unique-unit billing.
 
 **Over limit** is a usage condition. Keep ordinary work available, block net growth, offer resolution immediately, remind after seven days and require Admin review after 30 days. No automatic charges, deletion or forced archival. **Expired** is a separate access restriction and takes precedence over capacity.

@@ -380,6 +380,17 @@ def test_product_feedback_and_invite_links_require_hosted_session(hosted_app):
         }
 
 
+def test_capacity_preview_requires_session_and_uses_live_pilot(hosted_app):
+    path = "/api/portfolio/unit-capacity?delta=101"
+    with TestClient(hosted_app["app"], base_url=ORIGIN) as client:
+        assert client.get(path).status_code == HTTP_UNAUTHORIZED
+        response = client.get(path, headers=_headers(COOKIE_A, CSRF_A))
+        assert response.status_code == HTTP_OK, response.text
+        assert response.json()["limit"] is None
+        assert response.json()["resulting"] == 101
+        assert response.json()["current"] == 0
+
+
 def test_two_device_portfolio_settings_and_forbidden_routes(hosted_app):
     with TestClient(hosted_app["app"], base_url=ORIGIN) as client:
         dev_a = _headers(COOKIE_A, CSRF_A)

@@ -3252,6 +3252,153 @@
         "title": "CalculationStepResponse",
         "type": "object"
       },
+      "CapacityErrorResponse": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/CapacityProblem"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "CapacityErrorResponse",
+        "type": "object"
+      },
+      "CapacityProblem": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed": {
+            "readOnly": true,
+            "title": "Allowed",
+            "type": "boolean"
+          },
+          "available": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available"
+          },
+          "code": {
+            "enum": [
+              "unit_limit_exceeded",
+              "subscription_restricted",
+              "hosted_entitlement_unavailable"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "current": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Current",
+            "type": "integer"
+          },
+          "delta": {
+            "title": "Delta",
+            "type": "integer"
+          },
+          "excess": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excess"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "outcome": {
+            "const": "rejected",
+            "title": "Outcome",
+            "type": "string"
+          },
+          "policy_revision": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Revision"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unit_limit_exceeded",
+                  "subscription_restricted",
+                  "hosted_entitlement_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "required": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Required",
+            "type": "integer"
+          },
+          "resulting": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Resulting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "current",
+          "delta",
+          "resulting",
+          "required",
+          "limit",
+          "available",
+          "excess",
+          "policy_revision",
+          "reason",
+          "code",
+          "message",
+          "outcome",
+          "allowed"
+        ],
+        "title": "CapacityProblem",
+        "type": "object"
+      },
       "Capture": {
         "additionalProperties": false,
         "properties": {
@@ -53498,6 +53645,120 @@
         "title": "UnitBreakdown",
         "type": "object"
       },
+      "UnitDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed": {
+            "readOnly": true,
+            "title": "Allowed",
+            "type": "boolean"
+          },
+          "available": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available"
+          },
+          "current": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Current",
+            "type": "integer"
+          },
+          "delta": {
+            "title": "Delta",
+            "type": "integer"
+          },
+          "excess": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excess"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "policy_revision": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Revision"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unit_limit_exceeded",
+                  "subscription_restricted",
+                  "hosted_entitlement_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "required": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Required",
+            "type": "integer"
+          },
+          "resulting": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Resulting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "current",
+          "delta",
+          "resulting",
+          "required",
+          "limit",
+          "available",
+          "excess",
+          "policy_revision",
+          "reason",
+          "allowed"
+        ],
+        "title": "UnitDecision",
+        "type": "object"
+      },
       "UnitProperty": {
         "additionalProperties": false,
         "properties": {
@@ -81697,6 +81958,81 @@
           }
         },
         "summary": "Get Unit Breakdown",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/api/portfolio/unit-capacity": {
+      "get": {
+        "description": "Preview a net unit change. No units are reserved and no command is submitted.",
+        "operationId": "previewUnitCapacity",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "delta",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": -2147483647,
+              "title": "Delta",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnitDecision"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapacityErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapacityErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapacityErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Preview",
         "tags": [
           "portfolio"
         ]

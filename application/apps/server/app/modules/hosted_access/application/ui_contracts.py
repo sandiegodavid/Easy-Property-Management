@@ -9,6 +9,7 @@ from app.modules.hosted_access.application.source_contracts import (
     Positive,
     SubscriptionLifecycle,
 )
+from app.modules.hosted_access.application.unit_capacity import available_units, excess_units
 from app.modules.workspace.application.recovery_contracts import (
     WorkspaceRecoveryObservation,
     WorkspaceRecoveryResult,
@@ -61,14 +62,14 @@ class SubscriptionUsage(Contract):
     def available_units(self) -> Count | None:
         if self.active_units is None or self.max_units is None:
             return None
-        return max(0, self.max_units - self.active_units)
+        return available_units(self.active_units, self.max_units)
 
     @computed_field
     @property
     def overage(self) -> Count | None:
         if self.active_units is None:
             return None
-        return 0 if self.max_units is None else max(0, self.active_units - self.max_units)
+        return excess_units(self.active_units, self.max_units)
 
 
 class Settings(Contract):

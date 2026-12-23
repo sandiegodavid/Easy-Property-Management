@@ -27,26 +27,7 @@ class HostedEntitlementUnavailableError(RuntimeError):
 class WorkspaceEntitlementPolicy(Protocol):
     """Read-only entitlement authority exposed to application composition."""
 
-    @property
-    def mode(self) -> Literal["standalone", "hosted"]: ...
-
-    @property
-    def plan_code(self) -> str: ...
-
-    @property
-    def max_units(self) -> int | None: ...
-
-    @property
-    def is_unlimited(self) -> bool: ...
-
-    @property
-    def storage_mode(self) -> StorageMode: ...
-
-    @property
-    def lifecycle(self) -> SubscriptionLifecycle: ...
-
-    @property
-    def policy_revision(self) -> int: ...
+    def read(self) -> HostedEffectivePolicy | StandaloneUnlimitedPolicy: ...
 
 
 @dataclass(frozen=True)
@@ -59,6 +40,9 @@ class StandaloneUnlimitedPolicy:
     storage_mode: StorageMode = "unmetered_fair_use"
     lifecycle: SubscriptionLifecycle = "active"
     policy_revision: int = 1
+
+    def read(self) -> StandaloneUnlimitedPolicy:
+        return self
 
     @property
     def is_unlimited(self) -> bool:

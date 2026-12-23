@@ -1575,6 +1575,46 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(result["needsAttentionSpaceCount"], 0)
         self.assertEqual(result["asOf"], captured.isoformat())
 
+    def test_unit_capacity_recount_uses_staged_inventory_and_rolls_back(self):
+        from dataclasses import replace
+        from app.modules.hosted_access.application.standalone_policy import (
+            StandaloneUnlimitedPolicy,
+        )
+        from app.modules.hosted_access.application.unit_capacity import CapacitySnapshot
+
+        home = self._property([OwnershipInput("local_operator")])
+        store = self.service.unit_of_work
+
+        def stage(transaction):
+            snapshot = CapacitySnapshot.capture(
+                StandaloneUnlimitedPolicy(), transaction.active_unit_count
+            )
+            rental = transaction.spaces(home.id)[0]
+            transaction.replace_space(
+                replace(rental, status="archived", archived_at=rental.updated_at)
+            )
+            staged = snapshot.evaluate(transaction.active_unit_count(), now=100)
+            self.assertEqual(staged, snapshot.preview(-1, now=100))
+            self.assertEqual(staged.resulting, 0)
+            raise RuntimeError("discard stage")
+
+        with self.assertRaisesRegex(RuntimeError, "discard stage"):
+            store.write(stage)
+        self.assertEqual(store.read(lambda tx: tx.active_unit_count()), 1)
+
+    def test_local_unit_capacity_counts_portfolio_without_reserving(self):
+        self._property([OwnershipInput("local_operator")])
+        config = Path(self.temp.name) / "capacity-config.json"
+        config.write_text(json.dumps({"localWorkspacePath": str(self.workspace.paths.root)}))
+        with TestClient(create_app(config)) as client:
+            for _ in range(2):
+                preview = client.get("/api/portfolio/unit-capacity?delta=100")
+                self.assertEqual(preview.status_code, 200)
+                self.assertEqual(preview.json()["current"], 1)
+                self.assertEqual(preview.json()["resulting"], 101)
+                self.assertIsNone(preview.json()["limit"])
+            self.assertEqual(client.get("/api/portfolio/unit-capacity?delta=-2").status_code, 422)
+
     def test_status_api_uses_typed_dates_and_exposes_summary_and_replacement(self) -> None:
         config = Path(self.temp.name) / "typed-status-api-config.json"
         config.write_text(

@@ -42,6 +42,7 @@ from app.modules.portfolio.domain.models import (
 )
 from app.modules.portfolio.infrastructure.attention_reader import SQLitePortfolioAttentionReader
 from app.modules.portfolio.infrastructure.directory_reader import (
+    active_unit_count,
     portfolio_status_counts,
     unit_breakdown,
 )
@@ -657,6 +658,9 @@ class _SQLitePortfolioTransaction:
 
     def property_time_zones(self) -> set[str]:
         return set(self.connection.execute(select(PropertyModel.time_zone).distinct()).scalars())
+
+    def active_unit_count(self) -> int:
+        return active_unit_count(self.connection)
 
     def unit_breakdown(self, offset, revision):
         return unit_breakdown(self.connection, offset, revision)

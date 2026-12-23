@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI
 from app.bootstrap.communication_context import SQLiteCommunicationContextOperations
 from app.bootstrap.file_link_policies import build_file_link_policy_registry
 from app.bootstrap.hosted_access import compose_hosted_access
+from app.modules.hosted_access.api.unit_capacity import capacity_router
 from app.modules.hosted_access.application.standalone_policy import StandaloneUnlimitedPolicy
 from app.modules.hosted_access.infrastructure.entitlement_policy import LiveHostedPolicy
 from app.bootstrap.operator_home import compose_home_sources, compose_task_locations
@@ -899,6 +900,14 @@ def create_app(  # noqa: C901, PLR0915
         "tasks",
     )
     _include_guarded_router(app, build_portfolio_router(portfolio, runtime), runtime, "portfolio")
+    app.include_router(
+        capacity_router(
+            runtime,
+            lambda: portfolio.unit_of_work.read(
+                lambda transaction: transaction.active_unit_count()
+            ),
+        )
+    )
     _include_guarded_router(
         app, build_party_router(party_identities, party_contacts, runtime), runtime, "parties"
     )
