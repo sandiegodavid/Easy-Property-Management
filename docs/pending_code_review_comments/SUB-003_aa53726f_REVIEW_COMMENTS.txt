@@ -1,0 +1,20 @@
+SUB-003 Slice 1 | aa53726f
+
+Standards — generated API contract
+
+1. P2 | Preview error schemas misrepresent readiness failures and invalid input
+application/apps/server/app/modules/hosted_access/api/unit_capacity.py:18-25,55-68
+application/apps/server/app/platform/api_errors.py:64-78,113-125
+docs/active/SUB-003_DESIGN.md:25,32
+The generated 503 type guarantees outcome="rejected" and decision fields. With runtime.ready=false, GET /api/portfolio/unit-capacity?delta=1 returned only detail.code=workspace_unavailable and detail.message. A blocked Portfolio can likewise return module_degraded. A typed client cannot safely assume a confirmed rejection or display the declared counts. The generated 422 type also expects a validation array, but delta=-2 with one active unit and delta=a both returned a detail object with code and message.
+Declare the readiness errors as distinct 503 alternatives without a guaranteed outcome, retain the explicit entitlement rejection, and model both 422 codes using the shared problem envelope. Regenerate the contracts and validate these responses against OpenAPI with the shared exception handlers installed.
+
+Spec — Portfolio integrity
+
+2. P2 | Read-only degradation is invisible on a successful capacity preview
+application/apps/server/app/bootstrap/api.py:240-246,902-910
+application/apps/server/app/modules/hosted_access/api/unit_capacity.py:61-64
+application/apps/server/app/platform/api_errors.py:81-95
+docs/active/MODULE_SCOPED_INTEGRITY_AND_SUPPORT_REMEDIATION_DESIGN.md:203
+The preview uses direct router registration. With a degraded Portfolio that permits reads, a Local preview returned 200 and allowed=true without X-EPM-Module-Degraded. The operator can have capacity but still be unable to write. Other Portfolio reads signal this distinction.
+Register capacity_router through _include_guarded_router with the portfolio key. Test that read-only degradation returns 200 with the header, healthy reads omit it, and fully blocked reads still return 503.
