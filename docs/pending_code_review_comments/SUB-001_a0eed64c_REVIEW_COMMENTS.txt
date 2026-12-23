@@ -1,53 +1,31 @@
-SUB-001 Slice 2 | a0eed64c | 2026-12-22
-Scope: docs/active/SUB-001_DESIGN.md:15-17 and regressions in affected paths.
-Server paths below are relative to application/apps/server/app/.
+SUB-001 Slice 2 | a0eed64c | Re-review of b9b5f923 | 2026-12-22
+Paths relative to application/apps/server/app/.
 
-Spec
+Spec | Provisioning
 
-1. P1 | Hosted Access accepts an assignment for the wrong binding and generation
-modules/hosted_admin/infrastructure/policy_dispatch.py:249-275
-modules/hosted_access/infrastructure/source_lifecycle.py:433-446
-Reproduced with the Slice 2 fixture. An unrelated binding UUID and generation 99 against generation 1 still confirmed Starter and Growth. Those values only enter an admission hash that the source never verifies. The source compares its current binding with its own metadata. Include the requested binding and generation in the typed command and verify both against the locked access row before mutation. Test each mismatch independently with current epoch and revision. Neither should advance policy or produce a success receipt.
+3. regressed | P1 | Policy changes can prevent initial provisioning from completing
+modules/hosted_admin/infrastructure/policy_dispatch.py:425-455,531-548
+modules/hosted_admin/infrastructure/initial_subscription.py:16-24,34-35
+modules/hosted_admin/infrastructure/provision_ready.py:67-73
+Reproduced with test_provision_worker.setup_job and a Pilot correction while setup_state was pending. request_policy_change accepted expected assignment revision 1 and advanced desired_assignment_revision to 2. The new confirm_initial requires revision 1, so neither normal completion nor a retry can confirm the initial assignment. Reject policy changes inside the admission transaction until initialization has a confirmed effective revision and provisioning has completed. Check for an existing operation first to preserve replay. Test both manual and automatic provisioning with a correction between enqueue and Ready. Verify no revision change on refusal and successful delivery after Ready.
 
-2. P1 | Policy writes can bypass the workspace guard
-modules/hosted_access/infrastructure/source_lifecycle.py:104-109,208-220
-require_policy_guard defaults to false. A normal lifecycle without a guard enters nullcontext and can commit apply_policy concurrently with a capacity write. Require a guard for every policy mutation and supply the same per-workspace lock path to hosted writers. Exercise an unconfigured lifecycle without the opt-in flag and verify no mutation. Run an actual policy change against a competing process holding the lock.
+3a. still open | P2 | Hosted handoff fixture fails retained subscription validation
+modules/hosted_access/tests/central_fixtures.py:32-44
+modules/hosted_access/tests/test_handoff.py:58-59,177
+modules/hosted_access/infrastructure/schema_validation.py:199-212
+The shared fixture moves a seeded operator to ready_for_claim and the handoff fixture marks it active without seeding the corresponding subscription. test_google_bound_session_atomic_receipt_and_no_bearer_replay fails at Admin validation with HostedSchemaError. Seed matching Pilot terms and initialization evidence in the fixture before marking the operator ready. Keep the production validator strict. This pre-existing failure also occurs with socket permission granted.
 
-3. P1 | Provisioning leaves Admin showing an unconfirmed assignment indefinitely
-modules/hosted_admin/infrastructure/admin_control.py:959-975,1767-1788
-modules/hosted_admin/infrastructure/provision_ready.py:101-108
-modules/hosted_admin/infrastructure/provisioning_admission.py:405-413
-modules/hosted_admin/tests/test_sub_001_slice2.py:203-215
-The provision path inserts a pending subscription. Both completion paths advance to ready_for_claim without recording the initialization receipt or effective snapshot. The test pre-seeds confirmed state, masking the issue. Persist the verified initialize_disabled result against the current assignment before enabling access. Drive automatic and manual provisioning through Admin detail and verify confirmed Pilot revision 1, including a lost acknowledgment retry.
+Resolved on 2026-12-22
 
-4. P1 | Durable dispatch has no runtime consumer
-modules/hosted_admin/infrastructure/policy_dispatch.py:348-365,635-648,680-695
-Only tests instantiate AdminPolicyDispatcher or its transport. A persisted pending or uncertain operation has no running worker to deliver or recover it after restart. Wire the dispatcher into the trusted Admin execution path, scan unfinished operations on restart and resolve uncertain deliveries by original receipt before retry. Test by restarting the actual worker after enqueue and again after source commit. Keep finite production plans disabled.
+1. resolved | Source checks the requested binding and generation against access metadata before mutation.
+2. resolved | Missing guards reject policy writes. Managed runtime supplies the workspace guard.
+4. resolved | Shared identity starts the Pilot worker and unfinished operations reconcile through the relay.
+5. resolved | Conditional operation transitions protect terminal status and newer assignments from stale updates.
+6. resolved | Replay reads the operation's own receipt, revision and terminal state.
+7. resolved | Source maintenance defers delivery and preserves retryability.
+8. resolved | Confirmation checks operation identity, result, revision, receipt, epoch and applied terms.
+9. resolved | Hosted policy reads use the infrastructure adapter. Standalone retains its dedicated unlimited policy.
 
-5. P1 | Concurrent retries can undo terminal delivery status
-modules/hosted_admin/infrastructure/policy_dispatch.py:639-669,696-713,840-855,872-887
-Two workers can load the same pending operation. One confirms it while the other times out. The late operation UPDATE affects zero rows but the subscription still becomes checking. A stale worker can also unconditionally change a succeeded operation to running and mark a newer assignment checking. Claim work conditionally inside the transaction. Require matching operation ownership and a successful state transition before updating the subscription or appending an event. Test success followed by a delayed timeout and a stale worker after a newer assignment.
-
-6. P2 | Terminal replay returns another operation's receipt or reopens rejection
-modules/hosted_admin/infrastructure/policy_dispatch.py:594-620,640-647,685-712
-Reproduced by confirming A at revision 2 and B at revision 3. Reconciling A returned A's operation ID with B's receipt and revision 3. Also, reconciling a failed operation with no receipt changes rejected to pending while the operation remains failed. Read terminal results from the operation's effect_reference, result_json and error_code and short-circuit both terminal states. Verify historical replay leaves current subscription state unchanged.
-
-7. P2 | A source maintenance fence permanently rejects a retryable change
-modules/hosted_access/infrastructure/source_lifecycle.py:440-446
-modules/hosted_admin/infrastructure/policy_dispatch.py:648-675
-If maintenance starts after the Admin precheck or only the source is fenced, ProviderDenied becomes a terminal policy_apply_rejected. Return a distinct deferred outcome for maintenance and preserve the operation for retry. Test fencing between the precheck and source write, then clearing the fence and delivering once.
-
-8. P1 | Admin can confirm an unrelated source outcome
-modules/hosted_admin/infrastructure/policy_dispatch.py:723-762,773-803
-_commit_confirmed accepts any populated applied_policy, marks the operation succeeded before comparing the result, then writes even a mismatched snapshot. A delayed receipt for the previous policy can leave the requested change pending with no retryable operation. Verify the outcome reference against the persisted command and compare the complete applied snapshot with that command before any success write. Keep mismatches unresolved for reconciliation. Test a prior receipt and a receipt with the right policy ID but incorrect max_units.
-
-Standards
-
-9. P2 | Hosted policy resolution is disconnected from application composition
-bootstrap/api.py:966-980
-modules/hosted_access/application/standalone_policy.py:104-143
-Both hosted compositions assign None to entitlement_policy. The SQL resolver has no runtime caller and resides in the application layer despite docs/ARCHITECTURE.md:53-58 assigning database adapters to infrastructure. Move the query into a Hosted Access adapter and inject a live reader through the application contract. Verify both hosted paths see updated assignments without restart and report unavailable for missing or invalid data. Preserve explicit standalone unlimited behavior.
-
-Validation
-51 passed across test_sub_001_slice1.py, test_sub_001_slice2.py, test_admin_control.py, test_admin_lite_http.py and test_provision_worker.py.
-Additional temporary-store probes reproduced #1 and #6. Other findings are from code inspection. No live deployment or browser run.
+Validation | 2026-12-22
+100 passed, 1 failed across 101 focused tests. The first group passed 64 tests across Slice 1, Slice 2, provisioning worker, manual provisioning, source usage settings, Admin control and Admin Lite HTTP. The assignment workspace, composition and handoff group passed 36 of 37 after rerunning five cases with Unix socket access. The remaining failure is 3a.
+A separate temporary-store probe reproduced #3. No live deployment or browser tests.
