@@ -5,6 +5,13 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import NAMESPACE_URL, uuid5
+from app.bootstrap.subscription import subscription_reader
+from app.modules.hosted_access.application.handoff_channel import UnitReport
+from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
+from app.platform.hosted_contracts.values import WorkspaceScope
+from common import BINDING_ID
 from common import (
     DEPLOYMENT_ID,
     LOCAL_HOST_SUFFIX,
@@ -25,18 +32,33 @@ FIXTURE = Path("/fixture-status/read.sock")
 ASSIGNED = Path("/assigned-status/read.sock")
 
 
-def snapshot(access):
+def snapshot(access, business):
     with access.connect() as db:
         row = (
             db.execute(
                 text("""SELECT operator_id,workspace_id,deployment_id,access_epoch,
-        effective_access,usable_bytes,a.revision,committed_db_bytes+retained_file_bytes AS used
+        effective_access,usable_bytes,a.revision,binding_id,resource_generation,policy_revision,
+        (SELECT operation_id FROM access_receipts WHERE kind IN
+            ('initialize_binding','apply_policy') ORDER BY source_revision DESC LIMIT 1)
+            AS receipt,committed_db_bytes+retained_file_bytes AS used
         FROM access_meta a JOIN usage_state u ON u.id=a.id WHERE a.id=1""")
             )
             .mappings()
             .one()
         )
-    return json.dumps(dict(row, observed=now_ms())).encode()
+    usage = UsageAccountingStore(access, business, clock=now_ms)
+    terms = subscription_reader(usage)()
+    if terms is None or terms.policy_revision != row.policy_revision:
+        raise ValueError("Assignment changed")
+    report = UnitReport(
+        binding_id=row.binding_id,
+        resource_generation=row.resource_generation,
+        policy_revision=terms.policy_revision,
+        policy_receipt=row.receipt,
+        active_units=terms.active_units,
+        measured_at=terms.measured_at,
+    )
+    return json.dumps(dict(row, units=report.model_dump(), observed=now_ms())).encode()
 
 
 def fetch(conn, host):
@@ -106,7 +128,30 @@ def inspector(engine):
             data["access_epoch"],
         ) != (operator, workspace, DEPLOYMENT_ID, epoch):
             return None
+        binding_id = (
+            BINDING_ID
+            if operator == OPERATOR_ID
+            else str(uuid5(NAMESPACE_URL, f"binding:{operator}:1"))
+        )
+        units = UnitReport.model_validate(data["units"])
+        if (
+            units.binding_id != binding_id
+            or data["binding_id"] != binding_id
+            or units.resource_generation != 1
+            or data["resource_generation"] != 1
+            or data["receipt"] != units.policy_receipt
+            or data["policy_revision"] != units.policy_revision
+        ):
+            raise ValueError("Local binding changed")
         return SourceObservationReading(
+            binding=SimpleNamespace(
+                binding_id=binding_id,
+                resource_generation=1,
+                deployment_id=DEPLOYMENT_ID,
+                scope=WorkspaceScope(operator_id=operator, workspace_id=workspace),
+                access_epoch=epoch,
+            ),
+            units=units,
             effective_enabled=data["effective_access"] == "enabled",
             usage_bytes=data["used"],
             usable_bytes=data["usable_bytes"],

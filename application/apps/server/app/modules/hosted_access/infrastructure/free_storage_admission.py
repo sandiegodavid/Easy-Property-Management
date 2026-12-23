@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from uuid import uuid4
+from threading import Event
 
 from app.modules.hosted_access.domain.models import HostedAccessError
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
@@ -47,6 +48,7 @@ class FreeStorageAdmission:
         *,
         physical_headroom: Callable[[], PhysicalQuotaHeadroom] | None = None,
     ) -> None:
+        self.usage_changed = Event()
         self.usage_store = usage_store
         self.physical_headroom = physical_headroom
 
@@ -129,6 +131,7 @@ class FreeStorageAdmission:
             else:
                 try:
                     self.usage_store.settle_commit(reservation.reservation_id)
+                    self.usage_changed.set()
                 except BaseException:
                     self.usage_store.mark_unknown(reservation.reservation_id)
                     raise

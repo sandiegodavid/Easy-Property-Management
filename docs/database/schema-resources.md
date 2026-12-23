@@ -152,6 +152,11 @@ The H07.7 fresh-store revisions add the [claim fields and partial unique indexes
 
 [Resources](../../application/database/admin-migrations/) · [Dictionary](admin-registry.md) · [Live Architecture](../hosting/ARCHITECTURE.md#2-state--store-ownership-6-sqlite-stores)
 
+SUB-002 Slice 2 extends the greenfield Admin baseline in place. The
+[observation projection](admin-operations.md#operator_source_observations--h04)
+adds eight nullable unit fields and `ck_unit_observation`. Existing indexes and
+triggers are unchanged. Fresh stores use this definition.
+
 `admin_0001_initial` contains 28 tables including the [H07.6 outbox watermark, unique provider and reissue keys, budget and delivery evidence](admin-operations.md#invitation_outbox), [H07.2 admission](admin-operations.md#admission_attempts), [H07.1 automation](admin-operations.md#provisioning_jobs), and `SUB-001` Slice 1 (`workspace_policies`, `workspace_subscriptions`, and `operations.kind` adding `apply_policy`) across control metadata, identity flows, admission, and operational audit. `workspace_policies` generalizes `storage_policies` with `plan_code`, `policy_version`, nullable `max_units` (`NULL` iff `plan_code = 'pilot'`), `storage_mode = 'unmetered_fair_use'`, nullable `usable_bytes` (`NULL`), and `is_test_only`, while `workspace_subscriptions` tracks desired assignment, operation dispatch binding, expected revision, effective snapshot, and receipt reference separately from provider accounting. In `STORAGE-001.5`, `operator_source_observations` adds nullable `sqlite_bytes`, `r2_dedup_bytes`, and `r2_object_count` columns. The owning
 revision and [shared column helper](../../application/database/hosted_ddl.py) define
 all DDL. Schema creation seeds no identity, policy, operator, release assignment or

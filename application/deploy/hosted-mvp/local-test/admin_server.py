@@ -12,6 +12,7 @@ from threading import Event, Thread
 from sqlalchemy.exc import OperationalError
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from local_mail import handoff
+from app.modules.hosted_admin.infrastructure.unit_refresh import UnitRefreshWorker
 import local_observation
 import os
 import re
@@ -664,6 +665,18 @@ def main() -> None:
     stop = Event()
     refresh_capacity(engine, DATA_DIR, startup=True)
     observer = Thread(target=_observe_capacity, args=(engine, stop), daemon=True)
+
+    refresh = UnitRefreshWorker(engine, local_observation.inspector(engine), now_ms, interval=5000)
+
+    def observe_units():
+        while not stop.wait(5):
+            try:
+                refresh.run_once()
+            except OperationalError:
+                print("Usage projection unavailable. Retrying.", flush=True)
+
+    units = Thread(target=observe_units, daemon=True)
+    units.start()
     observer.start()
     try:
         with internal_health_server(lambda: True, port=health_port):
@@ -671,6 +684,7 @@ def main() -> None:
     finally:
         stop.set()
         observer.join()
+        units.join()
         engine.dispose()
 
 

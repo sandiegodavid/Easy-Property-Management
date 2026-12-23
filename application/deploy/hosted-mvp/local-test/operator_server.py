@@ -348,6 +348,15 @@ class _ReloadableOperatorApp:
     def state(self):
         return self.current_app.state
 
+    def observation(self, access):
+        ref = read_active_business_ref(self._rec_engine)
+        if ref != self.current_ref:
+            raise ValueError("Awaiting workspace reload")
+        data = local_observation.snapshot(access, self._business_engine)
+        if ref != read_active_business_ref(self._rec_engine):
+            raise ValueError("Workspace changed")
+        return data
+
     def _resolve_incarnation_dir(self, ref: str) -> Path:
         candidate = (self._data_dir / ref).resolve()
         candidate.relative_to(self._data_dir)
@@ -572,7 +581,7 @@ def build_local_operator_app():
     )
 
     local_observation.listen(
-        local_observation.FIXTURE, lambda host: local_observation.snapshot(access_engine)
+        local_observation.FIXTURE, lambda host: inner_app.observation(access_engine)
     )
     hooks = LocalSessionHooks(
         component="operator",

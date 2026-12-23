@@ -125,7 +125,7 @@ def recovery_point(self, store, target, recovery):
 
 def read_status(self, owner, target, store):
     if self.path == "/internal/observation":
-        data = local_observation.snapshot(owner.access)
+        data = local_observation.snapshot(owner.access, owner.start.business_engine)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(data)

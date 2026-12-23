@@ -40,6 +40,12 @@ from app.modules.hosted_admin.application.ui_contracts import (
     Readiness,
     WorkspaceSubscriptionDetail,
 )
+from app.modules.hosted_admin.infrastructure.unit_observations import (
+    UNIT_COLUMNS,
+    observation,
+    save_observation,
+    totals,
+)
 from app.modules.hosted_admin.infrastructure.automation import Deployment, Profile, check_startup
 from app.modules.hosted_admin.infrastructure.automation import Qualification
 from app.modules.hosted_admin.infrastructure.capacity_store import evaluate_admission
@@ -123,6 +129,8 @@ class SourceObservationReading:
     sqlite_bytes: int | None = None
     r2_dedup_bytes: int | None = None
     r2_object_count: int | None = None
+    units: object | None = None
+    binding: object | None = None
 
 
 @dataclass(frozen=True)
@@ -1250,80 +1258,6 @@ class AdminControlService:
                 expires_at=expires_at,
             )
 
-    def _upsert_source_observation(
-        self,
-        connection: Connection,
-        *,
-        scope: WorkspaceScope,
-        access_epoch: int,
-        reading: SourceObservationReading | None,
-        now: int,
-    ) -> str:
-        existing_obs = (
-            connection.execute(
-                text(
-                    "SELECT revision FROM main.operator_source_observations WHERE operator_id = :id"
-                ),
-                {"id": scope.operator_id},
-            )
-            .mappings()
-            .one_or_none()
-        )
-        next_obs_rev = 1 if existing_obs is None else existing_obs["revision"] + 1
-        valid = reading is not None and reading.observed_at <= now
-        params = {
-            "operator_id": scope.operator_id,
-            "workspace_id": scope.workspace_id,
-            "access_epoch": access_epoch,
-            "effective_enabled": (1 if reading.effective_enabled else 0) if valid else None,
-            "usage_bytes": reading.usage_bytes if valid else None,
-            "usable_bytes": reading.usable_bytes if valid else None,
-            "sqlite_bytes": getattr(reading, "sqlite_bytes", None) if valid else None,
-            "r2_dedup_bytes": getattr(reading, "r2_dedup_bytes", None) if valid else None,
-            "r2_object_count": getattr(reading, "r2_object_count", None) if valid else None,
-            "source_revision": reading.source_revision if valid else None,
-            "observed_at": reading.observed_at if valid else None,
-            "checked_at": now,
-            "freshness_state": "known" if valid else "unavailable",
-            "revision": next_obs_rev,
-        }
-        if existing_obs is None:
-            connection.execute(
-                text(
-                    "INSERT INTO main.operator_source_observations ("
-                    "operator_id, workspace_id, access_epoch, effective_enabled, "
-                    "usage_bytes, usable_bytes, sqlite_bytes, r2_dedup_bytes, r2_object_count, "
-                    "source_revision, observed_at, checked_at, freshness_state, revision"
-                    ") VALUES ("
-                    ":operator_id, :workspace_id, :access_epoch, :effective_enabled, "
-                    ":usage_bytes, :usable_bytes, :sqlite_bytes, :r2_dedup_bytes, :r2_object_count, "
-                    ":source_revision, :observed_at, :checked_at, :freshness_state, :revision"
-                    ")"
-                ),
-                params,
-            )
-        else:
-            connection.execute(
-                text(
-                    "UPDATE main.operator_source_observations SET "
-                    "access_epoch = :access_epoch, "
-                    "effective_enabled = :effective_enabled, "
-                    "usage_bytes = :usage_bytes, "
-                    "usable_bytes = :usable_bytes, "
-                    "sqlite_bytes = :sqlite_bytes, "
-                    "r2_dedup_bytes = :r2_dedup_bytes, "
-                    "r2_object_count = :r2_object_count, "
-                    "source_revision = :source_revision, "
-                    "observed_at = :observed_at, "
-                    "checked_at = :checked_at, "
-                    "freshness_state = :freshness_state, "
-                    "revision = :revision "
-                    "WHERE operator_id = :operator_id"
-                ),
-                params,
-            )
-        return str(params["freshness_state"])
-
     def _load_refresh_target(
         self, connection: Connection, scope: WorkspaceScope, command: AdminCommand
     ):
@@ -1374,6 +1308,7 @@ class AdminControlService:
             self._load_refresh_target(connection, scope, command)
 
         # Phase 2: source inspection runs strictly outside any SQLite transaction.
+        started = self.clock()
         reading: SourceObservationReading | None = None
         if self.source_inspector is not None:
             try:
@@ -1392,12 +1327,12 @@ class AdminControlService:
                 return retained
             operator = self._load_refresh_target(connection, scope, command)
 
-            freshness_state = self._upsert_source_observation(
+            freshness_state = save_observation(
                 connection,
                 scope=scope,
                 access_epoch=command.intent.access_epoch,
                 reading=reading,
-                now=now,
+                window=(started, now),
             )
             succeeded = freshness_state == "known"
             op_state = OperationState.SUCCEEDED if succeeded else OperationState.NEEDS_ATTENTION
@@ -1557,15 +1492,14 @@ class AdminControlService:
                 **cursor_params,
                 "limit": query.limit + 1,
             }
-            total = connection.execute(
-                text(
-                    f"SELECT count(*) {DIRECTORY}"
-                    "LEFT JOIN main.operator_source_observations obs "
-                    "ON obs.operator_id = o.operator_id "
-                    f"WHERE {where_sql}"
-                ),
+            total, unit_totals = totals(
+                connection,
+                f"""{DIRECTORY}
+                LEFT JOIN operator_source_observations obs ON obs.operator_id=o.operator_id AND obs.access_epoch=o.access_epoch
+                LEFT JOIN workspace_subscriptions ws ON ws.operator_id=o.operator_id WHERE {where_sql}""",
                 params,
-            ).scalar_one()
+                as_of,
+            )
             rows = (
                 connection.execute(
                     text(
@@ -1581,7 +1515,7 @@ class AdminControlService:
                         "  cd.component_deployment_id, cd.revision AS deployment_revision, "
                         "  cd.desired_release_id, cd.state AS deployment_state, "
                         "  cd.observation_ref, "
-                        "  obs.effective_enabled AS obs_enabled, obs.usage_bytes AS obs_usage, "
+                        f"  {UNIT_COLUMNS} obs.effective_enabled AS obs_enabled, obs.usage_bytes AS obs_usage, "
                         "  obs.usable_bytes AS obs_usable, obs.sqlite_bytes AS obs_sqlite_bytes, "
                         "  obs.r2_dedup_bytes AS obs_r2_dedup_bytes, "
                         "  obs.r2_object_count AS obs_r2_object_count, "
@@ -1598,8 +1532,9 @@ class AdminControlService:
                         f"{DIRECTORY}"
                         "JOIN main.component_deployments cd "
                         "  ON cd.operator_id = o.operator_id AND cd.component = 'operator' "
+                        "LEFT JOIN main.workspace_subscriptions ws ON ws.operator_id=o.operator_id "
                         "LEFT JOIN main.operator_source_observations obs "
-                        "  ON obs.operator_id = o.operator_id "
+                        "  ON obs.operator_id = o.operator_id AND obs.access_epoch=o.access_epoch "
                         "LEFT JOIN main.workspace_recovery_status rec "
                         "  ON rec.operator_id = o.operator_id "
                         "LEFT JOIN latest_op op "
@@ -1617,7 +1552,7 @@ class AdminControlService:
         has_more = len(rows) > query.limit
         page_rows = rows[: query.limit]
         summaries = tuple(
-            self._summary_from_row(row, deployment_id=meta["deployment_id"], now=now)
+            self._summary_from_row(row, deployment_id=meta["deployment_id"], now=as_of)
             for row in page_rows
         )
         freshness = Freshness(
@@ -1655,6 +1590,7 @@ class AdminControlService:
         operator_revisions = {str(row["operator_id"]): int(row["revision"]) for row in page_rows}
         return (
             AdminList(
+                unit_totals=unit_totals,
                 query=query,
                 filters=active_filters,
                 directory=Section[ObservationPage[OperatorSummary]](
@@ -1698,7 +1634,7 @@ class AdminControlService:
                         "  cd.component_deployment_id, cd.revision AS deployment_revision, "
                         "  cd.desired_release_id, cd.state AS deployment_state, "
                         "  cd.observation_ref, "
-                        "  obs.effective_enabled AS obs_enabled, obs.usage_bytes AS obs_usage, "
+                        f"  {UNIT_COLUMNS} obs.effective_enabled AS obs_enabled, obs.usage_bytes AS obs_usage, "
                         "  obs.usable_bytes AS obs_usable, obs.sqlite_bytes AS obs_sqlite_bytes, "
                         "  obs.r2_dedup_bytes AS obs_r2_dedup_bytes, "
                         "  obs.r2_object_count AS obs_r2_object_count, "
@@ -1740,7 +1676,7 @@ class AdminControlService:
                         "LEFT JOIN main.workspace_policies dwp "
                         "  ON dwp.policy_id = ws.desired_policy_id "
                         "LEFT JOIN main.operator_source_observations obs "
-                        "  ON obs.operator_id = o.operator_id "
+                        "  ON obs.operator_id = o.operator_id AND obs.access_epoch=o.access_epoch "
                         "LEFT JOIN main.workspace_recovery_status rec "
                         "  ON rec.operator_id = o.operator_id "
                         "LEFT JOIN latest_op op ON op.operator_id = o.operator_id AND op.rn = 1 "
@@ -1881,6 +1817,7 @@ class AdminControlService:
         from app.modules.hosted_admin.infrastructure.invitation_delivery import LABELS
 
         return OperatorSummary(
+            units=observation(row, now),
             invitation_delivery="Activating"
             if row["delivery"] == "activating"
             else LABELS.get(row["delivery"]),

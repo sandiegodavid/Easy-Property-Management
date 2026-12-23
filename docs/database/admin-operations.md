@@ -118,16 +118,24 @@ Cross-store effects get independent source receipts, not fictitious central atom
 
 ### `operator_source_observations` — H04
 
-Set-based Admin projection of each operator source’s cached effective access and logical
-Free storage usage, updated only by explicit `refresh_source` operations or verified
-source-lifecycle receipts. Never queried by opening per-operator databases during list or
-detail reads.
+Admin caches effective access, operational storage and [unit measurements](../active/SUB-002_DESIGN.md#slice-2-checkpoint).
+Explicit refreshes and bounded background inspections use the same projection writer.
+Provisioning and claim receipts initialize or update access independently. Directory,
+aggregate and detail reads use the Admin snapshot alone.
 
 | Column | Type | Nullable | Default | Description / column rules |
 | --- | --- | --- | --- | --- |
 | `operator_id` | `ID` | No | — | PK; FK `(operator_id, workspace_id)` to `operators`. |
 | `workspace_id` | `ID` | No | — | Logical owning workspace; FK `(operator_id, workspace_id)` to `operators`. |
-| `access_epoch` | `REV` | No | — | Verified reporting source epoch. |
+| `access_epoch` | `REV` | No | — | Verified reporting source epoch. Reads exclude other epochs. |
+| `unit_binding_id` | `ID` | Yes | — | Registered source binding for the report. |
+| `resource_generation` | `REV` | Yes | — | Workspace generation within this binding. |
+| `applied_policy_revision` | `REV` | Yes | — | Applied revision verified against the confirmed Admin assignment and source receipt. |
+| `active_units` | `COUNT` | Yes | — | Last successful count in this epoch and generation. Zero is a measured value. |
+| `unit_measured_at` | `TIME` | Yes | — | Time of that count, retained on failure. |
+| `unit_reported_at` | `TIME` | Yes | — | Capture time of the last accepted report, including unavailable measurements. |
+| `unit_source_revision` | `REV` | Yes | — | Ordering watermark independent of access and storage failures. |
+| `unit_state` | `CODE` | Yes | — | Null before reporting, otherwise known, stale or unavailable. |
 | `effective_enabled` | `BOOLEAN` | Yes | — | Cached source `effective_access = enabled` state when known/stale. |
 | `usage_bytes` | `COUNT` | Yes | — | Cached combined logical SQLite + retained local file usage bytes when known/stale. |
 | `usable_bytes` | `POSITIVE` | Yes | — | Nullable cached logical allowance bytes (`NULL` under `unmetered_fair_use` in `STORAGE-001.4`). |
@@ -140,7 +148,13 @@ detail reads.
 | `freshness_state` | `TEXT` | No | — | CHECK `known`, `stale`, `unknown`, or `unavailable`. |
 | `revision` | `REV` | No | — | Monotonic Admin projection revision. |
 
-When `freshness_state` is `unknown` or `unavailable`, all observed value columns (including
+The `ck_unit_observation` check requires all eight unit fields to be null before reporting.
+A reported state requires binding, generation, policy revision, report time and source
+revision. Unavailable requires null count and measurement time. Known and stale require
+both, with measurement time no later than report time. Reads also treat a superseded
+policy or a measurement at least three minutes old as stale. No new index or trigger.
+
+When `freshness_state` is `unknown` or `unavailable`, access and storage columns (including
 `sqlite_bytes`, `r2_dedup_bytes`, and `r2_object_count`) must be `NULL`; when `known` or
 `stale`, core observed columns (`effective_enabled`, `usage_bytes`, `source_revision`,
 `observed_at`) must be non-null while `usable_bytes`, `sqlite_bytes`, `r2_dedup_bytes`, and

@@ -18,6 +18,7 @@ from app.platform.hosted_contracts.ui_states import (
 )
 from app.platform.hosted_contracts.values import (
     CanonicalId,
+    Count,
     Contract,
     DisplayName,
     PublicSlug,
@@ -31,7 +32,23 @@ class Access(Contract):
     effective_enabled: bool
 
 
+class UnitObservation(Contract):
+    state: Literal["known", "stale", "unavailable"] = "unavailable"
+    active_units: Count | None = None
+    measured_at: Count | None = None
+    applied_policy_revision: Revision | None = None
+    resource_generation: Revision | None = None
+
+
+class UnitTotals(Contract):
+    known: Count
+    stale: Count
+    unavailable: Count
+    active_units: Count | None
+
+
 class OperatorSummary(Contract):
+    units: UnitObservation = UnitObservation()
     invitation_delivery: str | None = None
     provision_operation_id: CanonicalId | None = None
     operator_id: CanonicalId
@@ -68,6 +85,7 @@ class AdminFilters(SemanticRequest):
 
 
 class AdminList(Contract):
+    unit_totals: UnitTotals | None = None
     surface: Literal["admin_list"] = "admin_list"
     delivery_owner: Literal["H04"] = "H04"
     query: ObservationQuery

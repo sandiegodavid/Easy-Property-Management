@@ -42,7 +42,23 @@ class InspectSource(Contract):
         return expected == live
 
 
+class UnitReport(Contract):
+    binding_id: CanonicalId
+    resource_generation: Revision
+    policy_revision: Revision
+    policy_receipt: CanonicalId
+    active_units: Count | None
+    measured_at: EpochMillis | None
+
+    @model_validator(mode="after")
+    def paired_count(self):
+        if (self.active_units is None) != (self.measured_at is None):
+            raise ValueError("A count requires its measurement time.")
+        return self
+
+
 class SourceInspection(Contract):
+    units: UnitReport | None = None
     applied_policy: AppliedPolicySnapshot
     policy_receipt: CanonicalId | None
     binding: IdentityBinding
@@ -54,6 +70,19 @@ class SourceInspection(Contract):
     r2_object_count: Count | None = None
     source_revision: Revision
     observed_at: EpochMillis
+
+    @model_validator(mode="after")
+    def verify_units(self):
+        report = self.units
+        if report is not None and (
+            report.binding_id != self.binding.binding_id
+            or report.resource_generation != self.binding.resource_generation
+            or report.policy_revision != self.applied_policy.policy_revision
+            or report.policy_receipt != self.policy_receipt
+            or (report.measured_at is not None and report.measured_at > self.observed_at)
+        ):
+            raise ValueError("Unit measurement differs from the source observation.")
+        return self
 
 
 class InspectIntegrity(Contract):
@@ -180,6 +209,11 @@ class RecentChallengeObservation(Contract):
     expires_at: EpochMillis
 
 
+class RequestUnitRefresh(Contract):
+    method: Literal["request_unit_refresh"] = "request_unit_refresh"
+    binding: IdentityBinding
+
+
 class RefreshStatus(Contract):
     method: Literal["refresh_status"] = "refresh_status"
     binding: IdentityBinding
@@ -216,6 +250,7 @@ HandoffRequest = Annotated[
     | ReserveHandoff
     | AcknowledgeIssuance
     | ObserveRecent
+    | RequestUnitRefresh
     | RefreshStatus
     | ReconcileRevocation
     | InspectSource

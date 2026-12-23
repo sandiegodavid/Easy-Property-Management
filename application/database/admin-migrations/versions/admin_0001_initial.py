@@ -545,6 +545,28 @@ def _operations():
         f("operator_id", "ID", primary=True),
         f("workspace_id", "ID"),
         f("access_epoch", "REV"),
+        f("unit_binding_id", "ID", nullable=True),
+        f("resource_generation", "REV", nullable=True),
+        f("applied_policy_revision", "REV", nullable=True),
+        f("active_units", "COUNT", nullable=True),
+        f("unit_measured_at", "TIME", nullable=True),
+        f("unit_reported_at", "TIME", nullable=True),
+        f("unit_source_revision", "REV", nullable=True),
+        f("unit_state", "CODE", nullable=True),
+        sa.CheckConstraint(
+            "(unit_state IS NULL AND unit_binding_id IS NULL AND resource_generation IS NULL AND "
+            "applied_policy_revision IS NULL AND active_units IS NULL AND unit_measured_at IS NULL "
+            "AND unit_reported_at IS NULL AND unit_source_revision IS NULL) OR "
+            "(unit_state IS NOT NULL AND unit_binding_id IS NOT "
+            "NULL AND resource_generation IS NOT NULL "
+            "AND applied_policy_revision IS NOT NULL AND unit_reported_at "
+            "IS NOT NULL AND unit_source_revision IS NOT NULL AND "
+            "((unit_state='unavailable' AND active_units IS NULL AND unit_measured_at IS NULL) OR "
+            "(unit_state IN ('known','stale') AND active_units "
+            "IS NOT NULL AND unit_measured_at IS NOT NULL "
+            "AND unit_measured_at<=unit_reported_at)))",
+            name="ck_unit_observation",
+        ),
         f("effective_enabled", "BOOLEAN", nullable=True),
         f("usage_bytes", "COUNT", nullable=True),
         f("usable_bytes", "POSITIVE", nullable=True),

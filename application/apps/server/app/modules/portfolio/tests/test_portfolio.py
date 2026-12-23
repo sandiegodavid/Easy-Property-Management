@@ -116,6 +116,27 @@ class PortfolioTests(unittest.TestCase):
             ),
         )
 
+    def test_subscription_recounts_restored_and_adopted_snapshots(self):
+        import sqlite3
+        from contextlib import closing
+        from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
+        from app.platform.sqlite_engine import create_sqlite_engine
+
+        self._property([OwnershipInput("local_operator")])
+        original = self.workspace.paths.database
+        copy = original.with_name("restored.sqlite")
+        with closing(sqlite3.connect(original)) as source, closing(sqlite3.connect(copy)) as target:
+            source.backup(target)
+        self._property([OwnershipInput("local_operator")])
+        with self.service.unit_of_work.engine.connect() as db:
+            self.assertEqual(active_unit_count(db), 2)
+        restored = create_sqlite_engine(copy, snapshot=True)
+        try:
+            with restored.connect() as db:
+                self.assertEqual(active_unit_count(db), 1)
+        finally:
+            restored.dispose()
+
     def test_ownership_contexts_are_derived_from_relationships(self) -> None:
         self_owned = self._property([OwnershipInput("local_operator")])
         owner = self._party()

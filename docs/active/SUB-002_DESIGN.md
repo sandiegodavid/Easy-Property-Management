@@ -1,6 +1,6 @@
 # SUB-002 — Unit reporting and account surfaces
 
-In progress · [Slice 1 complete](#slice-1-checkpoint) · depends on SUB-001 and PORT-003. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
+In progress · [Slice 1 complete](#slice-1-checkpoint) · [Slice 2 complete](#slice-2-checkpoint) · depends on SUB-001 and PORT-003. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
 
 ## 1. Define the read model
 
@@ -34,3 +34,23 @@ Storage remains in `usage` with separate freshness. Protection and evidence inte
 This read adds no stored fields or business validation rules, so the workspace audit registry is unchanged. No hosted deployment or live smoke run. Slice 2 owns trusted observations, freshness, delivery and recount after restore. Slice 3 owns the full account UI and Properties breakdown. Enforcement remains in SUB-003.
 
 [Slice 1 review follow-up](../pending_code_review_comments/SUB-002_603f84dc_REVIEW_RESPONSE.txt) resolved all four findings. Recovery reads policy terms from Access without opening the business database. Normal Settings uses an injected Portfolio counter. Expected measurement failures preserve known terms, and protection failures affect only protection. All 37 focused backend tests passed.
+
+## Slice 2 checkpoint
+
+**Complete in code and focused local validation.** Hosted inspection carries a fresh Portfolio count, measurement time, resource generation and applied policy evidence. Admin checks the registered deployment, workspace, epoch, binding and generation, confirmed revision and receipt before accepting a measurement. The same projection writer serves manual and scheduled refreshes. Delayed, duplicated and conflicting reports cannot replace newer measurements.
+
+Hosted startup scans eligible workspaces in batches of eight. A new sweep starts 60 seconds after the previous scan finishes. Successful business writes set a local flag. The Operator sends coalesced refresh requests through the authenticated relay, and Admin deduplicates requests by Operator before inspecting the source. Requests contain no count. The scheduled scan repairs missed requests and remeasures after restart, restore or adoption once the binding is current. Local Docker uses its private status sockets and a five-second poll. These intervals are implementation defaults.
+
+The Admin list and detail responses include `units`. The filtered list also returns `unit_totals` across every matching page. Only known observations contribute to `active_units`, which is null when none are known. Coverage counts distinguish known, stale and unavailable workspaces. A failed refresh keeps the last successful count and measurement time as stale within the same generation. Measurements age out after three minutes. No directory request contacts an Operator.
+
+The [Admin dictionary](../database/admin-operations.md#operator_source_observations--h04) records the schema change. Use fresh Admin stores during this greenfield phase. Operator data, validation rules and audit registry are unchanged. The workspace audit validates hosted schema compatibility without treating disposable usage telemetry as a business invariant.
+
+Slice 3 owns the visible Settings and Admin surfaces. No hosted deployment, live Docker reset or live restore was performed.
+
+### Focused validation
+
+| Scope | Result |
+| --- | --- |
+| Admin schema, observation ordering, rollback, freshness, filtered totals, query budget, provisioning, restored and adopted Portfolio snapshots, storage separation and workspace audit | 109 passed |
+| Private handoff, identity relay, hosted business runtime and Admin entry | 49 passed |
+| Ruff lint and format checks on 22 changed Python files, module complexity and Git whitespace checks | Passed with zero module complexity findings |

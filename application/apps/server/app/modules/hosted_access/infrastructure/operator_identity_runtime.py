@@ -426,7 +426,39 @@ def compose_operator_identity(
         dispatch,
         peer_uid=inputs.relay_uid,
     )
-    return _with_scheduler(app, inputs, runtime, business, identity_cm)
+    scheduled = _with_scheduler(app, inputs, runtime, business, identity_cm)
+    return _with_unit_notifications(inputs, business, scheduled)
+
+
+def _with_unit_notifications(inputs, business, scheduled):
+    changed = getattr(business.inputs.storage, "usage_changed", None) if business else None
+    notify = getattr(inputs.central, "request_unit_refresh", None)
+    if changed is None or notify is None:
+        return scheduled
+
+    async def send():
+        changed.set()
+        while True:
+            if changed.is_set():
+                changed.clear()
+                try:
+                    await asyncio.to_thread(notify)
+                except Exception:
+                    # Missed hints are repaired by Admin's periodic scan.
+                    pass
+            await asyncio.sleep(1)
+
+    @asynccontextmanager
+    async def lifespan():
+        async with scheduled():
+            task = asyncio.create_task(send())
+            try:
+                yield
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    return lifespan
 
 
 def _integrity_handlers(app, runtime, inputs, current_binding, lock):
@@ -664,6 +696,24 @@ def _source_guards(runtime, inputs, source_origin):
     return current_binding, lock, mutation
 
 
+def _unit_report(inputs, binding, policy, receipt):
+    from app.modules.hosted_access.application.handoff_channel import UnitReport
+
+    if not inputs.subscription_reader or receipt is None:
+        return None
+    terms = inputs.subscription_reader()
+    if terms is None or terms.policy_revision != policy.policy_revision:
+        raise ProviderUnavailable()
+    return UnitReport(
+        binding_id=binding.binding_id,
+        resource_generation=binding.resource_generation,
+        policy_revision=terms.policy_revision,
+        policy_receipt=receipt,
+        active_units=terms.active_units,
+        measured_at=terms.measured_at,
+    )
+
+
 def _source_inspector(inputs, current_binding):
     def inspect_source(request):
         binding = current_binding()
@@ -676,7 +726,7 @@ def _source_inspector(inputs, current_binding):
             meta = (
                 connection.execute(
                     text(
-                        "SELECT effective_access, access_epoch, revision FROM main.access_meta WHERE id = 1"
+                        "SELECT effective_access, access_epoch, revision, binding_id, resource_generation, deployment_id, operator_id, workspace_id FROM main.access_meta WHERE id = 1"
                     )
                 )
                 .mappings()
@@ -687,11 +737,28 @@ def _source_inspector(inputs, current_binding):
                 text("""SELECT operation_id FROM access_receipts
                 WHERE kind IN ('initialize_binding','apply_policy') ORDER BY source_revision DESC LIMIT 1""")
             )
-        if meta["access_epoch"] != binding.access_epoch:
+        if (
+            meta["access_epoch"],
+            meta["binding_id"],
+            meta["resource_generation"],
+            meta["deployment_id"],
+            meta["operator_id"],
+            meta["workspace_id"],
+        ) != (
+            binding.access_epoch,
+            binding.binding_id,
+            binding.resource_generation,
+            binding.deployment_id,
+            binding.scope.operator_id,
+            binding.scope.workspace_id,
+        ):
             raise ProviderDenied()
         if policy is None:
             raise ProviderUnavailable()
         return SourceInspection(
+            units=None
+            if request.policy_control
+            else _unit_report(inputs, binding, policy, receipt),
             applied_policy=policy,
             policy_receipt=receipt,
             binding=binding,

@@ -23,7 +23,7 @@ Local uses the shared business core with an explicit unlimited policy. It does n
 
 ## Count the resulting portfolio
 
-[SUB-002 Slice 1](../../../active/SUB-002_DESIGN.md#slice-1-checkpoint) delivers the Operator Settings read model. Portfolio owns one unfiltered workspace count of active rentable Spaces with an active parent property. Reuse the directory definition without pagination, search or owner filters. Each home or whole-office rental counts once. Four active suites count four. Count every rentable Space once even in a mixed portfolio. This decision adds no new property types or large-commercial accounting.
+[Slice 1](../../../active/SUB-002_DESIGN.md#slice-1-checkpoint) delivers Operator Settings and [Slice 2](../../../active/SUB-002_DESIGN.md#slice-2-checkpoint) delivers the Admin unit projection. Portfolio owns one unfiltered workspace count of active rentable Spaces with an active parent property. Reuse the directory definition without pagination, search or owner filters. Each home or whole-office rental counts once. Four active suites count four. Count every rentable Space once even in a mixed portfolio. This decision adds no new property types or large-commercial accounting.
 
 | Event | Effect |
 | --- | --- |

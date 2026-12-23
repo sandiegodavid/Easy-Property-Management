@@ -530,6 +530,11 @@ def test_free_storage_admission_releases_on_error_and_marks_unknown_on_crash(hos
     reconciled, count = usage.reconcile_unknown()
     assert count == 1
     assert reconciled.reserved_bytes == 0
+    assert not admission.usage_changed.is_set()
+    for _ in range(2):
+        with admission.reserve_request(CRASH_RESERVE_BYTES, write=True, source_epoch=1) as outcome:
+            outcome.status_code = 200
+    assert admission.usage_changed.is_set()
 
 
 def test_hosted_business_roots_cover_all_non_forbidden_business_api_routes(hosted_app):

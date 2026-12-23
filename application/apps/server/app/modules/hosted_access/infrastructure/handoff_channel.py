@@ -27,6 +27,7 @@ from app.modules.hosted_access.application.handoff_channel import (
     ReadContinuation,
     RecheckIntegrity,
     ReconcileRevocation,
+    RequestUnitRefresh,
     RefreshStatus,
     ReserveHandoff,
     SignedStatus,
@@ -133,9 +134,16 @@ class DestinationDispatch:
 class CentralHandoffDispatch:
     """Use a single protected source binding per authenticated relay channel."""
 
-    def __init__(self, owner, binding, *, session_authority=None):
+    def __init__(self, owner, binding, *, session_authority=None, request_units=None):
+        self.request_units = request_units
         self.owner, self.binding = owner, binding
         self.session_authority = session_authority
+
+    def _request_units(self, request):
+        if self.request_units is None:
+            raise ProviderUnavailable()
+        self.request_units(request.binding.scope.operator_id)
+        return HandoffAccepted()
 
     def __call__(self, request, *, deadline):
         _check_deadline(deadline)
@@ -145,6 +153,7 @@ class CentralHandoffDispatch:
                 ReadContinuation,
                 ReserveHandoff,
                 AcknowledgeIssuance,
+                RequestUnitRefresh,
                 RefreshStatus,
                 ReconcileRevocation,
             ),
@@ -152,6 +161,8 @@ class CentralHandoffDispatch:
             raise ProviderDenied()
         if request.binding != self.binding():
             raise ProviderDenied()
+        if isinstance(request, RequestUnitRefresh):
+            return self._request_units(request)
         if isinstance(request, ReadContinuation):
             return self.owner.continuation_target(request.continuation_id, request.binding)
         if isinstance(request, ReconcileRevocation):
@@ -250,7 +261,10 @@ class SourceBrowserDirectory:
         binding = self.registry.by_operator(operator_id)
         if binding.scope.workspace_id != workspace_id or binding.access_epoch != access_epoch:
             raise ProviderDenied()
-        return _private_call(self.path, self.uid, InspectSource(binding=binding))
+        result = _private_call(self.path, self.uid, InspectSource(binding=binding))
+        if self.registry.by_operator(operator_id) != binding:
+            raise ProviderDenied()
+        return result
 
     def inspect_integrity(self, operator_id, workspace_id, access_epoch):
         binding = self.registry.by_operator(operator_id)
@@ -319,6 +333,7 @@ class BoundCentralRelay:
                 ReadContinuation,
                 ReserveHandoff,
                 AcknowledgeIssuance,
+                RequestUnitRefresh,
                 RefreshStatus,
                 ReconcileRevocation,
             ),
@@ -335,6 +350,9 @@ class CentralHandoffClient:
 
     def _call(self, request):
         return _private_call(self.path, self.uid, request)
+
+    def request_unit_refresh(self):
+        self._call(RequestUnitRefresh(binding=self.binding()))
 
     def continuation_target(self, continuation_id):
         return self._call(ReadContinuation(binding=self.binding(), continuation_id=continuation_id))

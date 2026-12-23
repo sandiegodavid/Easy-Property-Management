@@ -8,6 +8,10 @@ has one owning definition. Keep table/column descriptions in those dictionaries 
 executable definitions under `application/database/`; feature designs reference them.
 Separate guides do not merge databases or change their ownership.
 
+SUB-002 stores [reported unit counts](admin-operations.md#operator_source_observations--h04)
+only in Admin. Portfolio remains authoritative for current inventory. The business
+and Access schemas are unchanged.
+
 The project remains greenfield through AI triage delivery. Migration work is out of
 scope until then. See the [project lifecycle](../PROJECT_LIFECYCLE.md) and
 [lifecycle and validation](lifecycle-and-validation.md).

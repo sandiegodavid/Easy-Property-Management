@@ -40,6 +40,7 @@ class Business:
 
         paths = self.paths
         engine = create_sqlite_engine(WorkspacePaths(root=paths.workspace_root).database)
+        self.business_engine = engine
         usage = UsageAccountingStore(self.access, engine, clock=now_ms)
         usage.refresh_usage_state()
         storage = FreeStorageAdmission(

@@ -394,6 +394,7 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
             registry.policy_binding.return_value = binding.model_copy(
                 update={"assignment_revision": binding.assignment_revision + 1}
             )
+            requests = []
             source_lookup = SourceBrowserDirectory(registry, to_source, relay_uid=uid)
             central.source.original.side_effect = source_lookup.original
             source_client = CentralHandoffClient(to_central, uid, lambda: binding)
@@ -414,7 +415,10 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
                     own_identity_listener(
                         central_listener,
                         CentralHandoffDispatch(
-                            central, lambda: binding, session_authority=authority
+                            central,
+                            lambda: binding,
+                            session_authority=authority,
+                            request_units=requests.append,
                         ),
                         peer_uid=uid,
                     ),
@@ -442,6 +446,9 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
                     relay_uid=uid,
                     source_origin=binding.target_origin,
                     central_origin=login_origin,
+                    subscription_reader=lambda: SimpleNamespace(
+                        policy_revision=1, active_units=4, measured_at=owner.clock()
+                    ),
                     usage_reader=lambda: SimpleNamespace(
                         used_bytes=123,
                         committed_db_bytes=123,
@@ -457,6 +464,9 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
                 observed = source_lookup.inspect_source(
                     scope.operator_id, scope.workspace_id, binding.access_epoch
                 )
+                source_client.request_unit_refresh()
+                assert requests == [scope.operator_id]
+                assert observed.units.active_units == 4
                 assert (observed.usage_bytes, observed.usable_bytes) == (123, 50_000_000)
                 policy = source_lookup.inspect_policy(scope)
                 assert policy.applied_policy == observed.applied_policy

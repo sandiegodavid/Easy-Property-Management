@@ -815,6 +815,34 @@ def test_local_docker_operator_bootstrap_matches_admin_and_local_claim(tmp_path,
                 },
             )
             assert matched == 1
+
+        import local_observation
+        from app.modules.hosted_admin.infrastructure.unit_refresh import UnitRefreshWorker
+
+        business = create_sqlite_engine(ws_service.paths.database)
+        try:
+            usage = operator_server.UsageAccountingStore(
+                access_eng, business, clock=local_observation.now_ms
+            )
+            usage.refresh_usage_state()
+
+            def fetch(conn, host):
+                conn.close()
+                data = local_observation.snapshot(access_eng, business)
+                assert len(data) <= local_observation.MAX_SIZE
+                return data
+
+            monkeypatch.setattr(local_observation, "fetch", fetch)
+            worker = UnitRefreshWorker(
+                admin_eng, local_observation.inspector(admin_eng), local_observation.now_ms
+            )
+            worker.run_once()
+            with admin_eng.connect() as db:
+                assert db.execute(
+                    text("SELECT active_units,unit_state FROM operator_source_observations")
+                ).one() == (0, "known")
+        finally:
+            business.dispose()
     finally:
         admin_eng.dispose()
         access_eng.dispose()
