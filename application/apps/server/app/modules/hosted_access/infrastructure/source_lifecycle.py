@@ -15,6 +15,7 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderUnavailable,
 )
 from app.modules.hosted_access.application.source_contracts import (
+    PolicyMaintenanceDeferred,
     AppliedPolicySnapshot,
     SourceResult,
     SourceRevocation,
@@ -54,7 +55,6 @@ UNMETERED_USABLE_BYTES = None
 class LifecycleOptions(TypedDict, total=False):
     proof_owner: object
     workspace_guard: WorkspaceGuard | None
-    require_policy_guard: bool
 
 
 class LifecycleAuthorization(TypedDict, total=False):
@@ -106,7 +106,6 @@ class SourceLifecycle:
         self.binding, self.clock = binding, clock
         self.proof_owner = options.get("proof_owner")
         self.workspace_guard = options.get("workspace_guard")
-        self.require_policy_guard = bool(options.get("require_policy_guard", False))
 
     @staticmethod
     def _scope(meta, actor, ref):
@@ -205,11 +204,7 @@ class SourceLifecycle:
                 actor, command, binding, email_key=options.get("email_key")
             )
         proof = self._lifecycle_proof(binding, command, intent)
-        if (
-            intent.kind == "apply_policy"
-            and self.require_policy_guard
-            and self.workspace_guard is None
-        ):
+        if intent.kind == "apply_policy" and self.workspace_guard is None:
             raise WorkspaceGuardUnavailableError(
                 "Policy changes require a shared crash-released workspace guard."
             )
@@ -440,7 +435,8 @@ class SourceLifecycle:
         if kind == "apply_policy":
             if (
                 epoch != current
-                or meta["maintenance_operation_id"] is not None
+                or change.binding_id != meta["binding_id"]
+                or change.resource_generation != meta["resource_generation"]
                 or change.policy_revision <= meta["policy_revision"]
             ):
                 raise ProviderDenied()
@@ -643,6 +639,8 @@ class SourceLifecycle:
         return proof
 
     def _require_current_binding(self, binding, intent, meta):
+        if intent.kind == "apply_policy" and meta["maintenance_operation_id"] is not None:
+            raise PolicyMaintenanceDeferred()
         epoch_mismatch = (
             intent.access_epoch < binding.access_epoch
             if intent.kind == "verify_restore_binding"

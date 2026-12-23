@@ -1,0 +1,68 @@
+SUB-001 Slice 2 | a0eed64c | 2026-12-22
+Paths are relative to application/apps/server/app/. All nine findings resolved locally.
+
+1. Resolved. modules/hosted_access/application/source_contracts.py:106 and
+modules/hosted_admin/infrastructure/policy_dispatch.py:231 carry binding and generation.
+modules/hosted_access/infrastructure/source_lifecycle.py:435 checks both against locked
+metadata. Independent mismatch tests at modules/hosted_admin/tests/test_sub_001_slice2.py:729
+verify unchanged policy and no success receipt.
+
+2. Resolved. modules/hosted_access/infrastructure/source_lifecycle.py:207 requires a guard.
+modules/hosted_access/infrastructure/operator_identity_runtime.py:344 supplies the shared
+workspace.guard beside the access store. modules/hosted_admin/tests/test_sub_001_slice2.py:312,818
+cover missing configuration and a real policy write blocked by another process.
+
+3. Resolved. modules/host_agent/infrastructure/manual_provision.py:145,272 verifies the
+initialization outcome and rechecks committed state after a lost acknowledgment.
+modules/host_agent/infrastructure/assignment_workspace.py:132 verifies original receipts on retry.
+modules/hosted_admin/infrastructure/provision_ready.py:67 uses the assignment snapshot and
+deterministic initialization reference attested by the verified assignment digest
+(provision_worker.py:361). provisioning_admission.py:379 checks the manual receipt.
+initial_subscription.py:7 confirms only the matching pending subscription in the Ready transaction.
+Admin detail checks cover rollback, retry and lost acknowledgment in
+modules/hosted_admin/tests/test_provision_worker.py:395 and
+modules/host_agent/tests/test_h04_manual_provision.py:118.
+
+4. Resolved. modules/hosted_access/infrastructure/shared_identity_entry.py:441,708 starts
+the bounded Pilot worker outside recovery. modules/hosted_admin/infrastructure/policy_worker.py:25
+scans pending, running and unknown operations over the private relay. Test at
+modules/hosted_admin/tests/test_sub_001_slice2.py:738 recreates the worker after enqueue
+and after a committed write loses its response. Finite production plans remain disabled.
+
+5. Resolved. modules/hosted_admin/infrastructure/policy_dispatch.py:651,704,754 checks
+state, revision and assignment ownership before changing subscription status or writing
+events. modules/hosted_admin/tests/test_sub_001_slice2.py:763 covers delayed failure
+after confirmation and stale completion after a newer assignment.
+
+6. Resolved. modules/hosted_admin/infrastructure/policy_dispatch.py:192,634,731 reads
+the original operation's status, receipt, result revision and error on terminal replay.
+modules/hosted_admin/tests/test_sub_001_slice2.py:457 checks historical success and rejection.
+
+7. Resolved. modules/hosted_access/infrastructure/source_lifecycle.py:643 signals a
+maintenance fence through modules/host_agent/infrastructure/identity_relay.py:155,185.
+modules/hosted_admin/infrastructure/policy_dispatch.py:704 returns the operation to pending.
+modules/hosted_access/tests/test_handoff.py:822 exercises fence removal and delivery over sockets.
+
+8. Resolved. modules/hosted_admin/infrastructure/policy_dispatch.py:784 compares the
+operation, revision, receipt, epoch and full snapshot before confirming. A prior receipt
+and incorrect unit limit remain unresolved until original lookup succeeds in
+modules/hosted_admin/tests/test_sub_001_slice2.py:794.
+
+9. Resolved. modules/hosted_access/infrastructure/entitlement_policy.py:17,57 owns live
+reads and SQL. bootstrap/api.py:968 and modules/hosted_access/infrastructure/operator_identity_runtime.py:344
+wire path and engine readers. The retired composition still denies startup. Both reader
+variants were tested against updated data, with the managed runtime exercised over the relay.
+modules/hosted_admin/tests/test_sub_001_slice2.py:664,818 covers standalone unlimited,
+missing and invalid hosted policy data and updates without restart.
+
+Validation
+22 passed across SUB-001 slices 1 and 2 and H04 source usage settings.
+24 passed across provisioning worker, manual provisioning and assignment host.
+46 passed across Admin control, Admin Lite HTTP, hosted composition, focused handoff,
+identity relay, storage policy and workspace audit. Two socket tests initially could
+not bind in the sandbox and passed with local Unix socket access.
+92 focused tests passed in total. Ruff check and format check passed on 22 Python
+files. Module complexity and git diff --check passed.
+No hosted deployment or browser changes. No Operator workspace schema or persisted
+business invariant changed. The new checks concern private commands and hosted control
+stores only, so the workspace audit registry needs no change.

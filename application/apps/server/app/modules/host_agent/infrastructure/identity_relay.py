@@ -43,11 +43,15 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
 )
-from app.modules.hosted_access.application.source_contracts import SourceCommand, SourceResult
+from app.modules.hosted_access.application.source_contracts import (
+    SourceCommand,
+    SourceResult,
+    PolicyMaintenanceDeferred,
+)
 from app.platform.hosted_contracts.operations import OperationOutcome, SemanticConflict
 from app.platform.hosted_contracts.values import Contract
 
-SOURCE_ACTIONS = frozenset({"claim", "enable", "disable", "rebind", "revoke"})
+SOURCE_ACTIONS = frozenset({"apply_policy", "claim", "enable", "disable", "rebind", "revoke"})
 DEADLINE_SECONDS = 5
 
 
@@ -140,20 +144,26 @@ def invoke_identity(
                 data["token"] = call.token.get_secret_value()
             _send(connection, data, deadline)
             reply = _receive(connection, deadline)
-        if reply == {"error": "denied"}:
-            raise HostAgentDenied()
-        if reply == {"error": "conflict"}:
-            raise SemanticConflict()
-        if not isinstance(reply, dict) or set(reply) != {"result"}:
-            raise HostAgentUnavailable()
-        result = _decode_result(call, reply["result"])
-        if not _valid_result(call, result):
-            raise HostAgentUnavailable()
-        return result
+        return _checked_reply(call, reply)
     except SemanticConflict:
         raise
     except OSError, ValueError, RecursionError:
         raise HostAgentUnavailable() from None
+
+
+def _checked_reply(call, reply):
+    if reply == {"error": "policy_maintenance"}:
+        raise PolicyMaintenanceDeferred()
+    if reply == {"error": "denied"}:
+        raise HostAgentDenied()
+    if reply == {"error": "conflict"}:
+        raise SemanticConflict()
+    if not isinstance(reply, dict) or set(reply) != {"result"}:
+        raise HostAgentUnavailable()
+    result = _decode_result(call, reply["result"])
+    if not _valid_result(call, result):
+        raise HostAgentUnavailable()
+    return result
 
 
 def handle_identity(connection, dispatch, *, allowed_uid: int):
@@ -171,6 +181,8 @@ def handle_identity(connection, dispatch, *, allowed_uid: int):
         }
         if isinstance(result, SignedStatus):
             response = {"result": {"signed": result.signed.get_secret_value()}}
+    except PolicyMaintenanceDeferred:
+        response = {"error": "policy_maintenance"}
     except SemanticConflict:
         response = {"error": "conflict"}
     except HostAgentDenied, ProviderDenied, ValueError, RecursionError:

@@ -497,6 +497,7 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
                     sessions.authorize(cookie)
                 assert sessions.refresh(cookie, source_client.refresh_status)
                 assert sessions.authorize(cookie).revocation_valid_until > tick[0]
+                verify_live_policy_relay(app, source_lookup, owner)
                 command = command_for(owner, Disable(reason="operator-request"))
                 revoked = invoke_identity(
                     to_source,
@@ -816,6 +817,50 @@ def test_recent_auth_binds_browser_session_request_and_consumer_transaction(hand
         sessions.consume_recent(connection, cookie, csrf, request, grant)
     with pytest.raises(ProviderDenied), immediate_transaction(owner.engine) as connection:
         sessions.consume_recent(connection, cookie, csrf, request, grant)
+
+
+def verify_live_policy_relay(app, source, owner):
+    from uuid import uuid4
+    from app.modules.hosted_access.application.source_contracts import (
+        ApplyPolicy,
+        PolicyMaintenanceDeferred,
+    )
+    from app.modules.hosted_access.infrastructure.entitlement_policy import LiveHostedPolicy
+
+    readers = [
+        app.state.entitlement_policy,
+        LiveHostedPolicy.from_path(Path(owner.engine.url.database)),
+    ]
+    revision = readers[0].policy_revision
+    binding = owner.binding()
+    command = command_for(
+        owner,
+        ApplyPolicy(
+            binding_id=binding.binding_id,
+            resource_generation=binding.resource_generation,
+            policy_id=str(uuid4()),
+            plan_code="pilot",
+            policy_version=1,
+            max_units=None,
+            storage_mode="unmetered_fair_use",
+            subscription_lifecycle="active",
+            subscription_effective_at=NOW * 1000,
+            subscription_expires_at=None,
+            policy_revision=revision + 1,
+            admission_hash="b" * 64,
+        ),
+    )
+    with owner.engine.begin() as db:
+        db.execute(
+            text("UPDATE access_meta SET maintenance_operation_id=:id"), dict(id=str(uuid4()))
+        )
+    with pytest.raises(PolicyMaintenanceDeferred):
+        source.execute_control(command, None)
+    with owner.engine.begin() as db:
+        db.execute(text("UPDATE access_meta SET maintenance_operation_id=NULL"))
+    result = source.execute_control(command, None)
+    assert result == source.original_control(command)
+    assert [reader.policy_revision for reader in readers] == [revision + 1] * 2
 
 
 def command_for(owner, payload, *, key=None):

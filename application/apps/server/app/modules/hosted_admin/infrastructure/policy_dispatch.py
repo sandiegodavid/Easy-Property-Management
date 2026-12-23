@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 from typing import Literal, Protocol
@@ -18,6 +18,8 @@ from app.modules.hosted_access.application.managed_provider import (
 )
 from app.modules.hosted_access.application.source_contracts import (
     ApplyPolicy,
+    AppliedPolicySnapshot,
+    PolicyMaintenanceDeferred,
     SourceCommand,
     SourceResult,
     SubscriptionLifecycle,
@@ -158,9 +160,9 @@ class _LoadedDispatch:
     workspace_id: str
     deployment_id: str
     source_command: SourceCommand
-    dispatch_status: DispatchStatus
-    effective_receipt_ref: str | None
-    effective_policy_revision: int | None
+    revision: int
+    receipt: str | None
+    result_json: str | None
     error_code: str | None
 
 
@@ -193,7 +195,7 @@ def _lookup_existing_operation(
     rows = (
         connection.execute(
             text(
-                "SELECT operation_id, operator_id, idempotency_key, request_hash, request_json "
+                "SELECT operation_id, operator_id, idempotency_key, request_hash, request_json, state "
                 "FROM main.operations "
                 "WHERE operation_id = :op_id "
                 "OR (kind = 'apply_policy' AND idempotency_key = :key)"
@@ -212,24 +214,16 @@ def _lookup_existing_operation(
         raise SemanticConflict()
     payload = json.loads(row["request_json"])
     cmd = SourceCommand.model_validate(payload["source_command"])
-    sub = (
-        connection.execute(
-            text(
-                "SELECT workspace_id, dispatch_status "
-                "FROM main.workspace_subscriptions WHERE operator_id = :op"
-            ),
-            {"op": row["operator_id"]},
-        )
-        .mappings()
-        .one()
+    status = {"succeeded": "confirmed", "failed": "rejected", "pending": "pending"}.get(
+        row["state"], "checking"
     )
     return PolicyChangeRecord(
         operation_id=row["operation_id"],
         idempotency_key=row["idempotency_key"],
         operator_id=row["operator_id"],
-        workspace_id=sub["workspace_id"],
+        workspace_id=cmd.intent.scope.workspace_id,
         assignment_revision=cmd.intent.payload.policy_revision,
-        dispatch_status=sub["dispatch_status"],
+        dispatch_status=status,
         source_command=cmd,
     )
 
@@ -261,6 +255,8 @@ def _build_source_command(
         expected_revision=req.expected_source_revision,
         access_epoch=operator_row["access_epoch"],
         payload=ApplyPolicy(
+            binding_id=req.binding_id,
+            resource_generation=req.resource_generation,
             policy_id=policy_row["policy_id"],
             plan_code=policy_row["plan_code"],
             policy_version=policy_row["policy_version"],
@@ -473,7 +469,10 @@ class AdminPolicyDispatcher:
             .mappings()
             .one_or_none()
         )
-        if policy is None or (policy["is_test_only"] != 0 and not allow_test_policies):
+        if policy is None or (
+            (policy["is_test_only"] != 0 or policy["plan_code"] != "pilot")
+            and not allow_test_policies
+        ):
             raise PolicyDispatchError(
                 "policy_not_found", "An enabled workspace policy is required."
             )
@@ -592,8 +591,8 @@ class AdminPolicyDispatcher:
                 connection.execute(
                     text(
                         "SELECT op.operation_id, op.state, op.operator_id, op.request_json, "
-                        "op.error_code, cm.deployment_id, ws.workspace_id, ws.dispatch_status, "
-                        "ws.effective_receipt_ref, ws.effective_policy_revision "
+                        "op.error_code, cm.deployment_id, ws.workspace_id, op.revision, "
+                        "op.effect_reference, op.result_json "
                         "FROM main.operations op "
                         "JOIN main.control_meta cm ON cm.id = 1 "
                         "JOIN main.workspace_subscriptions ws ON ws.operator_id = op.operator_id "
@@ -614,9 +613,9 @@ class AdminPolicyDispatcher:
             workspace_id=row["workspace_id"],
             deployment_id=row["deployment_id"],
             source_command=SourceCommand.model_validate(payload["source_command"]),
-            dispatch_status=row["dispatch_status"],
-            effective_receipt_ref=row["effective_receipt_ref"],
-            effective_policy_revision=row["effective_policy_revision"],
+            revision=row["revision"],
+            receipt=row["effect_reference"],
+            result_json=row["result_json"],
             error_code=row["error_code"],
         )
 
@@ -632,267 +631,234 @@ class AdminPolicyDispatcher:
             authenticated_channel_ref="admin:policy-dispatch",
         )
 
+    def _status(self, loaded):
+        if loaded.state == "succeeded":
+            result = AdminResult.model_validate_json(loaded.result_json)
+            return PolicyDeliveryResult(
+                loaded.operation_id,
+                "confirmed",
+                receipt_ref=loaded.receipt,
+                effective_policy_revision=result.revision,
+            )
+        if loaded.state == "failed":
+            return PolicyDeliveryResult(
+                loaded.operation_id, "rejected", error_code=loaded.error_code
+            )
+        return PolicyDeliveryResult(
+            loaded.operation_id, "pending" if loaded.state == "pending" else "checking"
+        )
+
+    def _transition(self, db, loaded, state, *, error=None, result=None):
+        command = loaded.source_command
+        policy = command.intent.payload
+        return (
+            db.execute(
+                text("""UPDATE operations SET state=:state,revision=revision+1,
+            updated_at=:now,error_code=:err,effect_reference=:receipt,result_json=:result
+            WHERE operation_id=:id AND kind='apply_policy' AND revision=:revision
+            AND state=:old AND state IN ('pending','running','unknown')
+            AND EXISTS(SELECT 1 FROM workspace_subscriptions WHERE operator_id=:op
+            AND last_operation_id=:id AND desired_assignment_revision=:rev
+            AND desired_policy_id=:policy AND desired_lifecycle=:lifecycle
+            AND desired_effective_at=:starts AND desired_expires_at IS :expires
+            AND last_binding_id=:binding AND last_resource_generation=:generation
+            AND last_access_epoch=:epoch AND last_expected_revision=:expected
+            AND (effective_policy_revision IS NULL OR effective_policy_revision<:rev))"""),
+                dict(
+                    state=state,
+                    now=self.clock(),
+                    err=error,
+                    receipt=result.receipt_ref if result else None,
+                    result=AdminResult(
+                        resource_id=loaded.operator_id,
+                        revision=policy.policy_revision,
+                        state="active",
+                    ).model_dump_json()
+                    if result
+                    else None,
+                    id=loaded.operation_id,
+                    revision=loaded.revision,
+                    old=loaded.state,
+                    op=loaded.operator_id,
+                    rev=policy.policy_revision,
+                    policy=policy.policy_id,
+                    lifecycle=policy.subscription_lifecycle,
+                    starts=policy.subscription_effective_at,
+                    expires=policy.subscription_expires_at,
+                    binding=policy.binding_id,
+                    generation=policy.resource_generation,
+                    epoch=command.intent.access_epoch,
+                    expected=command.intent.expected_revision,
+                ),
+            ).rowcount
+            == 1
+        )
+
+    def _mark(self, db, loaded, status):
+        db.execute(
+            text("""UPDATE workspace_subscriptions SET dispatch_status=:status,
+            updated_at=:now,revision=revision+1 WHERE operator_id=:op AND last_operation_id=:id"""),
+            dict(status=status, now=self.clock(), op=loaded.operator_id, id=loaded.operation_id),
+        )
+
     def deliver_policy_change(
         self, operation_id: str, transport: PolicyDispatchPort
     ) -> PolicyDeliveryResult:
-        """Deliver a queued apply_policy command outside any Admin SQLite transaction."""
         loaded = self._load_dispatch(operation_id)
-        if loaded.state in {"succeeded", "failed"}:
-            return PolicyDeliveryResult(
-                operation_id=loaded.operation_id,
-                dispatch_status=loaded.dispatch_status,
-                receipt_ref=loaded.effective_receipt_ref,
-                effective_policy_revision=loaded.effective_policy_revision,
-                error_code=loaded.error_code,
-            )
-        with immediate_transaction(self.engine) as connection:
-            if _has_active_maintenance(connection):
-                return PolicyDeliveryResult(
-                    operation_id=loaded.operation_id,
-                    dispatch_status="pending",
-                    deferred=True,
-                )
-            now = self.clock()
-            connection.execute(
-                text(
-                    "UPDATE main.operations SET state = 'running', updated_at = :now, "
-                    "revision = revision + 1 WHERE operation_id = :op_id"
-                ),
-                {"now": now, "op_id": loaded.operation_id},
-            )
-            connection.execute(
-                text(
-                    "UPDATE main.workspace_subscriptions SET dispatch_status = 'checking', "
-                    "updated_at = :now, revision = revision + 1 WHERE operator_id = :op"
-                ),
-                {"now": now, "op": loaded.operator_id},
-            )
-
-        actor = self._service_actor(loaded)
+        if loaded.state in {"running", "unknown"}:
+            return self.reconcile_policy_change(operation_id, transport)
+        if loaded.state != "pending":
+            return self._status(loaded)
+        with immediate_transaction(self.engine) as db:
+            if _has_active_maintenance(db):
+                return PolicyDeliveryResult(operation_id, "pending", deferred=True)
+            claimed = self._transition(db, loaded, "running")
+            if claimed:
+                self._mark(db, loaded, "checking")
+        if not claimed:
+            return self._status(self._load_dispatch(operation_id))
+        loaded = replace(loaded, state="running", revision=loaded.revision + 1)
         try:
-            outcome = transport.apply_policy(actor, loaded.source_command)
+            outcome = transport.apply_policy(self._service_actor(loaded), loaded.source_command)
+        except PolicyMaintenanceDeferred:
+            return self._finish(loaded, "pending", deferred=True)
         except ProviderDenied, SemanticConflict:
-            return self._commit_rejected(loaded, error_code="policy_apply_rejected")
+            return self._finish(loaded, "failed")
         except TransportResponseLostError, ProviderUnavailable, TimeoutError, OSError:
-            return self._commit_unknown(loaded)
+            return self._finish(loaded, "unknown")
         return self._commit_confirmed(loaded, outcome)
 
     def reconcile_policy_change(
         self, operation_id: str, transport: PolicyDispatchPort
     ) -> PolicyDeliveryResult:
-        """Look up the original source receipt after response loss and reconcile Admin state."""
         loaded = self._load_dispatch(operation_id)
-        if loaded.state == "succeeded":
-            return PolicyDeliveryResult(
-                operation_id=loaded.operation_id,
-                dispatch_status=loaded.dispatch_status,
-                receipt_ref=loaded.effective_receipt_ref,
-                effective_policy_revision=loaded.effective_policy_revision,
+        if loaded.state not in {"running", "unknown"}:
+            return self._status(loaded)
+        try:
+            receipt = transport.original_receipt(
+                self._service_actor(loaded), loaded.source_command.reference()
             )
-        actor = self._service_actor(loaded)
-        receipt = transport.original_receipt(actor, loaded.source_command.reference())
-        if receipt is not None:
-            return self._commit_confirmed(loaded, receipt)
-        with immediate_transaction(self.engine) as connection:
-            now = self.clock()
-            connection.execute(
-                text(
-                    "UPDATE main.operations SET state = 'pending', updated_at = :now, "
-                    "revision = revision + 1 WHERE operation_id = :op_id "
-                    "AND state NOT IN ('succeeded', 'failed')"
-                ),
-                {"now": now, "op_id": loaded.operation_id},
-            )
-            connection.execute(
-                text(
-                    "UPDATE main.workspace_subscriptions SET dispatch_status = 'pending', "
-                    "updated_at = :now, revision = revision + 1 "
-                    "WHERE operator_id = :op AND last_operation_id = :op_id"
-                ),
-                {"now": now, "op": loaded.operator_id, "op_id": loaded.operation_id},
-            )
-            _append_event(
-                connection,
-                loaded.operation_id,
-                "policy_receipt_absent",
-                "Original source receipt not found; safe to retry delivery.",
-                now,
-            )
-        return PolicyDeliveryResult(operation_id=loaded.operation_id, dispatch_status="pending")
+        except (
+            TransportResponseLostError,
+            ProviderDenied,
+            SemanticConflict,
+            ProviderUnavailable,
+            TimeoutError,
+            OSError,
+        ):
+            return self._status(loaded)
+        if receipt is None:
+            return self._finish(loaded, "pending")
+        return self._commit_confirmed(loaded, receipt)
 
-    def _commit_confirmed(
-        self, loaded: _LoadedDispatch, outcome: OperationOutcome[SourceResult]
-    ) -> PolicyDeliveryResult:
-        applied = outcome.result.applied_policy if outcome.result is not None else None
-        if outcome.result is None or applied is None:
-            return self._commit_unknown(loaded)
-        now = self.clock()
-        with immediate_transaction(self.engine) as connection:
-            sub = (
-                connection.execute(
-                    text(
-                        "SELECT desired_policy_id, desired_lifecycle, desired_effective_at, "
-                        "desired_expires_at, desired_assignment_revision, "
-                        "effective_policy_revision, effective_receipt_ref, dispatch_status "
-                        "FROM main.workspace_subscriptions WHERE operator_id = :op"
-                    ),
-                    {"op": loaded.operator_id},
-                )
-                .mappings()
-                .one()
-            )
-            admin_result = AdminResult(
-                resource_id=loaded.operator_id,
-                revision=applied.policy_revision,
-                state="active",
-            )
-            connection.execute(
-                text(
-                    "UPDATE main.operations SET state = 'succeeded', "
-                    "effect_reference = :receipt, result_json = :result_json, "
-                    "error_code = NULL, updated_at = :now, revision = revision + 1 "
-                    "WHERE operation_id = :op_id AND state NOT IN ('succeeded', 'failed')"
-                ),
-                {
-                    "receipt": outcome.result.receipt_ref,
-                    "result_json": admin_result.model_dump_json(),
-                    "now": now,
-                    "op_id": loaded.operation_id,
-                },
-            )
-            current_eff_rev = sub["effective_policy_revision"]
-            if current_eff_rev is not None and applied.policy_revision < current_eff_rev:
-                # Never replace a newer confirmed revision with an older receipt.
-                return PolicyDeliveryResult(
-                    operation_id=loaded.operation_id,
-                    dispatch_status=sub["dispatch_status"],
-                    receipt_ref=sub["effective_receipt_ref"],
-                    effective_policy_revision=current_eff_rev,
-                )
-            matches_desired = (
-                applied.policy_id == sub["desired_policy_id"]
-                and applied.policy_revision == sub["desired_assignment_revision"]
-                and applied.subscription_lifecycle == sub["desired_lifecycle"]
-                and applied.subscription_effective_at == sub["desired_effective_at"]
-                and applied.subscription_expires_at == sub["desired_expires_at"]
-            )
-            next_status: DispatchStatus = "confirmed" if matches_desired else "pending"
-            connection.execute(
-                text(
-                    "UPDATE main.workspace_subscriptions SET "
-                    "dispatch_status = :status, effective_policy_id = :pid, "
-                    "effective_plan_code = :plan, effective_policy_version = :ver, "
-                    "effective_max_units = :max_u, effective_storage_mode = :mode, "
-                    "effective_lifecycle = :lifecycle, effective_starts_at = :starts, "
-                    "effective_expires_at = :expires, effective_policy_revision = :rev, "
-                    "effective_receipt_ref = :receipt, effective_confirmed_at = :now, "
-                    "updated_at = :now, revision = revision + 1 "
-                    "WHERE operator_id = :op"
-                ),
-                {
-                    "status": next_status,
-                    "pid": applied.policy_id,
-                    "plan": applied.plan_code,
-                    "ver": applied.policy_version,
-                    "max_u": applied.max_units,
-                    "mode": applied.storage_mode,
-                    "lifecycle": applied.subscription_lifecycle,
-                    "starts": applied.subscription_effective_at,
-                    "expires": applied.subscription_expires_at,
-                    "rev": applied.policy_revision,
-                    "receipt": outcome.result.receipt_ref,
-                    "now": now,
-                    "op": loaded.operator_id,
-                },
-            )
-            _append_event(
-                connection,
-                loaded.operation_id,
-                "policy_change_confirmed",
-                f"Confirmed policy revision {applied.policy_revision}.",
-                now,
-            )
-            _append_audit(
-                connection,
-                _AuditEntry(
-                    actor_ref="admin:policy-dispatch",
-                    action="policy_change_confirmed",
-                    operator_id=loaded.operator_id,
-                    operation_id=loaded.operation_id,
-                    now=now,
-                    facts={
-                        "policy_id": applied.policy_id,
-                        "policy_revision": applied.policy_revision,
-                        "receipt_ref": outcome.result.receipt_ref,
-                    },
-                ),
-            )
-        return PolicyDeliveryResult(
-            operation_id=loaded.operation_id,
-            dispatch_status=next_status,
-            receipt_ref=outcome.result.receipt_ref,
-            effective_policy_revision=applied.policy_revision,
-        )
-
-    def _commit_rejected(self, loaded: _LoadedDispatch, *, error_code: str) -> PolicyDeliveryResult:
-        now = self.clock()
-        with immediate_transaction(self.engine) as connection:
-            connection.execute(
-                text(
-                    "UPDATE main.operations SET state = 'failed', error_code = :err, "
-                    "updated_at = :now, revision = revision + 1 "
-                    "WHERE operation_id = :op_id AND state NOT IN ('succeeded', 'failed')"
-                ),
-                {"err": error_code, "now": now, "op_id": loaded.operation_id},
-            )
-            connection.execute(
-                text(
-                    "UPDATE main.workspace_subscriptions SET dispatch_status = 'rejected', "
-                    "updated_at = :now, revision = revision + 1 "
-                    "WHERE operator_id = :op AND last_operation_id = :op_id"
-                ),
-                {"now": now, "op": loaded.operator_id, "op_id": loaded.operation_id},
-            )
-            _append_event(
-                connection,
-                loaded.operation_id,
-                "policy_change_rejected",
-                "Source rejected policy application.",
-                now,
-            )
-        return PolicyDeliveryResult(
-            operation_id=loaded.operation_id,
-            dispatch_status="rejected",
-            error_code=error_code,
-        )
-
-    def _commit_unknown(self, loaded: _LoadedDispatch) -> PolicyDeliveryResult:
-        now = self.clock()
-        with immediate_transaction(self.engine) as connection:
-            connection.execute(
-                text(
-                    "UPDATE main.operations SET state = 'unknown', updated_at = :now, "
-                    "revision = revision + 1 "
-                    "WHERE operation_id = :op_id AND state NOT IN ('succeeded', 'failed')"
-                ),
-                {"now": now, "op_id": loaded.operation_id},
-            )
-            connection.execute(
-                text(
-                    "UPDATE main.workspace_subscriptions SET dispatch_status = 'checking', "
-                    "updated_at = :now, revision = revision + 1 "
-                    "WHERE operator_id = :op AND last_operation_id = :op_id"
-                ),
-                {"now": now, "op": loaded.operator_id, "op_id": loaded.operation_id},
-            )
-            _append_event(
-                connection,
-                loaded.operation_id,
+    def _finish(self, loaded, state, *, deferred=False):
+        status, code, message = {
+            "unknown": (
+                "checking",
                 "policy_change_uncertain",
-                "Response lost; lookup original receipt before retrying.",
-                now,
+                "Verify the original source receipt before retrying.",
+            ),
+            "failed": ("rejected", "policy_change_rejected", "Source rejected policy application."),
+            "pending": (
+                "pending",
+                "policy_maintenance_deferred",
+                "Waiting for maintenance to finish.",
             )
-        return PolicyDeliveryResult(
-            operation_id=loaded.operation_id,
-            dispatch_status="checking",
+            if deferred
+            else (
+                "pending",
+                "policy_receipt_absent",
+                "Original source receipt not found. Retry delivery.",
+            ),
+        }[state]
+        error = "policy_apply_rejected" if state == "failed" else None
+        with immediate_transaction(self.engine) as db:
+            if self._transition(db, loaded, state, error=error):
+                self._mark(db, loaded, status)
+                _append_event(db, loaded.operation_id, code, message, self.clock())
+                return PolicyDeliveryResult(
+                    loaded.operation_id, status, deferred=deferred, error_code=error
+                )
+        return self._status(self._load_dispatch(loaded.operation_id))
+
+    def _commit_confirmed(self, loaded, outcome):
+        cmd = loaded.source_command
+        expected = AppliedPolicySnapshot.model_validate(
+            cmd.intent.payload.model_dump(include=set(AppliedPolicySnapshot.model_fields))
+        )
+        if (
+            not outcome
+            or outcome.operation != cmd.reference()
+            or outcome.state != "succeeded"
+            or outcome.revision != cmd.intent.expected_revision + 1
+            or not outcome.result
+            or outcome.result.receipt_ref != "source-receipt:" + cmd.operation_id
+            or outcome.result.access_epoch != cmd.intent.access_epoch
+            or outcome.result.applied_policy != expected
+        ):
+            return self._finish(loaded, "unknown")
+        with immediate_transaction(self.engine) as db:
+            if self._transition(db, loaded, "succeeded", result=outcome.result):
+                self._confirm(db, loaded, outcome.result)
+                return PolicyDeliveryResult(
+                    loaded.operation_id,
+                    "confirmed",
+                    receipt_ref=outcome.result.receipt_ref,
+                    effective_policy_revision=expected.policy_revision,
+                )
+        return self._status(self._load_dispatch(loaded.operation_id))
+
+    def _confirm(self, connection, loaded, result):
+        applied = result.applied_policy
+        now = self.clock()
+        connection.execute(
+            text(
+                "UPDATE main.workspace_subscriptions SET "
+                "dispatch_status = :status, effective_policy_id = :pid, "
+                "effective_plan_code = :plan, effective_policy_version = :ver, "
+                "effective_max_units = :max_u, effective_storage_mode = :mode, "
+                "effective_lifecycle = :lifecycle, effective_starts_at = :starts, "
+                "effective_expires_at = :expires, effective_policy_revision = :rev, "
+                "effective_receipt_ref = :receipt, effective_confirmed_at = :now, "
+                "updated_at = :now, revision = revision + 1 "
+                "WHERE operator_id = :op AND last_operation_id=:id"
+            ),
+            {
+                "status": "confirmed",
+                "id": loaded.operation_id,
+                "pid": applied.policy_id,
+                "plan": applied.plan_code,
+                "ver": applied.policy_version,
+                "max_u": applied.max_units,
+                "mode": applied.storage_mode,
+                "lifecycle": applied.subscription_lifecycle,
+                "starts": applied.subscription_effective_at,
+                "expires": applied.subscription_expires_at,
+                "rev": applied.policy_revision,
+                "receipt": result.receipt_ref,
+                "now": now,
+                "op": loaded.operator_id,
+            },
+        )
+        _append_event(
+            connection,
+            loaded.operation_id,
+            "policy_change_confirmed",
+            f"Confirmed policy revision {applied.policy_revision}.",
+            now,
+        )
+        _append_audit(
+            connection,
+            _AuditEntry(
+                actor_ref="admin:policy-dispatch",
+                action="policy_change_confirmed",
+                operator_id=loaded.operator_id,
+                operation_id=loaded.operation_id,
+                now=now,
+                facts={
+                    "policy_id": applied.policy_id,
+                    "policy_revision": applied.policy_revision,
+                    "receipt_ref": result.receipt_ref,
+                },
+            ),
         )

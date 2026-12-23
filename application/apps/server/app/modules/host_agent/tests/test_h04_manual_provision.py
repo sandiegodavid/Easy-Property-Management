@@ -115,7 +115,7 @@ def test_admission_port_resolves_pinned_plan_and_rejects_tampering(env):
         admission.resolve(bad_epoch_cmd)
 
 
-def test_manual_provision_empty_workspace_and_idempotent_retry(env, tmp_path):
+def test_manual_provision_empty_workspace_and_idempotent_retry(env, tmp_path, monkeypatch):
     service = env["service"]
     cmd = make_create_command(env["policy_id"], slug="willow", email="willow@example.invalid")
     outcome = service.execute(actor(), cmd)
@@ -164,7 +164,14 @@ def test_manual_provision_empty_workspace_and_idempotent_retry(env, tmp_path):
             == "unknown"
         )
 
-    # Retry succeeds idempotently (replaying initialize_binding without error).
+    # Commit Ready, then lose the acknowledgment. Re-read the committed result.
+    publish = admission.mark_succeeded
+
+    def lose_ack(**kwargs):
+        publish(**kwargs)
+        raise TimeoutError()
+
+    monkeypatch.setattr(admission, "mark_succeeded", lose_ack)
     second = provisioner.provision(op_id)
     assert second.state == "succeeded"
     assert second.observation_ref == "host-receipt:start_container"
@@ -173,6 +180,12 @@ def test_manual_provision_empty_workspace_and_idempotent_retry(env, tmp_path):
     # Third call on already-succeeded operation is a no-op success.
     third = provisioner.provision(op_id)
     assert third.state == "succeeded"
+    subscription = service.detail_operator(actor(), operator_id).subscription
+    assert subscription.dispatch_status == "confirmed"
+    assert (
+        subscription.effective_plan_code == "pilot" and subscription.effective_policy_revision == 1
+    )
+    assert subscription.effective_receipt_ref.startswith("source-receipt:")
 
     with env["engine"].connect() as conn:
         assert (

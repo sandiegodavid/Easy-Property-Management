@@ -87,6 +87,8 @@ from app.platform.remediation_registry import (
     verify_hosted_backup_ready,
 )
 from app.platform.sqlite_engine import immediate_transaction, workspace_mutation_scope
+from app.modules.hosted_access.infrastructure.entitlement_policy import LiveHostedPolicy
+from app.platform.workspace_guard import FileWorkspaceGuard
 from app.platform.web_delivery import PackagedWebMiddleware, accepts_html, browser_route
 
 AUTH_PATHS = frozenset({"/auth/start", "/auth/complete", "/auth/status"})
@@ -339,12 +341,17 @@ def compose_operator_identity(
             authenticated_channel_ref="host-agent-identity",
         )
 
+    app.state.entitlement_policy = LiveHostedPolicy(inputs.engine)
+    app.state.workspace_guard = FileWorkspaceGuard(
+        Path(inputs.engine.url.database).with_name("workspace.guard")
+    )
     lifecycle = SourceLifecycle(
         inputs.engine,
         mutation=mutation,
         binding=current_binding,
         clock=inputs.clock,
         proof_owner=inputs.lifecycle_proof_owner,
+        workspace_guard=app.state.workspace_guard,
     )
     app.state.hosted_source_lifecycle = lifecycle
     standard_dispatch = SourceIdentityDispatch(lifecycle, authenticate)

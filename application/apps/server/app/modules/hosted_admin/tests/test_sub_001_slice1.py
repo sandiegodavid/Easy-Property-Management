@@ -42,6 +42,7 @@ from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.values import WorkspaceScope
 from app.platform.hosted_schema import HostedSchemaError, initialize_store, validate_schema
 from app.platform.schema_resources import HostedStore
+from app.platform.workspace_guard import FileWorkspaceGuard
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 from app.workspace_audit import audit, audit_hosted_assignment
 
@@ -270,7 +271,7 @@ def test_omitted_max_units_is_rejected_distinctly_from_explicit_null():
     with pytest.raises(ValidationError):
         AdmittedWorkspacePolicy.model_validate(base)
     with pytest.raises(ValidationError):
-        ApplyPolicy.model_validate(base)
+        ApplyPolicy.model_validate(dict(base, binding_id=BINDING_ID, resource_generation=1))
 
     # Explicit null succeeds for Pilot, fails for finite plans.
     admitted = AdmittedWorkspacePolicy.model_validate(base | {"max_units": None})
@@ -279,14 +280,23 @@ def test_omitted_max_units_is_rejected_distinctly_from_explicit_null():
         AdmittedWorkspacePolicy.model_validate(base | {"plan_code": "starter", "max_units": None})
 
     # Finite plan with positive max_units succeeds.
-    starter = ApplyPolicy.model_validate(base | {"plan_code": "starter", "max_units": 10})
+    starter = ApplyPolicy.model_validate(
+        dict(base, binding_id=BINDING_ID, resource_generation=1)
+        | {"plan_code": "starter", "max_units": 10}
+    )
     assert starter.max_units == 10
 
     # Invalid dates and removed storage_mode rejected.
     with pytest.raises(ValidationError):
-        ApplyPolicy.model_validate(base | {"max_units": None, "subscription_expires_at": NOW})
+        ApplyPolicy.model_validate(
+            dict(base, binding_id=BINDING_ID, resource_generation=1)
+            | {"max_units": None, "subscription_expires_at": NOW}
+        )
     with pytest.raises(ValidationError):
-        ApplyPolicy.model_validate(base | {"max_units": None, "storage_mode": "unit_limited"})
+        ApplyPolicy.model_validate(
+            dict(base, binding_id=BINDING_ID, resource_generation=1)
+            | {"max_units": None, "storage_mode": "unit_limited"}
+        )
 
 
 def test_outer_provisioning_contracts_require_explicit_subscription_terms():
@@ -402,7 +412,11 @@ def test_claim_grant_and_gcp_sizing_actor_use_storage_mode_and_full_pilot_terms(
         assert cmd.intent.payload.policy.subscription_expires_at is None
 
         lifecycle = SourceLifecycle(
-            engine, mutation=mutation, binding=lambda: binding, clock=lambda: NOW
+            engine,
+            mutation=mutation,
+            binding=lambda: binding,
+            clock=lambda: NOW,
+            workspace_guard=FileWorkspaceGuard(access_db.parent / "workspace.guard"),
         )
         actor = ServiceAuthority(
             deployment_id=DEPLOYMENT_ID,
@@ -454,7 +468,11 @@ def test_apply_policy_persists_subscription_snapshot_without_changing_session_ge
             yield conn
 
     lifecycle = SourceLifecycle(
-        engine, mutation=mutation, binding=lambda: binding, clock=lambda: NOW
+        engine,
+        mutation=mutation,
+        binding=lambda: binding,
+        clock=lambda: NOW,
+        workspace_guard=FileWorkspaceGuard(access_db.parent / "workspace.guard"),
     )
     actor = ServiceAuthority(
         deployment_id=DEPLOYMENT_ID,
@@ -519,6 +537,8 @@ def test_apply_policy_persists_subscription_snapshot_without_changing_session_ge
             expected_revision=1,
             access_epoch=1,
             payload=ApplyPolicy(
+                binding_id=BINDING_ID,
+                resource_generation=1,
                 policy_id=starter_id,
                 plan_code="starter",
                 policy_version=1,

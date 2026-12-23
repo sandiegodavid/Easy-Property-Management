@@ -65,6 +65,11 @@ def queue_invitation(db, p, key, generation=1, reissue_key=None):
 
 
 def finalize(db, row, receipt, key, now):
+    from app.modules.hosted_admin.infrastructure.initial_subscription import confirm_initial
+    from app.modules.hosted_access.application.source_contracts import initial_policy
+
+    # Worker._validated requires the initialize receipt for this exact assignment digest.
+    confirm_initial(db, row.operation_id, initial_policy(row), now)
     proof = receipt.protection
     p = dict(
         op=row.operation_id,

@@ -45,6 +45,7 @@ from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.values import WorkspaceScope
 from app.platform.hosted_schema import InitializationResult, initialize_store
 from app.platform.schema_resources import HostedStore
+from app.platform.workspace_guard import FileWorkspaceGuard
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
 APPLICATION = Path(__file__).resolve().parents[6]
@@ -132,6 +133,7 @@ def stores(tmp_path):
         access_engine,
         mutation=mutation,
         binding=_binding,
+        workspace_guard=FileWorkspaceGuard(access_path.parent / "workspace.guard"),
         clock=lambda: clock[0],
     )
     usage = UsageAccountingStore(access_engine, business_engine, clock=lambda: clock[0])
@@ -191,6 +193,8 @@ def _apply_policy_command(
     access_epoch: int = 1,
 ) -> SourceCommand:
     payload = ApplyPolicy(
+        binding_id=BINDING_ID,
+        resource_generation=1,
         policy_id=policy_id,
         plan_code="pilot",
         policy_version=1,

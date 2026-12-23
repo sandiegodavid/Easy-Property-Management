@@ -438,6 +438,9 @@ def create_app(config_path):
                         )
                         await asyncio.to_thread(claims.reconcile, "hosted")
                         _start_claim_reconciler(claims, stack)
+                        _start_policy_worker(
+                            engine, source, clock, stack, recovery=bundle.recovery_mode
+                        )
                         lifespan_app.state.epm_ready = not bundle.recovery_mode
                         try:
                             yield
@@ -700,6 +703,34 @@ async def _shutdown_services(relay_server, scheduler_task, stop_scheduler):
             pass
     if relay_server is not None:
         await asyncio.to_thread(relay_server.stop)
+
+
+def _start_policy_worker(engine, source, clock, stack, *, recovery):
+    if recovery:
+        return
+    from app.modules.hosted_admin.infrastructure.policy_worker import PolicyWorker
+
+    worker = PolicyWorker(engine, source, clock)
+    stop = asyncio.Event()
+
+    async def run():
+        cursor = ""
+        while not stop.is_set():
+            try:
+                cursor = await asyncio.to_thread(worker.run_once, cursor)
+            except Exception as error:
+                logging.warning("Policy worker unavailable (%s)", type(error).__name__)
+            try:
+                await asyncio.wait_for(stop.wait(), 3)
+            except TimeoutError:
+                pass
+
+    async def shutdown():
+        stop.set()
+        await task
+
+    task = asyncio.create_task(run())
+    stack.push_async_callback(shutdown)
 
 
 def _start_claim_reconciler(claims, stack, *, interval_seconds: float = 3.0):

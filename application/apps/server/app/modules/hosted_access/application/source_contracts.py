@@ -99,7 +99,13 @@ class InitializeDisabled(SemanticRequest):
     assignment_id: CanonicalId
 
 
+class PolicyMaintenanceDeferred(RuntimeError):
+    """A source maintenance fence requires retry after release."""
+
+
 class ApplyPolicy(SemanticRequest):
+    binding_id: CanonicalId
+    resource_generation: Revision
     action: Literal["apply_policy"] = "apply_policy"
     policy_id: CanonicalId
     plan_code: PlanCode
@@ -306,3 +312,24 @@ def require_invocation(actor: ServiceAuthority, command: SourceCommand) -> None:
         expected = {"admin", "source"}
     if actor.service not in expected:
         raise ValueError("Source command has the wrong calling service.")
+
+
+def initialization_id(operation_id):
+    from uuid import NAMESPACE_URL, uuid5
+
+    return str(uuid5(NAMESPACE_URL, f"init-binding:{operation_id}"))
+
+
+def initial_policy(assignment):
+    return AppliedPolicySnapshot(
+        policy_id=assignment.policy_id,
+        plan_code=assignment.plan_code,
+        policy_version=assignment.policy_version,
+        max_units=assignment.max_units,
+        storage_mode=assignment.storage_mode,
+        usable_bytes=None,
+        subscription_lifecycle=assignment.subscription_lifecycle,
+        subscription_effective_at=assignment.subscription_effective_at,
+        subscription_expires_at=assignment.subscription_expires_at,
+        policy_revision=1,
+    )

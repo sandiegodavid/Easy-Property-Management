@@ -14,6 +14,8 @@ from app.modules.hosted_access.application.identity_evidence import IdentityBind
 from app.modules.hosted_access.application.source_contracts import (
     AdmittedWorkspacePolicy,
     InitializeDisabled,
+    initialization_id,
+    initial_policy,
     SourceCommand,
 )
 from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
@@ -148,22 +150,30 @@ class ManualProvisioner:
         usage_snap,
     ) -> ProvisionOutcome:
         try:
+            access = create_sqlite_engine(self.paths_for(intent).control_root / "access.sqlite")
+            try:
+                initialization = initialize_disabled(access, intent, self.clock, inspect_only=True)
+            finally:
+                access.dispose()
             self.admission.mark_succeeded(
-                operation_id,
+                initialization=initialization,
+                operation_id=operation_id,
                 observation_ref=observation_ref,
                 observed_usage_bytes=usage_snap.used_bytes,
                 observed_at=usage_snap.observed_at,
             )
-        except HostAgentDenied:
+        except Exception as error:
             refreshed = self.admission.load_provision_intent(operation_id)
             if refreshed.operation_state == "succeeded":
                 return ProvisionOutcome(
                     operation_id=operation_id,
                     operator_id=refreshed.operator_id,
                     state="succeeded",
+                    observation_ref=observation_ref,
+                    observed_usage_bytes=usage_snap.used_bytes,
                 )
-            raise
-        except Exception:
+            if isinstance(error, HostAgentDenied):
+                raise
             self.admission.mark_needs_attention(
                 operation_id,
                 error_code="provision_receipt_uncertain",
@@ -259,7 +269,7 @@ def initial_binding_id(operator_id: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"binding:{operator_id}:1"))
 
 
-def initialize_disabled(access_engine, intent, clock) -> None:
+def initialize_disabled(access_engine, intent, clock, *, inspect_only=False):
     binding_id = initial_binding_id(intent.operator_id)
     origin_id = str(uuid5(NAMESPACE_URL, f"origin:{intent.operator_id}:1"))
     scope = WorkspaceScope(operator_id=intent.operator_id, workspace_id=intent.workspace_id)
@@ -311,7 +321,7 @@ def initialize_disabled(access_engine, intent, clock) -> None:
             assignment_id=intent.component_deployment_id,
         ),
     )
-    init_op_id = str(uuid5(NAMESPACE_URL, f"init-binding:{intent.operation_id}"))
+    init_op_id = initialization_id(intent.operation_id)
     command = SourceCommand(
         operation_id=init_op_id,
         idempotency_key=f"provision-init:{intent.operation_id}",
@@ -324,4 +334,21 @@ def initialize_disabled(access_engine, intent, clock) -> None:
         service="admin",
         authenticated_channel_ref="host-agent:provision",
     )
-    lifecycle.execute(actor, command, email_key=intent.email_key)
+    outcome = (
+        lifecycle.original(actor, command.reference())
+        if inspect_only
+        else lifecycle.execute(actor, command, email_key=intent.email_key)
+    )
+    if (
+        not outcome
+        or outcome.operation != command.reference()
+        or outcome.revision != 1
+        or outcome.state != "succeeded"
+        or not outcome.result
+        or outcome.result.effective_enabled
+        or outcome.result.access_epoch != intent.access_epoch
+        or outcome.result.receipt_ref != "source-receipt:" + init_op_id
+        or outcome.result.applied_policy != initial_policy(intent)
+    ):
+        raise HostAgentDenied()
+    return outcome.result

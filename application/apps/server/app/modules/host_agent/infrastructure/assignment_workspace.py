@@ -129,8 +129,7 @@ class AssignmentWorkspace:
         with ExitStack() as stack:
             access = self._store(stack, "access.sqlite", HostedStore.HOSTED_ACCESS, fresh)
             recovery = self._store(stack, "recovery.sqlite", HostedStore.RECOVERY, fresh)
-            if fresh:
-                initialize_disabled(access, assignment, self.clock)
+            initialize_disabled(access, assignment, self.clock, inspect_only=not fresh)
             with access.connect() as db:
                 _access(db, assignment)
             with immediate_transaction(recovery) as db:

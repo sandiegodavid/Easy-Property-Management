@@ -25,7 +25,6 @@ from app.modules.hosted_access.application.source_contracts import (
 from app.modules.hosted_access.application.standalone_policy import (
     HostedEntitlementUnavailableError,
     StandaloneUnlimitedPolicy,
-    resolve_hosted_effective_policy,
 )
 from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
 from app.modules.hosted_admin.infrastructure.admin_control import AdminControlService
@@ -46,6 +45,9 @@ from app.platform.hosted_contracts.authority import AdminAuthority, ServiceAutho
 from app.platform.hosted_contracts.operations import CommandIntent, SemanticConflict
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.values import WorkspaceScope
+from app.modules.hosted_access.infrastructure.entitlement_policy import (
+    resolve_hosted_effective_policy,
+)
 from app.platform.hosted_schema import initialize_store, validate_schema
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
@@ -203,15 +205,8 @@ def _setup_stores(tmp_path: Path):
                 "INSERT INTO main.workspace_subscriptions ("
                 "operator_id, workspace_id, desired_policy_id, desired_lifecycle, "
                 "desired_effective_at, desired_expires_at, desired_assignment_revision, "
-                "authorization_basis, dispatch_status, effective_policy_id, "
-                "effective_plan_code, effective_policy_version, effective_max_units, "
-                "effective_storage_mode, effective_lifecycle, effective_starts_at, "
-                "effective_expires_at, effective_policy_revision, effective_receipt_ref, "
-                "effective_confirmed_at, created_at, updated_at, revision"
-                ") VALUES ("
-                ":op, :ws, :pid, 'active', :now, NULL, 1, 'pilot_grant', 'confirmed', "
-                ":pid, 'pilot', 1, NULL, 'unmetered_fair_use', 'active', :now, NULL, 1, "
-                "'source-receipt:init', :now, :now, :now, 1)"
+                "authorization_basis, dispatch_status, created_at, updated_at, revision"
+                ") VALUES (:op,:ws,:pid,'active',:now,NULL,1,'pilot_grant','pending',:now,:now,1)"
             ),
             {"op": OPERATOR_ID, "ws": WORKSPACE_ID, "pid": pilot.policy_id, "now": NOW},
         )
@@ -242,7 +237,6 @@ def _setup_stores(tmp_path: Path):
         binding=lambda: binding,
         clock=lambda: NOW,
         workspace_guard=guard,
-        require_policy_guard=True,
     )
     svc_actor = ServiceAuthority(
         deployment_id=DEPLOYMENT_ID,
@@ -274,7 +268,7 @@ def _setup_stores(tmp_path: Path):
             assignment_id=ASSIGNMENT_ID,
         ),
     )
-    lifecycle.execute(
+    init = lifecycle.execute(
         svc_actor,
         SourceCommand(
             operation_id=str(uuid4()),
@@ -284,6 +278,18 @@ def _setup_stores(tmp_path: Path):
         ),
         email_key=EMAIL_KEY,
     )
+    policy = init.result.applied_policy
+    with immediate_transaction(admin_engine) as conn:
+        conn.execute(
+            text("""UPDATE workspace_subscriptions SET dispatch_status='confirmed',
+           effective_policy_id=:policy_id,effective_plan_code=:plan_code,
+           effective_policy_version=:policy_version,effective_max_units=:max_units,
+           effective_storage_mode=:storage_mode,effective_lifecycle=:subscription_lifecycle,
+           effective_starts_at=:subscription_effective_at,effective_expires_at=:subscription_expires_at,
+           effective_policy_revision=:policy_revision,effective_receipt_ref=:receipt,
+           effective_confirmed_at=:now"""),
+            policy.model_dump() | dict(receipt=init.result.receipt_ref, now=NOW),
+        )
     admin_actor = AdminAuthority(
         deployment_id=DEPLOYMENT_ID,
         principal_id=PRINCIPAL_ID,
@@ -334,7 +340,7 @@ def test_workspace_guard_rejects_unsafe_paths_recursion_and_missing_guard(tmp_pa
             with guard.acquire():
                 pass
 
-    # SourceLifecycle rejects apply_policy when require_policy_guard=True and guard is None.
+    # SourceLifecycle rejects apply_policy without a workspace guard.
     env = _setup_stores(tmp_path)
     try:
         unprotected = SourceLifecycle(
@@ -343,7 +349,6 @@ def test_workspace_guard_rejects_unsafe_paths_recursion_and_missing_guard(tmp_pa
             binding=env["lifecycle"].binding,
             clock=lambda: NOW,
             workspace_guard=None,
-            require_policy_guard=True,
         )
         dispatcher = AdminPolicyDispatcher(env["admin_engine"], clock=lambda: NOW + 100)
         rec = dispatcher.request_policy_change(
@@ -570,6 +575,8 @@ def test_durable_dispatch_monotonic_revisions_idempotency_receipt_reconcile_and_
         assert reconciled.effective_policy_revision == 3
         assert reconciled.receipt_ref == f"source-receipt:{op2_id}"
 
+        assert dispatcher.reconcile_policy_change(op1_id, transport) == delivered
+
         # 3. Definitive source rejection preserves previous effective policy and marks rejected.
         class _RejectTransport:
             def apply_policy(self, actor, command):
@@ -596,11 +603,18 @@ def test_durable_dispatch_monotonic_revisions_idempotency_receipt_reconcile_and_
         dispatcher.request_policy_change(env["admin_actor"], req3, allow_test_policies=True)
         rejected = dispatcher.deliver_policy_change(op3_id, _RejectTransport())
         assert rejected.dispatch_status == "rejected"
+        assert dispatcher.reconcile_policy_change(op3_id, transport) == rejected
         detail_rejected = control.detail_operator(env["admin_actor"], OPERATOR_ID)
         assert detail_rejected.subscription is not None
         assert detail_rejected.subscription.dispatch_status == "rejected"
         assert detail_rejected.subscription.effective_plan_code == "growth"
         assert detail_rejected.subscription.effective_policy_revision == 3
+        assert (
+            dispatcher.request_policy_change(
+                env["admin_actor"], req1, allow_test_policies=True
+            ).dispatch_status
+            == "confirmed"
+        )
 
         # 4. Active maintenance defers policy changes cleanly.
         with immediate_transaction(env["admin_engine"]) as conn:
@@ -679,3 +693,165 @@ def test_standalone_composition_uses_dedicated_unlimited_policy_and_hosted_never
             resolve_hosted_effective_policy(empty_engine)
     finally:
         empty_engine.dispose()
+
+
+@pytest.fixture
+def queued_policy(tmp_path):
+    env = _setup_stores(tmp_path)
+    try:
+        dispatcher = AdminPolicyDispatcher(env["admin_engine"], clock=lambda: NOW + 2000)
+
+        def queue(**changes):
+            req = PolicyDispatchRequest(
+                operator_id=OPERATOR_ID,
+                target_policy_id=env["pilot"].policy_id,
+                lifecycle="active",
+                effective_at=NOW + 1000,
+                expires_at=None,
+                authorization_basis="correction",
+                operation_id=str(uuid4()),
+                idempotency_key=str(uuid4()),
+                expected_assignment_revision=1,
+                binding_id=BINDING_ID,
+                resource_generation=1,
+                expected_source_revision=1,
+            ).model_copy(update=changes)
+            dispatcher.request_policy_change(env["admin_actor"], req)
+            return req.operation_id
+
+        yield env, dispatcher, SourceLifecyclePolicyTransport(env["lifecycle"]), queue
+    finally:
+        env["admin_engine"].dispose()
+        env["access_engine"].dispose()
+
+
+@pytest.mark.parametrize("changes", [{"binding_id": str(uuid4())}, {"resource_generation": 99}])
+def test_reject_other_assignment(queued_policy, changes):
+    env, d, t, queue = queued_policy
+    op = queue(**changes)
+    assert d.deliver_policy_change(op, t).dispatch_status == "rejected"
+    loaded = d._load_dispatch(op)
+    assert t.original_receipt(d._service_actor(loaded), loaded.source_command.reference()) is None
+    assert resolve_hosted_effective_policy(env["access_engine"]).policy_revision == 1
+
+
+def test_worker_restart_recovers_commit(queued_policy):
+    from app.modules.hosted_admin.infrastructure.policy_worker import PolicyWorker
+
+    env, d, t, queue = queued_policy
+    op = queue()
+    actor = d._service_actor(d._load_dispatch(op))
+    calls = []
+
+    class Relay:
+        def execute_control(self, command, proof):
+            calls.append("execute")
+            t.apply_policy(actor, command)
+            raise TransportResponseLostError()
+
+        def original_control(self, command):
+            calls.append("original")
+            return t.original_receipt(actor, command.reference())
+
+    for state in ("unknown", "succeeded"):
+        worker = PolicyWorker(env["admin_engine"], Relay(), lambda: NOW + 3000)
+        assert worker.run_once() == op
+        assert d._load_dispatch(op).state == state
+    assert calls == ["execute", "original"]
+
+
+def test_fence_and_delayed_timeout(queued_policy):
+    env, d, t, queue = queued_policy
+    op = queue()
+    with immediate_transaction(env["access_engine"]) as db:
+        db.execute(
+            text("UPDATE access_meta SET maintenance_operation_id=:id"), dict(id=str(uuid4()))
+        )
+    assert d.deliver_policy_change(op, t).deferred
+    with immediate_transaction(env["access_engine"]) as db:
+        db.execute(text("UPDATE access_meta SET maintenance_operation_id=NULL"))
+    stale = []
+
+    class Late:
+        def apply_policy(self, actor, command):
+            stale.append(d._load_dispatch(op))
+            t.apply_policy(actor, command)
+            assert d.reconcile_policy_change(op, t).dispatch_status == "confirmed"
+            raise TimeoutError()
+
+    assert d.deliver_policy_change(op, Late()).dispatch_status == "confirmed"
+    newer = queue(
+        expected_assignment_revision=2, expected_source_revision=2, effective_at=NOW + 2000
+    )
+    assert d.deliver_policy_change(newer, t).dispatch_status == "confirmed"
+    assert d._finish(stale[0], "unknown").effective_policy_revision == 2
+    with env["admin_engine"].connect() as db:
+        assert db.execute(
+            text("SELECT dispatch_status,effective_policy_revision FROM workspace_subscriptions")
+        ).one() == ("confirmed", 3)
+
+
+def test_bad_receipts_remain_reconcilable(queued_policy):
+    env, d, t, queue = queued_policy
+    first = queue()
+    assert d.deliver_policy_change(first, t).dispatch_status == "confirmed"
+    previous = d._load_dispatch(first)
+    op = queue(expected_assignment_revision=2, expected_source_revision=2, effective_at=NOW + 2000)
+
+    class Wrong:
+        def apply_policy(self, actor, command):
+            t.apply_policy(actor, command)
+            return t.original_receipt(actor, previous.source_command.reference())
+
+        def original_receipt(self, actor, reference):
+            outcome = t.original_receipt(actor, reference)
+            altered = outcome.result.applied_policy.model_copy(update={"max_units": 99})
+            return outcome.model_copy(
+                update={"result": outcome.result.model_copy(update={"applied_policy": altered})}
+            )
+
+    assert d.deliver_policy_change(op, Wrong()).dispatch_status == "checking"
+    assert d.reconcile_policy_change(op, Wrong()).dispatch_status == "checking"
+    assert d.reconcile_policy_change(op, t).effective_policy_revision == 3
+
+
+def test_live_readers_during_competing_policy_write(queued_policy):
+    from concurrent.futures import ThreadPoolExecutor
+    from app.modules.hosted_access.infrastructure.entitlement_policy import LiveHostedPolicy
+
+    env, d, t, queue = queued_policy
+    engine = env["access_engine"]
+    readers = [LiveHostedPolicy(engine), LiveHostedPolicy.from_path(Path(engine.url.database))]
+    op = queue()
+    script = """from pathlib import Path
+from app.platform.workspace_guard import FileWorkspaceGuard
+import sys,time
+with FileWorkspaceGuard(Path(sys.argv[1])).acquire():
+    print('locked',flush=True)
+    time.sleep(15)
+"""
+    with (
+        ThreadPoolExecutor(1) as pool,
+        subprocess.Popen(
+            [sys.executable, "-c", script, str(env["guard"].lock_path)],
+            stdout=subprocess.PIPE,
+            env=os.environ | {"PYTHONPATH": str(APPLICATION / "apps/server")},
+        ) as proc,
+    ):
+        try:
+            assert proc.stdout.readline().strip() == b"locked"
+            future = pool.submit(d.deliver_policy_change, op, t)
+            with pytest.raises(TimeoutError):
+                future.result(timeout=0.25)
+            assert [r.policy_revision for r in readers] == [1, 1]
+        finally:
+            proc.kill()
+        assert future.result(timeout=5).dispatch_status == "confirmed"
+        assert [r.policy_revision for r in readers] == [2, 2]
+    with immediate_transaction(engine) as db:
+        db.execute(text("PRAGMA ignore_check_constraints=ON"))
+        db.execute(text("UPDATE access_meta SET policy_revision=0"))
+        db.execute(text("PRAGMA ignore_check_constraints=OFF"))
+    for reader in readers:
+        with pytest.raises(HostedEntitlementUnavailableError):
+            reader.read()

@@ -847,6 +847,8 @@ def test_policy_null_limit_across_both_modes_and_above_50mb_workspace(tmp_path):
             )
         with pytest.raises(ValidationError):
             ApplyPolicy(
+                binding_id=str(uuid4()),
+                resource_generation=1,
                 policy_id=str(uuid4()),
                 plan_code="pilot",
                 policy_version=1,

@@ -427,7 +427,14 @@ def test_ready_rollback_and_resume(env, monkeypatch):
         )
         assert info.expires_at - info.created_at == 7 * 24 * 60 * 60 * 1000
     assert status(worker, job.effect.operation_id)["stage"] == "Ready for claim"
-    item = env["service"].detail_operator(actor(), job.effect.operator_id).operator
+    detail = env["service"].detail_operator(actor(), job.effect.operator_id)
+    assert detail.subscription.dispatch_status == "confirmed"
+    assert (
+        detail.subscription.effective_plan_code == "pilot"
+        and detail.subscription.effective_policy_revision == 1
+    )
+    assert detail.subscription.effective_receipt_ref.startswith("source-receipt:")
+    item = detail.operator
     assert item.setup_state == "ready_for_claim"
 
 

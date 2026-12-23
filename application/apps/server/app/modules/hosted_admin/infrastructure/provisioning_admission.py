@@ -342,6 +342,7 @@ class AdminEffectAdmission:
         self,
         operation_id: str,
         *,
+        initialization,
         observation_ref: str,
         observed_usage_bytes: int,
         observed_at: int,
@@ -375,6 +376,18 @@ class AdminEffectAdmission:
                 or row["setup_state"] in TERMINAL_SETUP_STATES
             ):
                 raise HostAgentDenied()
+            from app.modules.hosted_admin.infrastructure.initial_subscription import confirm_initial
+            from app.modules.hosted_access.application.source_contracts import initialization_id
+
+            if (
+                initialization.receipt_ref != "source-receipt:" + initialization_id(operation_id)
+                or initialization.access_epoch != row["access_epoch"]
+                or initialization.effective_enabled
+                or not initialization.applied_policy
+                or initialization.applied_policy.policy_revision != 1
+            ):
+                raise HostAgentDenied()
+            confirm_initial(connection, operation_id, initialization.applied_policy, now)
             next_op_rev = row["op_rev"] + 1
             result = AdminResult(
                 resource_id=row["operator_id"], revision=next_op_rev, state="ready"
