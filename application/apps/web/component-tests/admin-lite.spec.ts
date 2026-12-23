@@ -669,3 +669,130 @@ test("Reload keeps an uncertain assignment locked through offline and lost closu
   await expect(page.getByText(/No operator was created/)).toBeVisible();
   expect(closes).toBe(2);
 });
+
+test.describe("Admin snapshot consistency", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.route("**/api/admin/session", (route) =>
+      route.fulfill({ json: { expiresAt: Date.now() + 3600000, csrfToken: "test" } }),
+    );
+    await page.route("**/api/admin/bootstrap", (route) => route.fulfill({ json: BOOTSTRAP }));
+    await page.route("**/api/admin/storage-budget", (route) =>
+      route.fulfill({ json: { available: false } }),
+    );
+  });
+  const current = {
+    ...READY_OPERATOR,
+    units: { state: "known", active_units: 3, measured_at: 1700000000000, expires_in_ms: 180000 },
+  };
+  const snapshot = {
+    directory: { state: "ready", data: { items: [current], matching_total: 1 } },
+    unit_totals: { active_units: 3, known: 1, stale: 0, unavailable: 0, expires_in_ms: 180000 },
+  };
+
+  test("late manual reload cannot replace filtered coverage and errors clear rows", async ({
+    page,
+  }) => {
+    let hold = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/admin/operators?*", async (route) => {
+      const filter = new URL(route.request().url()).searchParams.get("access_state");
+      if (filter === "disabled") return route.fulfill({ status: 503, json: {} });
+      if (filter === "enabled")
+        return route.fulfill({
+          json: {
+            directory: { state: "ready", data: { items: [], matching_total: 0 } },
+            unit_totals: { active_units: null, known: 0, stale: 0, unavailable: 0 },
+          },
+        });
+      if (hold) await gate;
+      return route.fulfill({ json: snapshot });
+    });
+    await page.goto("/admin/index.html");
+    await expect(page.getByText("Cedar Crest")).toBeVisible();
+    hold = true;
+    const pending = page.waitForRequest(/operators\?.*access_state=all/);
+    await page.getByRole("button", { name: "Refresh list" }).click();
+    await pending;
+    const select = page.getByLabel("Source access");
+    await select.selectOption("enabled");
+    await expect(page.getByText("Active units · Unavailable")).toBeVisible();
+    const done = page.waitForResponse(/operators\?.*access_state=all/);
+    release();
+    await done;
+    await expect(page.getByText("No operators match the current filters.")).toBeVisible();
+    await select.selectOption("disabled");
+    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(page.locator('[aria-label="Unit coverage"]')).toHaveCount(0);
+    await expect(page.getByText("Cedar Crest")).toHaveCount(0);
+  });
+
+  test("coverage expires on a later page and resume rechecks the snapshot", async ({ page }) => {
+    await page.clock.install();
+    let fail = false;
+    await page.route("**/api/admin/operators?*", (route) => {
+      if (!route.request().url().includes("cursor="))
+        return route.fulfill({ json: { ...snapshot, nextCursor: "second" } });
+      return fail ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: snapshot });
+    });
+    await page.goto("/admin/index.html");
+    await page.getByRole("button", { name: "Next page" }).click();
+    await expect(page.getByRole("button", { name: "Next page" })).toHaveCount(0);
+    await expect(page.getByText("Active units · 3")).toBeVisible();
+    fail = true;
+    await page.clock.fastForward(180001);
+    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(page.getByText("Active units · 3")).toHaveCount(0);
+    fail = false;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByText("Active units · 3")).toBeVisible();
+  });
+
+  test("open detail stops claiming known usage at expiry when offline", async ({ page }) => {
+    await page.clock.install();
+    await page.route("**/api/admin/operators?*", (route) => route.fulfill({ json: snapshot }));
+    let fail = false;
+    await page.route("**/api/admin/operators/" + OPERATOR_ID, (route) =>
+      fail
+        ? route.fulfill({ status: 503, json: {} })
+        : route.fulfill({
+            json: {
+              operator: current,
+              actions: [],
+              readiness: { state: "unavailable", data: null },
+            },
+          }),
+    );
+    await page.goto("/admin/index.html");
+    await page.getByRole("button", { name: "Inspect" }).click();
+    const usage = page.getByRole("article").filter({ hasText: "Active units" });
+    await expect(usage).toContainText("Known ·");
+    fail = true;
+    await page.clock.fastForward(180001);
+    await expect(usage).toContainText("Stale · Last known");
+    await expect(page.getByRole("alert")).toBeVisible();
+  });
+
+  test("missing observations preserve confirmed limits only", async ({ page }) => {
+    const items = ["starter", "pilot", null].map((plan, i) => ({
+      ...READY_OPERATOR,
+      operator_id: String(i),
+      effective_plan_code: plan,
+      effective_max_units: i === 0 ? 5 : null,
+      units: { state: "unavailable", active_units: null },
+    }));
+    await page.route("**/api/admin/operators?*", (route) =>
+      route.fulfill({
+        json: { directory: { state: "ready", data: { items, matching_total: 3 } } },
+      }),
+    );
+    await page.goto("/admin/index.html");
+    await expect(page.getByRole("cell", { name: /Usage unavailable/ })).toHaveText([
+      "Usage unavailable · Limit of 5",
+      "Usage unavailable · Unlimited",
+      "Usage unavailable",
+    ]);
+  });
+});

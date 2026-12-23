@@ -85,62 +85,96 @@ function ProvisioningStatus({
   );
 }
 
-type Snapshot<T> = {key:object; data?:T; error?:string; pending:boolean};
+type Snapshot<T> = { key: object; data?: T; error?: string; pending: boolean };
 
 // A snapshot is valid only for its request path and latest refresh.
-function useAdminSnapshot<T>(path:string|null, lifetime:(data:T)=>number|null|undefined){
- const key=useMemo(()=>({path}),[path])
- const [snapshot,setSnapshot]=useState<Snapshot<T>>()
- const sequence=useRef(0)
- const timer=useRef<number|undefined>(undefined)
- const refresh=useCallback(async function read(){
-   if(!path)return
-   const request=++sequence.current
-   window.clearTimeout(timer.current)
-   const started=Date.now()
-   setSnapshot(previous=>({key,pending:true,data:previous?.key===key?previous.data:undefined}))
-   try{
-     const data=await adminFetch<T>(path)
-     if(request!==sequence.current)return
-     const ttl=lifetime(data)
-     const remaining=ttl==null?null:ttl-(Date.now()-started)
-     if(remaining!==null && remaining<=0){
-       setSnapshot({key,pending:true})
-       timer.current=window.setTimeout(()=>void read(),250)
-       return
-     }
-     setSnapshot({key,data,pending:false})
-     if(remaining!==null)timer.current=window.setTimeout(()=>void read(),remaining)
-   }catch(error){
-     if(request===sequence.current)setSnapshot(previous=>({key,data:previous?.key===key?previous.data:undefined,pending:false,error:error instanceof Error?error.message:"Snapshot unavailable."}))
-   }
- },[key,path,lifetime])
- useEffect(()=>{
-   if(!path)return
-   let active=true
-   function resume(){if(active && document.visibilityState==="visible")void refresh()}
-   void Promise.resolve().then(()=>{if(active)void refresh()})
-   document.addEventListener("visibilitychange",resume)
-   window.addEventListener("pageshow",resume)
-   return ()=>{
-     active=false
-     ++sequence.current
-     window.clearTimeout(timer.current)
-     document.removeEventListener("visibilitychange",resume)
-     window.removeEventListener("pageshow",resume)
-   }
- },[path,refresh])
- const current=snapshot?.key===key?snapshot:undefined
- return {data:current?.data,error:current?.error,pending:current?.pending??true,refresh}
+function useAdminSnapshot<T>(
+  path: string | null,
+  lifetime: (data: T) => number | null | undefined,
+) {
+  const key = useMemo(() => ({ path }), [path]);
+  const [snapshot, setSnapshot] = useState<Snapshot<T>>();
+  const sequence = useRef(0);
+  const timer = useRef<number | undefined>(undefined);
+  const refresh = useCallback(
+    async function read() {
+      if (!path) return;
+      const request = ++sequence.current;
+      window.clearTimeout(timer.current);
+      const started = Date.now();
+      setSnapshot((previous) => ({
+        key,
+        pending: true,
+        data: previous?.key === key ? previous.data : undefined,
+      }));
+      try {
+        const data = await adminFetch<T>(path);
+        if (request !== sequence.current) return;
+        const ttl = lifetime(data);
+        const remaining = ttl == null ? null : ttl - (Date.now() - started);
+        if (remaining !== null && remaining <= 0) {
+          setSnapshot({ key, pending: true });
+          timer.current = window.setTimeout(() => void read(), 250);
+          return;
+        }
+        setSnapshot({ key, data, pending: false });
+        if (remaining !== null) timer.current = window.setTimeout(() => void read(), remaining);
+      } catch (error) {
+        if (request === sequence.current)
+          setSnapshot((previous) => ({
+            key,
+            data: previous?.key === key ? previous.data : undefined,
+            pending: false,
+            error: error instanceof Error ? error.message : "Snapshot unavailable.",
+          }));
+      }
+    },
+    [key, path, lifetime],
+  );
+  useEffect(() => {
+    if (!path) return;
+    let active = true;
+    function resume() {
+      if (active && document.visibilityState === "visible") void refresh();
+    }
+    void Promise.resolve().then(() => {
+      if (active) void refresh();
+    });
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("pageshow", resume);
+    return () => {
+      active = false;
+      ++sequence.current;
+      window.clearTimeout(timer.current);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("pageshow", resume);
+    };
+  }, [path, refresh]);
+  const current = snapshot?.key === key ? snapshot : undefined;
+  return { data: current?.data, error: current?.error, pending: current?.pending ?? true, refresh };
 }
 
-function listLifetime(data:AdminListResponse){return data.unit_totals?.expires_in_ms}
-function detailLifetime(data:AdminDetailResponse){return data.operator.units?.expires_in_ms}
+function listLifetime(data: AdminListResponse) {
+  return data.unit_totals?.expires_in_ms;
+}
+function detailLifetime(data: AdminDetailResponse) {
+  return data.operator.units?.expires_in_ms;
+}
 
-function UnitUsage({ operator, unverified=false }: { operator: OperatorSummary; unverified?:boolean }) {
+function UnitUsage({
+  operator,
+  unverified = false,
+}: {
+  operator: OperatorSummary;
+  unverified?: boolean;
+}) {
   const { units, effective_plan_code: plan, effective_max_units: limit } = operator;
   if (!units || units.state === "unavailable" || units.active_units === null)
-    return <span>Usage unavailable{plan && (limit===null?" · Unlimited":` · Limit of ${limit}`)}</span>;
+    return (
+      <span>
+        Usage unavailable{plan && (limit === null ? " · Unlimited" : ` · Limit of ${limit}`)}
+      </span>
+    );
   return (
     <>
       <strong>
@@ -194,15 +228,28 @@ export function AdminWorkspace({
   const [submittingAdd, setSubmittingAdd] = useState(false);
   const [addFeedback, setAddFeedback] = useState("");
 
-  const params=new URLSearchParams({limit:"20",setup_state:setupFilter,access_state:accessFilter})
-  if(search.trim())params.set("search",search.trim())
-  if(cursor)params.set("cursor",cursor)
-  const directory=useAdminSnapshot(view.kind==="list"?`/api/admin/operators?${params}`:null,listLifetime)
-  const {pending:loadingList,error:listError}=directory
-  const listData=loadingList||listError?undefined:directory.data
-  const record=useAdminSnapshot(view.kind==="detail"?`/api/admin/operators/${view.operatorId}`:null,detailLifetime)
-  const detail=view.kind==="detail"&&record.data?.operator.operator_id===view.operatorId?record.data:undefined
-  const detailError=record.data&&!detail?"Unexpected operator":record.error
+  const params = new URLSearchParams({
+    limit: "20",
+    setup_state: setupFilter,
+    access_state: accessFilter,
+  });
+  if (search.trim()) params.set("search", search.trim());
+  if (cursor) params.set("cursor", cursor);
+  const directory = useAdminSnapshot(
+    view.kind === "list" ? `/api/admin/operators?${params}` : null,
+    listLifetime,
+  );
+  const { pending: loadingList, error: listError } = directory;
+  const listData = loadingList || listError ? undefined : directory.data;
+  const record = useAdminSnapshot(
+    view.kind === "detail" ? `/api/admin/operators/${view.operatorId}` : null,
+    detailLifetime,
+  );
+  const detail =
+    view.kind === "detail" && record.data?.operator.operator_id === view.operatorId
+      ? record.data
+      : undefined;
+  const detailError = record.data && !detail ? "Unexpected operator" : record.error;
   const [detailBusy, setDetailBusy] = useState(false);
   const [detailStatus, setDetailStatus] = useState("");
   const [issuedInvite, setIssuedInvite] = useState<IssuedInvitationResponse | null>(null);
@@ -268,10 +315,11 @@ export function AdminWorkspace({
     );
   }, []);
 
-  async function loadDetail(operatorId:string){
-    if(currentView.current!==view||view.kind!=="detail"||view.operatorId!==operatorId)return
-    void loadStorageBudget()
-    await record.refresh()
+  async function loadDetail(operatorId: string) {
+    if (currentView.current !== view || view.kind !== "detail" || view.operatorId !== operatorId)
+      return;
+    void loadStorageBudget();
+    await record.refresh();
   }
 
   useEffect(() => {
@@ -302,10 +350,11 @@ export function AdminWorkspace({
     };
   }, []);
 
-  useEffect(()=>{
-    if(view.kind==="list"||view.kind==="detail")void Promise.resolve().then(loadStorageBudget)
-  },[view,loadStorageBudget])
-  
+  useEffect(() => {
+    if (view.kind === "list" || view.kind === "detail")
+      void Promise.resolve().then(loadStorageBudget);
+  }, [view, loadStorageBudget]);
+
   useEffect(() => {
     sectionHeading.current?.focus();
   }, [view]);
@@ -726,7 +775,14 @@ export function AdminWorkspace({
         <h2 tabIndex={-1} ref={sectionHeading}>
           {op ? op.display_name : "Operator details"}
         </h2>
-        {detailError && <p role="alert">{detailError} <button type="button" onClick={()=>void record.refresh()}>Retry</button></p>}
+        {detailError && (
+          <p role="alert">
+            {detailError}{" "}
+            <button type="button" onClick={() => void record.refresh()}>
+              Retry
+            </button>
+          </p>
+        )}
         {detailStatus && <p role="status">{detailStatus}</p>}
         {op && detail && (
           <div className="detail-grid">
@@ -780,7 +836,7 @@ export function AdminWorkspace({
 
             <article className="card">
               <h3>Active units</h3>
-              <UnitUsage operator={op} unverified={record.pending||Boolean(detailError)} />
+              <UnitUsage operator={op} unverified={record.pending || Boolean(detailError)} />
             </article>
             {detail.subscription && (
               <article className="card" data-testid="admin-subscription-card">
@@ -1260,7 +1316,8 @@ export function AdminWorkspace({
             disabled={loadingList}
             onClick={() => {
               void loadBootstrap();
-              void loadStorageBudget(); void directory.refresh();
+              void loadStorageBudget();
+              void directory.refresh();
             }}
           >
             Refresh list
@@ -1520,7 +1577,6 @@ export function AdminWorkspace({
                       type="button"
                       className="secondary"
                       onClick={() => {
-
                         setIssuedInvite(null);
                         setInviteDelivered(false);
                         setDetailStatus("");

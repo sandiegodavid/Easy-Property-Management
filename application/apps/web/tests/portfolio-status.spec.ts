@@ -2108,3 +2108,33 @@ test("Settings opens the unfiltered unit breakdown with keyboard access", async 
     await expect(plan).toBeVisible();
   }
 });
+
+test("unit breakdown shows restart when the inventory changes between pages", async ({ page }) => {
+  const revision = "a".repeat(64);
+  await page.route("**/api/portfolio/unit-breakdown?*", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const restarted = params.get("offset") === "25" && params.get("revision") === revision;
+    return route.fulfill({
+      json: {
+        active: 30,
+        excluded: 0,
+        properties: [
+          {
+            id: "first",
+            name: restarted ? "Added property" : "Original property",
+            spaces: [],
+            archived: false,
+          },
+        ],
+        nextOffset: 25,
+        restarted,
+        revision: restarted ? "b".repeat(64) : revision,
+      },
+    });
+  });
+  await page.goto("/properties?units=all");
+  await page.getByRole("button", { name: "Next properties" }).click();
+  await expect(page.getByText(/breakdown restarted/)).toBeVisible();
+  await expect(page.getByText("Added property", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Previous properties" })).toHaveCount(0);
+});

@@ -186,17 +186,20 @@ export function UnitBreakdown() {
   const { scope } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const offset = Number(params.get("offset")) || 0;
-  const revision=params.get("revision")??undefined;
+  const revision = params.get("revision") ?? undefined;
   const result = useQuery({
-    queryKey: scope.key("unit-breakdown", String(offset),revision),
+    queryKey: scope.key("unit-breakdown", String(offset), revision),
     queryFn: async ({ signal }) =>
       readResult(
-        await api.GET("/api/portfolio/unit-breakdown", { signal, params: { query: { offset,revision } } }),
+        await api.GET("/api/portfolio/unit-breakdown", {
+          signal,
+          params: { query: { offset, revision } },
+        }),
       ),
   });
   const data = result.data;
   function go(next: number) {
-    if(data)setParams({ units: "all", offset: String(next),revision:data.revision });
+    if (data) setParams({ units: "all", offset: String(next), revision: data.revision });
   }
   return (
     <section className="settings-card unit-breakdown" aria-labelledby="unit-heading">
@@ -221,7 +224,11 @@ export function UnitBreakdown() {
             <h3>
               {data.active} active · {data.excluded} excluded
             </h3>
-            {data.restarted && <p role="status">Properties or rentals changed. The breakdown restarted on the first page.</p>}
+            {data.restarted && (
+              <p role="status">
+                Properties or rentals changed. The breakdown restarted on the first page.
+              </p>
+            )}
             {!data.properties.length && <p>No properties on this page.</p>}
             {data.properties.map((property) => {
               const count = property.archived
