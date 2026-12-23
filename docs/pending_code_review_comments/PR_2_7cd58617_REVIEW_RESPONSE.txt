@@ -127,3 +127,60 @@ Validation Results
     npx playwright test --config=playwright.components.config.ts apps/web/component-tests/storage-001-5.spec.ts
   -> 7 passed
 - Frontend checks (`npm run lint`, `npm run format:check`, `npm run typecheck`): passed (277 source files)
+
+------------------------------------------------------------------------
+Re-review Follow-up (2026-12-22) — Finding 3 (P1)
+------------------------------------------------------------------------
+
+3. [P1] Hosted garbage collection cannot read the authoritative inventory (installer & live systemd)
+   - Registered fixed UID 944 (`EVIDENCE_GC_READER_UID`) and provisioned the
+     `epm-evidence-gc-reader` system account alongside `epm-evidence-gc`:
+     * application/deploy/hosted-mvp/gcp/install_services.py:56-72,226-234
+   - Installed `epm-evidence-gc-reader.service`, its tmpfiles runtime directory
+     (`0750 epm-evidence-gc-reader epm-evidence-gc`), and enabled + started it
+     before `epm-evidence-gc.timer`:
+     * application/deploy/hosted-mvp/gcp/install_services.py:356-380,425-445
+   - Hardened the rendered systemd units and GC reader/CLI based on live Linux
+     systemd execution:
+     * application/apps/server/app/modules/host_agent/infrastructure/host_services.py:424-426,456-515
+       (prefixed optional/sibling `InaccessiblePaths=` entries with `-` to avoid
+       `226/NAMESPACE` boot-ordering failures; removed `/etc/epm/recovery-summary.pub`
+       from `epm-evidence-gc.service` since signature verification runs inside
+       `epm-evidence-gc-reader`; delivered `blob-proxy-policy.json` via
+       `LoadCredential=blob-proxy-policy.json:...` so UID 943 does not need to
+       traverse mode-0700 `/etc/epm`).
+     * application/apps/server/app/modules/host_agent/infrastructure/evidence_gc.py:209-245,316-390,590-655
+       (added `_open_readonly_sqlite()` so closed/idle WAL SQLite DBs on
+       `ReadOnlyPaths` do not fail trying to create `-shm`; made
+       `--recovery-public-key` optional when `--inventory-reader-socket` is
+       configured; read `$CREDENTIALS_DIRECTORY/blob-proxy-policy.json` when
+       `--policy-file` is omitted).
+   - Added installer tests verifying fixed UIDs (941-944), account provisioning,
+     unit installation, tmpfiles entry, `Requires=` satisfaction, and enable/start
+     ordering:
+     * application/scripts/tests/test_hosted_gcp.py:495-585
+   - Live systemd verification on provisioned Linux host `epm-h07-candidate`
+     (Ubuntu 24.04 AMD64, systemd):
+     * Provisioned pinned accounts `epm-evidence-gc` (UID 943) and
+       `epm-evidence-gc-reader` (UID 944) via `install_services.account()`.
+     * Seeded mode-0700 `workspace/<op>` and `control/<op>` owned by UID 100099
+       with WAL-mode `property-management.sqlite` + `recovery.sqlite` + signed
+       `evidence-refs.json`, plus a two-object (referenced + 8-day-old orphan)
+       R2 fixture.
+     * Confirmed UID 943 is denied direct access to `control/<op>/recovery.sqlite`.
+     * Confirmed live `epm-evidence-gc-reader` process ran as UID 944 with
+       `CapEff: 0000000000000004` (`CAP_DAC_READ_SEARCH` only).
+     * Ran `epm-evidence-gc` via `systemctl start` as UID 943 (empty capabilities,
+       `InaccessiblePaths` on `workspace`/`control`): exited 0 with
+       `swept_operators=1, blocked=false, scanned_objects=2, deleted_count=1,
+       skipped_referenced=1`; mode-0700 dirs and referenced object preserved;
+       only the expired orphan was deleted. Temporary test units and fixture were
+       cleaned up immediately after verification.
+
+Re-review Validation:
+- ruff check & ruff format --check on all 5 modified Python files: passed
+- .venv/bin/python scripts/check_module_complexity.py: passed (Module findings {})
+- Focused pytest (`scripts/tests/test_hosted_gcp.py` +
+  `apps/server/app/modules/host_agent/tests/test_storage_001_4.py`): 42 passed
+- Live systemd host verification on `epm-h07-candidate`: passed
+

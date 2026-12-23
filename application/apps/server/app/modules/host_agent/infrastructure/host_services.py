@@ -375,7 +375,7 @@ ProcSubset=pid
 ProtectProc=invisible
 ReadWritePaths={layout.blob_proxy_runtime} {layout.blob_proxy_state} {layout.blob_proxy_metrics}
 ReadOnlyPaths={layout.backup_proxy_projection} {layout.r2_cred_issuer_runtime} {layout.blob_proxy_policy} {layout.blob_proxy_config}
-InaccessiblePaths={layout.data}/workspace {layout.data}/control {layout.data}/scratch {layout.stops} -/run/docker.sock {path_parent(layout.r2_cred_issuer_secret)} {path_parent(layout.tunnel_secret)} {layout.gateway_runtime} {layout.tunnel_runtime} {layout.proxy_runtime} -/run/credentials/epm-r2-cred-issuer.service -/run/credentials/epm-tunnel.service
+InaccessiblePaths={layout.data}/workspace {layout.data}/control {layout.data}/scratch {layout.stops} -/run/docker.sock -{path_parent(layout.r2_cred_issuer_secret)} -{path_parent(layout.tunnel_secret)} -{layout.gateway_runtime} -{layout.tunnel_runtime} -{layout.proxy_runtime} -/run/credentials/epm-r2-cred-issuer.service -/run/credentials/epm-tunnel.service
 LimitNOFILE=1024
 TasksMax=64
 MemoryMax=256M
@@ -440,7 +440,7 @@ ProcSubset=pid
 ProtectProc=invisible
 ReadWritePaths={layout.evidence_gc_reader_runtime}
 ReadOnlyPaths={layout.backup_proxy_projection} {layout.data}/workspace {layout.data}/control /etc/epm/recovery-summary.pub
-InaccessiblePaths={layout.data}/scratch {layout.stops} -/run/docker.sock {path_parent(layout.r2_cred_issuer_secret)} {path_parent(layout.tunnel_secret)} {layout.gateway_runtime} {layout.tunnel_runtime} {layout.proxy_runtime} {layout.r2_cred_issuer_runtime} {layout.blob_proxy_runtime} -/run/credentials/epm-r2-cred-issuer.service -/run/credentials/epm-tunnel.service
+InaccessiblePaths={layout.data}/scratch {layout.stops} -/run/docker.sock -{path_parent(layout.r2_cred_issuer_secret)} -{path_parent(layout.tunnel_secret)} -{layout.gateway_runtime} -{layout.tunnel_runtime} -{layout.proxy_runtime} -{layout.r2_cred_issuer_runtime} -{layout.blob_proxy_runtime} -/run/credentials/epm-r2-cred-issuer.service -/run/credentials/epm-tunnel.service
 LimitNOFILE=256
 TasksMax=16
 MemoryMax=128M
@@ -468,11 +468,8 @@ def _evidence_gc_unit(layout, python):
         + str(EVIDENCE_GC_READER_UID)
         + " --reservations-db "
         + layout.blob_proxy_state
-        + "/blob-reservations.sqlite --policy-file "
-        + layout.blob_proxy_policy
-        + " --data-root "
+        + "/blob-reservations.sqlite --data-root "
         + layout.data
-        + " --recovery-public-key /etc/epm/recovery-summary.pub"
     )
     return f"""[Unit]
 Description=EPM fenced R2 evidence orphan garbage collector
@@ -485,6 +482,7 @@ User=epm-evidence-gc
 Group=epm-evidence-gc
 SupplementaryGroups=epm-backup-proxy epm-blob-proxy
 ExecStart={command}
+LoadCredential=blob-proxy-policy.json:{layout.blob_proxy_policy}
 UMask=0007
 NoNewPrivileges=yes
 CapabilityBoundingSet=
@@ -507,8 +505,8 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 ProcSubset=pid
 ProtectProc=invisible
 ReadWritePaths={layout.blob_proxy_state}
-ReadOnlyPaths={layout.backup_proxy_projection} {layout.r2_cred_issuer_runtime} {layout.evidence_gc_reader_runtime} {layout.blob_proxy_policy} /etc/epm/recovery-summary.pub
-InaccessiblePaths={layout.data}/workspace {layout.data}/control {layout.data}/scratch {layout.stops} -/run/docker.sock {path_parent(layout.r2_cred_issuer_secret)} {path_parent(layout.tunnel_secret)} {layout.gateway_runtime} {layout.tunnel_runtime} {layout.proxy_runtime} -/run/credentials/epm-r2-cred-issuer.service -/run/credentials/epm-tunnel.service
+ReadOnlyPaths={layout.backup_proxy_projection} {layout.r2_cred_issuer_runtime} {layout.evidence_gc_reader_runtime}
+InaccessiblePaths={layout.data}/workspace {layout.data}/control {layout.data}/scratch {layout.stops} -/run/docker.sock -{path_parent(layout.r2_cred_issuer_secret)} -{path_parent(layout.tunnel_secret)} -{layout.gateway_runtime} -{layout.tunnel_runtime} -{layout.proxy_runtime} -/run/credentials/epm-r2-cred-issuer.service -/run/credentials/epm-tunnel.service
 LimitNOFILE=512
 TasksMax=32
 MemoryMax=256M

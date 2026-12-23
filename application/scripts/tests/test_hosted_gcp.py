@@ -17,6 +17,12 @@ import pytest
 from pydantic import ValidationError
 from app.modules.host_agent.infrastructure.tunnel_credentials import validate_tunnel_credential
 from app.modules.host_agent.application.dispatch import HostAgentDenied
+from app.modules.host_agent.infrastructure.host_services import (
+    BLOB_PROXY_UID,
+    EVIDENCE_GC_READER_UID,
+    EVIDENCE_GC_UID,
+    R2_CRED_ISSUER_UID,
+)
 from app.modules.host_agent.infrastructure.service_config import ServiceLayout
 from app.modules.hosted_admin.infrastructure import project_quota
 from app.modules.hosted_admin.infrastructure.project_quota import QuotaUnavailable
@@ -494,3 +500,104 @@ def test_missing_isolated_credential_leaves_host_uninitialized(live_installation
         live_installation.install(None, "h07.invalid", tunnel_document()["TunnelID"])
     check.assert_called_once()
     live_installation.mutation.assert_not_called()
+
+
+def test_installer_registers_fixed_uids_and_provisions_gc_reader_account(monkeypatch):
+    mod = runpy.run_path(str(ROOT / "install_services.py"))
+    pinned = mod["PINNED_SERVICE_UIDS"]
+    assert pinned["epm-r2-cred-issuer"] == R2_CRED_ISSUER_UID
+    assert pinned["epm-blob-proxy"] == BLOB_PROXY_UID
+    assert pinned["epm-evidence-gc"] == EVIDENCE_GC_UID
+    assert pinned["epm-evidence-gc-reader"] == EVIDENCE_GC_READER_UID
+
+    provisioned_accounts: list[str] = []
+
+    def fake_account(name: str):
+        provisioned_accounts.append(name)
+        uid = pinned.get(name, 950 + len(provisioned_accounts))
+        return SimpleNamespace(pw_name=name, pw_uid=uid, pw_shell="/usr/sbin/nologin")
+
+    monkeypatch.setitem(mod["_provision_service_accounts"].__globals__, "account", fake_account)
+    bp_id, core_ids = mod["_provision_service_accounts"]()
+    assert bp_id.pw_name == "epm-backup-proxy"
+    assert [identity.pw_name for identity in core_ids] == ["epm-caddy", "epm-tunnel", "epm-proxy"]
+    assert "epm-evidence-gc" in provisioned_accounts
+    assert "epm-evidence-gc-reader" in provisioned_accounts
+
+
+def test_installer_publishes_gc_reader_unit_and_satisfies_requires(tmp_path, monkeypatch):
+    mod = runpy.run_path(str(ROOT / "install_services.py"))
+    etc_root = tmp_path / "etc"
+    systemd_dir = etc_root / "systemd" / "system"
+    tmpfiles_dir = etc_root / "tmpfiles.d"
+    epm_etc = etc_root / "epm"
+    secrets_dir = epm_etc / "secrets"
+    for folder in (systemd_dir, tmpfiles_dir, secrets_dir):
+        folder.mkdir(parents=True)
+
+    layout = ServiceLayout(
+        inventory=str(tmp_path / "data" / "host" / "inventory" / "inventory.sqlite"),
+        application="/opt/epm/app",
+        stops=str(tmp_path / "data" / "host" / "stops"),
+        data=str(tmp_path / "data"),
+        r2_cred_issuer_secret=str(secrets_dir / "r2-parent.json"),
+        r2_cred_issuer_config=str(epm_etc / "r2-cred-issuer.json"),
+        blob_proxy_config=str(epm_etc / "blob-proxy.json"),
+        backup_proxy_secret=str(secrets_dir / "r2.json"),
+        backup_proxy_config=str(epm_etc / "backup-proxy.json"),
+    )
+    for cfg in (
+        layout.r2_cred_issuer_secret,
+        layout.r2_cred_issuer_config,
+        layout.blob_proxy_config,
+    ):
+        Path(cfg).write_text("{}", encoding="utf-8")
+
+    bp_id = SimpleNamespace(pw_name="epm-backup-proxy", pw_uid=940)
+    core_ids = [
+        SimpleNamespace(pw_name="epm-caddy", pw_uid=951),
+        SimpleNamespace(pw_name="epm-tunnel", pw_uid=952),
+        SimpleNamespace(pw_name="epm-proxy", pw_uid=953),
+    ]
+    config = SimpleNamespace(
+        layout=layout,
+        metadata=SimpleNamespace(deployment_id="11111111-1111-4111-8111-111111111111"),
+    )
+    real_path = Path
+    calls: list[tuple[str, ...]] = []
+    publish = mod["publish_units"]
+    monkeypatch.setitem(
+        publish.__globals__,
+        "Path",
+        lambda v: (
+            etc_root / str(v).removeprefix("/etc/") if str(v).startswith("/etc/") else real_path(v)
+        ),
+    )
+    monkeypatch.setitem(publish.__globals__, "call", lambda *args: calls.append(tuple(args)) or "")
+    publish(config, core_ids, bp_id)
+
+    installed_units = {p.name for p in systemd_dir.iterdir()}
+    assert {
+        "epm-evidence-gc-reader.service",
+        "epm-evidence-gc.service",
+        "epm-evidence-gc.timer",
+    } <= installed_units
+    gc_unit_text = (systemd_dir / "epm-evidence-gc.service").read_text(encoding="utf-8")
+    for line in gc_unit_text.splitlines():
+        if line.startswith("Requires="):
+            for req in line.removeprefix("Requires=").split():
+                if req != "srv-epm-data.mount":
+                    assert req in installed_units, f"Missing required unit {req}"
+
+    tmpfiles_text = (tmpfiles_dir / "epm-host.conf").read_text(encoding="utf-8")
+    assert (
+        f"d {layout.evidence_gc_reader_runtime} 0750 epm-evidence-gc-reader epm-evidence-gc -"
+        in tmpfiles_text
+    )
+    enable_call = next(c for c in calls if c[:2] == ("systemctl", "enable"))
+    assert enable_call.index("epm-evidence-gc-reader.service") < enable_call.index(
+        "epm-evidence-gc.timer"
+    )
+    started_units = [unit for c in calls if c[:2] == ("systemctl", "start") for unit in c[2:]]
+    assert "epm-evidence-gc-reader.service" in started_units
+    assert "epm-evidence-gc.timer" in started_units

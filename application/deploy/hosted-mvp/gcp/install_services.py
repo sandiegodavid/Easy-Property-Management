@@ -54,6 +54,7 @@ PROXY_UID = 940
 R2_CRED_ISSUER_UID = 941
 BLOB_PROXY_UID = 942
 EVIDENCE_GC_UID = 943
+EVIDENCE_GC_READER_UID = 944
 EXPORT_SPOOL_GROUP = "epm-export-spool"
 EXPORT_SPOOL_GID = 945
 PINNED_SERVICE_UIDS = {
@@ -61,7 +62,14 @@ PINNED_SERVICE_UIDS = {
     "epm-r2-cred-issuer": R2_CRED_ISSUER_UID,
     "epm-blob-proxy": BLOB_PROXY_UID,
     "epm-evidence-gc": EVIDENCE_GC_UID,
+    "epm-evidence-gc-reader": EVIDENCE_GC_READER_UID,
 }
+STORAGE_SERVICE_ACCOUNTS = (
+    "epm-r2-cred-issuer",
+    "epm-blob-proxy",
+    "epm-evidence-gc",
+    "epm-evidence-gc-reader",
+)
 
 
 def export_spool_group():
@@ -220,7 +228,7 @@ def prepare_credentials(project, layout, tunnel_id):
 
 def _provision_service_accounts():
     backup_proxy_identity = account("epm-backup-proxy")
-    for storage_svc in ("epm-r2-cred-issuer", "epm-blob-proxy", "epm-evidence-gc"):
+    for storage_svc in STORAGE_SERVICE_ACCOUNTS:
         account(storage_svc)
     identities = [account(name) for name in ("epm-caddy", "epm-tunnel", "epm-proxy")]
     return backup_proxy_identity, identities
@@ -351,6 +359,7 @@ def publish_units(config, identities, backup_proxy_identity):
             f"d {layout.blob_proxy_runtime} 0711 epm-blob-proxy epm-blob-proxy -",
             f"d {layout.blob_proxy_state} 2770 epm-blob-proxy epm-blob-proxy -",
             f"d {layout.blob_proxy_metrics} 0750 epm-blob-proxy epm-blob-proxy -",
+            f"d {layout.evidence_gc_reader_runtime} 0750 epm-evidence-gc-reader epm-evidence-gc -",
             f"d {layout.storage_alerts_runtime} 0755 epm-blob-proxy epm-blob-proxy -",
         ]
     )
@@ -366,6 +375,7 @@ def publish_units(config, identities, backup_proxy_identity):
         "backup_proxy": "backup-proxy",
         "r2_cred_issuer": "r2-cred-issuer",
         "blob_proxy": "blob-proxy",
+        "evidence_gc_reader": "evidence-gc-reader",
         "evidence_gc": "evidence-gc",
         "storage_alerts": "storage-alerts",
     }.items():
@@ -422,6 +432,7 @@ WantedBy=multi-user.target
         enabled_units.append("epm-r2-cred-issuer.service")
         if Path(layout.blob_proxy_config).exists():
             enabled_units.append("epm-blob-proxy.service")
+        enabled_units.append("epm-evidence-gc-reader.service")
         enabled_units.append("epm-evidence-gc.timer")
         enabled_units.append("epm-storage-alerts.timer")
     call("systemctl", "enable", *enabled_units)

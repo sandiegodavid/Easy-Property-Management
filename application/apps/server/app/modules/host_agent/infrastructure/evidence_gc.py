@@ -18,11 +18,14 @@ Implements Decision 5 of STORAGE-001:
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
+import shutil
 import sqlite3
+import tempfile
 import time
 from typing import Any, Protocol
 
@@ -88,7 +91,7 @@ class OperatorGcTarget:
     workspace_id: str
     workspace_dir: Path
     control_dir: Path
-    recovery_public_key: Ed25519PublicKey
+    recovery_public_key: Ed25519PublicKey | None = None
     live_container_instance_ids: frozenset[str] | None = None
 
 
@@ -207,12 +210,46 @@ def _resolve_incarnation_db_path(incarnation_dir: Path) -> Path:
     return incarnation_dir / "property-management.sqlite"
 
 
+@contextmanager
+def _open_readonly_sqlite(db_path: Path):
+    """Open SQLite read-only, handling WAL DBs on ReadOnlyPaths without mutating source."""
+    resolved = db_path.resolve()
+    uri = f"file:{resolved}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+        try:
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+        except sqlite3.OperationalError:
+            conn.close()
+            raise
+        try:
+            yield conn
+        finally:
+            conn.close()
+        return
+    except sqlite3.OperationalError:
+        pass
+
+    wal_path = Path(f"{resolved}-wal")
+    if not wal_path.exists() or wal_path.stat().st_size == 0:
+        with closing(sqlite3.connect(f"file:{resolved}?mode=ro&immutable=1", uri=True)) as conn:
+            yield conn
+        return
+
+    with tempfile.TemporaryDirectory(prefix="epm-gc-ro-") as tmpdir:
+        tmp_db = Path(tmpdir) / resolved.name
+        shutil.copy2(resolved, tmp_db)
+        shutil.copy2(wal_path, Path(f"{tmp_db}-wal"))
+        with closing(sqlite3.connect(tmp_db, timeout=5.0)) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            yield conn
+
+
 def _read_required_sqlite_digests(db_path: Path, *, label: str) -> set[str]:
     """Read all referenced content_sha256 digests; fail closed if missing or incomplete."""
     if db_path.is_symlink() or not db_path.is_file():
         raise EvidenceRefsVerificationError(f"Required {label} business DB is missing: {db_path}")
-    uri = f"file:{db_path.resolve()}?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+    with _open_readonly_sqlite(db_path) as conn:
         tables = {
             row[0]
             for row in conn.execute(
@@ -276,27 +313,7 @@ def _extract_inventory_digests(payload: dict[str, Any]) -> set[str]:
     return digests
 
 
-def _validate_authoritative_inventory(
-    target: OperatorGcTarget,
-    *,
-    now_ms: int,
-    max_inventory_age_seconds: int,
-) -> tuple[set[str], str]:
-    """Validate recovery.sqlite publication state + signed evidence-refs.json fail-closed."""
-    recovery_db = target.control_dir / "recovery.sqlite"
-    refs_path = target.control_dir / EVIDENCE_REFS_FILENAME
-    if not recovery_db.is_file() or not refs_path.is_file():
-        raise EvidenceRefsVerificationError("Missing recovery.sqlite or evidence-refs.json.")
-
-    uri = f"file:{recovery_db.resolve()}?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
-        conn.row_factory = sqlite3.Row
-        pub = conn.execute(
-            "SELECT deployment_id, operator_id, workspace_id, committed_generation, "
-            "published_generation, reconciliation_required "
-            "FROM evidence_ref_publication_state WHERE id = 1"
-        ).fetchone()
-        meta = conn.execute("SELECT active_business_ref FROM recovery_meta WHERE id = 1").fetchone()
+def _validate_publication_row(pub, meta, target: OperatorGcTarget) -> tuple[int, str]:
     if pub is None:
         raise EvidenceRefsVerificationError("evidence_ref_publication_state row is missing.")
     if meta is None or not str(meta["active_business_ref"] or "").strip():
@@ -310,12 +327,37 @@ def _validate_authoritative_inventory(
     if int(pub["reconciliation_required"]) != 0:
         raise EvidenceRefsVerificationError("GC blocked: reconciliation_required == 1.")
     committed_gen = int(pub["committed_generation"])
-    published_gen = int(pub["published_generation"])
-    if committed_gen != published_gen:
+    if committed_gen != int(pub["published_generation"]):
         raise EvidenceRefsVerificationError(
             "GC blocked: published_generation trails committed_generation."
         )
+    return committed_gen, str(meta["active_business_ref"]).strip()
 
+
+def _validate_authoritative_inventory(
+    target: OperatorGcTarget,
+    *,
+    now_ms: int,
+    max_inventory_age_seconds: int,
+) -> tuple[set[str], str]:
+    """Validate recovery.sqlite publication state + signed evidence-refs.json fail-closed."""
+    recovery_db = target.control_dir / "recovery.sqlite"
+    refs_path = target.control_dir / EVIDENCE_REFS_FILENAME
+    if not recovery_db.is_file() or not refs_path.is_file():
+        raise EvidenceRefsVerificationError("Missing recovery.sqlite or evidence-refs.json.")
+
+    with _open_readonly_sqlite(recovery_db) as conn:
+        conn.row_factory = sqlite3.Row
+        pub = conn.execute(
+            "SELECT deployment_id, operator_id, workspace_id, committed_generation, "
+            "published_generation, reconciliation_required "
+            "FROM evidence_ref_publication_state WHERE id = 1"
+        ).fetchone()
+        meta = conn.execute("SELECT active_business_ref FROM recovery_meta WHERE id = 1").fetchone()
+    committed_gen, active_ref = _validate_publication_row(pub, meta, target)
+
+    if target.recovery_public_key is None:
+        raise EvidenceRefsVerificationError("Missing recovery public key for direct GC check.")
     scope = InventoryScope(target.deployment_id, target.operator_id, target.workspace_id)
     payload = verify_signed_evidence_refs(refs_path, target.recovery_public_key, scope)
     if int(payload.get("inventory_generation", -1)) != committed_gen:
@@ -330,7 +372,7 @@ def _validate_authoritative_inventory(
         raise EvidenceRefsVerificationError(
             "GC blocked: unfinalized pending_capture or in_flight_restore entries present."
         )
-    return _extract_inventory_digests(payload), str(meta["active_business_ref"]).strip()
+    return _extract_inventory_digests(payload), active_ref
 
 
 def _extract_candidate_digest(key: str, prefix: str) -> str | None:
@@ -503,13 +545,12 @@ def discover_gc_targets_from_inventory(
     inventory_db: Path,
     *,
     data_root: Path,
-    recovery_public_key: Ed25519PublicKey,
+    recovery_public_key: Ed25519PublicKey | None = None,
 ) -> list[OperatorGcTarget]:
     """Discover active operator GC targets from the migrated host-inventory database."""
     if not inventory_db.is_file():
         raise EvidenceRefsVerificationError("Host inventory database is missing.")
-    uri = f"file:{inventory_db.resolve()}?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+    with _open_readonly_sqlite(inventory_db) as conn:
         conn.row_factory = sqlite3.Row
         host_row = conn.execute("SELECT deployment_id FROM host_identity WHERE id = 1").fetchone()
         if host_row is None:
@@ -556,9 +597,35 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--reservations-db", type=Path, required=True)
     parser.add_argument("--policy-file", type=Path, default=None)
     parser.add_argument("--data-root", type=Path, default=Path("/srv/epm/data"))
-    parser.add_argument("--recovery-public-key", type=Path, required=True)
+    parser.add_argument("--recovery-public-key", type=Path, default=None)
     parser.add_argument("--now-ms", type=int, default=None)
     return parser
+
+
+def _resolve_gc_policy_path(explicit: Path | None) -> Path | None:
+    if explicit is not None:
+        return explicit
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    if cred_dir:
+        candidate = Path(cred_dir) / "blob-proxy-policy.json"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _resolve_gc_inventory_reader(args, explicit: Any) -> Any:
+    if explicit is not None or args.inventory_reader_socket is None:
+        return explicit
+    if args.inventory_reader_uid <= 0:
+        raise BlobProxyDenied("A non-root --inventory-reader-uid is required for epm-evidence-gc.")
+    from app.modules.host_agent.infrastructure.evidence_gc_reader import (
+        UnixGcInventoryReaderClient,
+    )
+
+    return UnixGcInventoryReaderClient(
+        args.inventory_reader_socket,
+        expected_reader_uid=args.inventory_reader_uid,
+    )
 
 
 def run_gc_cli(
@@ -572,22 +639,17 @@ def run_gc_cli(
     args = build_cli_parser().parse_args(argv)
     if cred_port is None and args.cred_issuer_uid <= 0:
         raise BlobProxyDenied("A non-root --cred-issuer-uid is required for epm-evidence-gc.")
-    resolved_reader = inventory_reader
-    if resolved_reader is None and args.inventory_reader_socket is not None:
-        if args.inventory_reader_uid <= 0:
-            raise BlobProxyDenied(
-                "A non-root --inventory-reader-uid is required for epm-evidence-gc."
-            )
-        from app.modules.host_agent.infrastructure.evidence_gc_reader import (
-            UnixGcInventoryReaderClient,
+    resolved_reader = _resolve_gc_inventory_reader(args, inventory_reader)
+    if resolved_reader is None and args.recovery_public_key is None:
+        raise BlobProxyDenied(
+            "--recovery-public-key is required when --inventory-reader-socket is not configured."
         )
-
-        resolved_reader = UnixGcInventoryReaderClient(
-            args.inventory_reader_socket,
-            expected_reader_uid=args.inventory_reader_uid,
-        )
-    pub_key = _load_ed25519_public_key(args.recovery_public_key)
-    loaded_policy = ReloadablePolicyLoader(args.policy_file).get()
+    pub_key = (
+        _load_ed25519_public_key(args.recovery_public_key)
+        if args.recovery_public_key is not None
+        else None
+    )
+    loaded_policy = ReloadablePolicyLoader(_resolve_gc_policy_path(args.policy_file)).get()
     gc_policy = GcPolicyConfig(grace_period_seconds=loaded_policy.orphan_grace_days * 86400)
     resolved_cred_port = cred_port or UnixGcCredentialAdapter(
         UnixR2CredIssuerClient(
