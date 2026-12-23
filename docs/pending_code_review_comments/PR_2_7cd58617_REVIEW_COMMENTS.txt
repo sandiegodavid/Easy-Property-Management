@@ -1,73 +1,51 @@
-PR #2 | 3ebd93e7...7cd58617 | c018cb92 excluded
-Server paths relative to application/apps/server/app/modules/ and web paths
-relative to application/apps/web/src/. Design references point to
-docs/hosting/design/mvp/r2-evidence-storage.md at 7cd58617.
-
-Standards
-
-P1  Evidence status on Money and maintenance records
-Web workflows/money-records.tsx:834-845, workflows/work-records.tsx:1843-1847,
-workflows/work-journal.tsx:210-214, workflows/evidence-item.tsx:29-37
-Server maintenance/application/service.py:1621-1622,
-maintenance/application/work_journal_service.py:57-58
-The views duplicate status formatting and reduce storage state to a boolean.
-Restored files awaiting verification can appear as Available, while missing
-and quarantined files share one label. Preserve storage and integrity states
-through the projections and use the shared EvidenceItem mapping, keeping
-archived association status separate. Test all three states on actual record
-screens (AGENTS.md DRY, design line 520).
-
-P3  Workspace audit row contract
-application/apps/server/app/workspace_audit.py:98-113
-application/apps/server/app/platform/tests/test_workspace_audit.py:151,193-195,212
-The query selects four columns, but the audit guesses local storage for
-three-column rows used by test doubles. Update the doubles with explicit
-providers and unpack the four columns directly. A missing provider should
-surface as a contract error instead of triggering a local file check
-(AGENTS.md KISS and latest-format guidance).
+PR #2 | Re-review 2026-12-22 | Local fixes 5d5da29f | c018cb92 excluded
+Original range 3ebd93e7...7cd58617. Status applies to local fixes only.
+Server paths relative to application/apps/server/app/modules/.
+Web paths relative to application/apps/web/src/.
 
 Spec
 
-P1  Hosted garbage collection cannot read the authoritative inventory
-Server host_agent/infrastructure/host_services.py:412-419,437-438,
-private_storage.py:34-41,54,86, evidence_gc.py:286-289,517-530
-The GC service runs under its own UID with an empty capability set. Operator
-workspace and control directories are owned by the allocated UID with mode
-0700. ReadOnlyPaths does not grant traversal. Even a valid inventory cannot
-pass validation, so eligible orphans accumulate (design lines 295-305).
-Provide a narrowly scoped host reader for the fenced checks, preserving
-private directory permissions. Exercise the installed unit as its actual UID
-against provisioned directories with both a referenced and an expired orphan
-object. Verify only the orphan is deleted.
+3. P1 still open — Hosted garbage collection cannot read the authoritative inventory
+Server host_agent/infrastructure/host_services.py:411-415,465-480
+application/deploy/hosted-mvp/gcp/install_services.py:60-64,221-225,360-374,425
+The reader now supports private directories, but the installer omits both
+epm-evidence-gc-reader (UID 944) and epm-evidence-gc-reader.service.
+The timer starts GC with a mandatory Requires dependency on that missing
+unit. A fresh install therefore fails before the first inventory request.
+Register the fixed UID, provision the account, and install the reader unit
+alongside GC. Add an installer test covering required units and identities.
+On a provisioned test host, run the installed units as their assigned users
+and verify that only the expired orphan is deleted from a two-object fixture.
+The socket test in host_agent/tests/test_storage_001_4.py:1525-1690
+does not exercise service installation.
 
-P1  Authenticated corruption leaves the file available
-Server files/api/router.py:299-312,342-357,
-files/infrastructure/r2_content_store.py:332-344,372-378,
-files/application/service.py:671-684,690-707
-Full downloads remove the failed temporary snapshot without recording an
-audited quarantine. Range downloads defer chunk verification until after
-HTTP 206 starts, so a bad first chunk can yield a broken success response.
-Record quarantine for authenticated failures on both paths and validate the
-requested bytes before committing the promised 409/206 status, using bounded
-scratch space. Test first and later chunk corruption, the audit event and
-subsequent reads (design lines 199,269,439-441).
+4. P1 resolved — Authenticated corruption leaves the file available
+Server files/application/service.py:673-750, files/api/router.py:314-333
+Full and range reads record audited quarantine. Range snapshots authenticate
+before HTTP 206. First and later chunk corruption tests passed.
 
-P1  Interrupted proxy downloads bypass provider error handling
-Server host_agent/infrastructure/blob_proxy.py:235-241,714-729,
-host_agent/infrastructure/backup_proxy.py:326-338,
-files/infrastructure/r2_content_store.py:325-344
-After a successful response header, a dropped socket can raise
-BackupProxyUnavailable or OSError during iteration. The full download maps
-only BlobProxyError when opening the stream, so a transient failure escapes
-as a server error. Normalize iteration failures and return retryable 503
-file_provider_unavailable without quarantining the file. Test a disconnect
-after a partial body and check temporary file cleanup (design line 418).
+5. P1 resolved — Interrupted proxy downloads bypass provider error handling
+Server host_agent/infrastructure/blob_proxy.py:235-245,
+files/infrastructure/r2_content_store.py:325-425
+Mid-body disconnects return retryable 503 and clean up without quarantine.
 
-P2  Upload throttling can lose Retry-After
-Server host_agent/infrastructure/blob_proxy.py:310-313,547-552,666-678
-The proxy can reject an upload before reading its body. The client sends
-every chunk before reading the rejection. When the body exceeds the socket
-buffer, closing the connection can cause a broken pipe mapped to 503.
-Exchange an admission response before sending the body and verify a
-throttled multi-megabyte upload over a real Unix socket returns 429
-file_rate_limited with Retry-After (design line 463).
+6. P2 resolved — Upload throttling can lose Retry-After
+Server host_agent/infrastructure/blob_proxy.py:323-331,564-569,692-725
+The client waits for admission before sending the body. The throttled
+4 MiB socket test preserved the retry delay.
+
+Standards
+
+1. P1 resolved — Evidence status on Money and maintenance records
+Web workflows/evidence-item.tsx:18-85, workflows/money-records.tsx:834-855,
+workflows/work-records.tsx:1843-1865, workflows/work-journal.tsx:206-231
+The projections and shared rendering preserve integrity and storage state
+independently of archived association status.
+
+2. P3 resolved — Workspace audit row contract
+application/apps/server/app/workspace_audit.py:107-115
+application/apps/server/app/platform/tests/test_workspace_audit.py:148-235
+Four-column unpacking and explicit provider checks replace the fallback.
+
+Validation on 2026-12-22 — 42 focused backend tests passed. Frontend
+reviewed statically. No live systemd installation or deployment performed.
