@@ -441,6 +441,10 @@ class _ReloadableOperatorApp:
 class _NoopCentralClient:
     """Stub central relay client when central-login container/Unix relay is skipped."""
 
+    def request_unit_refresh(self):
+        """The local fixture has no central identity relay to refresh."""
+        return None
+
     def __getattr__(self, _name: str):
         raise RuntimeError("Central identity relay is skipped in local container test mode.")
 

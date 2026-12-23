@@ -52,7 +52,7 @@
 
 ## 4. Four-Week Adoption & Reliability Gate Tracker
 
-**Expansion Gate (to justify H07–H12 investment):**
+**Expansion Gate (to justify H08–H12 investment; H07 implementation is deployed):**
 - [ ] **≥ 5** genuine invited Free operators admitted within qualified capacity.
 - [ ] **≥ 3** operators performing recurring business work weekly for **4 consecutive weeks** (non-content committed business-mutation delta > 0; demos/polling excluded).
 - [ ] **0** unresolved critical data-loss or cross-operator isolation defects.

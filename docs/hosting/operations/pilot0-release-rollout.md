@@ -4,6 +4,28 @@ Use this runbook to package, deploy, verify and roll back Pilot 0 images on
 `epm-h02-host`. Start with the [host connection settings](README.md#live-pilot-0-host-inventory--constants)
 and the [announced maintenance procedure](backup-restore-and-maintenance.md#5-announced-shared-maintenance-window--cohort-release-h06-d5).
 
+## Add a new Pilot 0 operator
+
+New operator admission uses the H07 Admin Add Operator wizard, not the release
+rollout wizard. From the repository root, run:
+
+```bash
+bash application/scripts/epm-hosted-add-operator.sh --target pilot0
+```
+
+The script verifies the Pilot 0 VM and data disk, checks H07 onboarding services,
+updates the invitee allowlist, and guides **Add operator** in Admin. On Pilot 0,
+service synchronization is off by default, and a fresh Admin control recovery
+point is verified before the script offers to restart Admin. The wizard waits for
+the local-inbox claim URL because live transactional email is disabled; share the
+one-time URL with the invitee through the approved private channel. See the
+[admission and incident runbook](pilot0-admission-and-incidents.md#2-standard-pilot-0-admission-flow)
+for pre-admission checks and failure handling.
+
+Use this release runbook for packaging, qualifying, deploying or rolling back
+images for existing workspaces. New admissions and release changes have separate
+recovery and smoke gates.
+
 ## Choose the rollout path
 
 - For a schema-compatible Operator release that interoperates with the running shared

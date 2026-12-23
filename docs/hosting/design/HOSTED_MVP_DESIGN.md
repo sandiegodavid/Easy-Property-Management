@@ -1,6 +1,6 @@
 # Hosted MVP Design (`HOSTED-001`)
 
-**Status:** Pilot 0 (`H01–H06`) **LIVE / GO** (2026-11-24). Slices `H07–H12` remain planned and are gated on the 4-week Pilot 0 repeat-use evaluation.
+**Status:** Pilot 0 (`H01–H06`) **LIVE / GO** (2026-11-24). H07 is implemented and deployed; Demo C was admitted with a fresh empty workspace, but the live `SMOKE-01`–`SMOKE-05` gate was skipped and remains unverified. Live transactional email remains disabled. Slices `H08–H12` remain planned and are gated on the 4-week Pilot 0 repeat-use evaluation. See [H07 qualification status](mvp/h07-8-checkpoint.md).
 
 This is the master navigation index for the accepted `HOSTED-001` specification under [`mvp/`](mvp/delivery-plan.md). Together these focused guides define the long-term product and architecture requirements for `H01–H12`.
 

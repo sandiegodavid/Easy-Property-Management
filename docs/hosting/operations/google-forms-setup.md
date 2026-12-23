@@ -84,8 +84,17 @@ Apps Script source: `application/deploy/invite-request/` ([Code.gs](../../../app
 
 ### 3. Admitting Approved Requests
 
-Review incoming rows in `Stedana — property management for small portfolios and their owners — Pilot 0 Invite Requests` and run the Pilot 0 admission wizard:
+Review incoming rows in `Stedana — property management for small portfolios and their owners — Pilot 0 Invite Requests`. For an approved request, start the current H07 Admin Add Operator flow from the repository root:
 
 ```bash
-bash application/scripts/epm-pilot0-add-operator.sh
+bash application/scripts/epm-hosted-add-operator.sh --target pilot0
 ```
+
+Enter the approved invitee's exact Google email and workspace slug when prompted.
+The wizard prompts you to confirm Google OAuth test-user eligibility (and opens
+the audience settings if needed), adds the invitee to the Pilot 0 qualification
+allowlist, and guides the Admin **Add operator** submission.
+Choose **Empty workspace** or **Sample portfolio** with the invitee as agreed.
+Live transactional email is disabled, so share the one-time claim URL printed by
+the wizard with the invitee through the approved private channel. Do not use the
+legacy `epm-pilot0-add-operator.sh` manual provisioning flow for new admissions.
