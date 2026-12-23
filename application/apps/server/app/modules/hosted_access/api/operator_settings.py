@@ -1,4 +1,4 @@
-"""Authenticated Operator hosted Settings endpoint (Free pilot usage & protection)."""
+"""Authenticated Operator hosted Settings endpoint (subscription, storage and protection)."""
 
 from __future__ import annotations
 
@@ -8,19 +8,20 @@ from dataclasses import dataclass
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import TypeAdapter
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
 from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
 )
-from app.modules.hosted_access.application.ui_contracts import Settings
+from app.modules.hosted_access.application.ui_contracts import Settings, SubscriptionUsage
 from app.modules.hosted_access.infrastructure.source_sessions import SessionExpired
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageSnapshot
 from app.platform.hosted_contracts.reads import Freshness, FreshnessState
 from app.platform.hosted_contracts.ui_states import (
     ActionState,
-    FreeUsage,
+    StorageUsage,
     MaintenanceNotice,
     Protection,
     Section,
@@ -80,6 +81,7 @@ class OperatorSettingsInputs:
     origin: str
     usage_reader: Callable[[], UsageSnapshot | None]
     support_contact: str
+    subscription_reader: Callable[[], SubscriptionUsage | None] | None = None
     protection_reader: Callable[[], Section[Protection]] | None = None
     maintenance_reader: Callable[[], Section[MaintenanceNotice]] | None = None
     evidence_integrity_reader: Callable[[], dict[str, int] | None] | None = None
@@ -87,6 +89,13 @@ class OperatorSettingsInputs:
 
     def __post_init__(self) -> None:
         _EMAIL_ADAPTER.validate_python(self.support_contact)
+
+
+def _read_section(reader):
+    try:
+        return reader() if reader is not None else None
+    except SQLAlchemyError, ProviderUnavailable, OSError:
+        return None
 
 
 def operator_settings_router(sessions, inputs: OperatorSettingsInputs, *, central) -> APIRouter:
@@ -103,7 +112,7 @@ def operator_settings_router(sessions, inputs: OperatorSettingsInputs, *, centra
         except (PermissionError, ProviderUnavailable, SessionExpired, ProviderDenied) as error:
             return _auth_error_response(error)
 
-        snapshot = inputs.usage_reader()
+        snapshot = _read_section(inputs.usage_reader)
         usage_section, breakdown = _usage_section(snapshot)
         protection_section = (
             inputs.protection_reader()
@@ -129,6 +138,7 @@ def operator_settings_router(sessions, inputs: OperatorSettingsInputs, *, centra
         )
         settings = Settings(
             scope=scope,
+            subscription=_read_section(inputs.subscription_reader),
             usage=usage_section,
             protection=protection_section,
             support_contact=inputs.support_contact,
@@ -187,10 +197,10 @@ def operator_settings_router(sessions, inputs: OperatorSettingsInputs, *, centra
 
 def _usage_section(
     snapshot: UsageSnapshot | None,
-) -> tuple[Section[FreeUsage], dict[str, object] | None]:
+) -> tuple[Section[StorageUsage], dict[str, object] | None]:
     if snapshot is None:
         return (
-            Section[FreeUsage](
+            Section[StorageUsage](
                 state="unavailable",
                 freshness=Freshness(
                     state=FreshnessState.UNAVAILABLE,
@@ -200,10 +210,9 @@ def _usage_section(
             None,
         )
     return (
-        Section[FreeUsage](
+        Section[StorageUsage](
             state="ready",
-            data=FreeUsage(
-                plan=snapshot.plan_code,
+            data=StorageUsage(
                 quota_mode=snapshot.storage_mode,
                 used_bytes=snapshot.used_bytes,
             ),

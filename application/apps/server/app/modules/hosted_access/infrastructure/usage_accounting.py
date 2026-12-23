@@ -7,6 +7,9 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import SQLAlchemyError
+from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
+from app.modules.hosted_access.application.ui_contracts import SubscriptionUsage
 
 from app.modules.hosted_access.domain.models import HostedAccessError
 from app.platform.hosted_contracts.operations import SemanticConflict
@@ -209,6 +212,27 @@ class UsageAccountingStore:
         self.business_engine = business_engine
         self.clock = clock
         self.measurement_version = measurement_version
+
+    def read_subscription(self) -> SubscriptionUsage | None:
+        with self.access_engine.connect() as connection:
+            policy = _read_access_policy(connection)
+        if policy is None:
+            return None
+        try:
+            with self.business_engine.connect() as connection:
+                units = active_unit_count(connection)
+                measured_at = self.clock()
+        except SQLAlchemyError:
+            units = measured_at = None
+        return SubscriptionUsage(
+            plan=policy["plan_code"],
+            lifecycle=policy["subscription_lifecycle"],
+            policy_version=policy["policy_version"],
+            policy_revision=policy["policy_revision"],
+            max_units=policy["max_units"],
+            active_units=units,
+            measured_at=measured_at,
+        )
 
     def read_usage(self) -> UsageSnapshot | None:
         with self.access_engine.connect() as connection:

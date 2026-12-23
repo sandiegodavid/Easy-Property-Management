@@ -123,6 +123,12 @@ class PortfolioTests(unittest.TestCase):
         mixed = self._property(
             [OwnershipInput("local_operator"), OwnershipInput("client_owner", owner.id)]
         )
+        from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
+
+        with self.service.unit_of_work.engine.connect() as connection:
+            units = active_unit_count(connection)
+        self.assertEqual(units, 3)
+        self.assertEqual(units, self.service.portfolio_status_summary()["activeSpaceCount"])
         self.assertEqual(self.service.get_property(self_owned.id)["ownershipContext"], "self_owned")
         self.assertEqual(
             self.service.get_property(managed.id)["ownershipContext"], "managed_for_owner"

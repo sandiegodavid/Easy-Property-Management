@@ -2,8 +2,13 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, computed_field, model_validator
 
+from app.modules.hosted_access.application.source_contracts import (
+    PlanCode,
+    Positive,
+    SubscriptionLifecycle,
+)
 from app.modules.workspace.application.recovery_contracts import (
     WorkspaceRecoveryObservation,
     WorkspaceRecoveryResult,
@@ -12,7 +17,7 @@ from app.platform.hosted_contracts.authority import ObservationPage
 from app.platform.hosted_contracts.operations import OperationOutcome, OperationState
 from app.platform.hosted_contracts.ui_states import (
     Actions,
-    FreeUsage,
+    StorageUsage,
     Gate,
     MaintenanceNotice,
     Preservation,
@@ -22,6 +27,8 @@ from app.platform.hosted_contracts.ui_states import (
 from app.platform.hosted_contracts.values import (
     CanonicalId,
     Contract,
+    Count,
+    EpochMillis,
     EmailAddress,
     RequestHash,
     SafeCode,
@@ -29,11 +36,47 @@ from app.platform.hosted_contracts.values import (
 )
 
 
+class SubscriptionUsage(Contract):
+    plan: PlanCode
+    lifecycle: SubscriptionLifecycle
+    policy_revision: Positive
+    policy_version: Positive
+    max_units: Positive | None
+    active_units: Count | None
+    measured_at: EpochMillis | None
+
+    @model_validator(mode="after")
+    def paired_measurement(self):
+        if (self.active_units is None) != (self.measured_at is None):
+            raise ValueError("Unit count and measurement time must be present together.")
+        return self
+
+    @computed_field
+    @property
+    def measurement_state(self) -> Literal["known", "unavailable"]:
+        return "known" if self.active_units is not None else "unavailable"
+
+    @computed_field
+    @property
+    def available_units(self) -> Count | None:
+        if self.active_units is None or self.max_units is None:
+            return None
+        return max(0, self.max_units - self.active_units)
+
+    @computed_field
+    @property
+    def overage(self) -> Count | None:
+        if self.active_units is None:
+            return None
+        return 0 if self.max_units is None else max(0, self.active_units - self.max_units)
+
+
 class Settings(Contract):
     surface: Literal["operator_settings"] = "operator_settings"
     delivery_owner: Literal["H04"] = "H04"
     scope: WorkspaceScope
-    usage: Section[FreeUsage]
+    subscription: SubscriptionUsage | None = None
+    usage: Section[StorageUsage]
     protection: Section[Protection]
     support_contact: EmailAddress
     maintenance: Section[MaintenanceNotice]

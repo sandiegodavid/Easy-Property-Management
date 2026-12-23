@@ -547,6 +547,7 @@ def build_local_operator_app():
                     ),
                 ),
                 writer_lock=HostedWriterLock(writer_lock_path),
+                subscription_reader=usage_store.read_subscription,
                 usage_reader=lambda: apply_storage_override(
                     usage_store.read_usage(), test_controls.storage_usage_override
                 ),

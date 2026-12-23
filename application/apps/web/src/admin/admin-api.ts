@@ -1,3 +1,4 @@
+import type { components as Hosted } from "@epm/contracts/hosted-usage";
 export interface AdminSession {
   expiresAt: number;
   recentAuthRequired?: boolean;
@@ -45,15 +46,7 @@ export interface OperatorSummary {
   setup_state: string;
   desired_enabled: boolean;
   access: Section<{ effective_enabled: boolean }>;
-  usage: Section<{
-    plan: "free";
-    quota_mode?: "unmetered_fair_use";
-    usable_bytes?: number | null;
-    used_bytes: number;
-    sqlite_bytes?: number | null;
-    r2_dedup_bytes?: number | null;
-    r2_object_count?: number | null;
-  }>;
+  usage: Section<Hosted["schemas"]["StorageUsage"]>;
   protection: Section<{
     status: "protected" | "degraded";
     state?: string;

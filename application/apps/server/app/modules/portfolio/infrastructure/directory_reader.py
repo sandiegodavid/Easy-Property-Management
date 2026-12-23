@@ -329,6 +329,16 @@ def _previews(connection, facts, ids, label, **inputs: Unpack[PreviewOptions]):
     return {key: (value, totals[key]) for key, value in items.items()}
 
 
+def active_unit_count(connection) -> int:
+    """Count rentals on the caller's snapshot, independent of directory filters."""
+    return connection.execute(
+        select(func.count())
+        .select_from(SpaceModel)
+        .join(PropertyModel, PropertyModel.id == SpaceModel.property_id)
+        .where(SpaceModel.status == "active", PropertyModel.status == "active")
+    ).scalar_one()
+
+
 def portfolio_status_counts(connection, as_of, property_id=None):
     """Aggregate active inventory in one snapshot without hydrating source rows."""
     captured = as_of.astimezone(UTC).isoformat()

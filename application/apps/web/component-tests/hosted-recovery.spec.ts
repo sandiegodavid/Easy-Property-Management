@@ -337,7 +337,7 @@ test("Admin-lite shows protection status, repair runtime confirmation + status l
     access: { state: "ready", data: { effective_enabled: true }, freshness: { state: "known" } },
     usage: {
       state: "ready",
-      data: { plan: "free", usable_bytes: 50_000_000, used_bytes: 5_000_000 },
+      data: { usable_bytes: 50_000_000, used_bytes: 5_000_000 },
       freshness: { state: "known" },
     },
     protection: {

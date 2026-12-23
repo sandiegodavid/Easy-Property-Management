@@ -15,7 +15,7 @@ Define **5 fast, deterministic, self-cleaning end-to-end workflow smoke tests** 
 - **Hosted identity & write-fence contracts** (`__Host-epm-session`, `x-epm-csrf`, `x-epm-draft-lease`, `x-epm-prepared-form`, idempotency keys)
 - **Read aggregation & SQLite CTE integrity** (Home dashboard, collection drill-downs, global search, Property/Owner multi-source overviews)
 - **Stateful CRUD & draft recovery** (create, partial-draft resume, validation, edit, persistence across reload, archive/void cleanup)
-- **Financial ledger, reporting parity & logical storage accounting** (Money writes, Reporting parity with Home, Free v1 50 MB usage accounting)
+- **Financial ledger, reporting parity & logical storage accounting** (Money writes, Reporting parity with Home, Pilot fair-use storage accounting)
 - **Cross-module operational workflows** (Maintenance issue → appointment scheduling → Home calendar reflection → appointment finish)
 
 ### Target Budget & Execution Envelope
@@ -50,13 +50,13 @@ Every smoke test inherits these mandatory invariants:
 
 ### `SMOKE-01`: Hosted Boundary, Session, Settings & SPA Fallback
 
-**Purpose:** Confirm the deployed Operator container is live, serving the new frontend bundle with hosted metadata and security headers, exposing accurate Free v1 Settings/Storage/Protection data, and handling unknown routes via the SPA fallback rather than raw `503`.
+**Purpose:** Confirm the deployed Operator container is live, serving the new frontend bundle with hosted metadata and security headers, exposing accurate Pilot Settings/Storage/Protection data, and handling unknown routes via the SPA fallback rather than raw `503`.
 
 | Step | Action | Verification / Pass Criteria |
 | --- | --- | --- |
 | 1.1 | Probe container/app health (`GET /health/live`, `GET /health/ready` when reachable from host/local) and navigate to `/` | `/` redirects (`307`) to `/home` with default `horizonDays`, `fromOn`, `throughOn` query params; HTML includes `<meta name="epm-deployment" content="hosted_managed">` and `<meta name="epm-administrator-contact" content="dctech92130@gmail.com">`. |
 | 1.2 | Inspect response headers and compiled assets | `/assets/*.js` and `/assets/*.css` return `200`; `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy` are present; `__Host-epm-session` cookie is active. |
-| 1.3 | Open **Settings** (`/settings`) and inspect `GET /api/hosted/settings` | `200 OK`; `surface === "operator_settings"`; Free v1 plan (`50,000,000` usable bytes) with non-negative `used_bytes`; protection status renders (`protected` with healthy or unchanged state on live canary, a proof reference and both reported and timestamp-derived ages under 24 hours); real support contact (`dctech92130@gmail.com`) shown; zero paid-upgrade or Stripe billing buttons. |
+| 1.3 | Open **Settings** (`/settings`) and inspect `GET /api/hosted/settings` | `200 OK`; `surface === "operator_settings"`; Pilot subscription with a known non-negative active unit count and no unit limit, null `usable_bytes` and non-negative `used_bytes`; protection status renders (`protected` with healthy or unchanged state on live canary, a proof reference and both reported and timestamp-derived ages under 24 hours); real support contact (`dctech92130@gmail.com`) shown; zero paid-upgrade or Stripe billing buttons. |
 | 1.4 | Navigate to `/nonexistent-route` and `/properties/not-a-uuid/overview` | Returns SPA `Page unavailable` HTML (`404`) with a working `Return Home` link — **never** raw `503 {"message":"Workspace access is unavailable."}` (regression guard for `G-06`). |
 | 1.5 | Verify unauthenticated/invalid API boundary (separate cookieless context) | `GET /api/properties` without `__Host-epm-session` returns `401` (`hosted_session_required`), confirming the auth gate is active. |
 
@@ -92,14 +92,14 @@ Every smoke test inherits these mandatory invariants:
 
 ### `SMOKE-04`: Financial Ledger, Reporting Parity & Logical Storage Accounting
 
-**Purpose:** Prove financial mutations commit atomically, reflect accurately across filtered ledgers and Reporting summaries (matching Home `Money snapshot`), update Free v1 storage accounting cleanly, and roll back/void cleanly.
+**Purpose:** Prove financial mutations commit atomically, reflect accurately across filtered ledgers and Reporting summaries (matching Home `Money snapshot`), update Pilot storage accounting cleanly, and roll back/void cleanly.
 
 | Step | Action | Verification / Pass Criteria |
 | --- | --- | --- |
 | 4.1 | Open `/money?tab=reporting` for the current month (`YYYY-MM-01`..`YYYY-MM-DD`) and record baseline `Expenses paid` and `Net expenses`; also capture `used_bytes` from `GET /api/hosted/settings` | Reporting loads with `200` and matches `Home → Money snapshot` for the identical date range. |
 | 4.2 | Open `/money?tab=expenses` → **Record paid expense**; attempt an invalid submission (amount `0` or negative) | Client/server validation rejects invalid amount (`400`/`422`) cleanly without creating a ledger row. |
 | 4.3 | Record a valid paid expense of `$12.34` titled `[SMOKE-<id>] Filter Replacement` on a seeded property and expense category for today's date | `200`/`201`; expense appears in `/money?tab=expenses` with exact amount `$12.34` and persists across reload. |
-| 4.4 | Re-open `/money?tab=reporting` (same current-month range) and `GET /api/hosted/settings` | `Expenses paid` and `Net expenses` each increase by exactly `+$12.34`, with Home matching the net figure; `/api/hosted/settings` returns `200` with valid non-negative logical `used_bytes` under `50,000,000`. |
+| 4.4 | Re-open `/money?tab=reporting` (same current-month range) and `GET /api/hosted/settings` | `Expenses paid` and `Net expenses` each increase by exactly `+$12.34`, with Home matching the net figure; `/api/hosted/settings` returns `200` with valid non-negative logical `used_bytes` and `unmetered_fair_use` storage. |
 | 4.5 | Open the `[SMOKE-<id>]` expense detail view and **Void** it; re-check `/money?tab=expenses` and `/money?tab=reporting` | Voided expense is hidden when `Include voided history` is unchecked, visible when checked, and `/money?tab=reporting` `Expenses paid` returns to the exact pre-test baseline. |
 
 ---

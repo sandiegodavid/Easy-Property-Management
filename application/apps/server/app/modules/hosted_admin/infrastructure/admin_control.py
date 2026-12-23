@@ -63,7 +63,7 @@ from app.platform.hosted_contracts.reads import (
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.ui_states import (
     ActionState,
-    FreeUsage,
+    StorageUsage,
     Gate,
     Protection,
     Section,
@@ -1812,9 +1812,9 @@ class AdminControlService:
                 data=Access(effective_enabled=bool(row["obs_enabled"])),
                 freshness=obs_fresh,
             )
-            usage_section = Section[FreeUsage](
+            usage_section = Section[StorageUsage](
                 state=sec_state,
-                data=FreeUsage(
+                data=StorageUsage(
                     used_bytes=row["obs_usage"],
                     sqlite_bytes=row.get("obs_sqlite_bytes"),
                     r2_dedup_bytes=row.get("obs_r2_dedup_bytes"),
@@ -1828,7 +1828,7 @@ class AdminControlService:
                 error_code="source_observation_unavailable",
             )
             access_section = Section[Access](state="unavailable", freshness=unavail)
-            usage_section = Section[FreeUsage](state="unavailable", freshness=unavail)
+            usage_section = Section[StorageUsage](state="unavailable", freshness=unavail)
 
         if (
             row["rec_state"] in {"healthy", "unchanged", "overdue"}

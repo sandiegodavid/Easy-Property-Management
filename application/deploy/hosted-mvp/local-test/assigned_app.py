@@ -71,6 +71,7 @@ class Business:
                 support_contact=self.support_contact,
                 business=ManagedBusinessInputs(readiness=lambda: True, storage=storage, files=True),
                 writer_lock=HostedWriterLock(lock),
+                subscription_reader=usage.read_subscription,
                 usage_reader=usage.read_usage,
                 protection_reader=self.recovery.protection_section,
                 recovery_service=self.recovery,

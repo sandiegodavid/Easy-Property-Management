@@ -252,6 +252,7 @@ def hosted_app(tmp_path):
                 storage=admission,
                 files=True,
             ),
+            subscription_reader=usage_store.read_subscription,
             usage_reader=usage_store.read_usage,
             nightly_assessment_reader=lambda: NightlyAssessmentAttempt(
                 datetime(2026, 11, 29, tzinfo=UTC), datetime(2026, 11, 29, tzinfo=UTC), "timed_out"
@@ -408,6 +409,11 @@ def test_two_device_portfolio_settings_and_forbidden_routes(hosted_app):
         settings = client.get(SETTINGS_ROUTE, headers=dev_b)
         assert settings.status_code == HTTP_OK
         body = settings.json()
+        assert body["subscription"]["measurement_state"] == "known"
+        assert body["subscription"]["active_units"] == 0
+        assert body["subscription"]["measured_at"] is not None
+        assert body["subscription"]["available_units"] is None
+        assert body["subscription"]["overage"] == 0
         assert body["usage"]["state"] == "ready"
         assert body["usage"]["data"]["usable_bytes"] == UNMETERED_USABLE_BYTES
         assert body["usage"]["data"]["used_bytes"] > 0

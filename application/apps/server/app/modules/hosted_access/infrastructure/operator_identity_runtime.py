@@ -119,6 +119,7 @@ class OperatorIdentityInputs:
     business: ManagedBusinessInputs | None = None
     writer_lock: HostedWriterLock | None = None
     usage_reader: Callable | None = None
+    subscription_reader: Callable | None = None
     r2_evidence_config: object | None = None
     upload_scratch_pool: object | None = None
     protection_reader: Callable | None = None
@@ -819,6 +820,7 @@ def _register_operator_tools(auth, inputs, sessions, lifecycle, *, evidence_hook
                 sessions,
                 OperatorSettingsInputs(
                     origin=source_origin,
+                    subscription_reader=inputs.subscription_reader,
                     usage_reader=inputs.usage_reader,
                     support_contact=inputs.support_contact,
                     protection_reader=inputs.protection_reader,

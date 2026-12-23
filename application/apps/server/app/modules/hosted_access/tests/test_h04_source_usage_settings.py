@@ -377,6 +377,7 @@ def test_operator_settings_endpoint_auth_usage_and_honest_protection(stores):
             FakeSessions(),
             OperatorSettingsInputs(
                 origin=ORIGIN,
+                subscription_reader=usage.read_subscription,
                 usage_reader=usage.read_usage,
                 support_contact="support@epmdemo.xyz",
             ),
@@ -402,7 +403,9 @@ def test_operator_settings_endpoint_auth_usage_and_honest_protection(stores):
     assert body["surface"] == "operator_settings"
     assert body["delivery_owner"] == "H04"
     assert body["usage"]["state"] == "ready"
-    assert body["usage"]["data"]["plan"] == "pilot"
+    assert body["subscription"]["plan"] == "pilot"
+    assert body["subscription"]["measurement_state"] == "unavailable"
+    assert body["subscription"]["active_units"] is None
     assert body["usage"]["data"]["quota_mode"] == UNMETERED_STORAGE_MODE
     assert body["usage"]["data"]["usable_bytes"] is None
     assert body["usageBreakdown"]["remainingBytes"] is None
@@ -415,3 +418,34 @@ def test_operator_settings_endpoint_auth_usage_and_honest_protection(stores):
     expired = client.get(SETTINGS_ROUTE, headers={"Cookie": f"{cookie_name}=valid-session"})
     assert expired.status_code == HTTP_UNAUTHORIZED
     assert expired.json()["state"] == "renewal_required"
+
+
+@pytest.mark.parametrize(
+    ("units", "available", "overage"),
+    [(None, None, None), (0, 5, 0), (4, 1, 0), (5, 0, 0), (7, 0, 2)],
+)
+def test_subscription_independent_of_storage(stores, units, available, overage, monkeypatch):
+    from app.modules.hosted_access.infrastructure import usage_accounting
+
+    usage = stores["usage"]
+    assert usage.read_subscription() is None
+    monkeypatch.setattr(
+        usage_accounting,
+        "_read_access_policy",
+        lambda _: dict(
+            plan_code="starter",
+            policy_revision=4,
+            policy_version=2,
+            max_units=5,
+            subscription_lifecycle="grace",
+        ),
+    )
+    if units is not None:
+        monkeypatch.setattr(usage_accounting, "active_unit_count", lambda _: units)
+    measurement = usage.read_subscription()
+    assert measurement.plan == "starter" and measurement.lifecycle == "grace"
+    assert measurement.policy_revision == 4 and measurement.policy_version == 2
+    assert measurement.measured_at == (usage.clock() if units is not None else None)
+    assert measurement.active_units == units
+    assert measurement.available_units == available
+    assert measurement.overage == overage

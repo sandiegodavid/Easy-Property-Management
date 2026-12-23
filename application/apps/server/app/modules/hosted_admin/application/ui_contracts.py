@@ -10,7 +10,7 @@ from app.platform.hosted_contracts.operations import OperationOutcome, Operation
 from app.platform.hosted_contracts.semantic import SemanticRequest, semantic_hash
 from app.platform.hosted_contracts.ui_states import (
     Actions,
-    FreeUsage,
+    StorageUsage,
     Gate,
     Preservation,
     Protection,
@@ -43,7 +43,7 @@ class OperatorSummary(Contract):
     ]
     desired_enabled: bool
     access: Section[Access]
-    usage: Section[FreeUsage]
+    usage: Section[StorageUsage]
     protection: Section[Protection]
     release_id: CanonicalId
     binding_id: CanonicalId | None = None

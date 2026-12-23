@@ -507,6 +507,7 @@ def candidate(configuration):
                                     upload_scratch_pool=upload_scratch_pool,
                                 ),
                                 writer_lock=HostedWriterLock(configuration.writer_lock),
+                                subscription_reader=usage_store.read_subscription,
                                 usage_reader=usage_store.read_usage,
                                 r2_evidence_config=_r2_evidence_config(configuration, binding),
                                 upload_scratch_pool=upload_scratch_pool,

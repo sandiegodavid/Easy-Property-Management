@@ -1,3 +1,4 @@
+import type { components } from "@epm/contracts/hosted-usage";
 import { useCallback, useEffect, useState } from "react";
 import { HostedRecovery } from "./hosted-recovery";
 import { checkHostedResponse, hostedCsrfToken, managedHostedMode } from "./hosted-session-state";
@@ -7,13 +8,6 @@ type SectionFreshness = {
   as_of?: number | null;
   source_revision?: string | null;
   error_code?: string | null;
-};
-
-type UsageData = {
-  plan: string;
-  quota_mode?: "unmetered_fair_use" | "unit_limited";
-  usable_bytes?: number | null;
-  used_bytes: number;
 };
 
 type EvidenceIntegritySummary = {
@@ -59,9 +53,10 @@ type UsageBreakdown = {
 type HostedSettingsPayload = {
   surface: string;
   delivery_owner?: string;
+  subscription: components["schemas"]["SubscriptionUsage"] | null;
   usage: {
     state: string;
-    data: UsageData | null;
+    data: components["schemas"]["StorageUsage"] | null;
     freshness?: SectionFreshness | null;
   };
   protection: {
@@ -85,8 +80,7 @@ type LoadState =
   | { status: "error"; message: string };
 
 function formatPlanName(plan: string): string {
-  if (plan.toLowerCase() === "free") return "Free pilot";
-  return plan;
+  return plan.charAt(0).toUpperCase() + plan.slice(1);
 }
 
 function formatEpochMs(epochMs: number): string {
@@ -321,9 +315,9 @@ export function HostedSettings() {
             <dl>
               <dt>Plan</dt>
               <dd data-testid="hosted-plan-summary">
-                {state.payload.usage.state === "ready" && state.payload.usage.data
-                  ? `${formatPlanName(state.payload.usage.data.plan)} · Unmetered fair-use evidence storage`
-                  : "Free pilot · Unmetered fair-use evidence storage"}
+                {state.payload.subscription
+                  ? `${formatPlanName(state.payload.subscription.plan)} · Unmetered fair-use evidence storage`
+                  : "Plan unavailable"}
               </dd>
 
               <dt>Evidence storage &amp; fair use</dt>
@@ -444,11 +438,13 @@ export function HostedSettings() {
                   </>
                 )}
             </dl>
-            <p className="ui-muted" data-testid="pilot0-disclosure">
-              Free invitation-only pilot · Best-effort support · 24-hour nightly backup objective
-              with platform-managed encryption keys (not zero-knowledge) · Shared announced
-              maintenance window · No contractual SLA.
-            </p>
+            {state.payload.subscription?.plan === "pilot" && (
+              <p className="ui-muted" data-testid="pilot0-disclosure">
+                Free invitation-only pilot · Best-effort support · 24-hour nightly backup objective
+                with platform-managed encryption keys (not zero-knowledge) · Shared announced
+                maintenance window · No contractual SLA.
+              </p>
+            )}
             <button type="button" disabled={refreshing} onClick={() => void refresh()}>
               {refreshing ? "Refreshing…" : "Refresh workspace status"}
             </button>

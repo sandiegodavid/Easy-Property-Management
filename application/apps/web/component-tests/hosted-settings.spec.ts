@@ -4,6 +4,18 @@ const fixture = "/component-tests/hosted-settings.html";
 
 const READY_SETTINGS = {
   surface: "operator_settings",
+  subscription: {
+    plan: "pilot",
+    lifecycle: "active",
+    policy_revision: 1,
+    policy_version: 1,
+    max_units: null,
+    active_units: 3,
+    available_units: null,
+    overage: 0,
+    measurement_state: "known",
+    measured_at: 1700000000000,
+  },
   delivery_owner: "H04",
   scope: {
     kind: "workspace",
@@ -13,7 +25,6 @@ const READY_SETTINGS = {
   usage: {
     state: "ready",
     data: {
-      plan: "free",
       quota_mode: "unmetered_fair_use",
       usable_bytes: null,
       used_bytes: 12_500_000,
@@ -57,7 +68,7 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
-test("hosted mode displays Free pilot fair-use summary without 50 MB quota bar, unavailable protection, support contact, and zero upgrade controls", async ({
+test("hosted mode displays Pilot fair-use summary without 50 MB quota bar, unavailable protection, support contact, and zero upgrade controls", async ({
   page,
 }) => {
   await page.route("**/api/hosted/settings", (route) => route.fulfill({ json: READY_SETTINGS }));
@@ -66,7 +77,7 @@ test("hosted mode displays Free pilot fair-use summary without 50 MB quota bar, 
 
   await expect(page.getByRole("heading", { name: "Workspace plan and protection" })).toBeVisible();
   await expect(page.getByTestId("hosted-plan-summary")).toContainText(
-    "Free pilot · Unmetered fair-use evidence storage",
+    "Pilot · Unmetered fair-use evidence storage",
   );
   await expect(page.getByTestId("hosted-fair-use-summary")).toContainText(
     "No user-facing storage cap applies",
@@ -91,6 +102,12 @@ test("hosted mode surfaces restored evidence verification_pending, missing, and 
     route.fulfill({
       json: {
         ...READY_SETTINGS,
+        subscription: {
+          ...READY_SETTINGS.subscription,
+          plan: "starter",
+          max_units: 5,
+          available_units: 2,
+        },
         usage: {
           state: "unavailable",
           data: null,
@@ -116,6 +133,8 @@ test("hosted mode surfaces restored evidence verification_pending, missing, and 
 
   await page.goto(`${fixture}?mode=hosted`);
 
+  await expect(page.getByTestId("hosted-plan-summary")).toContainText("Starter");
+  await expect(page.getByTestId("pilot0-disclosure")).toHaveCount(0);
   await expect(page.getByTestId("hosted-evidence-integrity-summary")).toContainText(
     "3 file(s) pending full integrity verification after restore.",
   );
@@ -214,4 +233,14 @@ test("H06.5 Pilot 0 maintenance updating notice and disclosure render cleanly at
       expect(overflow).toBe(false);
     }
   }
+});
+
+test("unknown subscription does not invent a Pilot plan", async ({ page }) => {
+  await page.route("**/api/hosted/settings", (route) =>
+    route.fulfill({ json: { ...READY_SETTINGS, subscription: null } }),
+  );
+  await page.goto(`${fixture}?mode=hosted`);
+  await expect(page.getByTestId("hosted-plan-summary")).toHaveText("Plan unavailable");
+  await expect(page.getByTestId("pilot0-disclosure")).toHaveCount(0);
+  await expect(page.getByTestId("hosted-fair-use-summary")).toBeVisible();
 });

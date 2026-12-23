@@ -115,10 +115,7 @@ class Gate(Contract):
         return self
 
 
-class FreeUsage(Contract):
-    plan: Literal[
-        "free", "pilot", "trial", "starter", "growth", "professional", "business", "custom"
-    ] = "free"
+class StorageUsage(Contract):
     quota_mode: Literal["unmetered_fair_use"] = "unmetered_fair_use"
     usable_bytes: Count | None = None
     used_bytes: Count
