@@ -45,6 +45,7 @@ class SubscriptionUsage(Contract):
     max_units: Positive | None
     active_units: Count | None
     measured_at: EpochMillis | None
+    overage_since: EpochMillis | None = None
 
     @model_validator(mode="after")
     def paired_measurement(self):

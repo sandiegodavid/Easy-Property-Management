@@ -135,6 +135,7 @@ aggregate and detail reads use the Admin snapshot alone.
 | `unit_measured_at` | `TIME` | Yes | — | Time of that count, retained on failure. |
 | `unit_reported_at` | `TIME` | Yes | — | Capture time of the last accepted report, including unavailable measurements. |
 | `unit_source_revision` | `REV` | Yes | — | Ordering watermark independent of access and storage failures. |
+| `unit_overage_since` | `TIME` | Yes | — | Source overage start used for review after 30 days with fresh, matching terms and counts. |
 | `unit_state` | `CODE` | Yes | — | Null before reporting, otherwise known, stale or unavailable. |
 | `effective_enabled` | `BOOLEAN` | Yes | — | Cached source `effective_access = enabled` state when known/stale. |
 | `usage_bytes` | `COUNT` | Yes | — | Cached combined logical SQLite + retained local file usage bytes when known/stale. |

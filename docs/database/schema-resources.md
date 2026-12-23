@@ -1,5 +1,7 @@
 # Schema resource ownership
 
+SUB-003 Slice 3 extends the initial [Access](operator-access.md#usage_state--h04) usage row with a restore count, measurement time and overage start. [Admin](admin-operations.md) stores the reported start in `operator_source_observations`. Both are operational stores independent of the restored Operator database.
+
 [Schema master](overview.md) · [Lifecycle and retention](lifecycle-and-validation.md) · [Executable resources](../../application/database/)
 
 H02.2 implements main Admin and host inventory. H03.2 extends the current Admin

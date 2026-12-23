@@ -183,6 +183,13 @@ export function LocalPlan() {
 }
 
 export function UnitBreakdown() {
+  const state = useLocation().state as { returnTo?: string } | null;
+  const resume =
+    typeof state?.returnTo === "string" &&
+    state.returnTo.startsWith("/properties?") &&
+    state.returnTo.includes("resume=")
+      ? state.returnTo
+      : null;
   const { scope } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const offset = Number(params.get("offset")) || 0;
@@ -199,11 +206,15 @@ export function UnitBreakdown() {
   });
   const data = result.data;
   function go(next: number) {
-    if (data) setParams({ units: "all", offset: String(next), revision: data.revision });
+    if (data) setParams({ units: "all", offset: String(next), revision: data.revision }, { state });
   }
   return (
     <section className="settings-card unit-breakdown" aria-labelledby="unit-heading">
-      <Link to="/settings">← Back to Settings</Link>
+      {resume ? (
+        <Link to={resume}>← Return to saved draft</Link>
+      ) : (
+        <Link to="/settings">← Back to Settings</Link>
+      )}
       <h2 id="unit-heading">Properties · Unit breakdown</h2>
       <p>
         Each active home, whole office or suite counts once, even when vacant or managed for another

@@ -1,6 +1,6 @@
 # SUB-003 — Transactional capacity and recovery
 
-In progress · [Slices 1 and 2 complete](#slice-2-checkpoint) · depends on SUB-002. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
+In progress · [Slices 1–3 complete](#slice-3-checkpoint) · depends on SUB-002. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
 
 ## 1. Centralize evaluation
 
@@ -72,4 +72,23 @@ The six capacity-sensitive writes distinguish hosted middleware failures from su
 | Authenticated hosted fixtures | 6 passed. Includes multi-suite rollback, replay after downgrade with the guard unavailable, archive and restore, policy outage, missing guard and no capacity count on a suite rename |
 | Contracts and quality | OpenAPI and TypeScript regenerated and reproduced. Ruff lint and formatting, module complexity, frontend lint, formatting and type checks passed |
 
-**Next steps.** Slice 3 covers form previews, preservation of work and recovery. Slice 4 covers cross-process races and restore qualification before commercial enablement. No deployment or live policy change was made.
+## Slice 3 checkpoint
+
+**Complete in code and focused local validation.** Property and rental creation and reactivation preview the proposed count. Property reactivation uses the rentals that return with the property. At capacity, operators can manage units or edit a draft. The form blocks submission during an unavailable or failed check and explains the shortfall. A confirmed capacity rejection keeps input editable. An uncertain write still requires reconciliation against its original receipt.
+
+Managing units from an edited form saves the draft first. The breakdown links back and the Properties directory retains a return link in the same tab. Unfinished forms remains available across sessions. Returning rechecks capacity and requires explicit submission. Commercial plan navigation remains hidden until milestone B.
+
+Restore counts the switched database under the maintenance fence and shared policy guard before releasing the binding. Access retains its current terms and records the measurement independently of the backup. Excess usage permits recovery and existing-unit work. A continuous excess keeps its start date. A new excess after a verified return to capacity starts a new timer. If the previous database is unreadable, recovery conservatively retains an existing start date. Settings and private source inspection use live counts. Admin receives the overage start on normal observation refresh.
+
+Home reminders can be dismissed for the browser session and recur at seven and 30 days. Settings retains the explanation. Admin flags review at 30 days only for fresh, matching observations with eligible terms. The new fields belong to Access and Admin operational stores. Operator workspace invariants and the audit registry are unchanged.
+
+| Focused validation | Result |
+| --- | --- |
+| Restore, usage, evaluation, Admin observations and workspace audit | 78 passed, including first, continuous and recurring overage |
+| Access schema and lifecycle fences | 44 passed after updating the Admin projection fixture |
+| Hosted business composition | 6 passed, including replay and guarded inventory changes |
+| Packaged Playwright workflows | 6 passed, including suite counts, full and partial restore, saved draft return, cross-device rejection and interrupted creation |
+| Hosted Settings component tests | 20 passed, including seven-day and 30-day reminders |
+| Quality | Contract reproduction and wheel verification, Ruff checks and formatting, module complexity, frontend lint, formatting and type checking passed |
+
+**Next steps.** Slice 4 covers cross-process races, fault injection and release qualification. No hosted deployment, commercial enablement or live policy change was made.

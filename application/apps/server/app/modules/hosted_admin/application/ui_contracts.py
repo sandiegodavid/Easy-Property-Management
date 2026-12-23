@@ -33,6 +33,7 @@ class Access(Contract):
 
 
 class UnitObservation(Contract):
+    review_required: bool = False
     expires_in_ms: Count | None = None
     state: Literal["known", "stale", "unavailable"] = "unavailable"
     active_units: Count | None = None

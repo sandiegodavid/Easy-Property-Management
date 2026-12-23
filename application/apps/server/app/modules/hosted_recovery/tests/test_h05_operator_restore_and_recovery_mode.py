@@ -454,10 +454,16 @@ def test_cross_workspace_replay_path_key_denial(tmp_path: Path):
         cleanup()
 
 
-def _prepare_restore_retry(tmp_path):
+def _prepare_restore_retry(tmp_path, *, extra_suite=False, resolved=False):
     env = _setup_workspace_fixture(tmp_path)
+    if extra_suite:
+        with sqlite3.connect(env["biz_db"]) as db:
+            db.execute("INSERT INTO spaces VALUES ('s2','p1','active')")
     service = env["service"]
     point_id = service.execute(*_capture_cmd("prepare-retry")).result.point_id
+    if resolved:
+        with sqlite3.connect(env["biz_db"]) as db:
+            db.execute("UPDATE spaces SET status='archived' WHERE id='s2'")
     scope = WorkspaceScope(operator_id=OP_ID, workspace_id=WS_ID)
     actor = OperatorAuthority(
         deployment_id=DEPLOYMENT_ID, scope=scope, identity_proof_ref="session:owner"
@@ -816,3 +822,29 @@ def test_binding_failure_after_switch_preserves_both_trees_and_fence(tmp_path, m
             connection.scalar(text("SELECT maintenance_operation_id FROM access_meta WHERE id=1"))
             == operation_id
         )
+
+
+@pytest.mark.parametrize("prior", ["first", "continuous", "resolved"])
+def test_restore_recounts_under_fence_and_preserves_current_limit(tmp_path, prior):
+    env, _, actor, kwargs = _prepare_restore_retry(
+        tmp_path, extra_suite=True, resolved=prior == "resolved"
+    )
+    with env["acc_engine"].begin() as db:
+        db.execute(text("UPDATE access_meta SET plan_code='custom',max_units=1,policy_revision=2"))
+        if prior != "first":
+            db.execute(
+                text(
+                    "UPDATE usage_state SET restored_units=2, restored_units_at=1, overage_since=1"
+                )
+            )
+    result = env["service"].confirm_restore(actor, **kwargs)
+    assert result.state == OperationState.SUCCEEDED
+    with env["acc_engine"].connect() as db:
+        row = db.execute(
+            text("""SELECT restored_units, restored_units_at, overage_since, max_units,
+            policy_revision,maintenance_operation_id FROM usage_state JOIN access_meta USING(id)""")
+        ).one()
+        assert row.restored_units == 2
+        assert row.restored_units_at == env["clock"].now
+        assert row.overage_since == (1 if prior == "continuous" else row.restored_units_at)
+        assert (row.max_units, row.policy_revision, row.maintenance_operation_id) == (1, 2, None)

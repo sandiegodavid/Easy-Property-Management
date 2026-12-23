@@ -7,7 +7,7 @@ from app.modules.hosted_admin.application.ui_contracts import UnitObservation, U
 REFRESH_MS = 60_000
 STALE_MS = 3 * REFRESH_MS
 
-UNIT_COLUMNS = """obs.active_units,obs.resource_generation,obs.unit_measured_at,
+UNIT_COLUMNS = """obs.active_units,obs.unit_overage_since,obs.resource_generation,obs.unit_measured_at,
 obs.applied_policy_revision,obs.unit_state,ws.effective_policy_revision,
 ws.effective_plan_code,ws.effective_lifecycle,ws.effective_max_units, """
 
@@ -24,6 +24,12 @@ def observation(row, now):
     return UnitObservation(
         expires_in_ms=row["unit_measured_at"] + STALE_MS - now if state == "known" else None,
         state=state,
+        review_required=state == "known"
+        and row["unit_overage_since"] is not None
+        and now >= row["unit_overage_since"] + 30 * 86_400_000
+        and row["effective_lifecycle"] in ("active", "trial", "grace")
+        and row["effective_max_units"] is not None
+        and row["active_units"] > row["effective_max_units"],
         active_units=row["active_units"],
         resource_generation=row["resource_generation"],
         measured_at=row["unit_measured_at"],
@@ -124,6 +130,7 @@ def _unit_values(old, epoch, reading, report):
     if report is None and not same:
         return dict.fromkeys(
             (
+                "unit_overage_since",
                 "unit_state",
                 "unit_binding_id",
                 "resource_generation",
@@ -155,6 +162,7 @@ def _unit_values(old, epoch, reading, report):
     ):
         count, measured, state = old["active_units"], old["unit_measured_at"], "stale"
     return dict(
+        unit_overage_since=report.overage_since,
         unit_binding_id=report.binding_id,
         resource_generation=report.resource_generation,
         applied_policy_revision=report.policy_revision,

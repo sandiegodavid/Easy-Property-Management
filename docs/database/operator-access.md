@@ -165,6 +165,9 @@ or missing measurement cannot be treated as an empty workspace.
 | Column | Type | Nullable | Default | Description / column rules |
 | --- | --- | --- | --- | --- |
 | `id` | `INTEGER` | No | — | Singleton row key. PK CHECK=1. |
+| `restored_units` | `COUNT` | Yes | — | Active units measured after the restore switch. |
+| `restored_units_at` | `TIME` | Yes | — | Measurement time. Both restore fields must be present or both absent. |
+| `overage_since` | `TIME` | Yes | — | Start of excess usage. Requires a restore measurement and cannot exceed its time (`ck_restored_units`). Used only while live usage exceeds the applied limit. |
 | `business_revision` | `REF` | No | — | Captured/observed business source revision. |
 | `committed_db_bytes` | `BYTES` | No | — | Committed non-freelist business database bytes, including indexes. |
 | `retained_file_bytes` | `BYTES` | No | — | Retained managed blob bytes counted once per content identity. |

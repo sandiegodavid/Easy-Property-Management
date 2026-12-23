@@ -1,5 +1,7 @@
 # Database schema overview
 
+SUB-003 Slice 3 extends the initial [Access](operator-access.md#usage_state--h04) usage row with a restore count, measurement time and overage start. [Admin](admin-operations.md) stores the reported start in `operator_source_observations`. Both are operational stores independent of the restored Operator database.
+
 <a id="store-ownership-conventions-and-relationships"></a>
 <a id="schema-master-and-navigation"></a>
 

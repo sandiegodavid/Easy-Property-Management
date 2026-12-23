@@ -49,11 +49,16 @@ class UnitReport(Contract):
     policy_receipt: CanonicalId
     active_units: Count | None
     measured_at: EpochMillis | None
+    overage_since: EpochMillis | None = None
 
     @model_validator(mode="after")
     def paired_count(self):
         if (self.active_units is None) != (self.measured_at is None):
             raise ValueError("A count requires its measurement time.")
+        if self.overage_since is not None and (
+            self.measured_at is None or self.overage_since > self.measured_at
+        ):
+            raise ValueError("Overage requires a current measurement.")
         return self
 
 

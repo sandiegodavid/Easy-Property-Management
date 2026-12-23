@@ -553,6 +553,7 @@ def _operations():
         f("unit_reported_at", "TIME", nullable=True),
         f("unit_source_revision", "REV", nullable=True),
         f("unit_state", "CODE", nullable=True),
+        f("unit_overage_since", "TIME", nullable=True),
         sa.CheckConstraint(
             "(unit_state IS NULL AND unit_binding_id IS NULL AND resource_generation IS NULL AND "
             "applied_policy_revision IS NULL AND active_units IS NULL AND unit_measured_at IS NULL "

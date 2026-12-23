@@ -5,6 +5,7 @@ import { HostedMaintenanceBanner, HostedSettings } from "../src/app/hosted-setti
 import { mutation, MutationFailure } from "../src/shared/mutations";
 
 const params = new URLSearchParams(window.location.search);
+if (params.has("home")) history.replaceState(null, "", "/home");
 if (params.get("mode") === "hosted") {
   const meta = document.createElement("meta");
   meta.name = "epm-deployment";
@@ -59,9 +60,9 @@ function StorageLimitForm() {
 
 createRoot(document.getElementById("root")!).render(
   <main>
-    <HostedMaintenanceBanner />
     <h1>Settings</h1>
     <BrowserRouter>
+      <HostedMaintenanceBanner />
       <HostedSettings />
     </BrowserRouter>
     <StorageLimitForm />

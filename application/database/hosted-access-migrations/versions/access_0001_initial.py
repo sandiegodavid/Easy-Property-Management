@@ -199,6 +199,15 @@ def _usage():
     op.create_table(
         "usage_state",
         f("id", "POSITIVE", primary=True),
+        f("restored_units", "COUNT", nullable=True),
+        f("restored_units_at", "TIME", nullable=True),
+        f("overage_since", "TIME", nullable=True),
+        sa.CheckConstraint(
+            "(restored_units IS NULL) = (restored_units_at IS NULL) "
+            "AND (overage_since IS NULL OR (restored_units_at IS NOT NULL "
+            "AND overage_since <= restored_units_at))",
+            name="ck_restored_units",
+        ),
         f("business_revision", "REF"),
         f("committed_db_bytes", "COUNT"),
         f("retained_file_bytes", "COUNT"),

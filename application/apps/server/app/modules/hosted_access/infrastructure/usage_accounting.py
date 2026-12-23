@@ -242,9 +242,15 @@ class UsageAccountingStore:
                 measured_at = self.clock()
         except SQLAlchemyError, OSError, ProviderUnavailable:
             return terms
+        since = None
+        if terms.max_units is not None and units > terms.max_units:
+            with self.access_engine.connect() as db:
+                since = db.scalar(text("SELECT overage_since FROM usage_state WHERE id=1"))
         return SubscriptionUsage(
+            overage_since=since,
             **terms.model_dump(
-                exclude_computed_fields=True, exclude={"active_units", "measured_at"}
+                exclude_computed_fields=True,
+                exclude={"active_units", "measured_at", "overage_since"},
             ),
             active_units=units,
             measured_at=measured_at,

@@ -178,7 +178,11 @@ def _init_business_db(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     try:
-        conn.execute("CREATE TABLE properties (id TEXT PRIMARY KEY, name TEXT NOT NULL)")
+        conn.execute(
+            "CREATE TABLE properties (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT GENERATED ALWAYS AS ('active'))"
+        )
+        conn.execute("CREATE TABLE spaces (id TEXT PRIMARY KEY, property_id TEXT, status TEXT)")
+        conn.execute("INSERT INTO spaces VALUES ('s1','p1','active')")
         conn.execute(
             "CREATE TABLE file_records ("
             "id TEXT PRIMARY KEY, content_sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL)"
@@ -286,6 +290,10 @@ def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None, workspac
         from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
 
         record_initial_binding(conn)
+        conn.execute(
+            text("""INSERT INTO usage_state (id, business_revision, committed_db_bytes, retained_file_bytes, observed_at, measurement_version, revision)
+            VALUES (1,'initial',0,0,1,'logical-v1',1)""")
+        )
 
     store = LocalDirectoryObjectStore(tmp_path / "r2")
     kms = LocalAesKmsProvider({KMS_KEY: hashlib.sha256(b"kek-h053").digest()})

@@ -588,7 +588,8 @@ export class RecoveryController {
       if (
         error instanceof MutationFailure &&
         !error.outcomeUnknown &&
-        [400, 404, 409, 412, 413, 422].includes(error.status) &&
+        (error.problem.confirmedCapacityRejection ||
+          [400, 404, 409, 412, 413, 422].includes(error.status)) &&
         this.snapshot.record?.status === "outcome_unknown"
       ) {
         try {

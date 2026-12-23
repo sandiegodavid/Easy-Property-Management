@@ -41,6 +41,7 @@ export interface OperatorSummary {
   effective_lifecycle: string | null;
   effective_max_units: number | null;
   units: {
+    review_required?: boolean;
     expires_in_ms: number | null;
     state: "known" | "stale" | "unavailable";
     active_units: number | null;

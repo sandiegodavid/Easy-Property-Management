@@ -26,6 +26,11 @@ export interface components {
             /** Measured At */
             measured_at: number | null;
             /**
+             * Overage Since
+             * @default null
+             */
+            overage_since: number | null;
+            /**
              * Measurement State
              * @enum {string}
              */

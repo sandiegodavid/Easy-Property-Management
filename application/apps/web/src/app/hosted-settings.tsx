@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import type { components } from "@epm/contracts/hosted-usage";
 import { useCallback, useEffect, useState } from "react";
 import { HostedRecovery } from "./hosted-recovery";
@@ -45,6 +45,7 @@ type MaintenanceData = {
 
 type HostedSettingsPayload = {
   surface: string;
+  scope?: { workspace_id: string };
   delivery_owner?: string;
   subscription: components["schemas"]["SubscriptionUsage"] | null;
   usage: {
@@ -92,7 +93,50 @@ function isMaintenanceInProgressRevision(sourceRevision: string | null | undefin
   );
 }
 
+function overageStage(plan: NonNullable<HostedSettingsPayload["subscription"]>) {
+  const days =
+    plan.overage_since && plan.measured_at ? (plan.measured_at - plan.overage_since) / 86400000 : 0;
+  return days >= 30 ? "Admin review required" : days >= 7 ? "Reminder" : "Over plan limit";
+}
+
+function OverLimitNotice({ payload }: { payload: HostedSettingsPayload }) {
+  const plan = payload.subscription;
+  const [dismissed, setDismissed] = useState("");
+  if (
+    !plan?.overage ||
+    plan.measurement_state !== "known" ||
+    ["expired", "cancelled"].includes(plan.lifecycle)
+  )
+    return null;
+  const label = overageStage(plan);
+  const key = [
+    "unit-notice",
+    payload.scope?.workspace_id,
+    plan.policy_revision,
+    plan.overage_since,
+    label,
+  ].join(":");
+  if (dismissed === key || sessionStorage.getItem(key)) return null;
+  return (
+    <aside role="status" className="hosted-maintenance-banner">
+      <strong>{label}</strong> · {plan.overage} over the unit limit. You can keep working with
+      existing rentals. <Link to="/properties?units=all">Manage units</Link>{" "}
+      <button
+        type="button"
+        onClick={() => {
+          setDismissed(key);
+          sessionStorage.setItem(key, "1");
+        }}
+      >
+        Dismiss
+      </button>
+    </aside>
+  );
+}
+
 export function HostedMaintenanceBanner() {
+  const { pathname } = useLocation();
+  const [settings, setSettings] = useState<HostedSettingsPayload>();
   const hosted = managedHostedMode();
   const [notice, setNotice] = useState<{
     inProgress: boolean;
@@ -111,6 +155,7 @@ export function HostedMaintenanceBanner() {
       fetchHostedSettings(controller.signal, "low")
         .then((payload) => {
           if (!active) return;
+          setSettings(payload);
           if (payload.maintenance.state === "ready" && payload.maintenance.data?.message) {
             const start = formatWindowBoundary(payload.maintenance.data.starts_at);
             const end = formatWindowBoundary(payload.maintenance.data.ends_at);
@@ -142,7 +187,9 @@ export function HostedMaintenanceBanner() {
     };
   }, [hosted]);
 
-  if (!hosted || !notice) return null;
+  if (!hosted) return null;
+  if (!notice)
+    return pathname === "/home" && settings ? <OverLimitNotice payload={settings} /> : null;
 
   return (
     <div
@@ -223,6 +270,12 @@ function PlanUnits({ plan }: { plan: NonNullable<HostedSettingsPayload["subscrip
                 : `${free} ${free === 1 ? "unit" : "units"} available`}
             </p>
           )
+        )}
+        {!!overage && !["expired", "cancelled"].includes(plan.lifecycle) && (
+          <p>
+            {overageStage(plan)}. Keep working with existing rentals. Resolve the excess before
+            adding units.
+          </p>
         )}
         {known && measured !== null && (
           <small className="ui-muted">

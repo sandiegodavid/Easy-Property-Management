@@ -722,6 +722,7 @@ def _unit_report(inputs, binding, policy, receipt):
         policy_receipt=receipt,
         active_units=terms.active_units,
         measured_at=terms.measured_at,
+        overage_since=terms.overage_since,
     )
 
 

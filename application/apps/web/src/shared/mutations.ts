@@ -3,6 +3,7 @@ export type ApiProblem = {
   message: string;
   fieldErrors: Record<string, string[]>;
   retryable: boolean;
+  confirmedCapacityRejection?: boolean;
   currentRevision?: string;
   correlationId?: string;
 };
@@ -41,6 +42,12 @@ export function normalizeApiError(status: number, value: unknown): ApiProblem {
           ? detail
           : "The request could not be completed. Review your input and try again.",
     fieldErrors,
+    ...(data.outcome === "rejected" &&
+    ((status === 403 && data.code === "subscription_restricted") ||
+      (status === 503 && data.code === "hosted_entitlement_unavailable") ||
+      (status === 409 && data.code === "unit_limit_exceeded"))
+      ? { confirmedCapacityRejection: true }
+      : {}),
     retryable: status === 503 && data.code !== "module_degraded",
     ...(typeof data.currentRevision === "string" || typeof data.currentRevision === "number"
       ? { currentRevision: String(data.currentRevision) }
@@ -86,9 +93,10 @@ export async function mutation<T>(
     if (!result.response.ok || result.data === undefined) {
       const problem = normalizeApiError(result.response.status, result.error);
       const outcomeUnknown =
-        !isStorageQuotaRejection(result.response.status, problem.code) &&
-        !isPrecommitRejection(result.response.status, problem.code, result.error) &&
-        (result.response.status >= 500 || result.response.ok);
+        (problem.code === "unit_limit_exceeded" && !problem.confirmedCapacityRejection) ||
+        (!isStorageQuotaRejection(result.response.status, problem.code) &&
+          !isPrecommitRejection(result.response.status, problem.code, result.error) &&
+          (result.response.status >= 500 || result.response.ok));
       throw new MutationFailure(problem, outcomeUnknown, result.response.status);
     }
     return result.data;

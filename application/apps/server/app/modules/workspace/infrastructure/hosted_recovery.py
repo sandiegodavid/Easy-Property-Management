@@ -2227,6 +2227,18 @@ class HostedWorkspaceRecoveryService:
 
     def _run_source_fence(self, *, kind: Literal["maintenance_fence", "drain"], op_id: str) -> None:
         if self.source_lifecycle is None:
+            if kind == "maintenance_fence":
+                with immediate_transaction(self.access_engine) as db:
+                    if (
+                        db.execute(
+                            text(
+                                "UPDATE access_meta SET maintenance_operation_id=:op WHERE id=1 AND maintenance_operation_id IS NULL"
+                            ),
+                            {"op": op_id},
+                        ).rowcount
+                        != 1
+                    ):
+                        raise RestoreDeniedError("Another operation holds the maintenance fence.")
             return
         with self.access_engine.connect() as conn:
             meta = (
@@ -2928,6 +2940,15 @@ class HostedWorkspaceRecoveryService:
 
     def _verify_switched_binding(self, context: _SwitchedWorkspace):
 
+        from app.modules.hosted_access.infrastructure.restored_units import measure_restored_units
+
+        measure_restored_units(
+            self.access_engine,
+            _business_db_path(self.workspace_root / context.target_ref),
+            context.op_id,
+            self.clock(),
+            _business_db_path(self.workspace_root / context.prior_ref),
+        )
         new_epoch = self._run_verify_restore_binding(point_id=context.point_id, op_id=context.op_id)
         with immediate_transaction(self.recovery_engine) as conn:
             conn.execute(

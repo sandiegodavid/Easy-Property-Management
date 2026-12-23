@@ -178,6 +178,9 @@ function UnitUsage({
     );
   return (
     <>
+      {units.review_required && !unverified && units.state === "known" && (
+        <strong>Admin review required · Over limit for 30 days</strong>
+      )}
       <strong>
         {units.active_units}
         {plan && (limit === null ? " · Unlimited" : ` of ${limit}`)}

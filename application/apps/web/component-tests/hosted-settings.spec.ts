@@ -314,3 +314,43 @@ for (const [status, code, outcome, expected] of [
     await expect(field).toHaveValue("Maple");
   });
 }
+
+test("overage reminders return at seven and thirty days without blocking existing work", async ({
+  page,
+}) => {
+  let days = 0;
+  await page.route("**/api/hosted/settings", (route) =>
+    route.fulfill({
+      json: {
+        ...READY_SETTINGS,
+        subscription: {
+          ...READY_SETTINGS.subscription,
+          plan: "starter",
+          max_units: 10,
+          active_units: 11,
+          available_units: 0,
+          overage: 1,
+          overage_since: 1700000000000,
+          measured_at: 1700000000000 + days * 86400000,
+        },
+      },
+    }),
+  );
+  const home = fixture + "?mode=hosted&home=1";
+  await page.goto(home);
+  const banner = page.locator("aside.hosted-maintenance-banner");
+  await expect(banner).toContainText("Over plan limit");
+  await banner.getByRole("button", { name: "Dismiss" }).click();
+  await expect(banner).toHaveCount(0);
+  await expect(page.getByText("1 over the limit")).toBeVisible();
+  days = 6;
+  await page.goto(home);
+  await expect(page.getByText("1 over the limit")).toBeVisible();
+  await expect(banner).toHaveCount(0);
+  days = 7;
+  await page.goto(home);
+  await expect(banner).toContainText("Reminder");
+  days = 30;
+  await page.goto(home);
+  await expect(banner).toContainText("Admin review required");
+});

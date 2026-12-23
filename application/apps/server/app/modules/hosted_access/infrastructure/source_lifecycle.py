@@ -579,6 +579,8 @@ class SourceLifecycle:
         values = context.mutation | {"revision": revision}
         assignments = ", ".join(f"{key}=:{key}" for key in values)
         connection.execute(text(f"UPDATE main.access_meta SET {assignments} WHERE id=1"), values)
+        if context.ref.kind == "apply_policy":
+            connection.execute(text("UPDATE usage_state SET overage_since=NULL WHERE id=1"))
         applied_policy = (
             AppliedPolicySnapshot(
                 policy_id=context.mutation["effective_policy_id"],

@@ -486,3 +486,22 @@ def test_later_page_expires_units_at_server_time(context):
     assert later.directory.data.items[0].units.state == "stale"
     assert later.unit_totals.expires_in_ms is None
     c.source.assert_not_called()
+
+
+def test_review_requires_thirty_days_of_current_excess(context):
+    from app.modules.hosted_admin.infrastructure.unit_observations import observation
+
+    c = context
+    report = reading(c, 12)
+    start = c.clock() - 30 * 86400000
+    report.units = report.units.model_copy(update={"overage_since": start})
+    assert save(c, report) == "known"
+    with c.engine.connect() as db:
+        row = dict(db.execute(text("SELECT * FROM operator_source_observations")).mappings().one())
+    assert row["unit_overage_since"] == start
+    row.update(effective_max_units=10, effective_policy_revision=1, effective_lifecycle="active")
+    assert not observation(row, c.clock() - 1).review_required
+    assert observation(row, c.clock()).review_required
+    assert not observation(row, c.clock() + STALE_MS).review_required
+    row["effective_lifecycle"] = "expired"
+    assert not observation(row, c.clock()).review_required
