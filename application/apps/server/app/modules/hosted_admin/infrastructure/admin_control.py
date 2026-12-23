@@ -1503,7 +1503,7 @@ class AdminControlService:
                 LEFT JOIN operator_source_observations obs ON obs.operator_id=o.operator_id AND obs.access_epoch=o.access_epoch
                 LEFT JOIN workspace_subscriptions ws ON ws.operator_id=o.operator_id WHERE {where_sql}""",
                 params,
-                as_of,
+                now,
             )
             rows = (
                 connection.execute(
@@ -1557,7 +1557,7 @@ class AdminControlService:
         has_more = len(rows) > query.limit
         page_rows = rows[: query.limit]
         summaries = tuple(
-            self._summary_from_row(row, deployment_id=meta["deployment_id"], now=as_of)
+            self._summary_from_row(row, deployment_id=meta["deployment_id"], now=now)
             for row in page_rows
         )
         freshness = Freshness(

@@ -22,6 +22,7 @@ def observation(row, now):
     ):
         state = "stale"
     return UnitObservation(
+        expires_in_ms=row["unit_measured_at"] + STALE_MS - now if state == "known" else None,
         state=state,
         active_units=row["active_units"],
         resource_generation=row["resource_generation"],
@@ -33,15 +34,17 @@ def observation(row, now):
 def totals(db, selection, params, now):
     row = db.execute(
         text(f"""WITH matches AS (
-      SELECT obs.active_units,obs.unit_state='known' AND obs.unit_measured_at>:cutoff
+      SELECT obs.active_units,obs.unit_measured_at,obs.unit_state='known' AND obs.unit_measured_at>:cutoff
       AND obs.applied_policy_revision=ws.effective_policy_revision AS fresh
       {selection})
       SELECT count(*) AS total,count(*) FILTER (WHERE fresh) AS known,
       count(*)-count(active_units) AS unavailable,
+      min(unit_measured_at) FILTER (WHERE fresh) AS earliest,
       sum(active_units) FILTER (WHERE fresh) AS units FROM matches"""),
         params | dict(cutoff=now - STALE_MS),
     ).one()
     return row.total, UnitTotals(
+        expires_in_ms=row.earliest + STALE_MS - now if row.earliest is not None else None,
         known=row.known,
         unavailable=row.unavailable,
         stale=row.total - row.known - row.unavailable,

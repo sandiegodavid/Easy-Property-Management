@@ -451,3 +451,38 @@ def test_partial_success_overtakes_manual_failure(context, cached):
                 "SELECT effective_enabled, usage_bytes, observed_at FROM operator_source_observations"
             )
         ).one() == (1, 42, c.clock())
+
+
+def test_later_page_expires_units_at_server_time(context):
+    from app.modules.hosted_admin.application.ui_contracts import AdminFilters
+    from app.platform.hosted_contracts.reads import ContinuationCursor, CursorContext
+
+    c = context
+    save(c, reading(c, 3))
+    first = page(c)
+    assert first.unit_totals.expires_in_ms == STALE_MS
+    assert first.directory.data.items[0].units.expires_in_ms == STALE_MS
+    cursor = ContinuationCursor(
+        context=CursorContext(
+            deployment_id=c.actor.deployment_id,
+            scope=DeploymentScope(),
+            endpoint="admin_operators",
+            filter_hash=semantic_hash(AdminFilters()),
+            as_of=c.clock(),
+            source_revision=first.directory.data.freshness.source_revision,
+            ordering_version=2,
+        ),
+        position=("1", str(uuid4()), "0"),
+        limit=1,
+    )
+    c.clock.return_value += STALE_MS
+    later = c.service.list_operators(
+        c.actor,
+        ObservationQuery(
+            deployment_id=c.actor.deployment_id, scope=DeploymentScope(), limit=1, cursor=cursor
+        ),
+    )
+    assert later.unit_totals.stale == 1 and later.unit_totals.active_units is None
+    assert later.directory.data.items[0].units.state == "stale"
+    assert later.unit_totals.expires_in_ms is None
+    c.source.assert_not_called()

@@ -377,6 +377,8 @@ class UnitProperty(ContractModel):
 
 
 class UnitBreakdown(ContractModel):
+    revision: str
+    restarted: bool
     active: int
     excluded: int
     properties: list[UnitProperty]
@@ -587,9 +589,12 @@ def _register_properties(router, service, require_ready):
         response_model=UnitBreakdown,
         operation_id="getUnitBreakdown",
     )
-    def get_unit_breakdown(offset: int = Query(0, ge=0, le=2147483647)):
+    def get_unit_breakdown(
+        offset: int = Query(0, ge=0, le=2147483647),
+        revision: str | None = Query(None, pattern="^[a-f0-9]{64}$"),
+    ):
         require_ready()
-        return _invoke(lambda: service.unit_breakdown(offset))
+        return _invoke(lambda: service.unit_breakdown(offset, revision))
 
     @router.get(
         "/api/portfolio/status-summary",

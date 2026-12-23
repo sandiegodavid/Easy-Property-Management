@@ -33,6 +33,7 @@ class Access(Contract):
 
 
 class UnitObservation(Contract):
+    expires_in_ms: Count | None = None
     state: Literal["known", "stale", "unavailable"] = "unavailable"
     active_units: Count | None = None
     measured_at: Count | None = None
@@ -41,6 +42,7 @@ class UnitObservation(Contract):
 
 
 class UnitTotals(Contract):
+    expires_in_ms: Count | None = None
     known: Count
     stale: Count
     unavailable: Count

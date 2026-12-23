@@ -365,7 +365,8 @@ def test_subscription_count_matches_unfiltered_summary_and_uses_one_join(databas
 
     engine, _ = database
     with engine.begin() as db:
-        assert unit_breakdown(db, 0) == dict(active=0, excluded=0, properties=[], nextOffset=None)
+        empty = unit_breakdown(db, 0)
+        assert empty["properties"] == [] and empty["active"] == empty["excluded"] == 0
         assert active_unit_count(db) == 0
         db.execute(
             PropertyModel.__table__.insert(),
@@ -397,7 +398,7 @@ def test_subscription_count_matches_unfiltered_summary_and_uses_one_join(databas
             event.remove(engine, "before_cursor_execute", hook)
         assert len(reads) == 4
         assert (page["active"], page["excluded"], page["nextOffset"]) == (105, 2, 25)
-        pages = [page] + [unit_breakdown(db, n) for n in (25, 50, 75, 100)]
+        pages = [page] + [unit_breakdown(db, n, page["revision"]) for n in (25, 50, 75, 100)]
         properties = {item["id"]: item for part in pages for item in part["properties"]}
         assert len(properties) == 104 and pages[-1]["nextOffset"] is None
         assert properties[identity(4)]["archived"]
@@ -416,3 +417,15 @@ def test_subscription_count_matches_unfiltered_summary_and_uses_one_join(databas
             update(PropertyModel).where(PropertyModel.id == identity(3)).values(status="archived")
         )
         assert active_unit_count(db) == 102
+        first = unit_breakdown(db, 0)
+        moved = pages[-1]["properties"][-1]["id"]
+        db.execute(
+            update(PropertyModel).where(PropertyModel.id == moved).values(display_name="! First")
+        )
+        renamed = unit_breakdown(db, 25, first["revision"])
+        assert renamed["restarted"] and renamed["properties"][0]["id"] == moved
+        db.execute(
+            PropertyModel.__table__.insert(), property_row(200) | dict(display_name="! Added")
+        )
+        added = unit_breakdown(db, 25, renamed["revision"])
+        assert added["restarted"] and added["properties"][0]["id"] == identity(200)

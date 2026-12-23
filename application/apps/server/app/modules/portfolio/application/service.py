@@ -1378,8 +1378,10 @@ class PortfolioService:
         as_of = self._instant()
         return space_status_snapshot(space, property, periods, availability, as_of)
 
-    def unit_breakdown(self, offset: int) -> dict[str, object]:
-        return self.unit_of_work.read(lambda transaction: transaction.unit_breakdown(offset))
+    def unit_breakdown(self, offset: int, revision: str | None) -> dict[str, object]:
+        return self.unit_of_work.read(
+            lambda transaction: transaction.unit_breakdown(offset, revision)
+        )
 
     def portfolio_status_summary(self, property_id: str | None = None) -> dict[str, object]:
         as_of = self._instant()

@@ -658,8 +658,8 @@ class _SQLitePortfolioTransaction:
     def property_time_zones(self) -> set[str]:
         return set(self.connection.execute(select(PropertyModel.time_zone).distinct()).scalars())
 
-    def unit_breakdown(self, offset):
-        return unit_breakdown(self.connection, offset)
+    def unit_breakdown(self, offset, revision):
+        return unit_breakdown(self.connection, offset, revision)
 
     def status_summary(self, as_of, property_id=None):
         return portfolio_status_counts(self.connection, as_of, property_id)

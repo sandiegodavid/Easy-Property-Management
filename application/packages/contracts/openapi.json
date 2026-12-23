@@ -53477,9 +53477,19 @@
             },
             "title": "Properties",
             "type": "array"
+          },
+          "restarted": {
+            "title": "Restarted",
+            "type": "boolean"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
           }
         },
         "required": [
+          "revision",
+          "restarted",
           "active",
           "excluded",
           "properties",
@@ -81634,6 +81644,23 @@
               "minimum": 0,
               "title": "Offset",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Revision"
             }
           }
         ],

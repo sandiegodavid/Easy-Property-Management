@@ -41,6 +41,7 @@ export interface OperatorSummary {
   effective_lifecycle: string | null;
   effective_max_units: number | null;
   units: {
+    expires_in_ms: number | null;
     state: "known" | "stale" | "unavailable";
     active_units: number | null;
     measured_at: number | null;
@@ -126,6 +127,7 @@ export interface IntegrityRemediationResponse {
 
 export interface AdminListResponse {
   unit_totals: {
+    expires_in_ms: number | null;
     active_units: number | null;
     known: number;
     stale: number;

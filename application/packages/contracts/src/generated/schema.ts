@@ -24327,6 +24327,10 @@ export interface components {
             nextOffset: number | null;
             /** Properties */
             properties: components["schemas"]["UnitProperty"][];
+            /** Restarted */
+            restarted: boolean;
+            /** Revision */
+            revision: string;
         };
         /** UnitProperty */
         UnitProperty: {
@@ -39670,6 +39674,7 @@ export interface operations {
         parameters: {
             query?: {
                 offset?: number;
+                revision?: string | null;
             };
             header?: never;
             path?: never;
