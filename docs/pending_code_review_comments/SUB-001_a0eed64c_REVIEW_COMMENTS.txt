@@ -1,0 +1,53 @@
+SUB-001 Slice 2 | a0eed64c | 2026-12-22
+Scope: docs/active/SUB-001_DESIGN.md:15-17 and regressions in affected paths.
+Server paths below are relative to application/apps/server/app/.
+
+Spec
+
+1. P1 | Hosted Access accepts an assignment for the wrong binding and generation
+modules/hosted_admin/infrastructure/policy_dispatch.py:249-275
+modules/hosted_access/infrastructure/source_lifecycle.py:433-446
+Reproduced with the Slice 2 fixture. An unrelated binding UUID and generation 99 against generation 1 still confirmed Starter and Growth. Those values only enter an admission hash that the source never verifies. The source compares its current binding with its own metadata. Include the requested binding and generation in the typed command and verify both against the locked access row before mutation. Test each mismatch independently with current epoch and revision. Neither should advance policy or produce a success receipt.
+
+2. P1 | Policy writes can bypass the workspace guard
+modules/hosted_access/infrastructure/source_lifecycle.py:104-109,208-220
+require_policy_guard defaults to false. A normal lifecycle without a guard enters nullcontext and can commit apply_policy concurrently with a capacity write. Require a guard for every policy mutation and supply the same per-workspace lock path to hosted writers. Exercise an unconfigured lifecycle without the opt-in flag and verify no mutation. Run an actual policy change against a competing process holding the lock.
+
+3. P1 | Provisioning leaves Admin showing an unconfirmed assignment indefinitely
+modules/hosted_admin/infrastructure/admin_control.py:959-975,1767-1788
+modules/hosted_admin/infrastructure/provision_ready.py:101-108
+modules/hosted_admin/infrastructure/provisioning_admission.py:405-413
+modules/hosted_admin/tests/test_sub_001_slice2.py:203-215
+The provision path inserts a pending subscription. Both completion paths advance to ready_for_claim without recording the initialization receipt or effective snapshot. The test pre-seeds confirmed state, masking the issue. Persist the verified initialize_disabled result against the current assignment before enabling access. Drive automatic and manual provisioning through Admin detail and verify confirmed Pilot revision 1, including a lost acknowledgment retry.
+
+4. P1 | Durable dispatch has no runtime consumer
+modules/hosted_admin/infrastructure/policy_dispatch.py:348-365,635-648,680-695
+Only tests instantiate AdminPolicyDispatcher or its transport. A persisted pending or uncertain operation has no running worker to deliver or recover it after restart. Wire the dispatcher into the trusted Admin execution path, scan unfinished operations on restart and resolve uncertain deliveries by original receipt before retry. Test by restarting the actual worker after enqueue and again after source commit. Keep finite production plans disabled.
+
+5. P1 | Concurrent retries can undo terminal delivery status
+modules/hosted_admin/infrastructure/policy_dispatch.py:639-669,696-713,840-855,872-887
+Two workers can load the same pending operation. One confirms it while the other times out. The late operation UPDATE affects zero rows but the subscription still becomes checking. A stale worker can also unconditionally change a succeeded operation to running and mark a newer assignment checking. Claim work conditionally inside the transaction. Require matching operation ownership and a successful state transition before updating the subscription or appending an event. Test success followed by a delayed timeout and a stale worker after a newer assignment.
+
+6. P2 | Terminal replay returns another operation's receipt or reopens rejection
+modules/hosted_admin/infrastructure/policy_dispatch.py:594-620,640-647,685-712
+Reproduced by confirming A at revision 2 and B at revision 3. Reconciling A returned A's operation ID with B's receipt and revision 3. Also, reconciling a failed operation with no receipt changes rejected to pending while the operation remains failed. Read terminal results from the operation's effect_reference, result_json and error_code and short-circuit both terminal states. Verify historical replay leaves current subscription state unchanged.
+
+7. P2 | A source maintenance fence permanently rejects a retryable change
+modules/hosted_access/infrastructure/source_lifecycle.py:440-446
+modules/hosted_admin/infrastructure/policy_dispatch.py:648-675
+If maintenance starts after the Admin precheck or only the source is fenced, ProviderDenied becomes a terminal policy_apply_rejected. Return a distinct deferred outcome for maintenance and preserve the operation for retry. Test fencing between the precheck and source write, then clearing the fence and delivering once.
+
+8. P1 | Admin can confirm an unrelated source outcome
+modules/hosted_admin/infrastructure/policy_dispatch.py:723-762,773-803
+_commit_confirmed accepts any populated applied_policy, marks the operation succeeded before comparing the result, then writes even a mismatched snapshot. A delayed receipt for the previous policy can leave the requested change pending with no retryable operation. Verify the outcome reference against the persisted command and compare the complete applied snapshot with that command before any success write. Keep mismatches unresolved for reconciliation. Test a prior receipt and a receipt with the right policy ID but incorrect max_units.
+
+Standards
+
+9. P2 | Hosted policy resolution is disconnected from application composition
+bootstrap/api.py:966-980
+modules/hosted_access/application/standalone_policy.py:104-143
+Both hosted compositions assign None to entitlement_policy. The SQL resolver has no runtime caller and resides in the application layer despite docs/ARCHITECTURE.md:53-58 assigning database adapters to infrastructure. Move the query into a Hosted Access adapter and inject a live reader through the application contract. Verify both hosted paths see updated assignments without restart and report unavailable for missing or invalid data. Preserve explicit standalone unlimited behavior.
+
+Validation
+51 passed across test_sub_001_slice1.py, test_sub_001_slice2.py, test_admin_control.py, test_admin_lite_http.py and test_provision_worker.py.
+Additional temporary-store probes reproduced #1 and #6. Other findings are from code inspection. No live deployment or browser run.
