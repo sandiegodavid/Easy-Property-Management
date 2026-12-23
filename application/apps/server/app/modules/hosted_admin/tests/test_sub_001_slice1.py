@@ -737,6 +737,18 @@ def test_local_docker_operator_bootstrap_matches_admin_and_local_claim(tmp_path,
 
     monkeypatch.setattr(admin_server, "APPLICATION_DIR", APPLICATION)
     monkeypatch.setattr(operator_server, "APPLICATION_DIR", APPLICATION)
+    # Deliberately different startup clocks across Admin and Operator.
+    monkeypatch.setattr(admin_server, "now_ms", lambda: NOW + 10_000)
+    monkeypatch.setattr(operator_server, "now_ms", lambda: NOW + 250_000)
+
+    ws_root = tmp_path.resolve() / "local-ws"
+    ws_root.mkdir()
+    ws_service = WorkspaceService(
+        LocalConfig(config_path=tmp_path.resolve() / "local-ws.json", workspace_path=ws_root),
+        application_directory=APPLICATION,
+    )
+    ws_service.initialize(in_place=True, assigned_id=UUID(operator_server.WORKSPACE_ID))
+    _flush_standalone_snapshot(ws_service.paths.database)
 
     admin_db = tmp_path.resolve() / "admin-priv" / "admin.sqlite"
     setup = admin_server._build_identity_setup()
@@ -745,7 +757,8 @@ def test_local_docker_operator_bootstrap_matches_admin_and_local_claim(tmp_path,
         admin_server._seed_admin_database(admin_db, setup)
 
     access_db = tmp_path.resolve() / "op-priv" / "hosted-access.sqlite"
-    operator_server._ensure_access_database(access_db)
+    for _ in range(2):
+        operator_server._ensure_access_database(access_db)
 
     admin_eng = create_sqlite_engine(admin_db)
     access_eng = create_sqlite_engine(access_db)
@@ -777,6 +790,21 @@ def test_local_docker_operator_bootstrap_matches_admin_and_local_claim(tmp_path,
     finally:
         admin_eng.dispose()
         access_eng.dispose()
+
+    # Cross-store assignment check passes despite different Admin/Operator startup clocks.
+    _flush_standalone_snapshot(admin_db)
+    _flush_standalone_snapshot(access_db)
+    cross_checks = {
+        check.name: check
+        for check in audit_hosted_assignment(
+            ws_root,
+            access_db=access_db,
+            admin_db=admin_db,
+            application_directory=APPLICATION,
+        )
+    }
+    assert cross_checks["hosted_access_store"].status == "passed", cross_checks
+    assert cross_checks["hosted_admin_store"].status == "passed", cross_checks
 
 
 def test_h05_sizing_actor_setup_recovery_service_seeds_valid_pilot_access_meta(tmp_path):

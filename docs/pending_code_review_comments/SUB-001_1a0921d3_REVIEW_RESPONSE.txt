@@ -69,3 +69,16 @@ Re-review Follow-up (2026-12-22, addressing a4413548 re-review findings 3, 1a, 2
 Validation Results (2026-12-22)
 - pytest apps/server/app/modules/host_agent/tests/test_assignment_workspace.py apps/server/app/modules/hosted_admin/tests/test_sub_001_slice1.py: all passed.
 - ruff format --check, ruff check, and scripts/check_module_complexity.py (Module findings {}): all passed.
+
+---
+Re-review Follow-up 2 (2026-12-22, addressing 8cd872a0 re-review finding 1a)
+
+1a. still open | P2 | Fresh local Docker stores disagree on the confirmed Pilot start time
+- Added shared deterministic constant LOCAL_PILOT_EFFECTIVE_AT = 1_760_000_000_000 in application/deploy/hosted-mvp/local-test/common.py:24.
+- Updated application/deploy/hosted-mvp/local-test/admin_server.py:84,319-342 to seed workspace_subscriptions.desired_effective_at and effective_starts_at with LOCAL_PILOT_EFFECTIVE_AT while keeping created_at, updated_at, and effective_confirmed_at at actual now_ms().
+- Updated application/deploy/hosted-mvp/local-test/operator_server.py:76,193-210 to seed access_meta.subscription_effective_at with LOCAL_PILOT_EFFECTIVE_AT.
+- Extended test_sub_001_slice1.py::test_local_docker_operator_bootstrap_matches_admin_and_local_claim to seed Admin and Operator under deliberately different startup clocks (NOW + 10_000 vs NOW + 250_000), reopen both stores, and assert audit_hosted_assignment passes both hosted_access_store and hosted_admin_store checks.
+
+Validation Results (2026-12-22)
+- pytest apps/server/app/modules/host_agent/tests/test_assignment_workspace.py apps/server/app/modules/hosted_admin/tests/test_sub_001_slice1.py: 19 passed.
+- ruff format --check, ruff check, and scripts/check_module_complexity.py (Module findings {}): all passed.

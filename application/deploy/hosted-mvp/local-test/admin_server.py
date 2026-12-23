@@ -81,6 +81,7 @@ from common import (
     SUPPORT_CONTACT,
     WORKSPACE_ID,
     LOCAL_ADMIN_HOST,
+    LOCAL_PILOT_EFFECTIVE_AT,
     LocalBrowserBridge,
     LocalSessionHooks,
     now_ms,
@@ -333,8 +334,8 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
                     "effective_confirmed_at, created_at, updated_at, revision"
                     ") VALUES ("
                     ":op_id, :ws_id, :policy_id, 'active', "
-                    ":now, NULL, 1, 'pilot_grant', NULL, 'confirmed', :policy_id, "
-                    "'pilot', 1, NULL, 'unmetered_fair_use', 'active', :now, "
+                    ":effective_at, NULL, 1, 'pilot_grant', NULL, 'confirmed', :policy_id, "
+                    "'pilot', 1, NULL, 'unmetered_fair_use', 'active', :effective_at, "
                     "NULL, 1, 'local-seed:1', :now, :now, :now, 1"
                     ")"
                 ),
@@ -342,6 +343,7 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
                     "op_id": OPERATOR_ID,
                     "ws_id": WORKSPACE_ID,
                     "policy_id": policy.policy_id,
+                    "effective_at": LOCAL_PILOT_EFFECTIVE_AT,
                     "now": now,
                 },
             )

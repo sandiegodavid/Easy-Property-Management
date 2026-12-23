@@ -73,6 +73,7 @@ from common import (
     SUPPORT_CONTACT,
     WORKSPACE_ID,
     LOCAL_OPERATOR_HOST,
+    LOCAL_PILOT_EFFECTIVE_AT,
     LocalBrowserBridge,
     LocalSessionHooks,
     now_ms,
@@ -192,7 +193,7 @@ def _ensure_access_database(access_db_path: Path) -> None:
                     "1, :issuer, NULL, :email, 'disabled', "
                     "1, 1, :not_before, :policy_id, "
                     "'pilot', 1, NULL, 'unmetered_fair_use', :usable_bytes, "
-                    "'active', :now, NULL, 1, NULL, 1, 1"
+                    "'active', :effective_at, NULL, 1, NULL, 1, 1"
                     ")"
                 ),
                 {
@@ -205,7 +206,7 @@ def _ensure_access_database(access_db_path: Path) -> None:
                     "not_before": now - 60_000,
                     "policy_id": POLICY_ID,
                     "usable_bytes": PILOT_V1_USABLE_BYTES,
-                    "now": now,
+                    "effective_at": LOCAL_PILOT_EFFECTIVE_AT,
                 },
             )
             conn.execute(
