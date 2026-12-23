@@ -52,7 +52,9 @@ def test_initialization(tmp_path, sample):
     target = assignment(sample)
     store = workspace(tmp_path.resolve())
     store.prepare(target, create=True)
-    store.prepare(target, create=False)
+    store = AssignmentWorkspace(store.paths, ROOT, KEY, store.clock)
+    used = store.prepare(target, create=False)
+    _verify_initial_observation(store, used)
     with sqlite3.connect(store.paths.workspace_root / "database/property-management.sqlite") as db:
         assert db.execute("SELECT workspace_id FROM workspace_metadata").fetchone() == (
             target.workspace_id,
@@ -60,6 +62,29 @@ def test_initialization(tmp_path, sample):
         assert bool(db.execute("SELECT count(*) FROM properties").fetchone()[0]) == sample
     with pytest.raises(ValueError):
         store.prepare(assignment(sample), create=True)
+
+
+def _verify_initial_observation(store, used):
+    from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
+    from app.platform.sqlite_engine import create_sqlite_engine
+
+    access = create_sqlite_engine(store.paths.control_root / "access.sqlite")
+    business = create_sqlite_engine(
+        store.paths.workspace_root / "database/property-management.sqlite"
+    )
+    try:
+        observed = UsageAccountingStore(access, business, clock=store.clock).read_usage()
+        assert observed.used_bytes == used > 0
+        assert (
+            observed.plan_code,
+            observed.policy_version,
+            observed.max_units,
+            observed.policy_revision,
+        ) == ("pilot", 1, None, 1)
+        assert observed.observed_at > 0
+    finally:
+        access.dispose()
+        business.dispose()
 
 
 def test_partial_seed_never_replayed(tmp_path):

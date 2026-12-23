@@ -74,8 +74,8 @@ def validate_identity_records(connection, store):
         _identity_commands(connection)
         _admin_relationships(connection)
     else:
-        _source_policy_records(connection)
-        _source_receipts(connection)
+        snapshot = read_policy_snapshot(connection)
+        _source_receipts(connection, snapshot)
 
 
 def _identity_commands(connection):
@@ -86,7 +86,9 @@ def _identity_commands(connection):
         IdentityCommandState.model_validate(fields)
 
 
-def _source_receipts(connection):
+def _source_receipts(connection, snapshot):
+    latest = None
+    latest_revision = 0
     for row in connection.exec_driver_sql("SELECT * FROM main.access_receipts").mappings():
         fields = _json(row["result_json"])
         if row["kind"] in SESSION_KINDS:
@@ -101,11 +103,21 @@ def _source_receipts(connection):
                 raise ValueError("Session receipt does not retain its original intent/fences.")
         else:
             result = SourceResult.model_validate(fields)
+            if row["kind"] in {"initialize_binding", "apply_policy"}:
+                applied = result.applied_policy
+                if applied is None or result.receipt_ref != "source-receipt:" + row["operation_id"]:
+                    raise ValueError("Missing policy receipt evidence.")
+                if row["source_revision"] > latest_revision:
+                    latest_revision = row["source_revision"]
+                    latest = applied
             if result.access_epoch != row["access_epoch"]:
                 raise ValueError("Control receipt does not retain its original access fence.")
 
+    if latest != snapshot and (latest is not None or (snapshot and snapshot.policy_revision > 1)):
+        raise ValueError("Retained policy does not match the latest source receipt.")
 
-def _source_policy_records(connection):
+
+def read_policy_snapshot(connection) -> AppliedPolicySnapshot | None:
     row = (
         connection.exec_driver_sql(
             "SELECT effective_policy_id, plan_code, policy_version, max_units, "
@@ -118,7 +130,7 @@ def _source_policy_records(connection):
     )
     if row is None:
         return
-    AppliedPolicySnapshot(
+    return AppliedPolicySnapshot(
         policy_id=row["effective_policy_id"],
         plan_code=row["plan_code"],
         policy_version=row["policy_version"],
@@ -199,9 +211,8 @@ def _admin_relationships(connection):
         UNION ALL
         SELECT 1 FROM main.operators o
         LEFT JOIN main.workspace_subscriptions ws ON ws.operator_id=o.operator_id
-        WHERE ws.operator_id IS NULL AND (
-            o.setup_state IN ('ready_for_claim', 'active')
-            OR EXISTS (
+        WHERE (ws.effective_policy_revision IS NULL AND o.setup_state IN ('ready_for_claim','active'))
+            OR (ws.operator_id IS NULL AND EXISTS (
                 SELECT 1 FROM main.component_deployments cd
                 WHERE cd.operator_id=o.operator_id AND cd.state='applied'
             )

@@ -1,4 +1,4 @@
-"""Logical Free storage accounting and durable usage reservations in access.sqlite."""
+"""Logical workspace storage accounting and durable usage reservations in access.sqlite."""
 
 from __future__ import annotations
 
@@ -46,10 +46,6 @@ class UsageSnapshot:
     policy_revision: int = 1
     r2_dedup_bytes: int | None = None
     r2_object_count: int | None = None
-
-    @property
-    def quota_mode(self) -> str:
-        return self.storage_mode
 
     @property
     def used_bytes(self) -> int:

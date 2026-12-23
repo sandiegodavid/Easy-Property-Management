@@ -19,7 +19,7 @@ from pathlib import Path
 from secrets import token_urlsafe
 import socket
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import text
@@ -130,29 +130,11 @@ def _ensure_seeded_workspace(workspace_root: Path, config_path: Path) -> None:
         config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
         os.chmod(config_path, 0o600)
 
+    service = WorkspaceService.from_local_config(config_path)
+    service.initialize(assigned_id=UUID(WORKSPACE_ID))
     marker = workspace_root / ".local-seeded"
     if marker.exists():
         return
-
-    service = WorkspaceService.from_local_config(config_path)
-    if not (workspace_root / "workspace.json").exists():
-        service.initialize()
-
-    # Align workspaceId with the deterministic local test binding.
-    ws_json_path = workspace_root / "workspace.json"
-    ws_data = json.loads(ws_json_path.read_text(encoding="utf-8"))
-    ws_data["workspaceId"] = WORKSPACE_ID
-    ws_json_path.write_text(json.dumps(ws_data, indent=2) + "\n", encoding="utf-8")
-
-    biz_engine = create_sqlite_engine(WorkspacePaths(root=workspace_root).database)
-    try:
-        with immediate_transaction(biz_engine) as conn:
-            conn.execute(
-                text("UPDATE workspace_metadata SET workspace_id = :ws_id"),
-                {"ws_id": WORKSPACE_ID},
-            )
-    finally:
-        biz_engine.dispose()
 
     if os.environ.get("EPM_LOCAL_SEED_DEMO", "1") == "1":
         dataset = APPLICATION_DIR / "demo" / "dataset.json"
@@ -165,8 +147,37 @@ def _ensure_seeded_workspace(workspace_root: Path, config_path: Path) -> None:
     marker.write_text("seeded\n", encoding="utf-8")
 
 
+def _verify_local_assignment(path: Path):
+    engine = create_sqlite_engine(path)
+    try:
+        with engine.connect() as db:
+            if not db.scalar(
+                text("""SELECT 1 FROM access_meta WHERE id=1 AND deployment_id=:deployment
+                AND operator_id=:operator AND workspace_id=:workspace AND binding_id=:binding
+                AND resource_generation=1 AND effective_policy_id=:policy AND plan_code='pilot'
+                AND policy_version=1 AND policy_revision=1 AND max_units IS NULL
+                AND subscription_effective_at=:starts AND subscription_lifecycle='active'
+                AND subscription_expires_at IS NULL"""),
+                dict(
+                    deployment=DEPLOYMENT_ID,
+                    operator=OPERATOR_ID,
+                    workspace=WORKSPACE_ID,
+                    binding=BINDING_ID,
+                    policy=POLICY_ID,
+                    starts=LOCAL_PILOT_EFFECTIVE_AT,
+                ),
+            ):
+                raise ValueError("Local Pilot assignment does not match the retained access store.")
+    finally:
+        engine.dispose()
+
+
 def _ensure_access_database(access_db_path: Path) -> None:
     if access_db_path.exists():
+        initialize_store(
+            HostedStore.HOSTED_ACCESS, access_db_path, application_directory=APPLICATION_DIR
+        )
+        _verify_local_assignment(access_db_path)
         return
     access_db_path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(access_db_path.parent, 0o700)

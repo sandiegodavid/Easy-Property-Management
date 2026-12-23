@@ -744,6 +744,9 @@ def test_worker_restart_recovers_commit(queued_policy):
     calls = []
 
     class Relay:
+        def inspect_source(self, *args):
+            return inspect_assignment(env)
+
         def execute_control(self, command, proof):
             calls.append("execute")
             t.apply_policy(actor, command)
@@ -875,3 +878,103 @@ def test_policy_admission_requires_both_readiness_signals(queued_policy, missing
     with pytest.raises(PolicyDispatchError) as error:
         queue()
     assert error.value.code == "policy_not_ready"
+
+
+def inspect_assignment(env):
+    from types import SimpleNamespace
+    from app.modules.hosted_access.infrastructure.schema_validation import read_policy_snapshot
+
+    with env["access_engine"].connect() as db:
+        return SimpleNamespace(
+            binding=env["binding"],
+            applied_policy=read_policy_snapshot(db),
+            policy_receipt=db.scalar(
+                text(
+                    "SELECT operation_id FROM access_receipts ORDER BY source_revision DESC LIMIT 1"
+                )
+            ),
+        )
+
+
+@pytest.mark.parametrize("same_operation", [True, False])
+def test_restored_admin_requires_matching_source_proof(queued_policy, tmp_path, same_operation):
+    import sqlite3
+    from contextlib import closing
+    from unittest.mock import Mock
+    from app.modules.hosted_admin.infrastructure.policy_worker import PolicyWorker
+
+    env, d, t, queue = queued_policy
+    restored_path = tmp_path.resolve() / "prior.sqlite"
+    if same_operation:
+        op = queue()
+    with (
+        closing(sqlite3.connect(env["admin_engine"].url.database)) as src,
+        closing(sqlite3.connect(restored_path)) as dst,
+    ):
+        src.backup(dst)
+    if not same_operation:
+        op = queue()
+    assert d.deliver_policy_change(op, t).dispatch_status == "confirmed"
+    env["access_engine"].dispose()
+    restored = create_sqlite_engine(restored_path)
+    try:
+        source = Mock()
+        source.inspect_source.return_value = inspect_assignment(env)
+        actor = d._service_actor(d._load_dispatch(op))
+        source.original_control.side_effect = lambda command: t.original_receipt(
+            actor, command.reference()
+        )
+        worker = PolicyWorker(restored, source, lambda: NOW + 4000)
+        if not same_operation:
+            request = PolicyDispatchRequest(
+                operator_id=OPERATOR_ID,
+                target_policy_id=env["pilot"].policy_id,
+                lifecycle="active",
+                effective_at=NOW + 3000,
+                expires_at=None,
+                authorization_basis="correction",
+                operation_id=str(uuid4()),
+                idempotency_key=str(uuid4()),
+                expected_assignment_revision=1,
+                binding_id=BINDING_ID,
+                resource_generation=1,
+                expected_source_revision=2,
+            )
+            op = worker.dispatcher.request_policy_change(env["admin_actor"], request).operation_id
+        assert worker.run_once() == op
+        source.execute_control.assert_not_called()
+        with restored.connect() as db:
+            assert db.execute(
+                text(
+                    "SELECT dispatch_status,effective_policy_revision FROM workspace_subscriptions"
+                )
+            ).one() == (("confirmed", 2) if same_operation else ("checking", 1))
+    finally:
+        restored.dispose()
+
+
+@pytest.mark.parametrize("update", ["policy_revision=1", "subscription_effective_at=1"])
+def test_startup_rejects_policy_drift_from_retained_receipt(queued_policy, update):
+    from app.platform.hosted_schema import validate_schema, HostedSchemaError
+
+    env, d, t, queue = queued_policy
+    assert d.deliver_policy_change(queue(), t).dispatch_status == "confirmed"
+    with immediate_transaction(env["access_engine"]) as db:
+        db.execute(text("UPDATE access_meta SET " + update))
+    env["access_engine"].dispose()
+    with env["access_engine"].begin() as db, pytest.raises(HostedSchemaError):
+        validate_schema(db, HostedStore.HOSTED_ACCESS, application_directory=APPLICATION)
+
+
+def test_missing_subscription_field_blocks_reopen(queued_policy):
+    from app.platform.hosted_schema import HostedSchemaError
+
+    env, _, _, _ = queued_policy
+    engine = env["access_engine"]
+    with immediate_transaction(engine) as db:
+        db.exec_driver_sql("ALTER TABLE access_meta RENAME COLUMN max_units TO missing_limit")
+    engine.dispose()
+    with pytest.raises(HostedSchemaError):
+        initialize_store(
+            HostedStore.HOSTED_ACCESS, Path(engine.url.database), application_directory=APPLICATION
+        )

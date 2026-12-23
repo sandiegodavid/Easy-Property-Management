@@ -78,11 +78,11 @@ Payment execution stays in PAY-001/002, with no duplicate processor or ledger in
 
 ### Workspace subscriptions
 
-[Accepted subscription design](hosting/design/mvp/workspace-subscriptions.md) · [Hosted gates](hosting/design/mvp/delivery-plan.md#implementation-slices). These planned children of HOSTED-001 replace commercial byte tiers. Each includes the affected UI, backend, recovery, audit and qualification. Existing Pilot 0 continues during A. B supports manual terms under H12 release approval. C is later and independently prioritized.
+[Accepted subscription design](hosting/design/mvp/workspace-subscriptions.md) · [Hosted gates](hosting/design/mvp/delivery-plan.md#implementation-slices). These children of HOSTED-001 replace commercial byte tiers. Each includes the affected UI, backend, recovery, audit and qualification. Existing Pilot 0 continues during A. B supports manual terms under H12 release approval. C is later and independently prioritized.
 
 | Stage | Item | Deliverable and acceptance | Depends on |
 | --- | --- | --- | --- |
-| A1 | [SUB-001](active/SUB-001_DESIGN.md) | Versioned catalog, provisioning, trusted snapshot, apply/reconcile and safe Pilot adoption. Admin can distinguish confirmed and pending revisions without session loss. | H04–H07, STORAGE-001 |
+| A1 | [SUB-001](active/SUB-001_DESIGN.md) | Implemented and tested locally, pending hosted qualification. Versioned catalog, provisioning, trusted snapshot, apply/reconcile and safe Pilot adoption. Admin can distinguish confirmed and pending revisions without session loss. | H04–H07, STORAGE-001 |
 | A2 | [SUB-002](active/SUB-002_DESIGN.md) | Authoritative counts, Settings, directory explanation, Admin observations and fair-use presentation. Unknown measurements stay unknown. | SUB-001, PORT-003 |
 | A3 | [SUB-003](active/SUB-003_DESIGN.md) | Transactional enforcement, restore and over-limit handling. Preserve drafts on conflicts and prove concurrency. Future import/AI owners integrate before release. | SUB-002 |
 | B1 | SUB-004 | Admin catalog, assignment, Custom, scheduling, exceptions and provisioning UI. Verify receipt, failure, retry and independent infrastructure admission. | SUB-003 |

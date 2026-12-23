@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from app.modules.host_agent.application.dispatch import HostAgentDenied
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
@@ -107,9 +107,10 @@ class ManualProvisioner:
 
         config_path = paths.control_root / "workspace.json"
         ws_service = WorkspaceService(
-            LocalConfig(config_path=config_path, workspace_path=paths.workspace_root)
+            LocalConfig(config_path=config_path, workspace_path=paths.workspace_root),
+            application_directory=self.application_directory,
         )
-        ws_service.initialize(in_place=True)
+        ws_service.initialize(in_place=True, assigned_id=UUID(intent.workspace_id))
 
         access_path = paths.control_root / "access.sqlite"
         init_result = initialize_store(

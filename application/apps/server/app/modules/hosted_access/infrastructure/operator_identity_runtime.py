@@ -88,6 +88,7 @@ from app.platform.remediation_registry import (
 )
 from app.platform.sqlite_engine import immediate_transaction, workspace_mutation_scope
 from app.modules.hosted_access.infrastructure.entitlement_policy import LiveHostedPolicy
+from app.modules.hosted_access.infrastructure.schema_validation import read_policy_snapshot
 from app.platform.workspace_guard import FileWorkspaceGuard
 from app.platform.web_delivery import PackagedWebMiddleware, accepts_html, browser_route
 
@@ -678,9 +679,18 @@ def _source_inspector(inputs, current_binding):
                 .mappings()
                 .one()
             )
+            policy = read_policy_snapshot(connection)
+            receipt = connection.scalar(
+                text("""SELECT operation_id FROM access_receipts
+                WHERE kind IN ('initialize_binding','apply_policy') ORDER BY source_revision DESC LIMIT 1""")
+            )
         if meta["access_epoch"] != binding.access_epoch:
             raise ProviderDenied()
+        if policy is None:
+            raise ProviderUnavailable()
         return SourceInspection(
+            applied_policy=policy,
+            policy_receipt=receipt,
             binding=binding,
             effective_enabled=meta["effective_access"] == "enabled",
             usage_bytes=usage.used_bytes,

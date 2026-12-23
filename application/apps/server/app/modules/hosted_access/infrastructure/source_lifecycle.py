@@ -48,7 +48,6 @@ RECEIPT_KINDS = {
     "verify_restore_binding": "restore_binding",
 }
 UNMETERED_STORAGE_MODE = "unmetered_fair_use"
-UNMETERED_QUOTA_MODE = UNMETERED_STORAGE_MODE
 UNMETERED_USABLE_BYTES = None
 
 

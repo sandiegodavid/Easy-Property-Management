@@ -226,12 +226,58 @@ def test_manual_provision_empty_workspace_and_idempotent_retry(env, tmp_path, mo
             ).scalar_one()
             == "known"
         )
+    _verify_restored_policy(tmp_path, env, provisioner.paths_for(assignment), 1)
     verify_ready_delivery(
         env,
         assignment,
         correction,
         provisioner.paths_for(assignment).control_root / "access.sqlite",
     )
+    _verify_restored_policy(tmp_path, env, provisioner.paths_for(assignment), 2)
+
+
+def _verify_restored_policy(tmp_path, env, paths, revision):
+    from contextlib import closing
+    from app.workspace_audit import audit_hosted_assignment
+    from app.platform.hosted_schema import initialize_store
+    from app.platform.schema_resources import HostedStore
+
+    restored = tmp_path.resolve() / f"restored-{revision}"
+    restored.mkdir(mode=0o700)
+    admin = restored / "admin.sqlite"
+    access = restored / "access.sqlite"
+    business = restored / "property-management.sqlite"
+    for original, target in (
+        (env["engine"].url.database, admin),
+        (paths.control_root / "access.sqlite", access),
+        (paths.workspace_root / "database/property-management.sqlite", business),
+    ):
+        with closing(sqlite3.connect(original)) as source, closing(sqlite3.connect(target)) as dest:
+            source.backup(dest)
+        target.chmod(0o600)
+    for store, path in [(HostedStore.ADMIN, admin), (HostedStore.HOSTED_ACCESS, access)]:
+        initialize_store(store, path, application_directory=APPLICATION)
+
+    def results():
+        return {
+            c.name: c
+            for c in audit_hosted_assignment(
+                business, access_db=access, admin_db=admin, application_directory=APPLICATION
+            )
+        }
+
+    checks = results()
+    assert checks["hosted_access_store"].status == "passed", checks
+    assert checks["hosted_admin_store"].status == "passed", checks
+    with closing(sqlite3.connect(admin)) as db:
+        assert db.execute(
+            "SELECT effective_policy_revision FROM workspace_subscriptions"
+        ).fetchone() == (revision,)
+        db.execute(
+            "UPDATE workspace_subscriptions SET effective_receipt_ref='source-receipt:wrong'"
+        )
+        db.commit()
+    assert results()["hosted_admin_store"].reason == "policy_receipt_mismatch"
 
 
 def test_manual_provision_synthetic_seed_pin_and_mismatch_rejection(env, tmp_path):

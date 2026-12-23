@@ -1,6 +1,6 @@
 # Workspace subscriptions and unit pricing
 
-**Accepted design · planned implementation.** This is the product and technical authority for SUB-001–011 under HOSTED-001. Prices are experiments. Nothing here authorizes charging, changing a live assignment or retiring data. See the [backlog](../../../FEATURE_BACKLOG.md#workspace-subscriptions), [delivery gates](delivery-plan.md#implementation-slices), [physical sizing](subscriptions-storage-and-runtime.md), [recovery](recovery.md) and [commercial plan](../../../../biz/gtm/stedana-marketing-pricing-plan.md).
+**Accepted design · implementation in progress.** [SUB-001](../../../active/SUB-001_DESIGN.md) covers fresh Pilot provisioning and local recovery checks. Hosted rollout remains gated. This is the product and technical authority for SUB-001–011 under HOSTED-001. Prices are experiments. Nothing here authorizes charging, changing a live assignment or retiring data. See the [backlog](../../../FEATURE_BACKLOG.md#workspace-subscriptions), [delivery gates](delivery-plan.md#implementation-slices), [physical sizing](subscriptions-storage-and-runtime.md), [recovery](recovery.md) and [commercial plan](../../../../biz/gtm/stedana-marketing-pricing-plan.md).
 
 ## What the customer buys
 

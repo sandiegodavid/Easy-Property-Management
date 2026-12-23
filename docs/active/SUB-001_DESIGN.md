@@ -1,6 +1,6 @@
 # SUB-001 — Policy authority and Pilot adoption
 
-In progress · Slices 1–2 complete (2026-12-22); Slice 3 planned · depends on H04–H07 and STORAGE-001. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
+Slices 1–3 implemented and verified locally (2026-12-22) · hosted qualification pending · depends on H04–H07 and STORAGE-001. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
 
 ## 1. Establish the contract — Done (2026-12-22)
 
@@ -26,10 +26,30 @@ Standalone uses `StandaloneUnlimitedPolicy`. Managed Operator composition expose
 
 See the [Slice 2 review response](../pending_code_review_comments/SUB-001_a0eed64c_REVIEW_RESPONSE.txt) for implementation references and focused validation.
 
-## 3. Verify fresh Pilot provisioning
+## 3. Verify fresh Pilot provisioning — Local checks passed (2026-12-22)
 
 The next deployment starts from a fully reset greenfield host. Initialize the current Admin and Access schemas, seed Pilot v1 idempotently and provision each workspace directly. Verify that Admin and Access agree on the assignment and that SUB-002 can collect initial observations. Remove the Free transition helper, transition-only tests and compatibility aliases after updating callers to the current Pilot names. Cover fresh provisioning and retries without legacy fixtures.
 
 This reset applies only to the disposable greenfield host. Begin migration planning after AI triage delivery and before supporting existing pilot-user data. Preserve live data during future upgrades.
 
 Test startup with missing fields, stale or mismatched assignments, interruption between local commit and Admin acknowledgment, disable/rebind races, reboot, older Admin recovery and safe rollback to a compatible release. Require restored proof plus unchanged access on two devices. Run SMOKE-01 through SMOKE-05 immediately after each hosted deployment and halt on failure under the canary policy.
+
+### Slice 3 checkpoint (2026-12-22)
+
+Manual provisioning and local Docker startup now initialize the business workspace with the assigned UUID. The previous manual path generated an unrelated ID, which the restored snapshot audit caught. Local fixture startup rechecks the pinned Pilot assignment on retained volumes. The Free transition helper was already absent. The remaining internal quota aliases and Free v1 bootstrap test names were removed. The public Settings contract remains unchanged until SUB-002.
+
+Protected source inspection returns the applied terms and latest policy operation ID. The worker checks the binding, generation, epoch and previously confirmed receipt and terms before delivery. When an older Admin snapshot already contains the exact pending operation committed at the source, the worker reconciles its original receipt. A different source assignment leaves the change checking without issuing a write. Restore the matching Admin evidence and reconcile before resuming delivery.
+
+Retained validation checks the latest policy receipt against Access and requires an effective assignment for ready and active Operators. The optional hosted workspace audit compares deployment, workspace, epoch, policy and receipt across snapshots. It reports unresolved delivery as requiring reconciliation. Standalone business validation and the database schemas are unchanged.
+
+| Focused validation | Local result |
+| --- | --- |
+| Fresh empty and synthetic workspaces, catalog retry, manual and automatic provisioning | Passed. Reopening the stores preserved IDs, Pilot v1, explicit unlimited units and initial usage with a measurement time. Unit counting and reporting remain in SUB-002. |
+| Interrupted delivery, rollback, stale assignments, missing column, changed binding and receipt mismatch | Passed. Invalid stores and unrelated receipts were refused. |
+| Admin, Access and business SQLite backups | Passed at initial revision 1 and after correction to revision 2. Older Admin replay recovered matching proof and held conflicting changes. |
+| Two authenticated devices, disable and rebind | Passed. Two independent test sessions retained their IDs after a policy update and reopening a restored Access snapshot. Commands prepared before disable or rebind were denied. |
+| Compatible rollback and restart | Passed local manifest compatibility and store reopen tests. An incompatible source contract was rejected. No host reboot or image rollback was performed. |
+
+**132 focused tests passed.** The provisioning, catalog, subscription, compatibility, identity persistence, usage and audit group passed 107 tests. Handoff and two-device business access passed 25 with local Unix sockets. Ruff check and format check passed on all 19 changed Python files. Module complexity and whitespace checks passed. No operator manual changes were needed.
+
+**Next hosted qualification.** Use only the designated disposable greenfield host. Record the exact release and schema pins, verify fresh off-host recovery points before container restarts and confirm the rollback release accepts the current contracts. Run SMOKE-01 through SMOKE-05 immediately after every deployment, including rollback, and halt on failure. Verify real reboot, backup restoration, compatible image rollback and two-device access before closing hosted qualification. No host, live assignment or mail settings changed during this slice.

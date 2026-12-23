@@ -14,7 +14,10 @@ from app.modules.hosted_access.application.identity_states import (
     ReturnPath,
     SourceLoginAttemptState,
 )
-from app.modules.hosted_access.application.source_contracts import SourceCommand
+from app.modules.hosted_access.application.source_contracts import (
+    SourceCommand,
+    AppliedPolicySnapshot,
+)
 from pydantic import model_validator
 from app.platform.hosted_contracts.values import (
     CanonicalId,
@@ -32,6 +35,8 @@ class InspectSource(Contract):
 
 
 class SourceInspection(Contract):
+    applied_policy: AppliedPolicySnapshot
+    policy_receipt: CanonicalId | None
     binding: IdentityBinding
     effective_enabled: bool
     usage_bytes: Count

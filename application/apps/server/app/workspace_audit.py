@@ -258,7 +258,10 @@ def _audit_hosted_access_store(
                 return Check("hosted_access_store", "failed", "missing_access_binding"), None
             if meta["workspace_id"] != business_workspace_id:
                 return Check("hosted_access_store", "failed", "workspace_id_mismatch"), None
-            return Check("hosted_access_store", "passed"), dict(meta)
+            receipt = connection.exec_driver_sql("""SELECT operation_id FROM main.access_receipts
+                WHERE kind IN ('initialize_binding','apply_policy')
+                ORDER BY source_revision DESC LIMIT 1""").scalar()
+            return Check("hosted_access_store", "passed"), dict(meta, policy_receipt=receipt)
     except HostedSchemaError, SchemaResourcesUnavailable:
         return Check("hosted_access_store", "failed", "incompatible_schema_or_records"), None
     except OSError, SQLAlchemyError, sqlite3.Error:
@@ -277,7 +280,18 @@ def _check_subscription_row(sub: dict | None, access_meta: dict) -> Check:
         and access_meta["policy_revision"] < sub["effective_policy_revision"]
     ):
         return Check("hosted_admin_store", "failed", "stale_access_policy_revision")
-    if sub["dispatch_status"] == "confirmed" and (
+    if sub["dispatch_status"] in {"pending", "checking"}:
+        return Check("hosted_admin_store", "skipped", "assignment_reconciliation_required")
+    return _check_confirmed_assignment(sub, access_meta)
+
+
+def _check_confirmed_assignment(sub: dict, access_meta: dict) -> Check:
+    if (
+        access_meta["policy_receipt"]
+        and sub["effective_receipt_ref"] != "source-receipt:" + access_meta["policy_receipt"]
+    ):
+        return Check("hosted_admin_store", "failed", "policy_receipt_mismatch")
+    if (
         sub["effective_policy_id"],
         sub["effective_plan_code"],
         sub["effective_policy_version"],
@@ -305,14 +319,17 @@ def _check_subscription_row(sub: dict | None, access_meta: dict) -> Check:
 def _check_admin_assignment_rows(connection, access_meta: dict) -> Check:
     operator = (
         connection.exec_driver_sql(
-            "SELECT operator_id, workspace_id, desired_policy_id "
-            "FROM main.operators WHERE operator_id=?",
+            "SELECT operator_id, workspace_id, access_epoch, deployment_id "
+            "FROM main.operators CROSS JOIN main.control_meta WHERE operator_id=?",
             (access_meta["operator_id"],),
         )
         .mappings()
         .one_or_none()
     )
-    if operator is None or operator["workspace_id"] != access_meta["workspace_id"]:
+    if operator is None or any(
+        operator[key] != access_meta[key]
+        for key in ("workspace_id", "access_epoch", "deployment_id")
+    ):
         return Check("hosted_admin_store", "failed", "operator_assignment_mismatch")
     policy = (
         connection.exec_driver_sql(
@@ -342,7 +359,7 @@ def _check_admin_assignment_rows(connection, access_meta: dict) -> Check:
             "SELECT workspace_id, dispatch_status, effective_policy_id, effective_plan_code, "
             "effective_policy_version, effective_max_units, effective_storage_mode, "
             "effective_lifecycle, effective_starts_at, effective_expires_at, "
-            "effective_policy_revision "
+            "effective_policy_revision,effective_receipt_ref "
             "FROM main.workspace_subscriptions WHERE operator_id=?",
             (access_meta["operator_id"],),
         )

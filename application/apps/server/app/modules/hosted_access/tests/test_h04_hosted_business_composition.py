@@ -401,7 +401,7 @@ def test_two_device_portfolio_settings_and_forbidden_routes(hosted_app):
         assert fetched.json()["displayName"] == "Oak Owner"
         assert client.get("/api/portfolio/status-summary", headers=dev_b).status_code == HTTP_OK
 
-        # Operator Settings shows Free pilot, settled usage, and honest unavailable H05 protection.
+        # Operator Settings shows unlimited Pilot, settled usage, and honest unavailable H05 protection.
         settings = client.get(SETTINGS_ROUTE, headers=dev_b)
         assert settings.status_code == HTTP_OK
         body = settings.json()

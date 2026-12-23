@@ -682,10 +682,7 @@ def test_workspace_audit_stays_standalone_and_checks_hosted_cross_store_consiste
         access_eng = create_sqlite_engine(access_db)
         with immediate_transaction(access_eng) as conn:
             conn.execute(
-                text(
-                    "UPDATE main.access_meta SET plan_code='starter', max_units=10, "
-                    "policy_revision=2 WHERE id=1"
-                )
+                text("UPDATE main.access_meta SET plan_code='starter', max_units=10 WHERE id=1")
             )
         access_eng.dispose()
         _flush_standalone_snapshot(access_db)
@@ -767,7 +764,10 @@ def test_local_docker_operator_bootstrap_matches_admin_and_local_claim(tmp_path,
         LocalConfig(config_path=tmp_path.resolve() / "local-ws.json", workspace_path=ws_root),
         application_directory=APPLICATION,
     )
-    ws_service.initialize(in_place=True, assigned_id=UUID(operator_server.WORKSPACE_ID))
+    monkeypatch.setenv("EPM_LOCAL_SEED_DEMO", "0")
+    for _ in range(2):
+        operator_server._ensure_seeded_workspace(ws_root, tmp_path.resolve() / "local-ws.json")
+    assert ws_service.open().workspace_id == operator_server.WORKSPACE_ID
     _flush_standalone_snapshot(ws_service.paths.database)
 
     admin_db = tmp_path.resolve() / "admin-priv" / "admin.sqlite"
@@ -825,6 +825,23 @@ def test_local_docker_operator_bootstrap_matches_admin_and_local_claim(tmp_path,
     }
     assert cross_checks["hosted_access_store"].status == "passed", cross_checks
     assert cross_checks["hosted_admin_store"].status == "passed", cross_checks
+    for path, statement, restart in (
+        (
+            admin_db,
+            "UPDATE workspace_subscriptions SET effective_receipt_ref='wrong:receipt'",
+            lambda: admin_server._seed_admin_database(admin_db, setup),
+        ),
+        (
+            access_db,
+            "UPDATE access_meta SET binding_id='" + str(uuid4()) + "'",
+            lambda: operator_server._ensure_access_database(access_db),
+        ),
+    ):
+        with sqlite3.connect(path) as db:
+            db.execute(statement)
+        db.close()
+        with pytest.raises(ValueError, match="Local Pilot assignment"):
+            restart()
 
 
 def test_h05_sizing_actor_setup_recovery_service_seeds_valid_pilot_access_meta(tmp_path):

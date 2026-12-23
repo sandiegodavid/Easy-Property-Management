@@ -1,4 +1,4 @@
-"""H04.1 greenfield Admin schema additions and Free v1 storage policy bootstrap tests."""
+"""H04.1 greenfield Admin schema additions and Pilot v1 workspace policy bootstrap tests."""
 
 from __future__ import annotations
 
@@ -185,7 +185,7 @@ def test_h04_tables_have_indexed_restrict_foreign_keys(admin_db):
                 assert any(key[: len(columns)] == columns for key in keys)
 
 
-def test_free_v1_policy_bootstrap_is_idempotent_and_deterministic(admin_db):
+def test_pilot_v1_policy_bootstrap_is_idempotent_and_deterministic(admin_db):
     with write_tx(admin_db) as connection:
         bind_default_deployment(connection)
         created_at = 500
@@ -209,7 +209,7 @@ def test_free_v1_policy_bootstrap_is_idempotent_and_deterministic(admin_db):
         assert again == policy
 
 
-def test_free_v1_policy_bootstrap_rejects_unbound_deployment_or_drift(admin_db):
+def test_pilot_v1_policy_bootstrap_rejects_unbound_deployment_or_drift(admin_db):
     with write_tx(admin_db) as connection:
         with pytest.raises(HostedSchemaError):
             bootstrap_pilot_v1_policy(connection, created_at=500, application_directory=APPLICATION)
@@ -252,7 +252,7 @@ def test_free_v1_policy_bootstrap_rejects_unbound_deployment_or_drift(admin_db):
             bootstrap_pilot_v1_policy(connection, created_at=500, application_directory=APPLICATION)
 
 
-def test_free_v1_policy_bootstrap_rollback_leaves_no_row(admin_db):
+def test_pilot_v1_policy_bootstrap_rollback_leaves_no_row(admin_db):
     with write_tx(admin_db) as connection:
         bind_default_deployment(connection)
         _, inserted = bootstrap_pilot_v1_policy(
@@ -266,7 +266,7 @@ def test_free_v1_policy_bootstrap_rollback_leaves_no_row(admin_db):
         assert count == 0
 
 
-def test_free_v1_policy_bootstrap_rejects_invalid_inputs(admin_db):
+def test_pilot_v1_policy_bootstrap_rejects_invalid_inputs(admin_db):
     with write_tx(admin_db) as connection:
         bind_default_deployment(connection)
         with pytest.raises(ValidationError):

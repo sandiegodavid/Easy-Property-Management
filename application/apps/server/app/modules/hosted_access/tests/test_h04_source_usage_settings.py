@@ -27,7 +27,7 @@ from app.modules.hosted_access.application.source_contracts import (
     SourceCommand,
 )
 from app.modules.hosted_access.infrastructure.source_lifecycle import (
-    UNMETERED_QUOTA_MODE,
+    UNMETERED_STORAGE_MODE,
     SourceLifecycle,
 )
 from app.modules.hosted_access.infrastructure.source_sessions import SessionExpired
@@ -158,7 +158,7 @@ def _init_command(*, key: str = "init-1", policy_id: str = POLICY_V1_ID) -> Sour
             plan_code="pilot",
             policy_version=1,
             max_units=None,
-            storage_mode=UNMETERED_QUOTA_MODE,
+            storage_mode=UNMETERED_STORAGE_MODE,
             usable_bytes=None,
             subscription_lifecycle="active",
             subscription_effective_at=1_700_000_000_000,
@@ -199,7 +199,7 @@ def _apply_policy_command(
         plan_code="pilot",
         policy_version=1,
         max_units=None,
-        storage_mode=UNMETERED_QUOTA_MODE,
+        storage_mode=UNMETERED_STORAGE_MODE,
         usable_bytes=None,
         subscription_lifecycle="active",
         subscription_effective_at=1_700_000_000_000,
@@ -403,7 +403,7 @@ def test_operator_settings_endpoint_auth_usage_and_honest_protection(stores):
     assert body["delivery_owner"] == "H04"
     assert body["usage"]["state"] == "ready"
     assert body["usage"]["data"]["plan"] == "pilot"
-    assert body["usage"]["data"]["quota_mode"] == UNMETERED_QUOTA_MODE
+    assert body["usage"]["data"]["quota_mode"] == UNMETERED_STORAGE_MODE
     assert body["usage"]["data"]["usable_bytes"] is None
     assert body["usageBreakdown"]["remainingBytes"] is None
     assert body["protection"]["state"] == "unavailable"

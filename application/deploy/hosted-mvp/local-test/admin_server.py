@@ -215,6 +215,30 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
         raise ValueError("Invalid local image pin")
     if db_path.exists():
         initialize_store(HostedStore.ADMIN, db_path, application_directory=APPLICATION_DIR)
+        engine = create_sqlite_engine(db_path)
+        try:
+            with immediate_transaction(engine) as connection:
+                policy, _ = bootstrap_pilot_v1_policy(
+                    connection, created_at=now_ms(), application_directory=APPLICATION_DIR
+                )
+                if not connection.scalar(
+                    text("""SELECT 1 FROM workspace_subscriptions
+                    WHERE operator_id=:op AND workspace_id=:ws AND dispatch_status='confirmed'
+                    AND effective_policy_id=:policy AND effective_policy_revision=1
+                    AND effective_starts_at=:starts AND effective_lifecycle='active'
+                    AND effective_expires_at IS NULL AND effective_receipt_ref='local-seed:1'"""),
+                    dict(
+                        op=OPERATOR_ID,
+                        ws=WORKSPACE_ID,
+                        policy=policy.policy_id,
+                        starts=LOCAL_PILOT_EFFECTIVE_AT,
+                    ),
+                ):
+                    raise ValueError(
+                        "Local Pilot assignment does not match the retained Admin store."
+                    )
+        finally:
+            engine.dispose()
         if image:
             _verify_fixture(db_path, image)
         return
