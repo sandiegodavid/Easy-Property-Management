@@ -32,3 +32,5 @@ Storage remains in `usage` with separate freshness. Protection and evidence inte
 | Local validation | 108 backend and 15 Playwright tests passed. Ruff checks, formatting, module complexity, frontend lint, formatting, type checking and contract reproducibility passed. |
 
 This read adds no stored fields or business validation rules, so the workspace audit registry is unchanged. No hosted deployment or live smoke run. Slice 2 owns trusted observations, freshness, delivery and recount after restore. Slice 3 owns the full account UI and Properties breakdown. Enforcement remains in SUB-003.
+
+[Slice 1 review follow-up](../pending_code_review_comments/SUB-002_603f84dc_REVIEW_RESPONSE.txt) resolved all four findings. Recovery reads policy terms from Access without opening the business database. Normal Settings uses an injected Portfolio counter. Expected measurement failures preserve known terms, and protection failures affect only protection. All 37 focused backend tests passed.

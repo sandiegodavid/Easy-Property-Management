@@ -8,7 +8,9 @@ from uuid import uuid4
 
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import SQLAlchemyError
-from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
+
+from app.modules.hosted_access.application.managed_provider import ProviderUnavailable
+from app.modules.portfolio.application.directory_ports import ActiveUnitCounter
 from app.modules.hosted_access.application.ui_contracts import SubscriptionUsage
 
 from app.modules.hosted_access.domain.models import HostedAccessError
@@ -197,6 +199,23 @@ def _snapshot_from_policy(meta: dict, metrics: _UsageMetrics) -> UsageSnapshot:
     )
 
 
+def read_subscription_policy(access_engine: Engine) -> SubscriptionUsage | None:
+    """Read the applied terms even when the business store cannot be opened."""
+    with access_engine.connect() as connection:
+        policy = _read_access_policy(connection)
+    if policy is None:
+        return None
+    return SubscriptionUsage(
+        plan=policy["plan_code"],
+        lifecycle=policy["subscription_lifecycle"],
+        policy_version=policy["policy_version"],
+        policy_revision=policy["policy_revision"],
+        max_units=policy["max_units"],
+        active_units=None,
+        measured_at=None,
+    )
+
+
 class UsageAccountingStore:
     """Durable logical storage admission and settlement backed by access.sqlite."""
 
@@ -213,23 +232,20 @@ class UsageAccountingStore:
         self.clock = clock
         self.measurement_version = measurement_version
 
-    def read_subscription(self) -> SubscriptionUsage | None:
-        with self.access_engine.connect() as connection:
-            policy = _read_access_policy(connection)
-        if policy is None:
+    def read_subscription(self, counter: ActiveUnitCounter) -> SubscriptionUsage | None:
+        terms = read_subscription_policy(self.access_engine)
+        if terms is None:
             return None
         try:
             with self.business_engine.connect() as connection:
-                units = active_unit_count(connection)
+                units = counter(connection)
                 measured_at = self.clock()
-        except SQLAlchemyError:
-            units = measured_at = None
+        except SQLAlchemyError, OSError, ProviderUnavailable:
+            return terms
         return SubscriptionUsage(
-            plan=policy["plan_code"],
-            lifecycle=policy["subscription_lifecycle"],
-            policy_version=policy["policy_version"],
-            policy_revision=policy["policy_revision"],
-            max_units=policy["max_units"],
+            **terms.model_dump(
+                exclude_computed_fields=True, exclude={"active_units", "measured_at"}
+            ),
             active_units=units,
             measured_at=measured_at,
         )

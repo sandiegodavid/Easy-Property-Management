@@ -125,6 +125,8 @@ def _make_binding(acc_engine) -> IdentityBinding:
 
 
 def _build_recovery_test_client(env, *, recovery_mode: bool = True):
+    from app.modules.hosted_access.infrastructure.usage_accounting import read_subscription_policy
+
     acc_engine = env["acc_engine"]
     binding = _make_binding(acc_engine)
     source_key = Ed25519PrivateKey.generate()
@@ -157,6 +159,7 @@ def _build_recovery_test_client(env, *, recovery_mode: bool = True):
         central_origin=CENTRAL_ORIGIN,
         support_contact="support@epmdemo.xyz",
         usage_reader=lambda: None,
+        subscription_reader=lambda: read_subscription_policy(acc_engine),
         protection_reader=env["service"].protection_section,
         recovery_service=env["service"],
         recovery_mode=recovery_mode,
@@ -242,6 +245,28 @@ def test_corrupt_business_recovery_mode_and_operator_step_up_exact_confirmation(
             "origin": SOURCE_ORIGIN,
             "x-epm-csrf": csrf_val,
         }
+
+        from unittest.mock import patch
+        from sqlalchemy import Engine
+
+        connect = Engine.connect
+
+        def guarded_connect(engine):
+            assert engine.url.database != str(env["biz_db"])
+            return connect(engine)
+
+        with patch.object(Engine, "connect", guarded_connect):
+            response = client.get("/api/hosted/settings", headers=headers_get)
+        assert response.status_code == 200
+        settings = response.json()
+        assert settings["usage"]["state"] == "unavailable"
+        terms = settings["subscription"]
+        assert terms["plan"] == "pilot" and terms["lifecycle"] == "active"
+        assert terms["measurement_state"] == "unavailable"
+        assert all(
+            terms[key] is None
+            for key in ("active_units", "measured_at", "available_units", "overage")
+        )
 
         # Business API returns 503 recovery_mode_active while recovery API works.
         biz_resp = client.get("/api/properties", headers=headers_get)

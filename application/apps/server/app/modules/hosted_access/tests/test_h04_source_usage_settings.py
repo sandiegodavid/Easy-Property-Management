@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import NoResultFound, SQLAlchemyError
 
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
 from app.modules.hosted_access.api.operator_settings import (
@@ -19,7 +20,10 @@ from app.modules.hosted_access.api.operator_settings import (
     operator_settings_router,
 )
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
-from app.modules.hosted_access.application.managed_provider import ProviderDenied
+from app.modules.hosted_access.application.managed_provider import (
+    ProviderDenied,
+    ProviderUnavailable,
+)
 from app.modules.hosted_access.application.source_contracts import (
     AdmittedWorkspacePolicy,
     ApplyPolicy,
@@ -31,6 +35,7 @@ from app.modules.hosted_access.infrastructure.source_lifecycle import (
     SourceLifecycle,
 )
 from app.modules.hosted_access.infrastructure.source_sessions import SessionExpired
+from app.bootstrap.subscription import subscription_reader
 from app.modules.hosted_access.infrastructure.usage_accounting import (
     UsageAccountingStore,
     measure_logical_usage,
@@ -350,11 +355,22 @@ def test_logical_usage_deduplication_reservations_507_and_reconciliation(stores)
     assert settled.retained_file_bytes == EXPECTED_DEDUP_FILE_BYTES
 
 
-def test_operator_settings_endpoint_auth_usage_and_honest_protection(stores):
+@pytest.mark.parametrize("failed_section", [None, "protection", "policy"])
+def test_operator_settings_endpoint_auth_usage_and_honest_protection(stores, failed_section):
     lifecycle: SourceLifecycle = stores["lifecycle"]
     usage: UsageAccountingStore = stores["usage"]
     lifecycle.execute(_admin_actor(), _init_command(), email_key=EMAIL_KEY)
     usage.refresh_usage_state()
+
+    def failed_protection():
+        raise NoResultFound()
+
+    def read_subscription():
+        if failed_section == "policy":
+            raise OSError("Access unavailable")
+        if failed_section == "protection":
+            return usage.read_subscription(lambda connection: 0)
+        return subscription_reader(usage)()
 
     auth_mode = {"state": "ok"}
 
@@ -377,7 +393,8 @@ def test_operator_settings_endpoint_auth_usage_and_honest_protection(stores):
             FakeSessions(),
             OperatorSettingsInputs(
                 origin=ORIGIN,
-                subscription_reader=usage.read_subscription,
+                subscription_reader=read_subscription,
+                protection_reader=failed_protection if failed_section == "protection" else None,
                 usage_reader=usage.read_usage,
                 support_contact="support@epmdemo.xyz",
             ),
@@ -403,9 +420,17 @@ def test_operator_settings_endpoint_auth_usage_and_honest_protection(stores):
     assert body["surface"] == "operator_settings"
     assert body["delivery_owner"] == "H04"
     assert body["usage"]["state"] == "ready"
-    assert body["subscription"]["plan"] == "pilot"
-    assert body["subscription"]["measurement_state"] == "unavailable"
-    assert body["subscription"]["active_units"] is None
+    if failed_section == "policy":
+        assert body["subscription"] is None
+    else:
+        assert body["subscription"]["plan"] == "pilot"
+        if failed_section == "protection":
+            assert body["subscription"]["measurement_state"] == "known"
+            assert body["subscription"]["active_units"] == 0
+        else:
+            assert body["subscription"]["measurement_state"] == "unavailable"
+            assert body["subscription"]["active_units"] is None
+    assert body["protection"]["freshness"]["error_code"] == "backup_protection_unavailable"
     assert body["usage"]["data"]["quota_mode"] == UNMETERED_STORAGE_MODE
     assert body["usage"]["data"]["usable_bytes"] is None
     assert body["usageBreakdown"]["remainingBytes"] is None
@@ -422,30 +447,44 @@ def test_operator_settings_endpoint_auth_usage_and_honest_protection(stores):
 
 @pytest.mark.parametrize(
     ("units", "available", "overage"),
-    [(None, None, None), (0, 5, 0), (4, 1, 0), (5, 0, 0), (7, 0, 2)],
+    [
+        (SQLAlchemyError, None, None),
+        (OSError, None, None),
+        (ProviderUnavailable, None, None),
+        (0, 5, 0),
+        (4, 1, 0),
+        (5, 0, 0),
+        (7, 0, 2),
+    ],
 )
-def test_subscription_independent_of_storage(stores, units, available, overage, monkeypatch):
-    from app.modules.hosted_access.infrastructure import usage_accounting
-
+def test_subscription_independent_of_storage(stores, units, available, overage):
     usage = stores["usage"]
-    assert usage.read_subscription() is None
-    monkeypatch.setattr(
-        usage_accounting,
-        "_read_access_policy",
-        lambda _: dict(
-            plan_code="starter",
-            policy_revision=4,
-            policy_version=2,
-            max_units=5,
-            subscription_lifecycle="grace",
-        ),
-    )
-    if units is not None:
-        monkeypatch.setattr(usage_accounting, "active_unit_count", lambda _: units)
-    measurement = usage.read_subscription()
+    calls = []
+
+    def counter(connection):
+        assert connection.engine is stores["business_engine"]
+        calls.append(connection)
+        if isinstance(units, type):
+            raise units()
+        return units
+
+    assert usage.read_subscription(counter) is None
+    assert not calls
+    stores["lifecycle"].execute(_admin_actor(), _init_command(), email_key=EMAIL_KEY)
+    with immediate_transaction(stores["access_engine"]) as db:
+        db.execute(
+            text(
+                "UPDATE access_meta SET plan_code='starter', policy_revision=4, policy_version=2, max_units=5, subscription_lifecycle='grace'"
+            )
+        )
+    measurement = usage.read_subscription(counter)
+    assert len(calls) == 1 and calls[0].closed
     assert measurement.plan == "starter" and measurement.lifecycle == "grace"
+    assert measurement.max_units == 5
     assert measurement.policy_revision == 4 and measurement.policy_version == 2
-    assert measurement.measured_at == (usage.clock() if units is not None else None)
-    assert measurement.active_units == units
+    known = isinstance(units, int)
+    assert measurement.measurement_state == ("known" if known else "unavailable")
+    assert measurement.measured_at == (usage.clock() if known else None)
+    assert measurement.active_units == (units if known else None)
     assert measurement.available_units == available
     assert measurement.overage == overage

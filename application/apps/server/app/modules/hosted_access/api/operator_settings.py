@@ -114,16 +114,12 @@ def operator_settings_router(sessions, inputs: OperatorSettingsInputs, *, centra
 
         snapshot = _read_section(inputs.usage_reader)
         usage_section, breakdown = _usage_section(snapshot)
-        protection_section = (
-            inputs.protection_reader()
-            if inputs.protection_reader is not None
-            else Section[Protection](
-                state="unavailable",
-                freshness=Freshness(
-                    state=FreshnessState.UNAVAILABLE,
-                    error_code="backup_protection_unavailable",
-                ),
-            )
+        protection_section = _read_section(inputs.protection_reader) or Section[Protection](
+            state="unavailable",
+            freshness=Freshness(
+                state=FreshnessState.UNAVAILABLE,
+                error_code="backup_protection_unavailable",
+            ),
         )
         maintenance_section = (
             inputs.maintenance_reader()

@@ -18,6 +18,7 @@ from app.modules.hosted_access.infrastructure.handoff_signing import IdentitySig
 from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
     OperatorIdentityInputs,
 )
+from app.bootstrap.subscription import subscription_reader
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
 from app.modules.hosted_access.infrastructure.free_storage_admission import FreeStorageAdmission
 from app.modules.hosted_access.api.managed_business import ManagedBusinessInputs
@@ -71,7 +72,7 @@ class Business:
                 support_contact=self.support_contact,
                 business=ManagedBusinessInputs(readiness=lambda: True, storage=storage, files=True),
                 writer_lock=HostedWriterLock(lock),
-                subscription_reader=usage.read_subscription,
+                subscription_reader=subscription_reader(usage),
                 usage_reader=usage.read_usage,
                 protection_reader=self.recovery.protection_section,
                 recovery_service=self.recovery,

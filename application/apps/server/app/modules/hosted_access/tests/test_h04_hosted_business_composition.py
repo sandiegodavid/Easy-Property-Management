@@ -44,6 +44,7 @@ from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
 )
 from app.modules.hosted_access.infrastructure.source_lifecycle import UNMETERED_USABLE_BYTES
 from app.modules.hosted_access.infrastructure.source_sessions import observation_hash
+from app.bootstrap.subscription import subscription_reader
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
 from app.modules.workspace.application.service import WorkspaceService
 from app.platform.config import LocalConfig
@@ -252,7 +253,7 @@ def hosted_app(tmp_path):
                 storage=admission,
                 files=True,
             ),
-            subscription_reader=usage_store.read_subscription,
+            subscription_reader=subscription_reader(usage_store),
             usage_reader=usage_store.read_usage,
             nightly_assessment_reader=lambda: NightlyAssessmentAttempt(
                 datetime(2026, 11, 29, tzinfo=UTC), datetime(2026, 11, 29, tzinfo=UTC), "timed_out"

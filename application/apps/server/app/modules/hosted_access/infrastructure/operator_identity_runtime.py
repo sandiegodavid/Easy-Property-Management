@@ -630,6 +630,7 @@ def create_minimal_recovery_app(
         business=None,
         writer_lock=inputs.writer_lock,
         usage_reader=inputs.usage_reader,
+        subscription_reader=inputs.subscription_reader,
         protection_reader=inputs.protection_reader,
         maintenance_reader=inputs.maintenance_reader,
         recovery_service=inputs.recovery_service,

@@ -83,6 +83,7 @@ from app.modules.hosted_access.api.operator_settings import (
     OperatorSettingsInputs,
     operator_settings_router,
 )
+from app.bootstrap.subscription import subscription_reader
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
 from app.modules.hosted_admin.application.errors import AdminConflictError
 from app.modules.hosted_admin.application.pilot_contracts import (
@@ -641,7 +642,7 @@ def _verify_operator_settings_and_closed_business(
                 stub_sessions,
                 OperatorSettingsInputs(
                     origin=synthetic_op["public_origin"],
-                    subscription_reader=usage_store.read_subscription,
+                    subscription_reader=subscription_reader(usage_store),
                     usage_reader=usage_store.read_usage,
                     support_contact=SUPPORT_CONTACT,
                 ),

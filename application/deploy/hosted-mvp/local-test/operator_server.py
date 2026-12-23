@@ -44,6 +44,7 @@ from app.modules.hosted_access.infrastructure.maintenance_notice import (
 from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
     OperatorIdentityInputs,
 )
+from app.bootstrap.subscription import subscription_reader
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
     PILOT_V1_USABLE_BYTES,
@@ -547,7 +548,7 @@ def build_local_operator_app():
                     ),
                 ),
                 writer_lock=HostedWriterLock(writer_lock_path),
-                subscription_reader=usage_store.read_subscription,
+                subscription_reader=subscription_reader(usage_store),
                 usage_reader=lambda: apply_storage_override(
                     usage_store.read_usage(), test_controls.storage_usage_override
                 ),
