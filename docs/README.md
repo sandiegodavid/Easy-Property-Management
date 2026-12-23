@@ -4,7 +4,7 @@ Operators should start with the separate [operator manual](../manual/README.md),
 
 ## Start here
 
-Read these in order for the whole project. Easy Property Management (Stedana) is **hosted-first**: production runs as dedicated hosted Operator containers with managed identity, Admin provisioning, and off-host encrypted recovery, while local mode remains a development, test, and demo workflow:
+Read these in order for the whole project. Easy Property Management (Stedana) is **hosted-first**: production runs as dedicated hosted Operator containers with managed identity, Admin provisioning, and off-host encrypted recovery, with a separate free standalone local edition in the accepted [subscription design](hosting/design/mvp/workspace-subscriptions.md).
 
 1. [Repository README](../README.md): hosted-first overview, container/local development setup, and test commands.
 2. [Hosting hub](hosting/README.md) and [Hosted Live Architecture](hosting/ARCHITECTURE.md): production topology, 6-store ownership, identity/session security, and off-host recovery.

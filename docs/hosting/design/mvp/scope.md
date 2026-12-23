@@ -52,9 +52,9 @@ future upgrades of actual customer workspaces still require safe schema evolutio
 Imports will be supported on **all tiers** when delivered through their functional
 backlog. Do not advertise unimplemented imports as available. Tenant access/payments
 are intended future paid benefits, but are deferred and cannot be sold as currently
-available. Initially, paid plans must stand on storage and stronger recovery alone.
+available. [Unit pricing](workspace-subscriptions.md) includes core features on all paid plans and eligible trials once qualified.
 
-The shared business core also runs in local single-operator mode for **development, testing, and synthetic demos** (with no hosted login or subscription enforcement). Hosting-specific identity, control-plane, and billing services are separate compositions. Production customers use hosted workspaces only; do not add local/cloud synchronization.
+The standalone local edition is free and unlimited, with self-managed storage. Hosted identity, provisioning, managed recovery and billing remain separate. No local/cloud sync. Local testing of hosted portals remains isolated from the standalone product.
 
 Delivery begins with [Pilot 0](delivery-plan.md#pilot-0--capacity-qualified-free-operators), before paid
 plans and broader automation. Its explicit operating rules override the later billing,
@@ -71,7 +71,7 @@ before learning from the pilot.
 | Tenant | Supported | Supported after PORTAL-001 qualification | Not supported |
 | Owner | Supported | Supported after PORTAL-002 qualification | Not supported |
 
-All four portals are **hosted-only in production** (hosted-first decision, December 11, 2026). Local launch of Admin, Operator, Tenant, and Owner is for development, testing, and synthetic demos — not a customer-facing local deployment option. Retain separate actors, stores, and authorization boundaries in the development composition. Use isolated synthetic workspaces, local test origins, and explicit development configuration; any test identity/provider/mail/payment adapters must be development-only, with no production credentials, real payment dispatch, or connection to production stores. Local dev Operator mode must not register Admin/Tenant/Owner APIs when launched in standalone dev mode.
+All four portals are **hosted-only in production** (hosted-first decision, December 11, 2026). Local launch of Admin, Operator, Tenant, and Owner is for development, testing, and synthetic demos — separate from the free standalone business application. Retain separate actors, stores, and authorization boundaries in the development composition. Use isolated synthetic workspaces, local test origins, and explicit development configuration; any test identity/provider/mail/payment adapters must be development-only, with no production credentials, real payment dispatch, or connection to production stores. Local dev Operator mode must not register Admin/Tenant/Owner APIs when launched in standalone dev mode.
 Hosted deployment serves the respective portals under their existing origin/identity boundaries; development does not weaken production login, MFA, or grants.
 
 H02/H03 and each portal's detailed design must specify local launch/configuration,

@@ -6,9 +6,11 @@
 
 ---
 
+[Workspace subscriptions](workspace-subscriptions.md) governs future presentation. Keep physical telemetry and cost alerts in Admin. Pilot stays nightly. The cost model below assumes nightly backups. Recalculate commercial workloads with up to 120 scheduled attempts per 30 days, actual changed snapshots, transfer, verification and rolling retention before qualifying the six-hour objective. Evidence references do not duplicate blob payloads.
+
 ## 1. Context, Goals, and Non-Negotiable Constraints
 
-Today, hosted Operator workspaces store both SQLite business data and managed evidence blobs (`files/managed/<sha256>`) on local host disk inside per-operator `ext4 prjquota` trees (`50 MB` logical storage cap on Free Pilot 0, with planned `200 MB` / `1 GB` paid tiers in `H08`). That couples photo, document, email, audio, and video growth directly to scarce GCE host disk and ties pricing to storage tiers that do not match the planned unit-count-based commercial model.
+Before STORAGE-001, hosted Operator workspaces stored both SQLite business data and managed evidence blobs (`files/managed/<sha256>`) on local host disk inside per-operator `ext4 prjquota` trees (`50 MB` logical storage cap on Free Pilot 0, with planned `200 MB` / `1 GB` paid tiers in `H08`). That coupled photo, document, email, audio, and video growth directly to scarce GCE host disk and tied pricing to storage tiers that do not match the planned unit-count-based commercial model.
 
 This design (`STORAGE-001`) specifies:
 1. Moving hosted operator photo, attachment, and evidence blobs off container disk to **Cloudflare R2** while keeping **local/demo filesystem mode (`files/managed/<sha256>`) first-class permanently** behind the existing `FileContentStore` port.

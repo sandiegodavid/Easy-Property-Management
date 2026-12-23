@@ -205,3 +205,23 @@ Covers **every route, sub-tab, workflow form, conditional branch, guard/blocker,
    - Verify `/settings/recovery` has `0` unfinished forms.
    - Verify baseline counts and default `Settings` are restored.
    - Verify zero uncaught console errors and zero unexpected `5xx` responses across the run.
+
+## Subscription qualification
+
+Planned [SUB acceptance](../hosting/design/mvp/workspace-subscriptions.md). Run with isolated synthetic policies, identities, controlled server time and disposable recovery fixtures when each slice ships. Do not change live subscriptions. Record unavailable features as pending. Existing S-05 applies to the earlier implementation. After SUB-002 use SUB-01/02 for plan and storage presentation while retaining integrity and recovery tests.
+
+| ID | Action and expected result |
+| --- | --- |
+| SUB-01 | Compare standalone and Pilot. Show unlimited units, no meter, no commercial upsell and no infrastructure totals. Verify hosted fair-use expansion and protection. |
+| SUB-02 | Follow usage to Properties. Check occupied, vacant, whole-office and archived suites across filters against the workspace total. |
+| SUB-03 | Exercise 80%, last slot, full and over limit. Verify contextual guidance and continued existing-unit operations. |
+| SUB-04 | Preview four suites at 23/25 and a mixed import when available. Show precise excess and no partial writes. |
+| SUB-05 | Save blocked input, free capacity and return. Require explicit submit. Verify discard and original-result lookup. |
+| SUB-06 | Compare offers, request, cancel and retry. No duplicate requests, charges or grants. |
+| SUB-07 | Review Admin assignment including Custom, stale observation, changed terms and scheduled downgrade conflict. |
+| SUB-08 | Lose an apply acknowledgement. Reconcile one receipt and preserve both sessions. |
+| SUB-09 | Reject voluntary downgrade while over target. Audit exceptional grant and verify overage reminders. |
+| SUB-10 | Advance from claim through trial, expiry and archive. Verify export, security and reactivation. No automatic retirement. |
+| SUB-11 | Restore an older unlimited backup above the current cap. Keep the current assignment and display actual usage. |
+| SUB-12 | Compete on two devices for one slot. Exactly one succeeds. Preserve losing input and distinguish uncertainty. |
+| SUB-13 | Repeat affected flows in both themes at phone and desktop widths. Verify focus return, keyboard, contrast and announced status. |

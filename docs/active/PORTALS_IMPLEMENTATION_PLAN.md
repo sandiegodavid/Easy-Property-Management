@@ -41,9 +41,9 @@ show unavailable/as-of rather than zero, with independent section loading/errors
 Reuse responsive light/dark components, keyboard navigation, clear selected workspace/
 property/lease, revision conflicts and original-operation recovery. Multiple devices may
 act as the same identity; unknown outcomes require status lookup, never a new payment.
-Only operators buy EPM subscriptions. Tenant access uses both paid operator tiers;
-owner access is provisionally included on those same tiers, subject to commercial
-confirmation before launch. Free operators retain their manual business workflows.
+Only operators subscribe. Under the [subscription contract](../hosting/design/mvp/workspace-subscriptions.md), basic tenant and owner access is included on all paid tiers and eligible commercial trials once qualified.
+Pilot 0 remains excluded. Provider eligibility, grants and payment reconciliation stay independent.
+Unit capacity alone never revokes portal grants. On expiry stop new paid operations while preserving required historical access and payment wind-down.
 
 Managed identity verifies issuer/subject; an operator-issued effective lease/owner
 relationship grant authorizes access. Invite/revoke/rebind with revision and audit,

@@ -8,6 +8,8 @@ The [agent triage design](agent-triage-design.md) is the accepted direction for 
 
 ## Immediate hosted and portal delivery
 
+[Subscription design](../hosting/design/mvp/workspace-subscriptions.md) · Pilot foundation in order — [SUB-001 policy](SUB-001_DESIGN.md), [SUB-002 usage](SUB-002_DESIGN.md), [SUB-003 enforcement](SUB-003_DESIGN.md).
+
 - [H07 remaining production rollout gates](h07-8-qualification.md) — cleanly deployed to `epm-h02-host` (`h07-20261220-r3`, 0 operators, live email disabled); awaiting first canary + `SMOKE-01`–`SMOKE-05` (see [H07 Qualification & Candidate Status](../hosting/design/mvp/h07-8-checkpoint.md)).
 
 - [Hosted Live Architecture](../hosting/ARCHITECTURE.md) and [database schema master](../database/overview.md): delivered Pilot 0 (`H01–H06`) architecture, 6-store schema, and accepted decisions.

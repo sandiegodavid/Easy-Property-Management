@@ -2,7 +2,7 @@
 
 Easy Property Management (Stedana) is a hosted-first, AI-assisted application for independent landlords and managers with roughly 1–50 rentable spaces. The MVP supports US properties, property-local dates in US IANA time zones, and USD monetary workflows.
 
-Each customer runs in a dedicated, isolated hosted Operator container with private SQLite storage, managed identity, Admin provisioning, and off-host encrypted recovery. Local single-operator mode remains available for development, testing, and synthetic demos rather than as a customer-facing production offering.
+Each hosted customer runs in a dedicated, isolated hosted Operator container with private SQLite storage, managed identity, Admin provisioning, and off-host encrypted recovery. The planned free standalone edition uses the same business core without hosted services. Local development fixtures remain separate.
 
 Delivered workflows cover portfolio and people, leases and inspections, maintenance, money, communications, Tasks, retained evidence, and live Home aggregation. Optional AI governance is implemented; available AI actions depend on registered capabilities. See the [feature backlog](docs/FEATURE_BACKLOG.md) for delivery status and planned integrations.
 
@@ -12,7 +12,7 @@ The [backlog](docs/FEATURE_BACKLOG.md#now--hosted-mvp-then-tenant-and-owner-port
 
 The first release milestone is **Pilot 0 at H06**: invited operators within qualified capacity, Free Pilot 0 workspaces, Admin-lite provisioning, nightly verified off-host backups and rehearsed restore. Keep containers running, use one announced maintenance window, and record manual operational time and gross cost. No Stripe, idle-wake automation or per-operator update scheduling in this pilot.
 
-Later slices deliver automated provisioning, a unit-count-based pricing catalog (paired with Cloudflare R2 evidence storage and fair-use limits under [STORAGE-001](docs/hosting/design/mvp/r2-evidence-storage.md)), paid recovery, Stripe operator subscriptions and independent updates. Tenant/owner portals then add scoped rent, late-fee explanations, lease terms and payments; tenants report issues, and owners report concerns and view reports. [Portal delivery](docs/active/PORTALS_IMPLEMENTATION_PLAN.md) reuses [GA lease late fees](docs/modules/late-fees.md) and PAY-001/002 for payment execution.
+Later slices deliver automated provisioning, a unit-count-based pricing catalog (paired with Cloudflare R2 evidence storage and fair-use limits under [STORAGE-001](docs/hosting/design/mvp/r2-evidence-storage.md)), [manual unit subscriptions](docs/hosting/design/mvp/workspace-subscriptions.md), a shared commercial recovery target, later Stripe operator billing and independent updates. Tenant/owner portals then add scoped rent, late-fee explanations, lease terms and payments; tenants report issues, and owners report concerns and view reports. [Portal delivery](docs/active/PORTALS_IMPLEMENTATION_PLAN.md) reuses [GA lease late fees](docs/modules/late-fees.md) and PAY-001/002 for payment execution.
 
 All four portals (Admin, Operator, Tenant, Owner) are **hosted-only in production** and support local development and testing. Local development support does not make unimplemented portals available to customers. See the [deployment matrix](docs/hosting/design/mvp/scope.md#development-and-production-deployment-boundary).
 

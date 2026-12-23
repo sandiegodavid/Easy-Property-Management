@@ -12,32 +12,13 @@ In this guide: [Plans and financial envelope](#plans-and-financial-envelope) · 
 
 ### Provisional product catalog
 
-| Benefit | Free | Paid 1 — provisional $10/month | Paid 2 — provisional $20/month |
-| --- | --- | --- | --- |
-| Usable workspace allowance | 50 MB | 200 MB | 1 GB |
-| Business application and supported imports | Included | Included | Included |
-| Backup cadence | Nightly | Recent recovery-point target of 15 minutes | Recent recovery-point target of 15 minutes |
-| Retention | Seven nightly points | Fine-grained points for latest 24 hours, then daily through 30 days | Fine-grained points for latest 24 hours, then daily through 90 days |
-| Idle runtime | May suspend after approximately 15 minutes | Keep warm initially | Keep warm initially |
-| Tenant portal/payments | Not included | Intended future benefit; not delivered here | Intended future benefit; not delivered here |
-
-Prices are provisional USD monthly product prices, not researched market benchmarks
-or authorization to charge. Measure representative portfolios before publishing
-allowances. Use exact decimal bytes: 50,000,000 / 200,000,000 / 1,000,000,000.
-Each allowance requires a separately [qualified physical byte/inode profile](subscriptions-storage-and-runtime.md#per-tier-physical-storage-sizing-acceptance),
-measured peaks and justified margins, plus independent exhaustion/recovery tests.
-The Free gate precedes Pilot 0; paid gates precede tier activation. No fixed ratio
-or existing trial ceiling establishes sizing.
-
-There is no fixed property/space entitlement in this fresh plan. Recovery assistance
-and data export remain available to Free operators; paid plans improve available
-recovery points and history, rather than charging for release of existing data.
+Use the [workspace subscriptions](workspace-subscriptions.md) catalog for active-unit caps, provisional prices, trial terms and equal recovery targets. Physical qualification follows the [storage profile](subscriptions-storage-and-runtime.md#per-tier-physical-storage-sizing-acceptance). Count operators for infrastructure admission and active Spaces for subscription capacity.
 
 ### Operating budgets and demand validation
 
 - Launch target: **$250/month before credits**, replacing the earlier $20 target.
 - Growth target: **$300/month before credits at 100 operators**, subject to measured
-  workload, paid/free mix and retained recovery data. These are different operating
+  workload, plan mix and retained recovery data. These are different operating
   stages; do not interpolate a guaranteed cost per operator.
 - Include compute, persistent storage, backups, authentication, transactional email,
   networking and monitoring. Track billing/payment-provider fees separately and

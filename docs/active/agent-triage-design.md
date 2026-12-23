@@ -1229,8 +1229,7 @@ David decided on 2026-12-11 that Stedana is hosted-first: local-first has too ma
 frictions (installation, updates and migrations across uncontrolled versions,
 backups depending on the customer's disk, an agent bridge needing the customer's
 computer awake, no tenant or owner portals or payment webhooks without exposing a
-home network, and version-and-logs support) and is mostly not worthwhile. Local
-remains a development, test, and demo mode, not the product default.
+home network, and version-and-logs support) and is mostly not worthwhile. The later [subscription contract](../hosting/design/mvp/workspace-subscriptions.md) retains a free standalone local edition. Hosted stays the default for managed services.
 
 What this supersedes in the October design:
 

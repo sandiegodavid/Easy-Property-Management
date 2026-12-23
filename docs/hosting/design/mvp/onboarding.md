@@ -11,8 +11,7 @@ See the [H07 automated Add Operator design](automated-provisioning.md) for the p
 <a id="5-admin-creation-and-automatic-onboarding"></a>
 
 Admin selects **Add operator** and supplies display name, exact sign-in email,
-available workspace slug, support contact and proposed plan. Default to Free and an
-empty workspace. An optional small synthetic dataset is a per-operator demonstration
+available workspace slug, support contact and proposed plan. Default to an empty workspace with Pilot 0 during the pilot and Trial after commercial activation. An optional small synthetic dataset is a per-operator demonstration
 choice, not a required population or count; demo activity is excluded from pilot metrics.
 Admin may propose a paid plan but cannot authorize an undisclosed charge on behalf
 of the operator. Explicit complimentary grants must be audited, time-bounded and
@@ -35,8 +34,8 @@ The creation flow is:
    Automatically enable it only when current readiness/recovery and identity checks
    all pass. Admin's invitation is the routine authorization: no second manual
    identity approval/completion click is required for an ordinary successful claim.
-7. Show the operator their workspace, Free plan, usage and any proposed paid offer.
-   Paid activation requires the operator's checkout authorization and confirmed payment.
+7. Confirm the effective [workspace policy](workspace-subscriptions.md) and display plan and unit usage. Pilot 0 hides commercial offers.
+   A trial begins once on successful claim. Manual grants require reviewed authorization. Later online checkout requires confirmed payment.
 
 **Business access remains disabled while setup runs**, including seeding and exception
 handling. A healthy container or authenticated but unassigned identity is insufficient.

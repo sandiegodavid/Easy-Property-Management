@@ -1,6 +1,6 @@
 # Stedana — Marketing, Product, and Pricing Plan
 
-Draft — 2026-12-09, updated 2026-12-10. A business-development and go-to-market plan: positioning, ideal customer, pilot recruitment, product sequencing in service of adoption, and pricing. No outreach has been sent yet; the first batch still waits for David's go-ahead.
+Originally drafted 2026-12-09. Subscription structure revised after product review. A business-development and go-to-market plan: positioning, ideal customer, pilot recruitment, product sequencing in service of adoption, and pricing. No outreach has been sent yet; the first batch still waits for David's go-ahead.
 
 ## 1. Positioning: what Stedana actually is today
 
@@ -52,17 +52,11 @@ Do not run broad ads yet. Without payments, broad traffic will churn on that mis
 
 ### The offer
 
-Free for one full rent cycle. Stedana imports their portfolio, and David hand-produces their first owner statement in Stedana. No self-serve signup friction.
+Invite ten managers to Pilot 0 with unlimited units, personal migration help and a first owner statement. Observe one full rent cycle. Give at least 30 days from formal transition notice and a full evaluation rent cycle before restrictions. No automatic charges. Offer the first ten qualifying customers half price for their first 12 paid months and lock the underlying list price for 24 months from activation. Invite voluntary feedback and testimonials. Confirm migration and export readiness before promising either.
 
-### What each pilot manager gets
+### Demand check
 
-- Free migration from Excel, Buildium, or AppFolio exports
-- Locked founding price for 24 months
-- Export-anytime, no lock-in guarantee, encrypted backup
-
-### Kill criterion
-
-If none of the 10 will pay after seeing an owner statement plus one rent cycle, the segment is wrong. Do not build payments to save it.
+If none of ten will pay, revisit the segment, product gaps and offer before expanding. This sample alone cannot identify the cause.
 
 ### After the pilot
 
@@ -70,7 +64,7 @@ Case studies named by outcome, not by feature: "deposit returned with zero dispu
 
 ### Trust angles to sell against
 
-The market's top complaint is payout holds: RentRedi reportedly holding funds 16-plus days, Avail 7 to 10 days on free ACH. Buildium users report total cost 30 to 50 percent above headline price once fees stack up. Stedana's counter is transparent pricing, no hidden payout margin, and records an owner can verify.
+Lead with transparent prices, documented fees and verifiable owner records. Treat reported competitor delays, cost premiums and market shares as research leads until independently verified.
 
 ## 4. Product improvements — in this order
 
@@ -106,23 +100,21 @@ Listings, banking, a human coordination service, enterprise accounting.
 
 ## 5. Pricing
 
-Price per unit, all-in, no fee creep — explicitly against Buildium.
+The [subscription design](../../docs/hosting/design/mvp/workspace-subscriptions.md) governs the offering. The structure is accepted. Test these USD price hypotheses before publication.
 
-| Tier | Price | Who it is for | What it adds |
-|---|---|---|---|
-| Landlord | USD 29 per month flat up to 10 units, then USD 2 per unit per month | Self-managing landlords | Core records, inspections, deposits, maintenance |
-| Manager | USD 79 per month up to 50 units, then USD 1.50 per unit per month | Small third-party managers — the hero tier | Owner statements, owner view and portal, owner concerns, multi-owner allocations |
-| Manager Pro / AI | USD 129 per month up to 100 units, then USD 1.25 per unit per month | Managers who want the AI triage | Governed AI triage, quote-comparison automation, priority migration |
+| Plan | Active units | Monthly | Annual when offered |
+| --- | ---: | ---: | ---: |
+| Starter | 10 | $29 | $290 |
+| Growth | 25 | $49 | $490 |
+| Professional | 50 | $79 | $790 |
+| Business | 100 | $129 | $1,290 |
+| Custom | Negotiated | Quote | Quote |
 
-Rules:
+One workspace covers all its units. Count each active home or suite once, including vacancies. No automatic overages or upgrades. Free standalone local edition. Unlimited invited Pilot 0. Commercial trial for 30 days from first claim, up to 100 units without a card. No permanent free hosted plan.
 
-- Annual billing equals 2 months free. Monthly stays available; no lock-in fits the brand.
-- Payments passed through at stated cost (for example ACH USD 1.50, card 2.9 percent paid by the tenant if they choose card). Stedana takes no hidden payout margin. Publish it on the pricing page.
-- Free 30-day trial, no card required.
-- Founding 10: 50 percent off year 1 in exchange for a testimonial and monthly feedback.
-- No free tier. A free tier attracts the 1 to 4 unit users who will never pay for owner reporting and will consume support.
+Include the same core records, owner tools, fair-use storage and recovery across tiers. Include email and basic hosted portals when qualified. Offer managed AI, SMS and agent access separately after validation. Disclose processor and screening fees before use. Manual commercial administration precedes automated billing.
 
-Anchor: DoorLoop is about USD 69 promo and USD 99 list for up to 10 units. Stedana is cheaper for landlords and comparable for managers, but only credible once owner statements ship. Without that, even USD 29 is a spreadsheet tax.
+For positioning, compare [Avail](https://www.avail.co/pricing) with its free unlimited-unit offer, [Buildium](https://www.buildium.com/pricing/) starting at $65/month and [DoorLoop](https://www.doorloop.com/pricing) advertising $199/month at review. Verify billing period, scope and promotions before external use. These comparisons do not establish willingness to pay.
 
 ## 6. What to measure
 
@@ -136,7 +128,7 @@ Anchor: DoorLoop is about USD 69 promo and USD 99 list for up to 10 units. Steda
 ## 7. Open decisions for David
 
 1. Pilot cohort approach: approved by David 2026-12-09.
-2. Approve the three-tier pricing above as the test structure, or adjust the Manager tier before the pilot?
+2. Validate price points and tier boundaries at 10 pilot participants, then 10, 25 and 50 paying customers and quarterly thereafter. Review utilization, rejected additions, conversion, cost and cancellation reasons.
 3. Decide whether the founding-10 outreach starts with associations and meetups, referral partners, or both — and give the fresh go-ahead for the first batch. Nothing has been sent yet.
 
 ## Sources
