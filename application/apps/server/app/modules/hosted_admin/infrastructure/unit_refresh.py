@@ -5,7 +5,11 @@ from threading import Lock
 from sqlalchemy import text
 from app.platform.hosted_contracts.values import WorkspaceScope
 from app.platform.sqlite_engine import immediate_transaction
-from app.modules.hosted_admin.infrastructure.unit_observations import REFRESH_MS, save_observation
+from app.modules.hosted_admin.infrastructure.unit_observations import (
+    REFRESH_MS,
+    observation_revision,
+    save_observation,
+)
 
 
 class UnitRefreshWorker:
@@ -28,7 +32,7 @@ class UnitRefreshWorker:
         now = self.clock()
         scan = now >= self.next_scan
         if not scan and not requested:
-            return []
+            return [], False
         with self.engine.connect() as db:
             base = """SELECT operator_id,workspace_id,access_epoch FROM operators
               WHERE setup_state IN ('active','ready_for_claim') AND desired_access='enabled' """
@@ -39,8 +43,6 @@ class UnitRefreshWorker:
                     dict(cursor=self.cursor),
                 ).all()
                 self.cursor = rows[-1].operator_id if len(rows) == 8 else ""
-                if not self.cursor:
-                    self.next_scan = now + self.interval
             if requested:
                 from sqlalchemy import bindparam
 
@@ -50,18 +52,23 @@ class UnitRefreshWorker:
                     ),
                     dict(ids=requested),
                 ).all()
-        return list(dict.fromkeys(rows))
+        return list(dict.fromkeys(rows)), scan and not self.cursor
 
     def run_once(self):
-        for row in self._targets():
+        rows, finished = self._targets()
+        for row in rows:
             try:
                 self._refresh(row)
             except Exception as exc:
                 logging.warning("Unit observation unavailable (%s)", type(exc).__name__)
 
+        if finished:
+            self.next_scan = self.clock() + self.interval
+
     def _refresh(self, row):
         scope = WorkspaceScope(operator_id=row.operator_id, workspace_id=row.workspace_id)
-        started = self.clock()
+        with self.engine.connect() as db:
+            prior_revision = observation_revision(db, row.operator_id)
         try:
             reading = self.inspector(row.operator_id, row.workspace_id, row.access_epoch)
         except Exception:
@@ -71,12 +78,12 @@ class UnitRefreshWorker:
                 db.execute(
                     text("""UPDATE operator_source_observations SET unit_state='stale',revision=revision+1
                   WHERE operator_id=:op AND workspace_id=:ws AND access_epoch=:epoch AND unit_state='known'
-                  AND checked_at<=:started"""),
+                  AND revision=:prior_revision"""),
                     dict(
                         op=row.operator_id,
                         ws=row.workspace_id,
                         epoch=row.access_epoch,
-                        started=started,
+                        prior_revision=prior_revision,
                     ),
                 )
                 return
@@ -85,5 +92,5 @@ class UnitRefreshWorker:
                 scope=scope,
                 access_epoch=row.access_epoch,
                 reading=reading,
-                window=(started, self.clock()),
+                window=(prior_revision, self.clock()),
             )

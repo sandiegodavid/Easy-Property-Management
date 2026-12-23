@@ -337,6 +337,7 @@ class _ReloadableOperatorApp:
         self._ws_config = ws_config
         self._build_app = build_app
         self._reload_lock = asyncio.Lock()
+        self._loop = None
         self._lifespan_stack: AsyncExitStack | None = None
         self._lifespan_active = False
         self.current_ref = initial_ref
@@ -349,13 +350,25 @@ class _ReloadableOperatorApp:
         return self.current_app.state
 
     def observation(self, access):
-        ref = read_active_business_ref(self._rec_engine)
-        if ref != self.current_ref:
-            raise ValueError("Awaiting workspace reload")
-        data = local_observation.snapshot(access, self._business_engine)
-        if ref != read_active_business_ref(self._rec_engine):
-            raise ValueError("Workspace changed")
-        return data
+        # The private status server runs in a separate thread.
+        loop = self._loop
+        if loop is None:
+            raise ValueError("Operator not running")
+        future = asyncio.run_coroutine_threadsafe(self._observe(access), loop)
+        return future.result(timeout=3)
+
+    async def _observe(self, access):
+        async with self._reload_lock:
+            if not self._lifespan_active:
+                raise ValueError("Operator not running")
+            await self._reload_current()
+            ref = self.current_ref
+            data = await asyncio.to_thread(
+                local_observation.snapshot, access, self._business_engine
+            )
+            if ref != read_active_business_ref(self._rec_engine):
+                raise ValueError("Workspace changed")
+            return data
 
     def _resolve_incarnation_dir(self, ref: str) -> Path:
         candidate = (self._data_dir / ref).resolve()
@@ -382,19 +395,20 @@ class _ReloadableOperatorApp:
         if active_ref == self.current_ref:
             return
         async with self._reload_lock:
-            active_ref = read_active_business_ref(self._rec_engine, default=self.current_ref)
-            if active_ref == self.current_ref:
-                return
-            target_dir = self._resolve_incarnation_dir(active_ref)
-            await self._close_current()
-            _write_workspace_config(self._ws_config, target_dir)
-            self.current_app, self._business_engine, self._listener = self._build_app(target_dir)
-            self.current_ref = active_ref
-            if self._lifespan_active:
-                await self._start_current_lifespan()
-            logger.info(
-                "Reloaded local operator app for incarnation %s (%s)", active_ref, target_dir
-            )
+            await self._reload_current()
+
+    async def _reload_current(self):
+        active_ref = read_active_business_ref(self._rec_engine, default=self.current_ref)
+        if active_ref == self.current_ref:
+            return
+        target_dir = self._resolve_incarnation_dir(active_ref)
+        await self._close_current()
+        _write_workspace_config(self._ws_config, target_dir)
+        self.current_app, self._business_engine, self._listener = self._build_app(target_dir)
+        self.current_ref = active_ref
+        if self._lifespan_active:
+            await self._start_current_lifespan()
+        logger.info("Reloaded local operator app for incarnation %s (%s)", active_ref, target_dir)
 
     async def _handle_lifespan(self, receive, send) -> None:
         while True:
@@ -403,13 +417,16 @@ class _ReloadableOperatorApp:
                 try:
                     await self._start_current_lifespan()
                     self._lifespan_active = True
+                    self._loop = asyncio.get_running_loop()
                 except Exception as exc:
                     await send({"type": "lifespan.startup.failed", "message": str(exc)})
                     raise
                 await send({"type": "lifespan.startup.complete"})
             elif message["type"] == "lifespan.shutdown":
-                self._lifespan_active = False
-                await self._close_current()
+                self._loop = None
+                async with self._reload_lock:
+                    self._lifespan_active = False
+                    await self._close_current()
                 await send({"type": "lifespan.shutdown.complete"})
                 return
 

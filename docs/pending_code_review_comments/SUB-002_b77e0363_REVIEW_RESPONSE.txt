@@ -1,0 +1,35 @@
+SUB-002 Slice 2 review response | 2026-12-23
+Server paths relative to application/apps/server/app/modules/hosted_admin/.
+Test lines refer to tests/test_sub_002_observations.py.
+
+1. Resolved — infrastructure/unit_observations.py:58-75,182-192.
+A changed count for the same measurement and source revision is rejected even
+when reported later. An identical later report can restore a stale count
+without moving the measurement time. Tests at lines 233 and 381.
+
+2. Resolved — infrastructure/admin_control.py:1311,1337,
+infrastructure/unit_refresh.py:69-89 and infrastructure/unit_observations.py:188-190.
+Both paths capture the projection revision before inspection. A failed attempt
+cannot invalidate a concurrent insert or update at the same clock tick.
+Tests at line 276 cover both paths with absent and existing rows.
+
+3. Resolved — infrastructure/admin_control.py:1339-1352,1391-1398.
+Duplicate and superseded replies preserve the projection and complete without
+a false outage. Conflicting replies report source_conflict. Unreachable
+sources retain source_unreachable. Tests at lines 298 and 381.
+
+4. Resolved — application/deploy/hosted-mvp/local-test/operator_server.py:352-370,397-433.
+Private polling dispatches to the app loop, serializes reload and measurement,
+and rejects a second switch during measurement. The test at line 334 exercises
+the ASGI lifespan and polling callback with simulated workspace references
+and counts. No live Docker restore or hosted deployment was performed.
+
+5. Resolved — infrastructure/unit_refresh.py:55-66.
+The final batch finishes before the next sweep deadline is set. Intervening
+hints run without resetting that deadline. Test at line 314.
+
+Validation
+76 passed across unit observations, Admin control, Admin Lite HTTP, provisioning
+worker, SUB-001 Slice 1 and workspace audit. Ruff lint and format checks passed
+on all five Python files. Module complexity and Git whitespace checks passed.
+No Operator schema or business invariant changed. The audit registry is unchanged.

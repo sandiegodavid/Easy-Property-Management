@@ -43,6 +43,7 @@ from app.modules.hosted_admin.application.ui_contracts import (
 from app.modules.hosted_admin.infrastructure.unit_observations import (
     UNIT_COLUMNS,
     observation,
+    observation_revision,
     save_observation,
     totals,
 )
@@ -1307,8 +1308,9 @@ class AdminControlService:
                 return retained
             self._load_refresh_target(connection, scope, command)
 
+            prior_revision = observation_revision(connection, scope.operator_id)
+
         # Phase 2: source inspection runs strictly outside any SQLite transaction.
-        started = self.clock()
         reading: SourceObservationReading | None = None
         if self.source_inspector is not None:
             try:
@@ -1332,9 +1334,9 @@ class AdminControlService:
                 scope=scope,
                 access_epoch=command.intent.access_epoch,
                 reading=reading,
-                window=(started, now),
+                window=(prior_revision, now),
             )
-            succeeded = freshness_state == "known"
+            succeeded = freshness_state in ("known", "superseded")
             op_state = OperationState.SUCCEEDED if succeeded else OperationState.NEEDS_ATTENTION
             result = (
                 AdminResult(
@@ -1345,7 +1347,9 @@ class AdminControlService:
                 if succeeded
                 else None
             )
-            error_code = None if succeeded else "source_unreachable"
+            error_code = {"conflict": "source_conflict", "unavailable": "source_unreachable"}.get(
+                freshness_state
+            )
             request_json = json.dumps(
                 command.intent.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
             )
@@ -1385,11 +1389,12 @@ class AdminControlService:
                     operation_id=command.operation_id,
                     sequence=1,
                     event_code="source_refreshed" if succeeded else "source_refresh_unavailable",
-                    safe_summary=(
-                        "Refreshed cached access and usage observation from operator source."
-                        if succeeded
-                        else "Operator source could not be reached for refresh."
-                    ),
+                    safe_summary={
+                        "known": "Refreshed cached access and usage observation from operator source.",
+                        "superseded": "Kept the current observation after an overlapping or duplicate refresh.",
+                        "conflict": "Source response did not match the expected observation.",
+                        "unavailable": "Operator source could not be reached for refresh.",
+                    }[freshness_state],
                     recorded_at=now,
                 ),
             )

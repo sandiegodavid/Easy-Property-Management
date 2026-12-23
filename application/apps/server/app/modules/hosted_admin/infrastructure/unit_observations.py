@@ -48,6 +48,29 @@ def totals(db, selection, params, now):
     )
 
 
+def observation_revision(db, operator_id):
+    return db.execute(
+        text("SELECT revision FROM operator_source_observations WHERE operator_id=:op"),
+        dict(op=operator_id),
+    ).scalar_one_or_none()
+
+
+def _conflicts(old, reading, report, epoch):
+    if not old or old["access_epoch"] != epoch or old["resource_generation"] is None:
+        return False
+    if report is None:
+        return True
+    return report.resource_generation == old["resource_generation"] and (
+        report.binding_id != old["unit_binding_id"]
+        or (
+            report.measured_at is not None
+            and report.measured_at == old["unit_measured_at"]
+            and reading.source_revision == old["unit_source_revision"]
+            and report.active_units != old["active_units"]
+        )
+    )
+
+
 def _ordered(old, reading, report, epoch):
     if not old or old["access_epoch"] != epoch:
         return True
@@ -138,7 +161,7 @@ def _unit_values(old, epoch, reading, report):
 
 
 def save_observation(connection, *, scope, access_epoch, reading, window):
-    started, now = window
+    prior_revision, now = window
     target = connection.execute(
         text("""SELECT m.deployment_id,s.effective_policy_revision,s.effective_receipt_ref
         FROM operators o CROSS JOIN control_meta m LEFT JOIN workspace_subscriptions s USING(operator_id)
@@ -146,7 +169,7 @@ def save_observation(connection, *, scope, access_epoch, reading, window):
         dict(op=scope.operator_id, ws=scope.workspace_id, epoch=access_epoch),
     ).one_or_none()
     if target is None:
-        return "ignored"
+        return "conflict"
     old = (
         connection.execute(
             text("SELECT * FROM operator_source_observations WHERE operator_id=:op"),
@@ -159,11 +182,14 @@ def save_observation(connection, *, scope, access_epoch, reading, window):
     if reading is not None and (
         reading.observed_at > now
         or not _matches(reading, target, scope, access_epoch, report)
-        or not _ordered(old, reading, report, access_epoch)
+        or _conflicts(old, reading, report, access_epoch)
     ):
-        return "ignored"
-    if reading is None and old and old["checked_at"] > started:
-        return "ignored"
+        return "conflict"
+    if reading is None:
+        if (old["revision"] if old else None) != prior_revision:
+            return "superseded"
+    elif not _ordered(old, reading, report, access_epoch):
+        return "superseded"
     params = dict(
         operator_id=scope.operator_id,
         workspace_id=scope.workspace_id,

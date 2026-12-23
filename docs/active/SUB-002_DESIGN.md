@@ -54,3 +54,5 @@ Slice 3 owns the visible Settings and Admin surfaces. No hosted deployment, live
 | Admin schema, observation ordering, rollback, freshness, filtered totals, query budget, provisioning, restored and adopted Portfolio snapshots, storage separation and workspace audit | 109 passed |
 | Private handoff, identity relay, hosted business runtime and Admin entry | 49 passed |
 | Ruff lint and format checks on 22 changed Python files, module complexity and Git whitespace checks | Passed with zero module complexity findings |
+
+[Slice 2 review follow-up](../pending_code_review_comments/SUB-002_b77e0363_REVIEW_RESPONSE.txt) resolved all five findings. All 76 focused tests passed, including simulated idle restore, overlapping refreshes and conflicting retries.
