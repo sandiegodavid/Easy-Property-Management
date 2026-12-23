@@ -1,31 +1,23 @@
-SUB-002 Slice 2 | b77e0363
+SUB-002 Slice 2 | b77e0363 | Re-review of a2b728af | 2026-12-23
 Server paths relative to application/apps/server/app/.
 
-Spec | Observation ordering and freshness
+Observation ordering and refresh status
 
-1. P2 | A conflicting report replaces a measurement with the same timestamp and revision
-modules/hosted_admin/infrastructure/unit_observations.py:60-70,119-136
-The ordering check accepts equal measured_at and source_revision when observed_at advances. Reproduced on the paired-store fixture by saving 3 units, advancing only the report time by 1 ms, and sending 99 units for the same measurement. The directory total became 99. Reject a changed count at the same measurement identity and preserve the previous value. Test conflicting and identical retries separately, including recovery from stale state.
+3. regressed | P2 | Two overlapping failures can produce a successful manual refresh
+modules/hosted_admin/infrastructure/unit_observations.py:188-192
+modules/hosted_admin/infrastructure/admin_control.py:1337-1351,1391-1397
+modules/hosted_admin/infrastructure/unit_refresh.py:74-87
 
-2. P2 | An older failed refresh can invalidate a concurrent success
-modules/hosted_admin/infrastructure/unit_refresh.py:62-81
-modules/hosted_admin/infrastructure/unit_observations.py:165-186
-A refresh that starts in the same millisecond another refresh succeeds can mark that success stale because checked_at equals started. Reproduced by saving 4 units inside a scheduled inspector before raising OSError at the same clock tick. The known total became null. The manual failure path can also clear access and storage fields. Capture the observation revision before inspection and condition failure writes on the row remaining unchanged, including the initially absent case. Test both paths with a fixed clock.
+Reproduced using the paired-store fixture with no observation. Start manual refresh A. While A awaits its source, run manual refresh B and fail both inspections with OSError. B returns needs_attention/source_unreachable and creates an unavailable observation. A sees the changed revision, returns superseded and records succeeded/source_refreshed despite neither inspection returning data. A scheduled failure that marks a known count stale also causes a concurrent failed manual request to report success.
 
-3. P2 | An ignored report is recorded as an unreachable source
-modules/hosted_admin/infrastructure/admin_control.py:1330-1348
-modules/hosted_admin/infrastructure/unit_observations.py:159-164
-If a scheduled refresh stores a newer result while a manual inspection is in flight, the valid older reply returns ignored. Admin then records needs_attention with source_unreachable even though the source responded and the projection is current. Distinguish superseded or duplicate results from binding conflicts and connectivity failures. Test a manual refresh overtaken by the scheduled worker and verify no false outage is reported.
+Keep the revision guard so A cannot overwrite B. Distinguish a failed request with no successful replacement from a valid response superseded by newer data. Return unavailable without updating the projection when the competing write was also a failure. Test manual/manual and manual/scheduled failures, plus the existing success-overtakes-failure and success-overtakes-success cases.
 
-Spec | Restore and scheduled refresh
+Resolved on 2026-12-23
 
-4. P2 | Local Docker polling cannot reload an idle restored workspace
-application/deploy/hosted-mvp/local-test/operator_server.py:351-358,380-394,416-421,583-585
-Once active_business_ref changes, the private observation callback raises until _reload_if_switched runs. Only an ASGI request invokes that method. Private polling alone can therefore keep returning 503 after restore. Schedule a synchronized reload on the app event loop when the reference changes, preserving the check against a second switch during measurement. Test a restore followed solely by private polling and verify the new count appears without a browser visit.
-
-5. P3 | The next sweep deadline starts before the final batch finishes
-modules/hosted_admin/infrastructure/unit_refresh.py:28-43,55-60
-For a short final batch next_scan is set before sequential inspections. Seven five-second timeouts leave roughly 25 seconds of the specified 60-second pause. Additional queued hints can consume the entire pause. Start the interval after completing the final batch while allowing hints to run independently. Test using a clock advanced by each inspection (docs/active/SUB-002_DESIGN.md:42).
+1. resolved | Conflicting counts at the same measurement identity are refused. Identical retries preserve the count. modules/hosted_admin/infrastructure/unit_observations.py:58-72,181-192
+2. resolved | Manual and scheduled failure updates check the captured revision and preserve concurrent successes. modules/hosted_admin/infrastructure/unit_observations.py:188-190 and unit_refresh.py:68-87
+4. resolved | Private polling reloads an idle restored workspace on the app loop and checks for a second switch. application/deploy/hosted-mvp/local-test/operator_server.py:352-370,397-433
+5. resolved | The sweep pause starts after the final batch completes. modules/hosted_admin/infrastructure/unit_refresh.py:55-66
 
 Validation
-53 focused tests passed across unit observations, Admin control, Admin Lite HTTP, provisioning worker and SUB-001 Slice 1. Additional paired-store probes reproduced #1 and #2. Findings #3-5 are from inspection. No live Docker restore, browser test or hosted deployment.
+63 focused tests passed across unit observations, Admin control, Admin Lite HTTP, provisioning worker and SUB-001 Slice 1. Separate temporary-store probes reproduced both variants of #3. The private polling test used simulated workspace references. No live Docker restore or hosted deployment.
