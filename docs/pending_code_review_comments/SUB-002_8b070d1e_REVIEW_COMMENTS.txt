@@ -1,27 +1,28 @@
-SUB-002 Slice 3 | 8b070d1e
+SUB-002 Slice 3 | 8b070d1e | Re-review 2026-12-23
+Reviewed 0d9b5a52 and current working tree.
 
-Admin directory and detail
+Admin operator detail
 
-1. P2 | Coverage can belong to a different filter than the one displayed
-application/apps/web/src/admin/AdminWorkspace.tsx:215-236,299-332,1281,1470-1480
-Load all operators, then change the access filter while the next request is slow or fails. The effect leaves the previous listData in place and does not set loadingList. The previous totals and rows remain under the new filter, even after an error. A concurrent manual reload also writes listData without checking whether its query is still current. Use a single request path keyed by filters, search and cursor. Render coverage and rows only for the matching successful response. Test failed filter changes and a late manual reload after a filter switch.
-
-2. P2 | An open Admin view continues to label expired measurements current
-application/apps/web/src/admin/AdminWorkspace.tsx:88-103,299-354,841-844,1470-1476
-application/apps/server/app/modules/hosted_admin/infrastructure/admin_control.py:1483-1502,1552-1556
-application/apps/server/app/modules/hosted_admin/infrastructure/unit_observations.py:7-22,32-47
-Leave the list or detail open when an Operator goes offline. The view never reevaluates freshness, so a report older than three minutes still reads Known and contributes to current coverage. Later pages also evaluate live observations using the original cursor time. Refresh from Admin snapshots at expiry and on resume, and expire unverified coverage if refresh fails. Use the current server clock for live unit freshness or restart the cursor on refresh. Test an offline Operator crossing the cutoff on an open detail and a later page. Avoid contacting Operators from directory requests.
-
-3. P3 | Unavailable usage hides a confirmed plan limit
-application/apps/web/src/admin/AdminWorkspace.tsx:88-97,1522-1533
-When the count is unavailable, UnitUsage returns before displaying the limit. The effective plan cell shows only code and lifecycle. A confirmed Starter workspace with no observation therefore loses its known capacity. Display the confirmed limit or Unlimited separately from measurement availability. Test finite, unlimited and unconfirmed assignments with no report. See docs/hosting/design/mvp/workspace-subscriptions.md:94.
-
-Properties breakdown
-
-4. P2 | Offset pagination can omit or repeat properties after concurrent edits
-application/apps/server/app/modules/portfolio/infrastructure/directory_reader.py:342-354
-application/apps/web/src/workflows/portfolio-status.tsx:187-199,253-261
-Open the first 25 properties, then rename a property from page two so it sorts before the first page boundary on another device. The next fresh snapshot still skips 25 rows, so the renamed property is never shown and the old boundary property repeats. Workspace totals can appear correct while the operator cannot reconcile the list. Bind continuation to an inventory revision and restart with a visible notice when membership or ordering changes. Test a rename and insertion before the boundary between requests.
+2a. P2 | regressed | Leaving during an action disables actions on subsequent operators
+application/apps/web/src/admin/AdminWorkspace.tsx:205-209,244-253,269-275,427-454,763-774,918,946,997
+Start a source refresh for A, click Back to operators before it finishes, then open B. The refresh sets detailBusy, but its finally block skips cleanup when the view changes. Navigation resets only inspection state, and the new snapshot reader no longer clears detailBusy when B loads. Refresh, access and invite controls stay disabled even after A finishes.
+Scope mutation busy state to the initiating view or clear it on navigation. Keep the current-view guards so A cannot clear B's own pending action. Add a test that defers A's response, opens B, verifies eligible controls are enabled, then completes A while B is busy.
 
 Validation
-104 focused backend tests passed across Admin observations, Portfolio attention, Portfolio operations and hosted Settings. Findings are from code inspection. Browser tests and live deployment were not performed.
+38 focused backend tests passed (Admin observations, Admin Lite HTTP and Portfolio attention). Frontend type checking passed for 278 source files. Navigation regression identified by code inspection. Browser tests were not run.
+
+Resolved findings | 2026-12-23
+
+1. P2 | resolved | Directory coverage now follows the current filter, search and cursor. Request sequencing discards late responses.
+application/apps/web/src/admin/AdminWorkspace.tsx:91-155,238-243
+
+2. P2 | resolved | List and detail refresh at expiry and resume. Unverified counts lose current status. Later pages use current server time for measurement freshness.
+application/apps/web/src/admin/AdminWorkspace.tsx:91-162,184-185
+application/apps/server/app/modules/hosted_admin/infrastructure/admin_control.py:1483-1565
+
+3. P3 | resolved | Unavailable usage retains the confirmed finite or unlimited plan capacity.
+application/apps/web/src/admin/AdminWorkspace.tsx:164-178
+
+4. P2 | resolved | Breakdown pagination carries an inventory revision and visibly restarts when it changes.
+application/apps/server/app/modules/portfolio/infrastructure/directory_reader.py:360-398
+application/apps/web/src/workflows/portfolio-status.tsx:189-202,227-229,262
