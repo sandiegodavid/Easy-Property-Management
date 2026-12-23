@@ -1,17 +1,14 @@
 SUB-002 Slice 3 | 8b070d1e | Re-review 2026-12-23
-Reviewed 0d9b5a52 and current working tree.
-
-Admin operator detail
-
-2a. P2 | regressed | Leaving during an action disables actions on subsequent operators
-application/apps/web/src/admin/AdminWorkspace.tsx:205-209,244-253,269-275,427-454,763-774,918,946,997
-Start a source refresh for A, click Back to operators before it finishes, then open B. The refresh sets detailBusy, but its finally block skips cleanup when the view changes. Navigation resets only inspection state, and the new snapshot reader no longer clears detailBusy when B loads. Refresh, access and invite controls stay disabled even after A finishes.
-Scope mutation busy state to the initiating view or clear it on navigation. Keep the current-view guards so A cannot clear B's own pending action. Add a test that defers A's response, opens B, verifies eligible controls are enabled, then completes A while B is busy.
+Reviewed through 65725a3c. No open findings or new regressions identified.
 
 Validation
-38 focused backend tests passed (Admin observations, Admin Lite HTTP and Portfolio attention). Frontend type checking passed for 278 source files. Navigation regression identified by code inspection. Browser tests were not run.
+All 12 Admin Lite component tests passed with mocked API responses, including the overlapping refresh regression test. No live deployment tested.
 
 Resolved findings | 2026-12-23
+
+2a. P2 | resolved | Navigation clears the previous operator's busy state. Late completions cannot clear the next operator's pending action or replace its feedback.
+application/apps/web/src/admin/AdminWorkspace.tsx:206-211,431-456
+application/apps/web/component-tests/admin-lite.spec.ts:778-830
 
 1. P2 | resolved | Directory coverage now follows the current filter, search and cursor. Request sequencing discards late responses.
 application/apps/web/src/admin/AdminWorkspace.tsx:91-155,238-243
