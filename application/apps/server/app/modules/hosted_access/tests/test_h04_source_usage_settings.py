@@ -153,9 +153,15 @@ def _init_command(*, key: str = "init-1", policy_id: str = POLICY_V1_ID) -> Sour
         binding_id=BINDING_ID,
         policy=AdmittedWorkspacePolicy(
             policy_id=policy_id,
-            policy_revision=1,
-            quota_mode=UNMETERED_QUOTA_MODE,
+            plan_code="pilot",
+            policy_version=1,
+            max_units=None,
+            storage_mode=UNMETERED_QUOTA_MODE,
             usable_bytes=None,
+            subscription_lifecycle="active",
+            subscription_effective_at=1_700_000_000_000,
+            subscription_expires_at=None,
+            policy_revision=1,
             admission_hash=HASH_A,
         ),
         assignment_id=ASSIGNMENT_ID,
@@ -186,6 +192,14 @@ def _apply_policy_command(
 ) -> SourceCommand:
     payload = ApplyPolicy(
         policy_id=policy_id,
+        plan_code="pilot",
+        policy_version=1,
+        max_units=None,
+        storage_mode=UNMETERED_QUOTA_MODE,
+        usable_bytes=None,
+        subscription_lifecycle="active",
+        subscription_effective_at=1_700_000_000_000,
+        subscription_expires_at=None,
         policy_revision=policy_revision,
         admission_hash=HASH_B,
     )
@@ -384,7 +398,7 @@ def test_operator_settings_endpoint_auth_usage_and_honest_protection(stores):
     assert body["surface"] == "operator_settings"
     assert body["delivery_owner"] == "H04"
     assert body["usage"]["state"] == "ready"
-    assert body["usage"]["data"]["plan"] == "free"
+    assert body["usage"]["data"]["plan"] == "pilot"
     assert body["usage"]["data"]["quota_mode"] == UNMETERED_QUOTA_MODE
     assert body["usage"]["data"]["usable_bytes"] is None
     assert body["usageBreakdown"]["remainingBytes"] is None

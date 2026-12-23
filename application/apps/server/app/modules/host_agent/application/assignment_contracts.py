@@ -2,10 +2,17 @@
 
 from hashlib import sha256
 
+from app.modules.hosted_access.application.source_contracts import (
+    PlanCode,
+    Positive,
+    StorageMode,
+    SubscriptionLifecycle,
+)
 from app.platform.hosted_contracts.values import (
     CanonicalId,
     Contract,
     EmailAddress,
+    EpochMillis,
     PublicSlug,
     Reference,
     RequestHash,
@@ -20,6 +27,13 @@ class Assignment(Contract):
     operation_id: CanonicalId
     component_deployment_id: CanonicalId
     policy_id: CanonicalId
+    plan_code: PlanCode = "pilot"
+    policy_version: Positive = 1
+    max_units: Positive | None = None
+    storage_mode: StorageMode = "unmetered_fair_use"
+    subscription_lifecycle: SubscriptionLifecycle = "active"
+    subscription_effective_at: EpochMillis = 1
+    subscription_expires_at: EpochMillis | None = None
     release_id: CanonicalId
     artifact_digest: RequestHash
     seed_digest: RequestHash | None

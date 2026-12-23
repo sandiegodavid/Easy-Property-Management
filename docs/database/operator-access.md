@@ -55,8 +55,14 @@ metadata. Such projections report status; they never become access authority.
 | `session_generation` | `REV` | No | — | Generation used to invalidate prior sessions. |
 | `not_before` | `TIME` | No | — | Authentication validity boundary rejecting older proof. |
 | `effective_policy_id` | `ID` | No | — | Verified applied policy; logical Admin-store reference. |
-| `quota_mode` | `TEXT` | No | `'unmetered_fair_use'` | Applied quota mode (`unmetered_fair_use`, `unit_limited`). |
-| `usable_bytes` | `BYTES` | Yes | — | Nullable logical workspace allowance in bytes (`> 0` when set); CHECK enforces `NULL` when `quota_mode IN ('unmetered_fair_use', 'unit_limited')` (`STORAGE-001.4`). |
+| `plan_code` | `CODE` | No | — | Applied plan code (`pilot`, `trial`, `starter`, `growth`, `professional`, `business`, `custom`). |
+| `policy_version` | `POSITIVE` | No | — | Applied catalog policy version (> 0). |
+| `max_units` | `POSITIVE` | Yes | — | Applied active-unit cap (`NULL` iff `plan_code = 'pilot'`, positive otherwise). |
+| `storage_mode` | `CODE` | No | — | Applied fair-use storage mode (`unmetered_fair_use`). |
+| `usable_bytes` | `BYTES` | Yes | — | Reserved nullable byte allowance; CHECK enforces `NULL` when `storage_mode = 'unmetered_fair_use'`. |
+| `subscription_lifecycle` | `CODE` | No | — | Applied subscription lifecycle (`active`, `trial`, `grace`, `expired`, `cancelled`). |
+| `subscription_effective_at` | `TIME` | No | — | UTC epoch ms when the applied subscription assignment takes effect. |
+| `subscription_expires_at` | `TIME` | Yes | — | Optional UTC epoch ms expiry; CHECK `> subscription_effective_at` when set. |
 | `policy_revision` | `REV` | No | — | Applied policy revision. |
 | `maintenance_operation_id` | `ID` | Yes | — | Operation owning the current maintenance gate, if any. |
 | `restore_generation` | `REV` | No | — | Generation advanced for restored source authority. |

@@ -14,12 +14,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.modules.files.application.errors import FileError
 from app.modules.files.infrastructure.content_store import FilesystemContentStore, hash_regular_file
 from app.modules.workspace.domain.models import WORKSPACE_FORMAT_VERSION, WorkspaceManifest
+from app.platform.hosted_schema import HostedSchemaError, validate_schema
 from app.platform.migration_errors import MigrationSchemaError
 from app.platform.product_migrations import (
     ForeignKeyIntegrityError,
     tier2_validators,
     validate_tier1_structure,
 )
+from app.platform.schema_resources import HostedStore, SchemaResourcesUnavailable
 from app.platform.sqlite_engine import create_sqlite_engine
 
 
@@ -203,13 +205,243 @@ def audit(path: Path) -> list[Check]:
     return checks
 
 
+def _snapshot_file(path: Path) -> Path:
+    path = path.absolute()
+    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+        raise ValueError("expected_regular_database")
+    if not path.stat().st_size:
+        raise ValueError("empty_database")
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = path.with_name(path.name + suffix)
+        if sidecar.exists() or sidecar.is_symlink():
+            raise ValueError("use_standalone_snapshot")
+    return path
+
+
+def _read_business_workspace_id(path: Path) -> str | None:
+    database = _database(path)
+    engine = create_sqlite_engine(database, snapshot=True)
+    try:
+        with engine.connect() as connection:
+            row = connection.exec_driver_sql(
+                "SELECT workspace_id FROM workspace_metadata WHERE singleton=1"
+            ).first()
+            return str(row[0]) if row else None
+    finally:
+        engine.dispose()
+
+
+def _audit_hosted_access_store(
+    access_db: Path,
+    *,
+    business_workspace_id: str,
+    application_directory: Path,
+) -> tuple[Check, dict | None]:
+    try:
+        snapshot = _snapshot_file(access_db)
+    except ValueError as exc:
+        return Check("hosted_access_store", "error", str(exc)), None
+    engine = create_sqlite_engine(snapshot, snapshot=True)
+    try:
+        with engine.begin() as connection:
+            validate_schema(
+                connection,
+                HostedStore.HOSTED_ACCESS,
+                application_directory=application_directory,
+            )
+            meta = (
+                connection.exec_driver_sql("SELECT * FROM main.access_meta WHERE id=1")
+                .mappings()
+                .one_or_none()
+            )
+            if meta is None:
+                return Check("hosted_access_store", "failed", "missing_access_binding"), None
+            if meta["workspace_id"] != business_workspace_id:
+                return Check("hosted_access_store", "failed", "workspace_id_mismatch"), None
+            return Check("hosted_access_store", "passed"), dict(meta)
+    except HostedSchemaError, SchemaResourcesUnavailable:
+        return Check("hosted_access_store", "failed", "incompatible_schema_or_records"), None
+    except OSError, SQLAlchemyError, sqlite3.Error:
+        return Check("hosted_access_store", "error", "unreadable_or_invalid"), None
+    finally:
+        engine.dispose()
+
+
+def _check_admin_assignment_rows(connection, access_meta: dict) -> Check:
+    operator = (
+        connection.exec_driver_sql(
+            "SELECT operator_id, workspace_id, desired_policy_id "
+            "FROM main.operators WHERE operator_id=?",
+            (access_meta["operator_id"],),
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if operator is None or operator["workspace_id"] != access_meta["workspace_id"]:
+        return Check("hosted_admin_store", "failed", "operator_assignment_mismatch")
+    policy = (
+        connection.exec_driver_sql(
+            "SELECT policy_id, plan_code, policy_version, max_units, storage_mode, usable_bytes "
+            "FROM main.workspace_policies WHERE policy_id=?",
+            (access_meta["effective_policy_id"],),
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if policy is None or (
+        policy["plan_code"],
+        policy["policy_version"],
+        policy["max_units"],
+        policy["storage_mode"],
+        policy["usable_bytes"],
+    ) != (
+        access_meta["plan_code"],
+        access_meta["policy_version"],
+        access_meta["max_units"],
+        access_meta["storage_mode"],
+        access_meta["usable_bytes"],
+    ):
+        return Check("hosted_admin_store", "failed", "effective_policy_mismatch")
+    sub = (
+        connection.exec_driver_sql(
+            "SELECT workspace_id, dispatch_status, effective_policy_id, effective_plan_code, "
+            "effective_policy_version, effective_max_units, effective_storage_mode, "
+            "effective_lifecycle, effective_starts_at, effective_expires_at, "
+            "effective_policy_revision "
+            "FROM main.workspace_subscriptions WHERE operator_id=?",
+            (access_meta["operator_id"],),
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if sub is not None:
+        if sub["workspace_id"] != access_meta["workspace_id"]:
+            return Check("hosted_admin_store", "failed", "subscription_workspace_mismatch")
+        if (
+            sub["effective_policy_revision"] is not None
+            and access_meta["policy_revision"] < sub["effective_policy_revision"]
+        ):
+            return Check("hosted_admin_store", "failed", "stale_access_policy_revision")
+        if sub["dispatch_status"] == "confirmed" and (
+            sub["effective_policy_id"],
+            sub["effective_plan_code"],
+            sub["effective_policy_version"],
+            sub["effective_max_units"],
+            sub["effective_storage_mode"],
+            sub["effective_lifecycle"],
+            sub["effective_starts_at"],
+            sub["effective_expires_at"],
+            sub["effective_policy_revision"],
+        ) != (
+            access_meta["effective_policy_id"],
+            access_meta["plan_code"],
+            access_meta["policy_version"],
+            access_meta["max_units"],
+            access_meta["storage_mode"],
+            access_meta["subscription_lifecycle"],
+            access_meta["subscription_effective_at"],
+            access_meta["subscription_expires_at"],
+            access_meta["policy_revision"],
+        ):
+            return Check("hosted_admin_store", "failed", "confirmed_subscription_mismatch")
+    return Check("hosted_admin_store", "passed")
+
+
+def _audit_hosted_admin_store(
+    admin_db: Path,
+    *,
+    access_meta: dict,
+    application_directory: Path,
+) -> Check:
+    try:
+        snapshot = _snapshot_file(admin_db)
+    except ValueError as exc:
+        return Check("hosted_admin_store", "error", str(exc))
+    engine = create_sqlite_engine(snapshot, snapshot=True)
+    try:
+        with engine.begin() as connection:
+            validate_schema(
+                connection,
+                HostedStore.ADMIN,
+                application_directory=application_directory,
+            )
+            return _check_admin_assignment_rows(connection, access_meta)
+    except HostedSchemaError, SchemaResourcesUnavailable:
+        return Check("hosted_admin_store", "failed", "incompatible_schema_or_records")
+    except OSError, SQLAlchemyError, sqlite3.Error:
+        return Check("hosted_admin_store", "error", "unreadable_or_invalid")
+    finally:
+        engine.dispose()
+
+
+def audit_hosted_assignment(
+    path: Path,
+    *,
+    access_db: Path | None = None,
+    admin_db: Path | None = None,
+    application_directory: Path | None = None,
+) -> list[Check]:
+    """Audit a business workspace plus optional hosted access/admin snapshots read-only."""
+    checks = audit(path)
+    if not any(
+        check.name == "schema_and_foreign_keys" and check.status == "passed" for check in checks
+    ):
+        checks.append(Check("hosted_access_store", "skipped", "foundation_unverified"))
+        checks.append(Check("hosted_admin_store", "skipped", "foundation_unverified"))
+        return checks
+    app_dir = application_directory or Path(__file__).resolve().parents[3]
+    workspace_id = _read_business_workspace_id(path)
+    if workspace_id is None:
+        checks.append(Check("hosted_access_store", "skipped", "invalid_metadata"))
+        checks.append(Check("hosted_admin_store", "skipped", "invalid_metadata"))
+        return checks
+
+    access_meta: dict | None = None
+    if access_db is None:
+        checks.append(Check("hosted_access_store", "skipped", "store_unavailable"))
+    else:
+        access_check, access_meta = _audit_hosted_access_store(
+            access_db,
+            business_workspace_id=workspace_id,
+            application_directory=app_dir,
+        )
+        checks.append(access_check)
+
+    if admin_db is None:
+        checks.append(Check("hosted_admin_store", "skipped", "store_unavailable"))
+    elif access_meta is None:
+        checks.append(Check("hosted_admin_store", "skipped", "access_store_unverified"))
+    else:
+        checks.append(
+            _audit_hosted_admin_store(
+                admin_db,
+                access_meta=access_meta,
+                application_directory=app_dir,
+            )
+        )
+    return checks
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path, help="Offline workspace directory or SQLite backup")
+    parser.add_argument(
+        "--access-db", type=Path, default=None, help="Optional hosted access SQLite snapshot"
+    )
+    parser.add_argument(
+        "--admin-db", type=Path, default=None, help="Optional hosted Admin SQLite snapshot"
+    )
     parser.add_argument("--json", action="store_true", help="Print a JSON report")
     args = parser.parse_args(argv)
     try:
-        checks = audit(args.snapshot)
+        if args.access_db is not None or args.admin_db is not None:
+            checks = audit_hosted_assignment(
+                args.snapshot,
+                access_db=args.access_db,
+                admin_db=args.admin_db,
+            )
+        else:
+            checks = audit(args.snapshot)
     except Exception:
         checks = [
             Check("audit", "error", "incomplete"),

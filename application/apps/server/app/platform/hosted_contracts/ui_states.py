@@ -116,8 +116,10 @@ class Gate(Contract):
 
 
 class FreeUsage(Contract):
-    plan: Literal["free"] = "free"
-    quota_mode: Literal["unmetered_fair_use", "unit_limited"] = "unmetered_fair_use"
+    plan: Literal[
+        "free", "pilot", "trial", "starter", "growth", "professional", "business", "custom"
+    ] = "free"
+    quota_mode: Literal["unmetered_fair_use"] = "unmetered_fair_use"
     usable_bytes: Count | None = None
     used_bytes: Count
     sqlite_bytes: Count | None = None

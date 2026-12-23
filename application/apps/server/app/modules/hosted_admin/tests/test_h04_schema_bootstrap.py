@@ -233,16 +233,18 @@ def test_free_v1_policy_bootstrap_rejects_unbound_deployment_or_drift(admin_db):
         bind_default_deployment(connection)
         insert(
             connection,
-            "storage_policies",
+            "workspace_policies",
             dict(
                 policy_id=free_v1_policy_id(DEPLOYMENT_ID),
-                plan_code="free",
+                plan_code="pilot",
                 policy_version=1,
-                quota_mode="unmetered_fair_use",
+                max_units=None,
+                storage_mode="unmetered_fair_use",
                 usable_bytes=None,
                 backup_interval_seconds=86_400,
                 retained_nightly_points=3,
                 keep_warm=1,
+                is_test_only=0,
                 created_at=500,
             ),
         )
@@ -258,7 +260,7 @@ def test_free_v1_policy_bootstrap_rollback_leaves_no_row(admin_db):
         )
         assert inserted is True
     with write_tx(admin_db) as connection:
-        count = connection.execute(text("SELECT count(*) FROM main.storage_policies")).scalar_one()
+        count = connection.execute(text("SELECT count(*) FROM main.workspace_policies")).scalar_one()
         assert count == 0
 
 

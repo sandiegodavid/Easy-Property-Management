@@ -38,9 +38,18 @@ class UsageSnapshot:
     business_revision: str
     measurement_version: str
     revision: int
-    quota_mode: str = "unmetered_fair_use"
+    storage_mode: str = "unmetered_fair_use"
+    plan_code: str = "pilot"
+    policy_version: int = 1
+    max_units: int | None = None
+    subscription_lifecycle: str = "active"
+    policy_revision: int = 1
     r2_dedup_bytes: int | None = None
     r2_object_count: int | None = None
+
+    @property
+    def quota_mode(self) -> str:
+        return self.storage_mode
 
     @property
     def used_bytes(self) -> int:
@@ -163,7 +172,11 @@ class UsageAccountingStore:
         with self.access_engine.connect() as connection:
             meta = (
                 connection.execute(
-                    text("SELECT quota_mode, usable_bytes FROM main.access_meta WHERE id = 1")
+                    text(
+                        "SELECT storage_mode, usable_bytes, plan_code, policy_version, "
+                        "max_units, subscription_lifecycle, policy_revision "
+                        "FROM main.access_meta WHERE id = 1"
+                    )
                 )
                 .mappings()
                 .one_or_none()
@@ -187,7 +200,12 @@ class UsageAccountingStore:
             r2_dedup_bytes, r2_object_count = measure_r2_usage(self.business_engine)
             return UsageSnapshot(
                 usable_bytes=meta["usable_bytes"],
-                quota_mode=meta["quota_mode"],
+                storage_mode=meta["storage_mode"],
+                plan_code=meta["plan_code"],
+                policy_version=meta["policy_version"],
+                max_units=meta["max_units"],
+                subscription_lifecycle=meta["subscription_lifecycle"],
+                policy_revision=meta["policy_revision"],
                 committed_db_bytes=state["committed_db_bytes"],
                 retained_file_bytes=state["retained_file_bytes"],
                 reserved_bytes=reserved,
@@ -207,7 +225,11 @@ class UsageAccountingStore:
             now = self.clock()
             meta = (
                 connection.execute(
-                    text("SELECT quota_mode, usable_bytes FROM main.access_meta WHERE id = 1")
+                    text(
+                        "SELECT storage_mode, usable_bytes, plan_code, policy_version, "
+                        "max_units, subscription_lifecycle, policy_revision "
+                        "FROM main.access_meta WHERE id = 1"
+                    )
                 )
                 .mappings()
                 .one_or_none()
@@ -270,7 +292,12 @@ class UsageAccountingStore:
             )
             return UsageSnapshot(
                 usable_bytes=meta["usable_bytes"],
-                quota_mode=meta["quota_mode"],
+                storage_mode=meta["storage_mode"],
+                plan_code=meta["plan_code"],
+                policy_version=meta["policy_version"],
+                max_units=meta["max_units"],
+                subscription_lifecycle=meta["subscription_lifecycle"],
+                policy_revision=meta["policy_revision"],
                 committed_db_bytes=measured.committed_db_bytes,
                 retained_file_bytes=measured.retained_file_bytes,
                 reserved_bytes=reserved,
@@ -315,7 +342,7 @@ class UsageAccountingStore:
             meta = (
                 connection.execute(
                     text(
-                        "SELECT quota_mode, usable_bytes, access_epoch "
+                        "SELECT storage_mode, usable_bytes, access_epoch "
                         "FROM main.access_meta WHERE id = 1"
                     )
                 )
@@ -353,7 +380,7 @@ class UsageAccountingStore:
                 ).scalar_one()
             )
             if (
-                meta["quota_mode"] != "unmetered_fair_use"
+                meta["storage_mode"] != "unmetered_fair_use"
                 and meta["usable_bytes"] is not None
                 and used + active_reserved + reserved_bytes > meta["usable_bytes"]
             ):
@@ -405,7 +432,11 @@ class UsageAccountingStore:
             now = self.clock()
             meta = (
                 connection.execute(
-                    text("SELECT quota_mode, usable_bytes FROM main.access_meta WHERE id = 1")
+                    text(
+                        "SELECT storage_mode, usable_bytes, plan_code, policy_version, "
+                        "max_units, subscription_lifecycle, policy_revision "
+                        "FROM main.access_meta WHERE id = 1"
+                    )
                 )
                 .mappings()
                 .one()
@@ -454,7 +485,12 @@ class UsageAccountingStore:
             )
             return UsageSnapshot(
                 usable_bytes=meta["usable_bytes"],
-                quota_mode=meta["quota_mode"],
+                storage_mode=meta["storage_mode"],
+                plan_code=meta["plan_code"],
+                policy_version=meta["policy_version"],
+                max_units=meta["max_units"],
+                subscription_lifecycle=meta["subscription_lifecycle"],
+                policy_revision=meta["policy_revision"],
                 committed_db_bytes=measured.committed_db_bytes,
                 retained_file_bytes=measured.retained_file_bytes,
                 reserved_bytes=reserved,
@@ -496,7 +532,11 @@ class UsageAccountingStore:
             now = self.clock()
             meta = (
                 connection.execute(
-                    text("SELECT quota_mode, usable_bytes FROM main.access_meta WHERE id = 1")
+                    text(
+                        "SELECT storage_mode, usable_bytes, plan_code, policy_version, "
+                        "max_units, subscription_lifecycle, policy_revision "
+                        "FROM main.access_meta WHERE id = 1"
+                    )
                 )
                 .mappings()
                 .one()
@@ -545,7 +585,12 @@ class UsageAccountingStore:
             return (
                 UsageSnapshot(
                     usable_bytes=meta["usable_bytes"],
-                    quota_mode=meta["quota_mode"],
+                    storage_mode=meta["storage_mode"],
+                    plan_code=meta["plan_code"],
+                    policy_version=meta["policy_version"],
+                    max_units=meta["max_units"],
+                    subscription_lifecycle=meta["subscription_lifecycle"],
+                    policy_revision=meta["policy_revision"],
                     committed_db_bytes=measured.committed_db_bytes,
                     retained_file_bytes=measured.retained_file_bytes,
                     reserved_bytes=reserved,

@@ -132,10 +132,11 @@ def _bootstrap_payload(control: AdminControlService) -> dict[str, Any]:
         policy = (
             connection.execute(
                 text(
-                    "SELECT policy_id, plan_code, policy_version, usable_bytes, "
-                    "backup_interval_seconds, retained_nightly_points, keep_warm "
-                    "FROM main.storage_policies "
-                    "WHERE plan_code = :plan AND policy_version = :ver"
+                    "SELECT policy_id, plan_code, policy_version, max_units, storage_mode, "
+                    "usable_bytes, backup_interval_seconds, retained_nightly_points, "
+                    "keep_warm, is_test_only "
+                    "FROM main.workspace_policies "
+                    "WHERE plan_code = :plan AND policy_version = :ver AND is_test_only = 0"
                 ),
                 {"plan": FREE_V1_PLAN_CODE, "ver": FREE_V1_POLICY_VERSION},
             )

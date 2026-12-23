@@ -17,7 +17,8 @@ TABLES = (
     "provisioning_receipts",
     "provisioning_jobs",
     "control_meta",
-    "storage_policies",
+    "workspace_policies",
+    "workspace_subscriptions",
     "capacity_profiles",
     "capacity_snapshots",
     "capacity_commitments",
@@ -71,22 +72,28 @@ def _registry():
         sa.CheckConstraint("id=1", name="ck_singleton"),
     )
     op.create_table(
-        "storage_policies",
+        "workspace_policies",
         f("policy_id", "ID", primary=True),
         f("plan_code", "CODE"),
         f("policy_version", "POSITIVE"),
-        f("quota_mode", "CODE", default="unmetered_fair_use"),
+        f("max_units", "POSITIVE", nullable=True),
+        f("storage_mode", "CODE"),
         f("usable_bytes", "POSITIVE", nullable=True),
         f("backup_interval_seconds", "POSITIVE"),
         f("retained_nightly_points", "POSITIVE"),
         f("keep_warm", "BOOLEAN"),
+        f("is_test_only", "BOOLEAN"),
         f("created_at", "TIME"),
-        c("plan_code", "free"),
-        c("quota_mode", "unmetered_fair_use unit_limited"),
+        c("plan_code", "pilot trial starter growth professional business custom"),
+        c("storage_mode", "unmetered_fair_use"),
         sa.CheckConstraint(
-            "(quota_mode='unmetered_fair_use' AND usable_bytes IS NULL) "
-            "OR (quota_mode='unit_limited' AND usable_bytes IS NULL)",
-            name="ck_policy_quota_mode",
+            "storage_mode='unmetered_fair_use' AND usable_bytes IS NULL",
+            name="ck_policy_storage_mode",
+        ),
+        sa.CheckConstraint(
+            "(plan_code='pilot' AND max_units IS NULL) "
+            "OR (plan_code!='pilot' AND max_units IS NOT NULL)",
+            name="ck_policy_max_units",
         ),
         sa.UniqueConstraint("plan_code", "policy_version"),
     )
@@ -151,7 +158,7 @@ def _registry():
         f("created_at", "TIME"),
         f("updated_at", "TIME"),
         f("retired_at", "TIME", nullable=True),
-        fk("desired_policy_id", "storage_policies.policy_id"),
+        fk("desired_policy_id", "workspace_policies.policy_id"),
         sa.UniqueConstraint("operator_id", "workspace_id"),
         c("desired_access", "enabled disabled retired"),
         c("setup_state", "pending preparing ready_for_claim active needs_attention retired"),
@@ -477,7 +484,7 @@ def _operations():
         c(
             "kind",
             "provision repair_runtime disable enable rebind retire maintenance_release "
-            "reissue_invitation refresh_source",
+            "reissue_invitation refresh_source apply_policy",
         ),
         c("state", "pending running needs_attention unknown succeeded failed"),
         sa.UniqueConstraint("kind", "idempotency_key"),
@@ -606,11 +613,127 @@ def _operations():
         "workspace_recovery_status",
         ["protection_state", "observed_at", "operator_id"],
     )
+    op.create_table(
+        "workspace_subscriptions",
+        f("operator_id", "ID", primary=True),
+        f("workspace_id", "ID", unique=True),
+        f("desired_policy_id", "ID"),
+        f("desired_lifecycle", "CODE"),
+        f("desired_effective_at", "TIME"),
+        f("desired_expires_at", "TIME", nullable=True),
+        f("desired_assignment_revision", "REV"),
+        f("authorization_basis", "CODE"),
+        f("terms_ref", "REF", nullable=True),
+        f("dispatch_status", "CODE"),
+        f("last_operation_id", "ID", nullable=True),
+        f("last_idempotency_key", "KEY", nullable=True),
+        f("last_binding_id", "ID", nullable=True),
+        f("last_resource_generation", "REV", nullable=True),
+        f("last_access_epoch", "REV", nullable=True),
+        f("last_expected_revision", "REV", nullable=True),
+        f("effective_policy_id", "ID", nullable=True),
+        f("effective_plan_code", "CODE", nullable=True),
+        f("effective_policy_version", "POSITIVE", nullable=True),
+        f("effective_max_units", "POSITIVE", nullable=True),
+        f("effective_storage_mode", "CODE", nullable=True),
+        f("effective_lifecycle", "CODE", nullable=True),
+        f("effective_starts_at", "TIME", nullable=True),
+        f("effective_expires_at", "TIME", nullable=True),
+        f("effective_policy_revision", "REV", nullable=True),
+        f("effective_receipt_ref", "REF", nullable=True),
+        f("effective_confirmed_at", "TIME", nullable=True),
+        f("created_at", "TIME"),
+        f("updated_at", "TIME"),
+        f("revision", "REV"),
+        fk("operator_id workspace_id", "operators.operator_id operators.workspace_id"),
+        fk("desired_policy_id", "workspace_policies.policy_id"),
+        fk("effective_policy_id", "workspace_policies.policy_id"),
+        fk("last_operation_id", "operations.operation_id"),
+        c("desired_lifecycle", "active trial grace expired cancelled"),
+        c(
+            "authorization_basis",
+            "pilot_grant trial_claim manual_paid complimentary promotion correction",
+        ),
+        c("dispatch_status", "pending confirmed rejected checking"),
+        sa.CheckConstraint(
+            "effective_plan_code IS NULL OR effective_plan_code IN "
+            "('pilot','trial','starter','growth','professional','business','custom')",
+            name="ck_sub_effective_plan_code",
+        ),
+        sa.CheckConstraint(
+            "effective_storage_mode IS NULL OR effective_storage_mode='unmetered_fair_use'",
+            name="ck_sub_effective_storage_mode",
+        ),
+        sa.CheckConstraint(
+            "effective_lifecycle IS NULL OR effective_lifecycle IN "
+            "('active','trial','grace','expired','cancelled')",
+            name="ck_sub_effective_lifecycle",
+        ),
+        sa.CheckConstraint(
+            "desired_expires_at IS NULL OR desired_expires_at>desired_effective_at",
+            name="ck_sub_desired_dates",
+        ),
+        sa.CheckConstraint(
+            "effective_expires_at IS NULL OR "
+            "(effective_starts_at IS NOT NULL AND effective_expires_at>effective_starts_at)",
+            name="ck_sub_effective_dates",
+        ),
+        sa.CheckConstraint(
+            "(effective_policy_id IS NULL AND effective_plan_code IS NULL AND "
+            "effective_policy_version IS NULL AND effective_max_units IS NULL AND "
+            "effective_storage_mode IS NULL AND effective_lifecycle IS NULL AND "
+            "effective_starts_at IS NULL AND effective_expires_at IS NULL AND "
+            "effective_policy_revision IS NULL AND effective_receipt_ref IS NULL AND "
+            "effective_confirmed_at IS NULL) OR "
+            "(effective_policy_id IS NOT NULL AND effective_plan_code IS NOT NULL AND "
+            "effective_policy_version IS NOT NULL AND effective_storage_mode IS NOT NULL AND "
+            "effective_lifecycle IS NOT NULL AND effective_starts_at IS NOT NULL AND "
+            "effective_policy_revision IS NOT NULL AND effective_receipt_ref IS NOT NULL AND "
+            "effective_confirmed_at IS NOT NULL AND "
+            "((effective_plan_code='pilot' AND effective_max_units IS NULL) OR "
+            "(effective_plan_code!='pilot' AND effective_max_units IS NOT NULL)))",
+            name="ck_sub_effective_snapshot",
+        ),
+        sa.CheckConstraint(
+            "dispatch_status!='confirmed' OR ("
+            "effective_policy_id=desired_policy_id AND "
+            "effective_policy_revision=desired_assignment_revision AND "
+            "effective_lifecycle=desired_lifecycle AND "
+            "effective_starts_at=desired_effective_at AND "
+            "effective_expires_at IS desired_expires_at)",
+            name="ck_sub_confirmed_matches_desired",
+        ),
+        sa.CheckConstraint(
+            "(last_operation_id IS NULL AND last_idempotency_key IS NULL AND "
+            "last_binding_id IS NULL AND last_resource_generation IS NULL AND "
+            "last_access_epoch IS NULL AND last_expected_revision IS NULL) OR "
+            "(last_operation_id IS NOT NULL AND last_idempotency_key IS NOT NULL AND "
+            "last_binding_id IS NOT NULL AND last_resource_generation IS NOT NULL AND "
+            "last_access_epoch IS NOT NULL AND last_expected_revision IS NOT NULL)",
+            name="ck_sub_operation_binding",
+        ),
+        sa.CheckConstraint("updated_at>=created_at", name="ck_sub_update_time"),
+    )
+    op.create_index(
+        "workspace_subscriptions_status",
+        "workspace_subscriptions",
+        ["dispatch_status", "operator_id"],
+    )
+    op.create_index(
+        "workspace_subscriptions_lifecycle",
+        "workspace_subscriptions",
+        ["desired_lifecycle", "operator_id"],
+    )
+    op.create_index(
+        "workspace_subscriptions_policy",
+        "workspace_subscriptions",
+        ["desired_policy_id", "operator_id"],
+    )
 
 
 def _guards():
     immutable = helpers["immutable"]
-    for table in ("storage_policies", "capacity_profiles", "operation_events", "admin_audit"):
+    for table in ("workspace_policies", "capacity_profiles", "operation_events", "admin_audit"):
         immutable(op, table)
     immutable(
         op,

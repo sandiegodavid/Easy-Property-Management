@@ -1,12 +1,14 @@
 # SUB-001 — Policy authority and Pilot adoption
 
-Planned · depends on H04–H07 and STORAGE-001. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
+In progress · Slice 1 complete (2026-12-22); Slices 2–3 planned · depends on H04–H07 and STORAGE-001. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
 
-## 1. Establish the contract
+## 1. Establish the contract — Done (2026-12-22)
 
 Replace the Free-only catalog constraint and storage-specific name in the Admin baseline. Keep immutable policy identity and a unique plan/version pair. Seed reviewed definitions idempotently. Reject conflicting reseeds, invalid unlimited combinations, invalid dates and duplicated assignments. Prices stay outside enforcement. Keep test commercial policies disabled in production. Store the desired assignment, operation key, binding, expected revision, effective snapshot and receipt separately from provider accounting.
 
 Extend the access baseline, typed provision and apply_policy messages, status responses and retained validators together. Treat omitted max_units differently from explicit null. Bind legacy free assignments to the unlimited Pilot policy only through a verified transition. Do not implement runtime DDL. Update the store dictionaries and shared validator registry during implementation. Validate cross-store assignment consistency in hosted checks, with explicit skips for unavailable stores. Business workspace audit must stay usable standalone.
+
+**Slice 1 checkpoint (2026-12-22):** Generalized `storage_policies` to `workspace_policies` and added `workspace_subscriptions` plus `operations.kind = 'apply_policy'` in `application/database/admin-migrations/versions/admin_0001_initial.py`; extended `access_meta` in `application/database/hosted-access-migrations/versions/access_0001_initial.py` (`plan_code`, `policy_version`, `max_units`, `storage_mode`, `subscription_lifecycle`, `subscription_effective_at`, `subscription_expires_at`, removing `unit_limited` as a storage mode); updated `policy_bootstrap.py` with idempotent catalog seeding, production test-policy gating, and verified legacy `free` -> `pilot` transition; updated `source_contracts.py` (`AdmittedWorkspacePolicy`, `ApplyPolicy`, `AppliedPolicySnapshot`, `SourceResult`, `SourceObservation`) so omitted `max_units` fails validation distinctly from explicit `None`; wired `source_lifecycle.py`, `usage_accounting.py`, `operator_settings.py`, `admin_control.py`, `reviewed_admission.py`, `provisioning_admission.py`, `provision_worker.py`, `manual_provision.py`, `assignment_workspace.py`, `schema_validation.py`, and `workspace_audit.py` (standalone business audit preserved plus optional read-only hosted cross-store assignment consistency checks with explicit skips for unavailable stores); updated `docs/database/` dictionaries (`overview.md`, `schema-resources.md`, `admin-registry.md`, `admin-operations.md`, `operator-access.md`).
 
 ## 2. Deliver and verify
 

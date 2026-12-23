@@ -72,14 +72,16 @@ def lifecycle_env(tmp_path):
                 id, deployment_id, operator_id, workspace_id, binding_id,
                 resource_generation, issuer, subject, email_key, effective_access,
                 access_epoch, session_generation, not_before, effective_policy_id,
-                usable_bytes, policy_revision, maintenance_operation_id,
-                restore_generation, revision
+                plan_code, policy_version, max_units, storage_mode, usable_bytes,
+                subscription_lifecycle, subscription_effective_at, subscription_expires_at,
+                policy_revision, maintenance_operation_id, restore_generation, revision
             ) VALUES (
                 1, :dep, :op, :ws, :bind,
                 1, 'firebase-google', NULL, 'firebase-google:op@example.test', 'disabled',
                 1, 1, 1000, :pol,
-                NULL, 1, NULL,
-                1, 1
+                'pilot', 1, NULL, 'unmetered_fair_use', NULL,
+                'active', 1000, NULL,
+                1, NULL, 1, 1
             )
         """),
             {

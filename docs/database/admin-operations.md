@@ -33,7 +33,7 @@ workspace and Admin backup/restore have separate owning operation tables.
 | `operation_id` | `ID` | No | — | Original owning operation identity; see local FK or logical-reference rules. PK. |
 | `operator_id` | `ID` | Yes | — | Operator identity; see table scope and relationship rules. FK operators. |
 | `component_deployment_id` | `ID` | Yes | — | Scoped component deployment assignment identity. FK component_deployments. |
-| `kind` | `TEXT` | No | — | Typed operation/effect kind; see allowed values below. (`provision`, `repair_runtime`, `disable`, `enable`, `rebind`, `retire`, `maintenance_release`, `reissue_invitation`, `refresh_source`). |
+| `kind` | `TEXT` | No | — | Typed operation/effect kind; see allowed values below. (`provision`, `repair_runtime`, `disable`, `enable`, `rebind`, `retire`, `maintenance_release`, `reissue_invitation`, `refresh_source`, `apply_policy`). |
 | `idempotency_key` | `TEXT` | No | — | Stable caller key identifying the original semantic request. |
 | `request_hash` | `HASH` | No | — | Hash of the canonical consequential request parameters. |
 | `request_json` | `TEXT` | No | — | Bounded canonical non-secret request for safe replay/reconciliation. |

@@ -283,15 +283,18 @@ def test_continuation_and_handoff_checks(database):
     # Scope correspondence across these records is intentionally an owner obligation.
     insert(
         database,
-        "storage_policies",
+        "workspace_policies",
         dict(
             policy_id=FIRST,
-            plan_code="free",
+            plan_code="pilot",
             policy_version=1,
+            max_units=None,
+            storage_mode="unmetered_fair_use",
             usable_bytes=None,
             backup_interval_seconds=1,
             retained_nightly_points=1,
             keep_warm=0,
+            is_test_only=0,
             created_at=1,
         ),
     )

@@ -51,6 +51,13 @@ class ProvisioningIntent:
     access_epoch: int
     deployment_id: str
     plan: ResourcePlan
+    plan_code: str = "pilot"
+    policy_version: int = 1
+    max_units: int | None = None
+    storage_mode: str = "unmetered_fair_use"
+    subscription_lifecycle: str = "active"
+    subscription_effective_at: int = 1
+    subscription_expires_at: int | None = None
 
 
 _MANUAL_ONLY = (
@@ -145,12 +152,18 @@ class AdminEffectAdmission:
                         "  op.request_hash, op.request_json, op.access_epoch, "
                         "  o.operator_id, o.workspace_id, o.workspace_slug, o.email_key, "
                         "  o.issuer, o.desired_policy_id, o.desired_access, "
-                        "  o.access_epoch AS operator_access_epoch, o.setup_state, "
+                        "  o.access_epoch AS operator_access_epoch, o.setup_state, o.created_at, "
+                        "  wp.plan_code, wp.policy_version, wp.max_units, wp.storage_mode, "
+                        "  COALESCE(ws.desired_lifecycle, 'active') AS subscription_lifecycle, "
+                        "  COALESCE(ws.desired_effective_at, o.created_at) AS subscription_effective_at, "
+                        "  ws.desired_expires_at AS subscription_expires_at, "
                         "  cd.component_deployment_id, cd.desired_release_id, "
                         "  r.artifact_digest, r.state AS release_state, r.component AS rel_comp, "
                         "  cm.deployment_id, cm.public_base_domain "
                         "FROM main.operations op "
                         "JOIN main.operators o ON o.operator_id = op.operator_id "
+                        "JOIN main.workspace_policies wp ON wp.policy_id = o.desired_policy_id "
+                        "LEFT JOIN main.workspace_subscriptions ws ON ws.operator_id = o.operator_id "
                         "JOIN main.component_deployments cd "
                         "  ON cd.component_deployment_id = op.component_deployment_id "
                         "JOIN main.qualified_releases r ON r.release_id = cd.desired_release_id "
@@ -220,6 +233,13 @@ class AdminEffectAdmission:
             access_epoch=row["access_epoch"],
             deployment_id=row["deployment_id"],
             plan=plan,
+            plan_code=row["plan_code"],
+            policy_version=row["policy_version"],
+            max_units=row["max_units"],
+            storage_mode=row["storage_mode"],
+            subscription_lifecycle=row["subscription_lifecycle"],
+            subscription_effective_at=row["subscription_effective_at"],
+            subscription_expires_at=row["subscription_expires_at"],
         )
 
     def resolve(self, command: HostEffect) -> AdmittedEffect:

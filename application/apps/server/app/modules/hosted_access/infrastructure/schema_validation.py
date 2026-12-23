@@ -15,7 +15,10 @@ from app.modules.hosted_access.application.identity_states import (
     ManagedIdentitySessionState,
     SourceLoginAttemptState,
 )
-from app.modules.hosted_access.application.source_contracts import SourceResult
+from app.modules.hosted_access.application.source_contracts import (
+    AppliedPolicySnapshot,
+    SourceResult,
+)
 from app.platform.schema_resources import HostedStore
 
 ADMIN_MODELS = {
@@ -71,6 +74,7 @@ def validate_identity_records(connection, store):
         _identity_commands(connection)
         _admin_relationships(connection)
     else:
+        _source_policy_records(connection)
         _source_receipts(connection)
 
 
@@ -99,6 +103,33 @@ def _source_receipts(connection):
             result = SourceResult.model_validate(fields)
             if result.access_epoch != row["access_epoch"]:
                 raise ValueError("Control receipt does not retain its original access fence.")
+
+
+def _source_policy_records(connection):
+    row = (
+        connection.exec_driver_sql(
+            "SELECT effective_policy_id, plan_code, policy_version, max_units, "
+            "storage_mode, usable_bytes, subscription_lifecycle, "
+            "subscription_effective_at, subscription_expires_at, policy_revision "
+            "FROM main.access_meta WHERE id=1"
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        return
+    AppliedPolicySnapshot(
+        policy_id=row["effective_policy_id"],
+        plan_code=row["plan_code"],
+        policy_version=row["policy_version"],
+        max_units=row["max_units"],
+        storage_mode=row["storage_mode"],
+        usable_bytes=row["usable_bytes"],
+        subscription_lifecycle=row["subscription_lifecycle"],
+        subscription_effective_at=row["subscription_effective_at"],
+        subscription_expires_at=row["subscription_expires_at"],
+        policy_revision=row["policy_revision"],
+    )
 
 
 def _admin_relationships(connection):
@@ -144,10 +175,33 @@ def _admin_relationships(connection):
           OR (e.managed_session_id IS NOT NULL AND (m.purpose!='operator'
               OR m.operator_id IS NOT e.operator_id OR m.method!='email_link'
               OR m.email_key IS NOT a.email_key OR e.expires_at>m.provider_valid_until))
+        UNION ALL
+        SELECT 1 FROM main.workspace_subscriptions ws
+        JOIN main.operators o ON o.operator_id=ws.operator_id
+        WHERE ws.desired_policy_id!=o.desired_policy_id
+        UNION ALL
+        SELECT 1 FROM main.workspace_subscriptions ws
+        JOIN main.workspace_policies wp ON wp.policy_id=ws.effective_policy_id
+        WHERE ws.effective_policy_id IS NOT NULL AND (
+            ws.effective_plan_code!=wp.plan_code
+            OR ws.effective_policy_version!=wp.policy_version
+            OR ws.effective_max_units IS NOT wp.max_units
+            OR ws.effective_storage_mode!=wp.storage_mode
+        )
+        UNION ALL
+        SELECT 1 FROM main.workspace_subscriptions ws
+        JOIN main.operations op ON op.operation_id=ws.last_operation_id
+        WHERE ws.last_operation_id IS NOT NULL AND (
+            op.operator_id IS NOT ws.operator_id
+            OR op.kind NOT IN ('provision','apply_policy')
+            OR op.idempotency_key!=ws.last_idempotency_key
+        )
         LIMIT 1
     """).first()
     if invalid is not None:
-        raise ValueError("Retained identity relationships do not match their owning records.")
+        raise ValueError(
+            "Retained identity or subscription relationships do not match their owning records."
+        )
 
 
 def _validate_json_objects(connection, table, columns):

@@ -202,7 +202,11 @@ def _usage_section(
     return (
         Section[FreeUsage](
             state="ready",
-            data=FreeUsage(used_bytes=snapshot.used_bytes),
+            data=FreeUsage(
+                plan=snapshot.plan_code,
+                quota_mode=snapshot.storage_mode,
+                used_bytes=snapshot.used_bytes,
+            ),
             freshness=Freshness(
                 state=FreshnessState.KNOWN,
                 as_of=snapshot.observed_at,

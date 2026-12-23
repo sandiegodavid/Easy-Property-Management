@@ -16,10 +16,7 @@ from app.modules.hosted_access.application.source_contracts import (
     InitializeDisabled,
     SourceCommand,
 )
-from app.modules.hosted_access.infrastructure.source_lifecycle import (
-    UNMETERED_QUOTA_MODE,
-    SourceLifecycle,
-)
+from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
 from app.modules.hosted_admin.infrastructure.provisioning_admission import (
     AdminEffectAdmission,
@@ -288,7 +285,7 @@ def initialize_disabled(access_engine, intent, clock) -> None:
         access_engine, mutation=mutation, binding=lambda: binding, clock=clock
     )
     admission_hash = sha256(
-        f"{intent.deployment_id}:{intent.policy_id}:{UNMETERED_QUOTA_MODE}".encode()
+        f"{intent.deployment_id}:{intent.policy_id}:{intent.plan_code}:{intent.policy_version}:{intent.storage_mode}".encode()
     ).hexdigest()
     cmd_intent = CommandIntent[InitializeDisabled](
         deployment_id=intent.deployment_id,
@@ -300,9 +297,15 @@ def initialize_disabled(access_engine, intent, clock) -> None:
             binding_id=binding_id,
             policy=AdmittedWorkspacePolicy(
                 policy_id=intent.policy_id,
-                policy_revision=1,
-                quota_mode=UNMETERED_QUOTA_MODE,
+                plan_code=intent.plan_code,
+                policy_version=intent.policy_version,
+                max_units=intent.max_units,
+                storage_mode=intent.storage_mode,
                 usable_bytes=None,
+                subscription_lifecycle=intent.subscription_lifecycle,
+                subscription_effective_at=intent.subscription_effective_at,
+                subscription_expires_at=intent.subscription_expires_at,
+                policy_revision=1,
                 admission_hash=admission_hash,
             ),
             assignment_id=intent.component_deployment_id,

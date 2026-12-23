@@ -42,10 +42,6 @@ from app.modules.hosted_admin.application.ui_contracts import (
 from app.modules.hosted_admin.infrastructure.automation import Deployment, Profile, check_startup
 from app.modules.hosted_admin.infrastructure.automation import Qualification
 from app.modules.hosted_admin.infrastructure.capacity_store import evaluate_admission
-from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
-    FREE_V1_PLAN_CODE,
-    FREE_V1_POLICY_VERSION,
-)
 from app.platform.hosted_contracts.authority import (
     AdminAuthority,
     ObservationPage,
@@ -779,24 +775,24 @@ class AdminControlService:
         policy = (
             connection.execute(
                 text(
-                    "SELECT policy_id, plan_code, policy_version, quota_mode, usable_bytes "
-                    "FROM main.storage_policies WHERE policy_id = :id"
+                    "SELECT policy_id, plan_code, policy_version, max_units, storage_mode, "
+                    "usable_bytes, is_test_only "
+                    "FROM main.workspace_policies WHERE policy_id = :id"
                 ),
                 {"id": payload.policy_id},
             )
             .mappings()
             .one_or_none()
         )
+        allow_test = bool(getattr(self, "allow_test_policies", False))
         if (
             policy is None
-            or policy["plan_code"] != FREE_V1_PLAN_CODE
-            or policy["policy_version"] != FREE_V1_POLICY_VERSION
-            or policy["quota_mode"] != "unmetered_fair_use"
+            or policy["storage_mode"] != "unmetered_fair_use"
             or policy["usable_bytes"] is not None
+            or (policy["plan_code"] == "pilot") != (policy["max_units"] is None)
+            or (policy["is_test_only"] != 0 and not allow_test)
         ):
-            raise AdminNotFoundError(
-                "policy_not_found", "Pinned Free unmetered storage policy is required."
-            )
+            raise AdminNotFoundError("policy_not_found", "An enabled workspace policy is required.")
         release = (
             connection.execute(
                 text(
@@ -943,6 +939,38 @@ class AdminControlService:
                 "issuer": self.issuer,
                 "policy_id": payload.policy_id,
                 "support_contact": payload.support_contact,
+                "now": now,
+            },
+        )
+        plan_code = connection.execute(
+            text("SELECT plan_code FROM main.workspace_policies WHERE policy_id = :id"),
+            {"id": payload.policy_id},
+        ).scalar_one()
+        desired_lifecycle = "trial" if plan_code == "trial" else "active"
+        authorization_basis = (
+            "pilot_grant"
+            if plan_code == "pilot"
+            else "trial_claim"
+            if plan_code == "trial"
+            else "manual_paid"
+        )
+        connection.execute(
+            text(
+                "INSERT INTO main.workspace_subscriptions ("
+                "operator_id, workspace_id, desired_policy_id, desired_lifecycle, "
+                "desired_effective_at, desired_expires_at, desired_assignment_revision, "
+                "authorization_basis, terms_ref, dispatch_status, created_at, updated_at, revision"
+                ") VALUES ("
+                ":operator_id, :workspace_id, :policy_id, :lifecycle, "
+                ":now, NULL, 1, :basis, NULL, 'pending', :now, :now, 1"
+                ")"
+            ),
+            {
+                "operator_id": payload.operator_id,
+                "workspace_id": payload.workspace_id,
+                "policy_id": payload.policy_id,
+                "lifecycle": desired_lifecycle,
+                "basis": authorization_basis,
                 "now": now,
             },
         )

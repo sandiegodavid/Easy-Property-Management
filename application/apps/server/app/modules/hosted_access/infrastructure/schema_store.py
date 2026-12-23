@@ -8,8 +8,10 @@ from sqlalchemy import Connection
 
 from app.modules.hosted_access.application.source_contracts import (
     AdmittedWorkspacePolicy,
+    PlanCode,
     Positive,
-    QuotaMode,
+    StorageMode,
+    SubscriptionLifecycle,
 )
 from app.platform.hosted_contracts.semantic import SemanticRequest
 from app.platform.hosted_contracts.values import (
@@ -37,17 +39,34 @@ class DisabledAccessMetadata(SemanticRequest):
     session_generation: Revision
     not_before: EpochMillis
     effective_policy_id: CanonicalId
-    quota_mode: QuotaMode = "unmetered_fair_use"
+    plan_code: PlanCode
+    policy_version: Positive
+    max_units: Positive | None
+    storage_mode: StorageMode
     usable_bytes: Positive | None = None
+    subscription_lifecycle: SubscriptionLifecycle
+    subscription_effective_at: EpochMillis
+    subscription_expires_at: EpochMillis | None
     policy_revision: Revision
     maintenance_operation_id: None = None
     restore_generation: Revision
     revision: Revision
 
     @model_validator(mode="after")
-    def validate_quota_mode(self):
+    def validate_policy_fields(self):
         if self.usable_bytes is not None:
-            raise ValueError(f"{self.quota_mode} metadata must have usable_bytes = None.")
+            raise ValueError(f"{self.storage_mode} metadata must have usable_bytes = None.")
+        if self.plan_code == "pilot" and self.max_units is not None:
+            raise ValueError("Unlimited Pilot metadata must have max_units = None.")
+        if self.plan_code != "pilot" and self.max_units is None:
+            raise ValueError(f"Finite plan '{self.plan_code}' requires a positive max_units.")
+        if (
+            self.subscription_expires_at is not None
+            and self.subscription_expires_at <= self.subscription_effective_at
+        ):
+            raise ValueError(
+                "subscription_expires_at must be greater than subscription_effective_at."
+            )
         return self
 
 
@@ -78,8 +97,14 @@ class DisabledAccessBinding(SemanticRequest):
         return DisabledAccessMetadata(
             **fields,
             effective_policy_id=self.policy.policy_id,
-            quota_mode=self.policy.quota_mode,
+            plan_code=self.policy.plan_code,
+            policy_version=self.policy.policy_version,
+            max_units=self.policy.max_units,
+            storage_mode=self.policy.storage_mode,
             usable_bytes=self.policy.usable_bytes,
+            subscription_lifecycle=self.policy.subscription_lifecycle,
+            subscription_effective_at=self.policy.subscription_effective_at,
+            subscription_expires_at=self.policy.subscription_expires_at,
             policy_revision=self.policy.policy_revision,
         )
 

@@ -32,21 +32,63 @@ from app.platform.hosted_contracts.values import (
     RequestHash,
 )
 
-QuotaMode = Literal["unmetered_fair_use", "unit_limited"]
+PlanCode = Literal["pilot", "trial", "starter", "growth", "professional", "business", "custom"]
+StorageMode = Literal["unmetered_fair_use"]
+QuotaMode = StorageMode
+SubscriptionLifecycle = Literal["active", "trial", "grace", "expired", "cancelled"]
 Positive = Annotated[int, Field(strict=True, ge=1)]
+
+
+def _validate_policy_fields(policy) -> None:
+    if policy.usable_bytes is not None:
+        raise ValueError(f"{policy.storage_mode} policy must have usable_bytes = None.")
+    if policy.plan_code == "pilot" and policy.max_units is not None:
+        raise ValueError("Unlimited Pilot policy must have max_units = None.")
+    if policy.plan_code != "pilot" and policy.max_units is None:
+        raise ValueError(f"Finite plan '{policy.plan_code}' requires a positive max_units.")
+    if (
+        policy.subscription_expires_at is not None
+        and policy.subscription_expires_at <= policy.subscription_effective_at
+    ):
+        raise ValueError("subscription_expires_at must be greater than subscription_effective_at.")
+
+
+class AppliedPolicySnapshot(SemanticRequest):
+    """Typed effective subscription snapshot recorded in receipts and status responses."""
+
+    policy_id: CanonicalId
+    plan_code: PlanCode
+    policy_version: Positive
+    max_units: Positive | None
+    storage_mode: StorageMode
+    usable_bytes: Positive | None = None
+    subscription_lifecycle: SubscriptionLifecycle
+    subscription_effective_at: EpochMillis
+    subscription_expires_at: EpochMillis | None
+    policy_revision: Revision
+
+    @model_validator(mode="after")
+    def validate_policy_snapshot(self):
+        _validate_policy_fields(self)
+        return self
 
 
 class AdmittedWorkspacePolicy(SemanticRequest):
     policy_id: CanonicalId
-    policy_revision: Revision
-    quota_mode: QuotaMode = "unmetered_fair_use"
+    plan_code: PlanCode
+    policy_version: Positive
+    max_units: Positive | None
+    storage_mode: StorageMode
     usable_bytes: Positive | None = None
+    subscription_lifecycle: SubscriptionLifecycle
+    subscription_effective_at: EpochMillis
+    subscription_expires_at: EpochMillis | None
+    policy_revision: Revision
     admission_hash: RequestHash
 
     @model_validator(mode="after")
-    def validate_quota_mode(self):
-        if self.usable_bytes is not None:
-            raise ValueError(f"{self.quota_mode} policy must have usable_bytes = None.")
+    def validate_policy(self):
+        _validate_policy_fields(self)
         return self
 
 
@@ -60,15 +102,20 @@ class InitializeDisabled(SemanticRequest):
 class ApplyPolicy(SemanticRequest):
     action: Literal["apply_policy"] = "apply_policy"
     policy_id: CanonicalId
-    policy_revision: Revision
-    quota_mode: QuotaMode = "unmetered_fair_use"
+    plan_code: PlanCode
+    policy_version: Positive
+    max_units: Positive | None
+    storage_mode: StorageMode
     usable_bytes: Positive | None = None
+    subscription_lifecycle: SubscriptionLifecycle
+    subscription_effective_at: EpochMillis
+    subscription_expires_at: EpochMillis | None
+    policy_revision: Revision
     admission_hash: RequestHash
 
     @model_validator(mode="after")
-    def validate_quota_mode(self):
-        if self.usable_bytes is not None:
-            raise ValueError(f"{self.quota_mode} policy must have usable_bytes = None.")
+    def validate_policy(self):
+        _validate_policy_fields(self)
         return self
 
 
@@ -207,6 +254,7 @@ class SourceResult(SemanticRequest):
     effective_enabled: bool
     receipt_ref: Reference
     revocation: SourceRevocation | None = None
+    applied_policy: AppliedPolicySnapshot | None = None
 
 
 class SourceObservation(SemanticRequest):
@@ -218,6 +266,7 @@ class SourceObservation(SemanticRequest):
     usage_bytes: Count | None
     maximum_bytes: Count | None
     readiness: Literal["ready", "pending", "unavailable"]
+    applied_policy: AppliedPolicySnapshot | None = None
 
 
 class SourcePort(Protocol):
