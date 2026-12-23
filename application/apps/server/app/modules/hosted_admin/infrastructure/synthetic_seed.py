@@ -16,8 +16,10 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from app.bootstrap.api import create_app
-from app.modules.hosted_access.infrastructure.entitlement_policy import LiveHostedPolicy
-from app.platform.workspace_guard import FileWorkspaceGuard
+from app.modules.hosted_access.infrastructure.entitlement_policy import (
+    SeedAuthority,
+    HostedEntitlementUnavailableError,
+)
 from app.platform.browser_transport import LOCAL_CLIENT_HEADER, LOCAL_CLIENT_VALUE
 
 SEED_BUNDLE_PREFIX = "synthetic-demo-v1:"
@@ -208,25 +210,45 @@ def _load_demo_seeder(demo_seed_path: Path):
     return module
 
 
-def _bind_seed_policy(app, access):
-    """Only the fresh, disabled source for this provisioning command can seed."""
-    with access.connect() as db:
-        workspace_id = db.exec_driver_sql(
-            "SELECT workspace_id FROM access_meta WHERE id=1 AND effective_access='disabled' "
-            "AND subject IS NULL AND policy_revision=1 AND maintenance_operation_id IS NULL"
-        ).scalar_one_or_none()
-    if not workspace_id or workspace_id != app.state.workspace_runtime.workspace_id:
-        raise SeedBundleError("seed_not_authorized", "Seed requires its disabled workspace.")
-    app.state.workspace_guard = FileWorkspaceGuard(
-        Path(access.url.database).with_name("workspace.guard")
-    )
-    app.state.entitlement_policy = LiveHostedPolicy(access)
-
-
 def seed_synthetic_workspace(
     workspace_root: Path,
     *,
-    access,
+    access: SeedAuthority,
+    scratch_dir: Path,
+    seed_bundle: str | None,
+    dataset_path: Path,
+) -> str:
+    if not isinstance(access, SeedAuthority) or not access.eligible():
+        raise SeedBundleError("seed_not_authorized", "Seed requires its disabled workspace.")
+    return _run_seed(
+        workspace_root,
+        access=access,
+        scratch_dir=scratch_dir,
+        seed_bundle=seed_bundle,
+        dataset_path=dataset_path,
+    )
+
+
+def seed_local_fixture(
+    workspace_root: Path,
+    *,
+    scratch_dir: Path,
+    seed_bundle: str | None,
+    dataset_path: Path,
+) -> str:
+    return _run_seed(
+        workspace_root,
+        access=None,
+        scratch_dir=scratch_dir,
+        seed_bundle=seed_bundle,
+        dataset_path=dataset_path,
+    )
+
+
+def _run_seed(
+    workspace_root: Path,
+    *,
+    access: SeedAuthority | None,
     scratch_dir: Path,
     seed_bundle: str | None,
     dataset_path: Path,
@@ -256,7 +278,10 @@ def seed_synthetic_workspace(
         app = create_app(config_path)
         with _OfflineAsgiClient(app) as client:
             if access is not None:
-                _bind_seed_policy(app, access)
+                try:
+                    access.bind(app)
+                except HostedEntitlementUnavailableError as error:
+                    raise SeedBundleError("seed_not_authorized", str(error)) from error
             demo_module.Seeder(client, journal_path, as_of).run(plan)
     finally:
         if previous_tz is None:

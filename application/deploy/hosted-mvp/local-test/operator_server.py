@@ -52,7 +52,7 @@ from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
 )
 from app.modules.hosted_admin.infrastructure.synthetic_seed import (
     canonical_seed_bundle_ref,
-    seed_synthetic_workspace,
+    seed_local_fixture,
 )
 from app.modules.workspace.application.service import WorkspacePaths, WorkspaceService
 from app.platform.hosted_contracts.values import WorkspaceScope
@@ -140,9 +140,8 @@ def _ensure_seeded_workspace(workspace_root: Path, config_path: Path) -> None:
 
     if os.environ.get("EPM_LOCAL_SEED_DEMO", "1") == "1":
         dataset = APPLICATION_DIR / "demo" / "dataset.json"
-        seed_synthetic_workspace(
+        seed_local_fixture(
             workspace_root,
-            access=None,
             scratch_dir=DATA_DIR / "control/demo-seed",
             seed_bundle=canonical_seed_bundle_ref(dataset),
             dataset_path=dataset,

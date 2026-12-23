@@ -15,6 +15,35 @@ from app.modules.hosted_access.application.unit_capacity import (
 from app.platform.api_errors import api_problem, require_module_ready
 
 
+class HostedWriteForbidden(BaseModel):
+    code: Literal[
+        "hosted_csrf_rejected",
+        "hosted_headers_rejected",
+        "hosted_route_forbidden",
+        "hosted_capability_forbidden",
+    ]
+    message: str
+
+
+class HostedWriteConflict(BaseModel):
+    code: Literal["hosted_draft_lease_conflict"]
+    message: str
+
+
+class HostedWriteUnavailable(BaseModel):
+    code: Literal[
+        "maintenance_in_progress",
+        "hosted_session_unavailable",
+        "hosted_draft_store_unavailable",
+        "hosted_storage_unavailable",
+    ]
+    message: str
+
+
+class HostedWriteError[Problem](BaseModel):
+    detail: Problem
+
+
 class CapacityProblem(UnitDecision):
     code: Reason
     message: str

@@ -12,6 +12,7 @@ from app.modules.host_agent.infrastructure.manual_provision import (
     initial_binding_id,
     initialize_disabled,
 )
+from app.modules.hosted_access.infrastructure.entitlement_policy import SeedAuthority
 from app.modules.hosted_admin.infrastructure.synthetic_seed import (
     seed_synthetic_workspace,
     SEED_BUNDLE_PREFIX,
@@ -137,7 +138,7 @@ class AssignmentWorkspace:
             if fresh and assignment.seed_digest:
                 seed_synthetic_workspace(
                     paths.workspace_root,
-                    access=access,
+                    access=SeedAuthority(access, assignment.workspace_id),
                     scratch_dir=paths.scratch_root,
                     seed_bundle=SEED_BUNDLE_PREFIX + assignment.seed_digest,
                     dataset_path=self.application / "demo/dataset.json",

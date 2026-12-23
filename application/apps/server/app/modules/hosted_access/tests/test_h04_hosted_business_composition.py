@@ -250,6 +250,7 @@ def hosted_app(tmp_path):
             support_contact="support@epmdemo.xyz",
             business=ManagedBusinessInputs(
                 readiness=lambda: state["ready"],
+                maintenance_active=lambda: state.get("maintenance", False),
                 storage=admission,
                 files=True,
             ),
@@ -870,3 +871,27 @@ def test_capacity_missing_terms_and_guard_fail_closed(hosted_app, monkeypatch):
             assert failed.status_code == 503
             assert "outcome" not in failed.json()["detail"]
         assert _inventory_counts(hosted_app) == before
+
+
+def test_inventory_middleware_errors(hosted_app):
+    state = hosted_app["state"]
+    with TestClient(
+        hosted_app["app"], base_url=ORIGIN, headers=_headers(COOKIE_A, CSRF_A)
+    ) as client:
+
+        def check(status, code, **headers):
+            response = client.post("/api/properties", json=_office(), headers=headers)
+            assert response.status_code == status, response.text
+            detail = response.json()["detail"]
+            assert detail["code"] == code
+            assert set(detail) == {"code", "message"}
+
+        check(403, "hosted_csrf_rejected", Origin=CENTRAL_ORIGIN)
+        state["maintenance"] = True
+        check(503, "maintenance_in_progress")
+        state["maintenance"] = False
+        state["ready"] = False
+        check(503, "hosted_session_unavailable")
+        state["ready"] = True
+        check(409, "hosted_draft_lease_conflict", **{"X-EPM-Prepared-Form": str(uuid4())})
+        assert hosted_app["app"].state.active_unit_count() == 0

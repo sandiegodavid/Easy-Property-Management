@@ -298,3 +298,47 @@ def test_finite_seed_cannot_publish_over_limit_workspace(tmp_path):
         assert db.execute("SELECT count(*) FROM spaces WHERE status='active'").fetchone()[0] <= 1
     with pytest.raises(ValueError, match="Incomplete"):
         store.prepare(target, create=True)
+
+
+def test_hosted_seed_requires_matching_disabled_source(tmp_path):
+    from app.modules.hosted_access.infrastructure.entitlement_policy import SeedAuthority
+    from app.modules.hosted_admin.infrastructure.synthetic_seed import (
+        SeedBundleError,
+        canonical_seed_bundle_ref,
+        seed_synthetic_workspace,
+    )
+    from app.platform.sqlite_engine import create_sqlite_engine
+
+    store = workspace(tmp_path.resolve())
+    target = assignment(False)
+    dataset = ROOT / "demo/dataset.json"
+    scratch = tmp_path / "seed"
+
+    def reject(authority):
+        with pytest.raises(SeedBundleError) as exc:
+            seed_synthetic_workspace(
+                store.paths.workspace_root,
+                access=authority,
+                scratch_dir=scratch,
+                seed_bundle=canonical_seed_bundle_ref(dataset),
+                dataset_path=dataset,
+            )
+        assert exc.value.code == "seed_not_authorized"
+        assert not (scratch / "seed-journal.json").exists()
+
+    reject(None)
+    assert not any(store.paths.workspace_root.iterdir())
+    assert not scratch.exists()
+    store.prepare(target, create=True)
+    engine = create_sqlite_engine(store.paths.control_root / "access.sqlite")
+    try:
+        reject(SeedAuthority(engine, str(uuid4())))
+        with engine.begin() as db:
+            db.exec_driver_sql(
+                "UPDATE access_meta SET subject='claimed', effective_access='enabled'"
+            )
+        reject(SeedAuthority(engine, target.workspace_id))
+    finally:
+        engine.dispose()
+    with sqlite3.connect(store.paths.workspace_root / "database/property-management.sqlite") as db:
+        assert db.execute("SELECT count(*) FROM properties").fetchone() == (0,)

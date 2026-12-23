@@ -21385,6 +21385,109 @@
         "title": "HomeScope",
         "type": "object"
       },
+      "HostedWriteConflict": {
+        "properties": {
+          "code": {
+            "const": "hosted_draft_lease_conflict",
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "HostedWriteConflict",
+        "type": "object"
+      },
+      "HostedWriteError_HostedWriteConflict_": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/HostedWriteConflict"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "HostedWriteError[HostedWriteConflict]",
+        "type": "object"
+      },
+      "HostedWriteError_HostedWriteForbidden_": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/HostedWriteForbidden"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "HostedWriteError[HostedWriteForbidden]",
+        "type": "object"
+      },
+      "HostedWriteError_HostedWriteUnavailable_": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/HostedWriteUnavailable"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "HostedWriteError[HostedWriteUnavailable]",
+        "type": "object"
+      },
+      "HostedWriteForbidden": {
+        "properties": {
+          "code": {
+            "enum": [
+              "hosted_csrf_rejected",
+              "hosted_headers_rejected",
+              "hosted_route_forbidden",
+              "hosted_capability_forbidden"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "HostedWriteForbidden",
+        "type": "object"
+      },
+      "HostedWriteUnavailable": {
+        "properties": {
+          "code": {
+            "enum": [
+              "maintenance_in_progress",
+              "hosted_session_unavailable",
+              "hosted_draft_store_unavailable",
+              "hosted_storage_unavailable"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "HostedWriteUnavailable",
+        "type": "object"
+      },
       "IdentityArchiveRequest": {
         "additionalProperties": false,
         "properties": {
@@ -83145,7 +83248,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CapacityErrorResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CapacityErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteForbidden_"
+                    }
+                  ],
+                  "title": "Response 403 Createportfolioproperty"
                 }
               }
             },
@@ -83161,6 +83272,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/CapacityErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteConflict_"
                     }
                   ],
                   "title": "Response 409 Createportfolioproperty"
@@ -83183,7 +83297,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteUnavailable_"
+                    }
+                  ],
+                  "title": "Response 503 Createportfolioproperty"
                 }
               }
             },
@@ -83380,7 +83502,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CapacityErrorResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CapacityErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteForbidden_"
+                    }
+                  ],
+                  "title": "Response 403 Archiveportfolioproperty"
                 }
               }
             },
@@ -83396,6 +83526,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/CapacityErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteConflict_"
                     }
                   ],
                   "title": "Response 409 Archiveportfolioproperty"
@@ -83418,7 +83551,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteUnavailable_"
+                    }
+                  ],
+                  "title": "Response 503 Archiveportfolioproperty"
                 }
               }
             },
@@ -83544,7 +83685,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CapacityErrorResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CapacityErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteForbidden_"
+                    }
+                  ],
+                  "title": "Response 403 Restoreportfolioproperty"
                 }
               }
             },
@@ -83560,6 +83709,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/CapacityErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteConflict_"
                     }
                   ],
                   "title": "Response 409 Restoreportfolioproperty"
@@ -83582,7 +83734,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteUnavailable_"
+                    }
+                  ],
+                  "title": "Response 503 Restoreportfolioproperty"
                 }
               }
             },
@@ -83635,7 +83795,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CapacityErrorResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CapacityErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteForbidden_"
+                    }
+                  ],
+                  "title": "Response 403 Addportfoliospace"
                 }
               }
             },
@@ -83651,6 +83819,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/CapacityErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteConflict_"
                     }
                   ],
                   "title": "Response 409 Addportfoliospace"
@@ -83673,7 +83844,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteUnavailable_"
+                    }
+                  ],
+                  "title": "Response 503 Addportfoliospace"
                 }
               }
             },
@@ -90388,7 +90567,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CapacityErrorResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CapacityErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteForbidden_"
+                    }
+                  ],
+                  "title": "Response 403 Archiveportfoliospace"
                 }
               }
             },
@@ -90404,6 +90591,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/CapacityErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteConflict_"
                     }
                   ],
                   "title": "Response 409 Archiveportfoliospace"
@@ -90426,7 +90616,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteUnavailable_"
+                    }
+                  ],
+                  "title": "Response 503 Archiveportfoliospace"
                 }
               }
             },
@@ -91032,7 +91230,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CapacityErrorResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CapacityErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteForbidden_"
+                    }
+                  ],
+                  "title": "Response 403 Restoreportfoliospace"
                 }
               }
             },
@@ -91048,6 +91254,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/CapacityErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteConflict_"
                     }
                   ],
                   "title": "Response 409 Restoreportfoliospace"
@@ -91070,7 +91279,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HostedWriteError_HostedWriteUnavailable_"
+                    }
+                  ],
+                  "title": "Response 503 Restoreportfoliospace"
                 }
               }
             },

@@ -24,6 +24,7 @@ from app.modules.hosted_admin.infrastructure.provisioning_admission import (
     AdminEffectAdmission,
     ProvisioningIntent,
 )
+from app.modules.hosted_access.infrastructure.entitlement_policy import SeedAuthority
 from app.modules.hosted_admin.infrastructure.synthetic_seed import (
     SeedBundleError,
     seed_synthetic_workspace,
@@ -129,7 +130,7 @@ class ManualProvisioner:
             if intent.initial_data == "synthetic":
                 seed_synthetic_workspace(
                     paths.workspace_root,
-                    access=access_engine,
+                    access=SeedAuthority(access_engine, intent.workspace_id),
                     scratch_dir=paths.scratch_root,
                     seed_bundle=intent.seed_bundle,
                     dataset_path=self.dataset_path,

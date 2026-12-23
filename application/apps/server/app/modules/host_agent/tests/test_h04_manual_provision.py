@@ -24,7 +24,7 @@ from app.modules.host_agent.infrastructure.manual_provision import (
 from app.modules.hosted_admin.infrastructure.provisioning_admission import AdminEffectAdmission
 from app.modules.hosted_admin.infrastructure.synthetic_seed import (
     canonical_seed_bundle_ref,
-    seed_synthetic_workspace,
+    seed_local_fixture,
 )
 from app.modules.workspace.application.service import WorkspaceService
 from app.platform.config import LocalConfig
@@ -372,9 +372,8 @@ def test_offline_synthetic_seed_includes_full_workflows_and_replays_without_dupl
         "owner_concerns": 2,
     }
     for _ in range(2):
-        seed_synthetic_workspace(
+        seed_local_fixture(
             workspace,
-            access=None,
             scratch_dir=scratch,
             seed_bundle=canonical_seed_bundle_ref(DATASET_PATH),
             dataset_path=DATASET_PATH,

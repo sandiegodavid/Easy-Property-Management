@@ -19,6 +19,10 @@ from pydantic import (
 )
 
 from app.modules.hosted_access.api.unit_capacity import (
+    HostedWriteForbidden,
+    HostedWriteConflict,
+    HostedWriteUnavailable,
+    HostedWriteError,
     CapacityErrorResponse,
     CapacityUnavailableResponse,
 )
@@ -367,9 +371,13 @@ class InventoryConflictResponse(ContractModel):
 
 INVENTORY_RESPONSES = {409: {"model": InventoryConflictResponse}}
 CAPACITY_RESPONSES = {
-    403: {"model": CapacityErrorResponse},
-    409: {"model": InventoryConflictResponse | CapacityErrorResponse},
-    503: {"model": CapacityUnavailableResponse},
+    403: {"model": CapacityErrorResponse | HostedWriteError[HostedWriteForbidden]},
+    409: {
+        "model": InventoryConflictResponse
+        | CapacityErrorResponse
+        | HostedWriteError[HostedWriteConflict]
+    },
+    503: {"model": CapacityUnavailableResponse | HostedWriteError[HostedWriteUnavailable]},
 }
 
 

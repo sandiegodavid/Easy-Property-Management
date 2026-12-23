@@ -13652,6 +13652,48 @@ export interface components {
             /** Propertyid */
             propertyId?: string | null;
         };
+        /** HostedWriteConflict */
+        HostedWriteConflict: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "hosted_draft_lease_conflict";
+            /** Message */
+            message: string;
+        };
+        /** HostedWriteError[HostedWriteConflict] */
+        HostedWriteError_HostedWriteConflict_: {
+            detail: components["schemas"]["HostedWriteConflict"];
+        };
+        /** HostedWriteError[HostedWriteForbidden] */
+        HostedWriteError_HostedWriteForbidden_: {
+            detail: components["schemas"]["HostedWriteForbidden"];
+        };
+        /** HostedWriteError[HostedWriteUnavailable] */
+        HostedWriteError_HostedWriteUnavailable_: {
+            detail: components["schemas"]["HostedWriteUnavailable"];
+        };
+        /** HostedWriteForbidden */
+        HostedWriteForbidden: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "hosted_csrf_rejected" | "hosted_headers_rejected" | "hosted_route_forbidden" | "hosted_capability_forbidden";
+            /** Message */
+            message: string;
+        };
+        /** HostedWriteUnavailable */
+        HostedWriteUnavailable: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "maintenance_in_progress" | "hosted_session_unavailable" | "hosted_draft_store_unavailable" | "hosted_storage_unavailable";
+            /** Message */
+            message: string;
+        };
         /** IdentityArchiveRequest */
         IdentityArchiveRequest: {
             /** Confirmed */
@@ -40385,7 +40427,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"];
                 };
             };
             /** @description Conflict */
@@ -40394,7 +40436,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteConflict_"];
                 };
             };
             /** @description Validation Error */
@@ -40412,7 +40454,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"] | components["schemas"]["HostedWriteError_HostedWriteUnavailable_"];
                 };
             };
         };
@@ -40543,7 +40585,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"];
                 };
             };
             /** @description Conflict */
@@ -40552,7 +40594,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteConflict_"];
                 };
             };
             /** @description Validation Error */
@@ -40570,7 +40612,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"] | components["schemas"]["HostedWriteError_HostedWriteUnavailable_"];
                 };
             };
         };
@@ -40658,7 +40700,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"];
                 };
             };
             /** @description Conflict */
@@ -40667,7 +40709,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteConflict_"];
                 };
             };
             /** @description Validation Error */
@@ -40685,7 +40727,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"] | components["schemas"]["HostedWriteError_HostedWriteUnavailable_"];
                 };
             };
         };
@@ -40720,7 +40762,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"];
                 };
             };
             /** @description Conflict */
@@ -40729,7 +40771,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteConflict_"];
                 };
             };
             /** @description Validation Error */
@@ -40747,7 +40789,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"] | components["schemas"]["HostedWriteError_HostedWriteUnavailable_"];
                 };
             };
         };
@@ -44968,7 +45010,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"];
                 };
             };
             /** @description Conflict */
@@ -44977,7 +45019,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteConflict_"];
                 };
             };
             /** @description Validation Error */
@@ -44995,7 +45037,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"] | components["schemas"]["HostedWriteError_HostedWriteUnavailable_"];
                 };
             };
         };
@@ -45405,7 +45447,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"];
                 };
             };
             /** @description Conflict */
@@ -45414,7 +45456,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteConflict_"];
                 };
             };
             /** @description Validation Error */
@@ -45432,7 +45474,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"] | components["schemas"]["HostedWriteError_HostedWriteUnavailable_"];
                 };
             };
         };

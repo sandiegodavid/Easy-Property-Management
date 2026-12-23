@@ -1,9 +1,13 @@
 """Live hosted access policy reader."""
 
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
+
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.pool import NullPool
+
+from app.platform.workspace_guard import FileWorkspaceGuard
 from app.modules.hosted_access.infrastructure.schema_validation import read_policy_snapshot
 from app.modules.hosted_access.application.standalone_policy import (
     HostedEffectivePolicy,
@@ -66,3 +70,27 @@ def resolve_hosted_effective_policy(access_engine: Engine) -> HostedEffectivePol
     if snapshot is None:
         raise HostedEntitlementUnavailableError("Hosted access policy is not initialized.")
     return HostedEffectivePolicy.from_snapshot(snapshot)
+
+
+def workspace_policy_guard(database: Path) -> FileWorkspaceGuard:
+    return FileWorkspaceGuard(database.with_name("workspace.guard"))
+
+
+@dataclass(frozen=True)
+class SeedAuthority:
+    engine: Engine
+    workspace_id: str
+
+    def eligible(self) -> bool:
+        with self.engine.connect() as db:
+            current = db.exec_driver_sql(
+                "SELECT workspace_id FROM access_meta WHERE id=1 AND effective_access='disabled' "
+                "AND subject IS NULL AND policy_revision=1 AND maintenance_operation_id IS NULL"
+            ).scalar_one_or_none()
+        return bool(current) and current == self.workspace_id
+
+    def bind(self, app):
+        if app.state.workspace_runtime.workspace_id != self.workspace_id or not self.eligible():
+            raise HostedEntitlementUnavailableError("Seed requires its disabled workspace.")
+        app.state.workspace_guard = workspace_policy_guard(Path(self.engine.url.database))
+        app.state.entitlement_policy = LiveHostedPolicy(self.engine)
