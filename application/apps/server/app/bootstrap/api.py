@@ -900,13 +900,16 @@ def create_app(  # noqa: C901, PLR0915
         "tasks",
     )
     _include_guarded_router(app, build_portfolio_router(portfolio, runtime), runtime, "portfolio")
-    app.include_router(
+    _include_guarded_router(
+        app,
         capacity_router(
             runtime,
             lambda: portfolio.unit_of_work.read(
                 lambda transaction: transaction.active_unit_count()
             ),
-        )
+        ),
+        runtime,
+        "portfolio",
     )
     _include_guarded_router(
         app, build_party_router(party_identities, party_contacts, runtime), runtime, "parties"

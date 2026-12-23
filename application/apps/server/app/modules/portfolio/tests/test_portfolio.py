@@ -13,6 +13,7 @@ from unittest.mock import patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from app.platform.module_integrity import ModuleIntegrityReport
 from app.platform.testing_client import LocalApiClient as TestClient
 from sqlalchemy import event
 
@@ -1606,14 +1607,41 @@ class PortfolioTests(unittest.TestCase):
         self._property([OwnershipInput("local_operator")])
         config = Path(self.temp.name) / "capacity-config.json"
         config.write_text(json.dumps({"localWorkspacePath": str(self.workspace.paths.root)}))
-        with TestClient(create_app(config)) as client:
+        app = create_app(config)
+        with TestClient(app) as client:
             for _ in range(2):
                 preview = client.get("/api/portfolio/unit-capacity?delta=100")
                 self.assertEqual(preview.status_code, 200)
                 self.assertEqual(preview.json()["current"], 1)
                 self.assertEqual(preview.json()["resulting"], 101)
                 self.assertIsNone(preview.json()["limit"])
-            self.assertEqual(client.get("/api/portfolio/unit-capacity?delta=-2").status_code, 422)
+                self.assertNotIn("X-EPM-Module-Degraded", preview.headers)
+            invalid = client.get("/api/portfolio/unit-capacity?delta=-2")
+            self.assertEqual(invalid.status_code, 422)
+            self.assertEqual(invalid.json()["detail"]["code"], "invalid_unit_delta")
+            for mode in ("read_only", "blocked"):
+                report = ModuleIntegrityReport(
+                    module="portfolio",
+                    access_mode=mode,
+                    diagnostic_code="test",
+                    safe_summary="Test",
+                    detected_at_utc="2026-12-23T00:00:00Z",
+                    finding_digest="a" * 64,
+                    findings=(),
+                    suggested_actions=(),
+                )
+                app.state.workspace_runtime.replace_degraded_modules({"portfolio": report})
+                response = client.get("/api/portfolio/unit-capacity?delta=1")
+                if mode == "read_only":
+                    self.assertEqual(response.status_code, 200)
+                    self.assertTrue(response.json()["allowed"])
+                    self.assertEqual(response.headers["X-EPM-Module-Degraded"], "portfolio")
+                else:
+                    self.assertEqual(response.status_code, 503)
+                    detail = response.json()["detail"]
+                    self.assertEqual(detail["code"], "module_degraded")
+                    self.assertEqual(detail["accessMode"], "blocked")
+                    self.assertNotIn("outcome", detail)
 
     def test_status_api_uses_typed_dates_and_exposes_summary_and_replacement(self) -> None:
         config = Path(self.temp.name) / "typed-status-api-config.json"

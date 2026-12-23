@@ -22,7 +22,7 @@ Use separate connections and processes to race last-slot creation and downgrade.
 
 **Complete in code and focused local validation.** The [shared evaluator](../../application/apps/server/app/modules/hosted_access/application/unit_capacity.py) captures one applied policy and the Portfolio active-unit count. Preview adds a signed net change. A staged evaluation takes the actual resulting count on the caller's transaction. Both evaluate subscription access at the supplied server instant before applying the growth rule. Effective dates are inclusive and expiry is exclusive. An explicit Local or Pilot policy allows unlimited units. Missing hosted terms never grant unlimited access.
 
-The read-only `GET /api/portfolio/unit-capacity?delta=4` returns the current count, net delta, resulting count, additional units required, current available slots, limit, resulting excess, policy revision, eligibility and reason. The authenticated hosted route uses the live Access reader. Standalone uses the explicit local policy. Preview never reserves slots. The generated OpenAPI and TypeScript contracts include the response and rejection shapes.
+The read-only `GET /api/portfolio/unit-capacity?delta=4` returns the current count, net delta, resulting count, additional units required, current available slots, limit, resulting excess, policy revision, eligibility and reason. The authenticated hosted route uses the live Access reader. Standalone uses the explicit local policy. Preview never reserves slots. The generated OpenAPI and TypeScript contracts distinguish decision rejections from readiness and input errors. A read-only Portfolio returns the preview with `X-EPM-Module-Degraded: portfolio`. An allowed preview does not grant write access. [Review and validation](../pending_code_review_comments/SUB-003_aa53726f_REVIEW_RESPONSE.txt)
 
 | Condition | Result |
 | --- | --- |
@@ -30,7 +30,8 @@ The read-only `GET /api/portfolio/unit-capacity?delta=4` returns the current cou
 | Confirmed capacity conflict | HTTP 409 with `unit_limit_exceeded`. At 23 of 25, adding four requires four slots with two available and two excess |
 | Expired, cancelled or outside the effective window | HTTP 403 with `subscription_restricted` |
 | Missing or invalid applied policy | HTTP 503 with `hosted_entitlement_unavailable`. Only explicit `outcome=rejected` confirms this pre-commit rejection |
-| Negative resulting count or invalid delta | HTTP 422 |
+| Workspace unavailable or Portfolio reads blocked | HTTP 503 with `workspace_unavailable` or `module_degraded`, without a decision or outcome |
+| Negative resulting count or invalid delta | HTTP 422 with `invalid_unit_delta` or `request_validation`, respectively, and a message in `detail` |
 | Lost response or unconfirmed server failure | Preserve unknown submission status and reconcile the original attempt. Never infer a conflict from a later preview |
 
 ### Focused validation

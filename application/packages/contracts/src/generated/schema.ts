@@ -7137,6 +7137,41 @@ export interface components {
         CapacityErrorResponse: {
             detail: components["schemas"]["CapacityProblem"];
         };
+        /** CapacityInputErrorResponse */
+        CapacityInputErrorResponse: {
+            detail: components["schemas"]["CapacityInputProblem"];
+        };
+        /** CapacityInputProblem */
+        CapacityInputProblem: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "invalid_unit_delta" | "request_validation";
+            /** Message */
+            message: string;
+        };
+        /** CapacityModuleDegraded */
+        CapacityModuleDegraded: {
+            /** Accessmode */
+            accessMode?: ("blocked" | "read_only") | null;
+            /**
+             * Code
+             * @constant
+             */
+            code: "module_degraded";
+            /** Diagnosticcode */
+            diagnosticCode?: string | null;
+            /** Message */
+            message: string;
+            /**
+             * Module
+             * @constant
+             */
+            module: "portfolio";
+            /** Supportreference */
+            supportReference?: string | null;
+        };
         /** CapacityProblem */
         CapacityProblem: {
             /** Allowed */
@@ -7171,6 +7206,21 @@ export interface components {
             required: number;
             /** Resulting */
             resulting: number;
+        };
+        /** CapacityUnavailableResponse */
+        CapacityUnavailableResponse: {
+            /** Detail */
+            detail: components["schemas"]["EntitlementUnavailable"] | components["schemas"]["CapacityWorkspaceUnavailable"] | components["schemas"]["CapacityModuleDegraded"];
+        };
+        /** CapacityWorkspaceUnavailable */
+        CapacityWorkspaceUnavailable: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "workspace_unavailable";
+            /** Message */
+            message: string;
         };
         /** Capture */
         Capture: {
@@ -11618,6 +11668,44 @@ export interface components {
              * @enum {string}
              */
             status: "synchronized" | "up_to_date" | "needs_tracking_start" | "not_eligible" | "blocked";
+        };
+        /** EntitlementUnavailable */
+        EntitlementUnavailable: {
+            /** Allowed */
+            readonly allowed: boolean;
+            /** Available */
+            available: number | null;
+            /**
+             * Code
+             * @constant
+             */
+            code: "hosted_entitlement_unavailable";
+            /** Current */
+            current: number;
+            /** Delta */
+            delta: number;
+            /** Excess */
+            excess: number | null;
+            /** Limit */
+            limit: number | null;
+            /** Message */
+            message: string;
+            /**
+             * Outcome
+             * @constant
+             */
+            outcome: "rejected";
+            /** Policy Revision */
+            policy_revision: number | null;
+            /**
+             * Reason
+             * @constant
+             */
+            reason: "hosted_entitlement_unavailable";
+            /** Required */
+            required: number;
+            /** Resulting */
+            resulting: number;
         };
         /** EntityTarget */
         EntityTarget: {
@@ -39831,13 +39919,13 @@ export interface operations {
                     "application/json": components["schemas"]["CapacityErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["CapacityInputErrorResponse"];
                 };
             };
             /** @description Service Unavailable */
@@ -39846,7 +39934,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityErrorResponse"];
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
                 };
             };
         };

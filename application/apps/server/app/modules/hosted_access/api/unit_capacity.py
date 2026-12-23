@@ -25,6 +25,38 @@ class CapacityErrorResponse(BaseModel):
     detail: CapacityProblem
 
 
+class EntitlementUnavailable(CapacityProblem):
+    code: Literal["hosted_entitlement_unavailable"]
+    reason: Literal["hosted_entitlement_unavailable"]
+
+
+class CapacityWorkspaceUnavailable(BaseModel):
+    code: Literal["workspace_unavailable"]
+    message: str
+
+
+class CapacityModuleDegraded(BaseModel):
+    code: Literal["module_degraded"]
+    message: str
+    module: Literal["portfolio"]
+    accessMode: Literal["blocked", "read_only"] | None = None
+    diagnosticCode: str | None = None
+    supportReference: str | None = None
+
+
+class CapacityUnavailableResponse(BaseModel):
+    detail: EntitlementUnavailable | CapacityWorkspaceUnavailable | CapacityModuleDegraded
+
+
+class CapacityInputProblem(BaseModel):
+    code: Literal["invalid_unit_delta", "request_validation"]
+    message: str
+
+
+class CapacityInputErrorResponse(BaseModel):
+    detail: CapacityInputProblem
+
+
 def confirmed_decision(decision: UnitDecision) -> UnitDecision:
     """Only for a known non-commit. Never infer a rejection from a failed submission."""
     if decision.reason is None:
@@ -52,7 +84,12 @@ def capacity_router(runtime, count: Callable[[], int]) -> APIRouter:
         "/api/portfolio/unit-capacity",
         operation_id="previewUnitCapacity",
         response_model=UnitDecision,
-        responses={code: {"model": CapacityErrorResponse} for code in (403, 409, 503)},
+        responses={
+            403: {"model": CapacityErrorResponse},
+            409: {"model": CapacityErrorResponse},
+            422: {"model": CapacityInputErrorResponse},
+            503: {"model": CapacityUnavailableResponse},
+        },
     )
     def preview(
         request: Request, response: Response, delta: int = Query(ge=-2147483647, le=2147483647)

@@ -1,0 +1,28 @@
+SUB-003 Slice 1 | aa53726f | 2026-12-23
+
+1. P2 | resolved | 2026-12-23
+application/apps/server/app/modules/hosted_access/api/unit_capacity.py:28-55,87-92
+application/packages/contracts/openapi.json:82224
+application/packages/contracts/src/generated/schema.ts:39884-39940
+Only the entitlement failure carries a confirmed rejection on 503. Workspace and
+Portfolio failures have distinct detail codes. Both 422 variants use code and
+message. Regenerated both contracts and exercised the shared error handlers.
+application/apps/server/app/modules/hosted_access/tests/test_unit_capacity.py:100-148
+docs/active/SUB-003_DESIGN.md:25-34
+
+2. P2 | resolved | 2026-12-23
+application/apps/server/app/bootstrap/api.py:903-913
+application/apps/server/app/modules/portfolio/tests/test_portfolio.py:1606-1645
+Registered the preview with the Portfolio guard. Verified healthy reads omit
+the degradation header, read-only reads return 200 with the header, and
+blocked reads return 503 without a rejection outcome.
+
+Validation
+49 focused pytest cases passed across capacity, usage, Portfolio, standalone
+policy, and workspace audit. A separate Ajv check validated 11 actual HTTP
+responses from two of those tests against the generated OpenAPI document,
+including both 422 codes, all three 503 codes, 200, 403 and 409.
+Contract reproducibility, ESLint, Prettier, TypeScript, Ruff lint and format,
+module complexity and git diff --check passed.
+No workspace audit changes were needed. The fixes affect HTTP metadata and
+error contracts only. Stored data and business validation rules are unchanged.

@@ -3264,6 +3264,102 @@
         "title": "CapacityErrorResponse",
         "type": "object"
       },
+      "CapacityInputErrorResponse": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/CapacityInputProblem"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "CapacityInputErrorResponse",
+        "type": "object"
+      },
+      "CapacityInputProblem": {
+        "properties": {
+          "code": {
+            "enum": [
+              "invalid_unit_delta",
+              "request_validation"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "CapacityInputProblem",
+        "type": "object"
+      },
+      "CapacityModuleDegraded": {
+        "properties": {
+          "accessMode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "blocked",
+                  "read_only"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accessmode"
+          },
+          "code": {
+            "const": "module_degraded",
+            "title": "Code",
+            "type": "string"
+          },
+          "diagnosticCode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diagnosticcode"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "module": {
+            "const": "portfolio",
+            "title": "Module",
+            "type": "string"
+          },
+          "supportReference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supportreference"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "module"
+        ],
+        "title": "CapacityModuleDegraded",
+        "type": "object"
+      },
       "CapacityProblem": {
         "additionalProperties": false,
         "properties": {
@@ -3397,6 +3493,48 @@
           "allowed"
         ],
         "title": "CapacityProblem",
+        "type": "object"
+      },
+      "CapacityUnavailableResponse": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EntitlementUnavailable"
+              },
+              {
+                "$ref": "#/components/schemas/CapacityWorkspaceUnavailable"
+              },
+              {
+                "$ref": "#/components/schemas/CapacityModuleDegraded"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "CapacityUnavailableResponse",
+        "type": "object"
+      },
+      "CapacityWorkspaceUnavailable": {
+        "properties": {
+          "code": {
+            "const": "workspace_unavailable",
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "CapacityWorkspaceUnavailable",
         "type": "object"
       },
       "Capture": {
@@ -15786,6 +15924,126 @@
           "operationId"
         ],
         "title": "EnsureScheduleResponse",
+        "type": "object"
+      },
+      "EntitlementUnavailable": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed": {
+            "readOnly": true,
+            "title": "Allowed",
+            "type": "boolean"
+          },
+          "available": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available"
+          },
+          "code": {
+            "const": "hosted_entitlement_unavailable",
+            "title": "Code",
+            "type": "string"
+          },
+          "current": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Current",
+            "type": "integer"
+          },
+          "delta": {
+            "title": "Delta",
+            "type": "integer"
+          },
+          "excess": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excess"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "outcome": {
+            "const": "rejected",
+            "title": "Outcome",
+            "type": "string"
+          },
+          "policy_revision": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Revision"
+          },
+          "reason": {
+            "const": "hosted_entitlement_unavailable",
+            "title": "Reason",
+            "type": "string"
+          },
+          "required": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Required",
+            "type": "integer"
+          },
+          "resulting": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Resulting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "current",
+          "delta",
+          "resulting",
+          "required",
+          "limit",
+          "available",
+          "excess",
+          "policy_revision",
+          "reason",
+          "code",
+          "message",
+          "outcome",
+          "allowed"
+        ],
+        "title": "EntitlementUnavailable",
         "type": "object"
       },
       "EntityTarget": {
@@ -82015,17 +82273,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/CapacityInputErrorResponse"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "Unprocessable Content"
           },
           "503": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CapacityErrorResponse"
+                  "$ref": "#/components/schemas/CapacityUnavailableResponse"
                 }
               }
             },

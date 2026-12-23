@@ -7,6 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.platform.api_errors import register_api_error_handlers
 from app.modules.hosted_access.api.unit_capacity import capacity_router
 from app.modules.hosted_access.application.standalone_policy import (
     HostedEffectivePolicy,
@@ -98,6 +99,7 @@ def test_missing_terms_never_mean_unlimited():
 
 def test_preview_http_outcomes_and_single_live_read():
     app = FastAPI()
+    register_api_error_handlers(app)
     count = Mock(return_value=23)
     runtime = Mock(ready=True, error=None)
     runtime.is_module_blocked.return_value = False
@@ -134,5 +136,13 @@ def test_preview_http_outcomes_and_single_live_read():
             and missing.json()["detail"]["code"] == "hosted_entitlement_unavailable"
         )
         assert "private" not in missing.text and missing.json()["detail"]["excess"] is None
-        assert client.get("/api/portfolio/unit-capacity?delta=1.5").status_code == 422
+        assert missing.json()["detail"]["outcome"] == "rejected"
+        invalid = client.get("/api/portfolio/unit-capacity?delta=1.5")
+        assert invalid.status_code == 422
+        assert invalid.json()["detail"]["code"] == "request_validation"
+        runtime.ready = False
+        unavailable = client.get(path)
+        assert unavailable.status_code == 503
+        assert unavailable.json()["detail"]["code"] == "workspace_unavailable"
+        assert set(unavailable.json()["detail"]) == {"code", "message"}
         assert count.call_count == source.read.call_count == 4
