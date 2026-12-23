@@ -1,0 +1,38 @@
+SUB-001 slice 1 | 1a0921d3
+
+Spec
+
+1. P1 | Hosted and local Docker activation
+application/database/hosted-access-migrations/versions/access_0001_initial.py:61
+application/apps/server/app/modules/hosted_access/infrastructure/claim_grant.py:72-75
+application/deploy/hosted-mvp/local-test/local_claim.py:134-136
+Both claim queries still select against quota_mode after the baseline renamed it to storage_mode. Hosted claim/enable proof verification raises SQLite OperationalError before granting access. The local Docker claim has the same invalid predicate. Update both queries and exercise both paths against a fresh access store.
+Reproduced in application/apps/server/app/modules/host_agent/tests/test_assignment_host.py:154, test_hosted_protection_and_ready[stedana.com], with “no such column: quota_mode”.
+
+2. P2 | GCP sizing
+application/deploy/hosted-mvp/gcp/free_sizing_actor.py:158-164
+application/apps/server/app/modules/hosted_access/application/source_contracts.py:76-87
+The sizing actor supplies quota_mode and omits required policy fields. Construction fails before workspace initialization. Pass the full Pilot v1 snapshot including explicit max_units=None, storage_mode, lifecycle, start and nullable expiry. Exercise the actor's provision request builder in a focused test.
+
+3. P2 | Retained assignment integrity
+application/apps/server/app/workspace_audit.py:317-347
+application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:179-199
+application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:35-37,45
+Deleting a provisioned operator's subscription leaves the catalog and operator intact. The retained checks start from existing subscriptions, the cross-store audit falls through to passed, and the worker synthesizes active terms from the operator creation time. Require the assignment for provisioned operators, reject missing terms during dispatch, and test deletion with both stores present. Reserve skipped checks for unavailable stores (docs/active/SUB-001_DESIGN.md:9).
+
+4. P3 | Remove obsolete Free compatibility code
+application/apps/server/app/modules/hosted_admin/infrastructure/policy_bootstrap.py:24,34-41,110-111,125-152,308
+application/apps/server/app/modules/hosted_admin/tests/test_sub_001_slice1.py:303-323
+The next deployment starts on a fully reset greenfield host. The original transition-verification concern no longer applies. Remove bind_legacy_free_to_pilot and its transition-only tests. Update callers to Pilot or WorkspacePolicy names and remove the redundant Free aliases. Verify fresh provisioning and retry with explicit unlimited Pilot v1 terms. Defer migration planning until after AI triage delivery (docs/active/SUB-001_DESIGN.md, section 3).
+
+Standards
+
+5. P2 | Provisioning contracts
+application/apps/server/app/modules/host_agent/application/assignment_contracts.py:30-36
+application/apps/server/app/modules/hosted_admin/infrastructure/provisioning_admission.py:54-60
+application/apps/server/app/modules/host_agent/infrastructure/manual_provision.py:298-308
+The outer contracts default missing terms to unlimited Pilot with an effective timestamp of 1. Forwarding these defaults makes omitted max_units indistinguishable from explicit null at source validation. Require explicit terms in both contracts and update fixtures. Test missing fields at the outer boundary. This also removes the implicit older payload format under AGENTS.md greenfield rules.
+
+6. P3 | Usage accounting (DRY recommendation)
+application/apps/server/app/modules/hosted_access/infrastructure/usage_accounting.py:176-178,229-231,436-438,536-538
+Four paths repeat the same policy SELECT and field mapping. Extract a shared reader using the caller's connection and reuse one mapping so refresh and settlement return the same entitlement fields as normal reads.
