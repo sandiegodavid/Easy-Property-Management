@@ -1,0 +1,31 @@
+SUB-001 Slice 3 | 45d1edc8 | 2026-12-22
+Server paths relative to application/apps/server/app/.
+
+Spec | Policy delivery and recovery
+
+1. P1 | Lost acknowledgment followed by an epoch change blocks subsequent policy changes
+modules/hosted_admin/infrastructure/policy_worker.py:18-31,63-76
+modules/hosted_access/infrastructure/handoff_channel.py:241-245
+modules/hosted_admin/infrastructure/policy_dispatch.py:451-466,739-760
+
+After Access commits a policy, lose the reply and advance the registered epoch through disable or rebind. original_control can return the original receipt, but _inspect then requests the obsolete command epoch. The directory denies that lookup. Reconciliation leaves the operation unknown indefinitely and the in-flight check blocks the next assignment.
+
+Reproduced with a committed source result, simulated timeout and registry advanced from epoch 1 to 2. Both worker passes fetched the receipt and left the operation unknown.
+
+Separate historical receipt verification from authorization for a new write. Validate the original operation against its original fences and compare the applied terms and receipt with an authenticated observation of the current workspace. Preserve newer access and policy state. If evidence conflicts, require explicit reconciliation. Test disable and rebind after commit but before acknowledgment, including a subsequent correction. Assert no second policy write or session reactivation.
+
+Standards | Shared retained validation and workspace audit
+
+2. P2 | Missing revision 1 receipt passes restore checks but prevents delivery
+modules/hosted_access/infrastructure/schema_validation.py:106-117
+workspace_audit.py:261-264,288-293
+modules/hosted_admin/infrastructure/policy_worker.py:34-37
+
+The validator exempts missing evidence at policy revision 1. The audit checks the Admin receipt only when Access supplies an operation ID. A restored hosted assignment can therefore pass both checks while the worker refuses its next correction. This violates the shared integrity requirement in AGENTS.md and the restored-proof requirement in docs/active/SUB-001_DESIGN.md.
+
+Reproduced by copying only the initialized access_meta row into a fresh Access schema and retaining the matching confirmed Admin record. validate_schema accepted the store and _check_admin_assignment_rows returned passed despite the missing initialization receipt.
+
+Require initialization evidence for provisioned hosted assignments. Fail the cross-store check when Admin references a source receipt absent from Access. Give the local Docker seed equivalent evidence or explicitly validate its fixture identity and local-seed:1 reference. Cover both a missing hosted receipt and a valid local fixture.
+
+Validation
+62 focused tests passed across SUB-001 slices 1 and 2, assignment workspace, manual provisioning, source usage settings and provisioning worker. Separate temporary-store probes reproduced both findings. No hosted deployment, live reboot or image rollback was performed.
