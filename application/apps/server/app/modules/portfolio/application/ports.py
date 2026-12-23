@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Protocol, TypedDict, TypeVar, Unpack
@@ -151,7 +152,13 @@ class PortfolioTransaction(Protocol):
     def record_change(self, **inputs: Unpack[AuditEntry]) -> None: ...
 
 
+StageCapacity = Callable[[Callable[[], int]], Callable[[], None]]
+InventoryAdmission = Callable[[], AbstractContextManager[StageCapacity | None]]
+
+
 class PortfolioUnitOfWork(Protocol):
+    inventory_admission: InventoryAdmission | None
+
     def write(self, operation: Callable[[PortfolioTransaction], Result]) -> Result: ...
     def read(self, operation: Callable[[PortfolioTransaction], Result]) -> Result: ...
     def get_property(self, property_id: str) -> Property | None: ...

@@ -40379,13 +40379,13 @@ export interface operations {
                     "application/json": components["schemas"]["PropertyMutationResponse"];
                 };
             };
-            /** @description Local transport rejected. */
+            /** @description Forbidden */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -40394,7 +40394,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"];
                 };
             };
             /** @description Validation Error */
@@ -40404,6 +40404,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
                 };
             };
         };
@@ -40528,13 +40537,13 @@ export interface operations {
                     "application/json": components["schemas"]["PropertyMutationResponse"];
                 };
             };
-            /** @description Local transport rejected. */
+            /** @description Forbidden */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -40543,7 +40552,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"];
                 };
             };
             /** @description Validation Error */
@@ -40553,6 +40562,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
                 };
             };
         };
@@ -40634,13 +40652,13 @@ export interface operations {
                     "application/json": components["schemas"]["PropertyMutationResponse"];
                 };
             };
-            /** @description Local transport rejected. */
+            /** @description Forbidden */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -40649,7 +40667,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"];
                 };
             };
             /** @description Validation Error */
@@ -40659,6 +40677,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
                 };
             };
         };
@@ -40687,13 +40714,13 @@ export interface operations {
                     "application/json": components["schemas"]["SpaceInventoryMutationResponse"];
                 };
             };
-            /** @description Local transport rejected. */
+            /** @description Forbidden */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -40702,7 +40729,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"];
                 };
             };
             /** @description Validation Error */
@@ -40712,6 +40739,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
                 };
             };
         };
@@ -44926,13 +44962,13 @@ export interface operations {
                     "application/json": components["schemas"]["SpaceInventoryMutationResponse"];
                 };
             };
-            /** @description Local transport rejected. */
+            /** @description Forbidden */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -44941,7 +44977,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44951,6 +44987,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
                 };
             };
         };
@@ -45354,13 +45399,13 @@ export interface operations {
                     "application/json": components["schemas"]["SpaceInventoryMutationResponse"];
                 };
             };
-            /** @description Local transport rejected. */
+            /** @description Forbidden */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -45369,7 +45414,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45379,6 +45424,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
                 };
             };
         };

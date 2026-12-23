@@ -83145,17 +83145,25 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
+                  "$ref": "#/components/schemas/CapacityErrorResponse"
                 }
               }
             },
-            "description": "Local transport rejected."
+            "description": "Forbidden"
           },
           "409": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InventoryConflictResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InventoryConflictResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapacityErrorResponse"
+                    }
+                  ],
+                  "title": "Response 409 Createportfolioproperty"
                 }
               }
             },
@@ -83170,6 +83178,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Create Property",
@@ -83362,17 +83380,25 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
+                  "$ref": "#/components/schemas/CapacityErrorResponse"
                 }
               }
             },
-            "description": "Local transport rejected."
+            "description": "Forbidden"
           },
           "409": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InventoryConflictResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InventoryConflictResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapacityErrorResponse"
+                    }
+                  ],
+                  "title": "Response 409 Archiveportfolioproperty"
                 }
               }
             },
@@ -83387,6 +83413,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Archive Property",
@@ -83508,17 +83544,25 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
+                  "$ref": "#/components/schemas/CapacityErrorResponse"
                 }
               }
             },
-            "description": "Local transport rejected."
+            "description": "Forbidden"
           },
           "409": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InventoryConflictResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InventoryConflictResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapacityErrorResponse"
+                    }
+                  ],
+                  "title": "Response 409 Restoreportfolioproperty"
                 }
               }
             },
@@ -83533,6 +83577,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Restore Property",
@@ -83581,17 +83635,25 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
+                  "$ref": "#/components/schemas/CapacityErrorResponse"
                 }
               }
             },
-            "description": "Local transport rejected."
+            "description": "Forbidden"
           },
           "409": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InventoryConflictResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InventoryConflictResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapacityErrorResponse"
+                    }
+                  ],
+                  "title": "Response 409 Addportfoliospace"
                 }
               }
             },
@@ -83606,6 +83668,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Add Space",
@@ -90316,17 +90388,25 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
+                  "$ref": "#/components/schemas/CapacityErrorResponse"
                 }
               }
             },
-            "description": "Local transport rejected."
+            "description": "Forbidden"
           },
           "409": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InventoryConflictResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InventoryConflictResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapacityErrorResponse"
+                    }
+                  ],
+                  "title": "Response 409 Archiveportfoliospace"
                 }
               }
             },
@@ -90341,6 +90421,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Archive Space",
@@ -90942,17 +91032,25 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
+                  "$ref": "#/components/schemas/CapacityErrorResponse"
                 }
               }
             },
-            "description": "Local transport rejected."
+            "description": "Forbidden"
           },
           "409": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InventoryConflictResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InventoryConflictResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapacityErrorResponse"
+                    }
+                  ],
+                  "title": "Response 409 Restoreportfoliospace"
                 }
               }
             },
@@ -90967,6 +91065,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapacityUnavailableResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Restore Space",

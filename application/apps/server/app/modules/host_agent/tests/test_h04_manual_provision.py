@@ -310,14 +310,6 @@ def test_manual_provision_synthetic_seed_pin_and_mismatch_rejection(env, tmp_pat
 
     # Matching pinned seed_bundle runs seeder using scratch and succeeds.
     pinned_bundle = canonical_seed_bundle_ref(DATASET_PATH)
-    seeded_markers: list[tuple[Path, Path]] = []
-
-    def fake_seeder(workspace_root: Path, config_path: Path, journal_path: Path) -> None:
-        assert config_path.parent == journal_path.parent
-        assert workspace_root not in config_path.parents
-        journal_path.write_text('{"seeded":true}\n', encoding="utf-8")
-        seeded_markers.append((workspace_root, journal_path))
-
     good_cmd = make_create_command(
         env["policy_id"],
         slug="good-seed",
@@ -336,13 +328,11 @@ def test_manual_provision_synthetic_seed_pin_and_mismatch_rejection(env, tmp_pat
             application_directory=APPLICATION,
             clock=env["clock"],
             dataset_path=DATASET_PATH,
-            seeder_runner=fake_seeder,
         ),
     )
     no_hook_res = provisioner_no_hook.provision(good_op)
     assert no_hook_res.state == "needs_attention"
     assert no_hook_res.error_code == "missing_host_effect_hook"
-    seeded_markers.clear()
 
     provisioner_good = ManualProvisioner(
         admission,
@@ -351,14 +341,16 @@ def test_manual_provision_synthetic_seed_pin_and_mismatch_rejection(env, tmp_pat
             application_directory=APPLICATION,
             clock=env["clock"],
             dataset_path=DATASET_PATH,
-            seeder_runner=fake_seeder,
             host_effect_hook=lambda stage, _intent, _paths: f"verified-host-receipt:{stage}",
         ),
     )
     good_res = provisioner_good.provision(good_op)
     assert good_res.state == "succeeded"
     assert good_res.observation_ref == "verified-host-receipt:start_container"
-    assert len(seeded_markers) == 1
+    journals = list((tmp_path / "good").glob("*/scratch/seed-journal.json"))
+    assert len(journals) == 1
+    assert journals[0].with_name("seed-config.json").is_file()
+    assert "demo-expense-receipt.txt" in journals[0].read_text()
     assert good_res.observed_usage_bytes is not None
     assert good_res.observed_usage_bytes > 0
 
@@ -382,6 +374,7 @@ def test_offline_synthetic_seed_includes_full_workflows_and_replays_without_dupl
     for _ in range(2):
         seed_synthetic_workspace(
             workspace,
+            access=None,
             scratch_dir=scratch,
             seed_bundle=canonical_seed_bundle_ref(DATASET_PATH),
             dataset_path=DATASET_PATH,

@@ -18,6 +18,10 @@ from pydantic import (
     model_validator,
 )
 
+from app.modules.hosted_access.api.unit_capacity import (
+    CapacityErrorResponse,
+    CapacityUnavailableResponse,
+)
 from app.modules.parties.application.service import (
     ContactMethodCommand,
     PartyConflictError,
@@ -362,6 +366,11 @@ class InventoryConflictResponse(ContractModel):
 
 
 INVENTORY_RESPONSES = {409: {"model": InventoryConflictResponse}}
+CAPACITY_RESPONSES = {
+    403: {"model": CapacityErrorResponse},
+    409: {"model": InventoryConflictResponse | CapacityErrorResponse},
+    503: {"model": CapacityUnavailableResponse},
+}
 
 
 class UnitSpace(ContractModel):
@@ -528,7 +537,7 @@ def _register_properties(router, service, require_ready):
         response_model=PropertyMutationResponse,
         status_code=status.HTTP_201_CREATED,
         operation_id="createPortfolioProperty",
-        responses=INVENTORY_RESPONSES,
+        responses=CAPACITY_RESPONSES,
     )
     def create_property(data: PropertyCreateRequest):
         require_ready(write=True)
@@ -631,7 +640,7 @@ def _register_properties(router, service, require_ready):
         "/api/properties/{property_id}/archive",
         response_model=PropertyMutationResponse,
         operation_id="archivePortfolioProperty",
-        responses=INVENTORY_RESPONSES,
+        responses=CAPACITY_RESPONSES,
     )
     def archive_property(property_id: UUID, data: InventoryConfirmationRequest):
         require_ready(write=True)
@@ -649,7 +658,7 @@ def _register_properties(router, service, require_ready):
         "/api/properties/{property_id}/restore",
         response_model=PropertyMutationResponse,
         operation_id="restorePortfolioProperty",
-        responses=INVENTORY_RESPONSES,
+        responses=CAPACITY_RESPONSES,
     )
     def restore_property(property_id: UUID, data: InventoryRequest):
         require_ready(write=True)
@@ -690,7 +699,7 @@ def _register_spaces(router, service, require_ready):
         response_model=SpaceInventoryMutationResponse,
         status_code=status.HTTP_201_CREATED,
         operation_id="addPortfolioSpace",
-        responses=INVENTORY_RESPONSES,
+        responses=CAPACITY_RESPONSES,
     )
     def add_space(property_id: UUID, data: SpaceAddRequest):
         require_ready(write=True)
@@ -707,7 +716,7 @@ def _register_spaces(router, service, require_ready):
         "/api/spaces/{space_id}/archive",
         response_model=SpaceInventoryMutationResponse,
         operation_id="archivePortfolioSpace",
-        responses=INVENTORY_RESPONSES,
+        responses=CAPACITY_RESPONSES,
     )
     def archive_space(space_id: UUID, data: InventoryConfirmationRequest):
         require_ready(write=True)
@@ -743,7 +752,7 @@ def _register_spaces(router, service, require_ready):
         "/api/spaces/{space_id}/restore",
         response_model=SpaceInventoryMutationResponse,
         operation_id="restorePortfolioSpace",
-        responses=INVENTORY_RESPONSES,
+        responses=CAPACITY_RESPONSES,
     )
     def restore_space(space_id: UUID, data: InventoryRequest):
         require_ready(write=True)

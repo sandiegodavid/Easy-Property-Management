@@ -6,6 +6,7 @@ import re
 import unicodedata
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
 from json import dumps, loads
@@ -2086,26 +2087,25 @@ class PortfolioService:
         as_of: datetime,
         correlation_id: str,
     ) -> dict[str, object]:
-        if type(command.expected_revision) is not int or command.expected_revision < 0:
-            raise PortfolioError("Expected Property revision must be a non-negative integer.")
-        if (
-            not isinstance(command.idempotency_key, str)
-            or command.idempotency_key != command.idempotency_key.strip()
-            or not 1 <= len(command.idempotency_key) <= 200
-        ):
-            raise PortfolioError("Idempotency key must contain 1–200 nonblank characters.")
-        if command.action == "create_property" and command.expected_revision != 0:
-            raise PortfolioError("Property creation requires revision zero.")
+        _validate_inventory_identity(command)
         request = command.request_json()
         request_hash = fingerprint(request)
         now = as_of.isoformat()
 
-        def write(tx):
+        def replay(tx):
             retained = tx.inventory_operation(idempotency_key=command.idempotency_key)
-            if retained is not None:
-                _validate_inventory_replay(retained, request_hash, request)
-                return loads(retained["response_json"])
+            if retained is None:
+                return None
+            _validate_inventory_replay(retained, request_hash, request)
+            return loads(retained["response_json"])
+
+        def write(tx, stage):
+            # A competing request may have committed while we waited for the guard.
+            original = replay(tx)
+            if original is not None:
+                return original
             before = self._inventory_target(tx, command, as_of)
+            validate_capacity = stage(tx.active_unit_count) if stage else None
             spec = INVENTORY_COMMAND_SPECS[command.action]
             scope = SpecAuditScope(
                 spec=spec,
@@ -2200,9 +2200,26 @@ class PortfolioService:
                 reason="inventory_command_recorded",
                 correlation_id=correlation_id,
             )
+            if validate_capacity:
+                validate_capacity()
             return result
 
-        return self._not_found_from_key_error(write)
+        return self._commit_inventory(command.action, replay, write)
+
+    def _commit_inventory(self, action, replay, write):
+        admission = self._capacity_admission(action)
+        if admission:
+            original = self.unit_of_work.read(replay)
+            if original is not None:
+                return original
+        with admission() if admission else nullcontext() as stage:
+            return self._not_found_from_key_error(lambda tx: write(tx, stage))
+
+    def _capacity_admission(self, action):
+        # Future inventory commands are guarded unless proven count-neutral.
+        if action in {"patch_property", "patch_space", "replace_ownerships"}:
+            return None
+        return self.unit_of_work.inventory_admission
 
     def get_inventory_operation(
         self,
@@ -2826,6 +2843,19 @@ def _end_ownerships(transaction, existing, extending_initial, effective, audit):
             ),
             correlation_id=correlation_id,
         )
+
+
+def _validate_inventory_identity(command):
+    if type(command.expected_revision) is not int or command.expected_revision < 0:
+        raise PortfolioError("Expected Property revision must be a non-negative integer.")
+    if (
+        not isinstance(command.idempotency_key, str)
+        or command.idempotency_key != command.idempotency_key.strip()
+        or not 1 <= len(command.idempotency_key) <= 200
+    ):
+        raise PortfolioError("Idempotency key must contain 1–200 nonblank characters.")
+    if command.action == "create_property" and command.expected_revision != 0:
+        raise PortfolioError("Property creation requires revision zero.")
 
 
 def _validate_inventory_replay(retained, request_hash, request):

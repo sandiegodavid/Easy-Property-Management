@@ -20,6 +20,7 @@ from app.modules.parties.application.ports import PartyTransactionOperations
 from app.modules.parties.domain.models import PartyContactMethod
 from app.modules.portfolio.application.ports import (
     AuditEntry,
+    InventoryAdmission,
     PartyRoleActivityGuard,
     PortfolioConflictError,
     PortfolioTransaction,
@@ -138,6 +139,7 @@ class SQLitePortfolioUnitOfWork:
     party_role_guards: tuple[PartyRoleActivityGuard, ...] = ()
     property_archive_guards: tuple[PropertyArchiveGuard, ...] = ()
     party_operations: PartyTransactionOperations | None = None
+    inventory_admission: InventoryAdmission | None = field(default=None, kw_only=True)
     rental_archive_guard: RentalArchiveGuard | None = field(default=None, kw_only=True)
     engine: Any = field(init=False)
 

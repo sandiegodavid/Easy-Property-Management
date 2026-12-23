@@ -137,6 +137,7 @@ class AssignmentWorkspace:
             if fresh and assignment.seed_digest:
                 seed_synthetic_workspace(
                     paths.workspace_root,
+                    access=access,
                     scratch_dir=paths.scratch_root,
                     seed_bundle=SEED_BUNDLE_PREFIX + assignment.seed_digest,
                     dataset_path=self.application / "demo/dataset.json",

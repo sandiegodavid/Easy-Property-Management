@@ -269,6 +269,16 @@ class DestinationHTTP:
             await self.app(scope, receive, send)
 
 
+def _policy_counter(app, runtime):
+    def policy_unit_count():
+        counter = getattr(app.state, "active_unit_count", None)
+        if counter is None or runtime.is_module_degraded("portfolio"):
+            raise ProviderUnavailable()
+        return counter()
+
+    return policy_unit_count
+
+
 def compose_operator_identity(
     app, runtime, inputs: OperatorIdentityInputs, *, database=None, namespaces=None
 ):
@@ -354,6 +364,7 @@ def compose_operator_identity(
         clock=inputs.clock,
         proof_owner=inputs.lifecycle_proof_owner,
         workspace_guard=app.state.workspace_guard,
+        active_unit_count=_policy_counter(app, runtime),
     )
     app.state.hosted_source_lifecycle = lifecycle
     standard_dispatch = SourceIdentityDispatch(lifecycle, authenticate)

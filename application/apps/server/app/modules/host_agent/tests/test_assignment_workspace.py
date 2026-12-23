@@ -286,3 +286,15 @@ def test_prepare_uses_explicit_application_directory_for_business_migrations(tmp
     monkeypatch.setattr(ws_service, "initialize_latest_schema", spy_init)
     store.prepare(target, create=True)
     assert seen_dirs == [ROOT]
+
+
+def test_finite_seed_cannot_publish_over_limit_workspace(tmp_path):
+    target = assignment(True).model_copy(update={"plan_code": "custom", "max_units": 1})
+    store = workspace(tmp_path.resolve())
+    with pytest.raises(RuntimeError, match="unit_limit_exceeded"):
+        store.prepare(target, create=True)
+    assert not (store.paths.control_root / "initialized.sha256").exists()
+    with sqlite3.connect(store.paths.workspace_root / "database/property-management.sqlite") as db:
+        assert db.execute("SELECT count(*) FROM spaces WHERE status='active'").fetchone()[0] <= 1
+    with pytest.raises(ValueError, match="Incomplete"):
+        store.prepare(target, create=True)

@@ -1,6 +1,6 @@
 """Fenced source access commands and immutable, scoped original outcomes."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TypedDict, Unpack
@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
 from app.modules.hosted_access.application.managed_provider import (
@@ -54,6 +55,7 @@ UNMETERED_USABLE_BYTES = None
 class LifecycleOptions(TypedDict, total=False):
     proof_owner: object
     workspace_guard: WorkspaceGuard | None
+    active_unit_count: Callable[[], int] | None
 
 
 class LifecycleAuthorization(TypedDict, total=False):
@@ -105,6 +107,7 @@ class SourceLifecycle:
         self.binding, self.clock = binding, clock
         self.proof_owner = options.get("proof_owner")
         self.workspace_guard = options.get("workspace_guard")
+        self.active_unit_count = options.get("active_unit_count")
 
     @staticmethod
     def _scope(meta, actor, ref):
@@ -419,6 +422,20 @@ class SourceLifecycle:
         ):
             raise ProviderDenied()
 
+    def _require_policy_fit(self, limit):
+        if limit is None:
+            return
+        if self.active_unit_count is None:
+            raise ProviderUnavailable()
+        try:
+            count = self.active_unit_count()
+        except SQLAlchemyError as error:
+            raise ProviderUnavailable() from error
+        if type(count) is not int or count < 0:
+            raise ProviderUnavailable()
+        if count > limit:
+            raise ProviderDenied()
+
     def _changes(self, meta, intent, binding, now):
         kind, epoch, change = intent.kind, intent.access_epoch, intent.payload
         current = meta["access_epoch"]
@@ -439,6 +456,7 @@ class SourceLifecycle:
                 or change.policy_revision <= meta["policy_revision"]
             ):
                 raise ProviderDenied()
+            self._require_policy_fit(change.max_units)
             return {
                 "effective_policy_id": change.policy_id,
                 "plan_code": change.plan_code,

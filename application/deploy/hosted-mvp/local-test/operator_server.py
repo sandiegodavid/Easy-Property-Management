@@ -142,6 +142,7 @@ def _ensure_seeded_workspace(workspace_root: Path, config_path: Path) -> None:
         dataset = APPLICATION_DIR / "demo" / "dataset.json"
         seed_synthetic_workspace(
             workspace_root,
+            access=None,
             scratch_dir=DATA_DIR / "control/demo-seed",
             seed_bundle=canonical_seed_bundle_ref(dataset),
             dataset_path=dataset,

@@ -746,3 +746,127 @@ def test_ensure_initial_usage_state_bootstraps_once_for_initialized_workspace(
     assert second == first
     biz_engine.dispose()
     access_engine.dispose()
+
+
+def _set_capacity(env, limit):
+    with immediate_transaction(env["access_engine"]) as db:
+        db.execute(
+            text(
+                "UPDATE access_meta SET plan_code='custom', max_units=:limit, policy_revision=policy_revision+1"
+            ),
+            {"limit": limit},
+        )
+
+
+def _office():
+    return {
+        "expectedPropertyRevision": 0,
+        "idempotencyKey": str(uuid4()),
+        "displayName": "Oak offices",
+        "addressLine1": "10 Oak Road",
+        "city": "Portland",
+        "countryCode": "US",
+        "region": "OR",
+        "propertyType": "office",
+        "inventoryLayout": "office_suites",
+        "ownerships": [{"ownerKind": "local_operator"}],
+        "spaces": [{"displayName": "Suite A"}, {"displayName": "Suite B"}],
+    }
+
+
+def _inventory_counts(env):
+    with env["business_engine"].connect() as db:
+        return db.exec_driver_sql(
+            "SELECT (SELECT count(*) FROM properties), (SELECT count(*) FROM spaces), "
+            "(SELECT count(*) FROM audit_events), (SELECT count(*) FROM portfolio_inventory_operations)"
+        ).one()
+
+
+def test_capacity_inventory_atomicity_and_replay(hosted_app, monkeypatch):
+    app = hosted_app["app"]
+    payload = _office()
+    with TestClient(app, base_url=ORIGIN, headers=_headers(COOKIE_A, CSRF_A)) as client:
+        _set_capacity(hosted_app, 1)
+        before = _inventory_counts(hosted_app)
+        rejected = client.post("/api/properties", json=payload)
+        assert rejected.status_code == 409, rejected.text
+        detail = rejected.json()["detail"]
+        assert detail["code"] == "unit_limit_exceeded"
+        assert (detail["current"], detail["required"], detail["available"]) == (0, 2, 1)
+        assert _inventory_counts(hosted_app) == before
+        _set_capacity(hosted_app, 2)
+        created = client.post("/api/properties", json=payload)
+        assert created.status_code == 201, created.text
+        _set_capacity(hosted_app, 1)
+        retained = _inventory_counts(hosted_app)
+        with monkeypatch.context() as blocked:
+            blocked.setattr(app.state, "workspace_guard", None)
+            assert client.post("/api/properties", json=payload).json() == created.json()
+        assert _inventory_counts(hosted_app) == retained
+        path = "/api/properties/" + created.json()["id"]
+        archived = client.post(
+            path + "/archive",
+            json={"expectedPropertyRevision": 1, "confirmed": True, "idempotencyKey": str(uuid4())},
+        )
+        assert archived.status_code == 200, archived.text
+        restore = {"expectedPropertyRevision": 2, "idempotencyKey": str(uuid4())}
+        assert client.post(path + "/restore", json=restore).status_code == 409
+        assert app.state.active_unit_count() == 0
+        _set_capacity(hosted_app, 2)
+        assert client.post(path + "/restore", json=restore).status_code == 200
+        assert app.state.active_unit_count() == 2
+
+
+def test_capacity_suite_writes_and_unrelated_edit(hosted_app, monkeypatch):
+    from app.modules.portfolio.infrastructure.unit_of_work import _SQLitePortfolioTransaction
+    from unittest.mock import Mock
+
+    app = hosted_app["app"]
+    with TestClient(app, base_url=ORIGIN, headers=_headers(COOKIE_A, CSRF_A)) as client:
+        _set_capacity(hosted_app, 2)
+        created = client.post("/api/properties", json=_office()).json()
+        space = "/api/spaces/" + created["spaces"][0]["id"]
+        suites = "/api/properties/" + created["id"] + "/spaces"
+
+        def command(revision, **fields):
+            return {"expectedPropertyRevision": revision, "idempotencyKey": str(uuid4()), **fields}
+
+        assert client.post(suites, json=command(1, displayName="Third")).status_code == 409
+        assert client.post(space + "/archive", json=command(1, confirmed=True)).status_code == 200
+        assert client.post(suites, json=command(2, displayName="Third")).status_code == 201
+        assert client.post(space + "/restore", json=command(3)).status_code == 409
+        count = Mock(side_effect=AssertionError("unexpected capacity query"))
+        monkeypatch.setattr(_SQLitePortfolioTransaction, "active_unit_count", count)
+        other = "/api/spaces/" + created["spaces"][1]["id"]
+        assert client.patch(other, json=command(3, displayName="Renamed")).status_code == 200
+        count.assert_not_called()
+
+
+def test_capacity_missing_terms_and_guard_fail_closed(hosted_app, monkeypatch):
+    from app.modules.hosted_access.application.standalone_policy import (
+        HostedEntitlementUnavailableError,
+    )
+    from app.platform.workspace_guard import FileWorkspaceGuard, WorkspaceGuardContentionError
+
+    app = hosted_app["app"]
+    guard = FileWorkspaceGuard(app.state.workspace_guard.lock_path)
+
+    def unavailable():
+        with pytest.raises(WorkspaceGuardContentionError), guard.acquire(blocking=False):
+            pytest.fail("live terms read without workspace guard")
+        raise HostedEntitlementUnavailableError("private")
+
+    with TestClient(app, base_url=ORIGIN, headers=_headers(COOKIE_A, CSRF_A)) as client:
+        payload = _office()
+        before = _inventory_counts(hosted_app)
+        monkeypatch.setattr(app.state.entitlement_policy, "read", unavailable)
+        denied = client.post("/api/properties", json=payload)
+        assert denied.status_code == 503
+        assert denied.json()["detail"]["code"] == "hosted_entitlement_unavailable"
+        assert "private" not in denied.text
+        with guard.acquire(blocking=False):
+            monkeypatch.setattr(app.state, "workspace_guard", None)
+            failed = client.post("/api/properties", json=payload)
+            assert failed.status_code == 503
+            assert "outcome" not in failed.json()["detail"]
+        assert _inventory_counts(hosted_app) == before

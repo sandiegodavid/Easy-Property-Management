@@ -469,12 +469,26 @@ def test_apply_policy_persists_subscription_snapshot_without_changing_session_ge
         with immediate_transaction(engine) as conn:
             yield conn
 
+    from app.modules.hosted_access.application.managed_provider import ProviderDenied
+    from app.platform.workspace_guard import WorkspaceGuardContentionError
+
+    usage = [11, 10]
+
+    def count():
+        with (
+            pytest.raises(WorkspaceGuardContentionError),
+            FileWorkspaceGuard(access_db.parent / "workspace.guard").acquire(blocking=False),
+        ):
+            pytest.fail("policy count ran without the workspace guard")
+        return usage.pop(0)
+
     lifecycle = SourceLifecycle(
         engine,
         mutation=mutation,
         binding=lambda: binding,
         clock=lambda: NOW,
         workspace_guard=FileWorkspaceGuard(access_db.parent / "workspace.guard"),
+        active_unit_count=count,
     )
     actor = ServiceAuthority(
         deployment_id=DEPLOYMENT_ID,
@@ -554,15 +568,19 @@ def test_apply_policy_persists_subscription_snapshot_without_changing_session_ge
                 admission_hash="b" * 64,
             ),
         )
-        apply_out = lifecycle.execute(
-            actor,
-            SourceCommand(
-                operation_id=str(uuid4()),
-                idempotency_key="apply-sub001",
-                intent=apply_intent,
-                request_hash=semantic_hash(apply_intent),
-            ),
+        command = SourceCommand(
+            operation_id=str(uuid4()),
+            idempotency_key="apply-sub001",
+            intent=apply_intent,
+            request_hash=semantic_hash(apply_intent),
         )
+        with pytest.raises(ProviderDenied):
+            lifecycle.execute(actor, command)
+        with engine.connect() as db:
+            assert db.scalar(text("SELECT policy_revision FROM access_meta")) == 1
+        apply_out = lifecycle.execute(actor, command)
+        assert lifecycle.execute(actor, command) == apply_out
+        assert usage == []
         assert apply_out.result.applied_policy is not None
         assert apply_out.result.applied_policy.plan_code == "starter"
         assert apply_out.result.applied_policy.max_units == 10

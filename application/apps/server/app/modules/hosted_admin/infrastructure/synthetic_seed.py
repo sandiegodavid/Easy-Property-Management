@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from hashlib import sha256
@@ -17,6 +16,8 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from app.bootstrap.api import create_app
+from app.modules.hosted_access.infrastructure.entitlement_policy import LiveHostedPolicy
+from app.platform.workspace_guard import FileWorkspaceGuard
 from app.platform.browser_transport import LOCAL_CLIENT_HEADER, LOCAL_CLIENT_VALUE
 
 SEED_BUNDLE_PREFIX = "synthetic-demo-v1:"
@@ -207,13 +208,28 @@ def _load_demo_seeder(demo_seed_path: Path):
     return module
 
 
+def _bind_seed_policy(app, access):
+    """Only the fresh, disabled source for this provisioning command can seed."""
+    with access.connect() as db:
+        workspace_id = db.exec_driver_sql(
+            "SELECT workspace_id FROM access_meta WHERE id=1 AND effective_access='disabled' "
+            "AND subject IS NULL AND policy_revision=1 AND maintenance_operation_id IS NULL"
+        ).scalar_one_or_none()
+    if not workspace_id or workspace_id != app.state.workspace_runtime.workspace_id:
+        raise SeedBundleError("seed_not_authorized", "Seed requires its disabled workspace.")
+    app.state.workspace_guard = FileWorkspaceGuard(
+        Path(access.url.database).with_name("workspace.guard")
+    )
+    app.state.entitlement_policy = LiveHostedPolicy(access)
+
+
 def seed_synthetic_workspace(
     workspace_root: Path,
     *,
+    access,
     scratch_dir: Path,
     seed_bundle: str | None,
     dataset_path: Path,
-    seeder_runner: Callable[[Path, Path, Path], None] | None = None,
 ) -> str:
     """Verify pinned seed_bundle and populate workspace offline using scratch for journals."""
     verified_ref = verify_seed_bundle_ref(seed_bundle, dataset_path)
@@ -224,10 +240,6 @@ def seed_synthetic_workspace(
         json.dumps({"localWorkspacePath": str(workspace_root)}, indent=2) + "\n",
         encoding="utf-8",
     )
-    if seeder_runner is not None:
-        seeder_runner(workspace_root, config_path, journal_path)
-        return verified_ref
-
     demo_module = _load_demo_seeder(dataset_path.parent / "seed.py")
     plan = json.loads(dataset_path.read_text(encoding="utf-8"))
     previous_tz = os.environ.get("TZ")
@@ -241,7 +253,10 @@ def seed_synthetic_workspace(
         else:
             as_of = datetime.now(ZoneInfo(TIMEZONE)).date()
             demo_module.save_json(metadata, {"asOf": as_of.isoformat()})
-        with _OfflineAsgiClient(create_app(config_path)) as client:
+        app = create_app(config_path)
+        with _OfflineAsgiClient(app) as client:
+            if access is not None:
+                _bind_seed_policy(app, access)
             demo_module.Seeder(client, journal_path, as_of).run(plan)
     finally:
         if previous_tz is None:

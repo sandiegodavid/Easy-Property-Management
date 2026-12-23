@@ -237,6 +237,7 @@ def _setup_stores(tmp_path: Path):
         binding=lambda: binding,
         clock=lambda: NOW,
         workspace_guard=guard,
+        active_unit_count=lambda: 0,
     )
     svc_actor = ServiceAuthority(
         deployment_id=DEPLOYMENT_ID,

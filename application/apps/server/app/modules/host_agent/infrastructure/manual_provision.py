@@ -65,7 +65,6 @@ class ManualProvisionConfig:
     application_directory: Path
     clock: Callable[[], int]
     dataset_path: Path
-    seeder_runner: Callable[[Path, Path, Path], None] | None = None
     host_effect_hook: HostEffectHook | None = None
 
 
@@ -82,7 +81,6 @@ class ManualProvisioner:
         self.application_directory = config.application_directory
         self.clock = config.clock
         self.dataset_path = config.dataset_path
-        self.seeder_runner = config.seeder_runner
         self.host_effect_hook = config.host_effect_hook
 
     def _start_or_return_succeeded(self, operation_id: str) -> ProvisionOutcome | None:
@@ -131,10 +129,10 @@ class ManualProvisioner:
             if intent.initial_data == "synthetic":
                 seed_synthetic_workspace(
                     paths.workspace_root,
+                    access=access_engine,
                     scratch_dir=paths.scratch_root,
                     seed_bundle=intent.seed_bundle,
                     dataset_path=self.dataset_path,
-                    seeder_runner=self.seeder_runner,
                 )
             usage_store = UsageAccountingStore(access_engine, business_engine, clock=self.clock)
             usage_snap = usage_store.refresh_usage_state()

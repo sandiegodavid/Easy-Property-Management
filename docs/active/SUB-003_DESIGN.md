@@ -1,6 +1,6 @@
 # SUB-003 — Transactional capacity and recovery
 
-In progress · [Slice 1 complete](#slice-1-checkpoint) · depends on SUB-002. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
+In progress · [Slices 1 and 2 complete](#slice-2-checkpoint) · depends on SUB-002. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
 
 ## 1. Centralize evaluation
 
@@ -45,4 +45,31 @@ The read-only `GET /api/portfolio/unit-capacity?delta=4` returns the current cou
 
 No persisted invariant, database schema or workspace audit registry changed. Capacity is an admission rule and valid restored inventories may exceed their limit. No live deployment or assignment change occurred.
 
-**Next steps.** Slice 2 must acquire the shared guard, verify replay, capture live terms and count, and evaluate the staged count before commit across all inventory writers. Slice 3 owns form previews and conflict recovery. Slice 4 owns multi-process races and recovery qualification. Existing writes remain unchanged.
+## Slice 2 checkpoint
+
+**Implemented and tested locally.** [Portfolio inventory commands](../../application/apps/server/app/modules/portfolio/application/service.py) look up the original receipt and compare its request fingerprint and payload before waiting for capacity. For a new hosted command, [admission](../../application/apps/server/app/bootstrap/subscription.py) reads the live policy under the same workspace guard used for policy delivery. The business transaction rechecks replay and the expected revision, counts before staging, and evaluates the actual final count before commit. A failed decision rolls back the entire command, including audit and receipt. The guard spans commit or rollback. Existing maintenance and authenticated session checks remain in place.
+
+| Writer | Enforcement |
+| --- | --- |
+| Create property | Count all implicit rentals or explicit suites in one transaction |
+| Add, archive or restore a suite | Count the net change. Archived suites remain excluded until restored |
+| Archive or restore a property | Count the rentals actually changed with the property, preserving independent archives |
+| Property and suite metadata edits, ownership replacement | No capacity query. These commands cannot activate rentals |
+| Hosted synthetic data | Manual and assignment provisioning verify the pinned bundle and use the matching disabled, unclaimed initial source. Each seed command uses the same guarded writes. A failed assignment seed stays incomplete and requires inspection |
+| Local app and local demo | Explicit standalone policy remains unlimited |
+| Future inventory replacement, bulk import and approved assistant commands | No independent production writer exists today. Route through the inventory command boundary, which guards new actions by default. Stage replacements together and evaluate their net count |
+
+[Policy application](../../application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py) checks finite limits against live Portfolio usage under the guard before committing Access. Missing or untrustworthy counts block the assignment. Unlimited Pilot needs no fit check. A replay returns the original receipt. Over-limit exceptions remain outside this slice.
+
+The generated write contracts cover subscription rejection, capacity conflict and unavailable policy or readiness. Failure to obtain the guard returns an availability error without a confirmed decision. No schema or workspace audit change was needed. A valid restored workspace may exceed capacity, so the limit applies to new commands only.
+
+### Focused validation
+
+| Scope | Result |
+| --- | --- |
+| Portfolio, capacity, Access, Admin policy and workspace audit | 142 passed. Includes downgrade rejection at 11 of 10, retry at 10, guard ownership, policy receipt replay and audit checks |
+| Manual and assignment provisioning | 15 passed. Includes real pinned seeds, rejection of an over-limit seed and refusal to publish or retry an incomplete assignment |
+| Authenticated hosted fixtures | 6 passed. Includes multi-suite rollback, replay after downgrade with the guard unavailable, archive and restore, policy outage, missing guard and no capacity count on a suite rename |
+| Contracts and quality | OpenAPI and TypeScript regenerated and reproduced. Ruff lint and formatting, module complexity, frontend lint, formatting and type checks passed |
+
+**Next steps.** Slice 3 covers form previews, preservation of work and recovery. Slice 4 covers cross-process races and restore qualification before commercial enablement. No deployment or live policy change was made.

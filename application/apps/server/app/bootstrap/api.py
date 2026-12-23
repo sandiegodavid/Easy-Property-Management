@@ -7,6 +7,8 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI
 
+from app.bootstrap.subscription import inventory_admission
+from app.platform.workspace_guard import FileWorkspaceGuard
 from app.bootstrap.communication_context import SQLiteCommunicationContextOperations
 from app.bootstrap.file_link_policies import build_file_link_policy_registry
 from app.bootstrap.hosted_access import compose_hosted_access
@@ -405,6 +407,7 @@ def create_app(  # noqa: C901, PLR0915
             (owner_concern_guard,),
             party_operations,
             rental_archive_guard=SQLiteLeaseRentalArchiveGuard(),
+            inventory_admission=lambda: inventory_admission(app),
         ),
         party_reads=party_reads,
         time_zone_resolver=BundledAddressTimeZoneResolver(),
@@ -899,14 +902,15 @@ def create_app(  # noqa: C901, PLR0915
         runtime,
         "tasks",
     )
+    app.state.active_unit_count = lambda: portfolio.unit_of_work.read(
+        lambda tx: tx.active_unit_count()
+    )
     _include_guarded_router(app, build_portfolio_router(portfolio, runtime), runtime, "portfolio")
     _include_guarded_router(
         app,
         capacity_router(
             runtime,
-            lambda: portfolio.unit_of_work.read(
-                lambda transaction: transaction.active_unit_count()
-            ),
+            app.state.active_unit_count,
         ),
         runtime,
         "portfolio",
@@ -977,6 +981,9 @@ def create_app(  # noqa: C901, PLR0915
         "ai_governance",
     )
     if hosted is not None:
+        app.state.workspace_guard = FileWorkspaceGuard(
+            hosted.administration_database.with_name("workspace.guard")
+        )
         app.state.entitlement_policy = LiveHostedPolicy.from_path(hosted.administration_database)
         hosted_store = compose_hosted_access(app, hosted, runtime)
     elif operator_identity_inputs is None:
