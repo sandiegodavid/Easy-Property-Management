@@ -33,6 +33,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
 from app.modules.host_agent.infrastructure.backup_proxy import (
+    BackupProxyUnavailable,
     _recv_exact,
     backup_proxy_listener,
 )
@@ -236,7 +237,10 @@ def _socket_chunk_reader(conn: socket.socket, length: int, *, deadline: float) -
     remaining = length
     while remaining > 0:
         to_read = min(STREAM_CHUNK_BYTES, remaining)
-        chunk = _recv_exact(conn, to_read, deadline=deadline)
+        try:
+            chunk = _recv_exact(conn, to_read, deadline=deadline)
+        except (BackupProxyUnavailable, OSError) as error:
+            raise BlobProxyUnavailable("Blob proxy stream interrupted.") from error
         remaining -= len(chunk)
         yield chunk
 
@@ -249,10 +253,16 @@ def _send_stream_header(conn: socket.socket, header: dict[str, object]) -> None:
 
 
 def _recv_stream_header(conn: socket.socket, *, deadline: float) -> dict[str, object]:
-    header_len = struct.unpack("!I", _recv_exact(conn, 4, deadline=deadline))[0]
+    try:
+        header_len = struct.unpack("!I", _recv_exact(conn, 4, deadline=deadline))[0]
+    except (BackupProxyUnavailable, OSError) as error:
+        raise BlobProxyUnavailable("Blob proxy header read interrupted.") from error
     if not 1 <= header_len <= MAX_HEADER_BYTES:
         raise BlobProxyDenied("Blob proxy header length out of bounds.")
-    raw = _recv_exact(conn, header_len, deadline=deadline)
+    try:
+        raw = _recv_exact(conn, header_len, deadline=deadline)
+    except (BackupProxyUnavailable, OSError) as error:
+        raise BlobProxyUnavailable("Blob proxy header read interrupted.") from error
     try:
         header = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
     except (UnicodeDecodeError, ValueError) as error:
@@ -273,6 +283,8 @@ class BlobProxyHandler:
         caller_uid: int,
         header: dict[str, object],
         body_chunks: Iterator[bytes],
+        *,
+        on_admit: Callable[[], None] | None = None,
     ) -> StreamResponse:
         principal = self.deps.peer_resolver(caller_uid)
         if header.get("version") != BLOB_PROXY_PROTOCOL_VERSION:
@@ -285,7 +297,7 @@ class BlobProxyHandler:
             )
         op = header.get("op")
         if op == "put_blob":
-            return self._handle_put_blob(principal, header, body_chunks)
+            return self._handle_put_blob(principal, header, body_chunks, on_admit=on_admit)
         if op == "head_blob":
             return self._handle_head_blob(principal, header)
         if op == "get_blob":
@@ -301,6 +313,8 @@ class BlobProxyHandler:
         principal: BlobCallerPrincipal,
         header: dict[str, object],
         body_chunks: Iterator[bytes],
+        *,
+        on_admit: Callable[[], None] | None = None,
     ) -> StreamResponse:
         sha256_hex = validate_sha256_digest(header.get("content_sha256"))
         body_len = _require_non_neg_int(header.get("body_len"), label="body_len")
@@ -313,6 +327,8 @@ class BlobProxyHandler:
         counted = _CountingChunkIter(body_chunks)
         try:
             token = self.deps.cred_issuer.get_worker_write_token(principal.operator_id)
+            if on_admit is not None:
+                on_admit()
             meta = self.deps.write_transport.put_create_only(
                 full_key=full_key,
                 content_length=body_len,
@@ -545,7 +561,12 @@ def handle_blob_proxy_connection(
         if body_len > MAX_ENCRYPTED_BLOB_BYTES:
             raise BlobProxyDenied("Request body exceeds maximum blob proxy ceiling.")
         chunks = _socket_chunk_reader(conn, body_len, deadline=deadline)
-        response = handler.dispatch(caller_uid, header, chunks)
+        on_admit = (
+            (lambda: _send_stream_header(conn, {"ok": True, "continue": True}))
+            if header.get("expect_continue") is True
+            else None
+        )
+        response = handler.dispatch(caller_uid, header, chunks, on_admit=on_admit)
     except Exception as error:
         response = StreamResponse(header=_error_response_header(error))
     try:
@@ -659,21 +680,36 @@ class UnixBlobProxyClient:
         *,
         body_len: int = 0,
         chunks: Iterable[bytes] = (),
+        expect_continue: bool = False,
     ) -> tuple[dict[str, object], bytes]:
         deadline = time.monotonic() + self.timeout_seconds
-        wire_header = {"version": BLOB_PROXY_PROTOCOL_VERSION, "body_len": body_len, **header}
+        wire_header: dict[str, object] = {
+            "version": BLOB_PROXY_PROTOCOL_VERSION,
+            "body_len": body_len,
+            **header,
+        }
+        if expect_continue:
+            wire_header["expect_continue"] = True
         try:
             with self._open_authenticated_socket() as conn:
                 _send_stream_header(conn, wire_header)
+                if expect_continue:
+                    admit_header = _recv_stream_header(conn, deadline=deadline)
+                    _raise_if_error(admit_header)
+                    if admit_header.get("continue") is not True:
+                        raise BlobProxyUnavailable("Blob proxy did not admit upload body.")
                 for chunk in chunks:
                     if chunk:
                         conn.sendall(chunk)
                 resp_header = _recv_stream_header(conn, deadline=deadline)
                 resp_len = int(resp_header.get("body_len", 0))
-                resp_body = _recv_exact(conn, resp_len, deadline=deadline) if resp_len else b""
+                try:
+                    resp_body = _recv_exact(conn, resp_len, deadline=deadline) if resp_len else b""
+                except (BackupProxyUnavailable, OSError) as error:
+                    raise BlobProxyUnavailable("Blob proxy response body interrupted.") from error
         except BlobProxyError:
             raise
-        except OSError as error:
+        except (BackupProxyUnavailable, OSError) as error:
             raise BlobProxyUnavailable("Blob proxy socket communication failed.") from error
         _raise_if_error(resp_header)
         return resp_header, resp_body
@@ -686,6 +722,7 @@ class UnixBlobProxyClient:
             {"op": "put_blob", "content_sha256": digest},
             body_len=content_length,
             chunks=chunks,
+            expect_continue=True,
         )
         return BlobObjectMetadata.model_validate(resp["meta"])
 
@@ -716,6 +753,12 @@ class UnixBlobProxyClient:
             _raise_if_error(resp_header)
             meta = BlobObjectMetadata.model_validate(resp_header["meta"])
             body_len = int(resp_header.get("body_len", 0))
+        except BlobProxyError:
+            conn.close()
+            raise
+        except (BackupProxyUnavailable, OSError) as error:
+            conn.close()
+            raise BlobProxyUnavailable("Blob proxy download handshake failed.") from error
         except Exception:
             conn.close()
             raise

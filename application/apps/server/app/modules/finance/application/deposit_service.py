@@ -3663,6 +3663,7 @@ def _evidence_view(item):
         "sizeBytes": item["size_bytes"],
         "contentSha256": item["content_sha256"],
         "storageState": item["storage_state"],
+        "integrityCheckState": item.get("integrity_check_state", "verified"),
         "available": item["storage_state"] == "available",
         "verifiedAt": item["verified_at"],
     }

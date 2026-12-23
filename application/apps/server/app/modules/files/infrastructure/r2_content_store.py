@@ -171,6 +171,7 @@ class R2ProxyContentStore:
         self.key_store = key_store
         self.owner_container_instance_id = owner_container_instance_id
         self._verified_r2_lookup = verified_r2_lookup
+        self.scratch_dir: Path | None = None
 
     def store(self, source: Path) -> _R2Lease:
         sha256_hex, size_bytes = _hash_and_size(source)
@@ -280,14 +281,17 @@ class R2ProxyContentStore:
             winner_kek_id.append(kid)
             return self.key_store.unwrap_key(kid)
 
-        for _ in decrypt_and_verify_full(
-            stream,
-            context=self.context,
-            kek_resolver=_resolve_and_capture,
-            expected_sha256_hex=sha256_hex,
-            expected_plaintext_bytes=size_bytes,
-        ):
-            pass
+        try:
+            for _ in decrypt_and_verify_full(
+                stream,
+                context=self.context,
+                kek_resolver=_resolve_and_capture,
+                expected_sha256_hex=sha256_hex,
+                expected_plaintext_bytes=size_bytes,
+            ):
+                pass
+        except BlobProxyError as error:
+            raise _map_proxy_error(error) from error
         if not winner_kek_id:
             raise FileError("Existing R2 object missing KEK metadata.", "file_integrity_failed")
         return _R2Lease(
@@ -305,16 +309,16 @@ class R2ProxyContentStore:
         self._assert_r2_item(item)
         try:
             _, stream = self.blob_proxy.get_blob_stream(item.content_sha256)
+            for _ in decrypt_and_verify_full(
+                stream,
+                context=self.context,
+                kek_resolver=self.key_store.unwrap_key,
+                expected_sha256_hex=item.content_sha256,
+                expected_plaintext_bytes=item.size_bytes,
+            ):
+                pass
         except BlobProxyError as error:
             raise _map_proxy_error(error) from error
-        for _ in decrypt_and_verify_full(
-            stream,
-            context=self.context,
-            kek_resolver=self.key_store.unwrap_key,
-            expected_sha256_hex=item.content_sha256,
-            expected_plaintext_bytes=item.size_bytes,
-        ):
-            pass
 
     def path_for(self, item: StoredFile) -> Path:
         return self.download_snapshot(item)
@@ -326,7 +330,9 @@ class R2ProxyContentStore:
             _, stream = self.blob_proxy.get_blob_stream(item.content_sha256)
         except BlobProxyError as error:
             raise _map_proxy_error(error) from error
-        with tempfile.NamedTemporaryFile(delete=False, prefix="epm-dl-") as output:
+        with tempfile.NamedTemporaryFile(
+            delete=False, prefix="epm-dl-", dir=self.scratch_dir
+        ) as output:
             out_path = Path(output.name)
             try:
                 for plaintext in decrypt_and_verify_full(
@@ -339,6 +345,28 @@ class R2ProxyContentStore:
                     output.write(plaintext)
                 output.flush()
                 return out_path
+            except BlobProxyError as error:
+                out_path.unlink(missing_ok=True)
+                raise _map_proxy_error(error) from error
+            except BaseException:
+                out_path.unlink(missing_ok=True)
+                raise
+
+    def download_range_snapshot(self, item: StoredFile, *, start: int, end: int) -> Path:
+        """Authenticate and stage requested plaintext range before sending HTTP 206."""
+        chunks = self.read_range(item, start=start, end=end)
+        with tempfile.NamedTemporaryFile(
+            delete=False, prefix="epm-rng-", dir=self.scratch_dir
+        ) as output:
+            out_path = Path(output.name)
+            try:
+                for plaintext in chunks:
+                    output.write(plaintext)
+                output.flush()
+                return out_path
+            except BlobProxyError as error:
+                out_path.unlink(missing_ok=True)
+                raise _map_proxy_error(error) from error
             except BaseException:
                 out_path.unlink(missing_ok=True)
                 raise
@@ -369,13 +397,20 @@ class R2ProxyContentStore:
             )
         except BlobProxyError as error:
             raise _map_proxy_error(error) from error
-        return decrypt_plaintext_range(
-            ct_stream,
-            header=header,
-            context=self.context,
-            workspace_kek=workspace_kek,
-            byte_range=PlaintextRange(start=start, end=end),
-        )
+
+        def _verified_chunks() -> Iterator[bytes]:
+            try:
+                yield from decrypt_plaintext_range(
+                    ct_stream,
+                    header=header,
+                    context=self.context,
+                    workspace_kek=workspace_kek,
+                    byte_range=PlaintextRange(start=start, end=end),
+                )
+            except BlobProxyError as error:
+                raise _map_proxy_error(error) from error
+
+        return _verified_chunks()
 
     @staticmethod
     def _assert_r2_item(item: StoredFile) -> None:

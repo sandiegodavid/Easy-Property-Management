@@ -19327,6 +19327,15 @@
             "title": "Id",
             "type": "string"
           },
+          "integrityCheckState": {
+            "default": "verified",
+            "enum": [
+              "verified",
+              "verification_pending"
+            ],
+            "title": "Integritycheckstate",
+            "type": "string"
+          },
           "mediaType": {
             "title": "Mediatype",
             "type": "string"
@@ -55785,6 +55794,15 @@
             "title": "Fileid",
             "type": "string"
           },
+          "integrityCheckState": {
+            "default": "verified",
+            "enum": [
+              "verified",
+              "verification_pending"
+            ],
+            "title": "Integritycheckstate",
+            "type": "string"
+          },
           "linkId": {
             "format": "uuid",
             "title": "Linkid",
@@ -57374,6 +57392,15 @@
           "fileId": {
             "format": "uuid",
             "title": "Fileid",
+            "type": "string"
+          },
+          "integrityCheckState": {
+            "default": "verified",
+            "enum": [
+              "verified",
+              "verification_pending"
+            ],
+            "title": "Integritycheckstate",
             "type": "string"
           },
           "linkId": {

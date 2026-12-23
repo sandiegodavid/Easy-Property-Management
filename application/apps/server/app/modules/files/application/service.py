@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import tempfile
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -215,6 +216,7 @@ class FileService:
         self.content_store = content_store
         self.unit_of_work = unit_of_work
         self.upload_scratch_pool: Any = None
+        self.verification_consequences: Any = None
         self.content_stores = {
             getattr(content_store, "storage_provider", "local"): content_store,
             **(additional_stores or {}),
@@ -668,6 +670,28 @@ class FileService:
             raise FileError(str(error), "file_lifecycle_conflict") from error
         return _link_snapshot(archived) | {"id": archived.id}
 
+    def _quarantine_corrupt_file(self, item: StoredFile) -> None:
+        if item.storage_state == "quarantined":
+            return
+        before = {"storageState": item.storage_state, "verifiedAt": item.verified_at}
+        after = {"storageState": "quarantined", "verifiedAt": item.verified_at}
+        self.unit_of_work.replace_storage_verification(
+            item,
+            "quarantined",
+            item.verified_at,
+            FileAuditChange(
+                "file",
+                item.id,
+                "storage_quarantined",
+                after,
+                "file_integrity_failed",
+                str(uuid4()),
+                before,
+                actor_kind="system",
+            ),
+            self.verification_consequences,
+        )
+
     def content_path(self, item: StoredFile, *, download=False) -> Path:
         if item.storage_state != "available":
             raise FileError(
@@ -679,13 +703,52 @@ class FileService:
                 "The configured content store cannot retrieve this file.",
                 "file_provider_unavailable",
             )
-        if download:
-            return store.download_snapshot(item)
-        return store.path_for(item)
+        try:
+            if download:
+                return store.download_snapshot(item)
+            return store.path_for(item)
+        except FileError as error:
+            if error.code == "file_integrity_failed":
+                self._quarantine_corrupt_file(item)
+            raise
 
     def supports_content_range(self, item: StoredFile) -> bool:
         store = self.content_stores.get(item.storage_provider)
-        return store is not None and callable(getattr(store, "read_range", None))
+        return store is not None and (
+            callable(getattr(store, "download_range_snapshot", None))
+            or callable(getattr(store, "read_range", None))
+        )
+
+    def content_range_path(self, item: StoredFile, *, start: int, end: int) -> Path:
+        if item.storage_state != "available":
+            raise FileError(
+                "Only available file content can be retrieved.", "file_content_unavailable"
+            )
+        store = self.content_stores.get(item.storage_provider)
+        if store is None:
+            raise FileError(
+                "The configured content store cannot retrieve this file.",
+                "file_provider_unavailable",
+            )
+        download_range = getattr(store, "download_range_snapshot", None)
+        try:
+            if callable(download_range):
+                return download_range(item, start=start, end=end)
+            chunks = self.read_content_range(item, start=start, end=end)
+            with tempfile.NamedTemporaryFile(delete=False, prefix="epm-rng-") as output:
+                out_path = Path(output.name)
+                try:
+                    for chunk in chunks:
+                        output.write(chunk)
+                    output.flush()
+                    return out_path
+                except BaseException:
+                    out_path.unlink(missing_ok=True)
+                    raise
+        except FileError as error:
+            if error.code == "file_integrity_failed":
+                self._quarantine_corrupt_file(item)
+            raise
 
     def read_content_range(self, item: StoredFile, *, start: int, end: int):
         if item.storage_state != "available":

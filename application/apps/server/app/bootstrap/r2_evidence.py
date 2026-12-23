@@ -96,6 +96,7 @@ def build_content_stores(
         key_store=key_store,
         owner_container_instance_id=r2_config.owner_container_instance_id,
     )
+    r2_store.scratch_dir = r2_config.scratch_dir
     return r2_store, {"local": local_store}
 
 

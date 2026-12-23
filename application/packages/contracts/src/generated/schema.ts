@@ -12990,6 +12990,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /** Mediatype */
             mediaType: string;
             /** Originalname */
@@ -25005,6 +25011,12 @@ export interface components {
              */
             fileId: string;
             /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
+            /**
              * Linkid
              * Format: uuid
              */
@@ -25588,6 +25600,12 @@ export interface components {
              * Format: uuid
              */
             fileId: string;
+            /**
+             * Integritycheckstate
+             * @default verified
+             * @enum {string}
+             */
+            integrityCheckState: "verified" | "verification_pending";
             /**
              * Linkid
              * Format: uuid

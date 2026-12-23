@@ -95,9 +95,6 @@ def _manifest(manifest: Path, identity: WorkspaceManifest) -> Check:
     return Check("identity", "passed")
 
 
-_ATTACHMENT_ROW_WITH_PROVIDER = 4
-
-
 def _attachments(connection, root: Path | None) -> list[Check]:
     rows = connection.exec_driver_sql("""
         SELECT DISTINCT storage_provider, storage_state, content_sha256, size_bytes
@@ -107,16 +104,15 @@ def _attachments(connection, root: Path | None) -> list[Check]:
     retained_local = set()
     available_local = set()
     has_r2 = False
-    for row in rows:
-        provider, state, digest, size = (
-            row if len(row) == _ATTACHMENT_ROW_WITH_PROVIDER else ("local", *row)
-        )
+    for provider, state, digest, size in rows:
         if provider == "r2":
             has_r2 = True
-        else:
+        elif provider == "local":
             retained_local.add(f"managed/{digest}")
             if state == "available":
                 available_local.add((digest, size))
+        else:
+            raise ValueError(f"Unsupported file storage provider in audit row: {provider!r}")
         if state != "available" and not checks:
             checks.append(Check("attachments", "failed", "missing_or_quarantined"))
     if root is None:

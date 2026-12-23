@@ -451,3 +451,105 @@ test("Finding #9: undecodable 200 image/jpeg triggers exactly 1 request until Re
   await page.waitForTimeout(200);
   expect(requests).toBe(2);
 });
+
+test("PR #2: Money, Maintenance issue, and Work Journal render verification_pending, missing, quarantined, and separate archived association", async ({
+  page,
+}) => {
+  await page.route("**/api/operator/changes**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: ": keepalive\n\n",
+    }),
+  );
+  await page.route("**/api/operator/bootstrap", (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        contractVersion: 1,
+        serverTimeUtc: "2026-12-21T00:00:00Z",
+        state: "ready",
+        workspaceId: "00000000-0000-4000-8000-000000000001",
+        runtimeEpoch: "epoch-1",
+        canWrite: true,
+        capabilities: [],
+        recoveryActions: [],
+      },
+    }),
+  );
+  await page.route("**/api/maintenance-issues/issue-1/work-journal*", (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        items: [
+          {
+            id: "entry-1",
+            issueId: "issue-1",
+            issueSummary: "Pipe leak",
+            entryKind: "work_completed",
+            summary: "Replaced valve",
+            occurredAtUtc: "2026-12-21T10:00:00Z",
+            recordedAtUtc: "2026-12-21T10:05:00Z",
+            isEffective: true,
+            supersededByEntryId: null,
+            files: [
+              {
+                id: "jl-1",
+                fileId: "jf-1",
+                originalName: "journal-pending.jpg",
+                storageState: "available",
+                integrityCheckState: "verification_pending",
+                available: true,
+                archivedAt: null,
+              },
+              {
+                id: "jl-2",
+                fileId: "jf-2",
+                originalName: "journal-missing.jpg",
+                storageState: "missing",
+                integrityCheckState: "verification_pending",
+                available: false,
+                archivedAt: null,
+              },
+              {
+                id: "jl-3",
+                fileId: "jf-3",
+                originalName: "journal-quarantined.jpg",
+                storageState: "quarantined",
+                integrityCheckState: "verification_pending",
+                available: false,
+                archivedAt: null,
+              },
+            ],
+          },
+        ],
+        nextCursor: null,
+      },
+    }),
+  );
+
+  await page.goto(`${fixture}?mode=record-screens`);
+
+  for (const label of [
+    "Money active evidence",
+    "Maintenance issue evidence",
+    "Maintenance work journal",
+  ]) {
+    const region = page.getByRole("region", { name: label });
+    await expect(region.locator('[data-evidence-state="verification_pending"]')).toHaveText(
+      "Verification pending",
+    );
+    await expect(region.locator('[data-evidence-state="missing"]')).toHaveText("Evidence missing");
+    await expect(region.locator('[data-evidence-state="quarantined"]')).toHaveText(
+      "Integrity check failed — quarantined",
+    );
+  }
+
+  const archived = page.getByRole("region", { name: "Money archived evidence" });
+  await expect(archived.locator('[data-evidence-association="archived"]')).toHaveText(
+    "Archived association",
+  );
+  await expect(archived.locator('[data-evidence-state="quarantined"]')).toHaveText(
+    "Integrity check failed — quarantined",
+  );
+});

@@ -27,7 +27,7 @@ import { RentExpectationDetail } from "./rent-expectation-detail";
 import { RentReceiptDetail } from "./rent-receipt-detail";
 import { findExpenseReplacement } from "./expense-form-values";
 import { ExpenseDetail, ExpenseCategoryDetail } from "./expense-detail";
-import { EvidenceItem } from "./evidence-item";
+import { EvidenceItem, evidenceStates } from "./evidence-item";
 import { LateFeeReceiptActions } from "./late-fees";
 import { moneyDetailFields, moneyChildFields } from "./money-detail-fields";
 
@@ -811,7 +811,7 @@ export function MoneyRecord({
     </section>
   );
 }
-function MoneyEvidence({
+export function MoneyEvidence({
   value,
   history = false,
   allowArchive = false,
@@ -831,17 +831,15 @@ function MoneyEvidence({
         .map((value) => {
           const item = record(value),
             fileId = scalar(item.fileId ?? item.file_id ?? item.id);
-          const available =
-            (item.available === true ||
-              item.storageState === "available" ||
-              item.storage_state === "available") &&
-            !item.archivedAt &&
-            !item.archived_at;
+          const { storageState, integrityState, isAvailable } = evidenceStates(item);
+          const canDownload = isAvailable && !history;
           return (
             <EvidenceItem
               key={scalar(item.linkId ?? item.id ?? fileId)}
               name={scalar(item.originalName ?? item.original_name, "Supporting evidence")}
-              state={history ? "Archived association" : available ? "Available" : "Unavailable"}
+              state={storageState}
+              integrityState={integrityState}
+              archivedAssociation={history}
             >
               {history && (
                 <p className="evidence-item-note">
@@ -849,12 +847,12 @@ function MoneyEvidence({
                   {scalar(item.archiveReason ?? item.archive_reason, "Retained history")}
                 </p>
               )}
-              {!history && !available && (
+              {!history && !isAvailable && (
                 <p className="evidence-item-note">
                   Content availability must be verified before opening.
                 </p>
               )}
-              {available && <FileDownload fileId={fileId}>Download evidence</FileDownload>}{" "}
+              {canDownload && <FileDownload fileId={fileId}>Download evidence</FileDownload>}{" "}
               <Link to={`/money?file=${fileId}`}>Evidence metadata and history</Link>
               {allowArchive && !history && (
                 <Link

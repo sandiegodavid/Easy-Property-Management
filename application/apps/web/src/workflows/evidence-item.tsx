@@ -15,15 +15,43 @@ function formatEvidenceState(state: string): string {
   );
 }
 
+export function evidenceStates(item: Record<string, unknown>): {
+  storageState: string | undefined;
+  integrityState: string | undefined;
+  isAvailable: boolean;
+} {
+  const rawStorage = item.storageState ?? item.storage_state;
+  const storageState =
+    typeof rawStorage === "string" && rawStorage.trim()
+      ? rawStorage.trim().toLowerCase()
+      : item.available === true
+        ? "available"
+        : item.available === false
+          ? "missing"
+          : undefined;
+  const rawIntegrity = item.integrityCheckState ?? item.integrity_check_state;
+  const integrityState =
+    typeof rawIntegrity === "string" && rawIntegrity.trim()
+      ? rawIntegrity.trim().toLowerCase()
+      : undefined;
+  return {
+    storageState,
+    integrityState,
+    isAvailable: storageState === "available",
+  };
+}
+
 export function EvidenceItem({
   name,
   state,
   integrityState,
+  archivedAssociation = false,
   children,
 }: {
   name: string;
   state?: string;
   integrityState?: string;
+  archivedAssociation?: boolean;
   children: ReactNode;
 }) {
   const normalizedState = state?.trim().toLowerCase();
@@ -39,6 +67,11 @@ export function EvidenceItem({
     <div className="evidence-item">
       <div className="evidence-item-heading">
         <strong>{name}</strong>
+        {archivedAssociation && (
+          <span className="evidence-item-state" role="status" data-evidence-association="archived">
+            Archived association
+          </span>
+        )}
         {effectiveState && (
           <span
             className="evidence-item-state"

@@ -353,11 +353,13 @@ class EvidenceGcRunner:
         cred_port: GcCredentialPort,
         storage: GcStoragePort,
         policy: GcPolicyConfig | None = None,
+        inventory_reader: Any = None,
     ):
         self._reservations = reservations
         self._cred_port = cred_port
         self._storage = storage
         self._policy = policy or GcPolicyConfig()
+        self._inventory_reader = inventory_reader
 
     def _clear_dead_committing_leases(self, target: OperatorGcTarget, lease_target: LeaseTarget):
         if target.live_container_instance_ids is None:
@@ -393,14 +395,23 @@ class EvidenceGcRunner:
         if not acquired:
             return "fenced"
         try:
-            inv_digests, active_ref = _validate_authoritative_inventory(
-                target,
-                now_ms=now_ms,
-                max_inventory_age_seconds=self._policy.max_inventory_age_seconds,
-            )
-            disk_digests = _collect_live_and_prior_digests(target.workspace_dir, active_ref)
-            if digest in inv_digests or digest in disk_digests:
-                return "referenced"
+            if self._inventory_reader is not None:
+                referenced = self._inventory_reader.read_fenced_inventory(
+                    target,
+                    now_ms=now_ms,
+                    max_inventory_age_seconds=self._policy.max_inventory_age_seconds,
+                )
+                if digest in referenced:
+                    return "referenced"
+            else:
+                inv_digests, active_ref = _validate_authoritative_inventory(
+                    target,
+                    now_ms=now_ms,
+                    max_inventory_age_seconds=self._policy.max_inventory_age_seconds,
+                )
+                disk_digests = _collect_live_and_prior_digests(target.workspace_dir, active_ref)
+                if digest in inv_digests or digest in disk_digests:
+                    return "referenced"
             self._storage.delete_object(creds, obj.key)
             return "deleted"
         finally:
@@ -540,6 +551,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--inventory", type=Path, required=True)
     parser.add_argument("--cred-issuer-socket", type=Path, required=True)
     parser.add_argument("--cred-issuer-uid", type=int, default=DEFAULT_CRED_ISSUER_UID)
+    parser.add_argument("--inventory-reader-socket", type=Path, default=None)
+    parser.add_argument("--inventory-reader-uid", type=int, default=944)
     parser.add_argument("--reservations-db", type=Path, required=True)
     parser.add_argument("--policy-file", type=Path, default=None)
     parser.add_argument("--data-root", type=Path, default=Path("/srv/epm/data"))
@@ -553,11 +566,26 @@ def run_gc_cli(
     *,
     cred_port: GcCredentialPort | None = None,
     storage: GcStoragePort | None = None,
+    inventory_reader: Any = None,
 ) -> int:
     """Execute one fenced GC sweep across all active operators in host-inventory."""
     args = build_cli_parser().parse_args(argv)
     if cred_port is None and args.cred_issuer_uid <= 0:
         raise BlobProxyDenied("A non-root --cred-issuer-uid is required for epm-evidence-gc.")
+    resolved_reader = inventory_reader
+    if resolved_reader is None and args.inventory_reader_socket is not None:
+        if args.inventory_reader_uid <= 0:
+            raise BlobProxyDenied(
+                "A non-root --inventory-reader-uid is required for epm-evidence-gc."
+            )
+        from app.modules.host_agent.infrastructure.evidence_gc_reader import (
+            UnixGcInventoryReaderClient,
+        )
+
+        resolved_reader = UnixGcInventoryReaderClient(
+            args.inventory_reader_socket,
+            expected_reader_uid=args.inventory_reader_uid,
+        )
     pub_key = _load_ed25519_public_key(args.recovery_public_key)
     loaded_policy = ReloadablePolicyLoader(args.policy_file).get()
     gc_policy = GcPolicyConfig(grace_period_seconds=loaded_policy.orphan_grace_days * 86400)
@@ -572,6 +600,7 @@ def run_gc_cli(
         cred_port=resolved_cred_port,
         storage=storage or S3GcStorageClient(),
         policy=gc_policy,
+        inventory_reader=resolved_reader,
     )
     targets = discover_gc_targets_from_inventory(
         args.inventory,

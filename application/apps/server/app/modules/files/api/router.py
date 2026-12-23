@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, status
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from app.modules.files.application.commands import FileRevisionConflict
@@ -23,11 +24,17 @@ from app.modules.workspace.application.runtime import WorkspaceRuntime
 
 
 class _SnapshotResponse(FileResponse):
+    def __init__(self, *args, on_close: Callable[[], None] | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._on_close = on_close
+
     async def __call__(self, scope, receive, send):
         try:
             await super().__call__(scope, receive, send)
         finally:
             Path(self.path).unlink(missing_ok=True)
+            if self._on_close is not None:
+                self._on_close()
 
 
 class ArchiveFileLinkInput(BaseModel):
@@ -281,6 +288,14 @@ def _parse_single_byte_range(header: str, size_bytes: int) -> tuple[int, int] | 
     return start, end
 
 
+def _reserve_download_scratch(service: FileService, byte_count: int) -> Callable[[], None] | None:
+    pool = getattr(service, "upload_scratch_pool", None)
+    if pool is None:
+        return None
+    reservation = pool.acquire(byte_count)
+    return lambda: pool.release(reservation)
+
+
 def _stream_r2_range(service: FileService, item, range_header: str) -> Response | None:
     try:
         parsed = _parse_single_byte_range(range_header, item.size_bytes)
@@ -296,7 +311,13 @@ def _stream_r2_range(service: FileService, item, range_header: str) -> Response 
     if parsed is None:
         return None
     start, end = parsed
-    chunks = service.read_content_range(item, start=start, end=end)
+    release = _reserve_download_scratch(service, end - start + 1)
+    try:
+        path = service.content_range_path(item, start=start, end=end)
+    except BaseException:
+        if release is not None:
+            release()
+        raise
     headers = {
         "Content-Range": f"bytes {start}-{end}/{item.size_bytes}",
         "Content-Length": str(end - start + 1),
@@ -304,11 +325,12 @@ def _stream_r2_range(service: FileService, item, range_header: str) -> Response 
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
     }
-    return StreamingResponse(
-        chunks,
+    return _SnapshotResponse(
+        path,
         status_code=status.HTTP_206_PARTIAL_CONTENT,
         media_type=item.media_type,
         headers=headers,
+        on_close=release,
     )
 
 
@@ -339,7 +361,17 @@ def _register_content(router, service, require_ready):
                 ranged = _stream_r2_range(service, item, range_header)
                 if ranged is not None:
                     return ranged
-            path = service.content_path(item, download=True)
+            release = (
+                _reserve_download_scratch(service, item.size_bytes)
+                if item.storage_provider == "r2"
+                else None
+            )
+            try:
+                path = service.content_path(item, download=True)
+            except BaseException:
+                if release is not None:
+                    release()
+                raise
             # Starlette performs standards-compliant filename quoting and
             # RFC 5987 encoding; never interpolate a user filename into a
             # header ourselves.
@@ -352,6 +384,7 @@ def _register_content(router, service, require_ready):
                     "X-Content-Type-Options": "nosniff",
                     "Cache-Control": "no-store",
                 },
+                on_close=release,
             )
         except FileError as error:
             raise _file_http_error(error) from error

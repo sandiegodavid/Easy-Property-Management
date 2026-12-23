@@ -363,10 +363,12 @@ def create_app(  # noqa: C901, PLR0915
         attention_operations=SQLiteIntakeAttentionOperations(recorder, intake_source_reader),
     )
     intake_admission = TrustedIntakeAdmission(intake)
+    intake_integrity_consequences = SQLiteIntakeIntegrityConsequences(recorder, file_link_reader)
+    files.verification_consequences = intake_integrity_consequences
     file_verification = FileStorageVerificationService(
         files.unit_of_work,
         files.content_stores,
-        SQLiteIntakeIntegrityConsequences(recorder, file_link_reader),
+        intake_integrity_consequences,
     )
     backups = BackupService(
         service,

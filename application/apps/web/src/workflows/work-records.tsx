@@ -30,7 +30,7 @@ import { TaskOutcome, taskDeadlineLabel } from "./task-controls";
 import { RelatedRecordMissing, useRelatedRecordMeta } from "./task-related-record";
 import { prepaidCheckNextStep } from "./check-context";
 import { ReadableFacts } from "./readable-facts";
-import { EvidenceItem } from "./evidence-item";
+import { EvidenceItem, evidenceStates } from "./evidence-item";
 
 import { workUrl, type WorkKind } from "./work-links";
 function RecordDisclosure({ count, children }: { count: number; children: ReactNode }) {
@@ -1834,30 +1834,40 @@ function TaskReminders({
     </section>
   );
 }
-function EvidenceLinks({ items, issueId }: { items: Record<string, unknown>[]; issueId?: string }) {
+export function EvidenceLinks({
+  items,
+  issueId,
+}: {
+  items: Record<string, unknown>[];
+  issueId?: string;
+}) {
   return (
     <section aria-label="Evidence references">
       {items
         .filter((item) => !item.archivedAt)
-        .map((item) => (
-          <EvidenceItem
-            key={scalar(item.id)}
-            name={scalar(item.originalName, "Supporting document")}
-            state={item.available === false ? "Unavailable" : scalar(item.storageState, "")}
-          >
-            <Link to={`/money?file=${scalar(item.fileId)}`}>
-              Review evidence metadata: {scalar(item.originalName)}
-            </Link>
-            {item.available === false && " · Content unavailable; opening disabled"}
-            {issueId && (
-              <Link
-                to={`/maintenance?workflow=file.link.archive&target=${scalar(item.id)}&issueId=${issueId}`}
-              >
-                Archive evidence association
+        .map((item) => {
+          const { storageState, integrityState, isAvailable } = evidenceStates(item);
+          return (
+            <EvidenceItem
+              key={scalar(item.id)}
+              name={scalar(item.originalName, "Supporting document")}
+              state={storageState}
+              integrityState={integrityState}
+            >
+              <Link to={`/money?file=${scalar(item.fileId)}`}>
+                Review evidence metadata: {scalar(item.originalName)}
               </Link>
-            )}
-          </EvidenceItem>
-        ))}
+              {!isAvailable && " · Content unavailable; opening disabled"}
+              {issueId && (
+                <Link
+                  to={`/maintenance?workflow=file.link.archive&target=${scalar(item.id)}&issueId=${issueId}`}
+                >
+                  Archive evidence association
+                </Link>
+              )}
+            </EvidenceItem>
+          );
+        })}
     </section>
   );
 }

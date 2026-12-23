@@ -6,7 +6,7 @@ import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { readResult } from "./reads";
 import { ReadableFacts } from "./readable-facts";
-import { EvidenceItem } from "./evidence-item";
+import { EvidenceItem, evidenceStates } from "./evidence-item";
 import { workflowUrl } from "./command";
 import { workUrl } from "./work-links";
 import { SourceWorkflowLink } from "../shared/home-navigation";
@@ -206,23 +206,27 @@ export function WorkJournal({
                 <>
                   {item.files
                     .filter((file) => !file.archivedAt)
-                    .map((file) => (
-                      <EvidenceItem
-                        key={file.id}
-                        name={file.originalName}
-                        state={file.available ? "Available" : "Unavailable"}
-                      >
-                        <Link to={`/money?file=${file.fileId}`}>
-                          Review evidence metadata: {file.originalName}
-                        </Link>
-                        {!file.available && " · Content unavailable; opening disabled"}{" "}
-                        <Link
-                          to={`/maintenance?workflow=file.link.archive&target=${file.id}&issueId=${id}${cursorQuery}`}
+                    .map((file) => {
+                      const { storageState, integrityState, isAvailable } = evidenceStates(file);
+                      return (
+                        <EvidenceItem
+                          key={file.id}
+                          name={file.originalName}
+                          state={storageState}
+                          integrityState={integrityState}
                         >
-                          Archive evidence association
-                        </Link>
-                      </EvidenceItem>
-                    ))}
+                          <Link to={`/money?file=${file.fileId}`}>
+                            Review evidence metadata: {file.originalName}
+                          </Link>
+                          {!isAvailable && " · Content unavailable; opening disabled"}{" "}
+                          <Link
+                            to={`/maintenance?workflow=file.link.archive&target=${file.id}&issueId=${id}${cursorQuery}`}
+                          >
+                            Archive evidence association
+                          </Link>
+                        </EvidenceItem>
+                      );
+                    })}
                   {item.isEffective && (
                     <p>
                       <Link

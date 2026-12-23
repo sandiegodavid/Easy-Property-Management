@@ -64,7 +64,16 @@ from app.modules.host_agent.infrastructure.evidence_gc import (
     build_cli_parser,
     run_gc_cli,
 )
-from app.modules.host_agent.infrastructure.host_services import R2_CRED_ISSUER_UID, service_unit
+from app.modules.host_agent.infrastructure.evidence_gc_reader import (
+    GcInventoryReaderHandler,
+    GcInventoryReaderServer,
+)
+from app.modules.host_agent.infrastructure.host_services import (
+    EVIDENCE_GC_READER_UID,
+    EVIDENCE_GC_UID,
+    R2_CRED_ISSUER_UID,
+    service_unit,
+)
 from app.modules.host_agent.infrastructure.stop_registry import StopRegistry
 from app.modules.hosted_access.application.source_contracts import (
     AdmittedWorkspacePolicy,
@@ -1521,6 +1530,7 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     # Finding #2: Shared group permissions across r2_cred_issuer, blob_proxy, and evidence_gc!
     issuer_unit = service_unit("r2_cred_issuer")
     blob_unit = service_unit("blob_proxy")
+    reader_unit = service_unit("evidence_gc_reader")
     unit = service_unit("evidence_gc")
     timer = service_unit("evidence_gc_timer")
     assert "SupplementaryGroups=epm-backup-proxy" in issuer_unit
@@ -1530,6 +1540,17 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     assert "User=epm-evidence-gc" in unit
     assert "SupplementaryGroups=epm-backup-proxy epm-blob-proxy" in unit
     assert f"--cred-issuer-uid {R2_CRED_ISSUER_UID}" in unit
+    assert f"--inventory-reader-uid {EVIDENCE_GC_READER_UID}" in unit
+    assert "CapabilityBoundingSet=\n" in unit
+    assert "AmbientCapabilities=\n" in unit
+    assert "InaccessiblePaths=/var/lib/epm/data/workspace /var/lib/epm/data/control" in unit
+    # Narrowly scoped host reader holds CAP_DAC_READ_SEARCH with PrivateNetwork=yes and AF_UNIX only.
+    assert "User=epm-evidence-gc-reader" in reader_unit
+    assert "CapabilityBoundingSet=CAP_DAC_READ_SEARCH" in reader_unit
+    assert "AmbientCapabilities=CAP_DAC_READ_SEARCH" in reader_unit
+    assert "PrivateNetwork=yes" in reader_unit
+    assert "RestrictAddressFamilies=AF_UNIX\n" in reader_unit
+    assert f"--gc-uid {EVIDENCE_GC_UID}" in reader_unit
     # Group-writable reservation dir produces 0660 DB + WAL/SHM files.
     shared_dir = tmp_path / "shared-res"
     shared_dir.mkdir(mode=0o770)
@@ -1541,6 +1562,7 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
     cli_tokens = exec_line.split("evidence_gc ", 1)[1].split()
     parsed_unit_args = build_cli_parser().parse_args(cli_tokens)
     assert parsed_unit_args.cred_issuer_uid == R2_CRED_ISSUER_UID
+    assert parsed_unit_args.inventory_reader_uid == EVIDENCE_GC_READER_UID
     with pytest.raises(BlobProxyDenied, match="non-root --cred-issuer-uid"):
         run_gc_cli(
             [
@@ -1558,3 +1580,110 @@ def test_exact_budget_thresholds_production_alert_delivery_and_gc_timer(tmp_path
         )
     assert "OnCalendar=daily" in timer
     assert "Unit=epm-evidence-gc.service" in timer
+
+
+def test_evidence_gc_reader_socket_reads_mode_0700_dirs_and_deletes_only_expired_orphan(tmp_path):
+    """End-to-end fenced GC via AF_UNIX reader preserves 0700 dirs and deletes only the orphan."""
+    import socket
+    import time
+
+    env = _setup_gc_env(tmp_path)
+    dep_id, op_id, ws_id = env["dep_id"], env["op_id"], env["ws_id"]
+    data_root, ws_dir, ctrl_dir = env["data_root"], env["ws_dir"], env["ctrl_dir"]
+    now_ms = int(time.time() * 1000)
+    old_ms = now_ms - (8 * 86400 * 1000)
+
+    os.chmod(ws_dir, 0o700)
+    os.chmod(ctrl_dir, 0o700)
+
+    ref_digest = _sha("referenced-blob")
+    orphan_digest = _sha("expired-orphan-blob")
+    _init_business_db(ws_dir / "live" / "property-management.sqlite", [ref_digest])
+    with immediate_transaction(env["rec_engine"]) as conn:
+        env["inv_store"].record_capture_commit(conn, "op-init", "pt-1", [ref_digest], now_ms)
+    env["inv_store"].publish_signed_snapshot(now_ms)
+
+    pub_path = tmp_path / "recovery-summary.pub"
+    pub_path.write_bytes(
+        env["signer"].public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    )
+    inv_db = tmp_path / "inventory.sqlite"
+    _seed_migrated_inventory(
+        inv_db,
+        dep_id=dep_id,
+        op_id=op_id,
+        ws_id=ws_id,
+    )
+
+    # Reject unauthorized caller UIDs fail-closed.
+    unauthorized_handler = GcInventoryReaderHandler(
+        inventory_db=inv_db,
+        data_root=data_root,
+        recovery_public_key=pub_path,
+        allowed_caller_uid=os.getuid() + 999,
+    )
+    with pytest.raises(BlobProxyDenied, match="not authorized"):
+        unauthorized_handler.dispatch(
+            os.getuid(),
+            {
+                "version": 1,
+                "op": "read_fenced_inventory",
+                "operator_id": op_id,
+                "now_ms": now_ms,
+                "max_inventory_age_seconds": 3600,
+            },
+        )
+
+    # Start real AF_UNIX GcInventoryReaderServer for the current UID.
+    handler = GcInventoryReaderHandler(
+        inventory_db=inv_db,
+        data_root=data_root,
+        recovery_public_key=pub_path,
+        allowed_caller_uid=os.getuid(),
+    )
+    sock_path = Path("/tmp").resolve() / f"epm-gc-reader-{uuid4().hex[:8]}.sock"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(sock_path))
+    listener.listen(4)
+    server = GcInventoryReaderServer(listener, handler)
+    server.start()
+    try:
+        prefix = evidence_prefix(dep_id, op_id)
+        storage = _FakeGcStorage()
+        storage.put(f"{prefix}{ref_digest}", old_ms)
+        storage.put(f"{prefix}{orphan_digest}", old_ms)
+        rc = run_gc_cli(
+            [
+                "--inventory",
+                str(inv_db),
+                "--cred-issuer-socket",
+                str(tmp_path / "unused-issuer.sock"),
+                "--cred-issuer-uid",
+                str(R2_CRED_ISSUER_UID),
+                "--inventory-reader-socket",
+                str(sock_path),
+                "--inventory-reader-uid",
+                str(os.getuid()),
+                "--reservations-db",
+                str(tmp_path / "res.sqlite"),
+                "--data-root",
+                str(data_root),
+                "--recovery-public-key",
+                str(pub_path),
+                "--now-ms",
+                str(now_ms),
+            ],
+            cred_port=_FakeGcCredPort(dep_id),
+            storage=storage,
+        )
+        assert rc == 0
+        # Private 0700 directory permissions remain strictly preserved.
+        assert stat.S_IMODE(ws_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(ctrl_dir.stat().st_mode) == 0o700
+        # Referenced object stays; ONLY expired orphan is deleted.
+        assert storage.deleted == [f"{prefix}{orphan_digest}"]
+        assert f"{prefix}{ref_digest}" in storage.objects
+    finally:
+        server.stop()
+        listener.close()
+        sock_path.unlink(missing_ok=True)

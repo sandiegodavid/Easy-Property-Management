@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { workflows } from "@epm/contracts/workflows";
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -12,6 +13,9 @@ import { formatUploadResponseError, validateUploadFile } from "../src/shared/upl
 import { CommandLoader } from "../src/workflows/command";
 import { EvidenceItem } from "../src/workflows/evidence-item";
 import { InspectionPhoto } from "../src/workflows/inspection-evidence";
+import { MoneyEvidence } from "../src/workflows/money-records";
+import { WorkJournal } from "../src/workflows/work-journal";
+import { EvidenceLinks } from "../src/workflows/work-records";
 
 const params = new URLSearchParams(window.location.search);
 const mode = params.get("mode") ?? "core";
@@ -267,12 +271,115 @@ function DecodeFailureFixture() {
   );
 }
 
+function RecordScreensFixture() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const moneyItems = [
+    {
+      linkId: "ml-1",
+      fileId: "mf-1",
+      originalName: "money-pending.pdf",
+      storageState: "available",
+      integrityCheckState: "verification_pending",
+      available: true,
+      archivedAt: null,
+    },
+    {
+      linkId: "ml-2",
+      fileId: "mf-2",
+      originalName: "money-missing.pdf",
+      storageState: "missing",
+      integrityCheckState: "verification_pending",
+      available: false,
+      archivedAt: null,
+    },
+    {
+      linkId: "ml-3",
+      fileId: "mf-3",
+      originalName: "money-quarantined.pdf",
+      storageState: "quarantined",
+      integrityCheckState: "verification_pending",
+      available: false,
+      archivedAt: null,
+    },
+    {
+      linkId: "ml-4",
+      fileId: "mf-4",
+      originalName: "money-archived-quarantined.pdf",
+      storageState: "quarantined",
+      integrityCheckState: "verification_pending",
+      available: false,
+      archivedAt: "2026-12-21T00:00:00Z",
+      archiveReason: "Replaced",
+    },
+  ];
+  const issueItems = [
+    {
+      id: "wl-1",
+      fileId: "wf-1",
+      originalName: "issue-pending.jpg",
+      storageState: "available",
+      integrityCheckState: "verification_pending",
+      available: true,
+      archivedAt: null,
+    },
+    {
+      id: "wl-2",
+      fileId: "wf-2",
+      originalName: "issue-missing.jpg",
+      storageState: "missing",
+      integrityCheckState: "verification_pending",
+      available: false,
+      archivedAt: null,
+    },
+    {
+      id: "wl-3",
+      fileId: "wf-3",
+      originalName: "issue-quarantined.jpg",
+      storageState: "quarantined",
+      integrityCheckState: "verification_pending",
+      available: false,
+      archivedAt: null,
+    },
+  ];
+  const router = createMemoryRouter([
+    {
+      path: "*",
+      element: (
+        <WorkspaceGate>
+          <main>
+            <section aria-label="Money active evidence">
+              <MoneyEvidence value={moneyItems} />
+            </section>
+            <section aria-label="Money archived evidence">
+              <MoneyEvidence value={moneyItems} history />
+            </section>
+            <section aria-label="Maintenance issue evidence">
+              <EvidenceLinks items={issueItems} issueId="issue-1" />
+            </section>
+            <section aria-label="Maintenance work journal">
+              <WorkJournal id="issue-1" />
+            </section>
+          </main>
+        </WorkspaceGate>
+      ),
+    },
+  ]);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  );
+}
+
 function App() {
   if (mode === "settings") return <SettingsFixture />;
   if (mode === "upload-form") return <UploadFormFixture />;
   if (mode === "admin") return <AdminFixture />;
   if (mode === "preview-scope") return <PreviewScopeFixture />;
   if (mode === "decode-failure") return <DecodeFailureFixture />;
+  if (mode === "record-screens") return <RecordScreensFixture />;
   return <CoreFixture />;
 }
 

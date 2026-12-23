@@ -52,6 +52,7 @@ class ServiceLayout(Contract):
     blob_proxy_runtime: Absolute = "/run/epm-blob-proxy"
     blob_proxy_state: Absolute = "/srv/epm/data/host/blob-proxy"
     blob_proxy_metrics: Absolute = "/srv/epm/data/host/metrics"
+    evidence_gc_reader_runtime: Absolute = "/run/epm-evidence-gc-reader"
     storage_alerts_runtime: Absolute = "/run/epm-storage-alerts"
     blob_proxy_policy: Absolute = "/etc/epm/blob-proxy-policy.json"
     blob_proxy_config: Absolute = "/etc/epm/blob-proxy.json"

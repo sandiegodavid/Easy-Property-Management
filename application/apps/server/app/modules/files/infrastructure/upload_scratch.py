@@ -70,8 +70,7 @@ class UploadScratchPool:
         self._active = 0
         self._active_large = 0
 
-    @contextmanager
-    def reserve(self, declared_bytes: int) -> Iterator[ScratchReservation]:
+    def acquire(self, declared_bytes: int) -> ScratchReservation:
         size = max(0, int(declared_bytes))
         is_large = size > self.large_video_threshold_bytes
         with self._lock:
@@ -101,17 +100,24 @@ class UploadScratchPool:
             self._active += 1
             if is_large:
                 self._active_large += 1
-        reservation = ScratchReservation(reserved_bytes=size, is_large_video=is_large)
+        return ScratchReservation(reserved_bytes=size, is_large_video=is_large)
+
+    def release(self, reservation: ScratchReservation) -> None:
+        with self._lock:
+            self._used_bytes = max(0, self._used_bytes - reservation.reserved_bytes)
+            self._active = max(0, self._active - 1)
+            if reservation.is_large_video:
+                self._active_large = max(0, self._active_large - 1)
+
+    @contextmanager
+    def reserve(self, declared_bytes: int) -> Iterator[ScratchReservation]:
+        reservation = self.acquire(declared_bytes)
         token = _CURRENT_SCRATCH_RESERVATION.set((id(self), reservation))
         try:
             yield reservation
         finally:
             _CURRENT_SCRATCH_RESERVATION.reset(token)
-            with self._lock:
-                self._used_bytes = max(0, self._used_bytes - size)
-                self._active = max(0, self._active - 1)
-                if is_large:
-                    self._active_large = max(0, self._active_large - 1)
+            self.release(reservation)
 
     @contextmanager
     def reserve_if_needed(self, declared_bytes: int) -> Iterator[ScratchReservation]:

@@ -148,11 +148,27 @@ def test_foreign_key_failure(workspace):
 def test_missing_local_content_reported(tmp_path):
     class Locations:
         def exec_driver_sql(self, _query):
-            return [("missing", "b" * 64, 2)]
+            return [("local", "missing", "b" * 64, 2)]
 
     checks = cli._attachments(Locations(), tmp_path)
     assert cli.Check("attachments", "failed", "missing_or_quarantined") in checks
     assert cli.Check("local_content", "failed", "missing") in checks
+
+
+def test_attachment_row_missing_provider_raises_contract_error(tmp_path):
+    class ThreeColumnLocations:
+        def exec_driver_sql(self, _query):
+            return [("available", "b" * 64, 2)]
+
+    with pytest.raises(ValueError):
+        cli._attachments(ThreeColumnLocations(), tmp_path)
+
+    class UnknownProviderLocations:
+        def exec_driver_sql(self, _query):
+            return [(None, "available", "b" * 64, 2)]
+
+    with pytest.raises(ValueError, match="Unsupported file storage provider"):
+        cli._attachments(UnknownProviderLocations(), tmp_path)
 
 
 def test_flat_hosted_snapshot_and_ambiguous_layout(workspace):
@@ -190,9 +206,9 @@ def test_quarantined_local_objects_do_not_mask_digest_failure(tmp_path):
     class Locations:
         def exec_driver_sql(self, _query):
             return [
-                ("quarantined", "b" * 64, 1),
-                ("available", "c" * 64, 1),
-                ("missing", "d" * 64, 1),
+                ("local", "quarantined", "b" * 64, 1),
+                ("local", "available", "c" * 64, 1),
+                ("local", "missing", "d" * 64, 1),
             ]
 
     checks = cli._attachments(Locations(), tmp_path)
@@ -209,7 +225,7 @@ def test_local_access_error_and_integrity_exit_codes(workspace, monkeypatch, cap
 
     class Locations:
         def exec_driver_sql(self, _query):
-            return [("available", digest, 8)]
+            return [("local", "available", digest, 8)]
 
     monkeypatch.setattr(cli, "_attachments", lambda _conn, root: original(Locations(), root))
     assert cli.main([str(workspace.root), "--json"]) == 1
