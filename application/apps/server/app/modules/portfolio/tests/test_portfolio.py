@@ -1658,7 +1658,10 @@ class PortfolioTests(unittest.TestCase):
                 replacement.json()["scheduledOccupancyTimeline"][-1]["occupancyStatus"],
                 "vacant",
             )
+            breakdown = client.get("/api/portfolio/unit-breakdown")
+            self.assertEqual(breakdown.status_code, 200)
             summary = client.get("/api/portfolio/status-summary")
+            self.assertEqual(breakdown.json()["active"], summary.json()["activeSpaceCount"])
             self.assertEqual(summary.status_code, 200)
             self.assertEqual(summary.json()["activePropertyCount"], 1)
 

@@ -104,6 +104,9 @@ def test_coverage_snapshot_no_fanout_and_age(context):
     assert save(c, reading(c, 0)) == "known"
     captured = c.clock()
     p = page(c)
+    item = p.directory.data.items[0]
+    assert item.effective_plan_code == "pilot" and item.effective_lifecycle == "active"
+    assert item.effective_max_units is None
     assert p.unit_totals.known == 1 and p.unit_totals.active_units == 0
     assert p.directory.data.items[0].units.state == "known"
     c.clock.return_value += 1

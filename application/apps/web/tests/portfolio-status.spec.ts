@@ -2072,3 +2072,39 @@ test("property create supports one whole office without entering suite details",
   await expect(units.getByRole("article")).toHaveCount(1);
   await expect(units.getByRole("heading", { name: "Whole office", exact: true })).toBeVisible();
 });
+
+test("Settings opens the unfiltered unit breakdown with keyboard access", async ({
+  page,
+  request,
+}) => {
+  const name = "Unit breakdown office";
+  await create(request, name, "office_suites");
+  const response = await request.get("/api/portfolio/status-summary");
+  const total = ((await response.json()) as Schemas["PortfolioStatusSummaryResponse"])
+    .activeSpaceCount;
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/settings");
+    const plan = page.getByRole("region", { name: "Local workspace" });
+    await expect(plan).toContainText("Unlimited units");
+    await plan
+      .getByRole("link", { name: `${total} active units · View unit breakdown` })
+      .press("Enter");
+    await expect(page).toHaveURL(/properties\?units=all$/);
+    const breakdown = page.getByRole("region", { name: "Properties · Unit breakdown" });
+    await expect(breakdown.getByRole("heading", { level: 3 })).toContainText(`${total} active`);
+    const group = breakdown.locator("details").filter({ hasText: name });
+    await expect(group.locator("summary")).toContainText("2 active · 0 excluded");
+    await group.locator("summary").press("Enter");
+    await expect(group.getByText("Suite 201 · Active")).toBeVisible();
+    await expect(group.getByText("Suite 202 · Active")).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+      ),
+    ).toBe(true);
+    await breakdown.getByRole("link", { name: /Back to Settings/ }).press("Enter");
+    await expect(plan).toBeVisible();
+  }
+});

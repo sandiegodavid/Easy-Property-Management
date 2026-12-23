@@ -364,6 +364,25 @@ class InventoryConflictResponse(ContractModel):
 INVENTORY_RESPONSES = {409: {"model": InventoryConflictResponse}}
 
 
+class UnitSpace(ContractModel):
+    name: str
+    archived: bool
+
+
+class UnitProperty(ContractModel):
+    id: UUID
+    name: str
+    archived: bool
+    spaces: list[UnitSpace]
+
+
+class UnitBreakdown(ContractModel):
+    active: int
+    excluded: int
+    properties: list[UnitProperty]
+    nextOffset: int | None
+
+
 class PropertyPageResponse(ContractModel):
     items: list[PropertyResponse]
     nextCursor: str | None
@@ -562,6 +581,15 @@ def _register_properties(router, service, require_ready):
                 include_archive_readiness=includeArchiveReadiness,
             )
         )
+
+    @router.get(
+        "/api/portfolio/unit-breakdown",
+        response_model=UnitBreakdown,
+        operation_id="getUnitBreakdown",
+    )
+    def get_unit_breakdown(offset: int = Query(0, ge=0, le=2147483647)):
+        require_ready()
+        return _invoke(lambda: service.unit_breakdown(offset))
 
     @router.get(
         "/api/portfolio/status-summary",

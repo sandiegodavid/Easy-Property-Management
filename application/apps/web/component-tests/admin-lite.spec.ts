@@ -48,6 +48,10 @@ const READY_OPERATOR = {
   operator_id: OPERATOR_ID,
   workspace_id: WORKSPACE_ID,
   display_name: "Cedar Crest",
+  effective_plan_code: "pilot",
+  effective_lifecycle: "active",
+  effective_max_units: null,
+  units: { state: "stale", active_units: 3, measured_at: 1700000000000 },
   slug: "cedar-crest",
   setup_state: "ready_for_claim",
   desired_enabled: true,
@@ -102,6 +106,7 @@ test("Admin-lite directory, add operator preservation on 409, and detail invitat
   await page.route("**/api/admin/operators?*", (route) =>
     route.fulfill({
       json: {
+        unit_totals: { known: 0, stale: 1, unavailable: 0, active_units: null },
         directory: {
           state: "ready",
           data: {
@@ -217,6 +222,10 @@ test("Admin-lite directory, add operator preservation on 409, and detail invitat
   await page.goto("/admin/index.html");
   await expect(page.getByRole("heading", { name: "Operators (1)" })).toBeVisible();
   await expect(page.getByText("Cedar Crest")).toBeVisible();
+  await expect(page.getByText("Active units · Unavailable")).toBeVisible();
+  await expect(page.getByRole("cell").filter({ hasText: "Stale · Last known" })).toContainText(
+    "3 · Unlimited",
+  );
   await expect(page.getByText("SQLite 1.25 MB")).toBeVisible();
   await expect(page.getByTestId("admin-storage-budget-summary")).toContainText("warning_80");
   await expect(page.getByTestId("admin-storage-budget-summary")).toContainText("$245.00 / $300.00");
@@ -242,6 +251,9 @@ test("Admin-lite directory, add operator preservation on 409, and detail invitat
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("button", { name: "Inspect" }).click();
   await expect(page.getByRole("heading", { name: "Cedar Crest" })).toBeVisible();
+  await expect(page.getByRole("article").filter({ hasText: "Active units" })).toContainText(
+    "Stale · Last known",
+  );
   await expect(page.getByText("protection: unavailable", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Refresh source" }).click();
@@ -273,7 +285,14 @@ test("H06.5 Admin-lite cohort overview renders cleanly at 390px, 900px, and 1440
         directory: {
           state: "ready",
           data: {
-            items: [READY_OPERATOR],
+            items: [
+              {
+                ...READY_OPERATOR,
+                effective_plan_code: "starter",
+                effective_max_units: 5,
+                units: { state: "known", active_units: 0, measured_at: 1700000000000 },
+              },
+            ],
             matching_total: 1,
             freshness: { state: "known", as_of: 1_700_000_000_000, source_revision: "registry:1" },
           },
@@ -291,6 +310,8 @@ test("H06.5 Admin-lite cohort overview renders cleanly at 390px, 900px, and 1440
       await page.goto("/admin/index.html");
       const overview = page.getByTestId("admin-cohort-overview");
       await expect(overview).toBeVisible();
+      await expect(page.getByRole("cell").filter({ hasText: "starter" })).toContainText("active");
+      await expect(page.getByRole("cell").filter({ hasText: "Known ·" })).toContainText("0 of 5");
       await expect(overview).toContainText("pilot0-free-v1");
       await expect(overview).toContainText("Shared Pilot 0 announced window");
       const overflow = await page.evaluate(

@@ -41,7 +41,10 @@ from app.modules.portfolio.domain.models import (
     SpaceOccupancyPeriod,
 )
 from app.modules.portfolio.infrastructure.attention_reader import SQLitePortfolioAttentionReader
-from app.modules.portfolio.infrastructure.directory_reader import portfolio_status_counts
+from app.modules.portfolio.infrastructure.directory_reader import (
+    portfolio_status_counts,
+    unit_breakdown,
+)
 from app.modules.portfolio.infrastructure.sqlalchemy_models import (
     PortfolioInventoryOperationModel,
     PropertyModel,
@@ -654,6 +657,9 @@ class _SQLitePortfolioTransaction:
 
     def property_time_zones(self) -> set[str]:
         return set(self.connection.execute(select(PropertyModel.time_zone).distinct()).scalars())
+
+    def unit_breakdown(self, offset):
+        return unit_breakdown(self.connection, offset)
 
     def status_summary(self, as_of, property_id=None):
         return portfolio_status_counts(self.connection, as_of, property_id)

@@ -1,6 +1,6 @@
 # SUB-002 — Unit reporting and account surfaces
 
-In progress · [Slice 1 complete](#slice-1-checkpoint) · [Slice 2 complete](#slice-2-checkpoint) · depends on SUB-001 and PORT-003. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
+[Slice 1 complete](#slice-1-checkpoint) · [Slice 2 complete](#slice-2-checkpoint) · [Slice 3 complete](#slice-3-checkpoint) · depends on SUB-001 and PORT-003. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
 
 ## 1. Define the read model
 
@@ -56,3 +56,19 @@ Slice 3 owns the visible Settings and Admin surfaces. No hosted deployment, live
 | Ruff lint and format checks on 22 changed Python files, module complexity and Git whitespace checks | Passed with zero module complexity findings |
 
 [Slice 2 review follow-up](../pending_code_review_comments/SUB-002_b77e0363_REVIEW_RESPONSE.txt) resolved all five findings. All 76 focused tests passed, including simulated idle restore, overlapping refreshes and conflicting retries.
+
+## Slice 3 checkpoint
+
+**Complete in code and focused local validation.** Settings shows applied plan and lifecycle, active units and measurement time. Finite plans highlight remaining capacity at 80% utilization or one slot remaining and show excess above capacity. Pilot shows notice terms. Local explains self-management. Neither unlimited edition has a meter. No authoritative price or published fair-use URL is supplied, so Settings explains upload limits inline and links to the workspace support contact. Protection, restored file actions and recovery remain separate.
+
+**View unit breakdown** opens `/properties?units=all`. The read-only `GET /api/portfolio/unit-breakdown` returns unfiltered workspace totals and up to 25 complete properties per page, with individual rental exclusions. Each page reads a fresh snapshot. Admin list and detail separate effective terms from observed usage. Directory coverage excludes stale counts from the known total. Technical storage telemetry stays in Admin.
+
+| Focused validation | Outcome |
+| --- | --- |
+| Portfolio, Admin and hosted Settings | 53 passed. Includes empty inventory, home, whole office, three active suites of four, archived parent, ownership, vacancy, unavailable storage, offline and out-of-order observations, restored snapshot and adoption. |
+| Read budget | 105 active and two excluded rentals across 104 properties. Four SELECTs per populated page, including the workspace count. No per-property lookup. |
+| Settings and Admin Chromium components | 21 passed. Finite thresholds, unknown counts, Pilot, zero, stale data, fair use, protection and responsive views. |
+| Packaged Chromium workflow | One passed. Local Settings to Properties, keyboard expansion and return at 390px in light and dark. |
+| Build and checks | OpenAPI and TypeScript regenerated, contracts checked, Vite built and wheel verified. Ruff, module complexity, frontend lint, format and type checks passed. |
+
+No business writes, workspace schema or stored-data validation rules changed. The workspace audit registry is unchanged. No hosted deployment or live data comparison was performed. SUB-003 owns enforcement and form previews. Upgrade controls remain hidden pending SUB-005.

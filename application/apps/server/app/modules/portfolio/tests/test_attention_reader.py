@@ -359,11 +359,13 @@ def test_inventory_reads_see_uncommitted_caller_changes_and_leave_rollback_to_ca
 def test_subscription_count_matches_unfiltered_summary_and_uses_one_join(database):
     from app.modules.portfolio.infrastructure.directory_reader import (
         active_unit_count,
+        unit_breakdown,
         portfolio_status_counts,
     )
 
     engine, _ = database
     with engine.begin() as db:
+        assert unit_breakdown(db, 0) == dict(active=0, excluded=0, properties=[], nextOffset=None)
         assert active_unit_count(db) == 0
         db.execute(
             PropertyModel.__table__.insert(),
@@ -388,6 +390,18 @@ def test_subscription_count_matches_unfiltered_summary_and_uses_one_join(databas
         )
         db.execute(SpaceOccupancyPeriodModel.__table__.insert(), period_row(1, 1, "vacant"))
         assert portfolio_status_counts(db, NOW, identity(3))["active_space_count"] == 3
+        reads, hook = count_reads(engine)
+        try:
+            page = unit_breakdown(db, 0)
+        finally:
+            event.remove(engine, "before_cursor_execute", hook)
+        assert len(reads) == 4
+        assert (page["active"], page["excluded"], page["nextOffset"]) == (105, 2, 25)
+        pages = [page] + [unit_breakdown(db, n) for n in (25, 50, 75, 100)]
+        properties = {item["id"]: item for part in pages for item in part["properties"]}
+        assert len(properties) == 104 and pages[-1]["nextOffset"] is None
+        assert properties[identity(4)]["archived"]
+        assert sum(not s["archived"] for s in properties[identity(3)]["spaces"]) == 3
         expected = portfolio_status_counts(db, NOW)["active_space_count"]
         statements, listener = count_reads(engine)
         try:

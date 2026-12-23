@@ -48,6 +48,9 @@ class UnitTotals(Contract):
 
 
 class OperatorSummary(Contract):
+    effective_plan_code: StrictStr | None = None
+    effective_lifecycle: StrictStr | None = None
+    effective_max_units: Revision | None = None
     units: UnitObservation = UnitObservation()
     invitation_delivery: str | None = None
     provision_operation_id: CanonicalId | None = None

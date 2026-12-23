@@ -3712,6 +3712,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/portfolio/unit-breakdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Unit Breakdown */
+        get: operations["getUnitBreakdown"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/prepaid-checks": {
         parameters: {
             query?: never;
@@ -24300,6 +24317,38 @@ export interface components {
              */
             status: "unavailable";
         };
+        /** UnitBreakdown */
+        UnitBreakdown: {
+            /** Active */
+            active: number;
+            /** Excluded */
+            excluded: number;
+            /** Nextoffset */
+            nextOffset: number | null;
+            /** Properties */
+            properties: components["schemas"]["UnitProperty"][];
+        };
+        /** UnitProperty */
+        UnitProperty: {
+            /** Archived */
+            archived: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Spaces */
+            spaces: components["schemas"]["UnitSpace"][];
+        };
+        /** UnitSpace */
+        UnitSpace: {
+            /** Archived */
+            archived: boolean;
+            /** Name */
+            name: string;
+        };
         /** UnlinkConcernConversationRequest */
         UnlinkConcernConversationRequest: {
             /**
@@ -39595,6 +39644,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PortfolioStatusSummaryResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getUnitBreakdown: {
+        parameters: {
+            query?: {
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnitBreakdown"];
                 };
             };
             /** @description Local transport rejected. */

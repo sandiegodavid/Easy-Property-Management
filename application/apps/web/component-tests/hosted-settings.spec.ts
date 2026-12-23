@@ -76,17 +76,21 @@ test("hosted mode displays Pilot fair-use summary without 50 MB quota bar, unava
   await page.goto(`${fixture}?mode=hosted`);
 
   await expect(page.getByRole("heading", { name: "Workspace plan and protection" })).toBeVisible();
-  await expect(page.getByTestId("hosted-plan-summary")).toContainText(
-    "Pilot · Unmetered fair-use evidence storage",
-  );
+  await expect(page.getByTestId("hosted-plan-summary")).toContainText("Pilot · Active");
   await expect(page.getByTestId("hosted-fair-use-summary")).toContainText(
-    "No user-facing storage cap applies",
+    "Unlimited storage included, subject to fair use.",
   );
   // STORAGE-001.5: 50 MB storage quota bar is retired.
   await expect(page.getByRole("progressbar")).toHaveCount(0);
   await expect(page.getByText("50.00 MB logical storage")).toHaveCount(0);
-  await expect(page.getByText("Last checked at 2026-11-22T20:00:00.000Z")).toBeVisible();
-  await expect(page.getByText("Unavailable — backup protection is not yet active.")).toBeVisible();
+  await expect(page.getByText("Unlimited units")).toBeVisible();
+  await expect(page.getByRole("link", { name: "3 · View unit breakdown" })).toHaveAttribute(
+    "href",
+    "/properties?units=all",
+  );
+  await page.getByText("Fair use and upload limits").press("Enter");
+  await expect(page.getByText(/Each email can be/)).toBeVisible();
+  await expect(page.getByText("Protection unavailable. Refresh to check again.")).toBeVisible();
   await expect(page.getByText("pilot-support@example.com")).toBeVisible();
 
   // Explicit exclusions: zero paid-upgrade, billing, plan-change, or idle-wake controls.
@@ -244,3 +248,43 @@ test("unknown subscription does not invent a Pilot plan", async ({ page }) => {
   await expect(page.getByTestId("pilot0-disclosure")).toHaveCount(0);
   await expect(page.getByTestId("hosted-fair-use-summary")).toBeVisible();
 });
+
+for (const [used, limit, highlight] of [
+  [0, 5, false],
+  [3, 5, false],
+  [4, 5, true],
+  [1, 2, true],
+  [8, 10, true],
+  [5, 5, true],
+  [6, 5, true],
+  [null, 5, false],
+] as const) {
+  test(`Plan capacity · ${used} of ${limit}`, async ({ page }) => {
+    await page.route("**/api/hosted/settings", (route) =>
+      route.fulfill({
+        json: {
+          ...READY_SETTINGS,
+          subscription: {
+            ...READY_SETTINGS.subscription,
+            plan: "starter",
+            active_units: used,
+            max_units: limit,
+            available_units: used === null ? null : Math.max(0, limit - used),
+            overage: used === null ? null : Math.max(0, used - limit),
+            measurement_state: used === null ? "unavailable" : "known",
+            measured_at: used === null ? null : 1700000000000,
+          },
+        },
+      }),
+    );
+    await page.goto(fixture + "?mode=hosted");
+    await expect(
+      page
+        .getByText(used === null ? "Count unavailable" : `${used} of ${limit}`, { exact: false })
+        .first(),
+    ).toBeVisible();
+    await expect(page.locator(".unit-capacity-alert")).toHaveCount(highlight ? 1 : 0);
+    if (used !== null && used > limit)
+      await expect(page.getByText("1 over the limit")).toBeVisible();
+  });
+}

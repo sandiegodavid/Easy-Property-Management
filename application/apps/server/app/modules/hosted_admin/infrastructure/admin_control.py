@@ -1822,6 +1822,9 @@ class AdminControlService:
         from app.modules.hosted_admin.infrastructure.invitation_delivery import LABELS
 
         return OperatorSummary(
+            effective_plan_code=row["effective_plan_code"],
+            effective_lifecycle=row["effective_lifecycle"],
+            effective_max_units=row["effective_max_units"],
             units=observation(row, now),
             invitation_delivery="Activating"
             if row["delivery"] == "activating"

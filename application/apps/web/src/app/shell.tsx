@@ -31,6 +31,7 @@ import { fetchRecoveryPage, RecoveryPage } from "../shared/recovery-page";
 import { Directory, ContextOverview, ContextNavigator } from "../shared/context-reads";
 import { PortfolioCommand, PortfolioRecord, PropertyCreateButton } from "../workflows/portfolio";
 import {
+  UnitBreakdown,
   PortfolioOpening,
   PortfolioStatusSummary,
   usePortfolioStatusSummary,
@@ -234,6 +235,8 @@ function PropertiesPage() {
   const [params] = useSearchParams();
   return params.has("workflow") ? (
     <PortfolioCommand key={params.toString()} />
+  ) : params.get("units") === "all" ? (
+    <UnitBreakdown />
   ) : (
     <PropertiesDirectory />
   );

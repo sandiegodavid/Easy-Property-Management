@@ -8,7 +8,8 @@ REFRESH_MS = 60_000
 STALE_MS = 3 * REFRESH_MS
 
 UNIT_COLUMNS = """obs.active_units,obs.resource_generation,obs.unit_measured_at,
-obs.applied_policy_revision,obs.unit_state,ws.effective_policy_revision, """
+obs.applied_policy_revision,obs.unit_state,ws.effective_policy_revision,
+ws.effective_plan_code,ws.effective_lifecycle,ws.effective_max_units, """
 
 
 def observation(row, now):

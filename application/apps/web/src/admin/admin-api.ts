@@ -37,6 +37,14 @@ export interface OperationOutcome {
 }
 
 export interface OperatorSummary {
+  effective_plan_code: string | null;
+  effective_lifecycle: string | null;
+  effective_max_units: number | null;
+  units: {
+    state: "known" | "stale" | "unavailable";
+    active_units: number | null;
+    measured_at: number | null;
+  };
   invitation_delivery?: string | null;
   provision_operation_id?: string | null;
   operator_id: string;
@@ -117,6 +125,12 @@ export interface IntegrityRemediationResponse {
 }
 
 export interface AdminListResponse {
+  unit_totals: {
+    active_units: number | null;
+    known: number;
+    stale: number;
+    unavailable: number;
+  } | null;
   directory: Section<{
     items: OperatorSummary[];
     matching_total: number | null;

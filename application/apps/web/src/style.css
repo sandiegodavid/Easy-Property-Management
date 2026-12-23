@@ -6552,3 +6552,20 @@ details.issue-detail-section > summary {
     min-block-size: 44px;
   }
 }
+
+.unit-capacity-alert {
+  width: fit-content;
+  margin-top: 0.5rem;
+  padding: 0.3rem 0.65rem;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  border-inline-start: 0.22rem solid currentColor;
+  font-weight: 700;
+}
+.unit-breakdown details {
+  border-top: 1px solid var(--border);
+  padding-block: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.unit-breakdown summary {
+  cursor: pointer;
+}

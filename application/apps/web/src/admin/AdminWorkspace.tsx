@@ -85,6 +85,24 @@ function ProvisioningStatus({
   );
 }
 
+function UnitUsage({ operator }: { operator: OperatorSummary }) {
+  const { units, effective_plan_code: plan, effective_max_units: limit } = operator;
+  if (!units || units.state === "unavailable" || units.active_units === null)
+    return <span>Usage unavailable</span>;
+  return (
+    <>
+      <strong>
+        {units.active_units}
+        {plan && (limit === null ? " · Unlimited" : ` of ${limit}`)}
+      </strong>
+      <div>
+        {units.state === "stale" ? "Stale · Last known" : "Known"} ·{" "}
+        {formatTimestamp(units.measured_at)}
+      </div>
+    </>
+  );
+}
+
 export function AdminWorkspace({
   session,
   onSessionRefresh,
@@ -820,6 +838,10 @@ export function AdminWorkspace({
               </ul>
             </article>
 
+            <article className="card">
+              <h3>Active units</h3>
+              <UnitUsage operator={op} />
+            </article>
             {detail.subscription && (
               <article className="card" data-testid="admin-subscription-card">
                 <h3>Subscription &amp; policy</h3>
@@ -1445,6 +1467,13 @@ export function AdminWorkspace({
         </div>
       </search>
 
+      {!loadingList && listData?.unit_totals && (
+        <p aria-label="Unit coverage">
+          <strong>Active units · {listData.unit_totals.active_units ?? "Unavailable"}</strong>{" "}
+          across {listData.unit_totals.known} current reports · {listData.unit_totals.stale} stale ·{" "}
+          {listData.unit_totals.unavailable} unavailable
+        </p>
+      )}
       {loadingList ? (
         <p role="status">Loading operators…</p>
       ) : items.length === 0 ? (
@@ -1457,6 +1486,8 @@ export function AdminWorkspace({
                 <th>Operator</th>
                 <th>Setup</th>
                 <th>Source access</th>
+                <th>Effective plan</th>
+                <th>Active units</th>
                 <th>Internal storage</th>
                 <th>Protection</th>
                 <th>Action</th>
@@ -1487,6 +1518,19 @@ export function AdminWorkspace({
                         ? "Enabled"
                         : "Disabled"
                       : "Unavailable"}
+                  </td>
+                  <td>
+                    {item.effective_plan_code ? (
+                      <>
+                        {item.effective_plan_code}
+                        <div>{item.effective_lifecycle}</div>
+                      </>
+                    ) : (
+                      "Unconfirmed"
+                    )}
+                  </td>
+                  <td>
+                    <UnitUsage operator={item} />
                   </td>
                   <td>
                     {item.usage.data ? (

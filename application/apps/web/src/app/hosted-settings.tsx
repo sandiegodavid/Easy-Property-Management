@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import type { components } from "@epm/contracts/hosted-usage";
 import { useCallback, useEffect, useState } from "react";
 import { HostedRecovery } from "./hosted-recovery";
@@ -42,14 +43,6 @@ type MaintenanceData = {
   ends_at?: number | string | null;
 };
 
-type UsageBreakdown = {
-  committedDbBytes: number;
-  retainedFileBytes: number;
-  reservedBytes: number;
-  remainingBytes?: number | null;
-  measurementVersion: string;
-};
-
 type HostedSettingsPayload = {
   surface: string;
   delivery_owner?: string;
@@ -70,7 +63,7 @@ type HostedSettingsPayload = {
     data: MaintenanceData | null;
     freshness?: SectionFreshness | null;
   };
-  usageBreakdown?: UsageBreakdown | null;
+
   evidenceIntegrity?: EvidenceIntegritySummary | null;
 };
 
@@ -189,6 +182,57 @@ async function fetchHostedSettings(
     throw new Error("Workspace plan and storage details are currently unavailable.");
   }
   return (await response.json()) as HostedSettingsPayload;
+}
+
+function PlanUnits({ plan }: { plan: NonNullable<HostedSettingsPayload["subscription"]> }) {
+  const {
+    active_units: used,
+    max_units: limit,
+    available_units: free,
+    overage,
+    measured_at: measured,
+  } = plan;
+  const known = plan.measurement_state === "known" && used !== null;
+  const near = known && limit !== null && (used * 5 >= limit * 4 || free === 1);
+  return (
+    <>
+      <dt>Active units</dt>
+      <dd>
+        {known ? (
+          <Link to="/properties?units=all">
+            <strong>
+              {used}
+              {limit !== null ? ` of ${limit}` : ""}
+            </strong>{" "}
+            · View unit breakdown
+          </Link>
+        ) : (
+          <>
+            Count unavailable{limit !== null && ` · Limit of ${limit}`} ·{" "}
+            <Link to="/properties?units=all">View unit breakdown</Link>
+          </>
+        )}
+        {limit === null ? (
+          <p>Unlimited units</p>
+        ) : (
+          known &&
+          free !== null && (
+            <p className={near ? "unit-capacity-alert" : undefined}>
+              {overage
+                ? `${overage} over the limit`
+                : `${free} ${free === 1 ? "unit" : "units"} available`}
+            </p>
+          )
+        )}
+        {known && measured !== null && (
+          <small className="ui-muted">
+            Measured{" "}
+            <time dateTime={formatEpochMs(measured)}>{new Date(measured).toLocaleString()}</time>
+          </small>
+        )}
+      </dd>
+    </>
+  );
 }
 
 export function HostedSettings() {
@@ -316,25 +360,30 @@ export function HostedSettings() {
               <dt>Plan</dt>
               <dd data-testid="hosted-plan-summary">
                 {state.payload.subscription
-                  ? `${formatPlanName(state.payload.subscription.plan)} · Unmetered fair-use evidence storage`
+                  ? formatPlanName(state.payload.subscription.plan) +
+                    " · " +
+                    formatPlanName(state.payload.subscription.lifecycle)
                   : "Plan unavailable"}
               </dd>
-
-              <dt>Evidence storage &amp; fair use</dt>
-              <dd data-testid="hosted-fair-use-summary">
+              {state.payload.subscription && <PlanUnits plan={state.payload.subscription} />}
+            </dl>
+            <h4>Files and storage</h4>
+            <div data-testid="hosted-fair-use-summary">
+              <p>Unlimited storage included, subject to fair use.</p>
+              <details>
+                <summary>Fair use and upload limits</summary>
                 <p>
-                  No user-facing storage cap applies to workspace photos, documents, audio, or
-                  video. Uploads are subject to per-file category limits (50 MB images, documents,
-                  and audio; 25 MB email; 100 MB video) and fair-use rate limits.
+                  Each email can be up to 25 MB. Documents, photos and audio can be up to 50 MB
+                  each, and videos up to 100 MB each.
                 </p>
-                {state.payload.usage.state === "ready" &&
-                  typeof state.payload.usage.freshness?.as_of === "number" && (
-                    <p className="ui-muted">
-                      Last checked at {formatEpochMs(state.payload.usage.freshness.as_of)}
-                    </p>
-                  )}
-              </dd>
-
+                <p>
+                  Large bursts of uploads may be temporarily limited. Wait before retrying or{" "}
+                  <a href="#workspace-support">contact support about fair use</a>.
+                </p>
+              </details>
+            </div>
+            <h4>Protection and recovery</h4>
+            <dl>
               {state.payload.evidenceIntegrity &&
                 (state.payload.evidenceIntegrity.verificationPendingCount > 0 ||
                   state.payload.evidenceIntegrity.missingCount > 0 ||
@@ -383,6 +432,10 @@ export function HostedSettings() {
                           integrity verification and are quarantined.
                         </p>
                       )}
+                      {(state.payload.evidenceIntegrity.missingCount > 0 ||
+                        state.payload.evidenceIntegrity.quarantinedCount > 0) && (
+                        <p>Keep your original files and contact support before replacing them.</p>
+                      )}
                     </dd>
                   </>
                 )}
@@ -401,11 +454,11 @@ export function HostedSettings() {
                       : ""}
                   </p>
                 ) : (
-                  <p>Unavailable — backup protection is not yet active.</p>
+                  <p>Protection unavailable. Refresh to check again.</p>
                 )}
               </dd>
 
-              <dt>Support contact</dt>
+              <dt id="workspace-support">Support contact</dt>
               <dd>{state.payload.support_contact ?? "Contact your workspace administrator."}</dd>
 
               {state.payload.maintenance.state === "ready" &&
@@ -440,9 +493,10 @@ export function HostedSettings() {
             </dl>
             {state.payload.subscription?.plan === "pilot" && (
               <p className="ui-muted" data-testid="pilot0-disclosure">
-                Free invitation-only pilot · Best-effort support · 24-hour nightly backup objective
-                with platform-managed encryption keys (not zero-knowledge) · Shared announced
-                maintenance window · No contractual SLA.
+                No automatic charges. The pilot will continue for at least 30 days and one full rent
+                cycle after notice. Free invitation-only pilot · Best-effort support · 24-hour
+                nightly backup objective with platform-managed encryption keys (not zero-knowledge)
+                · Shared announced maintenance window · No contractual SLA.
               </p>
             )}
             <button type="button" disabled={refreshing} onClick={() => void refresh()}>

@@ -102,6 +102,7 @@ class PortfolioConflictError(RuntimeError):
 
 
 class PortfolioTransaction(Protocol):
+    def unit_breakdown(self, offset: int) -> dict[str, object]: ...
     def status_summary(
         self, as_of: datetime, property_id: str | None = None
     ) -> dict[str, int | str | None]: ...

@@ -53449,6 +53449,97 @@
         "title": "UnavailableSummary",
         "type": "object"
       },
+      "UnitBreakdown": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "integer"
+          },
+          "excluded": {
+            "title": "Excluded",
+            "type": "integer"
+          },
+          "nextOffset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextoffset"
+          },
+          "properties": {
+            "items": {
+              "$ref": "#/components/schemas/UnitProperty"
+            },
+            "title": "Properties",
+            "type": "array"
+          }
+        },
+        "required": [
+          "active",
+          "excluded",
+          "properties",
+          "nextOffset"
+        ],
+        "title": "UnitBreakdown",
+        "type": "object"
+      },
+      "UnitProperty": {
+        "additionalProperties": false,
+        "properties": {
+          "archived": {
+            "title": "Archived",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "spaces": {
+            "items": {
+              "$ref": "#/components/schemas/UnitSpace"
+            },
+            "title": "Spaces",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "archived",
+          "spaces"
+        ],
+        "title": "UnitProperty",
+        "type": "object"
+      },
+      "UnitSpace": {
+        "additionalProperties": false,
+        "properties": {
+          "archived": {
+            "title": "Archived",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "archived"
+        ],
+        "title": "UnitSpace",
+        "type": "object"
+      },
       "UnlinkConcernConversationRequest": {
         "additionalProperties": false,
         "properties": {
@@ -81524,6 +81615,61 @@
           }
         },
         "summary": "Get Portfolio Status Summary",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/api/portfolio/unit-breakdown": {
+      "get": {
+        "operationId": "getUnitBreakdown",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 2147483647,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnitBreakdown"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Unit Breakdown",
         "tags": [
           "portfolio"
         ]

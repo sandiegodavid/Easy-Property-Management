@@ -339,6 +339,45 @@ def active_unit_count(connection) -> int:
     ).scalar_one()
 
 
+def unit_breakdown(connection, offset):
+    """Read workspace totals and a page of complete properties on one snapshot."""
+    p, s = PropertyModel, SpaceModel
+    active = active_unit_count(connection)
+    total = connection.execute(select(func.count()).select_from(s)).scalar_one()
+    page_size = 25
+    rows = connection.execute(
+        select(p.id, p.display_name, p.status)
+        .order_by(p.display_name, p.id)
+        .offset(offset)
+        .limit(page_size + 1)
+    ).all()
+    spaces = defaultdict(list)
+    items = [
+        dict(
+            id=row.id,
+            name=row.display_name,
+            archived=row.status == "archived",
+            spaces=spaces[row.id],
+        )
+        for row in rows[:page_size]
+    ]
+    if items:
+        for row in connection.execute(
+            select(s.property_id, s.display_name, s.status)
+            .where(s.property_id.in_(list(spaces)))
+            .order_by(s.display_name, s.id)
+        ):
+            spaces[row.property_id].append(
+                dict(name=row.display_name, archived=row.status == "archived")
+            )
+    return dict(
+        active=active,
+        excluded=total - active,
+        properties=items,
+        nextOffset=offset + page_size if len(rows) > page_size else None,
+    )
+
+
 def portfolio_status_counts(connection, as_of, property_id=None):
     """Aggregate active inventory in one snapshot without hydrating source rows."""
     captured = as_of.astimezone(UTC).isoformat()
