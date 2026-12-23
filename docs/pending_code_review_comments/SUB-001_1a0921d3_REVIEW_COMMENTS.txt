@@ -1,38 +1,26 @@
-SUB-001 slice 1 | 1a0921d3 | Re-review of a4413548 | 2026-12-22
+SUB-001 slice 1 | 1a0921d3 | Re-review of 8cd872a0 | 2026-12-22
 
 Spec
 
-3. regressed | P1 | Local Docker Admin bootstrap
-application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:199-208
-application/deploy/hosted-mvp/local-test/admin_server.py:215-218,300-334
-The new missing-assignment check correctly rejects orphaned operators, but the local Admin seed creates an active operator with an applied deployment and no workspace_subscriptions row. Reopening the store raises HostedSchemaError. Seed the matching Pilot v1 subscription in the same transaction as the operator. Keep the validator strict and verify a second startup on the same volume.
-Reproduced in application/apps/server/app/modules/host_agent/tests/test_assignment_workspace.py:68-82,162-174 (fixture pin and capacity refresh).
+1a. still open | P2 | Fresh local Docker stores disagree on the confirmed Pilot start time
+application/deploy/hosted-mvp/local-test/admin_server.py:224,336-344
+application/deploy/hosted-mvp/local-test/operator_server.py:178,195-208
+application/apps/server/app/workspace_audit.py:280-301
+application/apps/server/app/modules/hosted_admin/tests/test_sub_001_slice1.py:732-776
+Operator initialization now succeeds. Admin and Operator independently call now_ms() to seed the same assignment. Admin marks it confirmed, so the audit requires effective_starts_at to equal subscription_effective_at exactly. On fresh temporary stores the values differed by 209 ms and _check_admin_assignment_rows returned confirmed_subscription_mismatch. Restarting preserves both timestamps.
 
-1a. still open | P1 | Local Docker Operator bootstrap
-application/deploy/hosted-mvp/local-test/operator_server.py:164-191,414
-application/database/hosted-access-migrations/versions/access_0001_initial.py:58-65
-The corrected claim query cannot run on a fresh local Operator because the access_meta INSERT omits required plan_code, policy_version, storage_mode, subscription_lifecycle and subscription_effective_at. Seed the complete Pilot snapshot, including explicit null max_units and expiry, using the same assignment as Admin. Test fresh startup and local claim together.
-
-2a. still open | P2 | GCP recovery sizing
-application/deploy/hosted-mvp/gcp/h05_sizing_actor.py:280-283,306-316
-application/database/hosted-access-migrations/versions/access_0001_initial.py:58-65,77-81
-The H05 sizing actor initializes the current Access schema but inserts the old column set and a 50,000,000-byte entitlement. Required fields are missing and unmetered storage requires NULL usable_bytes. Supply the full Pilot snapshot and keep the workload size separate from policy. Exercise _setup_recovery_service on a fresh store.
-
-Standards
-
-5. regressed | P2 | Assignment fixture
-application/apps/server/app/modules/host_agent/application/assignment_contracts.py:32-38
-application/apps/server/app/modules/host_agent/tests/test_assignment_workspace.py:19-33
-The required fields are correct. The shared assignment(sample) helper still omits all seven subscription fields, so eight tests fail with ValidationError before reaching workspace behavior. Supply explicit Pilot v1 terms in the helper and rerun the module without restoring contract defaults.
+Use one shared deterministic effective timestamp for the local fixture in Admin desired/effective terms and Operator access_meta. Keep actual creation and confirmation times separate. Extend the bootstrap test to run the cross-store assignment check with deliberately different startup times and after reopening both stores. The existing policy ID and claim predicate assertions miss the mismatch.
 
 Resolved on 2026-12-22
 
+3. resolved | Local Admin seeds a subscription in the operator transaction. Both persistent-volume tests pass with strict validation.
+2a. resolved | H05 recovery sizing now initializes a valid unlimited Pilot snapshot and passes the fresh-store test.
+5. resolved | The assignment helper supplies all seven required terms. All eight previously blocked tests pass.
 1. resolved | Hosted and local claim predicates now use storage_mode. The previously failing hosted activation test passed. See 1a for the separate local startup issue.
 2. resolved | free_sizing_actor.py builds and initializes a full Pilot snapshot. See 2a for the separate H05 actor.
 4. resolved | Legacy Free transition helper, aliases and transition tests removed.
 6. resolved | Usage reads and settlement share the policy reader and snapshot mapping.
 
-Validation | 2026-12-22
-26 passed across test_assignment_host.py, test_sub_001_slice1.py, test_h04_schema_bootstrap.py and test_h04_source_usage_settings.py.
-10 failed in test_assignment_workspace.py (2 under #3 and 8 under #5).
-1a and 2a are static findings against the current DDL. No live Docker or GCP deployment was run.
+Validation | 2026-12-22 | 8cd872a0
+19 passed across test_assignment_workspace.py and test_sub_001_slice1.py, including all 10 prior failures.
+Separate fresh-store cross-check failed as described in 1a. No live Docker or GCP deployment was run.
