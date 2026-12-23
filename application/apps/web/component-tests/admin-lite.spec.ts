@@ -775,6 +775,60 @@ test.describe("Admin snapshot consistency", () => {
     await expect(page.getByRole("alert")).toBeVisible();
   });
 
+  test("leaving a pending refresh isolates the next operator's busy state", async ({ page }) => {
+    const other = { ...current, operator_id: WORKSPACE_ID, display_name: "Maple" };
+    await page.route("**/api/admin/operators?*", (route) =>
+      route.fulfill({
+        json: {
+          directory: { state: "ready", data: { items: [current, other], matching_total: 2 } },
+        },
+      }),
+    );
+    const releases = new Map<string, () => void>();
+    for (const operator of [current, other]) {
+      const url = "**/api/admin/operators/" + operator.operator_id;
+      await page.route(url, (route) =>
+        route.fulfill({
+          json: {
+            operator,
+            actions: operator.actions,
+            readiness: { state: "unavailable", data: null },
+          },
+        }),
+      );
+      await page.route(url + "/refresh", async (route) => {
+        await new Promise<void>((resolve) => {
+          releases.set(operator.operator_id, resolve);
+        });
+        await route.fulfill({ json: { state: "succeeded" } });
+      });
+    }
+    await page.goto("/admin/index.html");
+    const button = page.getByRole("button", { name: "Refresh source" });
+    for (const operator of [current, other]) {
+      await page
+        .getByRole("row")
+        .filter({ hasText: operator.display_name })
+        .getByRole("button", { name: "Inspect" })
+        .click();
+      await expect(button).toBeEnabled();
+      await button.click();
+      await expect.poll(() => releases.has(operator.operator_id)).toBe(true);
+      if (operator === current)
+        await page.getByRole("button", { name: /Back to operators/ }).click();
+    }
+    const done = page.waitForResponse((response) =>
+      response.url().endsWith(OPERATOR_ID + "/refresh"),
+    );
+    releases.get(OPERATOR_ID)?.();
+    await done;
+    await expect(button).toBeDisabled();
+    await expect(page.getByText("Source observation refreshed.")).toHaveCount(0);
+    releases.get(WORKSPACE_ID)?.();
+    await expect(button).toBeEnabled();
+    await expect(page.getByText("Source observation refreshed.")).toBeVisible();
+  });
+
   test("missing observations preserve confirmed limits only", async ({ page }) => {
     const items = ["starter", "pilot", null].map((plan, i) => ({
       ...READY_OPERATOR,

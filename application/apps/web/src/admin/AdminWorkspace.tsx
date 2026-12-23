@@ -94,12 +94,13 @@ function useAdminSnapshot<T>(
 ) {
   const key = useMemo(() => ({ path }), [path]);
   const [snapshot, setSnapshot] = useState<Snapshot<T>>();
-  const sequence = useRef(0);
+  const sequence = useRef<symbol | null>(null);
   const timer = useRef<number | undefined>(undefined);
   const refresh = useCallback(
     async function read() {
       if (!path) return;
-      const request = ++sequence.current;
+      const request = Symbol();
+      sequence.current = request;
       window.clearTimeout(timer.current);
       const started = Date.now();
       setSnapshot((previous) => ({
@@ -144,7 +145,7 @@ function useAdminSnapshot<T>(
     window.addEventListener("pageshow", resume);
     return () => {
       active = false;
-      ++sequence.current;
+      sequence.current = null;
       window.clearTimeout(timer.current);
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("pageshow", resume);
@@ -204,6 +205,7 @@ export function AdminWorkspace({
   const currentView = useRef(view);
   function setView(next: ViewState) {
     currentView.current = next;
+    setDetailBusy(false);
     changeView(next);
     resetInspection();
   }

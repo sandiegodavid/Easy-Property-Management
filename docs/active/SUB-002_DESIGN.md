@@ -72,3 +72,5 @@ Slice 3 owns the visible Settings and Admin surfaces. No hosted deployment, live
 | Build and checks | OpenAPI and TypeScript regenerated, contracts checked, Vite built and wheel verified. Ruff, module complexity, frontend lint, format and type checks passed. |
 
 No business writes, workspace schema or stored-data validation rules changed. The workspace audit registry is unchanged. No hosted deployment or live data comparison was performed. SUB-003 owns enforcement and form previews. Upgrade controls remain hidden pending SUB-005.
+
+[Slice 3 review follow-up](../pending_code_review_comments/SUB-002_8b070d1e_REVIEW_RESPONSE.txt) resolved findings 1–4 and regression 2a. Admin refreshes coverage at expiry and on resume. Inventory changes restart the breakdown with a notice. All 113 focused backend tests and 14 Playwright tests passed.
