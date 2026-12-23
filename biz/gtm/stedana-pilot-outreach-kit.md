@@ -1,6 +1,6 @@
 # Stedana Pilot Cohort — Outreach Kit
 
-Prepared 2026-12-09 after David approved starting the pilot cohort; updated 2026-12-10 to focus on business development and go-to-market. Status: ready to use. No outreach has been sent yet; the first batch still needs David's go-ahead.
+Prepared 2026-12-09 after David approved starting the pilot cohort; updated 2026-12-10 to focus on business development and go-to-market; refreshed 2026-12-23 with a January 2027 outreach calendar and current pilot terms. Status: preparation only. No outreach has been sent. David's explicit go-ahead is still required before any message is sent, and sending in January would revive the pilot ahead of the previously agreed showcase-first decision point unless David explicitly changes that sequence.
 
 ## Who we are recruiting
 
@@ -14,15 +14,43 @@ Prepared 2026-12-09 after David approved starting the pilot cohort; updated 2026
 
 Disqualify: fewer than 10 units, a single owner only, 200 or more units, a first question about listings, banking, or screening, or a large commercial portfolio needing CAM reconciliation or percentage-rent accounting. Those are not Stedana's wedge today. Small commercial inside a mixed residential book is a fit, not a disqualifier.
 
-## The offer (use these terms exactly)
+## The offer (refreshed 2026-12-23; confirm before sending)
 
-- Free for one full rent cycle
+- Free for one full rent cycle, targeted to start with the February 2027 rent cycle for January recruits
 - Free migration from Excel, Buildium, or AppFolio exports, done for them
 - Their first owner statement hand-produced in Stedana
-- Founding price locked for 24 months if they convert: Manager tier USD 79 per month up to 50 units, with 50 percent off year 1 in exchange for a testimonial and monthly feedback
+- No storage-tier pricing: eventual paid pricing is based mainly on number of units. Exact unit-tier amounts are not yet decided, so do not quote a monthly price in outreach until David approves the amounts
+- Founding terms to confirm before sending: whether pilot graduates receive a founding unit-tier price locked for 24 months, a first-year discount, or both, in exchange for a testimonial and monthly feedback
+- Optional future surcharges, such as AI operations, SMS communications, or agent/API access, are not decided and should not be promised or priced in pilot outreach
+- California tax gate: beginning January 1, 2027, California sales and use tax generally applies to digital products, and CDTFA expressly includes prewritten SaaS providers. Before charging a California customer, confirm the invoicing entity, CDTFA seller registration, tax calculation and collection at the customer's applicable combined rate, filing and remittance workflow, customer-address records, and whether quoted prices are plus applicable tax. A genuinely free pilot likely avoids tax on a zero subscription price, but paid conversion must not start until this gate is cleared
 - Export anytime, no lock-in, encrypted backup
 
+Retired terms: the earlier Manager tier at USD 79 per month up to 50 units with 50 percent off year 1 is no longer the current offer and must not be quoted.
+
 Be honest about the gap: Stedana does not have online payments yet. The pilot is about owner reporting and audit-ready records. A manager who cannot live without integrated payments today is not a pilot fit, and saying so early builds the trust the brand sells.
+
+## January 2027 outreach calendar
+
+Timing principle: do not burn cold prospects during the holiday break or December close. Use late December for preparation and warm introductions, then send the first cold batch after managers are back and past the heaviest month-end work. Hypothesis, 75 percent confidence: January 11-13 cold outreach will outperform December 28 to January 5 outreach because recipients are more likely to be back and past December close.
+
+- Wednesday, December 23, 2026 to Friday, January 1, 2027: preparation only. Qualify starter firms, refresh offer terms, prepare tracker fields, and identify warm introduction paths. Do not send cold pilot invitations.
+- Monday, January 4 to Tuesday, January 5, 2027: hold cold outreach. Managers are likely closing December, collecting January rent, preparing owner statements, and handling year-end records.
+- Wednesday, January 6 to Friday, January 8, 2027: warm introductions and association contacts only. Keep the ask small: a 20-minute call the following week, not immediate pilot enrollment.
+- Monday, January 11 to Wednesday, January 13, 2027: first cold-outreach window, only if David explicitly approves reviving the pilot and approves the first batch and final offer terms. Send in small batches so replies can be handled personally.
+- Thursday, January 14, 2027: reply handling and call booking. Log every reply, decline reason, unit count, owner count, current software, and payments-gap response in the tracker.
+- Friday, January 15, 2027: hosting keep, migrate, or shut-down decision. Outreach sent is not enough by itself to justify keeping hosting; look for booked calls, qualified prospects, or a scheduled demo.
+- Monday, January 18 to Wednesday, January 20, 2027: follow up non-responders once, run qualification calls, and execute the hosting decision by January 20.
+- Friday, January 22, 2027: GCP credit or trial end date on record. Do not let expiry make the hosting decision by default.
+- Monday, January 25 to Friday, January 29, 2027: migration preparation for qualified pilots, data-export collection, and first owner-statement setup.
+- Monday, February 1, 2027: target start for the first full pilot rent cycle for January recruits.
+
+Decision gates before any send:
+
+1. David explicitly decides whether January outreach revives the pilot ahead of the showcase-first sequence.
+2. David approves final founding terms and whether any unit-tier price can be quoted.
+3. David approves the first batch, channel, and exact message.
+4. The tracker is ready to log contact date, channel, reply date, call date, qualification, pilot status, decline reason verbatim, and next step.
+5. Before any paid conversion or other charge to a California customer, the California tax gate above is cleared for the entity that will invoice Stedana customers. This gate does not block free-pilot outreach by itself, but outreach must not promise tax-inclusive paid pricing until David decides the tax presentation.
 
 ## Verified channels (checked 2026-12-09)
 
@@ -85,11 +113,11 @@ Subject: A pilot for owner reports your owners stop questioning
 
 Hi [Name] — I am building Stedana, property management software for small portfolios and their owners. Its strength is records an owner can verify: rent allocations, expenses, inspections, and deposit settlements with the evidence attached.
 
-I am seating 10 San Diego-area managers for a free pilot: one full rent cycle, free migration from your current system, and your first owner statement produced in Stedana, by hand, with you. Founding pricing is locked for 24 months if you stay.
+I am seating a small group of San Diego-area managers for a free pilot starting with the February rent cycle: one full rent cycle, free migration from your current system, and your first owner statement produced in Stedana, by hand, with you. Paid pricing after the pilot will be based mainly on number of units, not storage.
 
 One honest note: Stedana does not have online payments yet. This pilot is for managers whose pain is owner reporting and documentation, not payments.
 
-Worth a 20-minute call this week to see if your portfolio fits?
+Worth a 20-minute call next week to see if your portfolio fits?
 
 De Cai, DC Technology Consulting
 
@@ -126,15 +154,19 @@ Never argue this point. A clean no here is a future customer kept.
 
 ## Sequence
 
-1. David approves the first outreach batch (association pitch, direct manager messages, or both).
-2. Qualify the 15 starter firms (units, owners, current software) — desk research only.
-3. Send the approved batch. Log everything in stedana-pilot-tracker.csv.
-4. Book 20-minute calls and seat qualified pilots.
-5. Report weekly: contacted, replied, called, qualified, seated, and every decline reason in the manager's own words.
+1. David decides whether January outreach revives the pilot ahead of the showcase-first sequence.
+2. David approves final founding terms and whether any unit-tier price can be quoted.
+3. Qualify the starter firms (units, owners, current software) — desk research only.
+4. David approves the first outreach batch (association pitch, direct manager messages, or both) and the exact message.
+5. Send only the approved batch, in the January 11-13 window unless David chooses otherwise. Log everything in stedana-pilot-tracker.csv.
+6. Book 20-minute calls and seat qualified pilots for a February rent-cycle start.
+7. Before paid conversion, clear the California tax gate: invoicing entity, CDTFA seller registration, tax calculation and collection, filing and remittance, customer-address records, and plus-tax versus tax-inclusive pricing language.
+8. Report weekly: contacted, replied, called, qualified, seated, and every decline reason in the manager's own words.
 
 ## Sources
 
 - NARPM chapter directory, San Diego chapter C024, checked 2026-12-09 via narpm.org.
 - SCRHA membership and FAQ pages, checked 2026-12-09 via socalrha.org (member counts, service area, and membership pricing as published there).
 - Association contacts from the 2026-12-09 San Diego REIA search (SDCIA, NSDREI, SDIC).
-- Offer terms and pricing from the Stedana marketing, product, and pricing plan dated 2026-12-09.
+- Offer terms refreshed 2026-12-23: unit-count pricing direction from David's 2026-12-21 update; exact unit-tier amounts and founding terms remain undecided. Earlier USD 79 Manager-tier terms are retired and must not be quoted.
+- California SaaS tax gate added 2026-12-23 at David's direction. CDTFA Tax Guide for Retailers and Purchasers of Digital Products: https://cdtfa.ca.gov/industry/retailers-and-purchasers-of-digital-products/
