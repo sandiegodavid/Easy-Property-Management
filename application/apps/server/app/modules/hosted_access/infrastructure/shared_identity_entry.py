@@ -175,7 +175,11 @@ class CurrentRegistry:
     def by_origin(self, identifier):
         return self._current(self.load().by_origin(identifier))
 
-    def _current(self, binding):
+    def policy_binding(self, identifier):
+        # Private control reads must still work when browser access is disabled.
+        return self._current(self.load().by_operator(identifier), policy_control=True)
+
+    def _current(self, binding, *, policy_control=False):
         with self.engine.connect() as db:
             row = (
                 db.execute(
@@ -192,7 +196,7 @@ class CurrentRegistry:
         if row is None:
             return binding
         if (
-            row.desired_access != "enabled"
+            (not policy_control and row.desired_access != "enabled")
             or row.workspace_id != binding.scope.workspace_id
             or row.access_epoch != binding.access_epoch
             or row.origin != binding.target_origin

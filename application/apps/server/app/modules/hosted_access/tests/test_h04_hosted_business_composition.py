@@ -188,6 +188,9 @@ def hosted_app(tmp_path):
                 "usable": UNMETERED_USABLE_BYTES,
             },
         )
+        from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
+
+        record_initial_binding(conn)
         conn.execute(
             text(
                 "UPDATE main.access_meta SET subject = :sub, effective_access = 'enabled', "

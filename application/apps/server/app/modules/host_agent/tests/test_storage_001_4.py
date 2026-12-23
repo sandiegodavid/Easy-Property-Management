@@ -948,6 +948,9 @@ def test_policy_null_limit_across_both_modes_and_above_50mb_workspace(tmp_path):
                 "p": str(uuid4()),
             },
         )
+        from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
+
+        record_initial_binding(conn)
         conn.execute(
             text(
                 "INSERT INTO usage_state "

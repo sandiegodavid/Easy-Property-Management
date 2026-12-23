@@ -744,7 +744,7 @@ def test_worker_restart_recovers_commit(queued_policy):
     calls = []
 
     class Relay:
-        def inspect_source(self, *args):
+        def inspect_policy(self, scope):
             return inspect_assignment(env)
 
         def execute_control(self, command, proof):
@@ -890,7 +890,7 @@ def inspect_assignment(env):
             applied_policy=read_policy_snapshot(db),
             policy_receipt=db.scalar(
                 text(
-                    "SELECT operation_id FROM access_receipts ORDER BY source_revision DESC LIMIT 1"
+                    "SELECT operation_id FROM access_receipts WHERE kind IN ('initialize_binding','apply_policy') ORDER BY source_revision DESC LIMIT 1"
                 )
             ),
         )
@@ -919,7 +919,7 @@ def test_restored_admin_requires_matching_source_proof(queued_policy, tmp_path, 
     restored = create_sqlite_engine(restored_path)
     try:
         source = Mock()
-        source.inspect_source.return_value = inspect_assignment(env)
+        source.inspect_policy.return_value = inspect_assignment(env)
         actor = d._service_actor(d._load_dispatch(op))
         source.original_control.side_effect = lambda command: t.original_receipt(
             actor, command.reference()
@@ -978,3 +978,118 @@ def test_missing_subscription_field_blocks_reopen(queued_policy):
         initialize_store(
             HostedStore.HOSTED_ACCESS, Path(engine.url.database), application_directory=APPLICATION
         )
+
+
+@pytest.mark.parametrize("rebind", [False, True])
+def test_policy_ack_after_epoch_change(queued_policy, rebind):
+    from app.modules.hosted_admin.infrastructure.policy_worker import PolicyWorker
+    from app.modules.hosted_access.application.source_contracts import Disable, Rebind
+    from app.modules.hosted_access.tests.test_handoff import command_for
+
+    env, d, t, queue = queued_policy
+    lifecycle = env["lifecycle"]
+    lifecycle.binding = lambda: env["binding"]
+    op = queue()
+    actor = d._service_actor(d._load_dispatch(op))
+    writes = []
+
+    class Relay:
+        def inspect_policy(self, scope):
+            assert scope == env["binding"].scope
+            return inspect_assignment(env)
+
+        def execute_control(self, command, proof):
+            writes.append(command.operation_id)
+            result = t.apply_policy(actor, command)
+            if command.operation_id == op:
+                raise TransportResponseLostError()
+            return result
+
+        def original_control(self, command):
+            return t.original_receipt(actor, command.reference())
+
+    worker = PolicyWorker(env["admin_engine"], Relay(), lambda: NOW + 3000)
+    worker.run_once()
+    assert d._load_dispatch(op).state == "unknown"
+    env["binding"] = env["binding"].model_copy(update={"access_epoch": 2, "assignment_revision": 2})
+    lifecycle.execute(actor, command_for(lifecycle, Disable(reason="operator-request")))
+    if rebind:
+        env["binding"] = env["binding"].model_copy(
+            update={
+                "access_epoch": 3,
+                "assignment_revision": 3,
+                "binding_id": str(uuid4()),
+                "resource_generation": 2,
+                "subject": "new-user",
+            }
+        )
+        from unittest.mock import Mock
+        from app.modules.hosted_access.infrastructure.source_lifecycle import LifecycleProof
+
+        lifecycle.proof_owner = Mock()
+        lifecycle.proof_owner.verify.side_effect = lambda command, binding: LifecycleProof(
+            binding, command.request_hash, NOW + 1000, EMAIL_KEY
+        )
+        lifecycle.execute(
+            actor,
+            command_for(
+                lifecycle,
+                Rebind(
+                    assignment_id=ASSIGNMENT_ID,
+                    assignment_revision=3,
+                    verified_identity_hash="a" * 64,
+                    expected_session_generation=2,
+                ),
+            ),
+        )
+    current = env["binding"]
+    with immediate_transaction(env["admin_engine"]) as db:
+        db.execute(
+            text("UPDATE operators SET access_epoch=:epoch,desired_access='disabled'"),
+            dict(epoch=current.access_epoch),
+        )
+    worker.run_once()
+    assert d._load_dispatch(op).state == "succeeded"
+    assert writes == [op]
+    correction = queue(
+        expected_assignment_revision=2,
+        expected_source_revision=current.access_epoch + 1,
+        binding_id=current.binding_id,
+        resource_generation=current.resource_generation,
+        effective_at=NOW + 3000,
+    )
+    worker.run_once()
+    assert d._load_dispatch(correction).state == "succeeded"
+    assert writes == [op, correction]
+    with env["access_engine"].connect() as db:
+        assert db.execute(
+            text(
+                "SELECT access_epoch,binding_id,effective_access,session_generation,policy_revision FROM access_meta"
+            )
+        ).one() == (current.access_epoch, current.binding_id, "disabled", current.access_epoch, 3)
+
+
+def test_missing_initial_receipt_fails_restore_and_audit(queued_policy, tmp_path):
+    from app.platform.hosted_schema import validate_schema, HostedSchemaError
+    from app.workspace_audit import _check_admin_assignment_rows
+
+    env, _, _, _ = queued_policy
+    empty = tmp_path.resolve() / "partial"
+    empty.mkdir(mode=0o700)
+    path = empty / "access.sqlite"
+    initialize_store(HostedStore.HOSTED_ACCESS, path, application_directory=APPLICATION)
+    engine = create_sqlite_engine(path)
+    try:
+        with env["access_engine"].connect() as db:
+            meta = dict(db.execute(text("SELECT * FROM access_meta")).mappings().one())
+        with immediate_transaction(engine) as db:
+            db.execute(
+                text("INSERT INTO access_meta VALUES (" + ",".join(":" + k for k in meta) + ")"),
+                meta,
+            )
+        with engine.begin() as db, pytest.raises(HostedSchemaError):
+            validate_schema(db, HostedStore.HOSTED_ACCESS, application_directory=APPLICATION)
+        with env["admin_engine"].connect() as db:
+            assert _check_admin_assignment_rows(db, meta).reason == "policy_receipt_mismatch"
+    finally:
+        engine.dispose()

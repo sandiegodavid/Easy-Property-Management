@@ -4,16 +4,18 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 
 from app.modules.hosted_access.application.source_contracts import (
     AdmittedWorkspacePolicy,
+    SourceResult,
+    initialization_id,
     PlanCode,
     Positive,
     StorageMode,
     SubscriptionLifecycle,
 )
-from app.platform.hosted_contracts.semantic import SemanticRequest
+from app.platform.hosted_contracts.semantic import SemanticRequest, semantic_hash
 from app.platform.hosted_contracts.values import (
     CanonicalId,
     EpochMillis,
@@ -115,11 +117,52 @@ def bind_disabled_access(
     """Exact read-only retry, no enabled/claimed overwrite or inferred usage/session seed.
 
     Caller owns the current protected transaction; failure rolls back with caller.
-    Bind only the metadata singleton. Missing policy usage remains unknown.
+    Record initialization in the same transaction. Missing usage remains unknown.
     """
-    return bind_metadata(
+    inserted = bind_metadata(
         connection,
         binding.metadata(),
         store=HostedStore.HOSTED_ACCESS,
         application_directory=application_directory,
+    )
+    if inserted:
+        record_initial_binding(connection)
+    return inserted
+
+
+def record_initial_binding(connection: Connection):
+    """For direct bootstrap only, inside the fresh disabled binding transaction."""
+    from app.modules.hosted_access.infrastructure.schema_validation import read_policy_snapshot
+
+    row = (
+        connection.execute(
+            text(
+                "SELECT * FROM main.access_meta WHERE id=1 AND revision=1 AND effective_access='disabled'"
+            )
+        )
+        .mappings()
+        .one()
+    )
+    metadata = DisabledAccessMetadata.model_validate({k: v for k, v in row.items() if k != "id"})
+    if metadata.policy_revision != 1:
+        raise ValueError("Initial policy revision must be one.")
+    operation = initialization_id(metadata.operator_id)
+    result = SourceResult(
+        access_epoch=metadata.access_epoch,
+        effective_enabled=False,
+        receipt_ref="source-receipt:" + operation,
+        applied_policy=read_policy_snapshot(connection),
+    )
+    connection.execute(
+        text("""INSERT INTO main.access_receipts
+        (operation_id,idempotency_key,request_hash,kind,access_epoch,source_revision,result_json,recorded_at)
+        VALUES (:id,:key,:digest,'initialize_binding',:epoch,1,:result,:now)"""),
+        dict(
+            id=operation,
+            key="binding:" + metadata.operator_id,
+            digest=semantic_hash(metadata),
+            epoch=metadata.access_epoch,
+            result=result.model_dump_json(),
+            now=metadata.not_before,
+        ),
     )

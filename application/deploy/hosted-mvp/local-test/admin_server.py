@@ -55,6 +55,7 @@ from app.modules.hosted_admin.infrastructure.capacity_store import (
     record_capacity_snapshot,
     register_capacity_profile,
 )
+from app.modules.hosted_access.application.source_contracts import initialization_id
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
     bootstrap_pilot_v1_policy,
 )
@@ -226,12 +227,13 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
                     WHERE operator_id=:op AND workspace_id=:ws AND dispatch_status='confirmed'
                     AND effective_policy_id=:policy AND effective_policy_revision=1
                     AND effective_starts_at=:starts AND effective_lifecycle='active'
-                    AND effective_expires_at IS NULL AND effective_receipt_ref='local-seed:1'"""),
+                    AND effective_expires_at IS NULL AND effective_receipt_ref=:receipt"""),
                     dict(
                         op=OPERATOR_ID,
                         ws=WORKSPACE_ID,
                         policy=policy.policy_id,
                         starts=LOCAL_PILOT_EFFECTIVE_AT,
+                        receipt="source-receipt:" + initialization_id(OPERATOR_ID),
                     ),
                 ):
                     raise ValueError(
@@ -360,7 +362,7 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
                     ":op_id, :ws_id, :policy_id, 'active', "
                     ":effective_at, NULL, 1, 'pilot_grant', NULL, 'confirmed', :policy_id, "
                     "'pilot', 1, NULL, 'unmetered_fair_use', 'active', :effective_at, "
-                    "NULL, 1, 'local-seed:1', :now, :now, :now, 1"
+                    "NULL, 1, :receipt, :now, :now, :now, 1"
                     ")"
                 ),
                 {
@@ -368,6 +370,7 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
                     "ws_id": WORKSPACE_ID,
                     "policy_id": policy.policy_id,
                     "effective_at": LOCAL_PILOT_EFFECTIVE_AT,
+                    "receipt": "source-receipt:" + initialization_id(OPERATOR_ID),
                     "now": now,
                 },
             )

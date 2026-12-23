@@ -36,6 +36,8 @@ Test startup with missing fields, stale or mismatched assignments, interruption 
 
 ### Slice 3 checkpoint (2026-12-22)
 
+[Review follow-up](../pending_code_review_comments/SUB-001_45d1edc8_REVIEW_RESPONSE.txt) closed both findings. After disable or rebind, private inspection can reconcile a lost acknowledgment against the current workspace without reopening access or repeating the write. Provisioned stores must retain the original initialization receipt even after later policy changes. Local Docker creates matching evidence at bootstrap. All 138 focused tests passed, including metadata-only restore rejection and Unix relay checks.
+
 Manual provisioning and local Docker startup now initialize the business workspace with the assigned UUID. The previous manual path generated an unrelated ID, which the restored snapshot audit caught. Local fixture startup rechecks the pinned Pilot assignment on retained volumes. The Free transition helper was already absent. The remaining internal quota aliases and Free v1 bootstrap test names were removed. The public Settings contract remains unchanged until SUB-002.
 
 Protected source inspection returns the applied terms and latest policy operation ID. The worker checks the binding, generation, epoch and previously confirmed receipt and terms before delivery. When an older Admin snapshot already contains the exact pending operation committed at the source, the worker reconciles its original receipt. A different source assignment leaves the change checking without issuing a write. Restore the matching Admin evidence and reconcile before resuming delivery.

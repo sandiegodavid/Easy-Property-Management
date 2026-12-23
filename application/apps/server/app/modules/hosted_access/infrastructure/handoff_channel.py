@@ -88,7 +88,7 @@ class DestinationDispatch:
             or self.runtime.workspace_id != request.binding.scope.workspace_id
         ):
             raise ProviderUnavailable()
-        return self.inspector(request.binding)
+        return self.inspector(request)
 
     def _inspect_integrity(self, request):
         if (
@@ -237,6 +237,14 @@ class SourceBrowserDirectory:
     def current(self, context):
         if self.inspect_start(context.operator_id, context.source_attempt_id) != context:
             raise ProviderDenied()
+
+    def inspect_policy(self, scope):
+        binding = self.registry.policy_binding(scope.operator_id)
+        if binding.scope != scope:
+            raise ProviderDenied()
+        return _private_call(
+            self.path, self.uid, InspectSource(binding=binding, policy_control=True)
+        )
 
     def inspect_source(self, operator_id, workspace_id, access_epoch):
         binding = self.registry.by_operator(operator_id)

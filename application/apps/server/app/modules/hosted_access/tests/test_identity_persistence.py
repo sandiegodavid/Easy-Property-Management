@@ -103,12 +103,14 @@ def test_fresh_resource_reinit_is_readonly_and_disabled_binding_is_explicit(stor
         conn.commit()
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         assert not bind_disabled_access(conn, binding(), application_directory=APPLICATION)
+        assert conn.exec_driver_sql("SELECT kind FROM access_receipts").all() == [
+            ("initialize_binding",)
+        ]
         for table in (
             "access_sessions",
             "source_login_attempts",
             "usage_state",
             "usage_reservations",
-            "access_receipts",
         ):
             assert conn.exec_driver_sql(f"SELECT count(*) FROM {table}").scalar_one() == 0
         with pytest.raises(HostedSchemaError):

@@ -92,6 +92,9 @@ def lifecycle_env(tmp_path):
                 "pol": POLICY_ID,
             },
         )
+        from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
+
+        record_initial_binding(conn)
         conn.execute(
             text("""
             UPDATE access_meta SET subject='sub-operator-1', effective_access='enabled' WHERE id=1
@@ -255,7 +258,7 @@ def test_maintenance_fence_drain_and_verify_restore_binding_flow(lifecycle_env):
         sess = conn.execute(text("SELECT revoked_at FROM access_sessions")).scalar_one()
         assert sess == 2000
         kinds = {row[0] for row in conn.execute(text("SELECT kind FROM access_receipts")).all()}
-        assert kinds == {"maintenance_fence", "drain", "restore_binding"}
+        assert kinds == {"initialize_binding", "maintenance_fence", "drain", "restore_binding"}
 
 
 def test_verify_restore_binding_rejects_wrong_caller_and_non_increasing_epoch(lifecycle_env):

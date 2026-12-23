@@ -24,6 +24,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
 from app.modules.host_agent.infrastructure.backup_proxy import (
     BackupProxyHandler,
     CallerPrincipal,
@@ -327,6 +328,7 @@ def _setup_recovery_service(
                 "pol": str(uuid4()),
             },
         )
+        record_initial_binding(conn)
         conn.execute(
             text(
                 "UPDATE access_meta SET effective_access = 'enabled', "

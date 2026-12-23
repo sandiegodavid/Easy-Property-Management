@@ -275,12 +275,15 @@ def _init_hosted_recovery_env(tmp_path: Path):
                 "id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
                 "claim_assignment_revision, issuer, subject, email_key, effective_access, "
                 "access_epoch, session_generation, not_before, effective_policy_id, usable_bytes, "
-                "policy_revision, maintenance_operation_id, restore_generation, revision"
+                "plan_code,policy_version,max_units,storage_mode,subscription_lifecycle,subscription_effective_at,subscription_expires_at,policy_revision, maintenance_operation_id, restore_generation, revision"
                 ") VALUES (1, :d, :o, :w, :b, 1, NULL, 'iss', NULL, 'iss:a@b.invalid', 'disabled', "
-                "1, 1, 0, :p, NULL, 1, NULL, 1, 1)"
+                "1, 1, 0, :p, NULL, 'pilot',1,NULL,'unmetered_fair_use','active',0,NULL,1, NULL, 1, 1)"
             ),
             {"d": dep_id, "o": op_id, "w": ws_id, "b": str(uuid4()), "p": str(uuid4())},
         )
+        from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
+
+        record_initial_binding(conn)
 
     return {
         "dep_id": dep_id,

@@ -89,6 +89,7 @@ def _identity_commands(connection):
 def _source_receipts(connection, snapshot):
     latest = None
     latest_revision = 0
+    initialized = False
     for row in connection.exec_driver_sql("SELECT * FROM main.access_receipts").mappings():
         fields = _json(row["result_json"])
         if row["kind"] in SESSION_KINDS:
@@ -107,14 +108,28 @@ def _source_receipts(connection, snapshot):
                 applied = result.applied_policy
                 if applied is None or result.receipt_ref != "source-receipt:" + row["operation_id"]:
                     raise ValueError("Missing policy receipt evidence.")
+                if row["kind"] == "initialize_binding":
+                    _require_initial_receipt(row, result, initialized)
+                    initialized = True
                 if row["source_revision"] > latest_revision:
                     latest_revision = row["source_revision"]
                     latest = applied
             if result.access_epoch != row["access_epoch"]:
                 raise ValueError("Control receipt does not retain its original access fence.")
 
-    if latest != snapshot and (latest is not None or (snapshot and snapshot.policy_revision > 1)):
+    if latest != snapshot or (snapshot is not None and not initialized):
         raise ValueError("Retained policy does not match the latest source receipt.")
+
+
+def _require_initial_receipt(row, result, initialized):
+    if (
+        initialized
+        or row["source_revision"] != 1
+        or result.applied_policy.policy_revision != 1
+        or result.effective_enabled
+        or result.revocation is not None
+    ):
+        raise ValueError("Invalid initial policy receipt.")
 
 
 def read_policy_snapshot(connection) -> AppliedPolicySnapshot | None:

@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import text
 import uvicorn
 
+from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
 from app.bootstrap.api import create_app
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
 from app.modules.hosted_access.api.managed_business import ManagedBusinessInputs
@@ -220,6 +221,7 @@ def _ensure_access_database(access_db_path: Path) -> None:
                     "effective_at": LOCAL_PILOT_EFFECTIVE_AT,
                 },
             )
+            record_initial_binding(conn)
             conn.execute(
                 text(
                     "UPDATE main.access_meta "

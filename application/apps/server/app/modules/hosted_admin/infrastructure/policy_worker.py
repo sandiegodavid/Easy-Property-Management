@@ -15,18 +15,23 @@ class RelayPolicyTransport:
     command: SourceCommand
     engine: Engine
 
-    def _inspect(self):
+    def _inspect(self, *, historical=False):
         intent = self.command.intent
-        current = self.source.inspect_source(
-            intent.scope.operator_id, intent.scope.workspace_id, intent.access_epoch
-        )
+        current = self.source.inspect_policy(intent.scope)
         binding = current.binding
         if (
             binding.deployment_id != intent.deployment_id
             or binding.scope != intent.scope
-            or binding.access_epoch != intent.access_epoch
-            or binding.binding_id != intent.payload.binding_id
-            or binding.resource_generation != intent.payload.resource_generation
+            or binding.access_epoch < intent.access_epoch
+            or binding.resource_generation < intent.payload.resource_generation
+            or (
+                binding.access_epoch == intent.access_epoch
+                and (
+                    binding.binding_id != intent.payload.binding_id
+                    or binding.resource_generation != intent.payload.resource_generation
+                )
+            )
+            or (not historical and binding.access_epoch != intent.access_epoch)
         ):
             raise ProviderUnavailable()
         return current
@@ -64,7 +69,7 @@ class RelayPolicyTransport:
         if reference != self.command.reference():
             raise ValueError("Unexpected original reference")
         receipt = self.source.original_control(self.command)
-        current = self._inspect()
+        current = self._inspect(historical=receipt is not None)
         if receipt is None:
             self._require_previous(current)
         elif (

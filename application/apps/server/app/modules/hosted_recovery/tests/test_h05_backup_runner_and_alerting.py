@@ -283,6 +283,9 @@ def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None, workspac
                 "pol": str(uuid4()),
             },
         )
+        from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
+
+        record_initial_binding(conn)
 
     store = LocalDirectoryObjectStore(tmp_path / "r2")
     kms = LocalAesKmsProvider({KMS_KEY: hashlib.sha256(b"kek-h053").digest()})

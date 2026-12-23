@@ -30,8 +30,16 @@ from app.platform.hosted_contracts.values import (
 
 
 class InspectSource(Contract):
+    policy_control: bool = False
     method: Literal["inspect_source"] = "inspect_source"
     binding: IdentityBinding
+
+    def matches(self, live: IdentityBinding) -> bool:
+        # Disable advances Admin's revision while Access retains the claim revision.
+        expected = self.binding
+        if self.policy_control:
+            expected = expected.model_copy(update={"assignment_revision": live.assignment_revision})
+        return expected == live
 
 
 class SourceInspection(Contract):
@@ -220,7 +228,7 @@ HandoffRequest = Annotated[
 
 def check_reply(call, result):
     if isinstance(call, InspectSource):
-        return isinstance(result, SourceInspection) and result.binding == call.binding
+        return isinstance(result, SourceInspection) and call.matches(result.binding)
     if isinstance(call, (InspectIntegrity, RecheckIntegrity)):
         return isinstance(result, IntegrityInspection) and result.binding == call.binding
     if isinstance(call, ExecuteIntegrityRemediation):

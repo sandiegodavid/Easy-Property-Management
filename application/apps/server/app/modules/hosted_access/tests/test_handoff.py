@@ -391,6 +391,9 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
             registry = Mock()
             registry.by_origin.return_value = binding
             registry.by_operator.return_value = binding
+            registry.policy_binding.return_value = binding.model_copy(
+                update={"assignment_revision": binding.assignment_revision + 1}
+            )
             source_lookup = SourceBrowserDirectory(registry, to_source, relay_uid=uid)
             central.source.original.side_effect = source_lookup.original
             source_client = CentralHandoffClient(to_central, uid, lambda: binding)
@@ -455,6 +458,14 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
                     scope.operator_id, scope.workspace_id, binding.access_epoch
                 )
                 assert (observed.usage_bytes, observed.usable_bytes) == (123, 50_000_000)
+                policy = source_lookup.inspect_policy(scope)
+                assert policy.applied_policy == observed.applied_policy
+                assert policy.binding == binding
+                registry.policy_binding.return_value = binding.model_copy(
+                    update={"access_epoch": binding.access_epoch + 1}
+                )
+                with pytest.raises(ProviderDenied):
+                    source_lookup.inspect_policy(scope)
                 assert observed.applied_policy.plan_code == "pilot"
                 assert observed.applied_policy.max_units is None
                 assert observed.applied_policy.policy_revision == 1
@@ -599,7 +610,9 @@ def test_source_disable_after_central_reservation_prevents_session(handoffs):
     interrupted.acknowledge.assert_not_called()
     with owner.engine.connect() as connection:
         assert connection.scalar(text("SELECT count(*) FROM access_sessions")) == 0
-        assert connection.scalar(text("SELECT count(*) FROM access_receipts")) == 0
+        assert connection.execute(text("SELECT kind FROM access_receipts")).all() == [
+            ("initialize_binding",)
+        ]
     with service.engine.connect() as connection:
         assert connection.scalar(text("SELECT state FROM login_handoffs")) == "redeeming"
 

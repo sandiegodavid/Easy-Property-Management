@@ -227,9 +227,14 @@ class IdentityRelay:
             intent = call.binding
         else:
             raise HostAgentDenied()
-        endpoint = self.registry.resolve_identity_source(
-            intent.deployment_id, intent.scope, intent.access_epoch
-        )
+        if isinstance(call, InspectSource) and call.policy_control:
+            endpoint = self.registry.resolve_identity_control(
+                intent.deployment_id, intent.scope, intent.access_epoch, original=False
+            )
+        else:
+            endpoint = self.registry.resolve_identity_source(
+                intent.deployment_id, intent.scope, intent.access_epoch
+            )
         return invoke_identity(endpoint.path, call, expected_uid=endpoint.uid, deadline=deadline)
 
 

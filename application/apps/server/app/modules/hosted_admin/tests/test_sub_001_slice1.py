@@ -16,7 +16,9 @@ from sqlalchemy.exc import IntegrityError
 
 from app.modules.host_agent.application.assignment_contracts import Assignment
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
+from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
 from app.modules.hosted_access.application.source_contracts import (
+    initialization_id,
     AdmittedWorkspacePolicy,
     AppliedPolicySnapshot,
     ApplyPolicy,
@@ -633,9 +635,15 @@ def test_workspace_audit_stays_standalone_and_checks_hosted_cross_store_consiste
                     ") VALUES ("
                     ":op, :ws, :pol, 'active', :now, NULL, 1, 'pilot_grant', 'confirmed', "
                     ":pol, 'pilot', 1, NULL, 'unmetered_fair_use', 'active', :now, NULL, 1, "
-                    "'source-receipt:op1', :now, :now, :now, 1)"
+                    ":receipt, :now, :now, :now, 1)"
                 ),
-                {"op": OPERATOR_ID, "ws": WORKSPACE_ID, "pol": pilot.policy_id, "now": NOW},
+                {
+                    "op": OPERATOR_ID,
+                    "ws": WORKSPACE_ID,
+                    "pol": pilot.policy_id,
+                    "now": NOW,
+                    "receipt": "source-receipt:" + initialization_id(OPERATOR_ID),
+                },
             )
         with immediate_transaction(access_eng) as conn:
             conn.execute(
@@ -663,6 +671,7 @@ def test_workspace_audit_stays_standalone_and_checks_hosted_cross_store_consiste
                     "pol": pilot.policy_id,
                 },
             )
+            record_initial_binding(conn)
         admin_eng.dispose()
         access_eng.dispose()
         _flush_standalone_snapshot(admin_db)
@@ -694,9 +703,8 @@ def test_workspace_audit_stays_standalone_and_checks_hosted_cross_store_consiste
             application_directory=APPLICATION,
         )
         drifted_map = {check.name: check for check in drifted}
-        assert drifted_map["hosted_access_store"].status == "passed"
-        assert drifted_map["hosted_admin_store"].status == "failed"
-        assert drifted_map["hosted_admin_store"].reason == "effective_policy_mismatch"
+        assert drifted_map["hosted_access_store"].status == "failed"
+        assert drifted_map["hosted_admin_store"].status == "skipped"
 
         # 5. Deleting a provisioned operator's workspace_subscriptions row fails both
         # retained schema validation (for ready_for_claim/active operators) and cross-store audit.

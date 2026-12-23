@@ -959,6 +959,9 @@ def test_operator_entry_r2_opt_in_and_zero_second_copy_staged_upload_source(tmp_
                 "p": str(uuid4()),
             },
         )
+        from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
+
+        record_initial_binding(conn)
     access_engine.dispose()
 
     rec_db = control_dir / "recovery.sqlite"

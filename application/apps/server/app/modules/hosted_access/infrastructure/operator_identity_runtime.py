@@ -663,8 +663,9 @@ def _source_guards(runtime, inputs, source_origin):
 
 
 def _source_inspector(inputs, current_binding):
-    def inspect_source(binding):
-        if binding != current_binding():
+    def inspect_source(request):
+        binding = current_binding()
+        if not request.matches(binding):
             raise ProviderDenied()
         usage = inputs.usage_reader() if inputs.usage_reader is not None else None
         if usage is None:

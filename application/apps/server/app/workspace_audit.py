@@ -287,8 +287,8 @@ def _check_subscription_row(sub: dict | None, access_meta: dict) -> Check:
 
 def _check_confirmed_assignment(sub: dict, access_meta: dict) -> Check:
     if (
-        access_meta["policy_receipt"]
-        and sub["effective_receipt_ref"] != "source-receipt:" + access_meta["policy_receipt"]
+        not access_meta.get("policy_receipt")
+        or sub["effective_receipt_ref"] != "source-receipt:" + access_meta["policy_receipt"]
     ):
         return Check("hosted_admin_store", "failed", "policy_receipt_mismatch")
     if (
