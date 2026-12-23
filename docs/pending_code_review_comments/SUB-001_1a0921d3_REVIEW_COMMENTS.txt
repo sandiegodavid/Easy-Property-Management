@@ -1,38 +1,38 @@
-SUB-001 slice 1 | 1a0921d3
+SUB-001 slice 1 | 1a0921d3 | Re-review of a4413548 | 2026-12-22
 
 Spec
 
-1. P1 | Hosted and local Docker activation
-application/database/hosted-access-migrations/versions/access_0001_initial.py:61
-application/apps/server/app/modules/hosted_access/infrastructure/claim_grant.py:72-75
-application/deploy/hosted-mvp/local-test/local_claim.py:134-136
-Both claim queries still select against quota_mode after the baseline renamed it to storage_mode. Hosted claim/enable proof verification raises SQLite OperationalError before granting access. The local Docker claim has the same invalid predicate. Update both queries and exercise both paths against a fresh access store.
-Reproduced in application/apps/server/app/modules/host_agent/tests/test_assignment_host.py:154, test_hosted_protection_and_ready[stedana.com], with “no such column: quota_mode”.
+3. regressed | P1 | Local Docker Admin bootstrap
+application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:199-208
+application/deploy/hosted-mvp/local-test/admin_server.py:215-218,300-334
+The new missing-assignment check correctly rejects orphaned operators, but the local Admin seed creates an active operator with an applied deployment and no workspace_subscriptions row. Reopening the store raises HostedSchemaError. Seed the matching Pilot v1 subscription in the same transaction as the operator. Keep the validator strict and verify a second startup on the same volume.
+Reproduced in application/apps/server/app/modules/host_agent/tests/test_assignment_workspace.py:68-82,162-174 (fixture pin and capacity refresh).
 
-2. P2 | GCP sizing
-application/deploy/hosted-mvp/gcp/free_sizing_actor.py:158-164
-application/apps/server/app/modules/hosted_access/application/source_contracts.py:76-87
-The sizing actor supplies quota_mode and omits required policy fields. Construction fails before workspace initialization. Pass the full Pilot v1 snapshot including explicit max_units=None, storage_mode, lifecycle, start and nullable expiry. Exercise the actor's provision request builder in a focused test.
+1a. still open | P1 | Local Docker Operator bootstrap
+application/deploy/hosted-mvp/local-test/operator_server.py:164-191,414
+application/database/hosted-access-migrations/versions/access_0001_initial.py:58-65
+The corrected claim query cannot run on a fresh local Operator because the access_meta INSERT omits required plan_code, policy_version, storage_mode, subscription_lifecycle and subscription_effective_at. Seed the complete Pilot snapshot, including explicit null max_units and expiry, using the same assignment as Admin. Test fresh startup and local claim together.
 
-3. P2 | Retained assignment integrity
-application/apps/server/app/workspace_audit.py:317-347
-application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:179-199
-application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:35-37,45
-Deleting a provisioned operator's subscription leaves the catalog and operator intact. The retained checks start from existing subscriptions, the cross-store audit falls through to passed, and the worker synthesizes active terms from the operator creation time. Require the assignment for provisioned operators, reject missing terms during dispatch, and test deletion with both stores present. Reserve skipped checks for unavailable stores (docs/active/SUB-001_DESIGN.md:9).
-
-4. P3 | Remove obsolete Free compatibility code
-application/apps/server/app/modules/hosted_admin/infrastructure/policy_bootstrap.py:24,34-41,110-111,125-152,308
-application/apps/server/app/modules/hosted_admin/tests/test_sub_001_slice1.py:303-323
-The next deployment starts on a fully reset greenfield host. The original transition-verification concern no longer applies. Remove bind_legacy_free_to_pilot and its transition-only tests. Update callers to Pilot or WorkspacePolicy names and remove the redundant Free aliases. Verify fresh provisioning and retry with explicit unlimited Pilot v1 terms. Defer migration planning until after AI triage delivery (docs/active/SUB-001_DESIGN.md, section 3).
+2a. still open | P2 | GCP recovery sizing
+application/deploy/hosted-mvp/gcp/h05_sizing_actor.py:280-283,306-316
+application/database/hosted-access-migrations/versions/access_0001_initial.py:58-65,77-81
+The H05 sizing actor initializes the current Access schema but inserts the old column set and a 50,000,000-byte entitlement. Required fields are missing and unmetered storage requires NULL usable_bytes. Supply the full Pilot snapshot and keep the workload size separate from policy. Exercise _setup_recovery_service on a fresh store.
 
 Standards
 
-5. P2 | Provisioning contracts
-application/apps/server/app/modules/host_agent/application/assignment_contracts.py:30-36
-application/apps/server/app/modules/hosted_admin/infrastructure/provisioning_admission.py:54-60
-application/apps/server/app/modules/host_agent/infrastructure/manual_provision.py:298-308
-The outer contracts default missing terms to unlimited Pilot with an effective timestamp of 1. Forwarding these defaults makes omitted max_units indistinguishable from explicit null at source validation. Require explicit terms in both contracts and update fixtures. Test missing fields at the outer boundary. This also removes the implicit older payload format under AGENTS.md greenfield rules.
+5. regressed | P2 | Assignment fixture
+application/apps/server/app/modules/host_agent/application/assignment_contracts.py:32-38
+application/apps/server/app/modules/host_agent/tests/test_assignment_workspace.py:19-33
+The required fields are correct. The shared assignment(sample) helper still omits all seven subscription fields, so eight tests fail with ValidationError before reaching workspace behavior. Supply explicit Pilot v1 terms in the helper and rerun the module without restoring contract defaults.
 
-6. P3 | Usage accounting (DRY recommendation)
-application/apps/server/app/modules/hosted_access/infrastructure/usage_accounting.py:176-178,229-231,436-438,536-538
-Four paths repeat the same policy SELECT and field mapping. Extract a shared reader using the caller's connection and reuse one mapping so refresh and settlement return the same entitlement fields as normal reads.
+Resolved on 2026-12-22
+
+1. resolved | Hosted and local claim predicates now use storage_mode. The previously failing hosted activation test passed. See 1a for the separate local startup issue.
+2. resolved | free_sizing_actor.py builds and initializes a full Pilot snapshot. See 2a for the separate H05 actor.
+4. resolved | Legacy Free transition helper, aliases and transition tests removed.
+6. resolved | Usage reads and settlement share the policy reader and snapshot mapping.
+
+Validation | 2026-12-22
+26 passed across test_assignment_host.py, test_sub_001_slice1.py, test_h04_schema_bootstrap.py and test_h04_source_usage_settings.py.
+10 failed in test_assignment_workspace.py (2 under #3 and 8 under #5).
+1a and 2a are static findings against the current DDL. No live Docker or GCP deployment was run.
