@@ -1,0 +1,29 @@
+SUB-002 Slice 1 | 603f84dc
+Server paths relative to application/apps/server/app/.
+
+Spec | Hosted Settings
+
+1. P2 | Recovery mode drops a known subscription
+modules/hosted_access/infrastructure/operator_entry.py:419-423
+modules/hosted_access/infrastructure/operator_identity_runtime.py:617-637,814-825
+modules/hosted_access/api/operator_settings.py:94-98,141
+The recovery entry point retains an Access engine and exposes Settings but supplies no subscription reader. The recovery input copy also drops any supplied reader. A healthy Access policy therefore produces subscription=null and “Plan unavailable” when only business data is unavailable. Pass through a policy-only reader backed by Access. Return known terms with unavailable measurement and null count, time, availability and overage. Test authenticated recovery Settings without opening the business database (docs/active/SUB-002_DESIGN.md:23-25).
+
+2. P2 | A failed protection read aborts the entire Settings response
+modules/hosted_access/api/operator_settings.py:115-141
+modules/workspace/infrastructure/hosted_recovery.py:860-876,2071-2074
+protection_reader runs outside the new section error handling. A locked recovery database or missing backup_state row raises a SQLAlchemy error before the subscription is read. Use the section error handler and the existing backup_protection_unavailable fallback. Verify that an authenticated request still returns HTTP 200 with healthy subscription and usage when the protection query fails.
+
+3. P2 | A measurement error can erase successfully read policy terms
+modules/hosted_access/infrastructure/usage_accounting.py:216-235
+modules/hosted_access/api/operator_settings.py:94-98,141
+The count block handles only SQLAlchemyError. An OSError or ProviderUnavailable from the business reader reaches the outer handler, which discards the entire subscription. Handle expected business-read failures inside the measurement block after reading the policy. Inject a failing counter and assert that the plan and limit survive while all measurement fields are unavailable. Keep access-policy failures distinct.
+
+Standards | Module boundary
+
+4. P3 | Hosted Access imports Portfolio persistence directly
+modules/hosted_access/infrastructure/usage_accounting.py:11,216-224
+The import from portfolio.infrastructure.directory_reader bypasses the application protocol boundary in docs/ARCHITECTURE.md:53-58. Expose a connection-scoped counting port and wire the Portfolio implementation at composition. Preserve the single query and caller-owned connection. Inject a failing reader in measurement tests instead of patching the infrastructure import.
+
+Validation
+96 distinct focused backend tests passed across hosted composition, usage Settings, Portfolio attention and directory tests, and Admin Lite HTTP. Seven socket setup errors cleared on rerunning the hosted composition module with local socket access. Findings are from code inspection. No browser run or hosted deployment.
