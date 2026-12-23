@@ -43,7 +43,7 @@ from app.modules.hosted_admin.application.ui_contracts import (
 from app.modules.hosted_admin.infrastructure.unit_observations import (
     UNIT_COLUMNS,
     observation,
-    observation_revision,
+    observation_snapshot,
     save_observation,
     totals,
 )
@@ -1308,7 +1308,7 @@ class AdminControlService:
                 return retained
             self._load_refresh_target(connection, scope, command)
 
-            prior_revision = observation_revision(connection, scope.operator_id)
+            prior = observation_snapshot(connection, scope.operator_id)
 
         # Phase 2: source inspection runs strictly outside any SQLite transaction.
         reading: SourceObservationReading | None = None
@@ -1334,7 +1334,7 @@ class AdminControlService:
                 scope=scope,
                 access_epoch=command.intent.access_epoch,
                 reading=reading,
-                window=(prior_revision, now),
+                window=(prior, now),
             )
             succeeded = freshness_state in ("known", "superseded")
             op_state = OperationState.SUCCEEDED if succeeded else OperationState.NEEDS_ATTENTION

@@ -420,3 +420,31 @@ def test_overlapping_failures_never_claim_success(context, scheduled):
             )
         ).one()
     assert row == ((2, "known", "stale", 4) if scheduled else (1, "unavailable", None, None))
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_partial_success_overtakes_manual_failure(context, cached):
+    c = context
+    if cached:
+        save(c, reading(c, 3))
+    measured = c.clock()
+    c.clock.return_value += 1
+
+    def delayed_failure(*args):
+        c.worker.inspector = Mock(return_value=reading(c, None))
+        c.worker.run_once()
+        raise OSError()
+
+    c.source.side_effect = delayed_failure
+    result = manual(c)
+    assert result.state == OperationState.SUCCEEDED and result.error_code is None
+    units = page(c).directory.data.items[0].units
+    assert units.state == ("stale" if cached else "unavailable")
+    assert units.active_units == (3 if cached else None)
+    assert units.measured_at == (measured if cached else None)
+    with c.engine.connect() as db:
+        assert db.execute(
+            text(
+                "SELECT effective_enabled, usage_bytes, observed_at FROM operator_source_observations"
+            )
+        ).one() == (1, 42, c.clock())

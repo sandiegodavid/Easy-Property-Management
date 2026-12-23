@@ -43,3 +43,16 @@ Original Validation
 worker, SUB-001 Slice 1 and workspace audit. Ruff lint and format checks passed
 on all five Python files. Module complexity and Git whitespace checks passed.
 No Operator schema or business invariant changed. The audit registry is unchanged.
+
+3a. Resolved on 2026-12-23 — infrastructure/unit_observations.py:51-58,165-178,206-208,
+infrastructure/admin_control.py:1311,1337 and infrastructure/unit_refresh.py:71-95.
+Both refresh paths capture the revision, accepted report time and generation.
+After a competing write, a failed manual inspection checks whether the accepted
+report changed. A partial success preserves access and storage and retains
+any previous count as stale. Two failures still report source_unreachable.
+
+Tests at lines 426-450 cover both cache states. Lines 397-422 cover both
+failure combinations. All 39 focused unit observation, Admin control and
+Admin Lite HTTP tests passed. Ruff lint and formatting passed for four files.
+Module complexity and Git whitespace checks passed. No workspace schema or
+business validation changed, so the audit registry remains unchanged.

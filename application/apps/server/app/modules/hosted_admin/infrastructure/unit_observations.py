@@ -48,11 +48,13 @@ def totals(db, selection, params, now):
     )
 
 
-def observation_revision(db, operator_id):
+def observation_snapshot(db, operator_id):
     return db.execute(
-        text("SELECT revision FROM operator_source_observations WHERE operator_id=:op"),
+        text(
+            "SELECT revision, observed_at, resource_generation FROM operator_source_observations WHERE operator_id=:op"
+        ),
         dict(op=operator_id),
-    ).scalar_one_or_none()
+    ).one_or_none()
 
 
 def _conflicts(old, reading, report, epoch):
@@ -160,20 +162,24 @@ def _unit_values(old, epoch, reading, report):
     )
 
 
-def _replacement_status(row, epoch):
-    # Scheduled failures mark only units stale, leaving access freshness intact.
+def _replacement_status(row, epoch, prior):
+    # Scheduled failures preserve the accepted report even when they advance revision.
     if (
         row
         and row["access_epoch"] == epoch
         and row["freshness_state"] == "known"
-        and row["unit_state"] != "stale"
+        and (
+            prior is None
+            or row["observed_at"] != prior.observed_at
+            or row["resource_generation"] != prior.resource_generation
+        )
     ):
         return "superseded"
     return "unavailable"
 
 
 def save_observation(connection, *, scope, access_epoch, reading, window):
-    prior_revision, now = window
+    prior, now = window
     target = connection.execute(
         text("""SELECT m.deployment_id,s.effective_policy_revision,s.effective_receipt_ref
         FROM operators o CROSS JOIN control_meta m LEFT JOIN workspace_subscriptions s USING(operator_id)
@@ -198,8 +204,8 @@ def save_observation(connection, *, scope, access_epoch, reading, window):
     ):
         return "conflict"
     if reading is None:
-        if (old["revision"] if old else None) != prior_revision:
-            return _replacement_status(old, access_epoch)
+        if (old["revision"] if old else None) != (prior.revision if prior else None):
+            return _replacement_status(old, access_epoch, prior)
     elif not _ordered(old, reading, report, access_epoch):
         return "superseded"
     params = dict(

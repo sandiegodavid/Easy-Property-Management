@@ -7,7 +7,7 @@ from app.platform.hosted_contracts.values import WorkspaceScope
 from app.platform.sqlite_engine import immediate_transaction
 from app.modules.hosted_admin.infrastructure.unit_observations import (
     REFRESH_MS,
-    observation_revision,
+    observation_snapshot,
     save_observation,
 )
 
@@ -68,7 +68,7 @@ class UnitRefreshWorker:
     def _refresh(self, row):
         scope = WorkspaceScope(operator_id=row.operator_id, workspace_id=row.workspace_id)
         with self.engine.connect() as db:
-            prior_revision = observation_revision(db, row.operator_id)
+            prior = observation_snapshot(db, row.operator_id)
         try:
             reading = self.inspector(row.operator_id, row.workspace_id, row.access_epoch)
         except Exception:
@@ -83,7 +83,7 @@ class UnitRefreshWorker:
                         op=row.operator_id,
                         ws=row.workspace_id,
                         epoch=row.access_epoch,
-                        prior_revision=prior_revision,
+                        prior_revision=prior.revision if prior else None,
                     ),
                 )
                 return
@@ -92,5 +92,5 @@ class UnitRefreshWorker:
                 scope=scope,
                 access_epoch=row.access_epoch,
                 reading=reading,
-                window=(prior_revision, self.clock()),
+                window=(prior, self.clock()),
             )
