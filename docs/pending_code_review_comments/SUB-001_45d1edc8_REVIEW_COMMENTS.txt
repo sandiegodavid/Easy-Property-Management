@@ -1,22 +1,13 @@
-SUB-001 Slice 3 | 45d1edc8 | Re-review of 05171b96 | 2026-12-22
+SUB-001 Slice 3 | 45d1edc8 | Re-review of ff0ec4d8 | 2026-12-22
 Server paths relative to application/apps/server/app/.
 
-Policy delivery and recovery
-
-1a. P1 | still open | Disable before delivery leaves an uncommitted policy blocking future changes
-modules/hosted_admin/infrastructure/policy_worker.py:18-36,61-74
-modules/hosted_admin/infrastructure/policy_dispatch.py:459-466,716-717,735-759
-
-Queue a correction at epoch 1, then disable the operator and advance both stores to epoch 2 before the first worker pass. The worker correctly avoids executing the stale command. However, it maps the newer epoch to ProviderUnavailable and marks the operation unknown. The original receipt lookup returns None because the command never ran. Each reconciliation then calls _inspect(historical=False), rejects the same newer epoch and leaves the operation unknown. A subsequent correction fails with policy_change_in_flight.
-
-Reproduced with the Slice 2 temporary stores, a real source disable and a simulated relay. Three worker passes left the operation unknown. Both original lookups found no receipt.
-
-Separate inspection for reconciliation from authorization to execute. When the authenticated current workspace proves that the old epoch is fenced, the original receipt is absent and the prior confirmed assignment still matches, terminally reject the stale operation using the existing conditional transition. Preserve the effective policy and disabled state. Keep unavailable or conflicting evidence unresolved. Test disable before first delivery and timeout before source commit followed by rebind. Verify no stale write, no reactivation and successful admission of a current correction.
+No open findings.
 
 Resolved on 2026-12-22
 
 1. resolved | Lost acknowledgment after source commit now reconciles the original receipt across disable and rebind without another write. See modules/hosted_admin/tests/test_sub_001_slice2.py:984-1070.
 2. resolved | Retained validation requires initialization evidence and the audit rejects missing receipts. Direct bootstrap records matching evidence. See modules/hosted_access/infrastructure/schema_validation.py:89-134, modules/hosted_access/infrastructure/schema_store.py:129-169 and workspace_audit.py:288-293.
+1a. resolved | The worker rejects a fenced, uncommitted operation only after confirming receipt absence and matching prior assignment evidence. Missing or conflicting proof remains unresolved. See modules/hosted_admin/infrastructure/policy_worker.py:63-80, modules/hosted_admin/infrastructure/policy_dispatch.py:750-755 and modules/hosted_admin/tests/test_sub_001_slice2.py:983-1105.
 
-Validation
-99 focused tests passed, including 75 subscription, provisioning, lifecycle and persistence tests and 24 handoff tests. Four handoff tests required a rerun with local Unix socket access. Separate temporary-store probe reproduced 1a. No hosted deployment.
+Validation | 2026-12-22 | ff0ec4d8
+57 focused tests passed across subscription, lifecycle fences and provisioning worker suites. An independent temporary-store probe recreated the worker between passes after disable. The stale operation transitioned from unknown to failed without a write. A current correction succeeded exactly once at policy revision 3 and access stayed disabled. No regression found in the reviewed paths. The probe used a simulated relay. No hosted deployment.
