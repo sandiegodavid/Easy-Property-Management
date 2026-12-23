@@ -981,7 +981,8 @@ def test_missing_subscription_field_blocks_reopen(queued_policy):
 
 
 @pytest.mark.parametrize("rebind", [False, True])
-def test_policy_ack_after_epoch_change(queued_policy, rebind):
+@pytest.mark.parametrize("delivery", ["committed", "before_delivery", "timeout_before_commit"])
+def test_policy_ack_after_epoch_change(queued_policy, rebind, delivery):
     from app.modules.hosted_admin.infrastructure.policy_worker import PolicyWorker
     from app.modules.hosted_access.application.source_contracts import Disable, Rebind
     from app.modules.hosted_access.tests.test_handoff import command_for
@@ -999,6 +1000,8 @@ def test_policy_ack_after_epoch_change(queued_policy, rebind):
             return inspect_assignment(env)
 
         def execute_control(self, command, proof):
+            if command.operation_id == op and delivery == "timeout_before_commit":
+                raise TransportResponseLostError()
             writes.append(command.operation_id)
             result = t.apply_policy(actor, command)
             if command.operation_id == op:
@@ -1009,8 +1012,9 @@ def test_policy_ack_after_epoch_change(queued_policy, rebind):
             return t.original_receipt(actor, command.reference())
 
     worker = PolicyWorker(env["admin_engine"], Relay(), lambda: NOW + 3000)
-    worker.run_once()
-    assert d._load_dispatch(op).state == "unknown"
+    if delivery != "before_delivery":
+        worker.run_once()
+        assert d._load_dispatch(op).state == "unknown"
     env["binding"] = env["binding"].model_copy(update={"access_epoch": 2, "assignment_revision": 2})
     lifecycle.execute(actor, command_for(lifecycle, Disable(reason="operator-request")))
     if rebind:
@@ -1049,24 +1053,53 @@ def test_policy_ack_after_epoch_change(queued_policy, rebind):
             dict(epoch=current.access_epoch),
         )
     worker.run_once()
-    assert d._load_dispatch(op).state == "succeeded"
-    assert writes == [op]
+    if delivery == "before_delivery":
+        worker.run_once()
+    committed = delivery == "committed"
+    assert d._load_dispatch(op).state == ("succeeded" if committed else "failed")
+    expected_writes = [op] if committed else []
+    assert writes == expected_writes
+    with env["admin_engine"].connect() as db:
+        assert db.scalar(text("SELECT effective_policy_revision FROM workspace_subscriptions")) == (
+            2 if committed else 1
+        )
     correction = queue(
         expected_assignment_revision=2,
-        expected_source_revision=current.access_epoch + 1,
+        expected_source_revision=current.access_epoch + int(committed),
         binding_id=current.binding_id,
         resource_generation=current.resource_generation,
         effective_at=NOW + 3000,
     )
     worker.run_once()
     assert d._load_dispatch(correction).state == "succeeded"
-    assert writes == [op, correction]
+    assert writes == [*expected_writes, correction]
     with env["access_engine"].connect() as db:
         assert db.execute(
             text(
                 "SELECT access_epoch,binding_id,effective_access,session_generation,policy_revision FROM access_meta"
             )
         ).one() == (current.access_epoch, current.binding_id, "disabled", current.access_epoch, 3)
+
+
+@pytest.mark.parametrize("receipt", [None, "unrelated"])
+def test_newer_epoch_requires_prior_assignment_proof(queued_policy, receipt):
+    from unittest.mock import Mock
+    from app.modules.hosted_admin.infrastructure.policy_worker import PolicyWorker
+
+    env, dispatcher, _, queue = queued_policy
+    op = queue()
+    source = Mock()
+    current = inspect_assignment(env)
+    current.binding = current.binding.model_copy(update={"access_epoch": 2})
+    current.policy_receipt = receipt
+    source.inspect_policy.return_value = current
+    source.original_control.return_value = None
+    worker = PolicyWorker(env["admin_engine"], source, lambda: NOW + 3000)
+    worker.run_once()
+    worker.run_once()
+    source.original_control.assert_called_once()
+    source.execute_control.assert_not_called()
+    assert dispatcher._load_dispatch(op).state == "unknown"
 
 
 def test_missing_initial_receipt_fails_restore_and_audit(queued_policy, tmp_path):

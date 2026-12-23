@@ -74,6 +74,10 @@ class PolicyMaintenanceDeferredError(PolicyDispatchError):
         )
 
 
+class UncommittedPolicyFenced(RuntimeError):
+    """The original write is absent and a newer access epoch prevents delivery."""
+
+
 class TransportResponseLostError(RuntimeError):
     """Raised when a policy dispatch response is lost after delivery may have occurred."""
 
@@ -746,6 +750,8 @@ class AdminPolicyDispatcher:
             receipt = transport.original_receipt(
                 self._service_actor(loaded), loaded.source_command.reference()
             )
+        except UncommittedPolicyFenced:
+            return self._finish(loaded, "failed")
         except (
             TransportResponseLostError,
             ProviderDenied,

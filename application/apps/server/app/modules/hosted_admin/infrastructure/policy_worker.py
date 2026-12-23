@@ -6,7 +6,10 @@ from sqlalchemy import Engine, text
 from app.modules.hosted_access.application.managed_provider import ProviderUnavailable
 from app.modules.hosted_access.application.source_contracts import SourceCommand
 
-from app.modules.hosted_admin.infrastructure.policy_dispatch import AdminPolicyDispatcher
+from app.modules.hosted_admin.infrastructure.policy_dispatch import (
+    AdminPolicyDispatcher,
+    UncommittedPolicyFenced,
+)
 
 
 @dataclass(frozen=True)
@@ -15,7 +18,7 @@ class RelayPolicyTransport:
     command: SourceCommand
     engine: Engine
 
-    def _inspect(self, *, historical=False):
+    def _inspect(self):
         intent = self.command.intent
         current = self.source.inspect_policy(intent.scope)
         binding = current.binding
@@ -31,7 +34,6 @@ class RelayPolicyTransport:
                     or binding.resource_generation != intent.payload.resource_generation
                 )
             )
-            or (not historical and binding.access_epoch != intent.access_epoch)
         ):
             raise ProviderUnavailable()
         return current
@@ -60,6 +62,8 @@ class RelayPolicyTransport:
 
     def apply_policy(self, actor, command):
         current = self._inspect()
+        if current.binding.access_epoch != command.intent.access_epoch:
+            raise ProviderUnavailable()
         if current.policy_receipt == command.operation_id:
             return self.original_receipt(actor, command.reference())
         self._require_previous(current)
@@ -69,9 +73,11 @@ class RelayPolicyTransport:
         if reference != self.command.reference():
             raise ValueError("Unexpected original reference")
         receipt = self.source.original_control(self.command)
-        current = self._inspect(historical=receipt is not None)
+        current = self._inspect()
         if receipt is None:
             self._require_previous(current)
+            if current.binding.access_epoch > self.command.intent.access_epoch:
+                raise UncommittedPolicyFenced()
         elif (
             current.policy_receipt != self.command.operation_id
             or not receipt.result
