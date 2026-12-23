@@ -8,13 +8,15 @@ from pathlib import Path
 from fastapi import Depends, FastAPI
 
 from app.bootstrap.subscription import inventory_admission
-from app.platform.workspace_guard import FileWorkspaceGuard
 from app.bootstrap.communication_context import SQLiteCommunicationContextOperations
 from app.bootstrap.file_link_policies import build_file_link_policy_registry
 from app.bootstrap.hosted_access import compose_hosted_access
 from app.modules.hosted_access.api.unit_capacity import capacity_router
 from app.modules.hosted_access.application.standalone_policy import StandaloneUnlimitedPolicy
-from app.modules.hosted_access.infrastructure.entitlement_policy import LiveHostedPolicy
+from app.modules.hosted_access.infrastructure.entitlement_policy import (
+    LiveHostedPolicy,
+    workspace_policy_guard,
+)
 from app.bootstrap.operator_home import compose_home_sources, compose_task_locations
 from app.bootstrap.operator_recovery import RecoverySourcePorts
 from app.bootstrap.operator_recovery_composition import compose_attempt_namespaces
@@ -981,9 +983,7 @@ def create_app(  # noqa: C901, PLR0915
         "ai_governance",
     )
     if hosted is not None:
-        app.state.workspace_guard = FileWorkspaceGuard(
-            hosted.administration_database.with_name("workspace.guard")
-        )
+        app.state.workspace_guard = workspace_policy_guard(hosted.administration_database)
         app.state.entitlement_policy = LiveHostedPolicy.from_path(hosted.administration_database)
         hosted_store = compose_hosted_access(app, hosted, runtime)
     elif operator_identity_inputs is None:

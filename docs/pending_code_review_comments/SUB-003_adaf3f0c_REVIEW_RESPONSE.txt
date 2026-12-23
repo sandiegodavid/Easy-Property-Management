@@ -1,0 +1,42 @@
+SUB-003 Slice 2 | adaf3f0c | 2026-12-23
+Paths below are relative to application/.
+
+1. P2 | resolved | 2026-12-23
+apps/server/app/modules/hosted_access/api/unit_capacity.py:18-44
+apps/server/app/modules/portfolio/api/router.py:373-381,548,651,669,710,727,763
+packages/contracts/openapi.json:21443
+packages/contracts/src/generated/schema.ts:13669
+Hosted 403, 409 and 503 alternatives carry code and message. Clients can
+distinguish them from confirmed capacity decisions with counts and outcome.
+apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py:876-899
+Verified origin rejection, maintenance, session outage and missing prepared
+edit ownership through the hosted middleware.
+
+2. P2 | resolved | 2026-12-23
+apps/server/app/modules/hosted_admin/infrastructure/synthetic_seed.py:213-288
+deploy/hosted-mvp/local-test/operator_server.py:143
+apps/server/app/modules/host_agent/tests/test_h04_manual_provision.py:358-389
+The hosted entry point rejects missing authority before scratch or workspace
+setup. The local fixture has a separate entry point and shares the runner.
+Verified that local replay preserves inventory and evidence counts.
+
+3. P3 | resolved | 2026-12-23
+apps/server/app/modules/hosted_access/infrastructure/entitlement_policy.py:75-96
+apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:359
+apps/server/app/bootstrap/api.py:986
+apps/server/app/modules/host_agent/infrastructure/assignment_workspace.py:141
+apps/server/app/modules/host_agent/infrastructure/manual_provision.py:133
+apps/server/app/modules/host_agent/tests/test_assignment_workspace.py:303-346
+Access owns source eligibility and guard construction. Provisioners supply
+the expected workspace ID. Binding rechecks eligibility and the opened
+workspace identity. Missing, mismatched and enabled sources are denied.
+
+Validation
+16 provisioning and local fixture tests passed. Five authenticated hosted
+tests passed. Ajv validated seven captured property-create responses against
+each of the six generated operation schemas (42 checks). The capture harness
+reported a pytest assertion-rewrite warning for pre-imported anyio.
+Contract generation and reproducibility, frontend lint, formatting and
+type checking, Ruff lint and formatting, module complexity and diff checks passed.
+No Operator workspace schema or stored invariant changed. Provisioning
+authority is checked before seeding and requires no workspace audit change.

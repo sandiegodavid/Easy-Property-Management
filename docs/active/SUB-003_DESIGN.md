@@ -61,7 +61,7 @@ No persisted invariant, database schema or workspace audit registry changed. Cap
 
 [Policy application](../../application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py) checks finite limits against live Portfolio usage under the guard before committing Access. Missing or untrustworthy counts block the assignment. Unlimited Pilot needs no fit check. A replay returns the original receipt. Over-limit exceptions remain outside this slice.
 
-The generated write contracts cover subscription rejection, capacity conflict and unavailable policy or readiness. Failure to obtain the guard returns an availability error without a confirmed decision. No schema or workspace audit change was needed. A valid restored workspace may exceed capacity, so the limit applies to new commands only.
+The six capacity-sensitive writes distinguish hosted middleware failures from subscription decisions. Check the error code and explicit rejection before offering plan recovery. Hosted seeds require the provisioning workspace ID and an eligible Access source before setup. Only the separate local fixture uses standalone admission. [Slice 2 review and validation](../pending_code_review_comments/SUB-003_adaf3f0c_REVIEW_RESPONSE.txt). Failure to obtain the guard returns an availability error without a confirmed decision. No schema or workspace audit change was needed. A valid restored workspace may exceed capacity, so the limit applies to new commands only.
 
 ### Focused validation
 
