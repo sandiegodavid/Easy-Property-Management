@@ -309,11 +309,14 @@ def _setup_recovery_service(
                 "INSERT INTO access_meta ("
                 "id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
                 "issuer, subject, email_key, effective_access, access_epoch, session_generation, "
-                "not_before, effective_policy_id, usable_bytes, policy_revision, "
-                "maintenance_operation_id, restore_generation, revision"
+                "not_before, effective_policy_id, plan_code, policy_version, max_units, "
+                "storage_mode, usable_bytes, subscription_lifecycle, subscription_effective_at, "
+                "subscription_expires_at, policy_revision, maintenance_operation_id, "
+                "restore_generation, revision"
                 ") VALUES ("
                 "1, :dep, :op, :ws, :bind, 1, 'firebase:epm-demo', NULL, "
-                "'sizing@example.com', 'disabled', 1, 1, :now, :pol, 50000000, 1, NULL, 1, 1)"
+                "'sizing@example.com', 'disabled', 1, 1, :now, :pol, 'pilot', 1, NULL, "
+                "'unmetered_fair_use', NULL, 'active', :now, NULL, 1, NULL, 1, 1)"
             ),
             {
                 "dep": DEPLOYMENT_ID,

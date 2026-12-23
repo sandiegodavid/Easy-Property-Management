@@ -47,3 +47,25 @@ Validation Results
   - test_assignment_host.py, test_sub_001_slice1.py, test_h04_schema_bootstrap.py, test_admin_control.py, test_admin_lite_http.py, test_provision_worker.py, test_h04_source_usage_settings.py, test_h05_clean_runtime_repair.py, test_workspace_audit.py: 82 passed, 1 skipped
   - test_hosted_schema.py -k "test_table_column_closure or test_validation_query_budget": passed
 - ruff format --check, ruff check, and scripts/check_module_complexity.py (Module findings {}): all passed.
+
+---
+Re-review Follow-up (2026-12-22, addressing a4413548 re-review findings 3, 1a, 2a, 5)
+
+3. regressed | P1 | Local Docker Admin bootstrap
+- Updated application/deploy/hosted-mvp/local-test/admin_server.py:318-341 to seed the matching confirmed Pilot v1 row in main.workspace_subscriptions in the same transaction as the local active operator, keeping schema_validation.py strict.
+- Verified repeated startup on the same volume in test_assignment_workspace.py (test_fixture_pin_and_reservation, test_capacity_refresh_preserves_running_workspace) and test_sub_001_slice1.py (test_local_docker_operator_bootstrap_matches_admin_and_local_claim).
+
+1a. still open | P1 | Local Docker Operator bootstrap
+- Updated application/deploy/hosted-mvp/local-test/operator_server.py:47-50,99,180-210 to derive POLICY_ID via pilot_v1_policy_id(DEPLOYMENT_ID) (matching Admin) and seed the complete Pilot v1 snapshot in access_meta (plan_code='pilot', policy_version=1, max_units=NULL, storage_mode='unmetered_fair_use', usable_bytes=None, subscription_lifecycle='active', subscription_effective_at=now, subscription_expires_at=NULL).
+- Verified fresh startup, strict HostedStore.HOSTED_ACCESS validation, Admin policy_id parity, and the local_claim.py SQL predicate in test_sub_001_slice1.py::test_local_docker_operator_bootstrap_matches_admin_and_local_claim.
+
+2a. still open | P2 | GCP recovery sizing
+- Updated application/deploy/hosted-mvp/gcp/h05_sizing_actor.py:309-319 to insert the complete Pilot v1 snapshot (plan_code='pilot', policy_version=1, max_units=NULL, storage_mode='unmetered_fair_use', usable_bytes=NULL, subscription_lifecycle='active', subscription_effective_at=now, subscription_expires_at=NULL) without the obsolete 50000000 byte entitlement.
+- Exercised _setup_recovery_service on a fresh store with strict validate_schema in test_sub_001_slice1.py::test_h05_sizing_actor_setup_recovery_service_seeds_valid_pilot_access_meta.
+
+5. regressed | P2 | Assignment fixture
+- Updated application/apps/server/app/modules/host_agent/tests/test_assignment_workspace.py:19-34 so assignment(sample) passes explicit Pilot v1 subscription fields without restoring any contract defaults.
+
+Validation Results (2026-12-22)
+- pytest apps/server/app/modules/host_agent/tests/test_assignment_workspace.py apps/server/app/modules/hosted_admin/tests/test_sub_001_slice1.py: all passed.
+- ruff format --check, ruff check, and scripts/check_module_complexity.py (Module findings {}): all passed.

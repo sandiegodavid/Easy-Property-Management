@@ -727,3 +727,90 @@ def test_workspace_audit_stays_standalone_and_checks_hosted_cross_store_consiste
     finally:
         admin_eng.dispose()
         access_eng.dispose()
+
+
+def test_local_docker_operator_bootstrap_matches_admin_and_local_claim(tmp_path, monkeypatch):
+    local_dir = str(APPLICATION / "deploy/hosted-mvp/local-test")
+    monkeypatch.syspath_prepend(local_dir)
+    import admin_server
+    import operator_server
+
+    monkeypatch.setattr(admin_server, "APPLICATION_DIR", APPLICATION)
+    monkeypatch.setattr(operator_server, "APPLICATION_DIR", APPLICATION)
+
+    admin_db = tmp_path.resolve() / "admin-priv" / "admin.sqlite"
+    setup = admin_server._build_identity_setup()
+    # Two startups on the same volume both pass strict Admin schema validation.
+    for _ in range(2):
+        admin_server._seed_admin_database(admin_db, setup)
+
+    access_db = tmp_path.resolve() / "op-priv" / "hosted-access.sqlite"
+    operator_server._ensure_access_database(access_db)
+
+    admin_eng = create_sqlite_engine(admin_db)
+    access_eng = create_sqlite_engine(access_db)
+    try:
+        with immediate_transaction(admin_eng) as conn:
+            validate_schema(conn, HostedStore.ADMIN, application_directory=APPLICATION)
+            admin_policy_id = conn.execute(
+                text("SELECT desired_policy_id FROM main.operators WHERE operator_id=:op"),
+                {"op": operator_server.OPERATOR_ID},
+            ).scalar_one()
+        assert operator_server.POLICY_ID == admin_policy_id
+
+        with immediate_transaction(access_eng) as conn:
+            validate_schema(conn, HostedStore.HOSTED_ACCESS, application_directory=APPLICATION)
+            # Exercise the exact local_claim.py predicate against the fresh local Operator store.
+            matched = conn.scalar(
+                text(
+                    "SELECT 1 FROM access_meta WHERE effective_policy_id=:policy "
+                    "AND access_epoch=:epoch AND storage_mode=:storage_mode "
+                    "AND usable_bytes IS NULL AND maintenance_operation_id IS NULL"
+                ),
+                {
+                    "policy": admin_policy_id,
+                    "epoch": 1,
+                    "storage_mode": UNMETERED_STORAGE_MODE,
+                },
+            )
+            assert matched == 1
+    finally:
+        admin_eng.dispose()
+        access_eng.dispose()
+
+
+def test_h05_sizing_actor_setup_recovery_service_seeds_valid_pilot_access_meta(tmp_path):
+    actor_path = APPLICATION / "deploy/hosted-mvp/gcp/h05_sizing_actor.py"
+    spec = importlib.util.spec_from_file_location("h05_sizing_actor_test", actor_path)
+    assert spec is not None and spec.loader is not None
+    h05_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = h05_mod
+    try:
+        spec.loader.exec_module(h05_mod)
+    finally:
+        sys.modules.pop(spec.name, None)
+
+    run_root = tmp_path.resolve() / "h05-run"
+    dirs = h05_mod.SizingDirs(
+        workspace=run_root / "workspace",
+        control=run_root / "control",
+        scratch=run_root / "scratch",
+        r2=run_root / "r2",
+    )
+    service, rec_engine, acc_engine = h05_mod._setup_recovery_service(dirs, clock_ms=[NOW])
+    try:
+        assert service is not None
+        with immediate_transaction(acc_engine) as conn:
+            validate_schema(conn, HostedStore.HOSTED_ACCESS, application_directory=APPLICATION)
+            row = conn.execute(text("SELECT * FROM main.access_meta WHERE id=1")).mappings().one()
+            assert row["plan_code"] == "pilot"
+            assert row["policy_version"] == 1
+            assert row["max_units"] is None
+            assert row["storage_mode"] == UNMETERED_STORAGE_MODE
+            assert row["usable_bytes"] is None
+            assert row["subscription_lifecycle"] == "active"
+            assert row["subscription_effective_at"] == NOW
+            assert row["subscription_expires_at"] is None
+    finally:
+        rec_engine.dispose()
+        acc_engine.dispose()

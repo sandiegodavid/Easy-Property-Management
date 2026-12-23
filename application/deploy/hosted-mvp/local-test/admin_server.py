@@ -323,6 +323,30 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
             )
             connection.execute(
                 text(
+                    "INSERT INTO main.workspace_subscriptions ("
+                    "operator_id, workspace_id, desired_policy_id, desired_lifecycle, "
+                    "desired_effective_at, desired_expires_at, desired_assignment_revision, "
+                    "authorization_basis, terms_ref, dispatch_status, effective_policy_id, "
+                    "effective_plan_code, effective_policy_version, effective_max_units, "
+                    "effective_storage_mode, effective_lifecycle, effective_starts_at, "
+                    "effective_expires_at, effective_policy_revision, effective_receipt_ref, "
+                    "effective_confirmed_at, created_at, updated_at, revision"
+                    ") VALUES ("
+                    ":op_id, :ws_id, :policy_id, 'active', "
+                    ":now, NULL, 1, 'pilot_grant', NULL, 'confirmed', :policy_id, "
+                    "'pilot', 1, NULL, 'unmetered_fair_use', 'active', :now, "
+                    "NULL, 1, 'local-seed:1', :now, :now, :now, 1"
+                    ")"
+                ),
+                {
+                    "op_id": OPERATOR_ID,
+                    "ws_id": WORKSPACE_ID,
+                    "policy_id": policy.policy_id,
+                    "now": now,
+                },
+            )
+            connection.execute(
+                text(
                     "INSERT INTO main.component_deployments ("
                     "component_deployment_id, deployment_id, component, scope_kind, "
                     "operator_id, workspace_id, desired_release_id, observed_release_id, "

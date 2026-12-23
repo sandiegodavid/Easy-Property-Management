@@ -19,6 +19,13 @@ KEY = "projects/epm-local/locations/us-west1/keyRings/epm-local/cryptoKeys/opera
 def assignment(sample):
     return Assignment(
         **{name: str(uuid4()) for name in Assignment.model_fields if name.endswith("_id")},
+        plan_code="pilot",
+        policy_version=1,
+        max_units=None,
+        storage_mode="unmetered_fair_use",
+        subscription_lifecycle="active",
+        subscription_effective_at=1_760_000_000_000,
+        subscription_expires_at=None,
         artifact_digest="d" * 64,
         seed_digest=sha256((ROOT / "demo/dataset.json").read_bytes()).hexdigest()
         if sample

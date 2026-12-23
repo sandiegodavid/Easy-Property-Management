@@ -44,7 +44,10 @@ from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
     OperatorIdentityInputs,
 )
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
-from app.modules.hosted_admin.infrastructure.policy_bootstrap import PILOT_V1_USABLE_BYTES
+from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
+    PILOT_V1_USABLE_BYTES,
+    pilot_v1_policy_id,
+)
 from app.modules.hosted_admin.infrastructure.synthetic_seed import (
     canonical_seed_bundle_ref,
     seed_synthetic_workspace,
@@ -93,7 +96,7 @@ logger = logging.getLogger(__name__)
 APPLICATION_DIR = Path(os.environ.get("EPM_APPLICATION_DIR", "/opt/epm/app"))
 DATA_DIR = Path(os.environ.get("EPM_DATA_DIR", "/data"))
 WEB_BUILD_DIR = APPLICATION_DIR / "apps/web/dist"
-POLICY_ID = "05038762-822b-5aa1-8906-99c94decabbc"
+POLICY_ID = pilot_v1_policy_id(DEPLOYMENT_ID)
 DEFAULT_FEEDBACK_FORM_URL = (
     "https://docs.google.com/forms/d/e/"
     "1FAIpQLSdlq9mc222fOjGTm5RLrBF_r_hUsWCzli0nSghlpJpSXVos7g/viewform"
@@ -181,13 +184,15 @@ def _ensure_access_database(access_db_path: Path) -> None:
                     "id, deployment_id, operator_id, workspace_id, binding_id, "
                     "resource_generation, issuer, subject, email_key, effective_access, "
                     "access_epoch, session_generation, not_before, effective_policy_id, "
-                    "usable_bytes, policy_revision, maintenance_operation_id, "
-                    "restore_generation, revision"
+                    "plan_code, policy_version, max_units, storage_mode, usable_bytes, "
+                    "subscription_lifecycle, subscription_effective_at, subscription_expires_at, "
+                    "policy_revision, maintenance_operation_id, restore_generation, revision"
                     ") VALUES ("
                     "1, :dep_id, :op_id, :ws_id, :bind_id, "
                     "1, :issuer, NULL, :email, 'disabled', "
                     "1, 1, :not_before, :policy_id, "
-                    ":usable_bytes, 1, NULL, 1, 1"
+                    "'pilot', 1, NULL, 'unmetered_fair_use', :usable_bytes, "
+                    "'active', :now, NULL, 1, NULL, 1, 1"
                     ")"
                 ),
                 {
@@ -200,6 +205,7 @@ def _ensure_access_database(access_db_path: Path) -> None:
                     "not_before": now - 60_000,
                     "policy_id": POLICY_ID,
                     "usable_bytes": PILOT_V1_USABLE_BYTES,
+                    "now": now,
                 },
             )
             conn.execute(
