@@ -7,6 +7,7 @@ const READY_SETTINGS = {
   subscription: {
     plan: "pilot",
     lifecycle: "active",
+    access_allowed: true,
     policy_revision: 1,
     policy_version: 1,
     max_units: null,
@@ -353,4 +354,69 @@ test("overage reminders return at seven and thirty days without blocking existin
   days = 30;
   await page.goto(home);
   await expect(banner).toContainText("Admin review required");
+});
+
+for (const method of ["getItem", "setItem"] as const) {
+  test("Home can dismiss an overage when storage denies " + method, async ({ page }) => {
+    await page.addInitScript((method) => {
+      const original = Object.getOwnPropertyDescriptor(Storage.prototype, method)?.value as (
+        this: Storage,
+        ...args: string[]
+      ) => unknown;
+      Object.defineProperty(Storage.prototype, method, {
+        value: function (this: Storage, ...args: string[]) {
+          if (this === sessionStorage && args[0]?.startsWith("unit-notice:"))
+            throw new DOMException("Denied", "SecurityError");
+          return original.apply(this, args);
+        },
+      });
+    }, method);
+    const errors: string[] = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    await page.route("**/api/hosted/settings", (route) =>
+      route.fulfill({
+        json: {
+          ...READY_SETTINGS,
+          subscription: {
+            ...READY_SETTINGS.subscription,
+            plan: "starter",
+            max_units: 10,
+            active_units: 11,
+            available_units: 0,
+            overage: 1,
+          },
+        },
+      }),
+    );
+    await page.goto(fixture + "?mode=hosted&home=1");
+    const banner = page.locator("aside.hosted-maintenance-banner");
+    await banner.getByRole("button", { name: "Dismiss" }).click();
+    await expect(banner).toHaveCount(0);
+    await expect(page.getByText("1 over the limit")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+}
+
+test("out-of-window trial shows usage without overage guidance", async ({ page }) => {
+  await page.route("**/api/hosted/settings", (route) =>
+    route.fulfill({
+      json: {
+        ...READY_SETTINGS,
+        subscription: {
+          ...READY_SETTINGS.subscription,
+          lifecycle: "trial",
+          access_allowed: false,
+          plan: "starter",
+          max_units: 10,
+          active_units: 11,
+          available_units: 0,
+          overage: 1,
+        },
+      },
+    }),
+  );
+  await page.goto(fixture + "?mode=hosted&home=1");
+  await expect(page.getByText("1 over the limit")).toBeVisible();
+  await expect(page.locator("aside.hosted-maintenance-banner")).toHaveCount(0);
+  await expect(page.getByText(/Keep working with existing rentals/)).toHaveCount(0);
 });

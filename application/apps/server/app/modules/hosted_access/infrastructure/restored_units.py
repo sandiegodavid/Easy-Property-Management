@@ -11,7 +11,7 @@ from app.modules.hosted_access.infrastructure.entitlement_policy import workspac
 
 
 def _count(database):
-    business = create_sqlite_engine(database, snapshot=True)
+    business = create_sqlite_engine(database, read_only=True)
     try:
         with business.connect() as snapshot:
             return active_unit_count(snapshot)

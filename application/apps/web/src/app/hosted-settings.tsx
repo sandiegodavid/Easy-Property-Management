@@ -102,12 +102,7 @@ function overageStage(plan: NonNullable<HostedSettingsPayload["subscription"]>) 
 function OverLimitNotice({ payload }: { payload: HostedSettingsPayload }) {
   const plan = payload.subscription;
   const [dismissed, setDismissed] = useState("");
-  if (
-    !plan?.overage ||
-    plan.measurement_state !== "known" ||
-    ["expired", "cancelled"].includes(plan.lifecycle)
-  )
-    return null;
+  if (!plan?.overage || plan.measurement_state !== "known" || !plan.access_allowed) return null;
   const label = overageStage(plan);
   const key = [
     "unit-notice",
@@ -116,7 +111,12 @@ function OverLimitNotice({ payload }: { payload: HostedSettingsPayload }) {
     plan.overage_since,
     label,
   ].join(":");
-  if (dismissed === key || sessionStorage.getItem(key)) return null;
+  if (dismissed === key) return null;
+  try {
+    if (sessionStorage.getItem(key)) return null;
+  } catch {
+    // Component state still supports dismissal without browser storage.
+  }
   return (
     <aside role="status" className="hosted-maintenance-banner">
       <strong>{label}</strong> · {plan.overage} over the unit limit. You can keep working with
@@ -125,7 +125,11 @@ function OverLimitNotice({ payload }: { payload: HostedSettingsPayload }) {
         type="button"
         onClick={() => {
           setDismissed(key);
-          sessionStorage.setItem(key, "1");
+          try {
+            sessionStorage.setItem(key, "1");
+          } catch {
+            // Keep this dismissal in memory.
+          }
         }}
       >
         Dismiss
@@ -271,7 +275,7 @@ function PlanUnits({ plan }: { plan: NonNullable<HostedSettingsPayload["subscrip
             </p>
           )
         )}
-        {!!overage && !["expired", "cancelled"].includes(plan.lifecycle) && (
+        {!!overage && plan.access_allowed && (
           <p>
             {overageStage(plan)}. Keep working with existing rentals. Resolve the excess before
             adding units.

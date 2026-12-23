@@ -5,6 +5,8 @@ export interface components {
     schemas: {
         /** SubscriptionUsage */
         SubscriptionUsage: {
+            /** Access Allowed */
+            access_allowed: boolean;
             /**
              * Plan
              * @enum {string}

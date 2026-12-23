@@ -9,6 +9,7 @@ from uuid import uuid4
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.modules.hosted_access.application.source_contracts import subscription_access_allowed
 from app.modules.hosted_access.application.managed_provider import ProviderUnavailable
 from app.modules.portfolio.application.directory_ports import ActiveUnitCounter
 from app.modules.hosted_access.application.ui_contracts import SubscriptionUsage
@@ -155,7 +156,7 @@ def measure_logical_usage(business_engine: Engine) -> LogicalUsageMeasurement:
 
 _ACCESS_POLICY_SELECT = text(
     "SELECT storage_mode, usable_bytes, plan_code, policy_version, "
-    "max_units, subscription_lifecycle, policy_revision "
+    "max_units, subscription_lifecycle, policy_revision, subscription_effective_at, subscription_expires_at "
     "FROM main.access_meta WHERE id = 1"
 )
 
@@ -199,13 +200,19 @@ def _snapshot_from_policy(meta: dict, metrics: _UsageMetrics) -> UsageSnapshot:
     )
 
 
-def read_subscription_policy(access_engine: Engine) -> SubscriptionUsage | None:
+def read_subscription_policy(access_engine: Engine, now: int) -> SubscriptionUsage | None:
     """Read the applied terms even when the business store cannot be opened."""
     with access_engine.connect() as connection:
         policy = _read_access_policy(connection)
     if policy is None:
         return None
     return SubscriptionUsage(
+        access_allowed=subscription_access_allowed(
+            policy["subscription_lifecycle"],
+            policy["subscription_effective_at"],
+            policy["subscription_expires_at"],
+            now,
+        ),
         plan=policy["plan_code"],
         lifecycle=policy["subscription_lifecycle"],
         policy_version=policy["policy_version"],
@@ -233,13 +240,14 @@ class UsageAccountingStore:
         self.measurement_version = measurement_version
 
     def read_subscription(self, counter: ActiveUnitCounter) -> SubscriptionUsage | None:
-        terms = read_subscription_policy(self.access_engine)
+        now = self.clock()
+        terms = read_subscription_policy(self.access_engine, now)
         if terms is None:
             return None
         try:
             with self.business_engine.connect() as connection:
                 units = counter(connection)
-                measured_at = self.clock()
+                measured_at = now
         except SQLAlchemyError, OSError, ProviderUnavailable:
             return terms
         since = None

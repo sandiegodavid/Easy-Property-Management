@@ -159,7 +159,7 @@ def _build_recovery_test_client(env, *, recovery_mode: bool = True):
         central_origin=CENTRAL_ORIGIN,
         support_contact="support@epmdemo.xyz",
         usage_reader=lambda: None,
-        subscription_reader=lambda: read_subscription_policy(acc_engine),
+        subscription_reader=lambda: read_subscription_policy(acc_engine, env["clock"]()),
         protection_reader=env["service"].protection_section,
         recovery_service=env["service"],
         recovery_mode=recovery_mode,
@@ -848,3 +848,29 @@ def test_restore_recounts_under_fence_and_preserves_current_limit(tmp_path, prio
         assert row.restored_units_at == env["clock"].now
         assert row.overage_since == (1 if prior == "continuous" else row.restored_units_at)
         assert (row.max_units, row.policy_revision, row.maintenance_operation_id) == (1, 2, None)
+
+
+def test_prior_overage_reads_committed_wal_and_retains_timer_on_corruption(tmp_path):
+    from types import SimpleNamespace
+    from contextlib import closing
+    from app.modules.hosted_access.infrastructure.restored_units import _overage_start
+
+    prior = tmp_path / "prior.sqlite"
+    meta = SimpleNamespace(max_units=1, overage_since=1)
+    with closing(sqlite3.connect(prior)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        db.executescript("""
+        CREATE TABLE properties (id TEXT, status TEXT);
+        CREATE TABLE spaces (id TEXT, property_id TEXT, status TEXT);
+        INSERT INTO properties VALUES ('p','active');
+        INSERT INTO spaces VALUES ('a','p','active'),('b','p','active');
+        PRAGMA wal_checkpoint(TRUNCATE);
+        """)
+        assert _overage_start(meta, 2, prior, 99) == 1
+        db.execute("UPDATE spaces SET status='archived' WHERE id='b'")
+        db.commit()
+        assert Path(str(prior) + "-wal").stat().st_size > 0
+        assert _overage_start(meta, 2, prior, 99) == 99
+    prior.write_bytes(b"unreadable")
+    assert _overage_start(meta, 2, prior, 99) == 1

@@ -2252,3 +2252,29 @@ test("capacity preview blocks a property restore by its actual returning suites"
   await expect(page.getByLabel("Unit capacity")).toContainText("9 active + 2 added");
   await expect(page.locator('button[type="submit"]')).toBeDisabled();
 });
+
+test("capacity preview blocks paused checks with and without cached approval until reconnect", async ({
+  page,
+}) => {
+  await mockCapacity(page, { used: 1, limit: 10 });
+  await page.goto("/properties?workflow=portfolio.property.create");
+  const save = page.getByRole("button", { name: "Create property", exact: true });
+  await page.getByLabel("Property type (required)").selectOption("office");
+  await page.getByLabel("Rental layout").selectOption("office_suites");
+  await expect(save).toBeEnabled();
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await page.getByRole("button", { name: "Add suite", exact: true }).click();
+  const paused = page.getByText(/Capacity couldn’t be checked/);
+  await expect(paused).toBeVisible();
+  await expect(save).toBeDisabled();
+  await page
+    .getByRole("button", { name: /Remove suite/ })
+    .last()
+    .click();
+  await expect(page.getByRole("button", { name: /Remove suite/ })).toHaveCount(0);
+  await expect(paused).toBeVisible();
+  await expect(save).toBeDisabled();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(paused).toHaveCount(0);
+  await expect(save).toBeEnabled();
+});

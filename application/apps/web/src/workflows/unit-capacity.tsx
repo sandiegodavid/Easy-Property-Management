@@ -23,12 +23,13 @@ export function useUnitCapacity(delta: number | undefined, attempt?: string) {
     },
   });
   const decision = query.data;
-  const blocked = delta !== undefined && (query.isFetching || !!query.error || !decision?.allowed);
+  const failed = query.isPaused || !!query.error;
+  const blocked = delta !== undefined && (query.isFetching || failed || !decision?.allowed);
   return {
     decision,
     blocked,
     checking: query.isFetching,
-    failed: !!query.error,
+    failed,
     refresh: () => void query.refetch(),
   };
 }

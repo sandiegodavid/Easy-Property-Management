@@ -38,6 +38,7 @@ from app.platform.hosted_contracts.values import (
 
 
 class SubscriptionUsage(Contract):
+    access_allowed: bool
     plan: PlanCode
     lifecycle: SubscriptionLifecycle
     policy_revision: Positive

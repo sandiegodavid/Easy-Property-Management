@@ -423,7 +423,7 @@ def candidate(configuration):
                             business=None,
                             writer_lock=HostedWriterLock(configuration.writer_lock),
                             usage_reader=lambda: None,
-                            subscription_reader=lambda: read_subscription_policy(engine),
+                            subscription_reader=lambda: read_subscription_policy(engine, clock()),
                             protection_reader=(
                                 recovery_service.protection_section
                                 if recovery_service is not None

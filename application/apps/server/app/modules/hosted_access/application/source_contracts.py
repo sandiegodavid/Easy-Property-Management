@@ -36,6 +36,19 @@ PlanCode = Literal["pilot", "trial", "starter", "growth", "professional", "busin
 StorageMode = Literal["unmetered_fair_use"]
 QuotaMode = StorageMode
 SubscriptionLifecycle = Literal["active", "trial", "grace", "expired", "cancelled"]
+
+
+def subscription_access_allowed(
+    lifecycle: str, starts: int | None, expires: int | None, now: int
+) -> bool:
+    return (
+        lifecycle in ("active", "trial", "grace")
+        and starts is not None
+        and starts <= now
+        and (expires is None or now < expires)
+    )
+
+
 Positive = Annotated[int, Field(strict=True, ge=1)]
 
 

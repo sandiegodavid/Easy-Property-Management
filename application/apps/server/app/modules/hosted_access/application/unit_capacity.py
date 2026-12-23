@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import computed_field
-
+from app.modules.hosted_access.application.source_contracts import subscription_access_allowed
 from app.modules.hosted_access.application.standalone_policy import (
     HostedEffectivePolicy,
     HostedEntitlementUnavailableError,
@@ -50,8 +50,8 @@ def _access_reason(
     if policy.lifecycle in ("expired", "cancelled"):
         return "subscription_restricted"
     if isinstance(policy, HostedEffectivePolicy):
-        if now < policy.effective_at or (
-            policy.expires_at is not None and now >= policy.expires_at
+        if not subscription_access_allowed(
+            policy.lifecycle, policy.effective_at, policy.expires_at, now
         ):
             return "subscription_restricted"
     if policy.lifecycle not in ("active", "trial", "grace") or policy.is_unlimited != (

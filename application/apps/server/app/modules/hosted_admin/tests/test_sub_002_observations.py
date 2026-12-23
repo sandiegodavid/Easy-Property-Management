@@ -499,8 +499,18 @@ def test_review_requires_thirty_days_of_current_excess(context):
     with c.engine.connect() as db:
         row = dict(db.execute(text("SELECT * FROM operator_source_observations")).mappings().one())
     assert row["unit_overage_since"] == start
-    row.update(effective_max_units=10, effective_policy_revision=1, effective_lifecycle="active")
+    row.update(
+        effective_max_units=10,
+        effective_policy_revision=1,
+        effective_lifecycle="trial",
+        effective_starts_at=c.clock() + 1,
+        effective_expires_at=c.clock() + 2,
+    )
     assert not observation(row, c.clock() - 1).review_required
+    assert not observation(row, c.clock()).review_required
+    assert observation(row, c.clock() + 1).review_required
+    assert not observation(row, c.clock() + 2).review_required
+    row.update(effective_starts_at=start, effective_expires_at=None)
     assert observation(row, c.clock()).review_required
     assert not observation(row, c.clock() + STALE_MS).review_required
     row["effective_lifecycle"] = "expired"

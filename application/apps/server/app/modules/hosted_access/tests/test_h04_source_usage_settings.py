@@ -488,3 +488,21 @@ def test_subscription_independent_of_storage(stores, units, available, overage):
     assert measurement.active_units == (units if known else None)
     assert measurement.available_units == available
     assert measurement.overage == overage
+
+
+@pytest.mark.parametrize(("offset", "allowed"), [(-1, False), (0, True), (1, False)])
+def test_overage_guidance_uses_trial_window(stores, offset, allowed):
+    stores["lifecycle"].execute(_admin_actor(), _init_command(), email_key=EMAIL_KEY)
+    start = 1700000000000
+    stores["clock"][0] = start + offset
+    with immediate_transaction(stores["access_engine"]) as db:
+        db.execute(
+            text("""UPDATE access_meta SET plan_code='starter', max_units=5,
+        subscription_lifecycle='trial', subscription_expires_at=subscription_effective_at+1""")
+        )
+        db.execute(
+            text("UPDATE usage_state SET restored_units=6, restored_units_at=1, overage_since=1")
+        )
+    measurement = stores["usage"].read_subscription(lambda _: 6)
+    assert measurement.access_allowed is allowed
+    assert measurement.overage == 1 and measurement.overage_since == 1

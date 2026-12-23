@@ -20,10 +20,14 @@ def sqlite_url(database: Path) -> URL:
     return URL.create("sqlite", database=str(database.resolve()))
 
 
-def create_sqlite_engine(database: Path, *, snapshot: bool = False) -> Engine:
-    if snapshot:
-        # Only for offline snapshots. Immutable SQLite reads never create WAL sidecars.
-        uri = f"{database.resolve().as_uri()}?mode=ro&immutable=1"
+def create_sqlite_engine(
+    database: Path, *, snapshot: bool = False, read_only: bool = False
+) -> Engine:
+    if snapshot or read_only:
+        # Only offline snapshots can ignore committed WAL frames.
+        uri = f"{database.resolve().as_uri()}?mode=ro"
+        if snapshot:
+            uri += "&immutable=1"
         engine = create_engine("sqlite://", creator=lambda: sqlite3.connect(uri, uri=True))
     else:
         engine = create_engine(sqlite_url(database))
@@ -37,7 +41,7 @@ def create_sqlite_engine(database: Path, *, snapshot: bool = False) -> Engine:
         dbapi_connection.isolation_level = None
         cursor = dbapi_connection.cursor()
         try:
-            if snapshot:
+            if snapshot or read_only:
                 cursor.execute("PRAGMA query_only = ON")
             cursor.execute("PRAGMA foreign_keys = ON")
             cursor.execute("PRAGMA busy_timeout = 5000")

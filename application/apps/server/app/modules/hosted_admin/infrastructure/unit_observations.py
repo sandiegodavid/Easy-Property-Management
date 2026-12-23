@@ -1,7 +1,7 @@
 """Admin-only projection of authenticated workspace measurements."""
 
 from sqlalchemy import text
-
+from app.modules.hosted_access.application.source_contracts import subscription_access_allowed
 from app.modules.hosted_admin.application.ui_contracts import UnitObservation, UnitTotals
 
 REFRESH_MS = 60_000
@@ -9,7 +9,7 @@ STALE_MS = 3 * REFRESH_MS
 
 UNIT_COLUMNS = """obs.active_units,obs.unit_overage_since,obs.resource_generation,obs.unit_measured_at,
 obs.applied_policy_revision,obs.unit_state,ws.effective_policy_revision,
-ws.effective_plan_code,ws.effective_lifecycle,ws.effective_max_units, """
+ws.effective_starts_at,ws.effective_expires_at,ws.effective_plan_code,ws.effective_lifecycle,ws.effective_max_units, """
 
 
 def observation(row, now):
@@ -27,7 +27,9 @@ def observation(row, now):
         review_required=state == "known"
         and row["unit_overage_since"] is not None
         and now >= row["unit_overage_since"] + 30 * 86_400_000
-        and row["effective_lifecycle"] in ("active", "trial", "grace")
+        and subscription_access_allowed(
+            row["effective_lifecycle"], row["effective_starts_at"], row["effective_expires_at"], now
+        )
         and row["effective_max_units"] is not None
         and row["active_units"] > row["effective_max_units"],
         active_units=row["active_units"],
