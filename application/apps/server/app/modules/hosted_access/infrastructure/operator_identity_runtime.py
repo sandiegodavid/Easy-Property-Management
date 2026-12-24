@@ -446,7 +446,24 @@ def compose_operator_identity(
 _RESTORE_RETRY_DELAYS = (1, 2, 4, 8, 16, 32, 60)
 
 
+async def _retry_discovery(recovery, stop):
+    for delay in _RESTORE_RETRY_DELAYS:
+        await _wait_for_stop(stop, delay)
+        if stop.is_set() or not recovery.pending_switch_discovery:
+            return
+        try:
+            await asyncio.to_thread(recovery.resume_switched_restore)
+            return  # An empty lookup is also definitive.
+        except Exception:
+            if not recovery.pending_switch_discovery:
+                return  # The operation is known now. Use its own retry budget.
+            logging.getLogger(__name__).warning("Restore discovery unavailable.")
+    logging.getLogger(__name__).error("Restore discovery retries exhausted.")
+
+
 async def _retry_switches(recovery, stop):
+    if recovery.pending_switch_discovery:
+        await _retry_discovery(recovery, stop)
     attempted = None
     while not stop.is_set():
         operation = recovery.pending_switch_retry

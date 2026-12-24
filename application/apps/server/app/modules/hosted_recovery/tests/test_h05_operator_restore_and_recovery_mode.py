@@ -879,7 +879,7 @@ def test_prior_overage_reads_committed_wal_and_retains_timer_on_corruption(tmp_p
     assert _overage_start(meta, 2, prior, 99, active_unit_count) == 1
 
 
-@pytest.mark.parametrize("failure", ["recount", "publication"])
+@pytest.mark.parametrize("failure", ["recount", "publication", "lookup"])
 def test_switched_restore_retries_after_restart(tmp_path, failure, monkeypatch):
     env, _, actor, kwargs = _prepare_restore_retry(tmp_path, extra_suite=True, resolved=True)
     service = env["service"]
@@ -893,7 +893,7 @@ def test_switched_restore_retries_after_restart(tmp_path, failure, monkeypatch):
 
     def count(db):
         snapshots.append(Path(db.exec_driver_sql("PRAGMA database_list").first().file))
-        if failure == "recount" and len(snapshots) == 1:
+        if failure in ("recount", "lookup") and len(snapshots) == 1:
             raise RuntimeError("Temporary recount failure")
         return active_unit_count(db)
 
@@ -916,7 +916,7 @@ def test_switched_restore_retries_after_restart(tmp_path, failure, monkeypatch):
         service.accept_restore(actor, operation_id=op)
     with env["acc_engine"].connect() as db:
         assert db.scalar(text("SELECT maintenance_operation_id FROM access_meta")) == (
-            op if failure == "recount" else None
+            op if failure in ("recount", "lookup") else None
         )
     restarted = HostedWorkspaceRecoveryService(
         unit_counter=count,
@@ -934,6 +934,9 @@ def test_switched_restore_retries_after_restart(tmp_path, failure, monkeypatch):
         clock=env["clock"],
         source_lifecycle=service.source_lifecycle,
     )
+    if failure == "lookup":
+        _retry_failed_startup_lookup(restarted, monkeypatch)
+        assert restarted.restore_operation_detail(op).state == "succeeded"
     if failure == "publication":
         assert restarted.resume_switched_restore().state == OperationState.SUCCEEDED
     done = restarted.confirm_restore(actor, **kwargs)
@@ -942,7 +945,10 @@ def test_switched_restore_retries_after_restart(tmp_path, failure, monkeypatch):
     assert restarted.confirm_restore(actor, **kwargs) == done
     assert restarted.detect_startup_mode().pending_acceptance_id == op
     target = service.workspace_root / "incarnation-2/database/property-management.sqlite"
-    assert snapshots == ([target] if failure == "recount" else []) + [target, env["biz_db"]]
+    assert snapshots == ([target] if failure in ("recount", "lookup") else []) + [
+        target,
+        env["biz_db"],
+    ]
     with env["rec_engine"].connect() as db:
         assert db.scalar(text("SELECT source_generation FROM recovery_meta")) == 2
     with env["acc_engine"].connect() as db:
@@ -1037,12 +1043,13 @@ def test_hosted_restore_retries_while_fenced(tmp_path, monkeypatch, startup_fail
         cleanup()
 
 
-def test_restore_retries_stop_after_budget(monkeypatch):
+@pytest.mark.parametrize("operation", [None, "switched"])
+def test_restore_retries_stop_after_budget(monkeypatch, operation):
     import asyncio
     from unittest.mock import Mock, call
     from app.modules.hosted_access.infrastructure import operator_identity_runtime as runtime
 
-    recovery = Mock(pending_switch_retry="switched")
+    recovery = Mock(pending_switch_retry=operation, pending_switch_discovery=operation is None)
     recovery.resume_switched_restore.side_effect = sqlite3.OperationalError("busy")
     waits = []
 
@@ -1054,6 +1061,43 @@ def test_restore_retries_stop_after_budget(monkeypatch):
     monkeypatch.setattr(runtime, "_wait_for_stop", advance)
     asyncio.run(runtime._retry_switches(recovery, asyncio.Event()))
     assert waits == [*runtime._RESTORE_RETRY_DELAYS, 1, 1]
-    assert recovery.resume_switched_restore.call_args_list == [
-        call("switched") for _ in runtime._RESTORE_RETRY_DELAYS
-    ]
+    expected = call() if operation is None else call(operation)
+    assert recovery.resume_switched_restore.call_args_list == [expected] * len(
+        runtime._RESTORE_RETRY_DELAYS
+    )
+
+
+def _retry_failed_startup_lookup(service, monkeypatch):
+    import asyncio
+    from unittest.mock import patch
+    from app.modules.hosted_access.infrastructure import operator_identity_runtime as runtime
+
+    assert service.pending_switch_retry is None
+    with (
+        patch.object(
+            service.recovery_engine, "connect", side_effect=sqlite3.OperationalError("busy")
+        ),
+        pytest.raises(sqlite3.OperationalError),
+    ):
+        service.resume_switched_restore()
+    assert service.pending_switch_retry is None
+    assert service.pending_switch_discovery
+    waits = []
+
+    async def advance(stop, seconds):
+        waits.append(seconds)
+        if len(waits) >= 3:
+            stop.set()
+
+    monkeypatch.setattr(runtime, "_wait_for_stop", advance)
+    with patch.object(
+        service, "resume_switched_restore", wraps=service.resume_switched_restore
+    ) as resume:
+        asyncio.run(runtime._retry_switches(service, asyncio.Event()))
+        resume.assert_called_once_with()
+    assert not service.pending_switch_discovery
+
+
+def test_startup_discovery_stops_after_empty_lookup(tmp_path, monkeypatch):
+    service = _setup_workspace_fixture(tmp_path)["service"]
+    _retry_failed_startup_lookup(service, monkeypatch)

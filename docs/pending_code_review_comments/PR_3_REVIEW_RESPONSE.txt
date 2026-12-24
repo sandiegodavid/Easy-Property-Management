@@ -1,6 +1,19 @@
 PR #3 review response
 Paths below are relative to application/.
 
+Re-review 2026-12-24 against 34fe69ae
+
+1. Resolved — Startup lookup failure before the operation ID is known
+apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:613,2938-2966
+apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:446-468
+Startup marks discovery pending before attempting the locked lookup. A successful query clears the marker even when no matching operation exists. After a failed lookup the hosted worker retries without an ID, up to seven times with backoff. The existing active target, source generation, phase and operation checks still apply. A later recount failure uses the known operation's retry budget. Exhaustion logs an error and keeps the durable operation fenced for recovery.
+
+apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:882-960,1046-1105
+A fresh service encounters a one-time database error before learning the operation ID. The worker publishes success before any client replay, with one switch, one binding receipt and a released fence. Separate cases verify empty discovery stops and persistent errors exhaust the bounded budget.
+
+Validation
+21 focused hosted recovery tests passed. Ruff check and format check passed for all three changed Python files. Module complexity reported no findings. No schema or stored-data validation changed, so the workspace audit registry is unaffected. No hosted deployment was performed.
+
 Re-review 2026-12-24 against 72ad60fc
 
 1. Resolved — Internal reconciliation while maintenance blocks user requests

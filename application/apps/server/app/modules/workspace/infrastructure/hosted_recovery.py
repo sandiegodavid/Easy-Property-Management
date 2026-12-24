@@ -610,6 +610,7 @@ class HostedWorkspaceRecoveryService:
         self.last_restore_evidence_report: RestoreEvidenceReport | None = None
         self._op_lock = threading.Lock()
         self.pending_switch_retry: str | None = None
+        self.pending_switch_discovery = False
         self._last_wrapped_dek_b64: str | None = None
         self._last_wrapped_key_ref: str | None = None
         self._previews: dict[str, RestorePreview] = {}
@@ -2936,6 +2937,9 @@ class HostedWorkspaceRecoveryService:
 
     def resume_switched_restore(self, operation_id: str | None = None):
         """Resume only the authorized, active incarnation, never repeat its switch."""
+        # A startup read can fail before we know which operation owns the fence.
+        if operation_id is None:
+            self.pending_switch_discovery = True
         if not self._op_lock.acquire(blocking=False):
             raise BackupConflictError()
         try:
@@ -2956,6 +2960,8 @@ class HostedWorkspaceRecoveryService:
                     .mappings()
                     .one_or_none()
                 )
+            if operation_id is None:
+                self.pending_switch_discovery = False
             if row is None:
                 return None
             context = _SwitchedWorkspace(
