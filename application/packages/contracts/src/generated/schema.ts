@@ -40427,7 +40427,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"] | components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -40585,7 +40585,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"] | components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -40700,7 +40700,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"] | components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -40762,7 +40762,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"] | components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -45010,7 +45010,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"] | components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -45447,7 +45447,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"] | components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Conflict */

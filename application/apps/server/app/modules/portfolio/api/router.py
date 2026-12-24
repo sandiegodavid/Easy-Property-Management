@@ -18,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.platform.browser_transport import TransportErrorResponse
 from app.modules.hosted_access.api.unit_capacity import (
     HostedWriteForbidden,
     HostedWriteConflict,
@@ -371,7 +372,11 @@ class InventoryConflictResponse(ContractModel):
 
 INVENTORY_RESPONSES = {409: {"model": InventoryConflictResponse}}
 CAPACITY_RESPONSES = {
-    403: {"model": CapacityErrorResponse | HostedWriteError[HostedWriteForbidden]},
+    403: {
+        "model": CapacityErrorResponse
+        | HostedWriteError[HostedWriteForbidden]
+        | TransportErrorResponse
+    },
     409: {
         "model": InventoryConflictResponse
         | CapacityErrorResponse

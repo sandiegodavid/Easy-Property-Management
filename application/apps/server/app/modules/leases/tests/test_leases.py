@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -2731,7 +2732,7 @@ class LeaseTerminationTests(unittest.TestCase):
             self.assertEqual(boot.json()["state"], "ready", boot.text)
 
     def test_void_same_day_superseded_occupancy_restores_vacancy_and_initial_period(self) -> None:
-        today = datetime.now(UTC).date()
+        today = datetime.now(ZoneInfo("America/Chicago")).date()
         # Scenario A: Back-to-back turnover on today. Lease A ends on today -> Lease B starts today -> void B.
         prop_turnover = inventory_command(
             self.portfolio,
@@ -2911,7 +2912,7 @@ class LeaseTerminationTests(unittest.TestCase):
     def test_correct_start_date_forward_on_same_day_executed_lease_preserves_space_status(
         self,
     ) -> None:
-        today = datetime.now(UTC).date()
+        today = datetime.now(ZoneInfo("America/Chicago")).date()
         tomorrow = (today + timedelta(days=1)).isoformat()
         day_after = (today + timedelta(days=2)).isoformat()
 

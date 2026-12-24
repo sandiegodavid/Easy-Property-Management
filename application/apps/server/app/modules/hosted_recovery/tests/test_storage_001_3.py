@@ -285,6 +285,14 @@ def _init_hosted_recovery_env(tmp_path: Path):
 
         record_initial_binding(conn)
 
+    from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
+
+    business = create_sqlite_engine(ws_service.paths.database)
+    try:
+        UsageAccountingStore(access_engine, business, clock=lambda: 1).refresh_usage_state()
+    finally:
+        business.dispose()
+
     return {
         "dep_id": dep_id,
         "op_id": op_id,

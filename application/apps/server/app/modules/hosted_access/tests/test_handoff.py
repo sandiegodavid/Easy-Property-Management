@@ -447,7 +447,10 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
                     source_origin=binding.target_origin,
                     central_origin=login_origin,
                     subscription_reader=lambda: SimpleNamespace(
-                        policy_revision=1, active_units=4, measured_at=owner.clock()
+                        policy_revision=1,
+                        active_units=4,
+                        measured_at=owner.clock(),
+                        overage_since=None,
                     ),
                     usage_reader=lambda: SimpleNamespace(
                         used_bytes=123,

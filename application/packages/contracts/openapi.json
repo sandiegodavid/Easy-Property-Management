@@ -83254,6 +83254,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/HostedWriteError_HostedWriteForbidden_"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TransportErrorResponse"
                     }
                   ],
                   "title": "Response 403 Createportfolioproperty"
@@ -83508,6 +83511,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/HostedWriteError_HostedWriteForbidden_"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TransportErrorResponse"
                     }
                   ],
                   "title": "Response 403 Archiveportfolioproperty"
@@ -83691,6 +83697,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/HostedWriteError_HostedWriteForbidden_"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TransportErrorResponse"
                     }
                   ],
                   "title": "Response 403 Restoreportfolioproperty"
@@ -83801,6 +83810,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/HostedWriteError_HostedWriteForbidden_"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TransportErrorResponse"
                     }
                   ],
                   "title": "Response 403 Addportfoliospace"
@@ -90573,6 +90585,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/HostedWriteError_HostedWriteForbidden_"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TransportErrorResponse"
                     }
                   ],
                   "title": "Response 403 Archiveportfoliospace"
@@ -91236,6 +91251,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/HostedWriteError_HostedWriteForbidden_"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TransportErrorResponse"
                     }
                   ],
                   "title": "Response 403 Restoreportfoliospace"

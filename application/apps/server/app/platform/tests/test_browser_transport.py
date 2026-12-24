@@ -226,9 +226,10 @@ def test_unavailable_workspace_and_blocked_requests_never_connect(tmp_path):
         with TestClient(app, base_url=LOCAL_ORIGIN) as client:
             assert client.get("/openapi.json").status_code == status.HTTP_200_OK
             schema = client.get("/openapi.json").json()
-            assert schema["paths"]["/api/properties"]["post"]["responses"]["403"]["content"][
+            forbidden = schema["paths"]["/api/properties"]["post"]["responses"]["403"]["content"][
                 "application/json"
-            ]["schema"]["$ref"].endswith("/TransportErrorResponse")
+            ]["schema"]
+            assert {"$ref": "#/components/schemas/TransportErrorResponse"} in forbidden["anyOf"]
             assert (
                 client.post("/api/properties", headers={"Origin": "null"}).status_code
                 == status.HTTP_403_FORBIDDEN
