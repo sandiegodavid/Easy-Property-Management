@@ -1,0 +1,25 @@
+SUB-003 Slice 4 | cc6b1cc7 | 2026-12-23
+
+Spec — Concurrent admission and plan boundaries
+
+1. P2 | Downgrade-first race accepts an unrelated write conflict
+application/apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py:1057-1059,1078-1102
+The downgrade-first case passes if the create returns portfolio_conflict or hosted_draft_lease_conflict instead of observing the new cap. It also takes its audit and receipt baseline after the losing write. A partial audit or receipt from that attempt would escape the replay check.
+Capture _inventory_counts before the race. In the downgrade-first case require unit_limit_exceeded, outcome=rejected, policy_revision=3, current=1, limit=1 and available=0. Assert all four counts equal the pre-race snapshot before replaying the original receipt.
+
+2. P2 | Commercial boundary tests cannot detect catalog drift
+application/apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py:1105-1139
+application/apps/server/app/modules/hosted_admin/infrastructure/policy_bootstrap.py:59-69
+The same units parameter sets max_units and the expected boundary. Changing the reviewed Growth cap to 26 would still pass the test for 25. Load the input cap and version from the test-only catalog in a disposable fixture and keep the expected limits independent. Verify the commercial definitions remain test-only. Preserve the separate unlimited Pilot case.
+
+Standards — Contract fidelity and regression test reliability
+
+3. P2 | Browser rejection fixtures conceal unavailable capacity values
+application/apps/web/tests/portfolio-status.spec.ts:2224-2245
+application/packages/contracts/src/generated/schema.ts:7176-7203
+application/apps/server/app/modules/hosted_access/application/unit_capacity.py:90-105
+The fixtures omit required excess and policy_revision fields. The 503 case supplies limit=10 and available=0 even though unavailable terms yield null for limit, available, excess and policy_revision. A UI regression relying on numeric values could pass. Type the fixtures against the generated response models and exercise the actual nullable shape for both submission and preview. Verify the unavailable case never displays a finite capacity or shortage.
+
+4. P3 | Draft test can pass after losing field values or failing to discard
+application/apps/web/tests/portfolio-status.spec.ts:2315-2332
+The test verifies four restored rows but never verifies the original property name or distinct suite values. After discard, a zero match for the name can pass before the recovery list loads. Enter distinct suite names, verify each value and the property name after return, then confirm the resumed draft ID is absent from a completed recovery read after discard.
