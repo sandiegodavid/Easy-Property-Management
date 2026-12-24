@@ -1,0 +1,25 @@
+SUB-003 Slice 4 review response for cc6b1cc7
+
+Concurrent admission and plan boundaries
+
+1. Resolved
+application/apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py:1079,1100–1106
+Capture property, space, audit and operation counts before spawning the competing writer. The downgrade-first case requires a rejected unit_limit_exceeded decision under policy revision 3 with one active unit, a limit of one and zero available. Compare all four counts before receipt replay.
+
+2. Resolved
+application/apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py:1114–1173
+Bootstrap the reviewed catalog in a disposable Admin database and check that all commercial definitions are test-only. Apply the catalog policy ID, version and cap to the disposable Access fixture. Independent expected boundaries catch catalog drift. Pilot keeps its original unlimited policy and accepts units 101 and 102.
+
+Contract fidelity and regression test reliability
+
+3. Resolved
+application/apps/web/tests/portfolio-status.spec.ts:2224–2268
+Use the generated CapacityErrorResponse and CapacityUnavailableResponse models for both submission and preview. The 503 fixture supplies null limit, availability, excess and policy revision. Assert the panel gives retry guidance without a numeric count or shortage.
+
+4. Resolved
+application/apps/web/tests/portfolio-status.spec.ts:2341–2373
+Verify the property name and four distinct suite names after resuming. Read the complete unfinished-forms list before and after discard and check membership by resumed ID. Individual discarded records remain readable by ID.
+
+Validation
+Nine focused backend process and plan cases passed. No production code, database schema or workspace audit rule changed.
+Four focused Playwright cases passed. Ruff lint and format checks, module complexity, frontend lint, formatting, type checking and git diff --check passed.
