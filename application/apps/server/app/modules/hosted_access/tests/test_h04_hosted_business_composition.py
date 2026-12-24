@@ -1076,6 +1076,7 @@ def test_capacity_process_race(hosted_app, action, child_first, expected):
         receipt = client.post("/api/properties", json=original)
         assert receipt.status_code == 201, receipt.text
         _set_capacity(env, 2)
+        baseline = _inventory_counts(env)
         process = ctx.Process(target=_capacity_worker, args=(paths, child, action, child_first))
         process.start()
         child.close()
@@ -1096,10 +1097,47 @@ def test_capacity_process_race(hosted_app, action, child_first, expected):
         limit = app.state.entitlement_policy.read().max_units
         assert (response.status_code, other, limit) == expected
         assert app.state.active_unit_count() == limit
+        if action == "downgrade" and child_first:
+            detail = response.json()["detail"]
+            assert detail["code"] == "unit_limit_exceeded"
+            assert detail["outcome"] == "rejected"
+            assert detail["policy_revision"] == 3
+            assert (detail["current"], detail["limit"], detail["available"]) == (1, 1, 0)
+            assert _inventory_counts(env) == baseline
         assert tuple(_inventory_counts(env))[:2] == (limit, limit)
         before = _inventory_counts(env)
         assert client.post("/api/properties", json=original).json() == receipt.json()
         assert _inventory_counts(env) == before
+
+
+@pytest.fixture(scope="module")
+def reviewed_catalog(tmp_path_factory):
+    from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
+        bootstrap_workspace_policies,
+    )
+
+    path = tmp_path_factory.mktemp("catalog") / "admin.sqlite"
+    initialize_store(HostedStore.ADMIN, path, application_directory=APPLICATION)
+    engine = create_sqlite_engine(path)
+    try:
+        with immediate_transaction(engine) as db:
+            db.execute(
+                text("""INSERT INTO control_meta
+            (id,deployment_id,public_base_domain,login_origin,registry_generation,created_at)
+            VALUES (1,:dep,'epmdemo.xyz',:login,1,:now)"""),
+                dict(dep=DEPLOYMENT_ID, login=CENTRAL_ORIGIN, now=NOW),
+            )
+            catalog = bootstrap_workspace_policies(
+                db, created_at=NOW, application_directory=APPLICATION
+            )
+            assert all(
+                policy.is_test_only == 1
+                for policy, _ in catalog.values()
+                if policy.plan_code != "pilot"
+            )
+            return {policy.plan_code: policy for policy, _ in catalog.values()}
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize(
@@ -1113,14 +1151,22 @@ def test_capacity_process_race(hosted_app, action, child_first, expected):
         ("pilot", 101),
     ],
 )
-def test_capacity_real_plan_edges(hosted_app, plan, units):
+def test_capacity_real_plan_edges(hosted_app, reviewed_catalog, plan, units):
     env = hosted_app
     if plan != "pilot":
+        policy = reviewed_catalog[plan]
+        assert policy.max_units == units
         with immediate_transaction(env["access_engine"]) as db:
             db.execute(
-                text("""UPDATE access_meta SET plan_code=:plan, max_units=:units,
+                text("""UPDATE access_meta SET effective_policy_id=:policy_id, policy_version=:version, plan_code=:plan, max_units=:units,
                subscription_lifecycle=:lifecycle,policy_revision=2"""),
-                dict(plan=plan, units=units, lifecycle="trial" if plan == "trial" else "active"),
+                dict(
+                    policy_id=policy.policy_id,
+                    version=policy.policy_version,
+                    plan=policy.plan_code,
+                    units=policy.max_units,
+                    lifecycle="trial" if plan == "trial" else "active",
+                ),
             )
     app = env["app"]
     with TestClient(app, base_url=ORIGIN, headers=_headers(COOKIE_A, CSRF_A)) as client:

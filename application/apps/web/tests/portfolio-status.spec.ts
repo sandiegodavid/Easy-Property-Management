@@ -2221,24 +2221,40 @@ for (const [status, code, guidance] of [
     await page.getByLabel("City (required)").fill("Portland");
     await page.getByLabel("State", { exact: true }).selectOption("OR");
     await page.getByLabel("Postal code", { exact: true }).fill("97201");
-    const rejection = {
-      status,
-      json: {
-        detail: {
-          code,
-          reason: code,
-          allowed: false,
-          message: guidance,
-          outcome: "rejected",
-          current: 10,
-          required: 1,
-          available: 0,
-          resulting: 11,
-          delta: 1,
-          limit: 10,
-        },
-      },
-    };
+    const common = {
+      allowed: false,
+      message: guidance,
+      outcome: "rejected",
+      current: 10,
+      required: 1,
+      resulting: 11,
+      delta: 1,
+    } as const;
+    const json =
+      status === 503
+        ? ({
+            detail: {
+              ...common,
+              code,
+              reason: code,
+              available: null,
+              limit: null,
+              excess: null,
+              policy_revision: null,
+            },
+          } satisfies Schemas["CapacityUnavailableResponse"])
+        : ({
+            detail: {
+              ...common,
+              code,
+              reason: code,
+              available: 0,
+              limit: 10,
+              excess: 1,
+              policy_revision: 2,
+            },
+          } satisfies Schemas["CapacityErrorResponse"]);
+    const rejection = { status, json };
     await page.route("**/api/properties", async (route) => {
       await page.route("**/api/portfolio/unit-capacity?*", (next) => next.fulfill(rejection));
       await route.fulfill(rejection);
@@ -2246,6 +2262,10 @@ for (const [status, code, guidance] of [
     const submit = page.getByRole("button", { name: "Create property", exact: true });
     await submit.click();
     await expect(page.getByLabel("Unit capacity")).toContainText(guidance);
+    if (status === 503)
+      await expect(page.getByLabel("Unit capacity")).not.toContainText(
+        /\d|shortage|more units?|remaining after saving/,
+      );
     await expect(submit).toBeDisabled();
     await expect(name).toHaveValue("Last slot");
     await expect(page.getByLabel("Address line1 (required)")).toHaveValue("45 Oak Street");
@@ -2304,6 +2324,7 @@ test("capacity preview blocks paused checks with and without cached approval unt
 
 test("capacity shortfall on four suites preserves a blocked draft until explicit discard", async ({
   page,
+  request,
 }) => {
   await mockCapacity(page, { used: 23, limit: 25 });
   let writes = 0;
@@ -2317,6 +2338,12 @@ test("capacity shortfall on four suites preserves a blocked draft until explicit
   await page.getByLabel("Rental layout").selectOption("office_suites");
   for (let i = 1; i < 4; i++)
     await page.getByRole("button", { name: "Add suite", exact: true }).click();
+  const names = ["East office", "West office", "Garden studio", "North studio"];
+  const suite = (index: number) =>
+    page
+      .getByRole("group", { name: `Suite ${index + 1}`, exact: true })
+      .getByLabel("Display name (required)", { exact: true });
+  for (const [index, name] of names.entries()) await suite(index).fill(name);
   const panel = page.getByLabel("Unit capacity");
   await expect(panel).toContainText("23 active + 4 added = 27 of 25 units");
   await expect(panel).toContainText("You need 2 more units");
@@ -2325,9 +2352,23 @@ test("capacity shortfall on four suites preserves a blocked draft until explicit
   await page.getByRole("link", { name: "Return to saved draft" }).click();
   await expect(panel).toContainText("You need 2 more units");
   await expect(page.getByRole("button", { name: /Remove suite/ })).toHaveCount(4);
+  await expect(page.getByLabel("Display name (required)", { exact: true }).first()).toHaveValue(
+    "Four suites",
+  );
+  for (const [index, name] of names.entries()) await expect(suite(index)).toHaveValue(name);
+  const id = new URL(page.url()).searchParams.get("resume");
+  if (!id) throw new Error("Missing resumed draft ID");
+  async function unfinishedIds() {
+    const response = await request.get("/api/operator/recovery?limit=100");
+    expect(response.ok()).toBeTruthy();
+    const records = (await response.json()) as Schemas["RecoveryPage"];
+    expect(records.nextCursor).toBeNull();
+    return records.items.map((item) => item.id);
+  }
+  expect(await unfinishedIds()).toContain(id);
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: "Discard changes" }).click();
   await expect(page).toHaveURL(/\/settings\/recovery/);
-  await expect(page.getByText("Four suites")).toHaveCount(0);
+  expect(await unfinishedIds()).not.toContain(id);
   expect(writes).toBe(0);
 });
