@@ -1318,7 +1318,11 @@ test("scheduled occupancy reschedules and cancels without changing current statu
   const moved = await status(request, space.id);
   expect(moved.revision).toBe(scheduled.revision + 1);
   expect(moved.scheduledOccupancy!.startsOn).toBe(later(property.effectiveLocalDate, 2));
-  await action(page, "portfolio.occupancy.cancel", space.id, moved.scheduledOccupancy!.id);
+  await page.goto(`/properties/${property.id}/units`);
+  await page.getByRole("button", { name: "Cancel scheduled occupancy", exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "Cancel scheduled occupancy", exact: true }),
+  ).toBeVisible();
   await save(page, "Cancel scheduled occupancy");
   const cancelled = await status(request, space.id);
   expect(cancelled.scheduledOccupancyTimeline).toEqual([]);
@@ -2080,7 +2084,7 @@ test("Settings opens the unfiltered unit breakdown with keyboard access", async 
   request,
 }) => {
   const name = "Unit breakdown office";
-  await create(request, name, "office_suites");
+  const property = await create(request, name, "office_suites");
   const response = await request.get("/api/portfolio/status-summary");
   const total = ((await response.json()) as Schemas["PortfolioStatusSummaryResponse"])
     .activeSpaceCount;
@@ -2096,7 +2100,17 @@ test("Settings opens the unfiltered unit breakdown with keyboard access", async 
     await expect(page).toHaveURL(/properties\?units=all$/);
     const breakdown = page.getByRole("region", { name: "Properties · Unit breakdown" });
     await expect(breakdown.getByRole("heading", { level: 3 })).toContainText(`${total} active`);
-    const group = breakdown.locator("details").filter({ hasText: name });
+    const group = breakdown.locator("details").filter({
+      has: page.locator(`a[href="/properties/${property.id}/units"]`),
+    });
+    const next = breakdown.getByRole("button", { name: "Next properties", exact: true });
+    while (!(await group.count()) && (await next.isVisible())) {
+      const firstLink = breakdown.locator("details a").first();
+      const previousHref = await firstLink.getAttribute("href");
+      await next.press("Enter");
+      await expect.poll(() => firstLink.getAttribute("href")).not.toBe(previousHref);
+    }
+    await expect(group.locator("summary")).toContainText(name);
     await expect(group.locator("summary")).toContainText("2 active · 0 excluded");
     await group.locator("summary").press("Enter");
     await expect(group.getByText("Suite 201 · Active")).toBeVisible();

@@ -333,6 +333,10 @@ async function openAction(page: Page, key: string, id: string, child?: string) {
       ? "conversations"
       : "maintenance";
   await page.goto(`/${family}?workflow=${key}&target=${id}${child ? `&child=${child}` : ""}`);
+  if (key === "task.start") {
+    await expect(page.getByRole("button", { name: "Start task", exact: true })).toBeEnabled();
+    return;
+  }
   await expect(page.getByRole("group", { name: "Requested change", exact: true })).toBeVisible();
 }
 
@@ -797,7 +801,11 @@ test("issue command pages use grouped responsive forms and contextual return lin
     await page.goto(url);
     const editor = page.locator(".command-editor");
     await expect(editor).toBeVisible();
-    await expect(editor.locator(".tidy-form-sections")).toBeVisible();
+    if (key === "maintenance.issue.start") {
+      await expect(editor.getByRole("button", { name: "Start work", exact: true })).toBeEnabled();
+    } else {
+      await expect(editor.locator(".tidy-form-sections"), key).toBeVisible();
+    }
     await expect(page.getByText(f.issue.summary, { exact: true }).first()).toBeVisible();
     await expect(page.getByText("About this action", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("link", { name: /Back to/ }).first()).toHaveAttribute(
@@ -1146,16 +1154,19 @@ test("Task create preserves optional input and explicitly clears a deadline", as
   await expect(page.getByLabel("Notes (optional)", { exact: true })).toHaveValue(
     "Keep optional input",
   );
-  await save(page, "Create task");
-  const id = new URL(
-    (await page
-      .getByRole("link", {
-        name: /^(Open current work record|Back to (task|maintenance issue|conversation|owner concern))$/,
-      })
-      .getAttribute("href"))!,
-    "http://local",
-  ).searchParams.get("id")!;
-  const created = await get<Schemas["TaskResponse"]>(request, `/api/tasks/${id}`);
+  async function saveAndReadTask() {
+    const response = page.waitForResponse(
+      (entry) =>
+        entry.request().method() === "POST" && new URL(entry.url()).pathname === "/api/tasks",
+    );
+    await save(page, "Create task");
+    const { id } = (await (await response).json()) as Schemas["TaskResponse"];
+    await expect(
+      page.getByRole("link", { name: /^(Open current work record|Back to task)$/ }),
+    ).toHaveAttribute("href", `/tasks?record=task&id=${id}`);
+    return get<Schemas["TaskResponse"]>(request, `/api/tasks/${id}`);
+  }
+  const created = await saveAndReadTask();
   expect(created.dueAtUtc).toBeNull();
   expect(created.dueTimezone).toBeNull();
   expect(created.priority).toBe("high");
@@ -1173,16 +1184,7 @@ test("Task create preserves optional input and explicitly clears a deadline", as
     };
   });
   await page.getByLabel("Due date (optional)", { exact: true }).fill(deadline.date);
-  await save(page, "Create task");
-  const scheduledId = new URL(
-    (await page
-      .getByRole("link", {
-        name: /^(Open current work record|Back to (task|maintenance issue|conversation|owner concern))$/,
-      })
-      .getAttribute("href"))!,
-    "http://local",
-  ).searchParams.get("id")!;
-  const scheduled = await get<Schemas["TaskResponse"]>(request, `/api/tasks/${scheduledId}`);
+  const scheduled = await saveAndReadTask();
   expect(Date.parse(scheduled.dueAtUtc!)).toBe(Date.parse(deadline.instant));
   expect(scheduled.dueTimezone).toBe(deadline.zone);
   expect(scheduled.isAllDay).toBe(true);

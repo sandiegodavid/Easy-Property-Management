@@ -204,6 +204,8 @@ test("Admin committed sign-in remains visible when SDK cleanup fails", async ({ 
   await page.getByLabel("Authenticator code (required)").fill("000123");
   await page.getByRole("button", { name: "Verify and sign in" }).click();
   await expect(page.getByRole("heading", { name: "Admin", exact: true })).toBeVisible();
-  await expect(page.getByRole("status")).toContainText("Close this tab");
+  await expect(page.getByRole("status").filter({ hasText: /^Signed in/ })).toContainText(
+    "Close this tab",
+  );
   await expect(page.getByRole("button", { name: "Sign out" })).toBeEnabled();
 });

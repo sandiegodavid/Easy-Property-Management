@@ -2746,7 +2746,7 @@ test("owner report creation, correction and rejection remain claims rather than 
   await page.getByLabel("Received on (required)").fill(f.today);
   await page.getByLabel("Amount (USD) (required)").fill("123.45");
   await page.getByLabel("Payment method (required)").selectOption("cash");
-  await page.getByLabel("Masked reference").fill("CHK-001");
+  await page.getByLabel("Masked reference").fill("Receipt **** 0001");
   await expect(page.getByLabel("Reported at utc (required)", { exact: true })).toHaveCount(0);
   await save(page, "Record owner rent report");
   const items = await get<Schemas["OwnerRentReportPageResponse"]>(
@@ -2755,6 +2755,7 @@ test("owner report creation, correction and rejection remain claims rather than 
   );
   expect(items.items).toHaveLength(1);
   expect(items.items[0].reportedAtUtc).toBe(items.items[0].createdAt);
+  expect(items.items[0].maskedReference).toBe("Receipt **** 0001");
   expect(items.items[0].receivedOn).toBe(f.today);
   await page.route(`**/api/owner-rent-reports/${items.items[0].id}`, async (route) => {
     const response = await route.fetch();
@@ -5947,7 +5948,7 @@ test("ordinary report metrics retain their selection on filter changes and retry
   await expense(request, f);
   await page.goto(`/money?tab=reporting&propertyId=${f.property.id}&metric=expensesPaid`);
   const reporting = page.getByRole("region", { name: "Money reporting", exact: true });
-  await expect(reporting.getByText("1 source records · Total USD 120.01")).toBeVisible();
+  await expect(reporting.getByText("1 source record · Total USD 120.01")).toBeVisible();
   await page.route("**/api/money/sources?**", (route) => route.fulfill({ status: 503, json: {} }));
   await reporting.getByRole("combobox", { name: "Period", exact: true }).selectOption("last");
   await expect(page).toHaveURL(/metric=expensesPaid/);
