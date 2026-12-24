@@ -139,6 +139,7 @@ def _build_recovery_test_client(env, *, recovery_mode: bool = True):
     sock_tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="epm-rec-")
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(str(Path(sock_tmp.name) / "id.sock"))
+    listener.listen()
 
     class _NoopCentral:
         pass
@@ -951,3 +952,108 @@ def test_switched_restore_retries_after_restart(tmp_path, failure, monkeypatch):
             == 1
         )
         assert db.scalar(text("SELECT restored_units FROM usage_state")) == 2
+
+
+@pytest.mark.parametrize("startup_failure", [False, True])
+def test_hosted_restore_retries_while_fenced(tmp_path, monkeypatch, startup_failure):
+    from threading import Event
+    from time import monotonic, sleep
+    from app.modules.hosted_access.infrastructure import operator_identity_runtime
+
+    env = _setup_workspace_fixture(tmp_path)
+    service = env["service"]
+    point_id = service.execute(*_capture_cmd("retry-fenced")).result.point_id
+    cookie, csrf = "A" * 43, "C" * 43
+    session, _ = _enable_access_and_create_session(
+        env["acc_engine"], clock_ms=env["clock"].now, cookie_value=cookie, csrf_value=csrf
+    )
+    headers = {
+        "cookie": f"{IdentityCookiePolicy().operator}={cookie}",
+        "origin": SOURCE_ORIGIN,
+        "x-epm-csrf": csrf,
+    }
+    app, binding, signer, cleanup = _build_recovery_test_client(env)
+    ready = Event()
+
+    def counter(db):
+        if not ready.is_set():
+            raise RuntimeError("Policy temporarily unavailable")
+        return active_unit_count(db)
+
+    service.unit_counter = counter
+    monkeypatch.setattr(operator_identity_runtime, "_RESTORE_RETRY_DELAYS", (0.1, 0.2, 0.4, 0.8))
+
+    def submit(client):
+        preview = client.post("/api/hosted/recovery/preview", json={"point_id": point_id}).json()
+        grant = _issue_recent_grant(
+            central_signer=signer,
+            binding=binding,
+            session_id=session,
+            challenge_id=preview["stepUpChallengeId"],
+            request_hash=preview["exactRequestHash"],
+            now_ms=env["clock"].now,
+        )
+        body = dict(
+            point_id=point_id,
+            preview_id=preview["previewId"],
+            idempotency_key="retry-while-fenced",
+            recent_auth_grant=grant,
+        )
+        result = client.post("/api/hosted/recovery/confirm", json=body)
+        assert result.status_code == 500 and result.json()["state"] == "needs_attention"
+        op = result.json()["operation"]["operation_id"]
+        assert client.post("/api/hosted/recovery/confirm", json=body).status_code == 401
+        assert client.get(f"/api/hosted/recovery/operations/{op}").status_code == 401
+        return op
+
+    try:
+        client = TestClient(app, base_url=SOURCE_ORIGIN, headers=headers)
+        if startup_failure:
+            op = submit(client)
+            assert service.resume_switched_restore().state == OperationState.NEEDS_ATTENTION
+        with client:
+            if not startup_failure:
+                op = submit(client)
+            with env["acc_engine"].connect() as db:
+                assert db.scalar(text("SELECT maintenance_operation_id FROM access_meta")) == op
+            ready.set()
+            deadline = monotonic() + 5
+            while (
+                service.restore_operation_detail(op).state != "succeeded" and monotonic() < deadline
+            ):
+                sleep(0.02)
+            assert service.detect_runtime_mode().pending_acceptance_id == op
+            with env["rec_engine"].connect() as db:
+                assert db.scalar(text("SELECT source_generation FROM recovery_meta")) == 2
+            with env["acc_engine"].connect() as db:
+                assert db.scalar(text("SELECT maintenance_operation_id FROM access_meta")) is None
+                assert (
+                    db.scalar(
+                        text("SELECT count(*) FROM access_receipts WHERE kind='restore_binding'")
+                    )
+                    == 1
+                )
+    finally:
+        cleanup()
+
+
+def test_restore_retries_stop_after_budget(monkeypatch):
+    import asyncio
+    from unittest.mock import Mock, call
+    from app.modules.hosted_access.infrastructure import operator_identity_runtime as runtime
+
+    recovery = Mock(pending_switch_retry="switched")
+    recovery.resume_switched_restore.side_effect = sqlite3.OperationalError("busy")
+    waits = []
+
+    async def advance(stop, seconds):
+        waits.append(seconds)
+        if len(waits) > len(runtime._RESTORE_RETRY_DELAYS) + 1:
+            stop.set()
+
+    monkeypatch.setattr(runtime, "_wait_for_stop", advance)
+    asyncio.run(runtime._retry_switches(recovery, asyncio.Event()))
+    assert waits == [*runtime._RESTORE_RETRY_DELAYS, 1, 1]
+    assert recovery.resume_switched_restore.call_args_list == [
+        call("switched") for _ in runtime._RESTORE_RETRY_DELAYS
+    ]

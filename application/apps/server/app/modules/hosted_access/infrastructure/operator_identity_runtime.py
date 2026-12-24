@@ -1,6 +1,7 @@
 """Protected composition of destination HTTP and private dispatch in the Operator process."""
 
 import asyncio
+import logging
 import socket
 import sqlite3
 from collections.abc import Callable
@@ -438,7 +439,58 @@ def compose_operator_identity(
         peer_uid=inputs.relay_uid,
     )
     scheduled = _with_scheduler(app, inputs, runtime, business, identity_cm)
-    return _with_unit_notifications(inputs, business, scheduled)
+    scheduled = _with_unit_notifications(inputs, business, scheduled)
+    return _with_restore_retries(inputs.recovery_service, scheduled)
+
+
+_RESTORE_RETRY_DELAYS = (1, 2, 4, 8, 16, 32, 60)
+
+
+async def _retry_switches(recovery, stop):
+    attempted = None
+    while not stop.is_set():
+        operation = recovery.pending_switch_retry
+        if not operation or operation == attempted:
+            await _wait_for_stop(stop, 1)
+            continue
+        attempted = operation
+        for delay in _RESTORE_RETRY_DELAYS:
+            await _wait_for_stop(stop, delay)
+            if stop.is_set() or recovery.pending_switch_retry != operation:
+                break
+            try:
+                await asyncio.to_thread(recovery.resume_switched_restore, operation)
+            except Exception:
+                logging.getLogger(__name__).warning("Restore reconciliation attempt unavailable.")
+        else:
+            if recovery.pending_switch_retry == operation:
+                logging.getLogger(__name__).error("Restore reconciliation retries exhausted.")
+
+
+async def _wait_for_stop(stop, seconds):
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
+    except TimeoutError:
+        pass
+
+
+def _with_restore_retries(recovery, scheduled):
+    if recovery is None or not hasattr(recovery, "pending_switch_retry"):
+        return scheduled
+
+    @asynccontextmanager
+    async def lifespan():
+        async with scheduled():
+            stop = asyncio.Event()
+            worker = asyncio.create_task(_retry_switches(recovery, stop))
+            try:
+                yield
+            finally:
+                # Join an in-flight writer before the identity and database owners exit.
+                stop.set()
+                await worker
+
+    return lifespan
 
 
 def _with_unit_notifications(inputs, business, scheduled):

@@ -1,7 +1,27 @@
 PR #3 review response
 Paths below are relative to application/.
 
-1. Resolved — Workspace restore
+Re-review 2026-12-24 against 72ad60fc
+
+1. Resolved — Internal reconciliation while maintenance blocks user requests
+apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:612,2578,2971,3069
+apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:442-493
+Both hosted modes run a lifespan worker. A failed post-switch attempt, including a failed startup recount, queues the original operation ID. The worker calls the locked resume path after delays of 1, 2, 4, 8, 16, 32 and 60 seconds. Success clears the pending ID. Exhaustion logs an error and leaves the durable operation for startup recovery. Shutdown waits for an active writer. Session and maintenance checks are unchanged.
+apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:958,1040
+Hosted HTTP tests verify denial while fenced, one locator switch, one binding receipt and release without replacing the service. A persistent fault test verifies the retry budget.
+
+1a. Resolved — Acceptance after publication
+apps/web/src/app/hosted-recovery.tsx:883-898
+apps/web/component-tests/hosted-recovery.spec.ts:92-104,128-136
+Switched, unaccepted operation details require succeeded and a published access epoch before offering acceptance. Pending reconciliation prompts another status check.
+
+Re-review validation
+18 hosted restore backend tests and 6 recovery component tests passed. Ruff check and format check passed on all three changed Python files. Module complexity, frontend lint, formatting, type checking and git diff --check passed.
+No schema or workspace data validation changed. The audit registry is unaffected. No hosted deployment was performed.
+
+Original review response
+
+1. Initial fix — Workspace restore
 apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:1957,2026,2285,2390,2560,2606,2934-3101
 apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:759
 A switched restore without a new access epoch remains interrupted and cannot be accepted. The operation stays running until reconciliation completes, or needs_attention on a caught failure. Hosted startup and matching retries resume the active target and generation. Recount precedes binding and fence release. A durable Access receipt covers interruption after binding. Recovery records the epoch, audit entry and success together.

@@ -880,15 +880,22 @@ export function HostedRecovery({
                 Phase: <strong>{operationDetail.phase}</strong> ({operationDetail.state})
                 {operationDetail.errorCode ? ` — ${operationDetail.errorCode}` : ""}
               </p>
-              {operationDetail.phase === "switched" && !operationDetail.acceptedAt && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleAcceptRestore(operationDetail.operationId)}
-                >
-                  Accept restored workspace
-                </button>
-              )}
+              {operationDetail.phase === "switched" &&
+                operationDetail.acceptedAt == null &&
+                (operationDetail.state === "succeeded" && operationDetail.newAccessEpoch != null ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleAcceptRestore(operationDetail.operationId)}
+                  >
+                    Accept restored workspace
+                  </button>
+                ) : (
+                  <p role="status">
+                    Workspace reconciliation is pending. Check restore status again before
+                    accepting.
+                  </p>
+                ))}
             </div>
           )}
         </div>

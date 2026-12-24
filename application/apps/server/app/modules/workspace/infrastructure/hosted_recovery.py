@@ -609,6 +609,7 @@ class HostedWorkspaceRecoveryService:
         )
         self.last_restore_evidence_report: RestoreEvidenceReport | None = None
         self._op_lock = threading.Lock()
+        self.pending_switch_retry: str | None = None
         self._last_wrapped_dek_b64: str | None = None
         self._last_wrapped_key_ref: str | None = None
         self._previews: dict[str, RestorePreview] = {}
@@ -2573,6 +2574,8 @@ class HostedWorkspaceRecoveryService:
         except Exception as error:
             if not prepared:
                 raise
+            if switched:
+                self.pending_switch_retry = op_id
             self._handle_failed_restore_inventory(op_id, switched)
             _clean_up_failed_restore(self, switched, target_dir, op_id)
             return self._fail_workspace_restore(error, op_id, point_id)
@@ -2965,6 +2968,7 @@ class HostedWorkspaceRecoveryService:
             try:
                 return self._finish_switch(context)
             except Exception as error:
+                self.pending_switch_retry = context.op_id
                 return self._fail_workspace_restore(error, context.op_id, context.point_id)
         finally:
             self._op_lock.release()
@@ -3062,6 +3066,7 @@ class HostedWorkspaceRecoveryService:
                 .mappings()
                 .one()
             )
+        self.pending_switch_retry = None
         self._publish_summary_best_effort()
         return self._outcome_from_row(row)
 
