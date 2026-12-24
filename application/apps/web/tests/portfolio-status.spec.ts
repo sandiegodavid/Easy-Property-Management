@@ -2204,35 +2204,58 @@ test("capacity preview counts suites and returns to a saved draft after freeing 
   await expect(saveButton).toBeEnabled();
 });
 
-test("capacity conflict preserves input without unknown submission recovery", async ({ page }) => {
-  const usage = { used: 9, limit: 10 };
-  await mockCapacity(page, usage);
-  await page.goto("/properties?workflow=portfolio.property.create");
-  const name = page.getByLabel("Display name (required)", { exact: true });
-  await name.fill("Last slot");
-  await page.getByLabel("Address line1 (required)").fill("45 Oak Street");
-  await page.getByLabel("City (required)").fill("Portland");
-  await page.getByLabel("State", { exact: true }).selectOption("OR");
-  await page.getByLabel("Postal code", { exact: true }).fill("97201");
-  await page.route("**/api/properties", (route) => {
-    usage.used = 10;
-    return route.fulfill({
-      status: 409,
+for (const [status, code, guidance] of [
+  [409, "unit_limit_exceeded", "You need 1 more unit"],
+  [403, "subscription_restricted", "Your plan does not currently allow changes."],
+  [503, "hosted_entitlement_unavailable", "Your plan couldn’t be verified."],
+] as const) {
+  test(`capacity rejection ${status} preserves input without unknown submission recovery`, async ({
+    page,
+  }) => {
+    const usage = { used: 9, limit: 10 };
+    await mockCapacity(page, usage);
+    await page.goto("/properties?workflow=portfolio.property.create");
+    const name = page.getByLabel("Display name (required)", { exact: true });
+    await name.fill("Last slot");
+    await page.getByLabel("Address line1 (required)").fill("45 Oak Street");
+    await page.getByLabel("City (required)").fill("Portland");
+    await page.getByLabel("State", { exact: true }).selectOption("OR");
+    await page.getByLabel("Postal code", { exact: true }).fill("97201");
+    const rejection = {
+      status,
       json: {
         detail: {
-          code: "unit_limit_exceeded",
-          message: "Another device used the last slot.",
+          code,
+          reason: code,
+          allowed: false,
+          message: guidance,
           outcome: "rejected",
+          current: 10,
+          required: 1,
+          available: 0,
+          resulting: 11,
+          delta: 1,
+          limit: 10,
         },
       },
+    };
+    await page.route("**/api/properties", async (route) => {
+      await page.route("**/api/portfolio/unit-capacity?*", (next) => next.fulfill(rejection));
+      await route.fulfill(rejection);
     });
+    const submit = page.getByRole("button", { name: "Create property", exact: true });
+    await submit.click();
+    await expect(page.getByLabel("Unit capacity")).toContainText(guidance);
+    await expect(submit).toBeDisabled();
+    await expect(name).toHaveValue("Last slot");
+    await expect(page.getByLabel("Address line1 (required)")).toHaveValue("45 Oak Street");
+    await expect(page.getByLabel("City (required)")).toHaveValue("Portland");
+    await expect(page.getByLabel("State", { exact: true })).toHaveValue("OR");
+    await expect(page.getByLabel("Postal code", { exact: true })).toHaveValue("97201");
+    await expect(page.getByRole("button", { name: "Check submission" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Discard changes" })).toBeEnabled();
   });
-  await page.getByRole("button", { name: "Create property", exact: true }).click();
-  await expect(page.getByLabel("Unit capacity")).toContainText("You need 1 more unit");
-  await expect(name).toHaveValue("Last slot");
-  await expect(page.getByRole("button", { name: "Check submission" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Discard changes" })).toBeEnabled();
-});
+}
 
 test("capacity preview blocks a property restore by its actual returning suites", async ({
   page,
@@ -2277,4 +2300,34 @@ test("capacity preview blocks paused checks with and without cached approval unt
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(paused).toHaveCount(0);
   await expect(save).toBeEnabled();
+});
+
+test("capacity shortfall on four suites preserves a blocked draft until explicit discard", async ({
+  page,
+}) => {
+  await mockCapacity(page, { used: 23, limit: 25 });
+  let writes = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/properties")
+      writes++;
+  });
+  await page.goto("/properties?workflow=portfolio.property.create");
+  await page.getByLabel("Display name (required)", { exact: true }).first().fill("Four suites");
+  await page.getByLabel("Property type (required)").selectOption("office");
+  await page.getByLabel("Rental layout").selectOption("office_suites");
+  for (let i = 1; i < 4; i++)
+    await page.getByRole("button", { name: "Add suite", exact: true }).click();
+  const panel = page.getByLabel("Unit capacity");
+  await expect(panel).toContainText("23 active + 4 added = 27 of 25 units");
+  await expect(panel).toContainText("You need 2 more units");
+  await expect(page.getByRole("button", { name: "Create property", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Save draft and manage units" }).click();
+  await page.getByRole("link", { name: "Return to saved draft" }).click();
+  await expect(panel).toContainText("You need 2 more units");
+  await expect(page.getByRole("button", { name: /Remove suite/ })).toHaveCount(4);
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Discard changes" }).click();
+  await expect(page).toHaveURL(/\/settings\/recovery/);
+  await expect(page.getByText("Four suites")).toHaveCount(0);
+  expect(writes).toBe(0);
 });

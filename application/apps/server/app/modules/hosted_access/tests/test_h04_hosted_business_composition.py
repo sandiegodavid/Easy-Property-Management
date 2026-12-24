@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import shutil
 import socket
@@ -895,3 +896,244 @@ def test_inventory_middleware_errors(hosted_app):
         state["ready"] = True
         check(409, "hosted_draft_lease_conflict", **{"X-EPM-Prepared-Form": str(uuid4())})
         assert hosted_app["app"].state.active_unit_count() == 0
+
+
+def _single_office(name):
+    return _office() | {
+        "displayName": name,
+        "addressLine1": name + " Road",
+        "spaces": [{"displayName": "Suite A"}],
+    }
+
+
+class _ContendingGuard:
+    """Force both writers to reach the real OS lock, in a known order."""
+
+    def __init__(self, guard, channel, first):
+        self.guard = guard
+        self.channel = channel
+        self.first = first
+
+    def wait_for(self, message):
+        assert self.channel.poll(30) and self.channel.recv() == message
+
+    @contextmanager
+    def acquire(self, **options):
+        from app.platform.workspace_guard import WorkspaceGuardContentionError
+
+        if self.first:
+            with self.guard.acquire(**options):
+                self.channel.send("locked")
+                self.wait_for("contended")
+                yield
+        else:
+            self.wait_for("locked")
+            with pytest.raises(WorkspaceGuardContentionError), self.guard.acquire(blocking=False):
+                pytest.fail("independent writer bypassed the workspace lock")
+            self.channel.send("contended")
+            with self.guard.acquire(**options):
+                yield
+
+
+def _deliver_limit(binding, engine, guard, count):
+    from app.modules.hosted_access.application.managed_provider import ProviderDenied
+    from app.modules.hosted_access.application.source_contracts import ApplyPolicy, SourceCommand
+    from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
+    from app.platform.hosted_contracts.authority import ServiceAuthority
+    from app.platform.hosted_contracts.operations import CommandIntent, OperationState
+    from app.platform.hosted_contracts.semantic import semantic_hash
+
+    actor = ServiceAuthority(
+        deployment_id=DEPLOYMENT_ID,
+        scope=binding.scope,
+        service="admin",
+        authenticated_channel_ref="relay:admin-1",
+    )
+    intent = CommandIntent[ApplyPolicy](
+        deployment_id=DEPLOYMENT_ID,
+        scope=binding.scope,
+        kind="apply_policy",
+        expected_revision=2,
+        access_epoch=1,
+        payload=ApplyPolicy(
+            binding_id=BINDING_ID,
+            resource_generation=1,
+            policy_id=str(uuid4()),
+            plan_code="custom",
+            policy_version=1,
+            max_units=1,
+            storage_mode="unmetered_fair_use",
+            subscription_lifecycle="active",
+            subscription_effective_at=NOW,
+            subscription_expires_at=None,
+            policy_revision=3,
+            admission_hash="a" * 64,
+        ),
+    )
+    command = SourceCommand(
+        operation_id=str(uuid4()),
+        idempotency_key="downgrade",
+        intent=intent,
+        request_hash=semantic_hash(intent),
+    )
+    service = SourceLifecycle(
+        engine,
+        mutation=lambda: immediate_transaction(engine),
+        binding=lambda: binding,
+        clock=lambda: NOW,
+        workspace_guard=guard,
+        active_unit_count=count,
+    )
+    try:
+        result = service.execute(actor, command)
+    except ProviderDenied:
+        return "denied"
+    assert result.state == OperationState.SUCCEEDED
+    assert service.execute(actor, command) == result
+    return "applied"
+
+
+def _competing_create(path, access, guard):
+    from fastapi import HTTPException
+    from app.bootstrap.subscription import inventory_admission
+    from app.modules.audit.application.recorder import AuditRecorder
+    from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
+    from app.modules.hosted_access.infrastructure.entitlement_policy import LiveHostedPolicy
+    from app.modules.portfolio.api.router import _create, PropertyCreateRequest
+    from app.modules.portfolio.application.service import PortfolioService
+    from app.modules.portfolio.infrastructure.time_zone import BundledAddressTimeZoneResolver
+    from app.modules.parties.infrastructure.unit_of_work import SQLitePartyOperations
+    from app.modules.portfolio.infrastructure.unit_of_work import SQLitePortfolioUnitOfWork
+
+    state = SimpleNamespace(workspace_guard=guard, entitlement_policy=LiveHostedPolicy(access))
+    store = SQLitePortfolioUnitOfWork(
+        path,
+        AuditRecorder(SQLiteAuditRepository(path)),
+        party_operations=SQLitePartyOperations(path),
+        inventory_admission=lambda: inventory_admission(SimpleNamespace(state=state)),
+    )
+    service = PortfolioService(store, time_zone_resolver=BundledAddressTimeZoneResolver())
+    request = PropertyCreateRequest.model_validate(_single_office("Second"))
+    try:
+        service.create_property(
+            _create(request), expected_revision=0, idempotency_key=request.idempotencyKey
+        )
+        return 201
+    except HTTPException as exc:
+        assert exc.detail["code"] == "unit_limit_exceeded"
+        return exc.status_code
+    finally:
+        store.engine.dispose()
+
+
+def _capacity_worker(paths, channel, action, first):
+    from app.modules.hosted_access.infrastructure.entitlement_policy import workspace_policy_guard
+    from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
+
+    access_path, business_path, binding = paths
+    access = create_sqlite_engine(access_path)
+    business = create_sqlite_engine(business_path)
+
+    def count():
+        with business.connect() as db:
+            return active_unit_count(db)
+
+    try:
+        guard = _ContendingGuard(workspace_policy_guard(access_path), channel, first)
+        if action == "downgrade":
+            result = _deliver_limit(binding, access, guard, count)
+        else:
+            result = _competing_create(business_path, access, guard)
+        channel.send(result)
+    finally:
+        business.dispose()
+        access.dispose()
+        channel.close()
+
+
+@pytest.mark.parametrize(
+    ("action", "child_first", "expected"),
+    [
+        ("create", False, (201, 409, 2)),
+        ("downgrade", False, (201, "denied", 2)),
+        ("downgrade", True, (409, "applied", 1)),
+    ],
+)
+def test_capacity_process_race(hosted_app, action, child_first, expected):
+    from multiprocessing import get_context
+
+    env = hosted_app
+    app = env["app"]
+    ctx = get_context("spawn")
+    parent, child = ctx.Pipe()
+    paths = (
+        Path(env["access_engine"].url.database),
+        Path(env["business_engine"].url.database),
+        env["binding"],
+    )
+    with TestClient(app, base_url=ORIGIN, headers=_headers(COOKIE_A, CSRF_A)) as client:
+        original = _single_office("Original")
+        receipt = client.post("/api/properties", json=original)
+        assert receipt.status_code == 201, receipt.text
+        _set_capacity(env, 2)
+        process = ctx.Process(target=_capacity_worker, args=(paths, child, action, child_first))
+        process.start()
+        child.close()
+        guard = app.state.workspace_guard
+        try:
+            app.state.workspace_guard = _ContendingGuard(guard, parent, not child_first)
+            response = client.post("/api/properties", json=_single_office("First"))
+            assert parent.poll(30)
+            other = parent.recv()
+            process.join(30)
+            assert process.exitcode == 0
+        finally:
+            app.state.workspace_guard = guard
+            parent.close()
+            if process.is_alive():
+                process.terminate()
+                process.join(5)
+        limit = app.state.entitlement_policy.read().max_units
+        assert (response.status_code, other, limit) == expected
+        assert app.state.active_unit_count() == limit
+        assert tuple(_inventory_counts(env))[:2] == (limit, limit)
+        before = _inventory_counts(env)
+        assert client.post("/api/properties", json=original).json() == receipt.json()
+        assert _inventory_counts(env) == before
+
+
+@pytest.mark.parametrize(
+    ("plan", "units"),
+    [
+        ("starter", 10),
+        ("growth", 25),
+        ("professional", 50),
+        ("business", 100),
+        ("trial", 100),
+        ("pilot", 101),
+    ],
+)
+def test_capacity_real_plan_edges(hosted_app, plan, units):
+    env = hosted_app
+    if plan != "pilot":
+        with immediate_transaction(env["access_engine"]) as db:
+            db.execute(
+                text("""UPDATE access_meta SET plan_code=:plan, max_units=:units,
+               subscription_lifecycle=:lifecycle,policy_revision=2"""),
+                dict(plan=plan, units=units, lifecycle="trial" if plan == "trial" else "active"),
+            )
+    app = env["app"]
+    with TestClient(app, base_url=ORIGIN, headers=_headers(COOKIE_A, CSRF_A)) as client:
+        payload = _office() | {"spaces": [{"displayName": f"Suite {i}"} for i in range(units)]}
+        created = client.post("/api/properties", json=payload)
+        assert created.status_code == 201, created.text
+        assert app.state.active_unit_count() == units
+        before = _inventory_counts(env)
+        extra = client.post("/api/properties", json=_single_office("Extra"))
+        if plan == "pilot":
+            assert extra.status_code == 201, extra.text
+            assert app.state.active_unit_count() == units + 1
+        else:
+            assert extra.status_code == 409, extra.text
+            assert extra.json()["detail"]["code"] == "unit_limit_exceeded"
+            assert _inventory_counts(env) == before

@@ -1,6 +1,6 @@
 # SUB-003 — Transactional capacity and recovery
 
-In progress · [Slices 1–3 complete](#slice-3-checkpoint) · depends on SUB-002. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
+[Slices 1–4 complete](#slice-4-checkpoint) · Qualified on isolated fixtures · depends on SUB-002. [Subscription contract and acceptance matrix](../hosting/design/mvp/workspace-subscriptions.md) · [Backlog](../FEATURE_BACKLOG.md#workspace-subscriptions) · [Hosted implementation contracts](../hosting/design/mvp/implementation-contracts.md)
 
 ## 1. Centralize evaluation
 
@@ -91,4 +91,27 @@ Home reminders can be dismissed for the browser session and recur at seven and 3
 | Hosted Settings component tests | 20 passed, including seven-day and 30-day reminders |
 | Quality | Contract reproduction and wheel verification, Ruff checks and formatting, module complexity, frontend lint, formatting and type checking passed |
 
-**Next steps.** Slice 4 covers cross-process races, fault injection and release qualification. No hosted deployment, commercial enablement or live policy change was made.
+## Slice 4 checkpoint
+
+**Complete on disposable local stores.** This slice adds regression tests. Commercial limits remain isolated to fixtures. Pilot stays unlimited and milestone B owns commercial enablement.
+
+The [process tests](../../application/apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py#L1062) use an authenticated Operator request and a spawned process opening independent SQLite connections. A second server correctly refused the same workspace during harness development. The competing process therefore invokes Portfolio admission and the owning service directly or applies a policy through SourceLifecycle. A pipe coordinates lock attempts. The second writer must observe actual file-lock contention before the first can proceed.
+
+| Starting with one active unit and a limit of two | Observed outcome |
+| --- | --- |
+| Two creates compete | One creation committed. The other returned 409. Two units remained. |
+| Create takes the guard before downgrade to one | Creation committed. The source denied the downgrade and retained the two-unit limit. |
+| Downgrade takes the guard first | The one-unit assignment committed. Creation returned 409. The original creation receipt replayed without changing inventory, audit or operation counts. |
+
+### Focused validation
+
+| Scope | Result |
+| --- | --- |
+| Hosted business composition | 15 passed. Includes all three races, multi-suite rollback, policy outage, middleware denial, unrelated edit count checks and two-device access. Starter, Growth, Professional, Business and Trial accepted 10, 25, 50, 100 and 100 units respectively and rejected the next unit. Pilot accepted 101 suites and a further rental. |
+| Evaluator, Portfolio, Admin delivery and recovery | 49 passed. Includes synthetic limits, net-neutral edits, transaction rollback, worker restart after a lost acknowledgement, older Admin restore, retained grant checks and restored overage under current Access terms. |
+| [Portfolio Playwright](../../application/apps/web/tests/portfolio-status.spec.ts#L2180) | 8 passed. Confirmed 403, 409 and 503 rejections preserved all entered address and name fields. Paused checks blocked cached approvals. Four proposed suites at 23 of 25 showed a two-unit shortfall, survived draft return and were discarded without a property write. Interrupted submission used original-result lookup. |
+| Hosted Settings components | 23 passed. Includes unlimited presentation, capacity thresholds, restricted terms, reminders and denied session storage. |
+
+No deployment, production assignment or runtime change was made. The existing capacity instructions in [daily operation](../../manual/daily-operation.md#check-workspace-capacity) still apply. No schema or persisted invariant changed, so the Operator workspace audit registry is unchanged. Future import and assistant writers still require their own integration tests when implemented.
+
+Ruff lint and formatting, module complexity, frontend lint, formatting, type checking and `git diff --check` passed.
