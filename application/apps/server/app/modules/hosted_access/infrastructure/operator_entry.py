@@ -52,7 +52,7 @@ from app.modules.hosted_access.infrastructure.shared_identity_entry import (
 )
 from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
 from app.modules.hosted_access.infrastructure.tls_candidate import run_identity_tls
-from app.bootstrap.subscription import subscription_reader
+from app.bootstrap.subscription import restore_counter, subscription_reader
 from app.modules.hosted_access.infrastructure.usage_accounting import (
     UsageAccountingStore,
     read_subscription_policy,
@@ -732,6 +732,7 @@ def _prepare_recovery(context: _RecoveryStartup):
                 clock=context.clock,
             )
             recovery_service = HostedWorkspaceRecoveryService(
+                unit_counter=restore_counter,
                 recovery_engine=recovery_engine,
                 access_engine=context.engine,
                 backup_engine=backup_engine,
@@ -755,6 +756,7 @@ def _prepare_recovery(context: _RecoveryStartup):
                 **_r2_recovery_dependencies(context),
             )
             try:
+                recovery_service.resume_switched_restore()
                 recovery_service.reconcile_startup()
                 startup = recovery_service.detect_startup_mode(
                     force_recovery_mode=startup_recovery_mode

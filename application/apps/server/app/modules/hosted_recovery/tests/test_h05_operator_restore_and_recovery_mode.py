@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import text
 
+from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
 from app.__main__ import _build_parser
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
 from app.modules.hosted_access.application.identity_evidence import (
@@ -745,6 +746,7 @@ def test_admin_outage_independence_and_reconstruct_catalog(tmp_path: Path):
         )
 
     fresh_service = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         recovery_engine=fresh_rec_engine,
         access_engine=env["acc_engine"],
         backup_engine=env["backup_engine"],
@@ -798,7 +800,7 @@ def test_binding_failure_after_switch_preserves_both_trees_and_fence(tmp_path, m
 
     monkeypatch.setattr(service, "_run_verify_restore_binding", unavailable)
     result = service.confirm_restore(actor, **kwargs)
-    assert result.state == OperationState.FAILED
+    assert result.state == OperationState.NEEDS_ATTENTION
     operation_id = result.operation.operation_id
     assert service.restore_operation_detail(operation_id).phase == "switched"
     assert env["biz_db"].is_file()
@@ -867,10 +869,85 @@ def test_prior_overage_reads_committed_wal_and_retains_timer_on_corruption(tmp_p
         INSERT INTO spaces VALUES ('a','p','active'),('b','p','active');
         PRAGMA wal_checkpoint(TRUNCATE);
         """)
-        assert _overage_start(meta, 2, prior, 99) == 1
+        assert _overage_start(meta, 2, prior, 99, active_unit_count) == 1
         db.execute("UPDATE spaces SET status='archived' WHERE id='b'")
         db.commit()
         assert Path(str(prior) + "-wal").stat().st_size > 0
-        assert _overage_start(meta, 2, prior, 99) == 99
+        assert _overage_start(meta, 2, prior, 99, active_unit_count) == 99
     prior.write_bytes(b"unreadable")
-    assert _overage_start(meta, 2, prior, 99) == 1
+    assert _overage_start(meta, 2, prior, 99, active_unit_count) == 1
+
+
+@pytest.mark.parametrize("failure", ["recount", "publication"])
+def test_switched_restore_retries_after_restart(tmp_path, failure, monkeypatch):
+    env, _, actor, kwargs = _prepare_restore_retry(tmp_path, extra_suite=True, resolved=True)
+    service = env["service"]
+    _enable_source_fence(env)
+    with env["acc_engine"].begin() as db:
+        db.execute(text("UPDATE access_meta SET plan_code='custom',max_units=1,policy_revision=2"))
+        db.execute(
+            text("UPDATE usage_state SET restored_units=2, restored_units_at=1, overage_since=1")
+        )
+    snapshots = []
+
+    def count(db):
+        snapshots.append(Path(db.exec_driver_sql("PRAGMA database_list").first().file))
+        if failure == "recount" and len(snapshots) == 1:
+            raise RuntimeError("Temporary recount failure")
+        return active_unit_count(db)
+
+    service.unit_counter = count
+    audit = service._record_audit
+
+    def fail_publish(*args, **fields):
+        if fields["action"] == "restore_switched":
+            raise RuntimeError("Publication interrupted")
+        return audit(*args, **fields)
+
+    if failure == "publication":
+        monkeypatch.setattr(service, "_record_audit", fail_publish)
+    pending = service.confirm_restore(actor, **kwargs)
+    op = pending.operation.operation_id
+    assert pending.state == OperationState.NEEDS_ATTENTION
+    assert service.detect_runtime_mode().interrupted_restore_id == op
+    assert service.detect_startup_mode().pending_acceptance_id is None
+    with pytest.raises(RestoreDeniedError):
+        service.accept_restore(actor, operation_id=op)
+    with env["acc_engine"].connect() as db:
+        assert db.scalar(text("SELECT maintenance_operation_id FROM access_meta")) == (
+            op if failure == "recount" else None
+        )
+    restarted = HostedWorkspaceRecoveryService(
+        unit_counter=count,
+        recovery_engine=env["rec_engine"],
+        access_engine=env["acc_engine"],
+        backup_engine=service.backup_engine,
+        operator_id=OP_ID,
+        workspace_id=WS_ID,
+        deployment_id=DEPLOYMENT_ID,
+        workspace_root=service.workspace_root,
+        scratch_root=env["scratch"],
+        release_ref=service.release_ref,
+        business_schema_revision=BIZ_SCHEMA,
+        access_schema_revision=service.access_schema_revision,
+        clock=env["clock"],
+        source_lifecycle=service.source_lifecycle,
+    )
+    if failure == "publication":
+        assert restarted.resume_switched_restore().state == OperationState.SUCCEEDED
+    done = restarted.confirm_restore(actor, **kwargs)
+    assert done.state == OperationState.SUCCEEDED
+    assert done.operation == pending.operation
+    assert restarted.confirm_restore(actor, **kwargs) == done
+    assert restarted.detect_startup_mode().pending_acceptance_id == op
+    target = service.workspace_root / "incarnation-2/database/property-management.sqlite"
+    assert snapshots == ([target] if failure == "recount" else []) + [target, env["biz_db"]]
+    with env["rec_engine"].connect() as db:
+        assert db.scalar(text("SELECT source_generation FROM recovery_meta")) == 2
+    with env["acc_engine"].connect() as db:
+        assert db.scalar(text("SELECT maintenance_operation_id FROM access_meta")) is None
+        assert (
+            db.scalar(text("SELECT count(*) FROM access_receipts WHERE kind='restore_binding'"))
+            == 1
+        )
+        assert db.scalar(text("SELECT restored_units FROM usage_state")) == 2

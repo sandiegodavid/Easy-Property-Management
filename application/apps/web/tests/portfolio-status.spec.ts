@@ -2336,6 +2336,14 @@ test("capacity preview blocks paused checks with and without cached approval unt
   await expect(save).toBeEnabled();
 });
 
+test("capacity shortfall includes existing overage after a downgrade", async ({ page }) => {
+  await mockCapacity(page, { used: 28, limit: 25 });
+  await page.goto("/properties?workflow=portfolio.property.create");
+  const panel = page.getByLabel("Unit capacity");
+  await expect(panel).toContainText("28 active + 1 added = 29 of 25 units");
+  await expect(panel).toContainText("You need 4 more units");
+});
+
 test("capacity shortfall on four suites preserves a blocked draft until explicit discard", async ({
   page,
   request,

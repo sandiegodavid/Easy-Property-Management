@@ -1,0 +1,42 @@
+PR #3 review response
+Paths below are relative to application/.
+
+1. Resolved — Workspace restore
+apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:1957,2026,2285,2390,2560,2606,2934-3101
+apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:759
+A switched restore without a new access epoch remains interrupted and cannot be accepted. The operation stays running until reconciliation completes, or needs_attention on a caught failure. Hosted startup and matching retries resume the active target and generation. Recount precedes binding and fence release. A durable Access receipt covers interruption after binding. Recovery records the epoch, audit entry and success together.
+apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:882
+apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py:1402-1431
+Tests interrupt recount, final publication and R2 inventory processing, then verify recovery of the original operation.
+
+2. Resolved — Storage reservations
+apps/server/app/modules/hosted_access/api/unit_capacity.py:91-130
+apps/server/app/modules/hosted_access/api/managed_business.py:243
+apps/server/app/modules/hosted_access/infrastructure/free_storage_admission.py:40,128
+apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py:847
+A request-scoped precommit signal releases confirmed policy denials. Three repeated denials reserve zero bytes. An ambiguous 503 retains its reservation until reconciliation.
+
+3. Resolved — Capacity shortfall
+apps/web/src/workflows/unit-capacity.tsx:51,71
+apps/server/app/modules/hosted_access/api/unit_capacity.py:110-115
+apps/web/tests/portfolio-status.spec.ts:2339
+The preview and rejection text use resulting excess. Adding one to 28 on a 25-unit plan reports four more units needed.
+
+4. Resolved — Admin refresh
+apps/web/src/admin/AdminWorkspace.tsx:101,113,140-144
+apps/web/component-tests/admin-lite.spec.ts:732
+Hiding the tab cancels expiry and invalidates in-flight reads. Hidden reads and timer scheduling are guarded. The clock test checks expiry while hidden and one read on return.
+
+5. Resolved — Portfolio boundary
+apps/server/app/bootstrap/subscription.py:23
+apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:735
+apps/server/app/modules/hosted_access/infrastructure/restored_units.py:8-56
+apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:141,565,3009
+apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:882-950
+Restore composition supplies Portfolio's ActiveUnitCounter. The regression test checks the actual database paths opened for the switched and prior snapshots.
+
+Validation
+54 focused backend tests passed across restore, R2, startup reconciliation, capacity and storage admission.
+6 Admin snapshot component tests and 2 capacity Playwright tests passed.
+The web package build, lint, formatting, type checking, Ruff checks and format checks on all 15 changed Python files, module complexity and git diff --check passed.
+No Operator business schema or stored-data validation rules changed. Recovery and Access use existing operation and receipt fields, so workspace audit coverage is unchanged. No hosted deployment was performed.

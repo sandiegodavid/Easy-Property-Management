@@ -729,6 +729,28 @@ test.describe("Admin snapshot consistency", () => {
     await expect(page.getByText("Cedar Crest")).toHaveCount(0);
   });
 
+  test("hidden tabs pause observation expiry and refresh once on return", async ({ page }) => {
+    await page.clock.install();
+    let reads = 0;
+    await page.route("**/api/admin/operators?*", (route) => {
+      reads++;
+      return route.fulfill({ json: snapshot });
+    });
+    await page.goto("/admin/index.html");
+    await expect(page.getByText("Active units · 3")).toBeVisible();
+    const initial = reads;
+    const visibility = (state: string) =>
+      page.evaluate((value) => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, value });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, state);
+    await visibility("hidden");
+    await page.clock.fastForward(180001);
+    expect(reads).toBe(initial);
+    await visibility("visible");
+    await expect.poll(() => reads).toBe(initial + 1);
+  });
+
   test("coverage expires on a later page and resume rechecks the snapshot", async ({ page }) => {
     await page.clock.install();
     let fail = false;

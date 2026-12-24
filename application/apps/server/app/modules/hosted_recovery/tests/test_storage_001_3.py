@@ -22,6 +22,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import text
 
+from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
 from app.modules.files.infrastructure.cse_crypto import (
@@ -383,6 +384,7 @@ def test_complete_r2_gate_and_reference_only_backup_with_signed_inventory(tmp_pa
 
     refs_path = env["control"] / EVIDENCE_REFS_FILENAME
     service = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         deployment_id=env["dep_id"],
         clock=lambda: now[0],
         recovery_engine=env["rec_engine"],
@@ -871,6 +873,7 @@ def test_end_to_end_r2_hosted_restore_restores_keys_and_tracks_prior_incarnation
     refs_path = env["control"] / EVIDENCE_REFS_FILENAME
     mib = 1024 * 1024
     service = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         deployment_id=env["dep_id"],
         clock=lambda: now[0],
         recovery_engine=env["rec_engine"],
@@ -990,6 +993,7 @@ def test_review_findings_1_and_2_launcher_parity_restart_and_dirty_detection(tmp
     # Finding #1a: Local-only capture refuses a workspace containing R2 rows.
     transport = _FakeBackupTransport()
     local_service = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         deployment_id=env["dep_id"],
         clock=lambda: 30_000,
         recovery_engine=env["rec_engine"],
@@ -1159,6 +1163,7 @@ def test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps(tmp_
     )
 
     service = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         deployment_id=env["dep_id"],
         clock=lambda: now[0],
         recovery_engine=env["rec_engine"],
@@ -1240,6 +1245,7 @@ def test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps(tmp_
         )
     recon_refs = fresh_ctrl / EVIDENCE_REFS_FILENAME
     recon_service = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         deployment_id=env["dep_id"],
         clock=lambda: now[0],
         recovery_engine=fresh_rec_engine,
@@ -1279,6 +1285,7 @@ def test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps(tmp_
 
     # Finding #5a: Missing restore_headroom_reader fails closed BEFORE staging.
     no_headroom_service = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         deployment_id=env["dep_id"],
         clock=lambda: now[0],
         recovery_engine=fresh_rec_engine,
@@ -1318,6 +1325,7 @@ def test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps(tmp_
 
     # Finding #5b: Missing blob_proxy marks restored files verification_pending (never leaves them verified).
     no_proxy_service = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         deployment_id=env["dep_id"],
         clock=lambda: now[0],
         recovery_engine=fresh_rec_engine,
@@ -1391,7 +1399,7 @@ def test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps(tmp_
         idempotency_key="restore-post-switch-fail",
         authorized_subject="sub-op",
     )
-    assert res_f4.state == OperationState.FAILED
+    assert res_f4.state == OperationState.NEEDS_ATTENTION
     assert recon_service.evidence_inventory.needs_reconciliation() is True
     with fresh_rec_engine.connect() as conn:
         pub_row = (
@@ -1416,6 +1424,10 @@ def test_review_findings_3_4_and_5_reconstruct_post_switch_and_missing_deps(tmp_
     recon_service.evidence_inventory.publish_signed_snapshot = orig_pub  # type: ignore[method-assign]
     recon_service.reconcile_evidence_inventory()
     assert recon_service.evidence_inventory.needs_reconciliation() is False
+
+    resumed = recon_service.resume_switched_restore()
+    assert resumed is not None and resumed.state == OperationState.SUCCEEDED
+    assert resumed.operation == res_f4.operation
 
     fresh_rec_engine.dispose()
     env["rec_engine"].dispose()
@@ -1562,6 +1574,7 @@ def test_rereview_finding_3_incomplete_reconstruction_keeps_gc_blocked_across_re
         kek_id=kek_id,
     )
     svc = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         deployment_id=env["dep_id"],
         clock=lambda: now[0],
         recovery_engine=env["rec_engine"],
@@ -1650,6 +1663,7 @@ def test_rereview_finding_3_incomplete_reconstruction_keeps_gc_blocked_across_re
     transport.get_object = _flaky_get  # type: ignore[method-assign]
     fresh_refs = fresh_ctrl / EVIDENCE_REFS_FILENAME
     recon_svc = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         deployment_id=env["dep_id"],
         clock=lambda: now[0],
         recovery_engine=fresh_eng,

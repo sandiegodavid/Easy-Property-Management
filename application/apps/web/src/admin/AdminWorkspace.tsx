@@ -98,7 +98,7 @@ function useAdminSnapshot<T>(
   const timer = useRef<number | undefined>(undefined);
   const refresh = useCallback(
     async function read() {
-      if (!path) return;
+      if (!path || document.visibilityState !== "visible") return;
       const request = Symbol();
       sequence.current = request;
       window.clearTimeout(timer.current);
@@ -110,7 +110,7 @@ function useAdminSnapshot<T>(
       }));
       try {
         const data = await adminFetch<T>(path);
-        if (request !== sequence.current) return;
+        if (request !== sequence.current || document.visibilityState !== "visible") return;
         const ttl = lifetime(data);
         const remaining = ttl == null ? null : ttl - (Date.now() - started);
         if (remaining !== null && remaining <= 0) {
@@ -136,7 +136,12 @@ function useAdminSnapshot<T>(
     if (!path) return;
     let active = true;
     function resume() {
-      if (active && document.visibilityState === "visible") void refresh();
+      if (!active) return;
+      if (document.visibilityState === "visible") void refresh();
+      else {
+        sequence.current = null;
+        window.clearTimeout(timer.current);
+      }
     }
     void Promise.resolve().then(() => {
       if (active) void refresh();

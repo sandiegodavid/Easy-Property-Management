@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 from sqlalchemy import text
 
+from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
 from app.modules.host_agent.infrastructure.backup_proxy import (
     BackupProxyHandler,
     CallerPrincipal,
@@ -317,6 +318,7 @@ def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None, workspac
     scratch.mkdir(mode=0o700)
 
     service = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         recovery_engine=rec_engine,
         access_engine=acc_engine,
         backup_engine=backup_engine,

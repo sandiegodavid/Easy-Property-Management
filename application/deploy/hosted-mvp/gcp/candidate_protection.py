@@ -11,6 +11,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
 from app.modules.host_agent.infrastructure.assignment_recovery import (
     HostedProtection,
     operator_point,
@@ -238,6 +239,7 @@ def operator_service(cfg, a, clock):
         if hasattr(proxy, "close"):
             stack.callback(proxy.close)
         yield HostedWorkspaceRecoveryService(
+            unit_counter=active_unit_count,
             recovery_engine=recovery,
             access_engine=_open(stack, root / "access.sqlite"),
             backup_engine=ChunkedAeadBackupEngine(proxy),

@@ -48,7 +48,7 @@ export function UnitCapacity({
   const { decision: d, checking, failed, refresh } = preview;
   if (checking) return <p role="status">Checking unit capacity…</p>;
   if (!failed && (!d || (d.allowed && d.limit === null))) return null;
-  const limited = d?.reason === "unit_limit_exceeded";
+  const limited = d?.reason === "unit_limit_exceeded" && d.excess != null;
   const near =
     d && d.limit !== null && (d.resulting * 5 >= d.limit * 4 || d.limit - d.resulting <= 1);
   return (
@@ -68,8 +68,7 @@ export function UnitCapacity({
             <p className={near ? "unit-capacity-alert" : undefined}>
               {limited ? (
                 <>
-                  You need {d.required - (d.available ?? 0)} more{" "}
-                  {d.required - (d.available ?? 0) === 1 ? "unit" : "units"}. {d.available}{" "}
+                  You need {d.excess} more {d.excess === 1 ? "unit" : "units"}. {d.available}{" "}
                   available. Existing rentals stay available.
                 </>
               ) : (

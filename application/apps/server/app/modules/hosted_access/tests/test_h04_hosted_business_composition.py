@@ -862,15 +862,21 @@ def test_capacity_missing_terms_and_guard_fail_closed(hosted_app, monkeypatch):
         payload = _office()
         before = _inventory_counts(hosted_app)
         monkeypatch.setattr(app.state.entitlement_policy, "read", unavailable)
-        denied = client.post("/api/properties", json=payload)
-        assert denied.status_code == 503
-        assert denied.json()["detail"]["code"] == "hosted_entitlement_unavailable"
-        assert "private" not in denied.text
+        usage = hosted_app["usage"]
+        for _ in range(3):
+            denied = client.post("/api/properties", json=payload)
+            assert denied.status_code == 503
+            assert denied.json()["detail"]["code"] == "hosted_entitlement_unavailable"
+            assert denied.json()["detail"]["outcome"] == "rejected"
+            assert "private" not in denied.text
+            assert usage.read_usage().reserved_bytes == 0
         with guard.acquire(blocking=False):
             monkeypatch.setattr(app.state, "workspace_guard", None)
             failed = client.post("/api/properties", json=payload)
             assert failed.status_code == 503
             assert "outcome" not in failed.json()["detail"]
+            assert usage.read_usage().reserved_bytes > 0
+            assert usage.reconcile_unknown()[1] == 1
         assert _inventory_counts(hosted_app) == before
 
 

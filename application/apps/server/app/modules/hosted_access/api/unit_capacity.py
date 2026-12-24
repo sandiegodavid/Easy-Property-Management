@@ -1,6 +1,8 @@
 """Read-only unit previews and confirmed pre-commit rejection envelopes."""
 
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from time import time_ns
 from typing import Literal
 
@@ -86,6 +88,20 @@ class CapacityInputErrorResponse(BaseModel):
     detail: CapacityInputProblem
 
 
+# Worker threads inherit the request context. Only the precommit validator can
+# mark its reservation rejected, never a client header or response body.
+_reservation = ContextVar("capacity_reservation", default=None)
+
+
+@contextmanager
+def capacity_reservation(outcome):
+    token = _reservation.set(outcome)
+    try:
+        yield
+    finally:
+        _reservation.reset(token)
+
+
 def confirmed_decision(decision: UnitDecision) -> UnitDecision:
     """Only for a known non-commit. Never infer a rejection from a failed submission."""
     if decision.reason is None:
@@ -93,8 +109,8 @@ def confirmed_decision(decision: UnitDecision) -> UnitDecision:
     if decision.reason == "unit_limit_exceeded":
         status = 409
         message = (
-            f"This change needs {decision.required} more "
-            f"{'unit' if decision.required == 1 else 'units'}. "
+            f"This change needs {decision.excess} more "
+            f"{'unit' if decision.excess == 1 else 'units'}. "
             f"You have {decision.available} available and use {decision.current} of {decision.limit}."
         )
     elif decision.reason == "subscription_restricted":
@@ -103,7 +119,15 @@ def confirmed_decision(decision: UnitDecision) -> UnitDecision:
     else:
         status = 503
         message = "Your workspace plan could not be verified. Try again later."
-    raise api_problem(status, decision.reason, message, outcome="rejected", **decision.model_dump())
+    problem = api_problem(
+        status, decision.reason, message, outcome="rejected", **decision.model_dump()
+    )
+    if (
+        decision.reason == "hosted_entitlement_unavailable"
+        and (reservation := _reservation.get()) is not None
+    ):
+        reservation.policy_rejected = True
+    raise problem
 
 
 def capacity_router(runtime, count: Callable[[], int]) -> APIRouter:

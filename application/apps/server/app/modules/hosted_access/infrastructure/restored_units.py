@@ -1,32 +1,33 @@
 """Reconcile the switched business incarnation against independently held Access terms."""
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
+from app.modules.portfolio.application.directory_ports import ActiveUnitCounter
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 from app.modules.hosted_access.infrastructure.entitlement_policy import workspace_policy_guard
 
 
-def _count(database):
+def _count(database, counter: ActiveUnitCounter):
     business = create_sqlite_engine(database, read_only=True)
     try:
         with business.connect() as snapshot:
-            return active_unit_count(snapshot)
+            return counter(snapshot)
     finally:
         business.dispose()
 
 
-def _overage_start(meta, units, prior, now):
+def _overage_start(meta, units, prior, now, counter):
     if meta.max_units is None or units <= meta.max_units:
         return None
     if meta.overage_since is None:
         return now
     # Archiving may have resolved the previous overage between restores.
     try:
-        if prior.is_file() and _count(prior) <= meta.max_units:
+        if prior.is_file() and _count(prior, counter) <= meta.max_units:
             return now
     except OSError, SQLAlchemyError:
         # Recovery must also work when the previous incarnation is unreadable.
@@ -34,7 +35,15 @@ def _overage_start(meta, units, prior, now):
     return meta.overage_since
 
 
-def measure_restored_units(access, database, operation_id, now, prior):
+@dataclass(frozen=True, kw_only=True)
+class RestoreSnapshots:
+    target: Path
+    prior: Path
+
+
+def measure_restored_units(
+    access, snapshots: RestoreSnapshots, operation_id, now, *, counter: ActiveUnitCounter
+):
     with (
         workspace_policy_guard(Path(access.url.database)).acquire(),
         immediate_transaction(access) as db,
@@ -46,8 +55,8 @@ def measure_restored_units(access, database, operation_id, now, prior):
         ).one()
         if meta.maintenance_operation_id != operation_id:
             raise ValueError("Restore no longer owns the maintenance fence.")
-        units = _count(database)
-        since = _overage_start(meta, units, prior, now)
+        units = _count(snapshots.target, counter)
+        since = _overage_start(meta, units, snapshots.prior, now, counter)
         changed = db.execute(
             text("""UPDATE usage_state SET restored_units=:units, restored_units_at=:now,
             overage_since=:since,

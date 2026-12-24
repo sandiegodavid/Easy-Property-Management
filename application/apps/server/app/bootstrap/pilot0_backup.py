@@ -8,6 +8,7 @@ from time import time_ns
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
 from app.modules.finance.application.late_fee_service import LateFeeService
@@ -147,6 +148,7 @@ def build_recovery_service(
         else None
     )
     return HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         recovery_engine=recovery,
         access_engine=access,
         backup_engine=ChunkedAeadBackupEngine(transport),

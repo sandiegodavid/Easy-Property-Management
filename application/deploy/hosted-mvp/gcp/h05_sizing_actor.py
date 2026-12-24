@@ -24,6 +24,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
 from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
 from app.modules.host_agent.infrastructure.backup_proxy import (
     BackupProxyHandler,
@@ -356,6 +357,7 @@ def _setup_recovery_service(
         return clock_ms[0]
 
     service = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         recovery_engine=rec_engine,
         access_engine=acc_engine,
         backup_engine=backup_engine,
