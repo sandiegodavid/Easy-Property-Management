@@ -1,27 +1,23 @@
-PR #3 | Re-review 2026-12-24 | local commit 72ad60fc against caac0b94
+PR #3 | Re-review 2026-12-24 | local commit 34fe69ae against 72ad60fc
 
 SPEC — Hosted restore
 
-1. still open (2026-12-24)  P1  A failed recount still requires a service restart to retry
-application/apps/server/app/modules/hosted_access/api/operator_recovery.py:427-432,504-509
-application/apps/server/app/modules/hosted_access/infrastructure/source_sessions.py:214
-application/apps/server/app/modules/hosted_access/infrastructure/destination_identity.py:138-145
-application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:759-760
-application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:2389-2392,2934-2968
-application/apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:909-943
+1. still open (2026-12-24)  P2  A transient startup lookup failure leaves reconciliation unscheduled
+application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:612,2937-2972
+application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:759-769
+application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:449-462
+application/apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:997-1013
 
-The premature success is fixed. A recount failure correctly leaves the original maintenance fence in place. However, both confirmation replay and status lookup call authorize_with_restore, which rejects any active maintenance operation before the new resume logic runs. The test calls the service directly. Hosted startup retries once, so a failure during normal operation or another transient failure at startup leaves no in-process path to recover after the fault clears.
+The original recount failure now retries correctly once the worker knows the operation ID. One startup case remains. Restart with a switched restore still holding the maintenance fence and let the first recovery database query fail transiently, for example with SQLITE_BUSY. A fresh service starts with pending_switch_retry=None. The lookup fails before the handler around _finish_switch can set that ID. Startup falls back to recovery mode, but the worker skips every iteration because there is no ID. Clearing the database fault alone cannot release the fence. The startup test reuses the service that queued the original ID and exercises a counter failure after lookup.
 
-Schedule bounded internal retries of the existing switched operation under the recovery lock, including after an unsuccessful startup attempt. Preserve normal session and maintenance checks. Exercise a transient recount failure through hosted composition without recreating the service. Verify one switch, one binding receipt and eventual fence release.
+On a failed startup lookup, schedule bounded retries of discovery using resume_switched_restore() without an ID. Stop discovery after a successful lookup, including an empty result. Retain the existing operation and generation checks. Test a fresh service with a one-time lookup error and verify eventual publication, one switch and one binding receipt without another restart.
 
-1a. regressed (2026-12-24)  P2  Operation details offer acceptance before publication
-application/apps/web/src/app/hosted-recovery.tsx:877-891
-application/apps/server/app/modules/hosted_access/api/operator_recovery.py:522-528
-application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:2606-2607,3021-3064,3079-3085
+RESOLVED — 2026-12-24
 
-If Access commits but success publication fails, the fence is gone and a freshly authenticated operator can read phase=switched, state=needs_attention and newAccessEpoch=null. Check restore status offers Accept restored workspace solely on phase and acceptedAt. The updated backend must reject that action until publication succeeds.
-
-Require succeeded and a non-null newAccessEpoch in the detail view before showing Accept. Show a reconciliation message in the interim. Test both the interrupted publication payload and a completed response.
+1a. resolved (2026-12-24)  P2  Acceptance waits for successful publication
+application/apps/web/src/app/hosted-recovery.tsx:883-898
+application/apps/web/component-tests/hosted-recovery.spec.ts:92-105,128-136
+The detail action now requires succeeded and a published access epoch. The component test verifies pending and completed responses.
 
 RESOLVED — Original review context follows. Fix references are in PR_3_REVIEW_RESPONSE.txt.
 
