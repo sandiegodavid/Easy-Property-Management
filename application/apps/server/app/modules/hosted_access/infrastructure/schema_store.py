@@ -4,14 +4,18 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 
 from app.modules.hosted_access.application.source_contracts import (
     AdmittedWorkspacePolicy,
+    SourceResult,
+    initialization_id,
+    PlanCode,
     Positive,
-    QuotaMode,
+    StorageMode,
+    SubscriptionLifecycle,
 )
-from app.platform.hosted_contracts.semantic import SemanticRequest
+from app.platform.hosted_contracts.semantic import SemanticRequest, semantic_hash
 from app.platform.hosted_contracts.values import (
     CanonicalId,
     EpochMillis,
@@ -37,17 +41,34 @@ class DisabledAccessMetadata(SemanticRequest):
     session_generation: Revision
     not_before: EpochMillis
     effective_policy_id: CanonicalId
-    quota_mode: QuotaMode = "unmetered_fair_use"
+    plan_code: PlanCode
+    policy_version: Positive
+    max_units: Positive | None
+    storage_mode: StorageMode
     usable_bytes: Positive | None = None
+    subscription_lifecycle: SubscriptionLifecycle
+    subscription_effective_at: EpochMillis
+    subscription_expires_at: EpochMillis | None
     policy_revision: Revision
     maintenance_operation_id: None = None
     restore_generation: Revision
     revision: Revision
 
     @model_validator(mode="after")
-    def validate_quota_mode(self):
+    def validate_policy_fields(self):
         if self.usable_bytes is not None:
-            raise ValueError(f"{self.quota_mode} metadata must have usable_bytes = None.")
+            raise ValueError(f"{self.storage_mode} metadata must have usable_bytes = None.")
+        if self.plan_code == "pilot" and self.max_units is not None:
+            raise ValueError("Unlimited Pilot metadata must have max_units = None.")
+        if self.plan_code != "pilot" and self.max_units is None:
+            raise ValueError(f"Finite plan '{self.plan_code}' requires a positive max_units.")
+        if (
+            self.subscription_expires_at is not None
+            and self.subscription_expires_at <= self.subscription_effective_at
+        ):
+            raise ValueError(
+                "subscription_expires_at must be greater than subscription_effective_at."
+            )
         return self
 
 
@@ -78,8 +99,14 @@ class DisabledAccessBinding(SemanticRequest):
         return DisabledAccessMetadata(
             **fields,
             effective_policy_id=self.policy.policy_id,
-            quota_mode=self.policy.quota_mode,
+            plan_code=self.policy.plan_code,
+            policy_version=self.policy.policy_version,
+            max_units=self.policy.max_units,
+            storage_mode=self.policy.storage_mode,
             usable_bytes=self.policy.usable_bytes,
+            subscription_lifecycle=self.policy.subscription_lifecycle,
+            subscription_effective_at=self.policy.subscription_effective_at,
+            subscription_expires_at=self.policy.subscription_expires_at,
             policy_revision=self.policy.policy_revision,
         )
 
@@ -90,11 +117,52 @@ def bind_disabled_access(
     """Exact read-only retry, no enabled/claimed overwrite or inferred usage/session seed.
 
     Caller owns the current protected transaction; failure rolls back with caller.
-    Bind only the metadata singleton. Missing policy usage remains unknown.
+    Record initialization in the same transaction. Missing usage remains unknown.
     """
-    return bind_metadata(
+    inserted = bind_metadata(
         connection,
         binding.metadata(),
         store=HostedStore.HOSTED_ACCESS,
         application_directory=application_directory,
+    )
+    if inserted:
+        record_initial_binding(connection)
+    return inserted
+
+
+def record_initial_binding(connection: Connection):
+    """For direct bootstrap only, inside the fresh disabled binding transaction."""
+    from app.modules.hosted_access.infrastructure.schema_validation import read_policy_snapshot
+
+    row = (
+        connection.execute(
+            text(
+                "SELECT * FROM main.access_meta WHERE id=1 AND revision=1 AND effective_access='disabled'"
+            )
+        )
+        .mappings()
+        .one()
+    )
+    metadata = DisabledAccessMetadata.model_validate({k: v for k, v in row.items() if k != "id"})
+    if metadata.policy_revision != 1:
+        raise ValueError("Initial policy revision must be one.")
+    operation = initialization_id(metadata.operator_id)
+    result = SourceResult(
+        access_epoch=metadata.access_epoch,
+        effective_enabled=False,
+        receipt_ref="source-receipt:" + operation,
+        applied_policy=read_policy_snapshot(connection),
+    )
+    connection.execute(
+        text("""INSERT INTO main.access_receipts
+        (operation_id,idempotency_key,request_hash,kind,access_epoch,source_revision,result_json,recorded_at)
+        VALUES (:id,:key,:digest,'initialize_binding',:epoch,1,:result,:now)"""),
+        dict(
+            id=operation,
+            key="binding:" + metadata.operator_id,
+            digest=semantic_hash(metadata),
+            epoch=metadata.access_epoch,
+            result=result.model_dump_json(),
+            now=metadata.not_before,
+        ),
     )

@@ -15,6 +15,7 @@ from app.modules.files.infrastructure.upload_scratch import (
     UploadScratchPoolExhausted,
 )
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
+from app.modules.hosted_access.api.unit_capacity import capacity_reservation
 from app.modules.hosted_access.api.middleware import (
     BUSINESS_ROOTS,
     FORBIDDEN_PREFIXES,
@@ -239,6 +240,7 @@ class ManagedBusiness:
                     receive, max_bytes=size, is_upload=is_evidence_upload
                 ) as replay:
                     with (
+                        capacity_reservation(outcome_handle),
                         operator_actor_scope(actor),
                         workspace_mutation_scope(
                             self.database,

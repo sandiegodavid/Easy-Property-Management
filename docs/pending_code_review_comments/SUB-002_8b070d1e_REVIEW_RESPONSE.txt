@@ -1,0 +1,45 @@
+SUB-002 Slice 3 review response | 2026-12-23
+Web paths relative to application/apps/web/.
+Server paths relative to application/apps/server/app/modules/.
+
+1. Resolved — src/admin/AdminWorkspace.tsx:91-156,232-245.
+Filter, search, cursor and manual refresh use the same snapshot reader. A new
+request invalidates older responses. Loading and failed queries hide both rows
+and coverage. See component-tests/admin-lite.spec.ts:692.
+
+2. Resolved — hosted_admin/infrastructure/admin_control.py:1500-1507,1560
+and hosted_admin/infrastructure/unit_observations.py:16-50.
+The cursor still fixes directory ordering. Live units use current server time.
+The earliest current measurement across all matching rows determines when
+the browser must recheck coverage. Detail receives its own expiry. The browser
+subtracts request time, rechecks on resume and withholds unverified totals.
+A failed detail refresh labels retained usage stale. Reads stay inside Admin.
+See src/admin/AdminWorkspace.tsx:91-186,841,
+hosted_admin/tests/test_sub_002_observations.py:456 and
+component-tests/admin-lite.spec.ts:732,753.
+
+3. Resolved — src/admin/AdminWorkspace.tsx:165-178.
+Unavailable counts retain a confirmed numeric limit or Unlimited. Unconfirmed
+assignments show neither. See component-tests/admin-lite.spec.ts:832.
+
+4. Resolved — portfolio/infrastructure/directory_reader.py:344-400,
+portfolio/api/router.py:379-385,587-596 and src/workflows/portfolio-status.tsx:187-204,227-230,262.
+Each page checks the supplied revision against current property and rental
+identities, names, relationships and archive states in the same read transaction.
+A missing or outdated continuation revision returns page one with a restart
+notice. The four-query budget is unchanged. Computing the revision streams
+the full inventory once per page. No schema or stored business rules changed,
+so the workspace audit registry is unchanged.
+See portfolio/tests/test_attention_reader.py:395-431 and tests/portfolio-status.spec.ts:2112.
+
+2a. Resolved — src/admin/AdminWorkspace.tsx:206-211,446-456.
+Navigation clears the outgoing busy state. Existing view guards prevent an
+earlier response from changing another Operator's pending action or feedback.
+See component-tests/admin-lite.spec.ts:778-830.
+
+Validation
+113 focused backend tests passed across Portfolio attention, Portfolio operations,
+Admin observations, Admin control and Admin Lite HTTP. 12 Admin Chromium tests
+and two packaged Properties Chromium tests passed. Contracts, packaging, Ruff
+lint and formatting, module complexity, frontend lint, formatting, type checking
+and Git whitespace checks passed. No hosted deployment.

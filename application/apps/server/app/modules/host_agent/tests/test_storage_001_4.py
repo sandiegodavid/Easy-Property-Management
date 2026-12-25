@@ -95,8 +95,8 @@ from app.modules.hosted_admin.infrastructure.capacity_store import (
     bootstrap_r2_sqlite_v1_capacity_profile,
 )
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
-    FREE_UNMETERED_QUOTA_MODE,
-    bootstrap_free_unmetered_policy,
+    UNMETERED_STORAGE_MODE,
+    bootstrap_pilot_v1_policy,
 )
 from app.modules.hosted_admin.api.router import (
     DEFAULT_STORAGE_BUDGET_BADGE_PATH,
@@ -489,7 +489,7 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
             ),
             {"dep": dep_id},
         )
-        pol, _ = bootstrap_free_unmetered_policy(
+        pol, _ = bootstrap_pilot_v1_policy(
             conn, created_at=1000, application_directory=application_root()
         )
         conn.execute(
@@ -829,22 +829,36 @@ def test_verified_erasure_migrated_inventory_binding_guards_and_durable_receipt(
 
 
 def test_policy_null_limit_across_both_modes_and_above_50mb_workspace(tmp_path):
-    """Finding #8 & Decision 6.1: both unmetered_fair_use and unit_limited reject positive usable_bytes."""
+    """SUB-001 & STORAGE-001.4: unmetered_fair_use rejects positive usable_bytes and unit_limited is removed."""
     for mode in ("unmetered_fair_use", "unit_limited"):
         with pytest.raises(ValidationError):
             AdmittedWorkspacePolicy(
                 policy_id=str(uuid4()),
-                policy_revision=1,
-                quota_mode=mode,
+                plan_code="pilot",
+                policy_version=1,
+                max_units=None,
+                storage_mode=mode,
                 usable_bytes=50_000_000,
+                subscription_lifecycle="active",
+                subscription_effective_at=1000,
+                subscription_expires_at=None,
+                policy_revision=1,
                 admission_hash="a" * 64,
             )
         with pytest.raises(ValidationError):
             ApplyPolicy(
+                binding_id=str(uuid4()),
+                resource_generation=1,
                 policy_id=str(uuid4()),
-                policy_revision=2,
-                quota_mode=mode,
+                plan_code="pilot",
+                policy_version=1,
+                max_units=None,
+                storage_mode=mode,
                 usable_bytes=50_000_000,
+                subscription_lifecycle="active",
+                subscription_effective_at=1000,
+                subscription_expires_at=None,
+                policy_revision=2,
                 admission_hash="a" * 64,
             )
         with pytest.raises(ValidationError):
@@ -860,8 +874,14 @@ def test_policy_null_limit_across_both_modes_and_above_50mb_workspace(tmp_path):
                 session_generation=1,
                 not_before=1000,
                 effective_policy_id=str(uuid4()),
-                quota_mode=mode,
+                plan_code="pilot",
+                policy_version=1,
+                max_units=None,
+                storage_mode=mode,
                 usable_bytes=50_000_000,
+                subscription_lifecycle="active",
+                subscription_effective_at=1000,
+                subscription_expires_at=None,
                 policy_revision=1,
                 restore_generation=1,
                 revision=1,
@@ -881,20 +901,20 @@ def test_policy_null_limit_across_both_modes_and_above_50mb_workspace(tmp_path):
             ),
             {"dep": dep_id},
         )
-        policy, inserted = bootstrap_free_unmetered_policy(
+        policy, inserted = bootstrap_pilot_v1_policy(
             conn, created_at=1000, application_directory=application_root()
         )
         assert inserted is True
-        assert policy.quota_mode == FREE_UNMETERED_QUOTA_MODE
+        assert policy.storage_mode == UNMETERED_STORAGE_MODE
         assert policy.usable_bytes is None
     with pytest.raises(IntegrityError):
         with immediate_transaction(admin_eng) as conn:
             conn.execute(
                 text(
-                    "INSERT INTO storage_policies "
-                    "(policy_id, plan_code, policy_version, quota_mode, usable_bytes, "
-                    "backup_interval_seconds, retained_nightly_points, keep_warm, created_at) "
-                    "VALUES (:pid, 'free', 2, 'unit_limited', 50000000, 86400, 7, 1, 1000)"
+                    "INSERT INTO workspace_policies "
+                    "(policy_id, plan_code, policy_version, max_units, storage_mode, usable_bytes, "
+                    "backup_interval_seconds, retained_nightly_points, keep_warm, is_test_only, created_at) "
+                    "VALUES (:pid, 'pilot', 2, NULL, 'unit_limited', 50000000, 86400, 7, 1, 0, 1000)"
                 ),
                 {"pid": str(uuid4())},
             )
@@ -912,11 +932,13 @@ def test_policy_null_limit_across_both_modes_and_above_50mb_workspace(tmp_path):
                 "INSERT INTO access_meta ("
                 "id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
                 "issuer, subject, email_key, effective_access, access_epoch, session_generation, "
-                "not_before, effective_policy_id, quota_mode, usable_bytes, policy_revision, "
-                "maintenance_operation_id, restore_generation, revision"
+                "not_before, effective_policy_id, plan_code, policy_version, max_units, "
+                "storage_mode, usable_bytes, subscription_lifecycle, subscription_effective_at, "
+                "subscription_expires_at, policy_revision, maintenance_operation_id, "
+                "restore_generation, revision"
                 ") VALUES ("
                 "1, :d, :o, :w, :b, 1, 'iss', NULL, 'iss:a@b.test', 'disabled', 1, 1, 1000, "
-                ":p, 'unmetered_fair_use', NULL, 1, NULL, 1, 1)"
+                ":p, 'pilot', 1, NULL, 'unmetered_fair_use', NULL, 'active', 1000, NULL, 1, NULL, 1, 1)"
             ),
             {
                 "d": dep_id,
@@ -926,6 +948,9 @@ def test_policy_null_limit_across_both_modes_and_above_50mb_workspace(tmp_path):
                 "p": str(uuid4()),
             },
         )
+        from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
+
+        record_initial_binding(conn)
         conn.execute(
             text(
                 "INSERT INTO usage_state "

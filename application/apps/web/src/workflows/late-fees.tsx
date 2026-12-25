@@ -3946,7 +3946,6 @@ export function MoneyLateFeesQueue() {
 
   return (
     <section aria-label="Late fees queue" className="money-directory">
-      {leaseId && <ParentBackLink to={`/leases/${leaseId}`}>← Back to lease</ParentBackLink>}
       <h3>Assessed late fees</h3>
       {managedHostedMode() && <NightlyLateFeeStatus />}
       {ownerScope && (

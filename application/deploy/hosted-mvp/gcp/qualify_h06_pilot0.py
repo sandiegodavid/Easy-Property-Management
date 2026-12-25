@@ -41,7 +41,7 @@ from app.modules.hosted_admin.infrastructure.capacity_store import (
     record_capacity_snapshot,
     register_capacity_profile,
 )
-from app.modules.hosted_admin.infrastructure.policy_bootstrap import bootstrap_free_v1_policy
+from app.modules.hosted_admin.infrastructure.policy_bootstrap import bootstrap_pilot_v1_policy
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
 from app.modules.hosted_recovery.infrastructure.alerting import (
     DeduplicatingAlertEmitter,
@@ -214,7 +214,7 @@ def _build_env(tmp: Path, *, slots: int = 7, complete: bool = True) -> dict[str,
             ),
             application_directory=APPLICATION_ROOT,
         )
-        policy, _ = bootstrap_free_v1_policy(
+        policy, _ = bootstrap_pilot_v1_policy(
             conn, created_at=100, application_directory=APPLICATION_ROOT
         )
         conn.execute(

@@ -62,7 +62,7 @@ from app.modules.hosted_admin.infrastructure.admin_control import (
     AdminControlService,
     SourceObservationReading,
 )
-from app.modules.hosted_admin.infrastructure.policy_bootstrap import bootstrap_free_v1_policy
+from app.modules.hosted_admin.infrastructure.policy_bootstrap import bootstrap_pilot_v1_policy
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
 from app.modules.workspace.application.service import WorkspaceService
 from app.platform.config import LocalConfig, application_root
@@ -606,7 +606,7 @@ def test_finding_6_admin_separates_sqlite_and_r2_measurements(tmp_path):
             ),
             application_directory=application_root(),
         )
-        policy, _ = bootstrap_free_v1_policy(
+        policy, _ = bootstrap_pilot_v1_policy(
             conn, created_at=100, application_directory=application_root()
         )
         conn.execute(

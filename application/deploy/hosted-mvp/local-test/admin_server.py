@@ -12,6 +12,7 @@ from threading import Event, Thread
 from sqlalchemy.exc import OperationalError
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from local_mail import handoff
+from app.modules.hosted_admin.infrastructure.unit_refresh import UnitRefreshWorker
 import local_observation
 import os
 import re
@@ -55,8 +56,9 @@ from app.modules.hosted_admin.infrastructure.capacity_store import (
     record_capacity_snapshot,
     register_capacity_profile,
 )
+from app.modules.hosted_access.application.source_contracts import initialization_id
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
-    bootstrap_free_v1_policy,
+    bootstrap_pilot_v1_policy,
 )
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
 from app.platform.hosted_schema import initialize_store
@@ -81,6 +83,7 @@ from common import (
     SUPPORT_CONTACT,
     WORKSPACE_ID,
     LOCAL_ADMIN_HOST,
+    LOCAL_PILOT_EFFECTIVE_AT,
     LocalBrowserBridge,
     LocalSessionHooks,
     now_ms,
@@ -214,6 +217,31 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
         raise ValueError("Invalid local image pin")
     if db_path.exists():
         initialize_store(HostedStore.ADMIN, db_path, application_directory=APPLICATION_DIR)
+        engine = create_sqlite_engine(db_path)
+        try:
+            with immediate_transaction(engine) as connection:
+                policy, _ = bootstrap_pilot_v1_policy(
+                    connection, created_at=now_ms(), application_directory=APPLICATION_DIR
+                )
+                if not connection.scalar(
+                    text("""SELECT 1 FROM workspace_subscriptions
+                    WHERE operator_id=:op AND workspace_id=:ws AND dispatch_status='confirmed'
+                    AND effective_policy_id=:policy AND effective_policy_revision=1
+                    AND effective_starts_at=:starts AND effective_lifecycle='active'
+                    AND effective_expires_at IS NULL AND effective_receipt_ref=:receipt"""),
+                    dict(
+                        op=OPERATOR_ID,
+                        ws=WORKSPACE_ID,
+                        policy=policy.policy_id,
+                        starts=LOCAL_PILOT_EFFECTIVE_AT,
+                        receipt="source-receipt:" + initialization_id(OPERATOR_ID),
+                    ),
+                ):
+                    raise ValueError(
+                        "Local Pilot assignment does not match the retained Admin store."
+                    )
+        finally:
+            engine.dispose()
         if image:
             _verify_fixture(db_path, image)
         return
@@ -235,7 +263,7 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
                 ),
                 application_directory=APPLICATION_DIR,
             )
-            policy, _ = bootstrap_free_v1_policy(
+            policy, _ = bootstrap_pilot_v1_policy(
                 connection, created_at=now, application_directory=APPLICATION_DIR
             )
             connection.execute(
@@ -318,6 +346,32 @@ def _seed_admin_database(db_path: Path, setup: IdentitySetup) -> None:
                     "subject": "local-operator-subject",
                     "policy_id": policy.policy_id,
                     "support": SUPPORT_CONTACT,
+                    "now": now,
+                },
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO main.workspace_subscriptions ("
+                    "operator_id, workspace_id, desired_policy_id, desired_lifecycle, "
+                    "desired_effective_at, desired_expires_at, desired_assignment_revision, "
+                    "authorization_basis, terms_ref, dispatch_status, effective_policy_id, "
+                    "effective_plan_code, effective_policy_version, effective_max_units, "
+                    "effective_storage_mode, effective_lifecycle, effective_starts_at, "
+                    "effective_expires_at, effective_policy_revision, effective_receipt_ref, "
+                    "effective_confirmed_at, created_at, updated_at, revision"
+                    ") VALUES ("
+                    ":op_id, :ws_id, :policy_id, 'active', "
+                    ":effective_at, NULL, 1, 'pilot_grant', NULL, 'confirmed', :policy_id, "
+                    "'pilot', 1, NULL, 'unmetered_fair_use', 'active', :effective_at, "
+                    "NULL, 1, :receipt, :now, :now, :now, 1"
+                    ")"
+                ),
+                {
+                    "op_id": OPERATOR_ID,
+                    "ws_id": WORKSPACE_ID,
+                    "policy_id": policy.policy_id,
+                    "effective_at": LOCAL_PILOT_EFFECTIVE_AT,
+                    "receipt": "source-receipt:" + initialization_id(OPERATOR_ID),
                     "now": now,
                 },
             )
@@ -611,6 +665,18 @@ def main() -> None:
     stop = Event()
     refresh_capacity(engine, DATA_DIR, startup=True)
     observer = Thread(target=_observe_capacity, args=(engine, stop), daemon=True)
+
+    refresh = UnitRefreshWorker(engine, local_observation.inspector(engine), now_ms, interval=5000)
+
+    def observe_units():
+        while not stop.wait(5):
+            try:
+                refresh.run_once()
+            except OperationalError:
+                print("Usage projection unavailable. Retrying.", flush=True)
+
+    units = Thread(target=observe_units, daemon=True)
+    units.start()
     observer.start()
     try:
         with internal_health_server(lambda: True, port=health_port):
@@ -618,6 +684,7 @@ def main() -> None:
     finally:
         stop.set()
         observer.join()
+        units.join()
         engine.dispose()
 
 

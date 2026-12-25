@@ -40,9 +40,13 @@ test("real autosave serializes edits and two-tab conflicts preserve local values
       first,
     );
     item.controller.edit({ ...item.initial, changes: { title: "First edit" } }, 10000);
-    const saving = item.controller.flush();
-    item.controller.edit({ ...item.initial, changes: { title: "Latest edit" } }, 10000);
-    await saving;
+    // Wait until the first payload is captured so the edits cannot coalesce.
+    const unsubscribe = item.controller.subscribe(() => {
+      if (item.controller.getSnapshot().draft !== "saving") return;
+      unsubscribe();
+      item.controller.edit({ ...item.initial, changes: { title: "Latest edit" } }, 10000);
+    });
+    await item.controller.flush();
     stale.edit({ ...item.initial, changes: { title: "Other tab" } }, 10000);
     await stale.flush().catch(() => undefined);
     const conflict = stale.getSnapshot().draft;

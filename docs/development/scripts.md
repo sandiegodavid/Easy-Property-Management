@@ -97,11 +97,12 @@ bash application/scripts/epm-hosted-add-operator.sh --target pilot0
 bash application/scripts/epm-hosted-add-operator.sh --help
 ```
 
-### Pilot 0 GCP add-operator wizard (legacy H06 manual flow)
+### Legacy Pilot 0 manual add-operator wizard
 
-[Source](../../application/scripts/epm-pilot0-add-operator.sh). Guided macOS wizard implementing
-[pilot0-admission-and-incidents.md](../hosting/operations/pilot0-admission-and-incidents.md#2-standard-pilot-0-admission-flow)
-for manual Pilot 0 Operator admission on `epm-h02-host` over IAP. Walks through IAP SSH assignment
+[Source](../../application/scripts/epm-pilot0-add-operator.sh). Retained for the legacy H06 manual flow; it is not the current H07 admission path. For new Pilot 0 operators, use
+[the hosted Add Operator wizard](../../application/scripts/epm-hosted-add-operator.sh) and follow the
+[current admission runbook](../hosting/operations/pilot0-admission-and-incidents.md#2-standard-pilot-0-admission-flow).
+This older wizard walks through IAP SSH assignment
 lookup, assigned-image resolution (`launch_operator.py --resolve-image`), `ManualProvisioner`,
 `recovery.sqlite` initialization, backup principal registration, initial verified R2 + Cloud KMS
 backup capture, health/projection/ingress verification, and claim binding with resumable saved state.

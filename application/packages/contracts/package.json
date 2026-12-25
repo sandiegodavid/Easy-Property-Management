@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/client.ts",
+    "./hosted-usage": "./src/generated/hosted-usage.ts",
     "./generated": "./src/generated/schema.ts",
     "./workflows": "./src/workflows.ts"
   },

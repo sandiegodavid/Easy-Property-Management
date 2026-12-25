@@ -1190,6 +1190,11 @@ export function PortfolioCommand() {
         </>
       )}
       <CommandLoader
+        restoredUnits={
+          restoringProperty
+            ? archiveReadiness?.rentals.filter((item) => item.restoresWithProperty).length
+            : undefined
+        }
         onSaved={onSaved}
         showParentLink={
           !(

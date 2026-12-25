@@ -7,9 +7,16 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI
 
+from app.bootstrap.subscription import inventory_admission
 from app.bootstrap.communication_context import SQLiteCommunicationContextOperations
 from app.bootstrap.file_link_policies import build_file_link_policy_registry
 from app.bootstrap.hosted_access import compose_hosted_access
+from app.modules.hosted_access.api.unit_capacity import capacity_router
+from app.modules.hosted_access.application.standalone_policy import StandaloneUnlimitedPolicy
+from app.modules.hosted_access.infrastructure.entitlement_policy import (
+    LiveHostedPolicy,
+    workspace_policy_guard,
+)
 from app.bootstrap.operator_home import compose_home_sources, compose_task_locations
 from app.bootstrap.operator_recovery import RecoverySourcePorts
 from app.bootstrap.operator_recovery_composition import compose_attempt_namespaces
@@ -402,6 +409,7 @@ def create_app(  # noqa: C901, PLR0915
             (owner_concern_guard,),
             party_operations,
             rental_archive_guard=SQLiteLeaseRentalArchiveGuard(),
+            inventory_admission=lambda: inventory_admission(app),
         ),
         party_reads=party_reads,
         time_zone_resolver=BundledAddressTimeZoneResolver(),
@@ -896,7 +904,19 @@ def create_app(  # noqa: C901, PLR0915
         runtime,
         "tasks",
     )
+    app.state.active_unit_count = lambda: portfolio.unit_of_work.read(
+        lambda tx: tx.active_unit_count()
+    )
     _include_guarded_router(app, build_portfolio_router(portfolio, runtime), runtime, "portfolio")
+    _include_guarded_router(
+        app,
+        capacity_router(
+            runtime,
+            app.state.active_unit_count,
+        ),
+        runtime,
+        "portfolio",
+    )
     _include_guarded_router(
         app, build_party_router(party_identities, party_contacts, runtime), runtime, "parties"
     )
@@ -963,8 +983,11 @@ def create_app(  # noqa: C901, PLR0915
         "ai_governance",
     )
     if hosted is not None:
+        app.state.workspace_guard = workspace_policy_guard(hosted.administration_database)
+        app.state.entitlement_policy = LiveHostedPolicy.from_path(hosted.administration_database)
         hosted_store = compose_hosted_access(app, hosted, runtime)
     elif operator_identity_inputs is None:
+        app.state.entitlement_policy = StandaloneUnlimitedPolicy()
         app.include_router(
             build_local_integrity_router(
                 runtime=runtime,

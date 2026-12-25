@@ -1,0 +1,20 @@
+SUB-001 Slice 2 | a0eed64c | Re-review of 82eefe83 | 2026-12-22
+Paths relative to application/apps/server/app/.
+
+No open findings.
+
+Resolved on 2026-12-22
+
+1. resolved | Source checks the requested binding and generation against access metadata before mutation.
+2. resolved | Missing guards reject policy writes. Managed runtime supplies the workspace guard.
+4. resolved | Shared identity starts the Pilot worker and unfinished operations reconcile through the relay.
+5. resolved | Conditional operation transitions protect terminal status and newer assignments from stale updates.
+6. resolved | Replay reads the operation's own receipt, revision and terminal state.
+7. resolved | Source maintenance defers delivery and preserves retryability.
+8. resolved | Confirmation checks operation identity, result, revision, receipt, epoch and applied terms.
+9. resolved | Hosted policy reads use the infrastructure adapter. Standalone retains its dedicated unlimited policy.
+3. resolved | modules/hosted_admin/infrastructure/policy_dispatch.py:359-365,429-449 checks readiness and effective revision before accepting new changes. Manual and automatic provisioning tests verify refusal leaves revision 1 untouched and the same request succeeds and replays after Ready.
+3a. resolved | modules/hosted_access/tests/central_fixtures.py:35-65 seeds a confirmed Pilot subscription before Ready. The Google handoff and replay test passes with retained validation unchanged.
+
+Validation | 2026-12-22 | 82eefe83
+89 focused tests passed. Slice 2, provisioning worker, manual provisioning and handoff accounted for 58, including four rerun with local Unix socket access. The other 31 covered central HTTP, login, pairing and identity exit gaps. No regressions found in the reviewed paths. No live deployment or browser tests.

@@ -1,0 +1,23 @@
+SUB-001 slice 1 | 1a0921d3 | Re-review of 5e7801fa | 2026-12-22
+
+No open findings.
+
+Resolved on 2026-12-22
+
+3. resolved | Local Admin seeds a subscription in the operator transaction. Both persistent-volume tests pass with strict validation.
+2a. resolved | H05 recovery sizing now initializes a valid unlimited Pilot snapshot and passes the fresh-store test.
+5. resolved | The assignment helper supplies all seven required terms. All eight previously blocked tests pass.
+1. resolved | Hosted and local claim predicates now use storage_mode. The previously failing hosted activation test passed.
+2. resolved | free_sizing_actor.py builds and initializes a full Pilot snapshot. See 2a for the separate H05 actor.
+4. resolved | Legacy Free transition helper, aliases and transition tests removed.
+6. resolved | Usage reads and settlement share the policy reader and snapshot mapping.
+1a. resolved | Local Docker Admin and Operator now use the same Pilot effective timestamp while retaining separate creation and confirmation times.
+application/deploy/hosted-mvp/local-test/common.py:24
+application/deploy/hosted-mvp/local-test/admin_server.py:337-347
+application/deploy/hosted-mvp/local-test/operator_server.py:196-209
+application/apps/server/app/modules/hosted_admin/tests/test_sub_001_slice1.py:732-808
+
+Validation | 2026-12-22 | 5e7801fa
+19 passed across test_assignment_workspace.py and test_sub_001_slice1.py, including the cross-store audit with startup clocks four minutes apart.
+An independent Operator-first check passed on fresh and reopened temporary stores. A 1 ms discrepancy introduced in memory still triggered confirmed_subscription_mismatch in both checks.
+No live Docker or GCP deployment was run.

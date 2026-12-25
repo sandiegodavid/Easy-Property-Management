@@ -1,0 +1,16 @@
+SUB-002 Slice 2 | b77e0363 | Re-review of ab733c09 | 2026-12-23
+Server paths relative to application/apps/server/app/.
+
+No open findings.
+
+Resolved on 2026-12-23
+
+1. resolved | Conflicting counts at the same measurement identity are refused. Identical retries preserve the count. modules/hosted_admin/infrastructure/unit_observations.py:58-72,181-192
+2. resolved | Manual and scheduled failure updates check the captured revision and preserve concurrent successes. modules/hosted_admin/infrastructure/unit_observations.py:188-190 and unit_refresh.py:68-87
+4. resolved | Private polling reloads an idle restored workspace on the app loop and checks for a second switch. application/deploy/hosted-mvp/local-test/operator_server.py:352-370,397-433
+5. resolved | The sweep pause starts after the final batch completes. modules/hosted_admin/infrastructure/unit_refresh.py:55-66
+3. resolved | Two overlapping failures now return needs_attention/source_unreachable without overwriting the competing observation. See modules/hosted_admin/tests/test_sub_002_observations.py:396-422.
+3a. resolved | Accepted partial reports supersede a failed manual refresh whether or not a cached count exists. A stale marker alone does not count as a successful report. See modules/hosted_admin/infrastructure/unit_observations.py:51-57,165-178,206-208 and modules/hosted_admin/tests/test_sub_002_observations.py:425-450.
+
+Validation | 2026-12-23 | ab733c09
+39 tests passed across unit observations, Admin control and Admin Lite HTTP. Ten additional paired-store probes covered overlapping manual and scheduled failures, full and partial successes, and same-timestamp generation changes, each with and without a cached count. No regressions found in the reviewed paths. No live deployment.

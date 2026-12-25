@@ -20,6 +20,7 @@ from app.modules.parties.application.ports import PartyTransactionOperations
 from app.modules.parties.domain.models import PartyContactMethod
 from app.modules.portfolio.application.ports import (
     AuditEntry,
+    InventoryAdmission,
     PartyRoleActivityGuard,
     PortfolioConflictError,
     PortfolioTransaction,
@@ -41,7 +42,11 @@ from app.modules.portfolio.domain.models import (
     SpaceOccupancyPeriod,
 )
 from app.modules.portfolio.infrastructure.attention_reader import SQLitePortfolioAttentionReader
-from app.modules.portfolio.infrastructure.directory_reader import portfolio_status_counts
+from app.modules.portfolio.infrastructure.directory_reader import (
+    active_unit_count,
+    portfolio_status_counts,
+    unit_breakdown,
+)
 from app.modules.portfolio.infrastructure.sqlalchemy_models import (
     PortfolioInventoryOperationModel,
     PropertyModel,
@@ -134,6 +139,7 @@ class SQLitePortfolioUnitOfWork:
     party_role_guards: tuple[PartyRoleActivityGuard, ...] = ()
     property_archive_guards: tuple[PropertyArchiveGuard, ...] = ()
     party_operations: PartyTransactionOperations | None = None
+    inventory_admission: InventoryAdmission | None = field(default=None, kw_only=True)
     rental_archive_guard: RentalArchiveGuard | None = field(default=None, kw_only=True)
     engine: Any = field(init=False)
 
@@ -654,6 +660,12 @@ class _SQLitePortfolioTransaction:
 
     def property_time_zones(self) -> set[str]:
         return set(self.connection.execute(select(PropertyModel.time_zone).distinct()).scalars())
+
+    def active_unit_count(self) -> int:
+        return active_unit_count(self.connection)
+
+    def unit_breakdown(self, offset, revision):
+        return unit_breakdown(self.connection, offset, revision)
 
     def status_summary(self, as_of, property_id=None):
         return portfolio_status_counts(self.connection, as_of, property_id)

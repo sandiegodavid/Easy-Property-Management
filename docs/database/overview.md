@@ -1,5 +1,7 @@
 # Database schema overview
 
+SUB-003 Slice 3 extends the initial [Access](operator-access.md#usage_state--h04) usage row with a restore count, measurement time and overage start. [Admin](admin-operations.md) stores the reported start in `operator_source_observations`. Both are operational stores independent of the restored Operator database.
+
 <a id="store-ownership-conventions-and-relationships"></a>
 <a id="schema-master-and-navigation"></a>
 
@@ -7,6 +9,10 @@ This overview and the linked store dictionaries form the schema master. Each tab
 has one owning definition. Keep table/column descriptions in those dictionaries and
 executable definitions under `application/database/`; feature designs reference them.
 Separate guides do not merge databases or change their ownership.
+
+SUB-002 stores [reported unit counts](admin-operations.md#operator_source_observations--h04)
+only in Admin. Portfolio remains authoritative for current inventory. The business
+and Access schemas are unchanged.
 
 The project remains greenfield through AI triage delivery. Migration work is out of
 scope until then. See the [project lifecycle](../PROJECT_LIFECYCLE.md) and
@@ -38,10 +44,10 @@ delivers and validates them.
 | Store | Authority and permitted access | Current resources / implementation | Owning dictionary or guide |
 | --- | --- | --- | --- |
 | Operator business SQLite | Domain records, business audit and retained files. Only the owning Operator runtime; no Admin, session or billing tables. | Existing [business baseline](../../application/database/sqlite-migrations/versions/0001_initial_schema.py) and [environment](../../application/database/sqlite-migrations/env.py): 116 domain/platform tables plus `alembic_version` (205 FKs), including lease terms, `FIN-011`, `FIN-013`, late fees, communications, and inspections. | [Operator business](operator-business.md) · [Module guides](../README.md#current-modules) · [Persistence](../platform/persistence.md) |
-| Main Admin SQLite | Central assignments, desired settings, Admin sessions, infrastructure operations/audit and non-authoritative protection summaries. Admin/control service only; gateway/control consumers use bounded owning ports. | [Admin resources](../../application/database/admin-migrations/): 27-table development baseline including H07.1 jobs, H07.2 admission, [H07.6 protected invitation delivery](admin-operations.md#invitation_outbox), and the `STORAGE-001.4` quota-contract revision (`storage_policies.quota_mode` + nullable `usable_bytes` with `ck_policy_quota_mode`, plus nullable `operator_source_observations.usable_bytes`, and `STORAGE-001.5` nullable `sqlite_bytes` / `r2_dedup_bytes` / `r2_object_count` columns) (`admin_0001_initial`); original 22-table legacy `50,000,000`-byte contract live in Pilot 0 (`H02–H06`). | [Registry, policies and releases](admin-registry.md) · [Identity and login](admin-identity.md) · [Operations and audit](admin-operations.md) |
+| Main Admin SQLite | Central assignments, desired settings, Admin sessions, infrastructure operations/audit and non-authoritative protection summaries. Admin/control service only; gateway/control consumers use bounded owning ports. | [Admin resources](../../application/database/admin-migrations/): 28-table development baseline including H07.1 jobs, H07.2 admission, [H07.6 protected invitation delivery](admin-operations.md#invitation_outbox), `STORAGE-001.5` nullable `sqlite_bytes` / `r2_dedup_bytes` / `r2_object_count` columns, and `SUB-001` Slice 1 (`workspace_policies` replacing `storage_policies`, `workspace_subscriptions`, and `operations.kind` adding `apply_policy`) (`admin_0001_initial`); original 22-table legacy `50,000,000`-byte contract live in Pilot 0 (`H02–H06`). | [Registry, policies and releases](admin-registry.md) · [Identity and login](admin-identity.md) · [Operations and audit](admin-operations.md) |
 | Admin recovery SQLite | Platform/control backup catalog, checkpoints, restore operations/audit and authenticated recovery mode. Admin-owned, independent of the main Admin DB; no extra service or VM implied. | [Admin recovery baseline](../../application/database/admin-recovery-migrations/versions/admin_recovery_0001_initial.py): implemented six-table structural baseline (`admin_recovery_0001_initial`), live in Pilot 0 (`H05–H06`) with resource-derived validation and control backup/restore services. Separate private persistent directory. | [Admin recovery](admin-recovery.md) |
 | Host inventory SQLite | Actual resource identities, Operator UID/GID allocations, ingress/fences and child-effect receipts for one host. Privileged agent owns the file; control service reads typed observations only. | [Inventory resources](../../application/database/host-inventory-migrations/): seven-table development baseline (`host_inventory_0001_initial`), original six tables live in Pilot 0 (`H02–H06`) with reservation/receipt adapters, auth-route projections, and scoped native effects. Protected configuration pins host/location. | [Host inventory](host-inventory.md) |
-| Per-Operator hosted-access SQLite | Effective access/session authority, source fences and bounded storage admission. Owning runtime only; Admin/agent use authenticated typed commands. | [Access baseline](../../application/database/hosted-access-migrations/versions/access_0001_initial.py): nine tables (`access_0001_initial`), live in Pilot 0 (`H03–H06`) under the deployed legacy `50,000,000`-byte contract; development baseline adds `access_meta.claim_assignment_revision` (H07.7) and the `STORAGE-001.4` quota-contract revision (`access_meta.quota_mode` + nullable `usable_bytes` with `ck_access_quota_mode`). Runtime DDL is removed. | [Operator access, sessions and usage](operator-access.md) |
+| Per-Operator hosted-access SQLite | Effective access/session authority, source fences and bounded storage admission. Owning runtime only; Admin/agent use authenticated typed commands. | [Access baseline](../../application/database/hosted-access-migrations/versions/access_0001_initial.py): nine tables (`access_0001_initial`), live in Pilot 0 (`H03–H06`) under the deployed legacy `50,000,000`-byte contract; development baseline adds `access_meta.claim_assignment_revision` (H07.7) and `SUB-001` Slice 1 subscription snapshot columns (`plan_code`, `policy_version`, `max_units`, `storage_mode`, `subscription_lifecycle`, `subscription_effective_at`, `subscription_expires_at`). Runtime DDL is removed. | [Operator access, sessions and usage](operator-access.md) |
 | Per-Operator recovery SQLite | Workspace backup checkpoints, catalog and restore operations. Operator service owns it through normal/authenticated recovery mode, independently of the replaceable business DB. | [Recovery baseline](../../application/database/recovery-migrations/versions/recovery_0001_initial.py): implemented eight-table structural baseline (`recovery_0001_initial`, including `evidence_keys` and `evidence_ref_publication_state` for `STORAGE-001`), live in Pilot 0 (`H05–H06`) with resource-derived validation and backup/restore services. Separate private control directory persists with the container's resources. Local recovery need not depend on hosted login. | [Operator recovery](operator-recovery.md) |
 | Immutable off-host manifests | Recovery object membership, integrity and key references. Catalog rows are verified projections, not another editable manifest; no table per backed-up object is required. | Verified live on Cloudflare R2 + GCP Cloud KMS in H06. | [Recovery design](../hosting/design/mvp/recovery.md) · [Lifecycle and retention](lifecycle-and-validation.md) |
 
@@ -138,7 +144,9 @@ are within the main Admin DB; exact columns/FKs remain in the owning dictionarie
 
 ```mermaid
 erDiagram
-    STORAGE_POLICIES ||--o{ OPERATORS : desired_policy
+    WORKSPACE_POLICIES ||--o{ OPERATORS : desired_policy
+    WORKSPACE_POLICIES ||--o{ WORKSPACE_SUBSCRIPTIONS : desired_policy
+    OPERATORS ||--o| WORKSPACE_SUBSCRIPTIONS : subscription
     QUALIFIED_RELEASES ||--o{ COMPONENT_DEPLOYMENTS : component_release
     OPERATORS o|--o{ COMPONENT_DEPLOYMENTS : workspace_assignment
     OPERATORS ||--o{ INVITATIONS : enrolls

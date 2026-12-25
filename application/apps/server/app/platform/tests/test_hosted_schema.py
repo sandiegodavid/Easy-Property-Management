@@ -83,16 +83,18 @@ def seed_admin(connection):
     assert bind_deployment(connection, deployment(), application_directory=APPLICATION)
     insert(
         connection,
-        "storage_policies",
+        "workspace_policies",
         dict(
             policy_id=FIRST,
-            plan_code="free",
+            plan_code="pilot",
             policy_version=1,
-            quota_mode="unmetered_fair_use",
+            max_units=None,
+            storage_mode="unmetered_fair_use",
             usable_bytes=None,
             backup_interval_seconds=86400,
             retained_nightly_points=7,
             keep_warm=1,
+            is_test_only=0,
             created_at=1,
         ),
     )
@@ -599,7 +601,7 @@ def test_operation_actor_states_and_bounded_objects(private, changes):
     [
         "UPDATE operations SET request_json='{\"changed\":true}'",
         "DELETE FROM operations",
-        "UPDATE storage_policies SET usable_bytes=1",
+        "UPDATE workspace_policies SET usable_bytes=1",
         "UPDATE operation_events SET safe_summary='changed'",
         "DELETE FROM admin_audit",
     ],

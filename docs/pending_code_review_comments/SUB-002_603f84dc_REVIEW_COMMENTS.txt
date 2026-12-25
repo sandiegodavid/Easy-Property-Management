@@ -1,0 +1,25 @@
+SUB-002 Slice 1 | 603f84dc | Re-review of 1bfab779 | 2026-12-23
+Server paths relative to application/apps/server/app/.
+
+No open findings. No regressions found in the reviewed paths.
+
+Resolved on 2026-12-23
+
+1. resolved | Recovery Settings retains known policy terms with unavailable measurement and does not open the business database.
+modules/hosted_access/infrastructure/operator_entry.py:424-426
+modules/hosted_access/infrastructure/operator_identity_runtime.py:630-634
+modules/hosted_access/infrastructure/usage_accounting.py:202-218
+
+2. resolved | Protection read failures return the unavailable protection section while preserving the subscription and storage response.
+modules/hosted_access/api/operator_settings.py:94-98,115-123
+
+3. resolved | SQLAlchemyError, OSError and ProviderUnavailable during counting preserve plan terms and leave measurement fields unavailable.
+modules/hosted_access/infrastructure/usage_accounting.py:235-252
+
+4. resolved | Hosted Access accepts the ActiveUnitCounter protocol. Bootstrap supplies the Portfolio adapter using the caller's connection.
+modules/portfolio/application/directory_ports.py:47-51
+bootstrap/subscription.py:1-10
+modules/hosted_access/infrastructure/usage_accounting.py:235-244
+
+Validation
+45 distinct focused tests passed across hosted Settings, recovery, hosted business composition and Portfolio. Nine tests initially blocked by sandbox permissions passed with temporary Unix socket access. The commit passed git diff --check. No browser run or hosted deployment.

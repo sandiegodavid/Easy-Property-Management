@@ -6,7 +6,7 @@ from cryptography.exceptions import InvalidSignature
 from sqlalchemy import text
 from app.modules.hosted_access.application.managed_provider import ProviderDenied
 from app.modules.hosted_access.infrastructure.source_lifecycle import (
-    UNMETERED_QUOTA_MODE,
+    UNMETERED_STORAGE_MODE,
     LifecycleProof,
     SourceLifecycle,
 )
@@ -70,9 +70,9 @@ class GrantOwner:
         with self.engine.connect() as db:
             if not db.scalar(
                 text("""SELECT 1 FROM access_meta WHERE id=1 AND effective_policy_id=:policy
-                AND quota_mode=:quota_mode AND usable_bytes IS NULL
+                AND storage_mode=:storage_mode AND usable_bytes IS NULL
                 AND email_key=:email AND access_epoch=:epoch AND maintenance_operation_id IS NULL"""),
-                self.data | dict(quota_mode=UNMETERED_QUOTA_MODE),
+                self.data | dict(storage_mode=UNMETERED_STORAGE_MODE),
             ):
                 raise ProviderDenied()
         return LifecycleProof(

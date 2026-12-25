@@ -19,6 +19,13 @@ KEY = "projects/epm-local/locations/us-west1/keyRings/epm-local/cryptoKeys/opera
 def assignment(sample):
     return Assignment(
         **{name: str(uuid4()) for name in Assignment.model_fields if name.endswith("_id")},
+        plan_code="pilot",
+        policy_version=1,
+        max_units=None,
+        storage_mode="unmetered_fair_use",
+        subscription_lifecycle="active",
+        subscription_effective_at=1_760_000_000_000,
+        subscription_expires_at=None,
         artifact_digest="d" * 64,
         seed_digest=sha256((ROOT / "demo/dataset.json").read_bytes()).hexdigest()
         if sample
@@ -45,7 +52,9 @@ def test_initialization(tmp_path, sample):
     target = assignment(sample)
     store = workspace(tmp_path.resolve())
     store.prepare(target, create=True)
-    store.prepare(target, create=False)
+    store = AssignmentWorkspace(store.paths, ROOT, KEY, store.clock)
+    used = store.prepare(target, create=False)
+    _verify_initial_observation(store, used)
     with sqlite3.connect(store.paths.workspace_root / "database/property-management.sqlite") as db:
         assert db.execute("SELECT workspace_id FROM workspace_metadata").fetchone() == (
             target.workspace_id,
@@ -53,6 +62,29 @@ def test_initialization(tmp_path, sample):
         assert bool(db.execute("SELECT count(*) FROM properties").fetchone()[0]) == sample
     with pytest.raises(ValueError):
         store.prepare(assignment(sample), create=True)
+
+
+def _verify_initial_observation(store, used):
+    from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
+    from app.platform.sqlite_engine import create_sqlite_engine
+
+    access = create_sqlite_engine(store.paths.control_root / "access.sqlite")
+    business = create_sqlite_engine(
+        store.paths.workspace_root / "database/property-management.sqlite"
+    )
+    try:
+        observed = UsageAccountingStore(access, business, clock=store.clock).read_usage()
+        assert observed.used_bytes == used > 0
+        assert (
+            observed.plan_code,
+            observed.policy_version,
+            observed.max_units,
+            observed.policy_revision,
+        ) == ("pilot", 1, None, 1)
+        assert observed.observed_at > 0
+    finally:
+        access.dispose()
+        business.dispose()
 
 
 def test_partial_seed_never_replayed(tmp_path):
@@ -254,3 +286,59 @@ def test_prepare_uses_explicit_application_directory_for_business_migrations(tmp
     monkeypatch.setattr(ws_service, "initialize_latest_schema", spy_init)
     store.prepare(target, create=True)
     assert seen_dirs == [ROOT]
+
+
+def test_finite_seed_cannot_publish_over_limit_workspace(tmp_path):
+    target = assignment(True).model_copy(update={"plan_code": "custom", "max_units": 1})
+    store = workspace(tmp_path.resolve())
+    with pytest.raises(RuntimeError, match="unit_limit_exceeded"):
+        store.prepare(target, create=True)
+    assert not (store.paths.control_root / "initialized.sha256").exists()
+    with sqlite3.connect(store.paths.workspace_root / "database/property-management.sqlite") as db:
+        assert db.execute("SELECT count(*) FROM spaces WHERE status='active'").fetchone()[0] <= 1
+    with pytest.raises(ValueError, match="Incomplete"):
+        store.prepare(target, create=True)
+
+
+def test_hosted_seed_requires_matching_disabled_source(tmp_path):
+    from app.modules.hosted_access.infrastructure.entitlement_policy import SeedAuthority
+    from app.modules.hosted_admin.infrastructure.synthetic_seed import (
+        SeedBundleError,
+        canonical_seed_bundle_ref,
+        seed_synthetic_workspace,
+    )
+    from app.platform.sqlite_engine import create_sqlite_engine
+
+    store = workspace(tmp_path.resolve())
+    target = assignment(False)
+    dataset = ROOT / "demo/dataset.json"
+    scratch = tmp_path / "seed"
+
+    def reject(authority):
+        with pytest.raises(SeedBundleError) as exc:
+            seed_synthetic_workspace(
+                store.paths.workspace_root,
+                access=authority,
+                scratch_dir=scratch,
+                seed_bundle=canonical_seed_bundle_ref(dataset),
+                dataset_path=dataset,
+            )
+        assert exc.value.code == "seed_not_authorized"
+        assert not (scratch / "seed-journal.json").exists()
+
+    reject(None)
+    assert not any(store.paths.workspace_root.iterdir())
+    assert not scratch.exists()
+    store.prepare(target, create=True)
+    engine = create_sqlite_engine(store.paths.control_root / "access.sqlite")
+    try:
+        reject(SeedAuthority(engine, str(uuid4())))
+        with engine.begin() as db:
+            db.exec_driver_sql(
+                "UPDATE access_meta SET subject='claimed', effective_access='enabled'"
+            )
+        reject(SeedAuthority(engine, target.workspace_id))
+    finally:
+        engine.dispose()
+    with sqlite3.connect(store.paths.workspace_root / "database/property-management.sqlite") as db:
+        assert db.execute("SELECT count(*) FROM properties").fetchone() == (0,)

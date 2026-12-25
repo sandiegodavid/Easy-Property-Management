@@ -1,0 +1,38 @@
+SUB-003 Slice 3 | 533b25c6 | Re-reviewed through c9420373 on 2026-12-23
+
+No open findings or regressions identified in the reviewed changes.
+
+Validation
+69 focused backend tests passed across usage, capacity, restore and Admin observations.
+23 hosted Settings component tests and one packaged Chromium offline-preview test passed against local fixtures.
+
+Resolved findings | 2026-12-23
+
+Restore and SQLite consistency
+
+1. P2 | resolved | Restore recounts include committed WAL changes.
+application/apps/server/app/platform/sqlite_engine.py:23-44
+application/apps/server/app/modules/hosted_access/infrastructure/restored_units.py:13-34
+application/apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:853-880
+Read-only recounts see uncheckpointed archives. Offline snapshots retain immutable reads.
+
+Subscription eligibility and notifications
+
+2. P2 | resolved | Operator guidance and Admin review respect the effective window.
+application/apps/server/app/modules/hosted_access/application/source_contracts.py:41-50
+application/apps/server/app/modules/hosted_access/infrastructure/usage_accounting.py:203-221
+application/apps/server/app/modules/hosted_admin/infrastructure/unit_observations.py:10-12,27-34
+application/apps/web/src/app/hosted-settings.tsx:105,278
+The shared server check includes activation and excludes expiry. Restricted subscriptions retain usage visibility without advice to continue working.
+
+3. P2 | resolved | Home tolerates denied session storage.
+application/apps/web/src/app/hosted-settings.tsx:115-134
+application/apps/web/component-tests/hosted-settings.spec.ts:360-399
+Reads and writes are guarded independently. Dismissal works in memory when storage fails.
+
+Inventory forms
+
+4. P3 | resolved | Paused previews block submission and explain the failed check.
+application/apps/web/src/workflows/unit-capacity.tsx:25-32
+application/apps/web/tests/portfolio-status.spec.ts:2256-2279
+The packaged test verified both cached and uncached decisions and recovery on reconnect.

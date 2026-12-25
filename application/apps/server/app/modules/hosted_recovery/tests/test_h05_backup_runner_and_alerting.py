@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 from sqlalchemy import text
 
+from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
 from app.modules.host_agent.infrastructure.backup_proxy import (
     BackupProxyHandler,
     CallerPrincipal,
@@ -178,7 +179,11 @@ def _init_business_db(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     try:
-        conn.execute("CREATE TABLE properties (id TEXT PRIMARY KEY, name TEXT NOT NULL)")
+        conn.execute(
+            "CREATE TABLE properties (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT GENERATED ALWAYS AS ('active'))"
+        )
+        conn.execute("CREATE TABLE spaces (id TEXT PRIMARY KEY, property_id TEXT, status TEXT)")
+        conn.execute("INSERT INTO spaces VALUES ('s1','p1','active')")
         conn.execute(
             "CREATE TABLE file_records ("
             "id TEXT PRIMARY KEY, content_sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL)"
@@ -265,11 +270,14 @@ def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None, workspac
                 "INSERT INTO access_meta ("
                 "id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
                 "issuer, subject, email_key, effective_access, access_epoch, session_generation, "
-                "not_before, effective_policy_id, usable_bytes, policy_revision, "
-                "maintenance_operation_id, restore_generation, revision"
+                "not_before, effective_policy_id, plan_code, policy_version, max_units, "
+                "storage_mode, usable_bytes, subscription_lifecycle, subscription_effective_at, "
+                "subscription_expires_at, policy_revision, maintenance_operation_id, "
+                "restore_generation, revision"
                 ") VALUES ("
                 "1, :dep, :op, :ws, :bind, 1, 'firebase:epm-demo', NULL, "
-                "'alpha@example.com', 'disabled', 1, 1, :now, :pol, NULL, 1, NULL, 1, 1)"
+                "'alpha@example.com', 'disabled', 1, 1, :now, :pol, 'pilot', 1, NULL, "
+                "'unmetered_fair_use', NULL, 'active', :now, NULL, 1, NULL, 1, 1)"
             ),
             {
                 "dep": DEPLOYMENT_ID,
@@ -279,6 +287,13 @@ def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None, workspac
                 "now": clock.now,
                 "pol": str(uuid4()),
             },
+        )
+        from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
+
+        record_initial_binding(conn)
+        conn.execute(
+            text("""INSERT INTO usage_state (id, business_revision, committed_db_bytes, retained_file_bytes, observed_at, measurement_version, revision)
+            VALUES (1,'initial',0,0,1,'logical-v1',1)""")
         )
 
     store = LocalDirectoryObjectStore(tmp_path / "r2")
@@ -303,6 +318,7 @@ def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None, workspac
     scratch.mkdir(mode=0o700)
 
     service = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         recovery_engine=rec_engine,
         access_engine=acc_engine,
         backup_engine=backup_engine,
@@ -825,10 +841,11 @@ def test_overdue_alerting_admin_outage_independence_and_signed_ingest(tmp_path: 
     with admin_engine.begin() as conn:
         conn.execute(
             text(
-                "INSERT INTO storage_policies ("
-                "policy_id, plan_code, policy_version, usable_bytes, backup_interval_seconds, "
-                "retained_nightly_points, keep_warm, created_at"
-                ") VALUES (:pol, 'free', 1, NULL, 86400, 7, 1, :now)"
+                "INSERT INTO workspace_policies ("
+                "policy_id, plan_code, policy_version, max_units, storage_mode, usable_bytes, "
+                "backup_interval_seconds, retained_nightly_points, keep_warm, is_test_only, "
+                "created_at"
+                ") VALUES (:pol, 'pilot', 1, NULL, 'unmetered_fair_use', NULL, 86400, 7, 1, 0, :now)"
             ),
             {"pol": pol_id, "now": clock.now},
         )

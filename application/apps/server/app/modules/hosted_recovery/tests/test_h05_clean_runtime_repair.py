@@ -25,7 +25,8 @@ from app.modules.hosted_admin.api.router import build_admin_lite_router
 from app.modules.hosted_admin.application.errors import AdminConflictError
 from app.modules.hosted_admin.application.pilot_contracts import AdminCommand, RepairRuntime
 from app.modules.hosted_admin.infrastructure.admin_control import AdminControlService
-from app.modules.hosted_admin.infrastructure.policy_bootstrap import bootstrap_free_v1_policy
+from app.modules.hosted_access.application.source_contracts import initialization_id
+from app.modules.hosted_admin.infrastructure.policy_bootstrap import bootstrap_pilot_v1_policy
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
 from app.modules.hosted_recovery.tests.test_h05_backup_runner_and_alerting import (
     APP_DIR,
@@ -75,7 +76,9 @@ def _seed_admin_db(tmp_path: Path, *, now_ms: int):
             ),
             application_directory=APP_DIR,
         )
-        policy, _ = bootstrap_free_v1_policy(conn, created_at=now_ms, application_directory=APP_DIR)
+        policy, _ = bootstrap_pilot_v1_policy(
+            conn, created_at=now_ms, application_directory=APP_DIR
+        )
     with engine.begin() as conn:
         conn.execute(
             text(
@@ -115,6 +118,27 @@ def _seed_admin_db(tmp_path: Path, *, now_ms: int):
                 "'support@epmdemo.xyz', 1, 1, :now, :now, NULL)"
             ),
             {"op": OP_ID, "ws": WS_ID, "pol": policy.policy_id, "now": now_ms},
+        )
+        conn.execute(
+            text("""INSERT INTO workspace_subscriptions (
+                operator_id, workspace_id, desired_policy_id, desired_lifecycle,
+                desired_effective_at, desired_assignment_revision, authorization_basis,
+                dispatch_status, effective_policy_id, effective_plan_code,
+                effective_policy_version, effective_storage_mode, effective_lifecycle,
+                effective_starts_at, effective_policy_revision, effective_receipt_ref,
+                effective_confirmed_at, created_at, updated_at, revision
+            ) VALUES (:op,:ws,:pol,'active',:now,1,'pilot_grant','confirmed',
+                :pol,:plan,:version,:storage,'active',:now,1,:receipt,:now,:now,:now,1)"""),
+            dict(
+                op=OP_ID,
+                ws=WS_ID,
+                pol=policy.policy_id,
+                plan=policy.plan_code,
+                version=policy.policy_version,
+                storage=policy.storage_mode,
+                now=now_ms,
+                receipt="source-receipt:" + initialization_id(OP_ID),
+            ),
         )
     return engine
 

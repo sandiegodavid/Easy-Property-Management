@@ -1,0 +1,23 @@
+SUB-003 Slice 1 | aa53726f | Re-reviewed 026e51ea on 2026-12-23
+
+No open findings or regressions identified in the reviewed changes.
+
+Validation
+86 focused tests passed across unit capacity, Portfolio and module isolation.
+All 11 sampled HTTP responses matched the committed OpenAPI schemas, including both 422 codes, all three 503 codes, 200, 403 and 409.
+
+Resolved findings | 2026-12-23
+
+Standards — generated API contract
+
+1. P2 | resolved | Preview error schemas distinguish readiness failures from confirmed rejections
+application/apps/server/app/modules/hosted_access/api/unit_capacity.py:28-57,87-92
+application/packages/contracts/src/generated/schema.ts:7140-7144,7210-7214,39928-39938
+Only the entitlement failure requires outcome=rejected on 503. Both invalid delta and request validation errors use the shared 422 object shape.
+
+Spec — Portfolio integrity
+
+2. P2 | resolved | Read-only degradation is visible on successful previews
+application/apps/server/app/bootstrap/api.py:903-913
+application/apps/server/app/modules/portfolio/tests/test_portfolio.py:1606-1645
+The Portfolio guard adds X-EPM-Module-Degraded on read-only previews, omits it on healthy reads and returns 503 without a confirmed rejection for blocked reads.

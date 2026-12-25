@@ -942,10 +942,12 @@ def test_operator_entry_r2_opt_in_and_zero_second_copy_staged_upload_source(tmp_
                 "INSERT INTO access_meta "
                 "(id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
                 "claim_assignment_revision, issuer, subject, email_key, effective_access, "
-                "access_epoch, session_generation, not_before, effective_policy_id, usable_bytes, "
+                "access_epoch, session_generation, not_before, effective_policy_id, "
+                "plan_code, policy_version, max_units, storage_mode, usable_bytes, "
+                "subscription_lifecycle, subscription_effective_at, subscription_expires_at, "
                 "policy_revision, maintenance_operation_id, restore_generation, revision) "
                 "VALUES (1, :d, :o, :w, :b, 1, NULL, :i, NULL, :e, 'disabled', 1, 1, 0, :p, "
-                "NULL, 1, NULL, 1, 1)"
+                "'pilot', 1, NULL, 'unmetered_fair_use', NULL, 'active', 0, NULL, 1, NULL, 1, 1)"
             ),
             {
                 "d": dep_id,
@@ -957,6 +959,9 @@ def test_operator_entry_r2_opt_in_and_zero_second_copy_staged_upload_source(tmp_
                 "p": str(uuid4()),
             },
         )
+        from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
+
+        record_initial_binding(conn)
     access_engine.dispose()
 
     rec_db = control_dir / "recovery.sqlite"

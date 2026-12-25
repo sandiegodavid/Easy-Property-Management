@@ -1,3 +1,4 @@
+import { UnitCapacity, useUnitCapacity } from "./unit-capacity";
 import type { components } from "@epm/contracts/generated";
 import {
   ExpenseDuplicateReview,
@@ -484,6 +485,7 @@ type CommandHostBaseProps = {
   definition: Workflow;
   submitLabel?: string;
   propertyTimeZone?: string;
+  restoredUnits?: number;
   portfolioLocalDate?: string;
   retainedOpeningDate?: string;
   rentalKind?: string;
@@ -534,6 +536,7 @@ export function CommandLoader({
   definition,
   submitLabel,
   propertyTimeZone,
+  restoredUnits,
   portfolioLocalDate,
   retainedOpeningDate,
   ownershipTimeline,
@@ -592,6 +595,7 @@ export function CommandLoader({
       definition={definition}
       submitLabel={submitLabel}
       propertyTimeZone={propertyTimeZone}
+      restoredUnits={restoredUnits}
       portfolioLocalDate={portfolioLocalDate}
       retainedOpeningDate={retainedOpeningDate}
       ownershipTimeline={ownershipTimeline}
@@ -623,6 +627,7 @@ function CommandEditor({
   definition,
   submitLabel,
   propertyTimeZone,
+  restoredUnits,
   portfolioLocalDate,
   retainedOpeningDate,
   ownershipTimeline,
@@ -821,6 +826,22 @@ function CommandEditor({
     project,
   });
   const values = useWatch({ control: form.control, name: "data" }) ?? {};
+  const capacityDelta =
+    definition.formKey === "portfolio.property.create"
+      ? values.inventoryLayout === "office_suites" && Array.isArray(values.spaces)
+        ? values.spaces.length
+        : 1
+      : definition.formKey === "portfolio.space.create" ||
+          definition.formKey === "portfolio.space.restore"
+        ? 1
+        : restoredUnits;
+  const preview = useUnitCapacity(
+    state.command === "outcome_unknown" || state.command === "committed"
+      ? undefined
+      : capacityDelta,
+    state.command === "rejected" ? String(state.record?.revision) : undefined,
+  );
+  const [editBlocked, setEditBlocked] = useState(false);
   const choosingMaintenanceProvider = [
     "maintenance.assignment.create",
     "maintenance.quote.create",
@@ -1370,6 +1391,7 @@ function CommandEditor({
           !scope.canWrite ||
           selecting ||
           addingOwner ||
+          preview.blocked ||
           ownershipReviewRequired ||
           (settlementApproval && !!review) ||
           !!submitHint ||
@@ -1475,6 +1497,28 @@ function CommandEditor({
         scheduleZone={defaultZone}
       />
     );
+  const blockedEntry =
+    preview.decision?.available === 0 &&
+    preview.decision.reason === "unit_limit_exceeded" &&
+    !editBlocked &&
+    controller.isPristine &&
+    !recovered &&
+    !locked;
+  const capacityPanel = capacityDelta !== undefined && !locked && (
+    <UnitCapacity
+      preview={preview}
+      close={() => void navigate(back)}
+      edit={blockedEntry ? () => setEditBlocked(true) : undefined}
+      manage={controller.isPristine ? undefined : () => openRelatedSetup("/properties?units=all")}
+    />
+  );
+  if (blockedEntry)
+    return (
+      <section aria-label={commandTitle}>
+        <h2>{commandTitle}</h2>
+        {capacityPanel}
+      </section>
+    );
   return createElement(
     FormTimeZone.Provider,
     { value: defaultZone.timeZone },
@@ -1485,6 +1529,7 @@ function CommandEditor({
       )}
       {showParentLink && !hasContextNavigation && <ParentBackLink to={back} />}
       <h2>{commandTitle}</h2>
+      {capacityPanel}
       <RecoveryNavigation controller={controller} blocker={blocker} showActions={false} />
       {state.command === "outcome_unknown" && (
         <section aria-label="Submission needs checking">
@@ -1748,6 +1793,7 @@ function CommandEditor({
         hidden={state.command === "outcome_unknown" && !showSubmitted}
         onSubmit={(event) => {
           event.preventDefault();
+          if (preview.blocked) return;
           if (
             ownershipReviewRequired ||
             ((choosingMaintenanceProvider || definition.formKey.startsWith("provider.")) &&

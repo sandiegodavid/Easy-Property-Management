@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { workflows } from "@epm/contracts/workflows";
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
 import { AdminWorkspace } from "../src/admin/AdminWorkspace";
 import { admitHostedSession } from "../src/app/hosted-session-state";
 import { HostedSettings } from "../src/app/hosted-settings";
@@ -181,7 +181,9 @@ function CoreFixture() {
 function SettingsFixture() {
   return (
     <main>
-      <HostedSettings />
+      <MemoryRouter>
+        <HostedSettings />
+      </MemoryRouter>
     </main>
   );
 }

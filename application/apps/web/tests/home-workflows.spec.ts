@@ -479,8 +479,8 @@ test("Home snapshot opens the correct adjusted rent period and matches Finance b
     .getByRole("link", { name: /View Operating receipts sources/ })
     .click();
   const reporting = page.getByRole("region", { name: "Money reporting", exact: true });
-  await expect(reporting.getByRole("status").filter({ hasText: "1 source records" })).toContainText(
-    operating,
+  await expect(reporting.getByRole("status").filter({ hasText: /source record/ })).toHaveText(
+    `1 source record · Total ${operating}`,
   );
   await reporting.locator(`a[href="/money?record=receipt&id=${receipt.id}"]`).click();
   await expect(page).toHaveURL(new RegExp(`record=receipt&id=${receipt.id}`));

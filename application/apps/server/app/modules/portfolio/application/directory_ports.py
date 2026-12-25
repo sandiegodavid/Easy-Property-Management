@@ -44,6 +44,12 @@ class PropertyDirectoryQuery:
         )
 
 
+class ActiveUnitCounter(Protocol):
+    def __call__(self, connection: Any, /) -> int:
+        """Count active rentals with active parents on the caller's snapshot."""
+        ...
+
+
 class PortfolioDirectoryReader(Protocol):
     def calendar_signature(self, connection: Any, as_of: datetime) -> str:
         """Distinct property-zone local dates, for effective-date invalidation."""

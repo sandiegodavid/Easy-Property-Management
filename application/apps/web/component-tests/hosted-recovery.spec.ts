@@ -89,6 +89,7 @@ test("Operator minimal recovery mode shows unchanged honesty, preview -> step-up
       },
     });
   });
+  let published = false;
   await page.route(`**/api/hosted/recovery/operations/${OP_ID}`, (route) =>
     route.fulfill({
       json: {
@@ -96,7 +97,8 @@ test("Operator minimal recovery mode shows unchanged honesty, preview -> step-up
         pointId: POINT_ID,
         previewId: PREVIEW_ID,
         phase: "switched",
-        state: "succeeded",
+        state: published ? "succeeded" : "needs_attention",
+        newAccessEpoch: published ? 2 : null,
         acceptedAt: null,
       },
     }),
@@ -125,7 +127,11 @@ test("Operator minimal recovery mode shows unchanged honesty, preview -> step-up
 
   await expect(page.getByText(/Workspace restore switched/)).toBeVisible();
   await page.getByRole("button", { name: "Check restore status" }).click();
-  await expect(page.getByText(/Phase:/)).toBeVisible();
+  await expect(page.getByText(/Workspace reconciliation is pending/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Accept restored workspace" })).toHaveCount(0);
+  published = true;
+  await page.getByRole("button", { name: "Check restore status" }).click();
+  await expect(page.getByText(/Workspace reconciliation is pending/)).toHaveCount(0);
   await page.getByRole("button", { name: "Accept restored workspace" }).click();
   await expect(page.getByText("Restored workspace accepted.")).toBeVisible();
   expect(businessCalls).toBe(0);
@@ -337,7 +343,7 @@ test("Admin-lite shows protection status, repair runtime confirmation + status l
     access: { state: "ready", data: { effective_enabled: true }, freshness: { state: "known" } },
     usage: {
       state: "ready",
-      data: { plan: "free", usable_bytes: 50_000_000, used_bytes: 5_000_000 },
+      data: { usable_bytes: 50_000_000, used_bytes: 5_000_000 },
       freshness: { state: "known" },
     },
     protection: {

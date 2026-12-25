@@ -32,21 +32,76 @@ from app.platform.hosted_contracts.values import (
     RequestHash,
 )
 
-QuotaMode = Literal["unmetered_fair_use", "unit_limited"]
+PlanCode = Literal["pilot", "trial", "starter", "growth", "professional", "business", "custom"]
+StorageMode = Literal["unmetered_fair_use"]
+QuotaMode = StorageMode
+SubscriptionLifecycle = Literal["active", "trial", "grace", "expired", "cancelled"]
+
+
+def subscription_access_allowed(
+    lifecycle: str, starts: int | None, expires: int | None, now: int
+) -> bool:
+    return (
+        lifecycle in ("active", "trial", "grace")
+        and starts is not None
+        and starts <= now
+        and (expires is None or now < expires)
+    )
+
+
 Positive = Annotated[int, Field(strict=True, ge=1)]
+
+
+def _validate_policy_fields(policy) -> None:
+    if policy.usable_bytes is not None:
+        raise ValueError(f"{policy.storage_mode} policy must have usable_bytes = None.")
+    if policy.plan_code == "pilot" and policy.max_units is not None:
+        raise ValueError("Unlimited Pilot policy must have max_units = None.")
+    if policy.plan_code != "pilot" and policy.max_units is None:
+        raise ValueError(f"Finite plan '{policy.plan_code}' requires a positive max_units.")
+    if (
+        policy.subscription_expires_at is not None
+        and policy.subscription_expires_at <= policy.subscription_effective_at
+    ):
+        raise ValueError("subscription_expires_at must be greater than subscription_effective_at.")
+
+
+class AppliedPolicySnapshot(SemanticRequest):
+    """Typed effective subscription snapshot recorded in receipts and status responses."""
+
+    policy_id: CanonicalId
+    plan_code: PlanCode
+    policy_version: Positive
+    max_units: Positive | None
+    storage_mode: StorageMode
+    usable_bytes: Positive | None = None
+    subscription_lifecycle: SubscriptionLifecycle
+    subscription_effective_at: EpochMillis
+    subscription_expires_at: EpochMillis | None
+    policy_revision: Revision
+
+    @model_validator(mode="after")
+    def validate_policy_snapshot(self):
+        _validate_policy_fields(self)
+        return self
 
 
 class AdmittedWorkspacePolicy(SemanticRequest):
     policy_id: CanonicalId
-    policy_revision: Revision
-    quota_mode: QuotaMode = "unmetered_fair_use"
+    plan_code: PlanCode
+    policy_version: Positive
+    max_units: Positive | None
+    storage_mode: StorageMode
     usable_bytes: Positive | None = None
+    subscription_lifecycle: SubscriptionLifecycle
+    subscription_effective_at: EpochMillis
+    subscription_expires_at: EpochMillis | None
+    policy_revision: Revision
     admission_hash: RequestHash
 
     @model_validator(mode="after")
-    def validate_quota_mode(self):
-        if self.usable_bytes is not None:
-            raise ValueError(f"{self.quota_mode} policy must have usable_bytes = None.")
+    def validate_policy(self):
+        _validate_policy_fields(self)
         return self
 
 
@@ -57,18 +112,29 @@ class InitializeDisabled(SemanticRequest):
     assignment_id: CanonicalId
 
 
+class PolicyMaintenanceDeferred(RuntimeError):
+    """A source maintenance fence requires retry after release."""
+
+
 class ApplyPolicy(SemanticRequest):
+    binding_id: CanonicalId
+    resource_generation: Revision
     action: Literal["apply_policy"] = "apply_policy"
     policy_id: CanonicalId
-    policy_revision: Revision
-    quota_mode: QuotaMode = "unmetered_fair_use"
+    plan_code: PlanCode
+    policy_version: Positive
+    max_units: Positive | None
+    storage_mode: StorageMode
     usable_bytes: Positive | None = None
+    subscription_lifecycle: SubscriptionLifecycle
+    subscription_effective_at: EpochMillis
+    subscription_expires_at: EpochMillis | None
+    policy_revision: Revision
     admission_hash: RequestHash
 
     @model_validator(mode="after")
-    def validate_quota_mode(self):
-        if self.usable_bytes is not None:
-            raise ValueError(f"{self.quota_mode} policy must have usable_bytes = None.")
+    def validate_policy(self):
+        _validate_policy_fields(self)
         return self
 
 
@@ -207,6 +273,7 @@ class SourceResult(SemanticRequest):
     effective_enabled: bool
     receipt_ref: Reference
     revocation: SourceRevocation | None = None
+    applied_policy: AppliedPolicySnapshot | None = None
 
 
 class SourceObservation(SemanticRequest):
@@ -218,6 +285,7 @@ class SourceObservation(SemanticRequest):
     usage_bytes: Count | None
     maximum_bytes: Count | None
     readiness: Literal["ready", "pending", "unavailable"]
+    applied_policy: AppliedPolicySnapshot | None = None
 
 
 class SourcePort(Protocol):
@@ -257,3 +325,24 @@ def require_invocation(actor: ServiceAuthority, command: SourceCommand) -> None:
         expected = {"admin", "source"}
     if actor.service not in expected:
         raise ValueError("Source command has the wrong calling service.")
+
+
+def initialization_id(operation_id):
+    from uuid import NAMESPACE_URL, uuid5
+
+    return str(uuid5(NAMESPACE_URL, f"init-binding:{operation_id}"))
+
+
+def initial_policy(assignment):
+    return AppliedPolicySnapshot(
+        policy_id=assignment.policy_id,
+        plan_code=assignment.plan_code,
+        policy_version=assignment.policy_version,
+        max_units=assignment.max_units,
+        storage_mode=assignment.storage_mode,
+        usable_bytes=None,
+        subscription_lifecycle=assignment.subscription_lifecycle,
+        subscription_effective_at=assignment.subscription_effective_at,
+        subscription_expires_at=assignment.subscription_expires_at,
+        policy_revision=1,
+    )

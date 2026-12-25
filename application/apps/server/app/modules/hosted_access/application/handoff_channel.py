@@ -14,7 +14,10 @@ from app.modules.hosted_access.application.identity_states import (
     ReturnPath,
     SourceLoginAttemptState,
 )
-from app.modules.hosted_access.application.source_contracts import SourceCommand
+from app.modules.hosted_access.application.source_contracts import (
+    SourceCommand,
+    AppliedPolicySnapshot,
+)
 from pydantic import model_validator
 from app.platform.hosted_contracts.values import (
     CanonicalId,
@@ -27,11 +30,42 @@ from app.platform.hosted_contracts.values import (
 
 
 class InspectSource(Contract):
+    policy_control: bool = False
     method: Literal["inspect_source"] = "inspect_source"
     binding: IdentityBinding
 
+    def matches(self, live: IdentityBinding) -> bool:
+        # Disable advances Admin's revision while Access retains the claim revision.
+        expected = self.binding
+        if self.policy_control:
+            expected = expected.model_copy(update={"assignment_revision": live.assignment_revision})
+        return expected == live
+
+
+class UnitReport(Contract):
+    binding_id: CanonicalId
+    resource_generation: Revision
+    policy_revision: Revision
+    policy_receipt: CanonicalId
+    active_units: Count | None
+    measured_at: EpochMillis | None
+    overage_since: EpochMillis | None = None
+
+    @model_validator(mode="after")
+    def paired_count(self):
+        if (self.active_units is None) != (self.measured_at is None):
+            raise ValueError("A count requires its measurement time.")
+        if self.overage_since is not None and (
+            self.measured_at is None or self.overage_since > self.measured_at
+        ):
+            raise ValueError("Overage requires a current measurement.")
+        return self
+
 
 class SourceInspection(Contract):
+    units: UnitReport | None = None
+    applied_policy: AppliedPolicySnapshot
+    policy_receipt: CanonicalId | None
     binding: IdentityBinding
     effective_enabled: bool
     usage_bytes: Count
@@ -41,6 +75,19 @@ class SourceInspection(Contract):
     r2_object_count: Count | None = None
     source_revision: Revision
     observed_at: EpochMillis
+
+    @model_validator(mode="after")
+    def verify_units(self):
+        report = self.units
+        if report is not None and (
+            report.binding_id != self.binding.binding_id
+            or report.resource_generation != self.binding.resource_generation
+            or report.policy_revision != self.applied_policy.policy_revision
+            or report.policy_receipt != self.policy_receipt
+            or (report.measured_at is not None and report.measured_at > self.observed_at)
+        ):
+            raise ValueError("Unit measurement differs from the source observation.")
+        return self
 
 
 class InspectIntegrity(Contract):
@@ -167,6 +214,11 @@ class RecentChallengeObservation(Contract):
     expires_at: EpochMillis
 
 
+class RequestUnitRefresh(Contract):
+    method: Literal["request_unit_refresh"] = "request_unit_refresh"
+    binding: IdentityBinding
+
+
 class RefreshStatus(Contract):
     method: Literal["refresh_status"] = "refresh_status"
     binding: IdentityBinding
@@ -203,6 +255,7 @@ HandoffRequest = Annotated[
     | ReserveHandoff
     | AcknowledgeIssuance
     | ObserveRecent
+    | RequestUnitRefresh
     | RefreshStatus
     | ReconcileRevocation
     | InspectSource
@@ -215,7 +268,7 @@ HandoffRequest = Annotated[
 
 def check_reply(call, result):
     if isinstance(call, InspectSource):
-        return isinstance(result, SourceInspection) and result.binding == call.binding
+        return isinstance(result, SourceInspection) and call.matches(result.binding)
     if isinstance(call, (InspectIntegrity, RecheckIntegrity)):
         return isinstance(result, IntegrityInspection) and result.binding == call.binding
     if isinstance(call, ExecuteIntegrityRemediation):

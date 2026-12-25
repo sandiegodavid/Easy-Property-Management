@@ -1,12 +1,14 @@
 """Fenced source access commands and immutable, scoped original outcomes."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TypedDict, Unpack
 from uuid import uuid4
 
 from pydantic import TypeAdapter
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
 from app.modules.hosted_access.application.managed_provider import (
@@ -14,6 +16,8 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderUnavailable,
 )
 from app.modules.hosted_access.application.source_contracts import (
+    PolicyMaintenanceDeferred,
+    AppliedPolicySnapshot,
     SourceResult,
     SourceRevocation,
     require_invocation,
@@ -30,6 +34,7 @@ from app.platform.hosted_contracts.operations import (
 )
 from app.platform.hosted_contracts.values import CanonicalId
 from app.platform.keyword_inputs import validate_keywords
+from app.platform.workspace_guard import WorkspaceGuard, WorkspaceGuardUnavailableError
 
 RECEIPT_KINDS = {
     "initialize_disabled": "initialize_binding",
@@ -43,8 +48,14 @@ RECEIPT_KINDS = {
     "drain": "drain",
     "verify_restore_binding": "restore_binding",
 }
-UNMETERED_QUOTA_MODE = "unmetered_fair_use"
+UNMETERED_STORAGE_MODE = "unmetered_fair_use"
 UNMETERED_USABLE_BYTES = None
+
+
+class LifecycleOptions(TypedDict, total=False):
+    proof_owner: object
+    workspace_guard: WorkspaceGuard | None
+    active_unit_count: Callable[[], int] | None
 
 
 class LifecycleAuthorization(TypedDict, total=False):
@@ -90,9 +101,13 @@ def source_meta(connection):
 
 
 class SourceLifecycle:
-    def __init__(self, engine, *, mutation, binding, clock, proof_owner=None):
+    def __init__(self, engine, *, mutation, binding, clock, **options: Unpack[LifecycleOptions]):
+        validate_keywords(LifecycleOptions, options)
         self.engine, self.mutation = engine, mutation
-        self.binding, self.clock, self.proof_owner = binding, clock, proof_owner
+        self.binding, self.clock = binding, clock
+        self.proof_owner = options.get("proof_owner")
+        self.workspace_guard = options.get("workspace_guard")
+        self.active_unit_count = options.get("active_unit_count")
 
     @staticmethod
     def _scope(meta, actor, ref):
@@ -191,7 +206,16 @@ class SourceLifecycle:
                 actor, command, binding, email_key=options.get("email_key")
             )
         proof = self._lifecycle_proof(binding, command, intent)
-        with self.mutation() as connection:
+        if intent.kind == "apply_policy" and self.workspace_guard is None:
+            raise WorkspaceGuardUnavailableError(
+                "Policy changes require a shared crash-released workspace guard."
+            )
+        guard_cm = (
+            self.workspace_guard.acquire()
+            if intent.kind == "apply_policy" and self.workspace_guard is not None
+            else nullcontext()
+        )
+        with guard_cm, self.mutation() as connection:
             meta = source_meta(connection)
             self._scope(meta, actor, ref)
             previous = self._retained(connection, ref)
@@ -264,7 +288,7 @@ class SourceLifecycle:
                 or binding.deployment_id != intent.deployment_id
                 or binding.scope != intent.scope
                 or binding.binding_id != payload.binding_id
-                or payload.policy.quota_mode != UNMETERED_QUOTA_MODE
+                or payload.policy.storage_mode != UNMETERED_STORAGE_MODE
                 or payload.policy.usable_bytes is not None
                 or not isinstance(resolved_email, str)
                 or not 1 <= len(resolved_email) <= 254
@@ -277,14 +301,16 @@ class SourceLifecycle:
                     id, deployment_id, operator_id, workspace_id, binding_id,
                     resource_generation, issuer, subject, email_key, effective_access,
                     access_epoch, session_generation, not_before, effective_policy_id,
-                    quota_mode, usable_bytes, policy_revision, maintenance_operation_id,
-                    restore_generation, revision
+                    plan_code, policy_version, max_units, storage_mode, usable_bytes,
+                    subscription_lifecycle, subscription_effective_at, subscription_expires_at,
+                    policy_revision, maintenance_operation_id, restore_generation, revision
                 ) VALUES (
                     1, :deployment_id, :operator_id, :workspace_id, :binding_id,
                     :resource_generation, :issuer, NULL, :email_key, 'disabled',
                     :access_epoch, 1, :now, :policy_id,
-                    :quota_mode, :usable_bytes, :policy_revision, NULL,
-                    1, 1
+                    :plan_code, :policy_version, :max_units, :storage_mode, :usable_bytes,
+                    :subscription_lifecycle, :subscription_effective_at, :subscription_expires_at,
+                    :policy_revision, NULL, 1, 1
                 )
             """),
                 {
@@ -298,8 +324,14 @@ class SourceLifecycle:
                     "access_epoch": intent.access_epoch,
                     "now": now,
                     "policy_id": payload.policy.policy_id,
-                    "quota_mode": payload.policy.quota_mode,
+                    "plan_code": payload.policy.plan_code,
+                    "policy_version": payload.policy.policy_version,
+                    "max_units": payload.policy.max_units,
+                    "storage_mode": payload.policy.storage_mode,
                     "usable_bytes": payload.policy.usable_bytes,
+                    "subscription_lifecycle": payload.policy.subscription_lifecycle,
+                    "subscription_effective_at": payload.policy.subscription_effective_at,
+                    "subscription_expires_at": payload.policy.subscription_expires_at,
                     "policy_revision": payload.policy.policy_revision,
                 },
             )
@@ -317,6 +349,18 @@ class SourceLifecycle:
                 effective_enabled=False,
                 receipt_ref="source-receipt:" + ref.operation_id,
                 revocation=None,
+                applied_policy=AppliedPolicySnapshot(
+                    policy_id=payload.policy.policy_id,
+                    plan_code=payload.policy.plan_code,
+                    policy_version=payload.policy.policy_version,
+                    max_units=payload.policy.max_units,
+                    storage_mode=payload.policy.storage_mode,
+                    usable_bytes=payload.policy.usable_bytes,
+                    subscription_lifecycle=payload.policy.subscription_lifecycle,
+                    subscription_effective_at=payload.policy.subscription_effective_at,
+                    subscription_expires_at=payload.policy.subscription_expires_at,
+                    policy_revision=payload.policy.policy_revision,
+                ),
             )
             connection.execute(
                 text("""
@@ -378,6 +422,20 @@ class SourceLifecycle:
         ):
             raise ProviderDenied()
 
+    def _require_policy_fit(self, limit):
+        if limit is None:
+            return
+        if self.active_unit_count is None:
+            raise ProviderUnavailable()
+        try:
+            count = self.active_unit_count()
+        except SQLAlchemyError as error:
+            raise ProviderUnavailable() from error
+        if type(count) is not int or count < 0:
+            raise ProviderUnavailable()
+        if count > limit:
+            raise ProviderDenied()
+
     def _changes(self, meta, intent, binding, now):
         kind, epoch, change = intent.kind, intent.access_epoch, intent.payload
         current = meta["access_epoch"]
@@ -393,15 +451,23 @@ class SourceLifecycle:
         if kind == "apply_policy":
             if (
                 epoch != current
-                or meta["maintenance_operation_id"] is not None
+                or change.binding_id != meta["binding_id"]
+                or change.resource_generation != meta["resource_generation"]
                 or change.policy_revision <= meta["policy_revision"]
             ):
                 raise ProviderDenied()
+            self._require_policy_fit(change.max_units)
             return {
                 "effective_policy_id": change.policy_id,
-                "policy_revision": change.policy_revision,
-                "quota_mode": change.quota_mode,
+                "plan_code": change.plan_code,
+                "policy_version": change.policy_version,
+                "max_units": change.max_units,
+                "storage_mode": change.storage_mode,
                 "usable_bytes": change.usable_bytes,
+                "subscription_lifecycle": change.subscription_lifecycle,
+                "subscription_effective_at": change.subscription_effective_at,
+                "subscription_expires_at": change.subscription_expires_at,
+                "policy_revision": change.policy_revision,
             }
         if kind == "disable":
             return self._fence(meta, now, epoch) | {"effective_access": "disabled"}
@@ -513,6 +579,24 @@ class SourceLifecycle:
         values = context.mutation | {"revision": revision}
         assignments = ", ".join(f"{key}=:{key}" for key in values)
         connection.execute(text(f"UPDATE main.access_meta SET {assignments} WHERE id=1"), values)
+        if context.ref.kind == "apply_policy":
+            connection.execute(text("UPDATE usage_state SET overage_since=NULL WHERE id=1"))
+        applied_policy = (
+            AppliedPolicySnapshot(
+                policy_id=context.mutation["effective_policy_id"],
+                plan_code=context.mutation["plan_code"],
+                policy_version=context.mutation["policy_version"],
+                max_units=context.mutation["max_units"],
+                storage_mode=context.mutation["storage_mode"],
+                usable_bytes=context.mutation["usable_bytes"],
+                subscription_lifecycle=context.mutation["subscription_lifecycle"],
+                subscription_effective_at=context.mutation["subscription_effective_at"],
+                subscription_expires_at=context.mutation["subscription_expires_at"],
+                policy_revision=context.mutation["policy_revision"],
+            )
+            if context.ref.kind == "apply_policy"
+            else None
+        )
         result = SourceResult(
             access_epoch=context.mutation.get("access_epoch", context.meta["access_epoch"]),
             effective_enabled=context.mutation.get(
@@ -521,6 +605,7 @@ class SourceLifecycle:
             == "enabled",
             receipt_ref="source-receipt:" + context.ref.operation_id,
             revocation=revocation,
+            applied_policy=applied_policy,
         )
         kind = RECEIPT_KINDS[context.ref.kind]
         connection.execute(
@@ -573,6 +658,8 @@ class SourceLifecycle:
         return proof
 
     def _require_current_binding(self, binding, intent, meta):
+        if intent.kind == "apply_policy" and meta["maintenance_operation_id"] is not None:
+            raise PolicyMaintenanceDeferred()
         epoch_mismatch = (
             intent.access_epoch < binding.access_epoch
             if intent.kind == "verify_restore_binding"

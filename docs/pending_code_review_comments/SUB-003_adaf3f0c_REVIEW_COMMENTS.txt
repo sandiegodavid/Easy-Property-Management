@@ -1,0 +1,32 @@
+SUB-003 Slice 2 | adaf3f0c | Re-reviewed through 16cde282 on 2026-12-23
+
+No open findings or regressions identified in the reviewed changes.
+
+Validation
+32 focused tests passed across managed hosted business requests, manual provisioning and assignment workspaces. Ajv accepted six sample middleware errors against each of the six inventory write operations in the committed OpenAPI document (36 checks). Git diff whitespace checks passed.
+
+Resolved findings | 2026-12-23
+
+Hosted inventory writes
+
+1. P2 | resolved | Hosted failures are distinct from confirmed capacity decisions.
+application/apps/server/app/modules/hosted_access/api/unit_capacity.py:18-44
+application/apps/server/app/modules/portfolio/api/router.py:372-380
+application/apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py:876-899
+The generated write contracts accept middleware 403, 409 and 503 responses without assuming counts or a rejected outcome.
+
+Seed authorization
+
+2. P2 | resolved | Hosted seeding rejects missing authority before workspace or journal setup.
+application/apps/server/app/modules/hosted_admin/infrastructure/synthetic_seed.py:213-246
+application/deploy/hosted-mvp/local-test/operator_server.py:143-148
+application/apps/server/app/modules/host_agent/tests/test_assignment_workspace.py:303-346
+Local fixtures use a separate entry point. Tests cover missing, mismatched and enabled sources and local replay.
+
+3. P3 | resolved | Access owns seed eligibility and workspace guard construction.
+application/apps/server/app/modules/hosted_access/infrastructure/entitlement_policy.py:75-96
+application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:359
+application/apps/server/app/bootstrap/api.py:986
+application/apps/server/app/modules/host_agent/infrastructure/assignment_workspace.py:141
+application/apps/server/app/modules/host_agent/infrastructure/manual_provision.py:133
+Both provisioners supply the expected workspace ID. Binding checks the opened workspace and rechecks source eligibility.

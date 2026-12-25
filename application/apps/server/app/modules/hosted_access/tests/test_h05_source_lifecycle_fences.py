@@ -72,14 +72,16 @@ def lifecycle_env(tmp_path):
                 id, deployment_id, operator_id, workspace_id, binding_id,
                 resource_generation, issuer, subject, email_key, effective_access,
                 access_epoch, session_generation, not_before, effective_policy_id,
-                usable_bytes, policy_revision, maintenance_operation_id,
-                restore_generation, revision
+                plan_code, policy_version, max_units, storage_mode, usable_bytes,
+                subscription_lifecycle, subscription_effective_at, subscription_expires_at,
+                policy_revision, maintenance_operation_id, restore_generation, revision
             ) VALUES (
                 1, :dep, :op, :ws, :bind,
                 1, 'firebase-google', NULL, 'firebase-google:op@example.test', 'disabled',
                 1, 1, 1000, :pol,
-                NULL, 1, NULL,
-                1, 1
+                'pilot', 1, NULL, 'unmetered_fair_use', NULL,
+                'active', 1000, NULL,
+                1, NULL, 1, 1
             )
         """),
             {
@@ -90,6 +92,9 @@ def lifecycle_env(tmp_path):
                 "pol": POLICY_ID,
             },
         )
+        from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
+
+        record_initial_binding(conn)
         conn.execute(
             text("""
             UPDATE access_meta SET subject='sub-operator-1', effective_access='enabled' WHERE id=1
@@ -253,7 +258,7 @@ def test_maintenance_fence_drain_and_verify_restore_binding_flow(lifecycle_env):
         sess = conn.execute(text("SELECT revoked_at FROM access_sessions")).scalar_one()
         assert sess == 2000
         kinds = {row[0] for row in conn.execute(text("SELECT kind FROM access_receipts")).all()}
-        assert kinds == {"maintenance_fence", "drain", "restore_binding"}
+        assert kinds == {"initialize_binding", "maintenance_fence", "drain", "restore_binding"}
 
 
 def test_verify_restore_binding_rejects_wrong_caller_and_non_increasing_epoch(lifecycle_env):
@@ -329,6 +334,10 @@ def test_verify_restore_binding_rejects_wrong_caller_and_non_increasing_epoch(li
 
 def test_admin_projection_treats_unchanged_as_protected_and_overdue_as_degraded():
     base_row = {
+        "effective_plan_code": None,
+        "effective_lifecycle": None,
+        "effective_max_units": None,
+        "unit_state": None,
         "component_deployment_id": str(uuid4()),
         "deployment_revision": 1,
         "operator_id": OPERATOR_ID,

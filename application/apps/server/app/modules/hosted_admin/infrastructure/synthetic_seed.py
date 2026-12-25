@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from hashlib import sha256
@@ -17,6 +16,10 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from app.bootstrap.api import create_app
+from app.modules.hosted_access.infrastructure.entitlement_policy import (
+    SeedAuthority,
+    HostedEntitlementUnavailableError,
+)
 from app.platform.browser_transport import LOCAL_CLIENT_HEADER, LOCAL_CLIENT_VALUE
 
 SEED_BUNDLE_PREFIX = "synthetic-demo-v1:"
@@ -210,10 +213,45 @@ def _load_demo_seeder(demo_seed_path: Path):
 def seed_synthetic_workspace(
     workspace_root: Path,
     *,
+    access: SeedAuthority,
     scratch_dir: Path,
     seed_bundle: str | None,
     dataset_path: Path,
-    seeder_runner: Callable[[Path, Path, Path], None] | None = None,
+) -> str:
+    if not isinstance(access, SeedAuthority) or not access.eligible():
+        raise SeedBundleError("seed_not_authorized", "Seed requires its disabled workspace.")
+    return _run_seed(
+        workspace_root,
+        access=access,
+        scratch_dir=scratch_dir,
+        seed_bundle=seed_bundle,
+        dataset_path=dataset_path,
+    )
+
+
+def seed_local_fixture(
+    workspace_root: Path,
+    *,
+    scratch_dir: Path,
+    seed_bundle: str | None,
+    dataset_path: Path,
+) -> str:
+    return _run_seed(
+        workspace_root,
+        access=None,
+        scratch_dir=scratch_dir,
+        seed_bundle=seed_bundle,
+        dataset_path=dataset_path,
+    )
+
+
+def _run_seed(
+    workspace_root: Path,
+    *,
+    access: SeedAuthority | None,
+    scratch_dir: Path,
+    seed_bundle: str | None,
+    dataset_path: Path,
 ) -> str:
     """Verify pinned seed_bundle and populate workspace offline using scratch for journals."""
     verified_ref = verify_seed_bundle_ref(seed_bundle, dataset_path)
@@ -224,10 +262,6 @@ def seed_synthetic_workspace(
         json.dumps({"localWorkspacePath": str(workspace_root)}, indent=2) + "\n",
         encoding="utf-8",
     )
-    if seeder_runner is not None:
-        seeder_runner(workspace_root, config_path, journal_path)
-        return verified_ref
-
     demo_module = _load_demo_seeder(dataset_path.parent / "seed.py")
     plan = json.loads(dataset_path.read_text(encoding="utf-8"))
     previous_tz = os.environ.get("TZ")
@@ -241,7 +275,13 @@ def seed_synthetic_workspace(
         else:
             as_of = datetime.now(ZoneInfo(TIMEZONE)).date()
             demo_module.save_json(metadata, {"asOf": as_of.isoformat()})
-        with _OfflineAsgiClient(create_app(config_path)) as client:
+        app = create_app(config_path)
+        with _OfflineAsgiClient(app) as client:
+            if access is not None:
+                try:
+                    access.bind(app)
+                except HostedEntitlementUnavailableError as error:
+                    raise SeedBundleError("seed_not_authorized", str(error)) from error
             demo_module.Seeder(client, journal_path, as_of).run(plan)
     finally:
         if previous_tz is None:

@@ -1,9 +1,11 @@
+import { BrowserRouter } from "react-router-dom";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { HostedMaintenanceBanner, HostedSettings } from "../src/app/hosted-settings";
 import { mutation, MutationFailure } from "../src/shared/mutations";
 
 const params = new URLSearchParams(window.location.search);
+if (params.has("home")) history.replaceState(null, "", "/home");
 if (params.get("mode") === "hosted") {
   const meta = document.createElement("meta");
   meta.name = "epm-deployment";
@@ -58,9 +60,11 @@ function StorageLimitForm() {
 
 createRoot(document.getElementById("root")!).render(
   <main>
-    <HostedMaintenanceBanner />
     <h1>Settings</h1>
-    <HostedSettings />
+    <BrowserRouter>
+      <HostedMaintenanceBanner />
+      <HostedSettings />
+    </BrowserRouter>
     <StorageLimitForm />
   </main>,
 );

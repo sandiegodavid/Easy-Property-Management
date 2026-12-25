@@ -128,10 +128,12 @@ interface ExpenseCategoryItem {
 }
 
 interface HostedSettingsResponse {
+  subscription:
+    import("@epm/contracts/hosted-usage").components["schemas"]["SubscriptionUsage"] | null;
   surface: string;
   usage: {
     state: string;
-    data: { plan: string; usable_bytes: number; used_bytes: number } | null;
+    data: import("@epm/contracts/hosted-usage").components["schemas"]["StorageUsage"] | null;
   };
   protection: Protection;
   support_contact: string;
@@ -200,8 +202,11 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
     expect(settingsPayload.surface).toBe("operator_settings");
     expect(settingsPayload.support_contact).toBe(EXPECTED_SUPPORT_CONTACT);
     expect(settingsPayload.usage.state).toBe("ready");
-    expect(settingsPayload.usage.data?.plan).toBe("free");
-    expect(settingsPayload.usage.data?.usable_bytes).toBe(50_000_000);
+    expect(settingsPayload.subscription?.plan).toBe("pilot");
+    expect(settingsPayload.subscription?.measurement_state).toBe("known");
+    expect(settingsPayload.subscription?.active_units).toBeGreaterThanOrEqual(0);
+    expect(settingsPayload.subscription?.max_units).toBeNull();
+    expect(settingsPayload.usage.data?.usable_bytes).toBeNull();
     expect(settingsPayload.usage.data?.used_bytes ?? -1).toBeGreaterThanOrEqual(0);
     expect(settingsPayload.protection.state).toBe("ready");
     if (!IS_LOCAL_CONTAINER) requireProtection(settingsPayload.protection, Date.now());
@@ -639,7 +644,7 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
       );
       expect(settings.usage.state).toBe("ready");
       expect(settings.usage.data?.used_bytes ?? -1).toBeGreaterThanOrEqual(0);
-      expect(settings.usage.data?.used_bytes ?? 50_000_001).toBeLessThan(50_000_000);
+      expect(settings.usage.data?.quota_mode).toBe("unmetered_fair_use");
 
       // 4.5 Void expense and confirm Reporting returns to baseline.
       const voidResp = await page.request.post(

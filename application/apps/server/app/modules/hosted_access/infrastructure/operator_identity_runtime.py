@@ -1,6 +1,7 @@
 """Protected composition of destination HTTP and private dispatch in the Operator process."""
 
 import asyncio
+import logging
 import socket
 import sqlite3
 from collections.abc import Callable
@@ -87,6 +88,11 @@ from app.platform.remediation_registry import (
     verify_hosted_backup_ready,
 )
 from app.platform.sqlite_engine import immediate_transaction, workspace_mutation_scope
+from app.modules.hosted_access.infrastructure.entitlement_policy import (
+    LiveHostedPolicy,
+    workspace_policy_guard,
+)
+from app.modules.hosted_access.infrastructure.schema_validation import read_policy_snapshot
 from app.platform.web_delivery import PackagedWebMiddleware, accepts_html, browser_route
 
 AUTH_PATHS = frozenset({"/auth/start", "/auth/complete", "/auth/status"})
@@ -116,6 +122,7 @@ class OperatorIdentityInputs:
     business: ManagedBusinessInputs | None = None
     writer_lock: HostedWriterLock | None = None
     usage_reader: Callable | None = None
+    subscription_reader: Callable | None = None
     r2_evidence_config: object | None = None
     upload_scratch_pool: object | None = None
     protection_reader: Callable | None = None
@@ -265,6 +272,16 @@ class DestinationHTTP:
             await self.app(scope, receive, send)
 
 
+def _policy_counter(app, runtime):
+    def policy_unit_count():
+        counter = getattr(app.state, "active_unit_count", None)
+        if counter is None or runtime.is_module_degraded("portfolio"):
+            raise ProviderUnavailable()
+        return counter()
+
+    return policy_unit_count
+
+
 def compose_operator_identity(
     app, runtime, inputs: OperatorIdentityInputs, *, database=None, namespaces=None
 ):
@@ -339,12 +356,16 @@ def compose_operator_identity(
             authenticated_channel_ref="host-agent-identity",
         )
 
+    app.state.entitlement_policy = LiveHostedPolicy(inputs.engine)
+    app.state.workspace_guard = workspace_policy_guard(Path(inputs.engine.url.database))
     lifecycle = SourceLifecycle(
         inputs.engine,
         mutation=mutation,
         binding=current_binding,
         clock=inputs.clock,
         proof_owner=inputs.lifecycle_proof_owner,
+        workspace_guard=app.state.workspace_guard,
+        active_unit_count=_policy_counter(app, runtime),
     )
     app.state.hosted_source_lifecycle = lifecycle
     standard_dispatch = SourceIdentityDispatch(lifecycle, authenticate)
@@ -417,7 +438,107 @@ def compose_operator_identity(
         dispatch,
         peer_uid=inputs.relay_uid,
     )
-    return _with_scheduler(app, inputs, runtime, business, identity_cm)
+    scheduled = _with_scheduler(app, inputs, runtime, business, identity_cm)
+    scheduled = _with_unit_notifications(inputs, business, scheduled)
+    return _with_restore_retries(inputs.recovery_service, scheduled)
+
+
+_RESTORE_RETRY_DELAYS = (1, 2, 4, 8, 16, 32, 60)
+
+
+async def _retry_discovery(recovery, stop):
+    for delay in _RESTORE_RETRY_DELAYS:
+        await _wait_for_stop(stop, delay)
+        if stop.is_set() or not recovery.pending_switch_discovery:
+            return
+        try:
+            await asyncio.to_thread(recovery.resume_switched_restore)
+            return  # An empty lookup is also definitive.
+        except Exception:
+            if not recovery.pending_switch_discovery:
+                return  # The operation is known now. Use its own retry budget.
+            logging.getLogger(__name__).warning("Restore discovery unavailable.")
+    logging.getLogger(__name__).error("Restore discovery retries exhausted.")
+
+
+async def _retry_switches(recovery, stop):
+    if recovery.pending_switch_discovery:
+        await _retry_discovery(recovery, stop)
+    attempted = None
+    while not stop.is_set():
+        operation = recovery.pending_switch_retry
+        if not operation or operation == attempted:
+            await _wait_for_stop(stop, 1)
+            continue
+        attempted = operation
+        for delay in _RESTORE_RETRY_DELAYS:
+            await _wait_for_stop(stop, delay)
+            if stop.is_set() or recovery.pending_switch_retry != operation:
+                break
+            try:
+                await asyncio.to_thread(recovery.resume_switched_restore, operation)
+            except Exception:
+                logging.getLogger(__name__).warning("Restore reconciliation attempt unavailable.")
+        else:
+            if recovery.pending_switch_retry == operation:
+                logging.getLogger(__name__).error("Restore reconciliation retries exhausted.")
+
+
+async def _wait_for_stop(stop, seconds):
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
+    except TimeoutError:
+        pass
+
+
+def _with_restore_retries(recovery, scheduled):
+    if recovery is None or not hasattr(recovery, "pending_switch_retry"):
+        return scheduled
+
+    @asynccontextmanager
+    async def lifespan():
+        async with scheduled():
+            stop = asyncio.Event()
+            worker = asyncio.create_task(_retry_switches(recovery, stop))
+            try:
+                yield
+            finally:
+                # Join an in-flight writer before the identity and database owners exit.
+                stop.set()
+                await worker
+
+    return lifespan
+
+
+def _with_unit_notifications(inputs, business, scheduled):
+    changed = getattr(business.inputs.storage, "usage_changed", None) if business else None
+    notify = getattr(inputs.central, "request_unit_refresh", None)
+    if changed is None or notify is None:
+        return scheduled
+
+    async def send():
+        changed.set()
+        while True:
+            if changed.is_set():
+                changed.clear()
+                try:
+                    await asyncio.to_thread(notify)
+                except Exception:
+                    # Missed hints are repaired by Admin's periodic scan.
+                    pass
+            await asyncio.sleep(1)
+
+    @asynccontextmanager
+    async def lifespan():
+        async with scheduled():
+            task = asyncio.create_task(send())
+            try:
+                yield
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    return lifespan
 
 
 def _integrity_handlers(app, runtime, inputs, current_binding, lock):
@@ -621,6 +742,7 @@ def create_minimal_recovery_app(
         business=None,
         writer_lock=inputs.writer_lock,
         usage_reader=inputs.usage_reader,
+        subscription_reader=inputs.subscription_reader,
         protection_reader=inputs.protection_reader,
         maintenance_reader=inputs.maintenance_reader,
         recovery_service=inputs.recovery_service,
@@ -654,9 +776,29 @@ def _source_guards(runtime, inputs, source_origin):
     return current_binding, lock, mutation
 
 
+def _unit_report(inputs, binding, policy, receipt):
+    from app.modules.hosted_access.application.handoff_channel import UnitReport
+
+    if not inputs.subscription_reader or receipt is None:
+        return None
+    terms = inputs.subscription_reader()
+    if terms is None or terms.policy_revision != policy.policy_revision:
+        raise ProviderUnavailable()
+    return UnitReport(
+        binding_id=binding.binding_id,
+        resource_generation=binding.resource_generation,
+        policy_revision=terms.policy_revision,
+        policy_receipt=receipt,
+        active_units=terms.active_units,
+        measured_at=terms.measured_at,
+        overage_since=terms.overage_since,
+    )
+
+
 def _source_inspector(inputs, current_binding):
-    def inspect_source(binding):
-        if binding != current_binding():
+    def inspect_source(request):
+        binding = current_binding()
+        if not request.matches(binding):
             raise ProviderDenied()
         usage = inputs.usage_reader() if inputs.usage_reader is not None else None
         if usage is None:
@@ -665,15 +807,41 @@ def _source_inspector(inputs, current_binding):
             meta = (
                 connection.execute(
                     text(
-                        "SELECT effective_access, access_epoch, revision FROM main.access_meta WHERE id = 1"
+                        "SELECT effective_access, access_epoch, revision, binding_id, resource_generation, deployment_id, operator_id, workspace_id FROM main.access_meta WHERE id = 1"
                     )
                 )
                 .mappings()
                 .one()
             )
-        if meta["access_epoch"] != binding.access_epoch:
+            policy = read_policy_snapshot(connection)
+            receipt = connection.scalar(
+                text("""SELECT operation_id FROM access_receipts
+                WHERE kind IN ('initialize_binding','apply_policy') ORDER BY source_revision DESC LIMIT 1""")
+            )
+        if (
+            meta["access_epoch"],
+            meta["binding_id"],
+            meta["resource_generation"],
+            meta["deployment_id"],
+            meta["operator_id"],
+            meta["workspace_id"],
+        ) != (
+            binding.access_epoch,
+            binding.binding_id,
+            binding.resource_generation,
+            binding.deployment_id,
+            binding.scope.operator_id,
+            binding.scope.workspace_id,
+        ):
             raise ProviderDenied()
+        if policy is None:
+            raise ProviderUnavailable()
         return SourceInspection(
+            units=None
+            if request.policy_control
+            else _unit_report(inputs, binding, policy, receipt),
+            applied_policy=policy,
+            policy_receipt=receipt,
             binding=binding,
             effective_enabled=meta["effective_access"] == "enabled",
             usage_bytes=usage.used_bytes,
@@ -801,6 +969,7 @@ def _register_operator_tools(auth, inputs, sessions, lifecycle, *, evidence_hook
                 sessions,
                 OperatorSettingsInputs(
                     origin=source_origin,
+                    subscription_reader=inputs.subscription_reader,
                     usage_reader=inputs.usage_reader,
                     support_contact=inputs.support_contact,
                     protection_reader=inputs.protection_reader,

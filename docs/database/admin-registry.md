@@ -4,7 +4,7 @@
 
 Part of the schema master. Proposed hosted tables are design contracts, not claims of implemented schema. Executable definitions belong exclusively under `application/database/`; see [resource ownership](overview.md#required-schema-definition-location).
 
-In this guide: [Pilot 0 Admin database](#pilot-0-admin-database) · [`control_meta` — H02 protected initialization](#control_meta--h02-protected-initialization) · [`storage_policies` — H04 Free policy](#storage_policies--h04-free-policy) · [`qualified_releases` — H02 release qualification](#qualified_releases--h02-release-qualification) · [`component_deployments` — H02 shared Admin; H04 Operator assignments](#component_deployments--h02-shared-admin-h04-operator-assignments) · [`operators` — H03/H04 assignment and desired state](#operators--h03h04-assignment-and-desired-state) · [`capacity_profiles` — H04](#capacity_profiles--h04) · [`capacity_snapshots` — H04](#capacity_snapshots--h04) · [`capacity_commitments` — H04](#capacity_commitments--h04)
+In this guide: [Pilot 0 Admin database](#pilot-0-admin-database) · [`control_meta` — H02 protected initialization](#control_meta--h02-protected-initialization) · [`workspace_policies` — H04/SUB-001 policy catalog](#workspace_policies--h04sub-001-policy-catalog) · [`workspace_subscriptions` — SUB-001 desired and effective assignments](#workspace_subscriptions--sub-001-desired-and-effective-assignments) · [`qualified_releases` — H02 release qualification](#qualified_releases--h02-release-qualification) · [`component_deployments` — H02 shared Admin; H04 Operator assignments](#component_deployments--h02-shared-admin-h04-operator-assignments) · [`operators` — H03/H04 assignment and desired state](#operators--h03h04-assignment-and-desired-state) · [`capacity_profiles` — H04](#capacity_profiles--h04) · [`capacity_snapshots` — H04](#capacity_snapshots--h04) · [`capacity_commitments` — H04](#capacity_commitments--h04)
 
 ## Pilot 0 Admin database
 
@@ -23,7 +23,11 @@ created by schema initialization. See [Hosted Live Architecture](../hosting/ARCH
 ```mermaid
 erDiagram
     CONTROL_META ||--o{ COMPONENT_DEPLOYMENTS : deployment_id
-    STORAGE_POLICIES ||--o{ OPERATORS : desired_policy_id
+    WORKSPACE_POLICIES ||--o{ OPERATORS : desired_policy_id
+    WORKSPACE_POLICIES ||--o{ WORKSPACE_SUBSCRIPTIONS : desired_policy_id
+    WORKSPACE_POLICIES o|--o{ WORKSPACE_SUBSCRIPTIONS : effective_policy_id
+    OPERATORS ||--o| WORKSPACE_SUBSCRIPTIONS : "operator_id, workspace_id"
+    OPERATIONS o|--o{ WORKSPACE_SUBSCRIPTIONS : last_operation_id
     QUALIFIED_RELEASES ||--o{ COMPONENT_DEPLOYMENTS : "desired_release_id, component"
     QUALIFIED_RELEASES o|--o{ COMPONENT_DEPLOYMENTS : "observed_release_id, component"
     OPERATORS o|--o{ COMPONENT_DEPLOYMENTS : "operator_id, workspace_id"
@@ -53,27 +57,78 @@ One row (`id = 1`).
 Origin/domain match protected deployment configuration, not request
 headers. Generation changes only through explicit recovery/rebinding. No secret values.
 
-### `storage_policies` — H04 Free policy
+### `workspace_policies` — H04/SUB-001 policy catalog
 
-Defines immutable, versioned plan rules for usable storage, backup cadence/retention
-and warm-runtime behavior. Operators request a policy through `desired_policy_id`;
-the source records the verified applied policy separately.
+<a id="storage_policies--h04-free-policy"></a>
+
+Defines immutable, versioned plan rules for active-unit capacity, fair-use storage
+mode, backup cadence/retention, warm-runtime behavior, and production availability.
+Operators request a policy through `desired_policy_id` and `workspace_subscriptions`;
+the source records the verified applied policy separately. Prices stay outside enforcement.
 
 | Column | Type | Nullable | Default | Description / column rules |
 | --- | --- | --- | --- | --- |
-| `policy_id` | `ID` | No | — | Immutable storage policy identity. PK. |
-| `plan_code` | `TEXT` | No | — | Plan to which this policy applies. (Pilot 0 CHECK = `free`). |
-| `policy_version` | `INTEGER` | No | — | Version of the plan policy. > 0. |
-| `quota_mode` | `TEXT` | No | `'unmetered_fair_use'` | Quota enforcement mode. CHECK IN (`unmetered_fair_use`, `unit_limited`). |
-| `usable_bytes` | `BYTES` | Yes | — | Nullable logical workspace allowance in bytes (`> 0` when set). CHECK requires `usable_bytes IS NULL` for `unmetered_fair_use` and `unit_limited` (`STORAGE-001.4`). |
-| `backup_interval_seconds` | `COUNT` | No | — | Scheduled backup interval in seconds; not a recovery SLA. > 0. |
-| `retained_nightly_points` | `COUNT` | No | — | Number of nightly recovery points to retain. > 0. |
+| `policy_id` | `ID` | No | — | Immutable workspace policy identity. PK. |
+| `plan_code` | `CODE` | No | — | Plan code. CHECK IN (`pilot`, `trial`, `starter`, `growth`, `professional`, `business`, `custom`). |
+| `policy_version` | `POSITIVE` | No | — | Version of the plan policy. > 0. |
+| `max_units` | `POSITIVE` | Yes | — | Nullable positive active-unit cap. CHECK requires `NULL` iff `plan_code = 'pilot'`, positive otherwise. |
+| `storage_mode` | `CODE` | No | — | Fair-use storage mode. CHECK IN (`unmetered_fair_use`). |
+| `usable_bytes` | `POSITIVE` | Yes | — | Reserved nullable byte allowance. CHECK requires `NULL` when `storage_mode = 'unmetered_fair_use'`. |
+| `backup_interval_seconds` | `POSITIVE` | No | — | Scheduled backup interval in seconds; not a recovery SLA. > 0. |
+| `retained_nightly_points` | `POSITIVE` | No | — | Number of nightly recovery points to retain. > 0. |
 | `keep_warm` | `BOOLEAN` | No | — | Whether the policy keeps the runtime running. |
+| `is_test_only` | `BOOLEAN` | No | — | Whether this policy is disabled in production (`1` for test-only commercial definitions). |
 | `created_at` | `TIME` | No | — | Creation time. |
 
-UNIQUE `(plan_code, policy_version)`. `STORAGE-001.4` replaces the legacy `50,000,000`-byte cap with Free v1 (`quota_mode = 'unmetered_fair_use'`, `usable_bytes IS NULL`), 86,400-second scheduling baseline, seven nightly points, and `keep_warm = 1` for Pilot 0.
-Actual protection health uses completed-point age; the interval is not an SLA.
-No paid rows before H08; no arbitrary policy editor.
+UNIQUE `(plan_code, policy_version)`. Immutable (append-only; updates, deletes, and
+`INSERT OR REPLACE` are rejected by triggers). `SUB-001` generalizes `storage_policies`
+to `workspace_policies`, removes `unit_limited` as a storage mode, and seeds unlimited
+Pilot v1 (`plan_code = 'pilot'`, `max_units IS NULL`, `is_test_only = 0`) and test-only
+commercial definitions (`is_test_only = 1`).
+
+### `workspace_subscriptions` — SUB-001 desired and effective assignments
+
+Stores each workspace's desired policy assignment, operation dispatch binding, expected
+revision, effective snapshot, and receipt reference separately from provider accounting.
+
+| Column | Type | Nullable | Default | Description / column rules |
+| --- | --- | --- | --- | --- |
+| `operator_id` | `ID` | No | — | PK; composite FK `(operator_id, workspace_id)` to `operators`. |
+| `workspace_id` | `ID` | No | — | UNIQUE; composite FK `(operator_id, workspace_id)` to `operators`. |
+| `desired_policy_id` | `ID` | No | — | Requested policy. FK `workspace_policies.policy_id`. |
+| `desired_lifecycle` | `CODE` | No | — | Requested subscription lifecycle. CHECK IN (`active`, `trial`, `grace`, `expired`, `cancelled`). |
+| `desired_effective_at` | `TIME` | No | — | UTC epoch ms when desired assignment takes effect. |
+| `desired_expires_at` | `TIME` | Yes | — | Optional UTC epoch ms expiry; CHECK `> desired_effective_at` when set. |
+| `desired_assignment_revision` | `REV` | No | — | Monotonic assignment revision independent of catalog `policy_version`. |
+| `authorization_basis` | `CODE` | No | — | Authorization basis. CHECK IN (`pilot_grant`, `trial_claim`, `manual_paid`, `complimentary`, `promotion`, `correction`). |
+| `terms_ref` | `REF` | Yes | — | Optional reference to accepted commercial terms snapshot. |
+| `dispatch_status` | `CODE` | No | — | Delivery status. CHECK IN (`pending`, `confirmed`, `rejected`, `checking`). |
+| `last_operation_id` | `ID` | Yes | — | Latest policy operation identity. FK `operations.operation_id`. |
+| `last_idempotency_key` | `KEY` | Yes | — | Idempotency key for `last_operation_id`. |
+| `last_binding_id` | `ID` | Yes | — | Resource binding ID targeted by `last_operation_id`. |
+| `last_resource_generation` | `REV` | Yes | — | Resource generation targeted by `last_operation_id`. |
+| `last_access_epoch` | `REV` | Yes | — | Access epoch targeted by `last_operation_id`. |
+| `last_expected_revision` | `REV` | Yes | — | Expected source revision targeted by `last_operation_id`. |
+| `effective_policy_id` | `ID` | Yes | — | Confirmed effective policy. FK `workspace_policies.policy_id`. |
+| `effective_plan_code` | `CODE` | Yes | — | Confirmed effective plan code. |
+| `effective_policy_version` | `POSITIVE` | Yes | — | Confirmed effective policy version. |
+| `effective_max_units` | `POSITIVE` | Yes | — | Confirmed effective unit limit (`NULL` iff `effective_plan_code = 'pilot'`). |
+| `effective_storage_mode` | `CODE` | Yes | — | Confirmed effective storage mode (`unmetered_fair_use`). |
+| `effective_lifecycle` | `CODE` | Yes | — | Confirmed effective lifecycle state. |
+| `effective_starts_at` | `TIME` | Yes | — | Confirmed effective start time (UTC epoch ms). |
+| `effective_expires_at` | `TIME` | Yes | — | Optional confirmed effective expiry time (`> effective_starts_at` when set). |
+| `effective_policy_revision` | `REV` | Yes | — | Confirmed effective assignment revision. |
+| `effective_receipt_ref` | `REF` | Yes | — | Original source receipt reference proving confirmation. |
+| `effective_confirmed_at` | `TIME` | Yes | — | UTC epoch ms when Admin confirmed the effective snapshot. |
+| `created_at` | `TIME` | No | — | Creation time. |
+| `updated_at` | `TIME` | No | — | Last update time (`>= created_at`). |
+| `revision` | `REV` | No | — | Optimistic concurrency revision. |
+
+Constraints enforce all-or-nothing presence of `last_*` dispatch binding fields and
+`effective_*` snapshot fields, valid date ordering, `effective_max_units` parity with
+`effective_plan_code`, and `dispatch_status = 'confirmed'` matching desired assignment
+fields. Indexes: `(dispatch_status, operator_id)`, `(desired_lifecycle, operator_id)`,
+`(desired_policy_id, operator_id)`.
 
 ### `qualified_releases` — H02 release qualification
 
@@ -217,7 +272,7 @@ by their owning stores or deployment assignments rather than inferred from this 
 | `workspace_slug` | `TEXT` | No | — | Normalized public workspace subdomain slug. UNIQUE. |
 | `issuer` | `REF` | No | — | Verified identity provider issuer. |
 | `subject` | `TEXT` | Yes | — | Provider subject bound to the identity. |
-| `desired_policy_id` | `ID` | No | — | Requested storage policy. FK storage_policies. |
+| `desired_policy_id` | `ID` | No | — | Requested workspace policy. FK `workspace_policies.policy_id`. |
 | `desired_access` | `TEXT` | No | — | Requested account access state, not effective authority. (`enabled`, `disabled`, `retired`). |
 | `setup_state` | `TEXT` | No | — | Provisioning and claim lifecycle state. (`pending`, `preparing`, `ready_for_claim`, `active`, `needs_attention`, `retired`). |
 | `support_contact` | `TEXT` | No | — | Operator support contact. |

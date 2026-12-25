@@ -1,0 +1,57 @@
+SUB-001 Slice 3 | 45d1edc8
+Server paths relative to application/apps/server/app/.
+
+Policy delivery and recovery
+
+1. P1 | Resolved | Lost acknowledgment across disable or rebind
+modules/hosted_admin/infrastructure/policy_worker.py:18-37,62-82
+modules/hosted_access/infrastructure/shared_identity_entry.py:178-208
+modules/hosted_access/infrastructure/handoff_channel.py:85-91,241-247
+modules/hosted_access/application/handoff_channel.py:32-42,230-231
+modules/hosted_access/infrastructure/operator_identity_runtime.py:666-693
+modules/host_agent/infrastructure/identity_relay.py:230-238
+
+The worker retains the original command fences and inspects the current registered workspace over the private control channel. Only a recovered receipt can reconcile across a newer epoch. The current receipt ID and applied terms must agree. Conflicts leave delivery unresolved. A new write requires the current fences and prior confirmed assignment. Private inspection tolerates a different claim revision after disable while browser access checks stay strict.
+
+modules/hosted_admin/tests/test_sub_001_slice2.py:984-1081 covers timeout after commit, disable and rebind, no repeat write or reactivation, and a subsequent correction.
+modules/hosted_access/tests/test_handoff.py:394-471 covers the Unix relay, differing claim revision and denial on epoch mismatch.
+
+Retained validation and workspace audit
+
+2. P2 | Resolved | Missing initialization receipt
+modules/hosted_access/infrastructure/schema_validation.py:89-134
+modules/hosted_access/infrastructure/schema_store.py:129-169
+workspace_audit.py:290-293
+application/deploy/hosted-mvp/local-test/admin_server.py:236,373
+application/deploy/hosted-mvp/local-test/operator_server.py:224
+
+Provisioned Access stores require one initial disabled receipt at revision one and matching latest policy evidence. The cross-store audit rejects a missing or mismatched receipt. Direct bootstrap records evidence in the creation transaction. Local Admin references that same operation. Restore never synthesizes missing evidence.
+
+modules/hosted_admin/tests/test_sub_001_slice2.py:1105-1126 covers a metadata-only restore and failed paired audit.
+modules/hosted_admin/tests/test_sub_001_slice1.py:757 covers the paired local Docker fixture.
+
+Validation
+105 focused policy, provisioning, audit, persistence and recovery tests passed.
+33 focused handoff, relay, hosted composition and storage tests passed.
+Ruff check and format check passed on all 22 changed Python files.
+Module complexity reported zero findings. No hosted deployment was performed.
+
+Re-review of 05171b96 | 2026-12-22
+
+1a. P1 | Resolved | Disable before delivery blocked later corrections
+modules/hosted_admin/infrastructure/policy_worker.py:21-38,63-87
+modules/hosted_admin/infrastructure/policy_dispatch.py:77-78,746-763
+modules/hosted_admin/tests/test_sub_001_slice2.py:983-1102
+
+Writes still require the original access epoch. Reconciliation now rejects an
+uncommitted operation through the conditional failed transition when the
+authenticated workspace has advanced to a newer epoch, the original receipt
+is absent and the prior confirmed receipt and policy terms match. Missing
+or conflicting proof leaves the operation unresolved. The effective policy
+and disabled session state are preserved.
+
+Four pre-commit cases reproduced the failure before the fix. All 38 focused
+subscription and lifecycle tests passed after the fix, including subsequent
+correction delivery and conflicting evidence. Ruff check and format passed
+on three files. Module complexity reported zero findings. No schema, stored
+data invariant or audit change was needed for this dispatch decision.

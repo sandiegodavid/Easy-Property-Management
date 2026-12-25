@@ -1,6 +1,7 @@
 """Export the composed contract without touching a workspace or opening SQLite."""
 
 import json
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -8,6 +9,8 @@ from unittest.mock import patch
 from sqlalchemy.engine import Engine
 
 from app.bootstrap.api import create_app
+from app.modules.hosted_access.application.ui_contracts import SubscriptionUsage
+from app.platform.hosted_contracts.ui_states import StorageUsage
 
 
 def export() -> str:
@@ -31,5 +34,14 @@ def export() -> str:
         return json.dumps(schema, sort_keys=True, indent=2) + "\n"
 
 
+def hosted_usage() -> str:
+    """Hosted-only contracts stay outside the local business API."""
+    schemas = {
+        model.__name__: model.model_json_schema(mode="serialization")
+        for model in (SubscriptionUsage, StorageUsage)
+    }
+    return json.dumps({"openapi": "3.1.0", "paths": {}, "components": {"schemas": schemas}})
+
+
 if __name__ == "__main__":
-    print(export(), end="")
+    print(hosted_usage() if "--hosted-usage" in sys.argv else export(), end="")

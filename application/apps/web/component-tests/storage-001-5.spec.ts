@@ -83,9 +83,21 @@ test("Finding #2: HostedSettings displays pending restored evidence counts and r
       status: 200,
       json: {
         surface: "operator_settings",
+        subscription: {
+          plan: "pilot",
+          lifecycle: "active",
+          policy_revision: 1,
+          policy_version: 1,
+          max_units: null,
+          active_units: 3,
+          available_units: null,
+          overage: 0,
+          measurement_state: "known",
+          measured_at: 1700000000000,
+        },
         usage: {
           state: "ready",
-          data: { plan: "free", quota_mode: "unmetered_fair_use", used_bytes: 4096 },
+          data: { quota_mode: "unmetered_fair_use", used_bytes: 4096 },
           freshness: { state: "known", as_of: 1_700_000_000_000 },
         },
         protection: { state: "unavailable", data: null },
@@ -256,7 +268,6 @@ test("Findings #6 & #7: AdminWorkspace separates SQLite vs R2, refreshes budget 
     usage: {
       state: "ready",
       data: {
-        plan: "free",
         quota_mode: "unmetered_fair_use",
         used_bytes: 12_000_000,
         sqlite_bytes: 2_000_000,
@@ -280,7 +291,6 @@ test("Findings #6 & #7: AdminWorkspace separates SQLite vs R2, refreshes budget 
     usage: {
       state: "ready",
       data: {
-        plan: "free",
         quota_mode: "unmetered_fair_use",
         used_bytes: 9_000_000,
       },

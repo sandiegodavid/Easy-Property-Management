@@ -19,7 +19,7 @@ from app.modules.host_agent.application.dispatch import (
     ResourcePlan,
 )
 from app.modules.hosted_admin.application.pilot_contracts import AdminResult
-from app.modules.hosted_admin.infrastructure.policy_bootstrap import FREE_V1_USABLE_BYTES
+from app.modules.hosted_admin.infrastructure.policy_bootstrap import PILOT_V1_USABLE_BYTES
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.sqlite_engine import immediate_transaction
 
@@ -51,6 +51,13 @@ class ProvisioningIntent:
     access_epoch: int
     deployment_id: str
     plan: ResourcePlan
+    plan_code: str
+    policy_version: int
+    max_units: int | None
+    storage_mode: str
+    subscription_lifecycle: str
+    subscription_effective_at: int
+    subscription_expires_at: int | None
 
 
 _MANUAL_ONLY = (
@@ -145,12 +152,19 @@ class AdminEffectAdmission:
                         "  op.request_hash, op.request_json, op.access_epoch, "
                         "  o.operator_id, o.workspace_id, o.workspace_slug, o.email_key, "
                         "  o.issuer, o.desired_policy_id, o.desired_access, "
-                        "  o.access_epoch AS operator_access_epoch, o.setup_state, "
+                        "  o.access_epoch AS operator_access_epoch, o.setup_state, o.created_at, "
+                        "  wp.plan_code, wp.policy_version, wp.max_units, wp.storage_mode, "
+                        "  ws.desired_lifecycle AS subscription_lifecycle, "
+                        "  ws.desired_effective_at AS subscription_effective_at, "
+                        "  ws.desired_expires_at AS subscription_expires_at, "
                         "  cd.component_deployment_id, cd.desired_release_id, "
                         "  r.artifact_digest, r.state AS release_state, r.component AS rel_comp, "
                         "  cm.deployment_id, cm.public_base_domain "
                         "FROM main.operations op "
                         "JOIN main.operators o ON o.operator_id = op.operator_id "
+                        "JOIN main.workspace_policies wp ON wp.policy_id = o.desired_policy_id "
+                        "JOIN main.workspace_subscriptions ws "
+                        "  ON ws.operator_id = o.operator_id AND ws.workspace_id = o.workspace_id "
                         "JOIN main.component_deployments cd "
                         "  ON cd.component_deployment_id = op.component_deployment_id "
                         "JOIN main.qualified_releases r ON r.release_id = cd.desired_release_id "
@@ -220,6 +234,13 @@ class AdminEffectAdmission:
             access_epoch=row["access_epoch"],
             deployment_id=row["deployment_id"],
             plan=plan,
+            plan_code=row["plan_code"],
+            policy_version=row["policy_version"],
+            max_units=row["max_units"],
+            storage_mode=row["storage_mode"],
+            subscription_lifecycle=row["subscription_lifecycle"],
+            subscription_effective_at=row["subscription_effective_at"],
+            subscription_expires_at=row["subscription_expires_at"],
         )
 
     def resolve(self, command: HostEffect) -> AdmittedEffect:
@@ -321,6 +342,7 @@ class AdminEffectAdmission:
         self,
         operation_id: str,
         *,
+        initialization,
         observation_ref: str,
         observed_usage_bytes: int,
         observed_at: int,
@@ -354,6 +376,18 @@ class AdminEffectAdmission:
                 or row["setup_state"] in TERMINAL_SETUP_STATES
             ):
                 raise HostAgentDenied()
+            from app.modules.hosted_admin.infrastructure.initial_subscription import confirm_initial
+            from app.modules.hosted_access.application.source_contracts import initialization_id
+
+            if (
+                initialization.receipt_ref != "source-receipt:" + initialization_id(operation_id)
+                or initialization.access_epoch != row["access_epoch"]
+                or initialization.effective_enabled
+                or not initialization.applied_policy
+                or initialization.applied_policy.policy_revision != 1
+            ):
+                raise HostAgentDenied()
+            confirm_initial(connection, operation_id, initialization.applied_policy, now)
             next_op_rev = row["op_rev"] + 1
             result = AdminResult(
                 resource_id=row["operator_id"], revision=next_op_rev, state="ready"
@@ -411,7 +445,7 @@ class AdminEffectAdmission:
                 "ws": row["workspace_id"],
                 "epoch": row["access_epoch"],
                 "usage": observed_usage_bytes,
-                "usable": FREE_V1_USABLE_BYTES,
+                "usable": PILOT_V1_USABLE_BYTES,
                 "obs_at": observed_at,
                 "checked_at": max(now, observed_at),
                 "rev": 1 if existing_obs is None else int(existing_obs) + 1,

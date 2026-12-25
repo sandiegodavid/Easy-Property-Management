@@ -67,7 +67,17 @@ def binding(**changes):
                 session_generation=1,
                 not_before=100,
                 policy=AdmittedWorkspacePolicy(
-                    policy_id=FIRST, policy_revision=1, admission_hash="a" * 64
+                    policy_id=FIRST,
+                    plan_code="pilot",
+                    policy_version=1,
+                    max_units=None,
+                    storage_mode="unmetered_fair_use",
+                    usable_bytes=None,
+                    subscription_lifecycle="active",
+                    subscription_effective_at=100,
+                    subscription_expires_at=None,
+                    policy_revision=1,
+                    admission_hash="a" * 64,
                 ),
                 restore_generation=1,
                 revision=1,
@@ -93,12 +103,14 @@ def test_fresh_resource_reinit_is_readonly_and_disabled_binding_is_explicit(stor
         conn.commit()
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         assert not bind_disabled_access(conn, binding(), application_directory=APPLICATION)
+        assert conn.exec_driver_sql("SELECT kind FROM access_receipts").all() == [
+            ("initialize_binding",)
+        ]
         for table in (
             "access_sessions",
             "source_login_attempts",
             "usage_state",
             "usage_reservations",
-            "access_receipts",
         ):
             assert conn.exec_driver_sql(f"SELECT count(*) FROM {table}").scalar_one() == 0
         with pytest.raises(HostedSchemaError):
@@ -124,7 +136,17 @@ def test_binding_rolls_back_without_inventing_policy_or_usage(store):
     with pytest.raises(ValidationError):
         binding(
             policy=AdmittedWorkspacePolicy(
-                policy_id=FIRST, policy_revision=1, admission_hash="a" * 64, usable_bytes=50_000_000
+                policy_id=FIRST,
+                plan_code="pilot",
+                policy_version=1,
+                max_units=None,
+                storage_mode="unmetered_fair_use",
+                usable_bytes=50_000_000,
+                subscription_lifecycle="active",
+                subscription_effective_at=100,
+                subscription_expires_at=None,
+                policy_revision=1,
+                admission_hash="a" * 64,
             )
         )
 

@@ -1,0 +1,26 @@
+SUB-003 Slice 4 | cc6b1cc7 | Re-reviewed through 6a8241b0 on 2026-12-23
+
+No open findings or regressions identified in the reviewed changes.
+13 focused hosted capacity tests and 11 packaged Chromium tests passed. Git whitespace checks passed.
+
+Resolved findings | 2026-12-23
+
+Concurrent admission and plan boundaries
+
+1. P2 | resolved | Downgrade-first race verifies the specific rejection.
+application/apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py:1079,1097-1109
+The test checks the rejection code, outcome, policy revision and capacity values. It compares property, space, audit and operation counts against the pre-race baseline before replay.
+
+2. P2 | resolved | Commercial limits come from the bootstrapped catalog.
+application/apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py:1114-1185
+The disposable Admin catalog supplies the policy terms. Independent expected limits catch drift and the fixture verifies commercial definitions remain test-only.
+
+Contract fidelity and draft recovery
+
+3. P2 | resolved | Typed rejection fixtures model unavailable terms.
+application/apps/web/tests/portfolio-status.spec.ts:2224-2268
+The 503 fixture supplies null capacity and revision values. The test verifies guidance without a numeric shortage.
+
+4. P3 | resolved | Draft return and discard verify the specific record.
+application/apps/web/tests/portfolio-status.spec.ts:2341-2373
+The test checks all four suite names and the property name after return, then verifies the resumed ID is present before discard and absent afterward.

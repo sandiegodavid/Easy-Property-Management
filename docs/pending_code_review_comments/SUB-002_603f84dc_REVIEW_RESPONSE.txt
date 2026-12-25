@@ -1,0 +1,46 @@
+SUB-002 Slice 1 | 603f84dc
+Server paths relative to application/apps/server/app/.
+
+Hosted Settings
+
+1. P2 | Resolved | Recovery retains known terms
+modules/hosted_access/infrastructure/usage_accounting.py:202-217
+modules/hosted_access/infrastructure/operator_entry.py:426
+modules/hosted_access/infrastructure/operator_identity_runtime.py:633,824
+modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:162,251-269
+The minimal runtime forwards the Access-only policy reader. Authenticated
+Settings returns Pilot terms with unavailable measurement and null count,
+time, availability and overage. The recovery test guards against connecting
+to the corrupt business database during the request.
+
+2. P2 | Resolved | Protection failure is isolated
+modules/hosted_access/api/operator_settings.py:94-98,117-123
+modules/hosted_access/tests/test_h04_source_usage_settings.py:359-443
+The section reader maps a failed backup query to backup_protection_unavailable.
+The missing-row test verifies HTTP 200, ready storage and a known unit count.
+
+3. P2 | Resolved | Measurement failures preserve applied terms
+modules/hosted_access/infrastructure/usage_accounting.py:235-251
+modules/hosted_access/tests/test_h04_source_usage_settings.py:359-443,460-495
+Access policy lookup precedes measurement. SQLAlchemyError, OSError and
+ProviderUnavailable during measurement retain the plan, limit, revisions
+and lifecycle. A failed policy lookup still returns a null subscription.
+
+Module boundary
+
+4. P3 | Resolved | Portfolio owns the counting query
+modules/portfolio/application/directory_ports.py:47-51
+bootstrap/subscription.py:1-10
+modules/hosted_access/infrastructure/usage_accounting.py:235-244
+Hosted Access accepts the ActiveUnitCounter port. Bootstrap binds the
+Portfolio adapter for hosted, Docker and qualification entry points.
+Tests inject counters and verify one call on the caller-owned connection.
+The existing mixed-inventory test still verifies a single SELECT.
+
+Validation
+37 distinct focused tests passed across Settings, hosted composition,
+corrupt workspace recovery and Portfolio. The 12 Settings tests also passed
+after simplifying the protection failure fixture. Ruff check and format
+passed for 12 Python files. Module complexity reported zero findings.
+No schema or stored-data invariant changed. No audit update was needed.
+No hosted deployment or browser run.

@@ -513,7 +513,7 @@ test("late fees end-to-end: policy, automatic assessment, partial waiver, combin
   await expect(page).toHaveURL(/settlementStatus=paid/);
   await expect(badges).toHaveText(["Paid"]);
   await expect(queueSection).toContainText("Assessed USD 50.00");
-  await expect(queueSection.getByRole("link", { name: /Back to lease/ })).toHaveAttribute(
+  await expect(page.getByRole("link", { name: /Back to lease/ })).toHaveAttribute(
     "href",
     `/leases/${f.lease.id}`,
   );
@@ -847,7 +847,8 @@ test("late fees void flow, responsive reflow (390/900/1440), light/dark themes, 
   await assessmentLink.click();
   await expect(page).toHaveURL(/tab=late_fees&leaseId=[^&]+&policyVersionId=[^&]+/);
   const queue = page.getByRole("region", { name: "Late fees queue" });
-  const backToLease = queue.getByRole("link", { name: /Back to lease/ });
+  const backToLease = page.getByRole("link", { name: /Back to lease/ });
+  await expect(backToLease).toHaveCount(1);
   await expect(backToLease).toHaveAttribute("href", `/leases/${f.lease.id}`);
   await expect(queue).toContainText("Policy version 1 · Effective");
   const assessmentCards = queue.locator("details.late-fee-assessment-card");

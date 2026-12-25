@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import text
 
+from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
 from app.__main__ import _build_parser
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
 from app.modules.hosted_access.application.identity_evidence import (
@@ -125,6 +126,8 @@ def _make_binding(acc_engine) -> IdentityBinding:
 
 
 def _build_recovery_test_client(env, *, recovery_mode: bool = True):
+    from app.modules.hosted_access.infrastructure.usage_accounting import read_subscription_policy
+
     acc_engine = env["acc_engine"]
     binding = _make_binding(acc_engine)
     source_key = Ed25519PrivateKey.generate()
@@ -136,6 +139,7 @@ def _build_recovery_test_client(env, *, recovery_mode: bool = True):
     sock_tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="epm-rec-")
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(str(Path(sock_tmp.name) / "id.sock"))
+    listener.listen()
 
     class _NoopCentral:
         pass
@@ -157,6 +161,7 @@ def _build_recovery_test_client(env, *, recovery_mode: bool = True):
         central_origin=CENTRAL_ORIGIN,
         support_contact="support@epmdemo.xyz",
         usage_reader=lambda: None,
+        subscription_reader=lambda: read_subscription_policy(acc_engine, env["clock"]()),
         protection_reader=env["service"].protection_section,
         recovery_service=env["service"],
         recovery_mode=recovery_mode,
@@ -242,6 +247,28 @@ def test_corrupt_business_recovery_mode_and_operator_step_up_exact_confirmation(
             "origin": SOURCE_ORIGIN,
             "x-epm-csrf": csrf_val,
         }
+
+        from unittest.mock import patch
+        from sqlalchemy import Engine
+
+        connect = Engine.connect
+
+        def guarded_connect(engine):
+            assert engine.url.database != str(env["biz_db"])
+            return connect(engine)
+
+        with patch.object(Engine, "connect", guarded_connect):
+            response = client.get("/api/hosted/settings", headers=headers_get)
+        assert response.status_code == 200
+        settings = response.json()
+        assert settings["usage"]["state"] == "unavailable"
+        terms = settings["subscription"]
+        assert terms["plan"] == "pilot" and terms["lifecycle"] == "active"
+        assert terms["measurement_state"] == "unavailable"
+        assert all(
+            terms[key] is None
+            for key in ("active_units", "measured_at", "available_units", "overage")
+        )
 
         # Business API returns 503 recovery_mode_active while recovery API works.
         biz_resp = client.get("/api/properties", headers=headers_get)
@@ -429,10 +456,16 @@ def test_cross_workspace_replay_path_key_denial(tmp_path: Path):
         cleanup()
 
 
-def _prepare_restore_retry(tmp_path):
+def _prepare_restore_retry(tmp_path, *, extra_suite=False, resolved=False):
     env = _setup_workspace_fixture(tmp_path)
+    if extra_suite:
+        with sqlite3.connect(env["biz_db"]) as db:
+            db.execute("INSERT INTO spaces VALUES ('s2','p1','active')")
     service = env["service"]
     point_id = service.execute(*_capture_cmd("prepare-retry")).result.point_id
+    if resolved:
+        with sqlite3.connect(env["biz_db"]) as db:
+            db.execute("UPDATE spaces SET status='archived' WHERE id='s2'")
     scope = WorkspaceScope(operator_id=OP_ID, workspace_id=WS_ID)
     actor = OperatorAuthority(
         deployment_id=DEPLOYMENT_ID, scope=scope, identity_proof_ref="session:owner"
@@ -714,6 +747,7 @@ def test_admin_outage_independence_and_reconstruct_catalog(tmp_path: Path):
         )
 
     fresh_service = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         recovery_engine=fresh_rec_engine,
         access_engine=env["acc_engine"],
         backup_engine=env["backup_engine"],
@@ -767,7 +801,7 @@ def test_binding_failure_after_switch_preserves_both_trees_and_fence(tmp_path, m
 
     monkeypatch.setattr(service, "_run_verify_restore_binding", unavailable)
     result = service.confirm_restore(actor, **kwargs)
-    assert result.state == OperationState.FAILED
+    assert result.state == OperationState.NEEDS_ATTENTION
     operation_id = result.operation.operation_id
     assert service.restore_operation_detail(operation_id).phase == "switched"
     assert env["biz_db"].is_file()
@@ -791,3 +825,279 @@ def test_binding_failure_after_switch_preserves_both_trees_and_fence(tmp_path, m
             connection.scalar(text("SELECT maintenance_operation_id FROM access_meta WHERE id=1"))
             == operation_id
         )
+
+
+@pytest.mark.parametrize("prior", ["first", "continuous", "resolved"])
+def test_restore_recounts_under_fence_and_preserves_current_limit(tmp_path, prior):
+    env, _, actor, kwargs = _prepare_restore_retry(
+        tmp_path, extra_suite=True, resolved=prior == "resolved"
+    )
+    with env["acc_engine"].begin() as db:
+        db.execute(text("UPDATE access_meta SET plan_code='custom',max_units=1,policy_revision=2"))
+        if prior != "first":
+            db.execute(
+                text(
+                    "UPDATE usage_state SET restored_units=2, restored_units_at=1, overage_since=1"
+                )
+            )
+    result = env["service"].confirm_restore(actor, **kwargs)
+    assert result.state == OperationState.SUCCEEDED
+    with env["acc_engine"].connect() as db:
+        row = db.execute(
+            text("""SELECT restored_units, restored_units_at, overage_since, max_units,
+            policy_revision,maintenance_operation_id FROM usage_state JOIN access_meta USING(id)""")
+        ).one()
+        assert row.restored_units == 2
+        assert row.restored_units_at == env["clock"].now
+        assert row.overage_since == (1 if prior == "continuous" else row.restored_units_at)
+        assert (row.max_units, row.policy_revision, row.maintenance_operation_id) == (1, 2, None)
+
+
+def test_prior_overage_reads_committed_wal_and_retains_timer_on_corruption(tmp_path):
+    from types import SimpleNamespace
+    from contextlib import closing
+    from app.modules.hosted_access.infrastructure.restored_units import _overage_start
+
+    prior = tmp_path / "prior.sqlite"
+    meta = SimpleNamespace(max_units=1, overage_since=1)
+    with closing(sqlite3.connect(prior)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        db.executescript("""
+        CREATE TABLE properties (id TEXT, status TEXT);
+        CREATE TABLE spaces (id TEXT, property_id TEXT, status TEXT);
+        INSERT INTO properties VALUES ('p','active');
+        INSERT INTO spaces VALUES ('a','p','active'),('b','p','active');
+        PRAGMA wal_checkpoint(TRUNCATE);
+        """)
+        assert _overage_start(meta, 2, prior, 99, active_unit_count) == 1
+        db.execute("UPDATE spaces SET status='archived' WHERE id='b'")
+        db.commit()
+        assert Path(str(prior) + "-wal").stat().st_size > 0
+        assert _overage_start(meta, 2, prior, 99, active_unit_count) == 99
+    prior.write_bytes(b"unreadable")
+    assert _overage_start(meta, 2, prior, 99, active_unit_count) == 1
+
+
+@pytest.mark.parametrize("failure", ["recount", "publication", "lookup"])
+def test_switched_restore_retries_after_restart(tmp_path, failure, monkeypatch):
+    env, _, actor, kwargs = _prepare_restore_retry(tmp_path, extra_suite=True, resolved=True)
+    service = env["service"]
+    _enable_source_fence(env)
+    with env["acc_engine"].begin() as db:
+        db.execute(text("UPDATE access_meta SET plan_code='custom',max_units=1,policy_revision=2"))
+        db.execute(
+            text("UPDATE usage_state SET restored_units=2, restored_units_at=1, overage_since=1")
+        )
+    snapshots = []
+
+    def count(db):
+        snapshots.append(Path(db.exec_driver_sql("PRAGMA database_list").first().file))
+        if failure in ("recount", "lookup") and len(snapshots) == 1:
+            raise RuntimeError("Temporary recount failure")
+        return active_unit_count(db)
+
+    service.unit_counter = count
+    audit = service._record_audit
+
+    def fail_publish(*args, **fields):
+        if fields["action"] == "restore_switched":
+            raise RuntimeError("Publication interrupted")
+        return audit(*args, **fields)
+
+    if failure == "publication":
+        monkeypatch.setattr(service, "_record_audit", fail_publish)
+    pending = service.confirm_restore(actor, **kwargs)
+    op = pending.operation.operation_id
+    assert pending.state == OperationState.NEEDS_ATTENTION
+    assert service.detect_runtime_mode().interrupted_restore_id == op
+    assert service.detect_startup_mode().pending_acceptance_id is None
+    with pytest.raises(RestoreDeniedError):
+        service.accept_restore(actor, operation_id=op)
+    with env["acc_engine"].connect() as db:
+        assert db.scalar(text("SELECT maintenance_operation_id FROM access_meta")) == (
+            op if failure in ("recount", "lookup") else None
+        )
+    restarted = HostedWorkspaceRecoveryService(
+        unit_counter=count,
+        recovery_engine=env["rec_engine"],
+        access_engine=env["acc_engine"],
+        backup_engine=service.backup_engine,
+        operator_id=OP_ID,
+        workspace_id=WS_ID,
+        deployment_id=DEPLOYMENT_ID,
+        workspace_root=service.workspace_root,
+        scratch_root=env["scratch"],
+        release_ref=service.release_ref,
+        business_schema_revision=BIZ_SCHEMA,
+        access_schema_revision=service.access_schema_revision,
+        clock=env["clock"],
+        source_lifecycle=service.source_lifecycle,
+    )
+    if failure == "lookup":
+        _retry_failed_startup_lookup(restarted, monkeypatch)
+        assert restarted.restore_operation_detail(op).state == "succeeded"
+    if failure == "publication":
+        assert restarted.resume_switched_restore().state == OperationState.SUCCEEDED
+    done = restarted.confirm_restore(actor, **kwargs)
+    assert done.state == OperationState.SUCCEEDED
+    assert done.operation == pending.operation
+    assert restarted.confirm_restore(actor, **kwargs) == done
+    assert restarted.detect_startup_mode().pending_acceptance_id == op
+    target = service.workspace_root / "incarnation-2/database/property-management.sqlite"
+    assert snapshots == ([target] if failure in ("recount", "lookup") else []) + [
+        target,
+        env["biz_db"],
+    ]
+    with env["rec_engine"].connect() as db:
+        assert db.scalar(text("SELECT source_generation FROM recovery_meta")) == 2
+    with env["acc_engine"].connect() as db:
+        assert db.scalar(text("SELECT maintenance_operation_id FROM access_meta")) is None
+        assert (
+            db.scalar(text("SELECT count(*) FROM access_receipts WHERE kind='restore_binding'"))
+            == 1
+        )
+        assert db.scalar(text("SELECT restored_units FROM usage_state")) == 2
+
+
+@pytest.mark.parametrize("startup_failure", [False, True])
+def test_hosted_restore_retries_while_fenced(tmp_path, monkeypatch, startup_failure):
+    from threading import Event
+    from time import monotonic, sleep
+    from app.modules.hosted_access.infrastructure import operator_identity_runtime
+
+    env = _setup_workspace_fixture(tmp_path)
+    service = env["service"]
+    point_id = service.execute(*_capture_cmd("retry-fenced")).result.point_id
+    cookie, csrf = "A" * 43, "C" * 43
+    session, _ = _enable_access_and_create_session(
+        env["acc_engine"], clock_ms=env["clock"].now, cookie_value=cookie, csrf_value=csrf
+    )
+    headers = {
+        "cookie": f"{IdentityCookiePolicy().operator}={cookie}",
+        "origin": SOURCE_ORIGIN,
+        "x-epm-csrf": csrf,
+    }
+    app, binding, signer, cleanup = _build_recovery_test_client(env)
+    ready = Event()
+
+    def counter(db):
+        if not ready.is_set():
+            raise RuntimeError("Policy temporarily unavailable")
+        return active_unit_count(db)
+
+    service.unit_counter = counter
+    monkeypatch.setattr(operator_identity_runtime, "_RESTORE_RETRY_DELAYS", (0.1, 0.2, 0.4, 0.8))
+
+    def submit(client):
+        preview = client.post("/api/hosted/recovery/preview", json={"point_id": point_id}).json()
+        grant = _issue_recent_grant(
+            central_signer=signer,
+            binding=binding,
+            session_id=session,
+            challenge_id=preview["stepUpChallengeId"],
+            request_hash=preview["exactRequestHash"],
+            now_ms=env["clock"].now,
+        )
+        body = dict(
+            point_id=point_id,
+            preview_id=preview["previewId"],
+            idempotency_key="retry-while-fenced",
+            recent_auth_grant=grant,
+        )
+        result = client.post("/api/hosted/recovery/confirm", json=body)
+        assert result.status_code == 500 and result.json()["state"] == "needs_attention"
+        op = result.json()["operation"]["operation_id"]
+        assert client.post("/api/hosted/recovery/confirm", json=body).status_code == 401
+        assert client.get(f"/api/hosted/recovery/operations/{op}").status_code == 401
+        return op
+
+    try:
+        client = TestClient(app, base_url=SOURCE_ORIGIN, headers=headers)
+        if startup_failure:
+            op = submit(client)
+            assert service.resume_switched_restore().state == OperationState.NEEDS_ATTENTION
+        with client:
+            if not startup_failure:
+                op = submit(client)
+            with env["acc_engine"].connect() as db:
+                assert db.scalar(text("SELECT maintenance_operation_id FROM access_meta")) == op
+            ready.set()
+            deadline = monotonic() + 5
+            while (
+                service.restore_operation_detail(op).state != "succeeded" and monotonic() < deadline
+            ):
+                sleep(0.02)
+            assert service.detect_runtime_mode().pending_acceptance_id == op
+            with env["rec_engine"].connect() as db:
+                assert db.scalar(text("SELECT source_generation FROM recovery_meta")) == 2
+            with env["acc_engine"].connect() as db:
+                assert db.scalar(text("SELECT maintenance_operation_id FROM access_meta")) is None
+                assert (
+                    db.scalar(
+                        text("SELECT count(*) FROM access_receipts WHERE kind='restore_binding'")
+                    )
+                    == 1
+                )
+    finally:
+        cleanup()
+
+
+@pytest.mark.parametrize("operation", [None, "switched"])
+def test_restore_retries_stop_after_budget(monkeypatch, operation):
+    import asyncio
+    from unittest.mock import Mock, call
+    from app.modules.hosted_access.infrastructure import operator_identity_runtime as runtime
+
+    recovery = Mock(pending_switch_retry=operation, pending_switch_discovery=operation is None)
+    recovery.resume_switched_restore.side_effect = sqlite3.OperationalError("busy")
+    waits = []
+
+    async def advance(stop, seconds):
+        waits.append(seconds)
+        if len(waits) > len(runtime._RESTORE_RETRY_DELAYS) + 1:
+            stop.set()
+
+    monkeypatch.setattr(runtime, "_wait_for_stop", advance)
+    asyncio.run(runtime._retry_switches(recovery, asyncio.Event()))
+    assert waits == [*runtime._RESTORE_RETRY_DELAYS, 1, 1]
+    expected = call() if operation is None else call(operation)
+    assert recovery.resume_switched_restore.call_args_list == [expected] * len(
+        runtime._RESTORE_RETRY_DELAYS
+    )
+
+
+def _retry_failed_startup_lookup(service, monkeypatch):
+    import asyncio
+    from unittest.mock import patch
+    from app.modules.hosted_access.infrastructure import operator_identity_runtime as runtime
+
+    assert service.pending_switch_retry is None
+    with (
+        patch.object(
+            service.recovery_engine, "connect", side_effect=sqlite3.OperationalError("busy")
+        ),
+        pytest.raises(sqlite3.OperationalError),
+    ):
+        service.resume_switched_restore()
+    assert service.pending_switch_retry is None
+    assert service.pending_switch_discovery
+    waits = []
+
+    async def advance(stop, seconds):
+        waits.append(seconds)
+        if len(waits) >= 3:
+            stop.set()
+
+    monkeypatch.setattr(runtime, "_wait_for_stop", advance)
+    with patch.object(
+        service, "resume_switched_restore", wraps=service.resume_switched_restore
+    ) as resume:
+        asyncio.run(runtime._retry_switches(service, asyncio.Event()))
+        resume.assert_called_once_with()
+    assert not service.pending_switch_discovery
+
+
+def test_startup_discovery_stops_after_empty_lookup(tmp_path, monkeypatch):
+    service = _setup_workspace_fixture(tmp_path)["service"]
+    _retry_failed_startup_lookup(service, monkeypatch)

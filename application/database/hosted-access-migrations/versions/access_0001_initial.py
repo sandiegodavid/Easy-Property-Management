@@ -55,8 +55,14 @@ def _meta():
         f("session_generation", "REV"),
         f("not_before", "TIME"),
         f("effective_policy_id", "ID"),
-        f("quota_mode", "CODE", default="unmetered_fair_use"),
+        f("plan_code", "CODE"),
+        f("policy_version", "POSITIVE"),
+        f("max_units", "POSITIVE", nullable=True),
+        f("storage_mode", "CODE"),
         f("usable_bytes", "POSITIVE", nullable=True),
+        f("subscription_lifecycle", "CODE"),
+        f("subscription_effective_at", "TIME"),
+        f("subscription_expires_at", "TIME", nullable=True),
         f("policy_revision", "REV"),
         f("maintenance_operation_id", "ID", nullable=True),
         f("restore_generation", "REV"),
@@ -67,11 +73,21 @@ def _meta():
             name="ck_subject",
         ),
         c("effective_access", "disabled enabled"),
-        c("quota_mode", "unmetered_fair_use unit_limited"),
+        c("plan_code", "pilot trial starter growth professional business custom"),
+        c("storage_mode", "unmetered_fair_use"),
+        c("subscription_lifecycle", "active trial grace expired cancelled"),
         sa.CheckConstraint(
-            "(quota_mode='unmetered_fair_use' AND usable_bytes IS NULL) "
-            "OR (quota_mode='unit_limited' AND usable_bytes IS NULL)",
-            name="ck_access_quota_mode",
+            "storage_mode='unmetered_fair_use' AND usable_bytes IS NULL",
+            name="ck_access_storage_mode",
+        ),
+        sa.CheckConstraint(
+            "(plan_code='pilot' AND max_units IS NULL) "
+            "OR (plan_code!='pilot' AND max_units IS NOT NULL)",
+            name="ck_access_max_units",
+        ),
+        sa.CheckConstraint(
+            "subscription_expires_at IS NULL OR subscription_expires_at>subscription_effective_at",
+            name="ck_access_sub_dates",
         ),
         sa.CheckConstraint(
             "effective_access!='enabled' OR (subject IS NOT NULL AND binding_id IS NOT NULL)",
@@ -183,6 +199,15 @@ def _usage():
     op.create_table(
         "usage_state",
         f("id", "POSITIVE", primary=True),
+        f("restored_units", "COUNT", nullable=True),
+        f("restored_units_at", "TIME", nullable=True),
+        f("overage_since", "TIME", nullable=True),
+        sa.CheckConstraint(
+            "(restored_units IS NULL) = (restored_units_at IS NULL) "
+            "AND (overage_since IS NULL OR (restored_units_at IS NOT NULL "
+            "AND overage_since <= restored_units_at))",
+            name="ck_restored_units",
+        ),
         f("business_revision", "REF"),
         f("committed_db_bytes", "COUNT"),
         f("retained_file_bytes", "COUNT"),

@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from app.modules.hosted_admin.application.pilot_contracts import AdminResult
 from app.modules.hosted_admin.infrastructure.admin_control import INVITATION_TTL_MS
-from app.modules.hosted_admin.infrastructure.policy_bootstrap import FREE_V1_USABLE_BYTES
+from app.modules.hosted_admin.infrastructure.policy_bootstrap import PILOT_V1_USABLE_BYTES
 
 
 def sealed_generation(key, params):
@@ -65,6 +65,11 @@ def queue_invitation(db, p, key, generation=1, reissue_key=None):
 
 
 def finalize(db, row, receipt, key, now):
+    from app.modules.hosted_admin.infrastructure.initial_subscription import confirm_initial
+    from app.modules.hosted_access.application.source_contracts import initial_policy
+
+    # Worker._validated requires the initialize receipt for this exact assignment digest.
+    confirm_initial(db, row.operation_id, initial_policy(row), now)
     proof = receipt.protection
     p = dict(
         op=row.operation_id,
@@ -78,7 +83,7 @@ def finalize(db, row, receipt, key, now):
         origin=f"https://{row.workspace_slug}.{receipt.effect.deployment.domain}",
         deployment=row.deployment_id,
         usage=proof.usage,
-        limit=FREE_V1_USABLE_BYTES,
+        limit=PILOT_V1_USABLE_BYTES,
         point=proof.operator_point,
         captured=proof.captured,
         verified=proof.verified,

@@ -391,6 +391,10 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
             registry = Mock()
             registry.by_origin.return_value = binding
             registry.by_operator.return_value = binding
+            registry.policy_binding.return_value = binding.model_copy(
+                update={"assignment_revision": binding.assignment_revision + 1}
+            )
+            requests = []
             source_lookup = SourceBrowserDirectory(registry, to_source, relay_uid=uid)
             central.source.original.side_effect = source_lookup.original
             source_client = CentralHandoffClient(to_central, uid, lambda: binding)
@@ -411,7 +415,10 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
                     own_identity_listener(
                         central_listener,
                         CentralHandoffDispatch(
-                            central, lambda: binding, session_authority=authority
+                            central,
+                            lambda: binding,
+                            session_authority=authority,
+                            request_units=requests.append,
                         ),
                         peer_uid=uid,
                     ),
@@ -439,6 +446,12 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
                     relay_uid=uid,
                     source_origin=binding.target_origin,
                     central_origin=login_origin,
+                    subscription_reader=lambda: SimpleNamespace(
+                        policy_revision=1,
+                        active_units=4,
+                        measured_at=owner.clock(),
+                        overage_since=None,
+                    ),
                     usage_reader=lambda: SimpleNamespace(
                         used_bytes=123,
                         committed_db_bytes=123,
@@ -454,7 +467,21 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
                 observed = source_lookup.inspect_source(
                     scope.operator_id, scope.workspace_id, binding.access_epoch
                 )
+                source_client.request_unit_refresh()
+                assert requests == [scope.operator_id]
+                assert observed.units.active_units == 4
                 assert (observed.usage_bytes, observed.usable_bytes) == (123, 50_000_000)
+                policy = source_lookup.inspect_policy(scope)
+                assert policy.applied_policy == observed.applied_policy
+                assert policy.binding == binding
+                registry.policy_binding.return_value = binding.model_copy(
+                    update={"access_epoch": binding.access_epoch + 1}
+                )
+                with pytest.raises(ProviderDenied):
+                    source_lookup.inspect_policy(scope)
+                assert observed.applied_policy.plan_code == "pilot"
+                assert observed.applied_policy.max_units is None
+                assert observed.applied_policy.policy_revision == 1
                 assert observed.binding == binding
                 assert observed.effective_enabled is True
                 with pytest.raises(ProviderDenied):
@@ -497,6 +524,7 @@ def test_operator_runtime_uses_same_owner_via_bounded_unix_relay(handoffs):
                     sessions.authorize(cookie)
                 assert sessions.refresh(cookie, source_client.refresh_status)
                 assert sessions.authorize(cookie).revocation_valid_until > tick[0]
+                verify_live_policy_relay(app, source_lookup, owner)
                 command = command_for(owner, Disable(reason="operator-request"))
                 revoked = invoke_identity(
                     to_source,
@@ -595,7 +623,9 @@ def test_source_disable_after_central_reservation_prevents_session(handoffs):
     interrupted.acknowledge.assert_not_called()
     with owner.engine.connect() as connection:
         assert connection.scalar(text("SELECT count(*) FROM access_sessions")) == 0
-        assert connection.scalar(text("SELECT count(*) FROM access_receipts")) == 0
+        assert connection.execute(text("SELECT kind FROM access_receipts")).all() == [
+            ("initialize_binding",)
+        ]
     with service.engine.connect() as connection:
         assert connection.scalar(text("SELECT state FROM login_handoffs")) == "redeeming"
 
@@ -818,6 +848,32 @@ def test_recent_auth_binds_browser_session_request_and_consumer_transaction(hand
         sessions.consume_recent(connection, cookie, csrf, request, grant)
 
 
+def verify_live_policy_relay(app, source, owner):
+    from uuid import uuid4
+    from app.modules.hosted_access.application.source_contracts import (
+        PolicyMaintenanceDeferred,
+    )
+    from app.modules.hosted_access.infrastructure.entitlement_policy import LiveHostedPolicy
+
+    readers = [
+        app.state.entitlement_policy,
+        LiveHostedPolicy.from_path(Path(owner.engine.url.database)),
+    ]
+    revision = readers[0].policy_revision
+    command = pilot_correction(owner, revision)
+    with owner.engine.begin() as db:
+        db.execute(
+            text("UPDATE access_meta SET maintenance_operation_id=:id"), dict(id=str(uuid4()))
+        )
+    with pytest.raises(PolicyMaintenanceDeferred):
+        source.execute_control(command, None)
+    with owner.engine.begin() as db:
+        db.execute(text("UPDATE access_meta SET maintenance_operation_id=NULL"))
+    result = source.execute_control(command, None)
+    assert result == source.original_control(command)
+    assert [reader.policy_revision for reader in readers] == [revision + 1] * 2
+
+
 def command_for(owner, payload, *, key=None):
     from uuid import uuid4
     from app.modules.hosted_access.application.source_contracts import SourceCommand
@@ -874,6 +930,8 @@ def test_lifecycle_authenticates_exact_proof_and_original_after_epoch_change(han
     _, tick, first, owner, _, _ = handoffs
     actor = admin_actor(owner)
     tick[0] = NOW * 1000
+    from app.platform.workspace_guard import FileWorkspaceGuard
+
     protected = [first]
     owner.binding = lambda: protected[0]
     proof = Mock()
@@ -889,6 +947,9 @@ def test_lifecycle_authenticates_exact_proof_and_original_after_epoch_change(han
         binding=owner.binding,
         clock=owner.clock,
         proof_owner=proof,
+        workspace_guard=FileWorkspaceGuard(
+            Path(owner.engine.url.database).with_name("workspace.guard")
+        ),
     )
     with immediate_transaction(owner.engine) as connection:
         connection.execute(
@@ -907,10 +968,14 @@ def test_lifecycle_authenticates_exact_proof_and_original_after_epoch_change(han
     enabling = command_for(owner, Enable(readiness_proof_ref="readiness"))
     before = lifecycle.execute(actor, enabling)
     assert before.result.effective_enabled
+    stale_policy = pilot_correction(owner, 1)
     protected[0] = first.model_copy(update={"access_epoch": 2, "assignment_revision": 2})
     disable = command_for(owner, Disable(reason="operator-request"))
     denied = lifecycle.execute(actor, disable)
     assert denied.result.access_epoch == 2 and not denied.result.effective_enabled
+    with pytest.raises(ProviderDenied):
+        lifecycle.execute(actor, stale_policy)
+    before_rebind = pilot_correction(owner, 1)
     assert (
         lifecycle.execute(actor, enabling.model_copy(update={"operation_id": str(uuid4())}))
         == before
@@ -934,6 +999,8 @@ def test_lifecycle_authenticates_exact_proof_and_original_after_epoch_change(han
         ),
     )
     assert not lifecycle.execute(actor, rebind).result.effective_enabled
+    with pytest.raises(ProviderDenied):
+        lifecycle.execute(actor, before_rebind)
     with owner.engine.connect() as connection:
         assert connection.execute(
             text("SELECT subject,access_epoch,session_generation FROM main.access_meta")
@@ -1817,3 +1884,111 @@ def test_managed_multipart_revocation_preserves_the_original_attempt(managed_bus
     )
     assert reconciled.status_code == 200, reconciled.text
     assert reconciled.json()["status"] == "reconciled"
+
+
+def pilot_correction(owner, revision):
+    from uuid import uuid4
+    from app.modules.hosted_access.application.source_contracts import ApplyPolicy
+
+    binding = owner.binding()
+    return command_for(
+        owner,
+        ApplyPolicy(
+            binding_id=binding.binding_id,
+            resource_generation=binding.resource_generation,
+            policy_id=str(uuid4()),
+            plan_code="pilot",
+            policy_version=1,
+            max_units=None,
+            storage_mode="unmetered_fair_use",
+            subscription_lifecycle="active",
+            subscription_effective_at=NOW * 1000,
+            subscription_expires_at=None,
+            policy_revision=revision + 1,
+            admission_hash="b" * 64,
+        ),
+    )
+
+
+def test_pilot_update_keeps_two_devices_after_reopening_store(handoffs, tmp_path):
+    from app.modules.hosted_access.infrastructure.source_sessions import SourceSessions
+    from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
+    from app.platform.workspace_guard import FileWorkspaceGuard
+
+    _, _, _, owner, central, _ = handoffs
+    cookies = []
+    for _ in range(2):
+        issued, browser, *_ = google(handoffs, remembered=True)
+        cookies.append(owner.redeem(issued.token, browser, central).session.get_secret_value())
+
+    def sessions():
+        return {SourceSessions(owner).authorize(cookie).session_id for cookie in cookies}
+
+    before = sessions()
+    assert len(before) == 2
+    lifecycle = SourceLifecycle(
+        owner.engine,
+        mutation=owner.mutation,
+        binding=owner.binding,
+        clock=owner.clock,
+        workspace_guard=FileWorkspaceGuard(
+            Path(owner.engine.url.database).with_name("workspace.guard")
+        ),
+    )
+    command = pilot_correction(owner, 1)
+    result = lifecycle.execute(admin_actor(owner), command)
+    owner.engine.dispose()
+    with owner.engine.connect() as db:
+        validate_schema(db, HostedStore.HOSTED_ACCESS, application_directory=APPLICATION)
+    assert lifecycle.original(admin_actor(owner), command.reference()) == result
+    assert sessions() == before
+    verify_compatible_reopen(owner, command, result, cookies, before, tmp_path)
+
+
+def verify_compatible_reopen(owner, command, result, cookies, before, tmp_path):
+    from contextlib import closing
+    from copy import copy
+    import sqlite3
+    from app.modules.hosted_access.infrastructure.source_sessions import SourceSessions
+    from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
+    from app.platform.hosted_contracts.compatibility import (
+        CompatibilityUnavailable,
+        require_compatible,
+    )
+    from app.platform.tests.test_hosted_ports import manifest, pairing
+    from app.platform.sqlite_engine import create_sqlite_engine
+
+    # A rollback must accept the current contracts and retain the latest access state.
+    candidate = manifest()
+    assignment, runtime = pairing(candidate)
+    with pytest.raises(CompatibilityUnavailable):
+        require_compatible(
+            candidate.model_copy(update={"source_contract": "pre-subscription"}),
+            assignment,
+            runtime,
+        )
+    require_compatible(candidate, assignment, runtime)
+    restored = tmp_path.resolve() / "restored-access.sqlite"
+    with (
+        closing(sqlite3.connect(owner.engine.url.database)) as src,
+        closing(sqlite3.connect(restored)) as dst,
+    ):
+        src.backup(dst)
+    reopened = copy(owner)
+    reopened.engine = create_sqlite_engine(restored)
+    reopened.mutation = lambda: immediate_transaction(reopened.engine)
+    try:
+        with reopened.engine.begin() as db:
+            validate_schema(db, HostedStore.HOSTED_ACCESS, application_directory=APPLICATION)
+        source = SourceLifecycle(
+            reopened.engine,
+            mutation=reopened.mutation,
+            binding=reopened.binding,
+            clock=reopened.clock,
+        )
+        assert source.original(admin_actor(reopened), command.reference()) == result
+        assert {
+            SourceSessions(reopened).authorize(cookie).session_id for cookie in cookies
+        } == before
+    finally:
+        reopened.engine.dispose()

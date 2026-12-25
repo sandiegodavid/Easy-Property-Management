@@ -4,6 +4,19 @@ const fixture = "/component-tests/hosted-settings.html";
 
 const READY_SETTINGS = {
   surface: "operator_settings",
+  subscription: {
+    plan: "pilot",
+    lifecycle: "active",
+    access_allowed: true,
+    policy_revision: 1,
+    policy_version: 1,
+    max_units: null,
+    active_units: 3,
+    available_units: null,
+    overage: 0,
+    measurement_state: "known",
+    measured_at: 1700000000000,
+  },
   delivery_owner: "H04",
   scope: {
     kind: "workspace",
@@ -13,7 +26,6 @@ const READY_SETTINGS = {
   usage: {
     state: "ready",
     data: {
-      plan: "free",
       quota_mode: "unmetered_fair_use",
       usable_bytes: null,
       used_bytes: 12_500_000,
@@ -57,7 +69,7 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
-test("hosted mode displays Free pilot fair-use summary without 50 MB quota bar, unavailable protection, support contact, and zero upgrade controls", async ({
+test("hosted mode displays Pilot fair-use summary without 50 MB quota bar, unavailable protection, support contact, and zero upgrade controls", async ({
   page,
 }) => {
   await page.route("**/api/hosted/settings", (route) => route.fulfill({ json: READY_SETTINGS }));
@@ -65,17 +77,21 @@ test("hosted mode displays Free pilot fair-use summary without 50 MB quota bar, 
   await page.goto(`${fixture}?mode=hosted`);
 
   await expect(page.getByRole("heading", { name: "Workspace plan and protection" })).toBeVisible();
-  await expect(page.getByTestId("hosted-plan-summary")).toContainText(
-    "Free pilot · Unmetered fair-use evidence storage",
-  );
+  await expect(page.getByTestId("hosted-plan-summary")).toContainText("Pilot · Active");
   await expect(page.getByTestId("hosted-fair-use-summary")).toContainText(
-    "No user-facing storage cap applies",
+    "Unlimited storage included, subject to fair use.",
   );
   // STORAGE-001.5: 50 MB storage quota bar is retired.
   await expect(page.getByRole("progressbar")).toHaveCount(0);
   await expect(page.getByText("50.00 MB logical storage")).toHaveCount(0);
-  await expect(page.getByText("Last checked at 2026-11-22T20:00:00.000Z")).toBeVisible();
-  await expect(page.getByText("Unavailable — backup protection is not yet active.")).toBeVisible();
+  await expect(page.getByText("Unlimited units")).toBeVisible();
+  await expect(page.getByRole("link", { name: "3 · View unit breakdown" })).toHaveAttribute(
+    "href",
+    "/properties?units=all",
+  );
+  await page.getByText("Fair use and upload limits").press("Enter");
+  await expect(page.getByText(/Each email can be/)).toBeVisible();
+  await expect(page.getByText("Protection unavailable. Refresh to check again.")).toBeVisible();
   await expect(page.getByText("pilot-support@example.com")).toBeVisible();
 
   // Explicit exclusions: zero paid-upgrade, billing, plan-change, or idle-wake controls.
@@ -91,6 +107,12 @@ test("hosted mode surfaces restored evidence verification_pending, missing, and 
     route.fulfill({
       json: {
         ...READY_SETTINGS,
+        subscription: {
+          ...READY_SETTINGS.subscription,
+          plan: "starter",
+          max_units: 5,
+          available_units: 2,
+        },
         usage: {
           state: "unavailable",
           data: null,
@@ -116,6 +138,8 @@ test("hosted mode surfaces restored evidence verification_pending, missing, and 
 
   await page.goto(`${fixture}?mode=hosted`);
 
+  await expect(page.getByTestId("hosted-plan-summary")).toContainText("Starter");
+  await expect(page.getByTestId("pilot0-disclosure")).toHaveCount(0);
   await expect(page.getByTestId("hosted-evidence-integrity-summary")).toContainText(
     "3 file(s) pending full integrity verification after restore.",
   );
@@ -214,4 +238,185 @@ test("H06.5 Pilot 0 maintenance updating notice and disclosure render cleanly at
       expect(overflow).toBe(false);
     }
   }
+});
+
+test("unknown subscription does not invent a Pilot plan", async ({ page }) => {
+  await page.route("**/api/hosted/settings", (route) =>
+    route.fulfill({ json: { ...READY_SETTINGS, subscription: null } }),
+  );
+  await page.goto(`${fixture}?mode=hosted`);
+  await expect(page.getByTestId("hosted-plan-summary")).toHaveText("Plan unavailable");
+  await expect(page.getByTestId("pilot0-disclosure")).toHaveCount(0);
+  await expect(page.getByTestId("hosted-fair-use-summary")).toBeVisible();
+});
+
+for (const [used, limit, highlight] of [
+  [0, 5, false],
+  [3, 5, false],
+  [4, 5, true],
+  [1, 2, true],
+  [8, 10, true],
+  [5, 5, true],
+  [6, 5, true],
+  [null, 5, false],
+] as const) {
+  test(`Plan capacity · ${used} of ${limit}`, async ({ page }) => {
+    await page.route("**/api/hosted/settings", (route) =>
+      route.fulfill({
+        json: {
+          ...READY_SETTINGS,
+          subscription: {
+            ...READY_SETTINGS.subscription,
+            plan: "starter",
+            active_units: used,
+            max_units: limit,
+            available_units: used === null ? null : Math.max(0, limit - used),
+            overage: used === null ? null : Math.max(0, used - limit),
+            measurement_state: used === null ? "unavailable" : "known",
+            measured_at: used === null ? null : 1700000000000,
+          },
+        },
+      }),
+    );
+    await page.goto(fixture + "?mode=hosted");
+    await expect(
+      page
+        .getByText(used === null ? "Count unavailable" : `${used} of ${limit}`, { exact: false })
+        .first(),
+    ).toBeVisible();
+    await expect(page.locator(".unit-capacity-alert")).toHaveCount(highlight ? 1 : 0);
+    if (used !== null && used > limit)
+      await expect(page.getByText("1 over the limit")).toBeVisible();
+  });
+}
+
+for (const [status, code, outcome, expected] of [
+  [409, "unit_limit_exceeded", "rejected", "definite"],
+  [503, "hosted_entitlement_unavailable", "rejected", "definite"],
+  [503, "hosted_entitlement_unavailable", undefined, "unknown"],
+  [503, "unit_limit_exceeded", undefined, "unknown"],
+  [0, "interrupted", undefined, "unknown"],
+] as const) {
+  test(`Inventory submission ${status} ${code} stays ${expected}`, async ({ page }) => {
+    await page.route("**/api/hosted/settings", (route) => route.fulfill({ json: READY_SETTINGS }));
+    await page.route("**/api/properties", (route) =>
+      status === 0
+        ? route.abort()
+        : route.fulfill({
+            status,
+            json: { detail: { code, message: "Review your workspace plan.", outcome } },
+          }),
+    );
+    await page.goto(fixture + "?mode=hosted");
+    const field = page.getByLabel("Property name");
+    await field.fill("Maple");
+    await page.getByRole("button", { name: "Save property" }).click();
+    await expect(page.getByTestId("outcome-flag")).toHaveText(expected);
+    await expect(field).toHaveValue("Maple");
+  });
+}
+
+test("overage reminders return at seven and thirty days without blocking existing work", async ({
+  page,
+}) => {
+  let days = 0;
+  await page.route("**/api/hosted/settings", (route) =>
+    route.fulfill({
+      json: {
+        ...READY_SETTINGS,
+        subscription: {
+          ...READY_SETTINGS.subscription,
+          plan: "starter",
+          max_units: 10,
+          active_units: 11,
+          available_units: 0,
+          overage: 1,
+          overage_since: 1700000000000,
+          measured_at: 1700000000000 + days * 86400000,
+        },
+      },
+    }),
+  );
+  const home = fixture + "?mode=hosted&home=1";
+  await page.goto(home);
+  const banner = page.locator("aside.hosted-maintenance-banner");
+  await expect(banner).toContainText("Over plan limit");
+  await banner.getByRole("button", { name: "Dismiss" }).click();
+  await expect(banner).toHaveCount(0);
+  await expect(page.getByText("1 over the limit")).toBeVisible();
+  days = 6;
+  await page.goto(home);
+  await expect(page.getByText("1 over the limit")).toBeVisible();
+  await expect(banner).toHaveCount(0);
+  days = 7;
+  await page.goto(home);
+  await expect(banner).toContainText("Reminder");
+  days = 30;
+  await page.goto(home);
+  await expect(banner).toContainText("Admin review required");
+});
+
+for (const method of ["getItem", "setItem"] as const) {
+  test("Home can dismiss an overage when storage denies " + method, async ({ page }) => {
+    await page.addInitScript((method) => {
+      const original = Object.getOwnPropertyDescriptor(Storage.prototype, method)?.value as (
+        this: Storage,
+        ...args: string[]
+      ) => unknown;
+      Object.defineProperty(Storage.prototype, method, {
+        value: function (this: Storage, ...args: string[]) {
+          if (this === sessionStorage && args[0]?.startsWith("unit-notice:"))
+            throw new DOMException("Denied", "SecurityError");
+          return original.apply(this, args);
+        },
+      });
+    }, method);
+    const errors: string[] = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    await page.route("**/api/hosted/settings", (route) =>
+      route.fulfill({
+        json: {
+          ...READY_SETTINGS,
+          subscription: {
+            ...READY_SETTINGS.subscription,
+            plan: "starter",
+            max_units: 10,
+            active_units: 11,
+            available_units: 0,
+            overage: 1,
+          },
+        },
+      }),
+    );
+    await page.goto(fixture + "?mode=hosted&home=1");
+    const banner = page.locator("aside.hosted-maintenance-banner");
+    await banner.getByRole("button", { name: "Dismiss" }).click();
+    await expect(banner).toHaveCount(0);
+    await expect(page.getByText("1 over the limit")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+}
+
+test("out-of-window trial shows usage without overage guidance", async ({ page }) => {
+  await page.route("**/api/hosted/settings", (route) =>
+    route.fulfill({
+      json: {
+        ...READY_SETTINGS,
+        subscription: {
+          ...READY_SETTINGS.subscription,
+          lifecycle: "trial",
+          access_allowed: false,
+          plan: "starter",
+          max_units: 10,
+          active_units: 11,
+          available_units: 0,
+          overage: 1,
+        },
+      },
+    }),
+  );
+  await page.goto(fixture + "?mode=hosted&home=1");
+  await expect(page.getByText("1 over the limit")).toBeVisible();
+  await expect(page.locator("aside.hosted-maintenance-banner")).toHaveCount(0);
+  await expect(page.getByText(/Keep working with existing rentals/)).toHaveCount(0);
 });

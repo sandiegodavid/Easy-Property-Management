@@ -6,6 +6,7 @@ import {
   createContext,
   useContext,
 } from "react";
+import { LocalPlan } from "../workflows/portfolio-status";
 import { api } from "@epm/contracts";
 import { Link } from "react-router-dom";
 import type { components } from "@epm/contracts/generated";
@@ -239,6 +240,7 @@ export function PreferenceSettings() {
         </nav>
       </header>
       {managedHostedMode() && <HostedSettings />}
+      {!hostedMode() && <LocalPlan />}
       {!writable && (
         <p className="settings-notice" role="status">
           Preference editing requires available preferences and workspace write access.

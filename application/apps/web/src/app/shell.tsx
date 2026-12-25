@@ -31,6 +31,7 @@ import { fetchRecoveryPage, RecoveryPage } from "../shared/recovery-page";
 import { Directory, ContextOverview, ContextNavigator } from "../shared/context-reads";
 import { PortfolioCommand, PortfolioRecord, PropertyCreateButton } from "../workflows/portfolio";
 import {
+  UnitBreakdown,
   PortfolioOpening,
   PortfolioStatusSummary,
   usePortfolioStatusSummary,
@@ -234,6 +235,8 @@ function PropertiesPage() {
   const [params] = useSearchParams();
   return params.has("workflow") ? (
     <PortfolioCommand key={params.toString()} />
+  ) : params.get("units") === "all" ? (
+    <UnitBreakdown />
   ) : (
     <PropertiesDirectory />
   );
@@ -652,6 +655,7 @@ function Layout() {
           <HomeReturn />
         </header>
         <HostedMaintenanceBanner />
+        <CapacityDraftReturn />
         {(bootstrap.degradedModules?.length ?? 0) > 0 && (
           <div role="status" className="workspace-degraded-banner">
             {(bootstrap.degradedModules ?? []).map((item) => (
@@ -854,4 +858,46 @@ export function ApplicationShell() {
 function LeasesDirectoryRedirect() {
   const location = useLocation();
   return <Navigate to={`/leasing${location.search}${location.hash}`} replace />;
+}
+
+// Remember only the route to the server-side draft while managing inventory in this tab.
+function CapacityDraftReturn() {
+  const { scope } = useWorkspace();
+  const location = useLocation();
+  const key = JSON.stringify(scope.key("capacity-return"));
+  const params = new URLSearchParams(location.search);
+  const breakdown = location.pathname === "/properties" && params.get("units") === "all";
+  const state = location.state as { returnTo?: string } | null;
+  const incoming = breakdown ? state?.returnTo : undefined;
+  const resumed = params.get("resume");
+  useEffect(() => {
+    try {
+      if (typeof incoming === "string" && incoming.startsWith("/properties?")) {
+        const source = new URLSearchParams(incoming.split("?")[1]);
+        if (!source.get("workflow")?.startsWith("portfolio.") || !source.get("resume")) return;
+        const route = new URLSearchParams();
+        for (const field of ["workflow", "target", "child", "resume"]) {
+          const value = source.get(field);
+          if (value) route.set(field, value);
+        }
+        sessionStorage.setItem(key, route.toString());
+      } else if (
+        resumed &&
+        new URLSearchParams(sessionStorage.getItem(key) ?? "").get("resume") === resumed
+      ) {
+        sessionStorage.removeItem(key);
+      }
+    } catch {
+      // Unfinished forms remains available when browser storage is disabled.
+    }
+  }, [incoming, key, resumed]);
+  if (breakdown || !location.pathname.startsWith("/properties") || params.has("workflow"))
+    return null;
+  let route: string | null;
+  try {
+    route = sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+  return route ? <Link to={"/properties?" + route}>← Return to saved draft</Link> : null;
 }

@@ -5,6 +5,8 @@ relations. No foreign persistence model, session, or full-history hydration.
 """
 
 from collections import defaultdict
+from hashlib import sha256
+import json
 from datetime import UTC, datetime
 from typing import Any, TypedDict, Unpack
 from zoneinfo import ZoneInfo
@@ -327,6 +329,76 @@ def _previews(connection, facts, ids, label, **inputs: Unpack[PreviewOptions]):
             }
         )
     return {key: (value, totals[key]) for key, value in items.items()}
+
+
+def active_unit_count(connection) -> int:
+    """Count rentals on the caller's snapshot, independent of directory filters."""
+    return connection.execute(
+        select(func.count())
+        .select_from(SpaceModel)
+        .join(PropertyModel, PropertyModel.id == SpaceModel.property_id)
+        .where(SpaceModel.status == "active", PropertyModel.status == "active")
+    ).scalar_one()
+
+
+def _inventory_snapshot(connection):
+    # Stream only fields affecting breakdown membership, ordering or labels.
+    p, s = PropertyModel, SpaceModel
+    rows = (
+        select(p.id, p.display_name, p.status, s.id, s.display_name, s.status)
+        .outerjoin(s, s.property_id == p.id)
+        .order_by(p.id, s.id)
+    )
+    digest = sha256()
+    total = 0
+    for row in connection.execute(rows):
+        digest.update(json.dumps(tuple(row)).encode())
+        total += row[3] is not None
+    return total, digest.hexdigest()
+
+
+def unit_breakdown(connection, offset, revision=None):
+    """Read workspace totals and a page of complete properties on one snapshot."""
+    p, s = PropertyModel, SpaceModel
+    active = active_unit_count(connection)
+    total, current = _inventory_snapshot(connection)
+    restarted = (offset > 0 or revision is not None) and revision != current
+    if restarted:
+        offset = 0
+    page_size = 25
+    rows = connection.execute(
+        select(p.id, p.display_name, p.status)
+        .order_by(p.display_name, p.id)
+        .offset(offset)
+        .limit(page_size + 1)
+    ).all()
+    spaces = defaultdict(list)
+    items = [
+        dict(
+            id=row.id,
+            name=row.display_name,
+            archived=row.status == "archived",
+            spaces=spaces[row.id],
+        )
+        for row in rows[:page_size]
+    ]
+    if items:
+        for row in connection.execute(
+            select(s.property_id, s.display_name, s.status)
+            .where(s.property_id.in_(list(spaces)))
+            .order_by(s.display_name, s.id)
+        ):
+            spaces[row.property_id].append(
+                dict(name=row.display_name, archived=row.status == "archived")
+            )
+    return dict(
+        active=active,
+        excluded=total - active,
+        revision=current,
+        restarted=restarted,
+        properties=items,
+        nextOffset=offset + page_size if len(rows) > page_size else None,
+    )
 
 
 def portfolio_status_counts(connection, as_of, property_id=None):

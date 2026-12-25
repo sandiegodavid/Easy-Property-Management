@@ -19,12 +19,13 @@ from pathlib import Path
 from secrets import token_urlsafe
 import socket
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import text
 import uvicorn
 
+from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
 from app.bootstrap.api import create_app
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
 from app.modules.hosted_access.api.managed_business import ManagedBusinessInputs
@@ -43,11 +44,15 @@ from app.modules.hosted_access.infrastructure.maintenance_notice import (
 from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
     OperatorIdentityInputs,
 )
+from app.bootstrap.subscription import subscription_reader
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
-from app.modules.hosted_admin.infrastructure.policy_bootstrap import FREE_V1_USABLE_BYTES
+from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
+    PILOT_V1_USABLE_BYTES,
+    pilot_v1_policy_id,
+)
 from app.modules.hosted_admin.infrastructure.synthetic_seed import (
     canonical_seed_bundle_ref,
-    seed_synthetic_workspace,
+    seed_local_fixture,
 )
 from app.modules.workspace.application.service import WorkspacePaths, WorkspaceService
 from app.platform.hosted_contracts.values import WorkspaceScope
@@ -70,6 +75,7 @@ from common import (
     SUPPORT_CONTACT,
     WORKSPACE_ID,
     LOCAL_OPERATOR_HOST,
+    LOCAL_PILOT_EFFECTIVE_AT,
     LocalBrowserBridge,
     LocalSessionHooks,
     now_ms,
@@ -93,7 +99,7 @@ logger = logging.getLogger(__name__)
 APPLICATION_DIR = Path(os.environ.get("EPM_APPLICATION_DIR", "/opt/epm/app"))
 DATA_DIR = Path(os.environ.get("EPM_DATA_DIR", "/data"))
 WEB_BUILD_DIR = APPLICATION_DIR / "apps/web/dist"
-POLICY_ID = "05038762-822b-5aa1-8906-99c94decabbc"
+POLICY_ID = pilot_v1_policy_id(DEPLOYMENT_ID)
 DEFAULT_FEEDBACK_FORM_URL = (
     "https://docs.google.com/forms/d/e/"
     "1FAIpQLSdlq9mc222fOjGTm5RLrBF_r_hUsWCzli0nSghlpJpSXVos7g/viewform"
@@ -126,33 +132,15 @@ def _ensure_seeded_workspace(workspace_root: Path, config_path: Path) -> None:
         config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
         os.chmod(config_path, 0o600)
 
+    service = WorkspaceService.from_local_config(config_path)
+    service.initialize(assigned_id=UUID(WORKSPACE_ID))
     marker = workspace_root / ".local-seeded"
     if marker.exists():
         return
 
-    service = WorkspaceService.from_local_config(config_path)
-    if not (workspace_root / "workspace.json").exists():
-        service.initialize()
-
-    # Align workspaceId with the deterministic local test binding.
-    ws_json_path = workspace_root / "workspace.json"
-    ws_data = json.loads(ws_json_path.read_text(encoding="utf-8"))
-    ws_data["workspaceId"] = WORKSPACE_ID
-    ws_json_path.write_text(json.dumps(ws_data, indent=2) + "\n", encoding="utf-8")
-
-    biz_engine = create_sqlite_engine(WorkspacePaths(root=workspace_root).database)
-    try:
-        with immediate_transaction(biz_engine) as conn:
-            conn.execute(
-                text("UPDATE workspace_metadata SET workspace_id = :ws_id"),
-                {"ws_id": WORKSPACE_ID},
-            )
-    finally:
-        biz_engine.dispose()
-
     if os.environ.get("EPM_LOCAL_SEED_DEMO", "1") == "1":
         dataset = APPLICATION_DIR / "demo" / "dataset.json"
-        seed_synthetic_workspace(
+        seed_local_fixture(
             workspace_root,
             scratch_dir=DATA_DIR / "control/demo-seed",
             seed_bundle=canonical_seed_bundle_ref(dataset),
@@ -161,8 +149,37 @@ def _ensure_seeded_workspace(workspace_root: Path, config_path: Path) -> None:
     marker.write_text("seeded\n", encoding="utf-8")
 
 
+def _verify_local_assignment(path: Path):
+    engine = create_sqlite_engine(path)
+    try:
+        with engine.connect() as db:
+            if not db.scalar(
+                text("""SELECT 1 FROM access_meta WHERE id=1 AND deployment_id=:deployment
+                AND operator_id=:operator AND workspace_id=:workspace AND binding_id=:binding
+                AND resource_generation=1 AND effective_policy_id=:policy AND plan_code='pilot'
+                AND policy_version=1 AND policy_revision=1 AND max_units IS NULL
+                AND subscription_effective_at=:starts AND subscription_lifecycle='active'
+                AND subscription_expires_at IS NULL"""),
+                dict(
+                    deployment=DEPLOYMENT_ID,
+                    operator=OPERATOR_ID,
+                    workspace=WORKSPACE_ID,
+                    binding=BINDING_ID,
+                    policy=POLICY_ID,
+                    starts=LOCAL_PILOT_EFFECTIVE_AT,
+                ),
+            ):
+                raise ValueError("Local Pilot assignment does not match the retained access store.")
+    finally:
+        engine.dispose()
+
+
 def _ensure_access_database(access_db_path: Path) -> None:
     if access_db_path.exists():
+        initialize_store(
+            HostedStore.HOSTED_ACCESS, access_db_path, application_directory=APPLICATION_DIR
+        )
+        _verify_local_assignment(access_db_path)
         return
     access_db_path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(access_db_path.parent, 0o700)
@@ -181,13 +198,15 @@ def _ensure_access_database(access_db_path: Path) -> None:
                     "id, deployment_id, operator_id, workspace_id, binding_id, "
                     "resource_generation, issuer, subject, email_key, effective_access, "
                     "access_epoch, session_generation, not_before, effective_policy_id, "
-                    "usable_bytes, policy_revision, maintenance_operation_id, "
-                    "restore_generation, revision"
+                    "plan_code, policy_version, max_units, storage_mode, usable_bytes, "
+                    "subscription_lifecycle, subscription_effective_at, subscription_expires_at, "
+                    "policy_revision, maintenance_operation_id, restore_generation, revision"
                     ") VALUES ("
                     "1, :dep_id, :op_id, :ws_id, :bind_id, "
                     "1, :issuer, NULL, :email, 'disabled', "
                     "1, 1, :not_before, :policy_id, "
-                    ":usable_bytes, 1, NULL, 1, 1"
+                    "'pilot', 1, NULL, 'unmetered_fair_use', :usable_bytes, "
+                    "'active', :effective_at, NULL, 1, NULL, 1, 1"
                     ")"
                 ),
                 {
@@ -199,9 +218,11 @@ def _ensure_access_database(access_db_path: Path) -> None:
                     "email": f"{REALM_ALIAS}:{OPERATOR_EMAIL}",
                     "not_before": now - 60_000,
                     "policy_id": POLICY_ID,
-                    "usable_bytes": FREE_V1_USABLE_BYTES,
+                    "usable_bytes": PILOT_V1_USABLE_BYTES,
+                    "effective_at": LOCAL_PILOT_EFFECTIVE_AT,
                 },
             )
+            record_initial_binding(conn)
             conn.execute(
                 text(
                     "UPDATE main.access_meta "
@@ -316,6 +337,7 @@ class _ReloadableOperatorApp:
         self._ws_config = ws_config
         self._build_app = build_app
         self._reload_lock = asyncio.Lock()
+        self._loop = None
         self._lifespan_stack: AsyncExitStack | None = None
         self._lifespan_active = False
         self.current_ref = initial_ref
@@ -326,6 +348,27 @@ class _ReloadableOperatorApp:
     @property
     def state(self):
         return self.current_app.state
+
+    def observation(self, access):
+        # The private status server runs in a separate thread.
+        loop = self._loop
+        if loop is None:
+            raise ValueError("Operator not running")
+        future = asyncio.run_coroutine_threadsafe(self._observe(access), loop)
+        return future.result(timeout=3)
+
+    async def _observe(self, access):
+        async with self._reload_lock:
+            if not self._lifespan_active:
+                raise ValueError("Operator not running")
+            await self._reload_current()
+            ref = self.current_ref
+            data = await asyncio.to_thread(
+                local_observation.snapshot, access, self._business_engine
+            )
+            if ref != read_active_business_ref(self._rec_engine):
+                raise ValueError("Workspace changed")
+            return data
 
     def _resolve_incarnation_dir(self, ref: str) -> Path:
         candidate = (self._data_dir / ref).resolve()
@@ -352,19 +395,20 @@ class _ReloadableOperatorApp:
         if active_ref == self.current_ref:
             return
         async with self._reload_lock:
-            active_ref = read_active_business_ref(self._rec_engine, default=self.current_ref)
-            if active_ref == self.current_ref:
-                return
-            target_dir = self._resolve_incarnation_dir(active_ref)
-            await self._close_current()
-            _write_workspace_config(self._ws_config, target_dir)
-            self.current_app, self._business_engine, self._listener = self._build_app(target_dir)
-            self.current_ref = active_ref
-            if self._lifespan_active:
-                await self._start_current_lifespan()
-            logger.info(
-                "Reloaded local operator app for incarnation %s (%s)", active_ref, target_dir
-            )
+            await self._reload_current()
+
+    async def _reload_current(self):
+        active_ref = read_active_business_ref(self._rec_engine, default=self.current_ref)
+        if active_ref == self.current_ref:
+            return
+        target_dir = self._resolve_incarnation_dir(active_ref)
+        await self._close_current()
+        _write_workspace_config(self._ws_config, target_dir)
+        self.current_app, self._business_engine, self._listener = self._build_app(target_dir)
+        self.current_ref = active_ref
+        if self._lifespan_active:
+            await self._start_current_lifespan()
+        logger.info("Reloaded local operator app for incarnation %s (%s)", active_ref, target_dir)
 
     async def _handle_lifespan(self, receive, send) -> None:
         while True:
@@ -373,13 +417,16 @@ class _ReloadableOperatorApp:
                 try:
                     await self._start_current_lifespan()
                     self._lifespan_active = True
+                    self._loop = asyncio.get_running_loop()
                 except Exception as exc:
                     await send({"type": "lifespan.startup.failed", "message": str(exc)})
                     raise
                 await send({"type": "lifespan.startup.complete"})
             elif message["type"] == "lifespan.shutdown":
-                self._lifespan_active = False
-                await self._close_current()
+                self._loop = None
+                async with self._reload_lock:
+                    self._lifespan_active = False
+                    await self._close_current()
                 await send({"type": "lifespan.shutdown.complete"})
                 return
 
@@ -393,6 +440,10 @@ class _ReloadableOperatorApp:
 
 class _NoopCentralClient:
     """Stub central relay client when central-login container/Unix relay is skipped."""
+
+    def request_unit_refresh(self):
+        """The local fixture has no central identity relay to refresh."""
+        return None
 
     def __getattr__(self, _name: str):
         raise RuntimeError("Central identity relay is skipped in local container test mode.")
@@ -527,6 +578,7 @@ def build_local_operator_app():
                     ),
                 ),
                 writer_lock=HostedWriterLock(writer_lock_path),
+                subscription_reader=subscription_reader(usage_store),
                 usage_reader=lambda: apply_storage_override(
                     usage_store.read_usage(), test_controls.storage_usage_override
                 ),
@@ -550,7 +602,7 @@ def build_local_operator_app():
     )
 
     local_observation.listen(
-        local_observation.FIXTURE, lambda host: local_observation.snapshot(access_engine)
+        local_observation.FIXTURE, lambda host: inner_app.observation(access_engine)
     )
     hooks = LocalSessionHooks(
         component="operator",

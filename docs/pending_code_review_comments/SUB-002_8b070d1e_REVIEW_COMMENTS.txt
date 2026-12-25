@@ -1,0 +1,25 @@
+SUB-002 Slice 3 | 8b070d1e | Re-review 2026-12-23
+Reviewed through 65725a3c. No open findings or new regressions identified.
+
+Validation
+All 12 Admin Lite component tests passed with mocked API responses, including the overlapping refresh regression test. No live deployment tested.
+
+Resolved findings | 2026-12-23
+
+2a. P2 | resolved | Navigation clears the previous operator's busy state. Late completions cannot clear the next operator's pending action or replace its feedback.
+application/apps/web/src/admin/AdminWorkspace.tsx:206-211,431-456
+application/apps/web/component-tests/admin-lite.spec.ts:778-830
+
+1. P2 | resolved | Directory coverage now follows the current filter, search and cursor. Request sequencing discards late responses.
+application/apps/web/src/admin/AdminWorkspace.tsx:91-155,238-243
+
+2. P2 | resolved | List and detail refresh at expiry and resume. Unverified counts lose current status. Later pages use current server time for measurement freshness.
+application/apps/web/src/admin/AdminWorkspace.tsx:91-162,184-185
+application/apps/server/app/modules/hosted_admin/infrastructure/admin_control.py:1483-1565
+
+3. P3 | resolved | Unavailable usage retains the confirmed finite or unlimited plan capacity.
+application/apps/web/src/admin/AdminWorkspace.tsx:164-178
+
+4. P2 | resolved | Breakdown pagination carries an inventory revision and visibly restarts when it changes.
+application/apps/server/app/modules/portfolio/infrastructure/directory_reader.py:360-398
+application/apps/web/src/workflows/portfolio-status.tsx:189-202,227-229,262

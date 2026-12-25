@@ -2,10 +2,19 @@
 
 from hashlib import sha256
 
+from pydantic import model_validator
+
+from app.modules.hosted_access.application.source_contracts import (
+    PlanCode,
+    Positive,
+    StorageMode,
+    SubscriptionLifecycle,
+)
 from app.platform.hosted_contracts.values import (
     CanonicalId,
     Contract,
     EmailAddress,
+    EpochMillis,
     PublicSlug,
     Reference,
     RequestHash,
@@ -20,6 +29,13 @@ class Assignment(Contract):
     operation_id: CanonicalId
     component_deployment_id: CanonicalId
     policy_id: CanonicalId
+    plan_code: PlanCode
+    policy_version: Positive
+    max_units: Positive | None
+    storage_mode: StorageMode
+    subscription_lifecycle: SubscriptionLifecycle
+    subscription_effective_at: EpochMillis
+    subscription_expires_at: EpochMillis | None
     release_id: CanonicalId
     artifact_digest: RequestHash
     seed_digest: RequestHash | None
@@ -30,6 +46,21 @@ class Assignment(Contract):
     email_key: str
     domain: str
     reservation_digest: RequestHash
+
+    @model_validator(mode="after")
+    def validate_subscription_terms(self):
+        if self.plan_code == "pilot" and self.max_units is not None:
+            raise ValueError("Unlimited Pilot assignment must have max_units = None.")
+        if self.plan_code != "pilot" and self.max_units is None:
+            raise ValueError(f"Finite plan '{self.plan_code}' requires a positive max_units.")
+        if (
+            self.subscription_expires_at is not None
+            and self.subscription_expires_at <= self.subscription_effective_at
+        ):
+            raise ValueError(
+                "subscription_expires_at must be greater than subscription_effective_at."
+            )
+        return self
 
     @property
     def public_origin(self):

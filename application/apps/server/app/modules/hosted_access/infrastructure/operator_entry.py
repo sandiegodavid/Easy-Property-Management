@@ -52,7 +52,11 @@ from app.modules.hosted_access.infrastructure.shared_identity_entry import (
 )
 from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
 from app.modules.hosted_access.infrastructure.tls_candidate import run_identity_tls
-from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
+from app.bootstrap.subscription import restore_counter, subscription_reader
+from app.modules.hosted_access.infrastructure.usage_accounting import (
+    UsageAccountingStore,
+    read_subscription_policy,
+)
 from app.modules.hosted_admin.infrastructure.recovery_status_ingest import UnixSummaryPublisher
 from app.modules.hosted_recovery.infrastructure.alerting import build_alert_emitter
 from app.modules.hosted_recovery.infrastructure.engine import ChunkedAeadBackupEngine
@@ -419,6 +423,7 @@ def candidate(configuration):
                             business=None,
                             writer_lock=HostedWriterLock(configuration.writer_lock),
                             usage_reader=lambda: None,
+                            subscription_reader=lambda: read_subscription_policy(engine, clock()),
                             protection_reader=(
                                 recovery_service.protection_section
                                 if recovery_service is not None
@@ -507,6 +512,7 @@ def candidate(configuration):
                                     upload_scratch_pool=upload_scratch_pool,
                                 ),
                                 writer_lock=HostedWriterLock(configuration.writer_lock),
+                                subscription_reader=subscription_reader(usage_store),
                                 usage_reader=usage_store.read_usage,
                                 r2_evidence_config=_r2_evidence_config(configuration, binding),
                                 upload_scratch_pool=upload_scratch_pool,
@@ -726,6 +732,7 @@ def _prepare_recovery(context: _RecoveryStartup):
                 clock=context.clock,
             )
             recovery_service = HostedWorkspaceRecoveryService(
+                unit_counter=restore_counter,
                 recovery_engine=recovery_engine,
                 access_engine=context.engine,
                 backup_engine=backup_engine,
@@ -749,6 +756,7 @@ def _prepare_recovery(context: _RecoveryStartup):
                 **_r2_recovery_dependencies(context),
             )
             try:
+                recovery_service.resume_switched_restore()
                 recovery_service.reconcile_startup()
                 startup = recovery_service.detect_startup_mode(
                     force_recovery_mode=startup_recovery_mode

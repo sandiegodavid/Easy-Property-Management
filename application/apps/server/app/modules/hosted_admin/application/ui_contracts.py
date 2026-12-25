@@ -10,7 +10,7 @@ from app.platform.hosted_contracts.operations import OperationOutcome, Operation
 from app.platform.hosted_contracts.semantic import SemanticRequest, semantic_hash
 from app.platform.hosted_contracts.ui_states import (
     Actions,
-    FreeUsage,
+    StorageUsage,
     Gate,
     Preservation,
     Protection,
@@ -18,6 +18,7 @@ from app.platform.hosted_contracts.ui_states import (
 )
 from app.platform.hosted_contracts.values import (
     CanonicalId,
+    Count,
     Contract,
     DisplayName,
     PublicSlug,
@@ -31,7 +32,29 @@ class Access(Contract):
     effective_enabled: bool
 
 
+class UnitObservation(Contract):
+    review_required: bool = False
+    expires_in_ms: Count | None = None
+    state: Literal["known", "stale", "unavailable"] = "unavailable"
+    active_units: Count | None = None
+    measured_at: Count | None = None
+    applied_policy_revision: Revision | None = None
+    resource_generation: Revision | None = None
+
+
+class UnitTotals(Contract):
+    expires_in_ms: Count | None = None
+    known: Count
+    stale: Count
+    unavailable: Count
+    active_units: Count | None
+
+
 class OperatorSummary(Contract):
+    effective_plan_code: StrictStr | None = None
+    effective_lifecycle: StrictStr | None = None
+    effective_max_units: Revision | None = None
+    units: UnitObservation = UnitObservation()
     invitation_delivery: str | None = None
     provision_operation_id: CanonicalId | None = None
     operator_id: CanonicalId
@@ -43,7 +66,7 @@ class OperatorSummary(Contract):
     ]
     desired_enabled: bool
     access: Section[Access]
-    usage: Section[FreeUsage]
+    usage: Section[StorageUsage]
     protection: Section[Protection]
     release_id: CanonicalId
     binding_id: CanonicalId | None = None
@@ -68,6 +91,7 @@ class AdminFilters(SemanticRequest):
 
 
 class AdminList(Contract):
+    unit_totals: UnitTotals | None = None
     surface: Literal["admin_list"] = "admin_list"
     delivery_owner: Literal["H04"] = "H04"
     query: ObservationQuery
@@ -180,11 +204,32 @@ class Readiness(Contract):
         return self
 
 
+class WorkspaceSubscriptionDetail(Contract):
+    """Admin detail projection of desired vs confirmed effective workspace policy."""
+
+    desired_policy_id: CanonicalId
+    desired_plan_code: Annotated[StrictStr, Field(min_length=1, max_length=80)]
+    desired_policy_version: Revision
+    desired_max_units: Revision | None = None
+    desired_lifecycle: Annotated[StrictStr, Field(min_length=1, max_length=80)]
+    desired_assignment_revision: Revision
+    dispatch_status: Literal["pending", "confirmed", "rejected", "checking"]
+    effective_policy_id: CanonicalId | None = None
+    effective_plan_code: Annotated[StrictStr, Field(min_length=1, max_length=80)] | None = None
+    effective_policy_version: Revision | None = None
+    effective_max_units: Revision | None = None
+    effective_lifecycle: Annotated[StrictStr, Field(min_length=1, max_length=80)] | None = None
+    effective_policy_revision: Revision | None = None
+    effective_receipt_ref: Annotated[StrictStr, Field(min_length=1, max_length=1024)] | None = None
+    effective_confirmed_at: int | None = None
+
+
 class AdminDetail(Contract):
     surface: Literal["admin_detail"] = "admin_detail"
     delivery_owner: Literal["H04"] = "H04"
     operator: OperatorSummary
     readiness: Section[Readiness]
+    subscription: WorkspaceSubscriptionDetail | None = None
     refresh_operation: OperationOutcome[AdminResult] | None = None
     source_refresh: Literal["explicit_async_operation"] = "explicit_async_operation"
     preservation: Preservation = Preservation()

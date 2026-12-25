@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from uuid import uuid4
+from threading import Event
 
 from app.modules.hosted_access.domain.models import HostedAccessError
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
@@ -36,6 +37,7 @@ class ReservationOutcome:
 
     def __init__(self) -> None:
         self.status_code: int | None = None
+        self.policy_rejected = False
 
 
 class FreeStorageAdmission:
@@ -47,6 +49,7 @@ class FreeStorageAdmission:
         *,
         physical_headroom: Callable[[], PhysicalQuotaHeadroom] | None = None,
     ) -> None:
+        self.usage_changed = Event()
         self.usage_store = usage_store
         self.physical_headroom = physical_headroom
 
@@ -122,13 +125,16 @@ class FreeStorageAdmission:
             raise
         else:
             status = outcome.status_code
-            if status is None or status >= HTTP_SERVER_ERROR_THRESHOLD:
+            if status == 503 and outcome.policy_rejected:
+                self.usage_store.release(reservation.reservation_id)
+            elif status is None or status >= HTTP_SERVER_ERROR_THRESHOLD:
                 self.usage_store.mark_unknown(reservation.reservation_id)
             elif status >= HTTP_ERROR_THRESHOLD:
                 self.usage_store.release(reservation.reservation_id)
             else:
                 try:
                     self.usage_store.settle_commit(reservation.reservation_id)
+                    self.usage_changed.set()
                 except BaseException:
                     self.usage_store.mark_unknown(reservation.reservation_id)
                     raise

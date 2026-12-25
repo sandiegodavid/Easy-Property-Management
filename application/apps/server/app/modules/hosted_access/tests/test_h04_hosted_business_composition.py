@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import shutil
 import socket
@@ -44,6 +45,7 @@ from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
 )
 from app.modules.hosted_access.infrastructure.source_lifecycle import UNMETERED_USABLE_BYTES
 from app.modules.hosted_access.infrastructure.source_sessions import observation_hash
+from app.bootstrap.subscription import subscription_reader
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
 from app.modules.workspace.application.service import WorkspaceService
 from app.platform.config import LocalConfig
@@ -167,11 +169,13 @@ def hosted_app(tmp_path):
                 "id, deployment_id, operator_id, workspace_id, binding_id, "
                 "resource_generation, issuer, subject, email_key, effective_access, "
                 "access_epoch, session_generation, not_before, effective_policy_id, "
-                "usable_bytes, policy_revision, maintenance_operation_id, "
-                "restore_generation, revision"
+                "plan_code, policy_version, max_units, storage_mode, usable_bytes, "
+                "subscription_lifecycle, subscription_effective_at, subscription_expires_at, "
+                "policy_revision, maintenance_operation_id, restore_generation, revision"
                 ") VALUES ("
                 "1, :dep, :op, :ws, :bind, 1, :issuer, NULL, :email, 'disabled', "
-                "1, 1, :now, :policy, :usable, 1, NULL, 1, 1"
+                "1, 1, :now, :policy, 'pilot', 1, NULL, 'unmetered_fair_use', :usable, "
+                "'active', :now, NULL, 1, NULL, 1, 1"
                 ")"
             ),
             {
@@ -186,6 +190,9 @@ def hosted_app(tmp_path):
                 "usable": UNMETERED_USABLE_BYTES,
             },
         )
+        from app.modules.hosted_access.infrastructure.schema_store import record_initial_binding
+
+        record_initial_binding(conn)
         conn.execute(
             text(
                 "UPDATE main.access_meta SET subject = :sub, effective_access = 'enabled', "
@@ -244,9 +251,11 @@ def hosted_app(tmp_path):
             support_contact="support@epmdemo.xyz",
             business=ManagedBusinessInputs(
                 readiness=lambda: state["ready"],
+                maintenance_active=lambda: state.get("maintenance", False),
                 storage=admission,
                 files=True,
             ),
+            subscription_reader=subscription_reader(usage_store),
             usage_reader=usage_store.read_usage,
             nightly_assessment_reader=lambda: NightlyAssessmentAttempt(
                 datetime(2026, 11, 29, tzinfo=UTC), datetime(2026, 11, 29, tzinfo=UTC), "timed_out"
@@ -373,6 +382,17 @@ def test_product_feedback_and_invite_links_require_hosted_session(hosted_app):
         }
 
 
+def test_capacity_preview_requires_session_and_uses_live_pilot(hosted_app):
+    path = "/api/portfolio/unit-capacity?delta=101"
+    with TestClient(hosted_app["app"], base_url=ORIGIN) as client:
+        assert client.get(path).status_code == HTTP_UNAUTHORIZED
+        response = client.get(path, headers=_headers(COOKIE_A, CSRF_A))
+        assert response.status_code == HTTP_OK, response.text
+        assert response.json()["limit"] is None
+        assert response.json()["resulting"] == 101
+        assert response.json()["current"] == 0
+
+
 def test_two_device_portfolio_settings_and_forbidden_routes(hosted_app):
     with TestClient(hosted_app["app"], base_url=ORIGIN) as client:
         dev_a = _headers(COOKIE_A, CSRF_A)
@@ -399,10 +419,15 @@ def test_two_device_portfolio_settings_and_forbidden_routes(hosted_app):
         assert fetched.json()["displayName"] == "Oak Owner"
         assert client.get("/api/portfolio/status-summary", headers=dev_b).status_code == HTTP_OK
 
-        # Operator Settings shows Free pilot, settled usage, and honest unavailable H05 protection.
+        # Operator Settings shows unlimited Pilot, settled usage, and honest unavailable H05 protection.
         settings = client.get(SETTINGS_ROUTE, headers=dev_b)
         assert settings.status_code == HTTP_OK
         body = settings.json()
+        assert body["subscription"]["measurement_state"] == "known"
+        assert body["subscription"]["active_units"] == 0
+        assert body["subscription"]["measured_at"] is not None
+        assert body["subscription"]["available_units"] is None
+        assert body["subscription"]["overage"] == 0
         assert body["usage"]["state"] == "ready"
         assert body["usage"]["data"]["usable_bytes"] == UNMETERED_USABLE_BYTES
         assert body["usage"]["data"]["used_bytes"] > 0
@@ -518,6 +543,11 @@ def test_free_storage_admission_releases_on_error_and_marks_unknown_on_crash(hos
     reconciled, count = usage.reconcile_unknown()
     assert count == 1
     assert reconciled.reserved_bytes == 0
+    assert not admission.usage_changed.is_set()
+    for _ in range(2):
+        with admission.reserve_request(CRASH_RESERVE_BYTES, write=True, source_epoch=1) as outcome:
+            outcome.status_code = 200
+    assert admission.usage_changed.is_set()
 
 
 def test_hosted_business_roots_cover_all_non_forbidden_business_api_routes(hosted_app):
@@ -675,10 +705,12 @@ def test_ensure_initial_usage_state_bootstraps_once_for_initialized_workspace(
                 "INSERT INTO access_meta "
                 "(id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
                 "claim_assignment_revision, issuer, subject, email_key, effective_access, "
-                "access_epoch, session_generation, not_before, effective_policy_id, usable_bytes, "
+                "access_epoch, session_generation, not_before, effective_policy_id, "
+                "plan_code, policy_version, max_units, storage_mode, usable_bytes, "
+                "subscription_lifecycle, subscription_effective_at, subscription_expires_at, "
                 "policy_revision, maintenance_operation_id, restore_generation, revision) "
                 "VALUES (1, :d, :o, :w, :b, 1, NULL, :i, NULL, :e, 'disabled', 1, 1, 0, :p, "
-                "NULL, 1, NULL, 1, 1)"
+                "'pilot', 1, NULL, 'unmetered_fair_use', NULL, 'active', 0, NULL, 1, NULL, 1, 1)"
             ),
             {
                 "d": str(uuid4()),
@@ -716,3 +748,444 @@ def test_ensure_initial_usage_state_bootstraps_once_for_initialized_workspace(
     assert second == first
     biz_engine.dispose()
     access_engine.dispose()
+
+
+def _set_capacity(env, limit):
+    with immediate_transaction(env["access_engine"]) as db:
+        db.execute(
+            text(
+                "UPDATE access_meta SET plan_code='custom', max_units=:limit, policy_revision=policy_revision+1"
+            ),
+            {"limit": limit},
+        )
+
+
+def _office():
+    return {
+        "expectedPropertyRevision": 0,
+        "idempotencyKey": str(uuid4()),
+        "displayName": "Oak offices",
+        "addressLine1": "10 Oak Road",
+        "city": "Portland",
+        "countryCode": "US",
+        "region": "OR",
+        "propertyType": "office",
+        "inventoryLayout": "office_suites",
+        "ownerships": [{"ownerKind": "local_operator"}],
+        "spaces": [{"displayName": "Suite A"}, {"displayName": "Suite B"}],
+    }
+
+
+def _inventory_counts(env):
+    with env["business_engine"].connect() as db:
+        return db.exec_driver_sql(
+            "SELECT (SELECT count(*) FROM properties), (SELECT count(*) FROM spaces), "
+            "(SELECT count(*) FROM audit_events), (SELECT count(*) FROM portfolio_inventory_operations)"
+        ).one()
+
+
+def test_capacity_inventory_atomicity_and_replay(hosted_app, monkeypatch):
+    app = hosted_app["app"]
+    payload = _office()
+    with TestClient(app, base_url=ORIGIN, headers=_headers(COOKIE_A, CSRF_A)) as client:
+        _set_capacity(hosted_app, 1)
+        before = _inventory_counts(hosted_app)
+        rejected = client.post("/api/properties", json=payload)
+        assert rejected.status_code == 409, rejected.text
+        detail = rejected.json()["detail"]
+        assert detail["code"] == "unit_limit_exceeded"
+        assert (detail["current"], detail["required"], detail["available"]) == (0, 2, 1)
+        assert _inventory_counts(hosted_app) == before
+        _set_capacity(hosted_app, 2)
+        created = client.post("/api/properties", json=payload)
+        assert created.status_code == 201, created.text
+        _set_capacity(hosted_app, 1)
+        retained = _inventory_counts(hosted_app)
+        with monkeypatch.context() as blocked:
+            blocked.setattr(app.state, "workspace_guard", None)
+            assert client.post("/api/properties", json=payload).json() == created.json()
+        assert _inventory_counts(hosted_app) == retained
+        path = "/api/properties/" + created.json()["id"]
+        archived = client.post(
+            path + "/archive",
+            json={"expectedPropertyRevision": 1, "confirmed": True, "idempotencyKey": str(uuid4())},
+        )
+        assert archived.status_code == 200, archived.text
+        restore = {"expectedPropertyRevision": 2, "idempotencyKey": str(uuid4())}
+        assert client.post(path + "/restore", json=restore).status_code == 409
+        assert app.state.active_unit_count() == 0
+        _set_capacity(hosted_app, 2)
+        assert client.post(path + "/restore", json=restore).status_code == 200
+        assert app.state.active_unit_count() == 2
+
+
+def test_capacity_suite_writes_and_unrelated_edit(hosted_app, monkeypatch):
+    from app.modules.portfolio.infrastructure.unit_of_work import _SQLitePortfolioTransaction
+    from unittest.mock import Mock
+
+    app = hosted_app["app"]
+    with TestClient(app, base_url=ORIGIN, headers=_headers(COOKIE_A, CSRF_A)) as client:
+        _set_capacity(hosted_app, 2)
+        created = client.post("/api/properties", json=_office()).json()
+        space = "/api/spaces/" + created["spaces"][0]["id"]
+        suites = "/api/properties/" + created["id"] + "/spaces"
+
+        def command(revision, **fields):
+            return {"expectedPropertyRevision": revision, "idempotencyKey": str(uuid4()), **fields}
+
+        assert client.post(suites, json=command(1, displayName="Third")).status_code == 409
+        assert client.post(space + "/archive", json=command(1, confirmed=True)).status_code == 200
+        assert client.post(suites, json=command(2, displayName="Third")).status_code == 201
+        assert client.post(space + "/restore", json=command(3)).status_code == 409
+        count = Mock(side_effect=AssertionError("unexpected capacity query"))
+        monkeypatch.setattr(_SQLitePortfolioTransaction, "active_unit_count", count)
+        other = "/api/spaces/" + created["spaces"][1]["id"]
+        assert client.patch(other, json=command(3, displayName="Renamed")).status_code == 200
+        count.assert_not_called()
+
+
+def test_capacity_missing_terms_and_guard_fail_closed(hosted_app, monkeypatch):
+    from app.modules.hosted_access.application.standalone_policy import (
+        HostedEntitlementUnavailableError,
+    )
+    from app.platform.workspace_guard import FileWorkspaceGuard, WorkspaceGuardContentionError
+
+    app = hosted_app["app"]
+    guard = FileWorkspaceGuard(app.state.workspace_guard.lock_path)
+
+    def unavailable():
+        with pytest.raises(WorkspaceGuardContentionError), guard.acquire(blocking=False):
+            pytest.fail("live terms read without workspace guard")
+        raise HostedEntitlementUnavailableError("private")
+
+    with TestClient(app, base_url=ORIGIN, headers=_headers(COOKIE_A, CSRF_A)) as client:
+        payload = _office()
+        before = _inventory_counts(hosted_app)
+        monkeypatch.setattr(app.state.entitlement_policy, "read", unavailable)
+        usage = hosted_app["usage"]
+        for _ in range(3):
+            denied = client.post("/api/properties", json=payload)
+            assert denied.status_code == 503
+            assert denied.json()["detail"]["code"] == "hosted_entitlement_unavailable"
+            assert denied.json()["detail"]["outcome"] == "rejected"
+            assert "private" not in denied.text
+            assert usage.read_usage().reserved_bytes == 0
+        with guard.acquire(blocking=False):
+            monkeypatch.setattr(app.state, "workspace_guard", None)
+            failed = client.post("/api/properties", json=payload)
+            assert failed.status_code == 503
+            assert "outcome" not in failed.json()["detail"]
+            assert usage.read_usage().reserved_bytes > 0
+            assert usage.reconcile_unknown()[1] == 1
+        assert _inventory_counts(hosted_app) == before
+
+
+def test_inventory_middleware_errors(hosted_app):
+    state = hosted_app["state"]
+    with TestClient(
+        hosted_app["app"], base_url=ORIGIN, headers=_headers(COOKIE_A, CSRF_A)
+    ) as client:
+
+        def check(status, code, **headers):
+            response = client.post("/api/properties", json=_office(), headers=headers)
+            assert response.status_code == status, response.text
+            detail = response.json()["detail"]
+            assert detail["code"] == code
+            assert set(detail) == {"code", "message"}
+
+        check(403, "hosted_csrf_rejected", Origin=CENTRAL_ORIGIN)
+        state["maintenance"] = True
+        check(503, "maintenance_in_progress")
+        state["maintenance"] = False
+        state["ready"] = False
+        check(503, "hosted_session_unavailable")
+        state["ready"] = True
+        check(409, "hosted_draft_lease_conflict", **{"X-EPM-Prepared-Form": str(uuid4())})
+        assert hosted_app["app"].state.active_unit_count() == 0
+
+
+def _single_office(name):
+    return _office() | {
+        "displayName": name,
+        "addressLine1": name + " Road",
+        "spaces": [{"displayName": "Suite A"}],
+    }
+
+
+class _ContendingGuard:
+    """Force both writers to reach the real OS lock, in a known order."""
+
+    def __init__(self, guard, channel, first):
+        self.guard = guard
+        self.channel = channel
+        self.first = first
+
+    def wait_for(self, message):
+        assert self.channel.poll(30) and self.channel.recv() == message
+
+    @contextmanager
+    def acquire(self, **options):
+        from app.platform.workspace_guard import WorkspaceGuardContentionError
+
+        if self.first:
+            with self.guard.acquire(**options):
+                self.channel.send("locked")
+                self.wait_for("contended")
+                yield
+        else:
+            self.wait_for("locked")
+            with pytest.raises(WorkspaceGuardContentionError), self.guard.acquire(blocking=False):
+                pytest.fail("independent writer bypassed the workspace lock")
+            self.channel.send("contended")
+            with self.guard.acquire(**options):
+                yield
+
+
+def _deliver_limit(binding, engine, guard, count):
+    from app.modules.hosted_access.application.managed_provider import ProviderDenied
+    from app.modules.hosted_access.application.source_contracts import ApplyPolicy, SourceCommand
+    from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
+    from app.platform.hosted_contracts.authority import ServiceAuthority
+    from app.platform.hosted_contracts.operations import CommandIntent, OperationState
+    from app.platform.hosted_contracts.semantic import semantic_hash
+
+    actor = ServiceAuthority(
+        deployment_id=DEPLOYMENT_ID,
+        scope=binding.scope,
+        service="admin",
+        authenticated_channel_ref="relay:admin-1",
+    )
+    intent = CommandIntent[ApplyPolicy](
+        deployment_id=DEPLOYMENT_ID,
+        scope=binding.scope,
+        kind="apply_policy",
+        expected_revision=2,
+        access_epoch=1,
+        payload=ApplyPolicy(
+            binding_id=BINDING_ID,
+            resource_generation=1,
+            policy_id=str(uuid4()),
+            plan_code="custom",
+            policy_version=1,
+            max_units=1,
+            storage_mode="unmetered_fair_use",
+            subscription_lifecycle="active",
+            subscription_effective_at=NOW,
+            subscription_expires_at=None,
+            policy_revision=3,
+            admission_hash="a" * 64,
+        ),
+    )
+    command = SourceCommand(
+        operation_id=str(uuid4()),
+        idempotency_key="downgrade",
+        intent=intent,
+        request_hash=semantic_hash(intent),
+    )
+    service = SourceLifecycle(
+        engine,
+        mutation=lambda: immediate_transaction(engine),
+        binding=lambda: binding,
+        clock=lambda: NOW,
+        workspace_guard=guard,
+        active_unit_count=count,
+    )
+    try:
+        result = service.execute(actor, command)
+    except ProviderDenied:
+        return "denied"
+    assert result.state == OperationState.SUCCEEDED
+    assert service.execute(actor, command) == result
+    return "applied"
+
+
+def _competing_create(path, access, guard):
+    from fastapi import HTTPException
+    from app.bootstrap.subscription import inventory_admission
+    from app.modules.audit.application.recorder import AuditRecorder
+    from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
+    from app.modules.hosted_access.infrastructure.entitlement_policy import LiveHostedPolicy
+    from app.modules.portfolio.api.router import _create, PropertyCreateRequest
+    from app.modules.portfolio.application.service import PortfolioService
+    from app.modules.portfolio.infrastructure.time_zone import BundledAddressTimeZoneResolver
+    from app.modules.parties.infrastructure.unit_of_work import SQLitePartyOperations
+    from app.modules.portfolio.infrastructure.unit_of_work import SQLitePortfolioUnitOfWork
+
+    state = SimpleNamespace(workspace_guard=guard, entitlement_policy=LiveHostedPolicy(access))
+    store = SQLitePortfolioUnitOfWork(
+        path,
+        AuditRecorder(SQLiteAuditRepository(path)),
+        party_operations=SQLitePartyOperations(path),
+        inventory_admission=lambda: inventory_admission(SimpleNamespace(state=state)),
+    )
+    service = PortfolioService(store, time_zone_resolver=BundledAddressTimeZoneResolver())
+    request = PropertyCreateRequest.model_validate(_single_office("Second"))
+    try:
+        service.create_property(
+            _create(request), expected_revision=0, idempotency_key=request.idempotencyKey
+        )
+        return 201
+    except HTTPException as exc:
+        assert exc.detail["code"] == "unit_limit_exceeded"
+        return exc.status_code
+    finally:
+        store.engine.dispose()
+
+
+def _capacity_worker(paths, channel, action, first):
+    from app.modules.hosted_access.infrastructure.entitlement_policy import workspace_policy_guard
+    from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
+
+    access_path, business_path, binding = paths
+    access = create_sqlite_engine(access_path)
+    business = create_sqlite_engine(business_path)
+
+    def count():
+        with business.connect() as db:
+            return active_unit_count(db)
+
+    try:
+        guard = _ContendingGuard(workspace_policy_guard(access_path), channel, first)
+        if action == "downgrade":
+            result = _deliver_limit(binding, access, guard, count)
+        else:
+            result = _competing_create(business_path, access, guard)
+        channel.send(result)
+    finally:
+        business.dispose()
+        access.dispose()
+        channel.close()
+
+
+@pytest.mark.parametrize(
+    ("action", "child_first", "expected"),
+    [
+        ("create", False, (201, 409, 2)),
+        ("downgrade", False, (201, "denied", 2)),
+        ("downgrade", True, (409, "applied", 1)),
+    ],
+)
+def test_capacity_process_race(hosted_app, action, child_first, expected):
+    from multiprocessing import get_context
+
+    env = hosted_app
+    app = env["app"]
+    ctx = get_context("spawn")
+    parent, child = ctx.Pipe()
+    paths = (
+        Path(env["access_engine"].url.database),
+        Path(env["business_engine"].url.database),
+        env["binding"],
+    )
+    with TestClient(app, base_url=ORIGIN, headers=_headers(COOKIE_A, CSRF_A)) as client:
+        original = _single_office("Original")
+        receipt = client.post("/api/properties", json=original)
+        assert receipt.status_code == 201, receipt.text
+        _set_capacity(env, 2)
+        baseline = _inventory_counts(env)
+        process = ctx.Process(target=_capacity_worker, args=(paths, child, action, child_first))
+        process.start()
+        child.close()
+        guard = app.state.workspace_guard
+        try:
+            app.state.workspace_guard = _ContendingGuard(guard, parent, not child_first)
+            response = client.post("/api/properties", json=_single_office("First"))
+            assert parent.poll(30)
+            other = parent.recv()
+            process.join(30)
+            assert process.exitcode == 0
+        finally:
+            app.state.workspace_guard = guard
+            parent.close()
+            if process.is_alive():
+                process.terminate()
+                process.join(5)
+        limit = app.state.entitlement_policy.read().max_units
+        assert (response.status_code, other, limit) == expected
+        assert app.state.active_unit_count() == limit
+        if action == "downgrade" and child_first:
+            detail = response.json()["detail"]
+            assert detail["code"] == "unit_limit_exceeded"
+            assert detail["outcome"] == "rejected"
+            assert detail["policy_revision"] == 3
+            assert (detail["current"], detail["limit"], detail["available"]) == (1, 1, 0)
+            assert _inventory_counts(env) == baseline
+        assert tuple(_inventory_counts(env))[:2] == (limit, limit)
+        before = _inventory_counts(env)
+        assert client.post("/api/properties", json=original).json() == receipt.json()
+        assert _inventory_counts(env) == before
+
+
+@pytest.fixture(scope="module")
+def reviewed_catalog(tmp_path_factory):
+    from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
+        bootstrap_workspace_policies,
+    )
+
+    path = tmp_path_factory.mktemp("catalog") / "admin.sqlite"
+    initialize_store(HostedStore.ADMIN, path, application_directory=APPLICATION)
+    engine = create_sqlite_engine(path)
+    try:
+        with immediate_transaction(engine) as db:
+            db.execute(
+                text("""INSERT INTO control_meta
+            (id,deployment_id,public_base_domain,login_origin,registry_generation,created_at)
+            VALUES (1,:dep,'epmdemo.xyz',:login,1,:now)"""),
+                dict(dep=DEPLOYMENT_ID, login=CENTRAL_ORIGIN, now=NOW),
+            )
+            catalog = bootstrap_workspace_policies(
+                db, created_at=NOW, application_directory=APPLICATION
+            )
+            assert all(
+                policy.is_test_only == 1
+                for policy, _ in catalog.values()
+                if policy.plan_code != "pilot"
+            )
+            return {policy.plan_code: policy for policy, _ in catalog.values()}
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("plan", "units"),
+    [
+        ("starter", 10),
+        ("growth", 25),
+        ("professional", 50),
+        ("business", 100),
+        ("trial", 100),
+        ("pilot", 101),
+    ],
+)
+def test_capacity_real_plan_edges(hosted_app, reviewed_catalog, plan, units):
+    env = hosted_app
+    if plan != "pilot":
+        policy = reviewed_catalog[plan]
+        assert policy.max_units == units
+        with immediate_transaction(env["access_engine"]) as db:
+            db.execute(
+                text("""UPDATE access_meta SET effective_policy_id=:policy_id, policy_version=:version, plan_code=:plan, max_units=:units,
+               subscription_lifecycle=:lifecycle,policy_revision=2"""),
+                dict(
+                    policy_id=policy.policy_id,
+                    version=policy.policy_version,
+                    plan=policy.plan_code,
+                    units=policy.max_units,
+                    lifecycle="trial" if plan == "trial" else "active",
+                ),
+            )
+    app = env["app"]
+    with TestClient(app, base_url=ORIGIN, headers=_headers(COOKIE_A, CSRF_A)) as client:
+        payload = _office() | {"spaces": [{"displayName": f"Suite {i}"} for i in range(units)]}
+        created = client.post("/api/properties", json=payload)
+        assert created.status_code == 201, created.text
+        assert app.state.active_unit_count() == units
+        before = _inventory_counts(env)
+        extra = client.post("/api/properties", json=_single_office("Extra"))
+        if plan == "pilot":
+            assert extra.status_code == 201, extra.text
+            assert app.state.active_unit_count() == units + 1
+        else:
+            assert extra.status_code == 409, extra.text
+            assert extra.json()["detail"]["code"] == "unit_limit_exceeded"
+            assert _inventory_counts(env) == before

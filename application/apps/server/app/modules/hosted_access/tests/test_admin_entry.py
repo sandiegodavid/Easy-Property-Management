@@ -395,7 +395,9 @@ def test_new_registration_and_revision_refresh_without_restart(monkeypatch):
 
     async def exercise():
         async with AsyncExitStack() as stack:
-            await entry._register_listeners(None, config, None, registry, stack)
+            await entry._register_listeners(
+                config, registry, stack, lambda binding: entry.CentralHandoffDispatch(None, binding)
+            )
             assert not registered
             registry.sources.append(peer)
             async with asyncio.timeout(5):

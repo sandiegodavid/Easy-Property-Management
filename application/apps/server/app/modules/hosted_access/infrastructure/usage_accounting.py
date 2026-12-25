@@ -1,4 +1,4 @@
-"""Logical Free storage accounting and durable usage reservations in access.sqlite."""
+"""Logical workspace storage accounting and durable usage reservations in access.sqlite."""
 
 from __future__ import annotations
 
@@ -7,6 +7,12 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.modules.hosted_access.application.source_contracts import subscription_access_allowed
+from app.modules.hosted_access.application.managed_provider import ProviderUnavailable
+from app.modules.portfolio.application.directory_ports import ActiveUnitCounter
+from app.modules.hosted_access.application.ui_contracts import SubscriptionUsage
 
 from app.modules.hosted_access.domain.models import HostedAccessError
 from app.platform.hosted_contracts.operations import SemanticConflict
@@ -38,7 +44,12 @@ class UsageSnapshot:
     business_revision: str
     measurement_version: str
     revision: int
-    quota_mode: str = "unmetered_fair_use"
+    storage_mode: str = "unmetered_fair_use"
+    plan_code: str = "pilot"
+    policy_version: int = 1
+    max_units: int | None = None
+    subscription_lifecycle: str = "active"
+    policy_revision: int = 1
     r2_dedup_bytes: int | None = None
     r2_object_count: int | None = None
 
@@ -143,6 +154,75 @@ def measure_logical_usage(business_engine: Engine) -> LogicalUsageMeasurement:
     )
 
 
+_ACCESS_POLICY_SELECT = text(
+    "SELECT storage_mode, usable_bytes, plan_code, policy_version, "
+    "max_units, subscription_lifecycle, policy_revision, subscription_effective_at, subscription_expires_at "
+    "FROM main.access_meta WHERE id = 1"
+)
+
+
+def _read_access_policy(connection) -> dict | None:
+    row = connection.execute(_ACCESS_POLICY_SELECT).mappings().one_or_none()
+    return dict(row) if row is not None else None
+
+
+@dataclass(frozen=True)
+class _UsageMetrics:
+    committed_db_bytes: int
+    retained_file_bytes: int
+    reserved_bytes: int
+    observed_at: int
+    business_revision: str
+    measurement_version: str
+    revision: int
+    r2_dedup_bytes: int | None = None
+    r2_object_count: int | None = None
+
+
+def _snapshot_from_policy(meta: dict, metrics: _UsageMetrics) -> UsageSnapshot:
+    return UsageSnapshot(
+        usable_bytes=meta["usable_bytes"],
+        storage_mode=meta["storage_mode"],
+        plan_code=meta["plan_code"],
+        policy_version=meta["policy_version"],
+        max_units=meta["max_units"],
+        subscription_lifecycle=meta["subscription_lifecycle"],
+        policy_revision=meta["policy_revision"],
+        committed_db_bytes=metrics.committed_db_bytes,
+        retained_file_bytes=metrics.retained_file_bytes,
+        reserved_bytes=metrics.reserved_bytes,
+        observed_at=metrics.observed_at,
+        business_revision=metrics.business_revision,
+        measurement_version=metrics.measurement_version,
+        revision=metrics.revision,
+        r2_dedup_bytes=metrics.r2_dedup_bytes,
+        r2_object_count=metrics.r2_object_count,
+    )
+
+
+def read_subscription_policy(access_engine: Engine, now: int) -> SubscriptionUsage | None:
+    """Read the applied terms even when the business store cannot be opened."""
+    with access_engine.connect() as connection:
+        policy = _read_access_policy(connection)
+    if policy is None:
+        return None
+    return SubscriptionUsage(
+        access_allowed=subscription_access_allowed(
+            policy["subscription_lifecycle"],
+            policy["subscription_effective_at"],
+            policy["subscription_expires_at"],
+            now,
+        ),
+        plan=policy["plan_code"],
+        lifecycle=policy["subscription_lifecycle"],
+        policy_version=policy["policy_version"],
+        policy_revision=policy["policy_revision"],
+        max_units=policy["max_units"],
+        active_units=None,
+        measured_at=None,
+    )
+
+
 class UsageAccountingStore:
     """Durable logical storage admission and settlement backed by access.sqlite."""
 
@@ -159,15 +239,34 @@ class UsageAccountingStore:
         self.clock = clock
         self.measurement_version = measurement_version
 
+    def read_subscription(self, counter: ActiveUnitCounter) -> SubscriptionUsage | None:
+        now = self.clock()
+        terms = read_subscription_policy(self.access_engine, now)
+        if terms is None:
+            return None
+        try:
+            with self.business_engine.connect() as connection:
+                units = counter(connection)
+                measured_at = now
+        except SQLAlchemyError, OSError, ProviderUnavailable:
+            return terms
+        since = None
+        if terms.max_units is not None and units > terms.max_units:
+            with self.access_engine.connect() as db:
+                since = db.scalar(text("SELECT overage_since FROM usage_state WHERE id=1"))
+        return SubscriptionUsage(
+            overage_since=since,
+            **terms.model_dump(
+                exclude_computed_fields=True,
+                exclude={"active_units", "measured_at", "overage_since"},
+            ),
+            active_units=units,
+            measured_at=measured_at,
+        )
+
     def read_usage(self) -> UsageSnapshot | None:
         with self.access_engine.connect() as connection:
-            meta = (
-                connection.execute(
-                    text("SELECT quota_mode, usable_bytes FROM main.access_meta WHERE id = 1")
-                )
-                .mappings()
-                .one_or_none()
-            )
+            meta = _read_access_policy(connection)
             state = (
                 connection.execute(text("SELECT * FROM main.usage_state WHERE id = 1"))
                 .mappings()
@@ -185,18 +284,19 @@ class UsageAccountingStore:
                 ).scalar_one()
             )
             r2_dedup_bytes, r2_object_count = measure_r2_usage(self.business_engine)
-            return UsageSnapshot(
-                usable_bytes=meta["usable_bytes"],
-                quota_mode=meta["quota_mode"],
-                committed_db_bytes=state["committed_db_bytes"],
-                retained_file_bytes=state["retained_file_bytes"],
-                reserved_bytes=reserved,
-                observed_at=state["observed_at"],
-                business_revision=state["business_revision"],
-                measurement_version=state["measurement_version"],
-                revision=state["revision"],
-                r2_dedup_bytes=r2_dedup_bytes,
-                r2_object_count=r2_object_count,
+            return _snapshot_from_policy(
+                meta,
+                _UsageMetrics(
+                    committed_db_bytes=state["committed_db_bytes"],
+                    retained_file_bytes=state["retained_file_bytes"],
+                    reserved_bytes=reserved,
+                    observed_at=state["observed_at"],
+                    business_revision=state["business_revision"],
+                    measurement_version=state["measurement_version"],
+                    revision=state["revision"],
+                    r2_dedup_bytes=r2_dedup_bytes,
+                    r2_object_count=r2_object_count,
+                ),
             )
 
     def refresh_usage_state(self, *, business_revision: str | None = None) -> UsageSnapshot:
@@ -205,13 +305,7 @@ class UsageAccountingStore:
             measured = measure_logical_usage(self.business_engine)
             rev_label = business_revision or measured.business_revision
             now = self.clock()
-            meta = (
-                connection.execute(
-                    text("SELECT quota_mode, usable_bytes FROM main.access_meta WHERE id = 1")
-                )
-                .mappings()
-                .one_or_none()
-            )
+            meta = _read_access_policy(connection)
             if meta is None:
                 raise HostedAccessError(
                     "hosted_storage_unavailable",
@@ -268,18 +362,19 @@ class UsageAccountingStore:
                     )
                 ).scalar_one()
             )
-            return UsageSnapshot(
-                usable_bytes=meta["usable_bytes"],
-                quota_mode=meta["quota_mode"],
-                committed_db_bytes=measured.committed_db_bytes,
-                retained_file_bytes=measured.retained_file_bytes,
-                reserved_bytes=reserved,
-                observed_at=now,
-                business_revision=rev_label,
-                measurement_version=self.measurement_version,
-                revision=next_rev,
-                r2_dedup_bytes=measured.r2_dedup_bytes,
-                r2_object_count=measured.r2_object_count,
+            return _snapshot_from_policy(
+                meta,
+                _UsageMetrics(
+                    committed_db_bytes=measured.committed_db_bytes,
+                    retained_file_bytes=measured.retained_file_bytes,
+                    reserved_bytes=reserved,
+                    observed_at=now,
+                    business_revision=rev_label,
+                    measurement_version=self.measurement_version,
+                    revision=next_rev,
+                    r2_dedup_bytes=measured.r2_dedup_bytes,
+                    r2_object_count=measured.r2_object_count,
+                ),
             )
 
     def reserve(
@@ -315,7 +410,7 @@ class UsageAccountingStore:
             meta = (
                 connection.execute(
                     text(
-                        "SELECT quota_mode, usable_bytes, access_epoch "
+                        "SELECT storage_mode, usable_bytes, access_epoch "
                         "FROM main.access_meta WHERE id = 1"
                     )
                 )
@@ -353,7 +448,7 @@ class UsageAccountingStore:
                 ).scalar_one()
             )
             if (
-                meta["quota_mode"] != "unmetered_fair_use"
+                meta["storage_mode"] != "unmetered_fair_use"
                 and meta["usable_bytes"] is not None
                 and used + active_reserved + reserved_bytes > meta["usable_bytes"]
             ):
@@ -403,13 +498,13 @@ class UsageAccountingStore:
             measured = measure_logical_usage(self.business_engine)
             rev_label = result_revision or measured.business_revision
             now = self.clock()
-            meta = (
-                connection.execute(
-                    text("SELECT quota_mode, usable_bytes FROM main.access_meta WHERE id = 1")
+            meta = _read_access_policy(connection)
+            if meta is None:
+                raise HostedAccessError(
+                    "hosted_storage_unavailable",
+                    "Workspace storage policy is not initialized.",
+                    503,
                 )
-                .mappings()
-                .one()
-            )
             state_rev = connection.execute(
                 text("SELECT revision FROM main.usage_state WHERE id = 1")
             ).scalar_one()
@@ -452,18 +547,19 @@ class UsageAccountingStore:
                     )
                 ).scalar_one()
             )
-            return UsageSnapshot(
-                usable_bytes=meta["usable_bytes"],
-                quota_mode=meta["quota_mode"],
-                committed_db_bytes=measured.committed_db_bytes,
-                retained_file_bytes=measured.retained_file_bytes,
-                reserved_bytes=reserved,
-                observed_at=now,
-                business_revision=rev_label,
-                measurement_version=self.measurement_version,
-                revision=next_rev,
-                r2_dedup_bytes=measured.r2_dedup_bytes,
-                r2_object_count=measured.r2_object_count,
+            return _snapshot_from_policy(
+                meta,
+                _UsageMetrics(
+                    committed_db_bytes=measured.committed_db_bytes,
+                    retained_file_bytes=measured.retained_file_bytes,
+                    reserved_bytes=reserved,
+                    observed_at=now,
+                    business_revision=rev_label,
+                    measurement_version=self.measurement_version,
+                    revision=next_rev,
+                    r2_dedup_bytes=measured.r2_dedup_bytes,
+                    r2_object_count=measured.r2_object_count,
+                ),
             )
 
     def release(self, reservation_id: str) -> None:
@@ -494,13 +590,13 @@ class UsageAccountingStore:
         with immediate_transaction(self.access_engine) as connection:
             measured = measure_logical_usage(self.business_engine)
             now = self.clock()
-            meta = (
-                connection.execute(
-                    text("SELECT quota_mode, usable_bytes FROM main.access_meta WHERE id = 1")
+            meta = _read_access_policy(connection)
+            if meta is None:
+                raise HostedAccessError(
+                    "hosted_storage_unavailable",
+                    "Workspace storage policy is not initialized.",
+                    503,
                 )
-                .mappings()
-                .one()
-            )
             state_rev = connection.execute(
                 text("SELECT revision FROM main.usage_state WHERE id = 1")
             ).scalar_one()
@@ -543,16 +639,17 @@ class UsageAccountingStore:
                 ).scalar_one()
             )
             return (
-                UsageSnapshot(
-                    usable_bytes=meta["usable_bytes"],
-                    quota_mode=meta["quota_mode"],
-                    committed_db_bytes=measured.committed_db_bytes,
-                    retained_file_bytes=measured.retained_file_bytes,
-                    reserved_bytes=reserved,
-                    observed_at=now,
-                    business_revision=measured.business_revision,
-                    measurement_version=self.measurement_version,
-                    revision=next_rev,
+                _snapshot_from_policy(
+                    meta,
+                    _UsageMetrics(
+                        committed_db_bytes=measured.committed_db_bytes,
+                        retained_file_bytes=measured.retained_file_bytes,
+                        reserved_bytes=reserved,
+                        observed_at=now,
+                        business_revision=measured.business_revision,
+                        measurement_version=self.measurement_version,
+                        revision=next_rev,
+                    ),
                 ),
                 updated.rowcount,
             )

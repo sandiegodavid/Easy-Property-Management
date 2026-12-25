@@ -3712,6 +3712,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/portfolio/unit-breakdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Unit Breakdown */
+        get: operations["getUnitBreakdown"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/portfolio/unit-capacity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview
+         * @description Preview a net unit change. No units are reserved and no command is submitted.
+         */
+        get: operations["previewUnitCapacity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/prepaid-checks": {
         parameters: {
             query?: never;
@@ -7095,6 +7132,95 @@ export interface components {
             resultMinor: number | null;
             /** Stepcode */
             stepCode: string;
+        };
+        /** CapacityErrorResponse */
+        CapacityErrorResponse: {
+            detail: components["schemas"]["CapacityProblem"];
+        };
+        /** CapacityInputErrorResponse */
+        CapacityInputErrorResponse: {
+            detail: components["schemas"]["CapacityInputProblem"];
+        };
+        /** CapacityInputProblem */
+        CapacityInputProblem: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "invalid_unit_delta" | "request_validation";
+            /** Message */
+            message: string;
+        };
+        /** CapacityModuleDegraded */
+        CapacityModuleDegraded: {
+            /** Accessmode */
+            accessMode?: ("blocked" | "read_only") | null;
+            /**
+             * Code
+             * @constant
+             */
+            code: "module_degraded";
+            /** Diagnosticcode */
+            diagnosticCode?: string | null;
+            /** Message */
+            message: string;
+            /**
+             * Module
+             * @constant
+             */
+            module: "portfolio";
+            /** Supportreference */
+            supportReference?: string | null;
+        };
+        /** CapacityProblem */
+        CapacityProblem: {
+            /** Allowed */
+            readonly allowed: boolean;
+            /** Available */
+            available: number | null;
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "unit_limit_exceeded" | "subscription_restricted" | "hosted_entitlement_unavailable";
+            /** Current */
+            current: number;
+            /** Delta */
+            delta: number;
+            /** Excess */
+            excess: number | null;
+            /** Limit */
+            limit: number | null;
+            /** Message */
+            message: string;
+            /**
+             * Outcome
+             * @constant
+             */
+            outcome: "rejected";
+            /** Policy Revision */
+            policy_revision: number | null;
+            /** Reason */
+            reason: ("unit_limit_exceeded" | "subscription_restricted" | "hosted_entitlement_unavailable") | null;
+            /** Required */
+            required: number;
+            /** Resulting */
+            resulting: number;
+        };
+        /** CapacityUnavailableResponse */
+        CapacityUnavailableResponse: {
+            /** Detail */
+            detail: components["schemas"]["EntitlementUnavailable"] | components["schemas"]["CapacityWorkspaceUnavailable"] | components["schemas"]["CapacityModuleDegraded"];
+        };
+        /** CapacityWorkspaceUnavailable */
+        CapacityWorkspaceUnavailable: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "workspace_unavailable";
+            /** Message */
+            message: string;
         };
         /** Capture */
         Capture: {
@@ -11543,6 +11669,44 @@ export interface components {
              */
             status: "synchronized" | "up_to_date" | "needs_tracking_start" | "not_eligible" | "blocked";
         };
+        /** EntitlementUnavailable */
+        EntitlementUnavailable: {
+            /** Allowed */
+            readonly allowed: boolean;
+            /** Available */
+            available: number | null;
+            /**
+             * Code
+             * @constant
+             */
+            code: "hosted_entitlement_unavailable";
+            /** Current */
+            current: number;
+            /** Delta */
+            delta: number;
+            /** Excess */
+            excess: number | null;
+            /** Limit */
+            limit: number | null;
+            /** Message */
+            message: string;
+            /**
+             * Outcome
+             * @constant
+             */
+            outcome: "rejected";
+            /** Policy Revision */
+            policy_revision: number | null;
+            /**
+             * Reason
+             * @constant
+             */
+            reason: "hosted_entitlement_unavailable";
+            /** Required */
+            required: number;
+            /** Resulting */
+            resulting: number;
+        };
         /** EntityTarget */
         EntityTarget: {
             /**
@@ -13487,6 +13651,48 @@ export interface components {
             kind: "portfolio" | "property";
             /** Propertyid */
             propertyId?: string | null;
+        };
+        /** HostedWriteConflict */
+        HostedWriteConflict: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "hosted_draft_lease_conflict";
+            /** Message */
+            message: string;
+        };
+        /** HostedWriteError[HostedWriteConflict] */
+        HostedWriteError_HostedWriteConflict_: {
+            detail: components["schemas"]["HostedWriteConflict"];
+        };
+        /** HostedWriteError[HostedWriteForbidden] */
+        HostedWriteError_HostedWriteForbidden_: {
+            detail: components["schemas"]["HostedWriteForbidden"];
+        };
+        /** HostedWriteError[HostedWriteUnavailable] */
+        HostedWriteError_HostedWriteUnavailable_: {
+            detail: components["schemas"]["HostedWriteUnavailable"];
+        };
+        /** HostedWriteForbidden */
+        HostedWriteForbidden: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "hosted_csrf_rejected" | "hosted_headers_rejected" | "hosted_route_forbidden" | "hosted_capability_forbidden";
+            /** Message */
+            message: string;
+        };
+        /** HostedWriteUnavailable */
+        HostedWriteUnavailable: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "maintenance_in_progress" | "hosted_session_unavailable" | "hosted_draft_store_unavailable" | "hosted_storage_unavailable";
+            /** Message */
+            message: string;
         };
         /** IdentityArchiveRequest */
         IdentityArchiveRequest: {
@@ -24299,6 +24505,65 @@ export interface components {
              * @enum {string}
              */
             status: "unavailable";
+        };
+        /** UnitBreakdown */
+        UnitBreakdown: {
+            /** Active */
+            active: number;
+            /** Excluded */
+            excluded: number;
+            /** Nextoffset */
+            nextOffset: number | null;
+            /** Properties */
+            properties: components["schemas"]["UnitProperty"][];
+            /** Restarted */
+            restarted: boolean;
+            /** Revision */
+            revision: string;
+        };
+        /** UnitDecision */
+        UnitDecision: {
+            /** Allowed */
+            readonly allowed: boolean;
+            /** Available */
+            available: number | null;
+            /** Current */
+            current: number;
+            /** Delta */
+            delta: number;
+            /** Excess */
+            excess: number | null;
+            /** Limit */
+            limit: number | null;
+            /** Policy Revision */
+            policy_revision: number | null;
+            /** Reason */
+            reason: ("unit_limit_exceeded" | "subscription_restricted" | "hosted_entitlement_unavailable") | null;
+            /** Required */
+            required: number;
+            /** Resulting */
+            resulting: number;
+        };
+        /** UnitProperty */
+        UnitProperty: {
+            /** Archived */
+            archived: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Spaces */
+            spaces: components["schemas"]["UnitSpace"][];
+        };
+        /** UnitSpace */
+        UnitSpace: {
+            /** Archived */
+            archived: boolean;
+            /** Name */
+            name: string;
         };
         /** UnlinkConcernConversationRequest */
         UnlinkConcernConversationRequest: {
@@ -39617,6 +39882,105 @@ export interface operations {
             };
         };
     };
+    getUnitBreakdown: {
+        parameters: {
+            query?: {
+                offset?: number;
+                revision?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnitBreakdown"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    previewUnitCapacity: {
+        parameters: {
+            query: {
+                delta: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnitDecision"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityInputErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"];
+                };
+            };
+        };
+    };
     listPrepaidChecks: {
         parameters: {
             query?: {
@@ -40057,13 +40421,13 @@ export interface operations {
                     "application/json": components["schemas"]["PropertyMutationResponse"];
                 };
             };
-            /** @description Local transport rejected. */
+            /** @description Forbidden */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"] | components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -40072,7 +40436,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteConflict_"];
                 };
             };
             /** @description Validation Error */
@@ -40082,6 +40446,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"] | components["schemas"]["HostedWriteError_HostedWriteUnavailable_"];
                 };
             };
         };
@@ -40206,13 +40579,13 @@ export interface operations {
                     "application/json": components["schemas"]["PropertyMutationResponse"];
                 };
             };
-            /** @description Local transport rejected. */
+            /** @description Forbidden */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"] | components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -40221,7 +40594,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteConflict_"];
                 };
             };
             /** @description Validation Error */
@@ -40231,6 +40604,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"] | components["schemas"]["HostedWriteError_HostedWriteUnavailable_"];
                 };
             };
         };
@@ -40312,13 +40694,13 @@ export interface operations {
                     "application/json": components["schemas"]["PropertyMutationResponse"];
                 };
             };
-            /** @description Local transport rejected. */
+            /** @description Forbidden */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"] | components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -40327,7 +40709,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteConflict_"];
                 };
             };
             /** @description Validation Error */
@@ -40337,6 +40719,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"] | components["schemas"]["HostedWriteError_HostedWriteUnavailable_"];
                 };
             };
         };
@@ -40365,13 +40756,13 @@ export interface operations {
                     "application/json": components["schemas"]["SpaceInventoryMutationResponse"];
                 };
             };
-            /** @description Local transport rejected. */
+            /** @description Forbidden */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"] | components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -40380,7 +40771,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteConflict_"];
                 };
             };
             /** @description Validation Error */
@@ -40390,6 +40781,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"] | components["schemas"]["HostedWriteError_HostedWriteUnavailable_"];
                 };
             };
         };
@@ -44604,13 +45004,13 @@ export interface operations {
                     "application/json": components["schemas"]["SpaceInventoryMutationResponse"];
                 };
             };
-            /** @description Local transport rejected. */
+            /** @description Forbidden */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"] | components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -44619,7 +45019,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteConflict_"];
                 };
             };
             /** @description Validation Error */
@@ -44629,6 +45029,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"] | components["schemas"]["HostedWriteError_HostedWriteUnavailable_"];
                 };
             };
         };
@@ -45032,13 +45441,13 @@ export interface operations {
                     "application/json": components["schemas"]["SpaceInventoryMutationResponse"];
                 };
             };
-            /** @description Local transport rejected. */
+            /** @description Forbidden */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TransportErrorResponse"];
+                    "application/json": components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteForbidden_"] | components["schemas"]["TransportErrorResponse"];
                 };
             };
             /** @description Conflict */
@@ -45047,7 +45456,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InventoryConflictResponse"];
+                    "application/json": components["schemas"]["InventoryConflictResponse"] | components["schemas"]["CapacityErrorResponse"] | components["schemas"]["HostedWriteError_HostedWriteConflict_"];
                 };
             };
             /** @description Validation Error */
@@ -45057,6 +45466,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapacityUnavailableResponse"] | components["schemas"]["HostedWriteError_HostedWriteUnavailable_"];
                 };
             };
         };

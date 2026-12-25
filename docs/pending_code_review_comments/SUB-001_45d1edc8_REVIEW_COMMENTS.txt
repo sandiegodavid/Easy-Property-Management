@@ -1,0 +1,13 @@
+SUB-001 Slice 3 | 45d1edc8 | Re-review of ff0ec4d8 | 2026-12-22
+Server paths relative to application/apps/server/app/.
+
+No open findings.
+
+Resolved on 2026-12-22
+
+1. resolved | Lost acknowledgment after source commit now reconciles the original receipt across disable and rebind without another write. See modules/hosted_admin/tests/test_sub_001_slice2.py:984-1070.
+2. resolved | Retained validation requires initialization evidence and the audit rejects missing receipts. Direct bootstrap records matching evidence. See modules/hosted_access/infrastructure/schema_validation.py:89-134, modules/hosted_access/infrastructure/schema_store.py:129-169 and workspace_audit.py:288-293.
+1a. resolved | The worker rejects a fenced, uncommitted operation only after confirming receipt absence and matching prior assignment evidence. Missing or conflicting proof remains unresolved. See modules/hosted_admin/infrastructure/policy_worker.py:63-80, modules/hosted_admin/infrastructure/policy_dispatch.py:750-755 and modules/hosted_admin/tests/test_sub_001_slice2.py:983-1105.
+
+Validation | 2026-12-22 | ff0ec4d8
+57 focused tests passed across subscription, lifecycle fences and provisioning worker suites. An independent temporary-store probe recreated the worker between passes after disable. The stale operation transitioned from unknown to failed without a write. A current correction succeeded exactly once at policy revision 3 and access stayed disabled. No regression found in the reviewed paths. The probe used a simulated relay. No hosted deployment.

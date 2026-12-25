@@ -7,24 +7,24 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from app.modules.host_agent.application.dispatch import HostAgentDenied
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
 from app.modules.hosted_access.application.source_contracts import (
     AdmittedWorkspacePolicy,
     InitializeDisabled,
+    initialization_id,
+    initial_policy,
     SourceCommand,
 )
-from app.modules.hosted_access.infrastructure.source_lifecycle import (
-    UNMETERED_QUOTA_MODE,
-    SourceLifecycle,
-)
+from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
 from app.modules.hosted_admin.infrastructure.provisioning_admission import (
     AdminEffectAdmission,
     ProvisioningIntent,
 )
+from app.modules.hosted_access.infrastructure.entitlement_policy import SeedAuthority
 from app.modules.hosted_admin.infrastructure.synthetic_seed import (
     SeedBundleError,
     seed_synthetic_workspace,
@@ -66,7 +66,6 @@ class ManualProvisionConfig:
     application_directory: Path
     clock: Callable[[], int]
     dataset_path: Path
-    seeder_runner: Callable[[Path, Path, Path], None] | None = None
     host_effect_hook: HostEffectHook | None = None
 
 
@@ -83,7 +82,6 @@ class ManualProvisioner:
         self.application_directory = config.application_directory
         self.clock = config.clock
         self.dataset_path = config.dataset_path
-        self.seeder_runner = config.seeder_runner
         self.host_effect_hook = config.host_effect_hook
 
     def _start_or_return_succeeded(self, operation_id: str) -> ProvisionOutcome | None:
@@ -108,9 +106,10 @@ class ManualProvisioner:
 
         config_path = paths.control_root / "workspace.json"
         ws_service = WorkspaceService(
-            LocalConfig(config_path=config_path, workspace_path=paths.workspace_root)
+            LocalConfig(config_path=config_path, workspace_path=paths.workspace_root),
+            application_directory=self.application_directory,
         )
-        ws_service.initialize(in_place=True)
+        ws_service.initialize(in_place=True, assigned_id=UUID(intent.workspace_id))
 
         access_path = paths.control_root / "access.sqlite"
         init_result = initialize_store(
@@ -131,10 +130,10 @@ class ManualProvisioner:
             if intent.initial_data == "synthetic":
                 seed_synthetic_workspace(
                     paths.workspace_root,
+                    access=SeedAuthority(access_engine, intent.workspace_id),
                     scratch_dir=paths.scratch_root,
                     seed_bundle=intent.seed_bundle,
                     dataset_path=self.dataset_path,
-                    seeder_runner=self.seeder_runner,
                 )
             usage_store = UsageAccountingStore(access_engine, business_engine, clock=self.clock)
             usage_snap = usage_store.refresh_usage_state()
@@ -151,22 +150,30 @@ class ManualProvisioner:
         usage_snap,
     ) -> ProvisionOutcome:
         try:
+            access = create_sqlite_engine(self.paths_for(intent).control_root / "access.sqlite")
+            try:
+                initialization = initialize_disabled(access, intent, self.clock, inspect_only=True)
+            finally:
+                access.dispose()
             self.admission.mark_succeeded(
-                operation_id,
+                initialization=initialization,
+                operation_id=operation_id,
                 observation_ref=observation_ref,
                 observed_usage_bytes=usage_snap.used_bytes,
                 observed_at=usage_snap.observed_at,
             )
-        except HostAgentDenied:
+        except Exception as error:
             refreshed = self.admission.load_provision_intent(operation_id)
             if refreshed.operation_state == "succeeded":
                 return ProvisionOutcome(
                     operation_id=operation_id,
                     operator_id=refreshed.operator_id,
                     state="succeeded",
+                    observation_ref=observation_ref,
+                    observed_usage_bytes=usage_snap.used_bytes,
                 )
-            raise
-        except Exception:
+            if isinstance(error, HostAgentDenied):
+                raise
             self.admission.mark_needs_attention(
                 operation_id,
                 error_code="provision_receipt_uncertain",
@@ -262,11 +269,11 @@ def initial_binding_id(operator_id: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"binding:{operator_id}:1"))
 
 
-def initialize_disabled(access_engine, intent, clock) -> None:
+def initial_binding(intent) -> IdentityBinding:
     binding_id = initial_binding_id(intent.operator_id)
     origin_id = str(uuid5(NAMESPACE_URL, f"origin:{intent.operator_id}:1"))
     scope = WorkspaceScope(operator_id=intent.operator_id, workspace_id=intent.workspace_id)
-    binding = IdentityBinding(
+    return IdentityBinding(
         deployment_id=intent.deployment_id,
         scope=scope,
         binding_id=binding_id,
@@ -279,6 +286,12 @@ def initialize_disabled(access_engine, intent, clock) -> None:
         target_origin=intent.public_origin,
     )
 
+
+def initialize_disabled(access_engine, intent, clock, *, inspect_only=False):
+    binding = initial_binding(intent)
+    binding_id = binding.binding_id
+    scope = binding.scope
+
     @contextmanager
     def mutation():
         with immediate_transaction(access_engine) as conn:
@@ -288,7 +301,7 @@ def initialize_disabled(access_engine, intent, clock) -> None:
         access_engine, mutation=mutation, binding=lambda: binding, clock=clock
     )
     admission_hash = sha256(
-        f"{intent.deployment_id}:{intent.policy_id}:{UNMETERED_QUOTA_MODE}".encode()
+        f"{intent.deployment_id}:{intent.policy_id}:{intent.plan_code}:{intent.policy_version}:{intent.storage_mode}".encode()
     ).hexdigest()
     cmd_intent = CommandIntent[InitializeDisabled](
         deployment_id=intent.deployment_id,
@@ -300,15 +313,21 @@ def initialize_disabled(access_engine, intent, clock) -> None:
             binding_id=binding_id,
             policy=AdmittedWorkspacePolicy(
                 policy_id=intent.policy_id,
-                policy_revision=1,
-                quota_mode=UNMETERED_QUOTA_MODE,
+                plan_code=intent.plan_code,
+                policy_version=intent.policy_version,
+                max_units=intent.max_units,
+                storage_mode=intent.storage_mode,
                 usable_bytes=None,
+                subscription_lifecycle=intent.subscription_lifecycle,
+                subscription_effective_at=intent.subscription_effective_at,
+                subscription_expires_at=intent.subscription_expires_at,
+                policy_revision=1,
                 admission_hash=admission_hash,
             ),
             assignment_id=intent.component_deployment_id,
         ),
     )
-    init_op_id = str(uuid5(NAMESPACE_URL, f"init-binding:{intent.operation_id}"))
+    init_op_id = initialization_id(intent.operation_id)
     command = SourceCommand(
         operation_id=init_op_id,
         idempotency_key=f"provision-init:{intent.operation_id}",
@@ -321,4 +340,21 @@ def initialize_disabled(access_engine, intent, clock) -> None:
         service="admin",
         authenticated_channel_ref="host-agent:provision",
     )
-    lifecycle.execute(actor, command, email_key=intent.email_key)
+    outcome = (
+        lifecycle.original(actor, command.reference())
+        if inspect_only
+        else lifecycle.execute(actor, command, email_key=intent.email_key)
+    )
+    if (
+        not outcome
+        or outcome.operation != command.reference()
+        or outcome.revision != 1
+        or outcome.state != "succeeded"
+        or not outcome.result
+        or outcome.result.effective_enabled
+        or outcome.result.access_epoch != intent.access_epoch
+        or outcome.result.receipt_ref != "source-receipt:" + init_op_id
+        or outcome.result.applied_policy != initial_policy(intent)
+    ):
+        raise HostAgentDenied()
+    return outcome.result

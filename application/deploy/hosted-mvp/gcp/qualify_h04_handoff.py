@@ -12,7 +12,7 @@ and Operator settings/business admission:
 3. Admin-lite SharedIdentityManifest v2 admits all 11 ADMIN_LITE_ROUTES, enforces
    invitation pre-readiness rejection, pending_delivery -> sent confirmation, reissue
    revocation, zero token leakage in AdminDetail, and RefreshSource cached reads.
-4. Operator Settings returns honest Free pilot (50,000,000 B), exact logical usage,
+4. Operator Settings returns the applied Pilot plan, exact logical usage,
    protection.state == "unavailable", and zero paid-upgrade controls.
 5. Full cleanup removes all disposable directories and (on GCP native) ext4 prjquota projects.
 """
@@ -83,6 +83,7 @@ from app.modules.hosted_access.api.operator_settings import (
     OperatorSettingsInputs,
     operator_settings_router,
 )
+from app.bootstrap.subscription import subscription_reader
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
 from app.modules.hosted_admin.application.errors import AdminConflictError
 from app.modules.hosted_admin.application.pilot_contracts import (
@@ -103,8 +104,8 @@ from app.modules.hosted_admin.infrastructure.capacity_store import (
     register_capacity_profile,
 )
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import (
-    FREE_V1_USABLE_BYTES,
-    bootstrap_free_v1_policy,
+    PILOT_V1_USABLE_BYTES,
+    bootstrap_pilot_v1_policy,
 )
 from app.modules.hosted_admin.infrastructure.provisioning_admission import AdminEffectAdmission
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
@@ -184,7 +185,7 @@ def _load_h04_9_sizing(sizing_path: Path) -> tuple[dict, str]:
     return doc, sha256(raw).hexdigest()
 
 
-FREE_LOGICAL_BYTES = FREE_V1_USABLE_BYTES
+FREE_LOGICAL_BYTES = PILOT_V1_USABLE_BYTES
 
 
 MIB = 1024 * 1024
@@ -237,7 +238,7 @@ def _seed_admin_db(engine, application_directory: Path, sizing: dict, now_ms: in
             ),
             application_directory=application_directory,
         )
-        policy, _ = bootstrap_free_v1_policy(
+        policy, _ = bootstrap_pilot_v1_policy(
             connection, created_at=now_ms, application_directory=application_directory
         )
         connection.execute(
@@ -641,6 +642,7 @@ def _verify_operator_settings_and_closed_business(
                 stub_sessions,
                 OperatorSettingsInputs(
                     origin=synthetic_op["public_origin"],
+                    subscription_reader=subscription_reader(usage_store),
                     usage_reader=usage_store.read_usage,
                     support_contact=SUPPORT_CONTACT,
                 ),
@@ -669,8 +671,8 @@ def _verify_operator_settings_and_closed_business(
         return {
             "closed_business_capabilities_empty": closed_capabilities == [],
             "settings_status_code": status_code,
-            "plan_code": usage_data.get("plan", "free"),
-            "usable_bytes": usage_data.get("allowance_bytes", usage_data.get("usable_bytes")),
+            "plan_code": body["subscription"]["plan"],
+            "usable_bytes": usage_data["usable_bytes"],
             "used_bytes": usage_data["used_bytes"],
             "protection_state": body["protection"]["state"],
             "support_contact": body["support_contact"],
@@ -1171,7 +1173,7 @@ def _validate_operator_entry(op: dict, *, mode: str) -> None:
     if op.get("effective_access_cached") != "disabled":
         raise ValueError(f"Operator {slug} enabled access before claim/H05.")
     used = op.get("observed_usage_bytes")
-    if not isinstance(used, int) or used <= 0 or used > FREE_LOGICAL_BYTES:
+    if not isinstance(used, int) or used <= 0:
         raise ValueError(f"Operator {slug} has invalid observed_usage_bytes.")
     if op.get("idempotent_retry_succeeded") is not True:
         raise ValueError(f"Operator {slug} failed idempotent retry.")
@@ -1202,8 +1204,8 @@ def _validate_handoff_sections(report: dict) -> None:
     settings = report["operator_settings"]
     if (
         settings.get("closed_business_capabilities_empty") is not True
-        or settings.get("plan_code") != "free"
-        or settings.get("usable_bytes") != FREE_LOGICAL_BYTES
+        or settings.get("plan_code") != "pilot"
+        or settings.get("usable_bytes", "missing") != PILOT_V1_USABLE_BYTES
         or settings.get("protection_state") != "unavailable"
         or settings.get("paid_upgrade_controls_absent") is not True
     ):

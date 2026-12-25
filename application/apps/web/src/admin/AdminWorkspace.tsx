@@ -1,5 +1,5 @@
 import { ProvisionProgress } from "./ProvisionProgress";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReviewedOperator, pendingAdmission, admissionKey } from "./ReviewedOperator";
 import { AdminRecovery } from "./AdminRecovery";
 import {
@@ -85,6 +85,119 @@ function ProvisioningStatus({
   );
 }
 
+type Snapshot<T> = { key: object; data?: T; error?: string; pending: boolean };
+
+// A snapshot is valid only for its request path and latest refresh.
+function useAdminSnapshot<T>(
+  path: string | null,
+  lifetime: (data: T) => number | null | undefined,
+) {
+  const key = useMemo(() => ({ path }), [path]);
+  const [snapshot, setSnapshot] = useState<Snapshot<T>>();
+  const sequence = useRef<symbol | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const refresh = useCallback(
+    async function read() {
+      if (!path || document.visibilityState !== "visible") return;
+      const request = Symbol();
+      sequence.current = request;
+      window.clearTimeout(timer.current);
+      const started = Date.now();
+      setSnapshot((previous) => ({
+        key,
+        pending: true,
+        data: previous?.key === key ? previous.data : undefined,
+      }));
+      try {
+        const data = await adminFetch<T>(path);
+        if (request !== sequence.current || document.visibilityState !== "visible") return;
+        const ttl = lifetime(data);
+        const remaining = ttl == null ? null : ttl - (Date.now() - started);
+        if (remaining !== null && remaining <= 0) {
+          setSnapshot({ key, pending: true });
+          timer.current = window.setTimeout(() => void read(), 250);
+          return;
+        }
+        setSnapshot({ key, data, pending: false });
+        if (remaining !== null) timer.current = window.setTimeout(() => void read(), remaining);
+      } catch (error) {
+        if (request === sequence.current)
+          setSnapshot((previous) => ({
+            key,
+            data: previous?.key === key ? previous.data : undefined,
+            pending: false,
+            error: error instanceof Error ? error.message : "Snapshot unavailable.",
+          }));
+      }
+    },
+    [key, path, lifetime],
+  );
+  useEffect(() => {
+    if (!path) return;
+    let active = true;
+    function resume() {
+      if (!active) return;
+      if (document.visibilityState === "visible") void refresh();
+      else {
+        sequence.current = null;
+        window.clearTimeout(timer.current);
+      }
+    }
+    void Promise.resolve().then(() => {
+      if (active) void refresh();
+    });
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("pageshow", resume);
+    return () => {
+      active = false;
+      sequence.current = null;
+      window.clearTimeout(timer.current);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("pageshow", resume);
+    };
+  }, [path, refresh]);
+  const current = snapshot?.key === key ? snapshot : undefined;
+  return { data: current?.data, error: current?.error, pending: current?.pending ?? true, refresh };
+}
+
+function listLifetime(data: AdminListResponse) {
+  return data.unit_totals?.expires_in_ms;
+}
+function detailLifetime(data: AdminDetailResponse) {
+  return data.operator.units?.expires_in_ms;
+}
+
+function UnitUsage({
+  operator,
+  unverified = false,
+}: {
+  operator: OperatorSummary;
+  unverified?: boolean;
+}) {
+  const { units, effective_plan_code: plan, effective_max_units: limit } = operator;
+  if (!units || units.state === "unavailable" || units.active_units === null)
+    return (
+      <span>
+        Usage unavailable{plan && (limit === null ? " · Unlimited" : ` · Limit of ${limit}`)}
+      </span>
+    );
+  return (
+    <>
+      {units.review_required && !unverified && units.state === "known" && (
+        <strong>Admin review required · Over limit for 30 days</strong>
+      )}
+      <strong>
+        {units.active_units}
+        {plan && (limit === null ? " · Unlimited" : ` of ${limit}`)}
+      </strong>
+      <div>
+        {unverified || units.state === "stale" ? "Stale · Last known" : "Known"} ·{" "}
+        {formatTimestamp(units.measured_at)}
+      </div>
+    </>
+  );
+}
+
 export function AdminWorkspace({
   session,
   onSessionRefresh,
@@ -100,15 +213,13 @@ export function AdminWorkspace({
   const currentView = useRef(view);
   function setView(next: ViewState) {
     currentView.current = next;
+    setDetailBusy(false);
     changeView(next);
     resetInspection();
   }
   const [bootstrap, setBootstrap] = useState<AdminBootstrapResponse | null>(null);
   const [bootstrapError, setBootstrapError] = useState("");
   const [storageBudget, setStorageBudget] = useState<StorageBudgetResponse | null>(null);
-  const [listData, setListData] = useState<AdminListResponse | null>(null);
-  const [listError, setListError] = useState("");
-  const [loadingList, setLoadingList] = useState(false);
   const [search, setSearch] = useState("");
   const [setupFilter, setSetupFilter] = useState("all");
   const [accessFilter, setAccessFilter] = useState("all");
@@ -127,8 +238,28 @@ export function AdminWorkspace({
   const [submittingAdd, setSubmittingAdd] = useState(false);
   const [addFeedback, setAddFeedback] = useState("");
 
-  const [detail, setDetail] = useState<AdminDetailResponse | null>(null);
-  const [detailError, setDetailError] = useState("");
+  const params = new URLSearchParams({
+    limit: "20",
+    setup_state: setupFilter,
+    access_state: accessFilter,
+  });
+  if (search.trim()) params.set("search", search.trim());
+  if (cursor) params.set("cursor", cursor);
+  const directory = useAdminSnapshot(
+    view.kind === "list" ? `/api/admin/operators?${params}` : null,
+    listLifetime,
+  );
+  const { pending: loadingList, error: listError } = directory;
+  const listData = loadingList || listError ? undefined : directory.data;
+  const record = useAdminSnapshot(
+    view.kind === "detail" ? `/api/admin/operators/${view.operatorId}` : null,
+    detailLifetime,
+  );
+  const detail =
+    view.kind === "detail" && record.data?.operator.operator_id === view.operatorId
+      ? record.data
+      : undefined;
+  const detailError = record.data && !detail ? "Unexpected operator" : record.error;
   const [detailBusy, setDetailBusy] = useState(false);
   const [detailStatus, setDetailStatus] = useState("");
   const [issuedInvite, setIssuedInvite] = useState<IssuedInvitationResponse | null>(null);
@@ -194,64 +325,15 @@ export function AdminWorkspace({
     );
   }, []);
 
-  const loadList = useCallback(
-    async (pageCursor: string | null) => {
-      setLoadingList(true);
-      setListError("");
-      void loadStorageBudget();
-      try {
-        const params = new URLSearchParams({
-          limit: "20",
-          setup_state: setupFilter,
-          access_state: accessFilter,
-        });
-        if (search.trim()) params.set("search", search.trim());
-        if (pageCursor) params.set("cursor", pageCursor);
-        const data = await adminFetch<AdminListResponse>(`/api/admin/operators?${params}`);
-        setListData(data);
-      } catch (error) {
-        setListError(error instanceof Error ? error.message : "Operator directory is unavailable.");
-      } finally {
-        setLoadingList(false);
-      }
-    },
-    [accessFilter, loadStorageBudget, search, setupFilter],
-  );
-
-  const loadDetail = useCallback(
-    async (operatorId: string) => {
-      const owner = currentView.current;
-      if (owner.kind !== "detail" || owner.operatorId !== operatorId) return;
-      setDetailBusy(true);
-      setDetailError("");
-      void loadStorageBudget();
-      try {
-        const data = await adminFetch<AdminDetailResponse>(`/api/admin/operators/${operatorId}`);
-        if (data.operator.operator_id !== operatorId) throw new Error("Unexpected operator");
-        if (owner === currentView.current) setDetail(data);
-      } catch (error) {
-        if (owner === currentView.current)
-          setDetailError(
-            error instanceof Error ? error.message : "Operator details are unavailable.",
-          );
-      } finally {
-        if (owner === currentView.current) setDetailBusy(false);
-      }
-    },
-    [loadStorageBudget],
-  );
+  async function loadDetail(operatorId: string) {
+    if (currentView.current !== view || view.kind !== "detail" || view.operatorId !== operatorId)
+      return;
+    void loadStorageBudget();
+    await record.refresh();
+  }
 
   useEffect(() => {
     let active = true;
-    const seq = ++budgetSeqRef.current;
-    void adminFetch<StorageBudgetResponse>("/api/admin/storage-budget").then(
-      (data) => {
-        if (active && seq === budgetSeqRef.current) setStorageBudget(data);
-      },
-      () => {
-        if (active && seq === budgetSeqRef.current) setStorageBudget(null);
-      },
-    );
     void adminFetch<AdminBootstrapResponse>("/api/admin/bootstrap").then(
       (data) => {
         if (!active) return;
@@ -279,74 +361,9 @@ export function AdminWorkspace({
   }, []);
 
   useEffect(() => {
-    let active = true;
-    if (view.kind === "list") {
-      const seq = ++budgetSeqRef.current;
-      void adminFetch<StorageBudgetResponse>("/api/admin/storage-budget").then(
-        (data) => {
-          if (active && seq === budgetSeqRef.current) setStorageBudget(data);
-        },
-        () => {
-          if (active && seq === budgetSeqRef.current) setStorageBudget(null);
-        },
-      );
-      const params = new URLSearchParams({
-        limit: "20",
-        setup_state: setupFilter,
-        access_state: accessFilter,
-      });
-      if (search.trim()) params.set("search", search.trim());
-      if (cursor) params.set("cursor", cursor);
-      void adminFetch<AdminListResponse>(`/api/admin/operators?${params}`).then(
-        (data) => {
-          if (!active) return;
-          setListData(data);
-          setListError("");
-          setLoadingList(false);
-        },
-        (error: unknown) => {
-          if (!active) return;
-          setListError(
-            error instanceof Error ? error.message : "Operator directory is unavailable.",
-          );
-          setLoadingList(false);
-        },
-      );
-    } else if (view.kind === "detail") {
-      const seq = ++budgetSeqRef.current;
-      void adminFetch<StorageBudgetResponse>("/api/admin/storage-budget").then(
-        (data) => {
-          if (active && seq === budgetSeqRef.current) setStorageBudget(data);
-        },
-        () => {
-          if (active && seq === budgetSeqRef.current) setStorageBudget(null);
-        },
-      );
-      void adminFetch<AdminDetailResponse>(`/api/admin/operators/${view.operatorId}`).then(
-        (data) => {
-          if (!active) return;
-          if (data.operator.operator_id !== view.operatorId) {
-            setDetailBusy(false);
-            setDetailError("Unexpected operator");
-            return;
-          }
-          setDetail(data);
-          setDetailError("");
-          setDetailBusy(false);
-        },
-        (error: unknown) => {
-          if (!active) return;
-          setDetailError(
-            error instanceof Error ? error.message : "Operator details are unavailable.",
-          );
-          setDetailBusy(false);
-        },
-      );
-    }
-    return () => {
-      active = false;
-    };
-  }, [view, cursor, search, setupFilter, accessFilter]);
+    if (view.kind === "list" || view.kind === "detail")
+      void Promise.resolve().then(loadStorageBudget);
+  }, [view, loadStorageBudget]);
 
   useEffect(() => {
     sectionHeading.current?.focus();
@@ -768,7 +785,14 @@ export function AdminWorkspace({
         <h2 tabIndex={-1} ref={sectionHeading}>
           {op ? op.display_name : "Operator details"}
         </h2>
-        {detailError && <p role="alert">{detailError}</p>}
+        {detailError && (
+          <p role="alert">
+            {detailError}{" "}
+            <button type="button" onClick={() => void record.refresh()}>
+              Retry
+            </button>
+          </p>
+        )}
         {detailStatus && <p role="status">{detailStatus}</p>}
         {op && detail && (
           <div className="detail-grid">
@@ -819,6 +843,42 @@ export function AdminWorkspace({
                 ))}
               </ul>
             </article>
+
+            <article className="card">
+              <h3>Active units</h3>
+              <UnitUsage operator={op} unverified={record.pending || Boolean(detailError)} />
+            </article>
+            {detail.subscription && (
+              <article className="card" data-testid="admin-subscription-card">
+                <h3>Subscription &amp; policy</h3>
+                <p>
+                  <strong>Effective policy:</strong>{" "}
+                  {detail.subscription.effective_plan_code
+                    ? `${detail.subscription.effective_plan_code} v${detail.subscription.effective_policy_version} · ${
+                        detail.subscription.effective_max_units === null
+                          ? "Unlimited"
+                          : `${detail.subscription.effective_max_units} units`
+                      } (${detail.subscription.effective_lifecycle}, rev ${detail.subscription.effective_policy_revision})`
+                    : "Not confirmed yet"}
+                </p>
+                <p>
+                  <strong>Delivery status:</strong>{" "}
+                  <span data-testid="admin-subscription-status">
+                    {detail.subscription.dispatch_status}
+                  </span>
+                </p>
+                {detail.subscription.dispatch_status !== "confirmed" && (
+                  <p>
+                    <strong>Target policy:</strong>{" "}
+                    {`${detail.subscription.desired_plan_code} v${detail.subscription.desired_policy_version} · ${
+                      detail.subscription.desired_max_units === null
+                        ? "Unlimited"
+                        : `${detail.subscription.desired_max_units} units`
+                    } (${detail.subscription.desired_lifecycle}, rev ${detail.subscription.desired_assignment_revision})`}
+                  </p>
+                )}
+              </article>
+            )}
 
             <article className="card">
               <h3>Internal storage &amp; protection</h3>
@@ -1266,7 +1326,8 @@ export function AdminWorkspace({
             disabled={loadingList}
             onClick={() => {
               void loadBootstrap();
-              void loadList(cursor);
+              void loadStorageBudget();
+              void directory.refresh();
             }}
           >
             Refresh list
@@ -1413,9 +1474,16 @@ export function AdminWorkspace({
         </div>
       </search>
 
+      {!loadingList && listData?.unit_totals && (
+        <p aria-label="Unit coverage">
+          <strong>Active units · {listData.unit_totals.active_units ?? "Unavailable"}</strong>{" "}
+          across {listData.unit_totals.known} current reports · {listData.unit_totals.stale} stale ·{" "}
+          {listData.unit_totals.unavailable} unavailable
+        </p>
+      )}
       {loadingList ? (
         <p role="status">Loading operators…</p>
-      ) : items.length === 0 ? (
+      ) : listError ? null : items.length === 0 ? (
         <p>No operators match the current filters.</p>
       ) : (
         <div className="table-wrap">
@@ -1425,6 +1493,8 @@ export function AdminWorkspace({
                 <th>Operator</th>
                 <th>Setup</th>
                 <th>Source access</th>
+                <th>Effective plan</th>
+                <th>Active units</th>
                 <th>Internal storage</th>
                 <th>Protection</th>
                 <th>Action</th>
@@ -1455,6 +1525,19 @@ export function AdminWorkspace({
                         ? "Enabled"
                         : "Disabled"
                       : "Unavailable"}
+                  </td>
+                  <td>
+                    {item.effective_plan_code ? (
+                      <>
+                        {item.effective_plan_code}
+                        <div>{item.effective_lifecycle}</div>
+                      </>
+                    ) : (
+                      "Unconfirmed"
+                    )}
+                  </td>
+                  <td>
+                    <UnitUsage operator={item} />
                   </td>
                   <td>
                     {item.usage.data ? (
@@ -1504,9 +1587,6 @@ export function AdminWorkspace({
                       type="button"
                       className="secondary"
                       onClick={() => {
-                        setDetail(null);
-                        setDetailError("");
-                        setDetailBusy(true);
                         setIssuedInvite(null);
                         setInviteDelivered(false);
                         setDetailStatus("");

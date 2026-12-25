@@ -233,7 +233,10 @@ class Admission:
             )
         policy = (
             db.execute(
-                text("SELECT * FROM storage_policies WHERE plan_code='free' AND policy_version=1")
+                text(
+                    "SELECT * FROM workspace_policies "
+                    "WHERE plan_code='pilot' AND policy_version=1 AND is_test_only=0"
+                )
             )
             .mappings()
             .first()

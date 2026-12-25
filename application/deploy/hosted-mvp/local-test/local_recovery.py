@@ -21,6 +21,7 @@ from uuid import uuid4
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import text
 
+from app.modules.portfolio.infrastructure.directory_reader import active_unit_count
 from app.modules.host_agent.infrastructure.backup_proxy import (
     BackupProxyHandler,
     CallerPrincipal,
@@ -271,6 +272,7 @@ def build_local_recovery_service(
     backup_engine = ChunkedAeadBackupEngine(transport, chunk_size=65536)
 
     service = HostedWorkspaceRecoveryService(
+        unit_counter=active_unit_count,
         recovery_engine=rec_engine,
         access_engine=access_engine,
         backup_engine=backup_engine,

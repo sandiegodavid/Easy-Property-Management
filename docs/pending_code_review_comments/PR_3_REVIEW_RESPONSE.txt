@@ -1,0 +1,75 @@
+PR #3 review response
+Paths below are relative to application/.
+
+Re-review 2026-12-24 against 34fe69ae
+
+1. Resolved — Startup lookup failure before the operation ID is known
+apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:613,2938-2966
+apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:446-468
+Startup marks discovery pending before attempting the locked lookup. A successful query clears the marker even when no matching operation exists. After a failed lookup the hosted worker retries without an ID, up to seven times with backoff. The existing active target, source generation, phase and operation checks still apply. A later recount failure uses the known operation's retry budget. Exhaustion logs an error and keeps the durable operation fenced for recovery.
+
+apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:882-960,1046-1105
+A fresh service encounters a one-time database error before learning the operation ID. The worker publishes success before any client replay, with one switch, one binding receipt and a released fence. Separate cases verify empty discovery stops and persistent errors exhaust the bounded budget.
+
+Validation
+21 focused hosted recovery tests passed. Ruff check and format check passed for all three changed Python files. Module complexity reported no findings. No schema or stored-data validation changed, so the workspace audit registry is unaffected. No hosted deployment was performed.
+
+Re-review 2026-12-24 against 72ad60fc
+
+1. Resolved — Internal reconciliation while maintenance blocks user requests
+apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:612,2578,2971,3069
+apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:442-493
+Both hosted modes run a lifespan worker. A failed post-switch attempt, including a failed startup recount, queues the original operation ID. The worker calls the locked resume path after delays of 1, 2, 4, 8, 16, 32 and 60 seconds. Success clears the pending ID. Exhaustion logs an error and leaves the durable operation for startup recovery. Shutdown waits for an active writer. Session and maintenance checks are unchanged.
+apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:958,1040
+Hosted HTTP tests verify denial while fenced, one locator switch, one binding receipt and release without replacing the service. A persistent fault test verifies the retry budget.
+
+1a. Resolved — Acceptance after publication
+apps/web/src/app/hosted-recovery.tsx:883-898
+apps/web/component-tests/hosted-recovery.spec.ts:92-104,128-136
+Switched, unaccepted operation details require succeeded and a published access epoch before offering acceptance. Pending reconciliation prompts another status check.
+
+Re-review validation
+18 hosted restore backend tests and 6 recovery component tests passed. Ruff check and format check passed on all three changed Python files. Module complexity, frontend lint, formatting, type checking and git diff --check passed.
+No schema or workspace data validation changed. The audit registry is unaffected. No hosted deployment was performed.
+
+Original review response
+
+1. Initial fix — Workspace restore
+apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:1957,2026,2285,2390,2560,2606,2934-3101
+apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:759
+A switched restore without a new access epoch remains interrupted and cannot be accepted. The operation stays running until reconciliation completes, or needs_attention on a caught failure. Hosted startup and matching retries resume the active target and generation. Recount precedes binding and fence release. A durable Access receipt covers interruption after binding. Recovery records the epoch, audit entry and success together.
+apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:882
+apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py:1402-1431
+Tests interrupt recount, final publication and R2 inventory processing, then verify recovery of the original operation.
+
+2. Resolved — Storage reservations
+apps/server/app/modules/hosted_access/api/unit_capacity.py:91-130
+apps/server/app/modules/hosted_access/api/managed_business.py:243
+apps/server/app/modules/hosted_access/infrastructure/free_storage_admission.py:40,128
+apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py:847
+A request-scoped precommit signal releases confirmed policy denials. Three repeated denials reserve zero bytes. An ambiguous 503 retains its reservation until reconciliation.
+
+3. Resolved — Capacity shortfall
+apps/web/src/workflows/unit-capacity.tsx:51,71
+apps/server/app/modules/hosted_access/api/unit_capacity.py:110-115
+apps/web/tests/portfolio-status.spec.ts:2339
+The preview and rejection text use resulting excess. Adding one to 28 on a 25-unit plan reports four more units needed.
+
+4. Resolved — Admin refresh
+apps/web/src/admin/AdminWorkspace.tsx:101,113,140-144
+apps/web/component-tests/admin-lite.spec.ts:732
+Hiding the tab cancels expiry and invalidates in-flight reads. Hidden reads and timer scheduling are guarded. The clock test checks expiry while hidden and one read on return.
+
+5. Resolved — Portfolio boundary
+apps/server/app/bootstrap/subscription.py:23
+apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:735
+apps/server/app/modules/hosted_access/infrastructure/restored_units.py:8-56
+apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:141,565,3009
+apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:882-950
+Restore composition supplies Portfolio's ActiveUnitCounter. The regression test checks the actual database paths opened for the switched and prior snapshots.
+
+Validation
+54 focused backend tests passed across restore, R2, startup reconciliation, capacity and storage admission.
+6 Admin snapshot component tests and 2 capacity Playwright tests passed.
+The web package build, lint, formatting, type checking, Ruff checks and format checks on all 15 changed Python files, module complexity and git diff --check passed.
+No Operator business schema or stored-data validation rules changed. Recovery and Access use existing operation and receipt fields, so workspace audit coverage is unchanged. No hosted deployment was performed.

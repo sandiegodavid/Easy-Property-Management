@@ -9,6 +9,7 @@ import stat
 from collections.abc import Callable
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from functools import partial
 from ipaddress import IPv4Address, ip_address, ip_network
 from pathlib import Path
 from time import time_ns
@@ -175,7 +176,11 @@ class CurrentRegistry:
     def by_origin(self, identifier):
         return self._current(self.load().by_origin(identifier))
 
-    def _current(self, binding):
+    def policy_binding(self, identifier):
+        # Private control reads must still work when browser access is disabled.
+        return self._current(self.load().by_operator(identifier), policy_control=True)
+
+    def _current(self, binding, *, policy_control=False):
         with self.engine.connect() as db:
             row = (
                 db.execute(
@@ -192,7 +197,7 @@ class CurrentRegistry:
         if row is None:
             return binding
         if (
-            row.desired_access != "enabled"
+            (not policy_control and row.desired_access != "enabled")
             or row.workspace_id != binding.scope.workspace_id
             or row.access_epoch != binding.access_epoch
             or row.origin != binding.target_origin
@@ -424,7 +429,17 @@ def create_app(config_path):
                 with HostedWriterLock(deployment.writer_lock):
                     async with AsyncExitStack() as stack:
                         await _register_listeners(
-                            authority, configuration, handoffs, registry, stack
+                            configuration,
+                            registry,
+                            stack,
+                            partial(
+                                CentralHandoffDispatch,
+                                handoffs,
+                                session_authority=authority,
+                                request_units=_start_unit_refresh(
+                                    engine, source, clock, stack
+                                ).request,
+                            ),
                         )
                         relay_server, scheduler_task = _start_background(
                             stack,
@@ -438,6 +453,9 @@ def create_app(config_path):
                         )
                         await asyncio.to_thread(claims.reconcile, "hosted")
                         _start_claim_reconciler(claims, stack)
+                        _start_policy_worker(
+                            engine, source, clock, stack, recovery=bundle.recovery_mode
+                        )
                         lifespan_app.state.epm_ready = not bundle.recovery_mode
                         try:
                             yield
@@ -629,7 +647,33 @@ def _recovery_services(bundle, clock, deployment, engine, registry):
     return recovery_ingest, admin_scheduler
 
 
-async def _register_listeners(authority, configuration, handoffs, registry, stack):
+def _start_unit_refresh(engine, source, clock, stack):
+    from app.modules.hosted_admin.infrastructure.unit_refresh import UnitRefreshWorker
+
+    worker = UnitRefreshWorker(engine, source.inspect_source, clock)
+    stop = asyncio.Event()
+
+    async def run():
+        while not stop.is_set():
+            try:
+                await asyncio.to_thread(worker.run_once)
+            except Exception as error:
+                logging.warning("Usage refresh unavailable (%s)", type(error).__name__)
+            try:
+                await asyncio.wait_for(stop.wait(), 3)
+            except TimeoutError:
+                pass
+
+    async def shutdown():
+        stop.set()
+        await task
+
+    task = asyncio.create_task(run())
+    stack.push_async_callback(shutdown)
+    return worker
+
+
+async def _register_listeners(configuration, registry, stack, dispatch):
     listeners = {}
 
     async def refresh():
@@ -644,11 +688,7 @@ async def _register_listeners(authority, configuration, handoffs, registry, stac
                 await pending.enter_async_context(
                     own_identity_listener(
                         listener,
-                        CentralHandoffDispatch(
-                            handoffs,
-                            lambda operator=identifier: registry.by_operator(operator),
-                            session_authority=authority,
-                        ),
+                        dispatch(lambda operator=identifier: registry.by_operator(operator)),
                         peer_uid=configuration.host_relay_uid,
                     )
                 )
@@ -700,6 +740,34 @@ async def _shutdown_services(relay_server, scheduler_task, stop_scheduler):
             pass
     if relay_server is not None:
         await asyncio.to_thread(relay_server.stop)
+
+
+def _start_policy_worker(engine, source, clock, stack, *, recovery):
+    if recovery:
+        return
+    from app.modules.hosted_admin.infrastructure.policy_worker import PolicyWorker
+
+    worker = PolicyWorker(engine, source, clock)
+    stop = asyncio.Event()
+
+    async def run():
+        cursor = ""
+        while not stop.is_set():
+            try:
+                cursor = await asyncio.to_thread(worker.run_once, cursor)
+            except Exception as error:
+                logging.warning("Policy worker unavailable (%s)", type(error).__name__)
+            try:
+                await asyncio.wait_for(stop.wait(), 3)
+            except TimeoutError:
+                pass
+
+    async def shutdown():
+        stop.set()
+        await task
+
+    task = asyncio.create_task(run())
+    stack.push_async_callback(shutdown)
 
 
 def _start_claim_reconciler(claims, stack, *, interval_seconds: float = 3.0):

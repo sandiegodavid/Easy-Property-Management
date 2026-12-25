@@ -1,3 +1,4 @@
+import type { components as Hosted } from "@epm/contracts/hosted-usage";
 export interface AdminSession {
   expiresAt: number;
   recentAuthRequired?: boolean;
@@ -36,6 +37,16 @@ export interface OperationOutcome {
 }
 
 export interface OperatorSummary {
+  effective_plan_code: string | null;
+  effective_lifecycle: string | null;
+  effective_max_units: number | null;
+  units: {
+    review_required?: boolean;
+    expires_in_ms: number | null;
+    state: "known" | "stale" | "unavailable";
+    active_units: number | null;
+    measured_at: number | null;
+  };
   invitation_delivery?: string | null;
   provision_operation_id?: string | null;
   operator_id: string;
@@ -45,15 +56,7 @@ export interface OperatorSummary {
   setup_state: string;
   desired_enabled: boolean;
   access: Section<{ effective_enabled: boolean }>;
-  usage: Section<{
-    plan: "free";
-    quota_mode?: "unmetered_fair_use" | "unit_limited";
-    usable_bytes?: number | null;
-    used_bytes: number;
-    sqlite_bytes?: number | null;
-    r2_dedup_bytes?: number | null;
-    r2_object_count?: number | null;
-  }>;
+  usage: Section<Hosted["schemas"]["StorageUsage"]>;
   protection: Section<{
     status: "protected" | "degraded";
     state?: string;
@@ -124,6 +127,13 @@ export interface IntegrityRemediationResponse {
 }
 
 export interface AdminListResponse {
+  unit_totals: {
+    expires_in_ms: number | null;
+    active_units: number | null;
+    known: number;
+    stale: number;
+    unavailable: number;
+  } | null;
   directory: Section<{
     items: OperatorSummary[];
     matching_total: number | null;
@@ -139,6 +149,24 @@ export interface ReadinessGate {
   evidence_ref?: string | null;
 }
 
+export interface WorkspaceSubscriptionDetail {
+  desired_policy_id: string;
+  desired_plan_code: string;
+  desired_policy_version: number;
+  desired_max_units: number | null;
+  desired_lifecycle: string;
+  desired_assignment_revision: number;
+  dispatch_status: "pending" | "confirmed" | "rejected" | "checking";
+  effective_policy_id: string | null;
+  effective_plan_code: string | null;
+  effective_policy_version: number | null;
+  effective_max_units: number | null;
+  effective_lifecycle: string | null;
+  effective_policy_revision: number | null;
+  effective_receipt_ref: string | null;
+  effective_confirmed_at: number | null;
+}
+
 export interface AdminDetailResponse {
   operator: OperatorSummary;
   operatorRevision?: number;
@@ -146,6 +174,7 @@ export interface AdminDetailResponse {
     state: "pending" | "ready" | "failed" | "unavailable";
     checks: ReadinessGate[];
   }>;
+  subscription?: WorkspaceSubscriptionDetail | null;
   refresh_operation?: OperationOutcome | null;
   actions: ActionState[];
 }
@@ -187,7 +216,7 @@ export interface AdminBootstrapResponse {
     policy_id: string;
     plan_code: string;
     policy_version: number;
-    quota_mode?: "unmetered_fair_use" | "unit_limited";
+    quota_mode?: "unmetered_fair_use";
     usable_bytes: number | null;
   } | null;
   qualifiedOperatorReleases: {

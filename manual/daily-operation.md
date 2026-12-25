@@ -36,6 +36,16 @@ Home and Settings remain available. Hidden destinations are under **More**. Open
 
 **Tasks** is available directly from the **Tasks** button in the **Home** header (`/tasks`) as well as contextual **Add task** links on Property Maintenance, Lease details, and Owner Overview. Conversations and Retained sources are available through contextual links or `/conversations`. For direct access, replace `/home` in your local URL with `/tasks`, `/conversations`, `/maintenance?tab=concerns`, `/tenants` or `/settings/recovery` as appropriate.
 
+## Check workspace capacity
+
+In **Settings**, select **View unit breakdown** to see all properties, regardless of directory filters. Expand a property to see which rentals count. A home or whole office counts once. Each active suite counts separately. Vacancy and ownership make no difference. Archived rentals and rentals at archived properties are excluded.
+
+Hosted Settings shows available units or how far the workspace is over its limit. If the count is unavailable, select **Refresh workspace status**. Expand **Fair use and upload limits** for individual file limits. Check backup protection separately. With the Local edition, units are unlimited and you manage storage and backups yourself.
+
+If a property or rental would exceed capacity, choose **Save draft and manage units**. After freeing space, select **Return to saved draft** or open **Unfinished forms**. Review the refreshed count and submit when ready. You can still edit or discard the draft.
+
+Restoring a backup can put you over the limit. You can keep working with existing rentals. Home reminds you after seven days and Admin review is due after 30 days. Dismissing a reminder leaves the details in Settings.
+
 ## Expand an item
 
 Click anywhere on its non-editable summary bar, including the text or chevron. Click again to collapse. With keyboard focus on the bar, Enter or Space toggles it. Inputs and action buttons are inside the expansion. Collapse does not save, discard, complete or change the record. More than one item can remain open.

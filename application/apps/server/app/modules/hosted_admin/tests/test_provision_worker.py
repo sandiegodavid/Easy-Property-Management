@@ -427,7 +427,14 @@ def test_ready_rollback_and_resume(env, monkeypatch):
         )
         assert info.expires_at - info.created_at == 7 * 24 * 60 * 60 * 1000
     assert status(worker, job.effect.operation_id)["stage"] == "Ready for claim"
-    item = env["service"].detail_operator(actor(), job.effect.operator_id).operator
+    detail = env["service"].detail_operator(actor(), job.effect.operator_id)
+    assert detail.subscription.dispatch_status == "confirmed"
+    assert (
+        detail.subscription.effective_plan_code == "pilot"
+        and detail.subscription.effective_policy_revision == 1
+    )
+    assert detail.subscription.effective_receipt_ref.startswith("source-receipt:")
+    item = detail.operator
     assert item.setup_state == "ready_for_claim"
 
 
@@ -462,3 +469,29 @@ def test_failed_protection_cannot_issue_manually(env):
             expires_at=NOW * 1000 + 30000,
         )
     blocked(worker)
+
+
+def test_policy_correction_waits_for_automatic_ready(env, tmp_path):
+    from app.modules.host_agent.application.assignment_contracts import Assignment
+    from app.modules.host_agent.infrastructure.manual_provision import initialize_disabled
+    from app.modules.hosted_admin.tests.provision_policy import (
+        refused_correction,
+        verify_ready_delivery,
+    )
+    from app.platform.hosted_schema import initialize_store
+    from app.platform.schema_resources import HostedStore
+    from app.platform.sqlite_engine import create_sqlite_engine
+    from app.modules.hosted_admin.tests.test_admin_control import APPLICATION
+
+    worker, job, result = protection_job(env)
+    assignment = Assignment.from_registry(job.row, worker.host.deployment.domain)
+    path = tmp_path.resolve() / "access.sqlite"
+    initialize_store(HostedStore.HOSTED_ACCESS, path, application_directory=APPLICATION)
+    engine = create_sqlite_engine(path)
+    try:
+        initialize_disabled(engine, assignment, worker.clock)
+    finally:
+        engine.dispose()
+    correction = refused_correction(env, assignment)
+    assert worker.publish(job, result)
+    verify_ready_delivery(env, assignment, correction, path)

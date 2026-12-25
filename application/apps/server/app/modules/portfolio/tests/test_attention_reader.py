@@ -354,3 +354,78 @@ def test_inventory_reads_see_uncommitted_caller_changes_and_leave_rollback_to_ca
         assert reader.inventory_spaces(connection, None, NOW, "unknown").matching_total == 1
         assert len(reader.calendars(connection, (UUID(identity(1)),), NOW, 30)) == 1
         connection.exec_driver_sql("PRAGMA query_only=OFF")
+
+
+def test_subscription_count_matches_unfiltered_summary_and_uses_one_join(database):
+    from app.modules.portfolio.infrastructure.directory_reader import (
+        active_unit_count,
+        unit_breakdown,
+        portfolio_status_counts,
+    )
+
+    engine, _ = database
+    with engine.begin() as db:
+        empty = unit_breakdown(db, 0)
+        assert empty["properties"] == [] and empty["active"] == empty["excluded"] == 0
+        assert active_unit_count(db) == 0
+        db.execute(
+            PropertyModel.__table__.insert(),
+            [
+                property_row(1) | dict(property_type="condo", inventory_layout="single_space"),
+                property_row(2) | dict(inventory_layout="whole_office"),
+                property_row(3),
+                property_row(4, status="archived"),
+                *[property_row(i) for i in range(5, 105)],
+            ],
+        )
+        db.execute(
+            SpaceModel.__table__.insert(),
+            [
+                space_row(1, 1) | dict(space_kind="whole_home"),
+                space_row(2, 2) | dict(space_kind="whole_office"),
+                *[space_row(i, 3) for i in range(3, 6)],
+                space_row(6, 3, "archived"),
+                space_row(7, 4),
+                *[space_row(1000 + i, i) for i in range(5, 105)],
+            ],
+        )
+        db.execute(SpaceOccupancyPeriodModel.__table__.insert(), period_row(1, 1, "vacant"))
+        assert portfolio_status_counts(db, NOW, identity(3))["active_space_count"] == 3
+        reads, hook = count_reads(engine)
+        try:
+            page = unit_breakdown(db, 0)
+        finally:
+            event.remove(engine, "before_cursor_execute", hook)
+        assert len(reads) == 4
+        assert (page["active"], page["excluded"], page["nextOffset"]) == (105, 2, 25)
+        pages = [page] + [unit_breakdown(db, n, page["revision"]) for n in (25, 50, 75, 100)]
+        properties = {item["id"]: item for part in pages for item in part["properties"]}
+        assert len(properties) == 104 and pages[-1]["nextOffset"] is None
+        assert properties[identity(4)]["archived"]
+        assert sum(not s["archived"] for s in properties[identity(3)]["spaces"]) == 3
+        expected = portfolio_status_counts(db, NOW)["active_space_count"]
+        statements, listener = count_reads(engine)
+        try:
+            assert active_unit_count(db) == expected == 105
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+        assert len(statements) == 1
+        plan = db.exec_driver_sql("EXPLAIN QUERY PLAN " + statements[0], ("active", "active")).all()
+        details = " ".join(row[3] for row in plan)
+        assert "SEARCH" in details and "TEMP B-TREE" not in details
+        db.execute(
+            update(PropertyModel).where(PropertyModel.id == identity(3)).values(status="archived")
+        )
+        assert active_unit_count(db) == 102
+        first = unit_breakdown(db, 0)
+        moved = pages[-1]["properties"][-1]["id"]
+        db.execute(
+            update(PropertyModel).where(PropertyModel.id == moved).values(display_name="! First")
+        )
+        renamed = unit_breakdown(db, 25, first["revision"])
+        assert renamed["restarted"] and renamed["properties"][0]["id"] == moved
+        db.execute(
+            PropertyModel.__table__.insert(), property_row(200) | dict(display_name="! Added")
+        )
+        added = unit_breakdown(db, 25, renamed["revision"])
+        assert added["restarted"] and added["properties"][0]["id"] == identity(200)

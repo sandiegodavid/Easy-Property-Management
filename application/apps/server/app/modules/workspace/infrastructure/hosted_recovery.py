@@ -24,6 +24,7 @@ from app.modules.hosted_access.application.source_contracts import (
     Drain,
     MaintenanceFence,
     SourceCommand,
+    SourceResult,
     VerifyRestoreBinding,
 )
 from app.modules.hosted_admin.infrastructure.recovery_status_ingest import (
@@ -42,6 +43,7 @@ from app.modules.hosted_recovery.domain.models import (
     validate_kms_key_ref,
     validate_relative_file_path,
 )
+from app.modules.portfolio.application.directory_ports import ActiveUnitCounter
 from app.modules.files.infrastructure.cse_crypto import CseContext
 from app.modules.files.infrastructure.evidence_keys import EvidenceKeyStore
 from app.modules.files.infrastructure.r2_content_store import BlobProxyClientPort
@@ -137,6 +139,7 @@ class RecoveryAudit(TypedDict):
 
 
 class _RequiredWorkspaceRecoveryConfiguration(TypedDict):
+    unit_counter: ActiveUnitCounter
     recovery_engine: Engine
     access_engine: Engine
     backup_engine: ChunkedAeadBackupEngine
@@ -559,6 +562,7 @@ class HostedWorkspaceRecoveryService:
         **options: Unpack[WorkspaceRecoveryConfiguration],
     ):
         validate_keywords(WorkspaceRecoveryConfiguration, options)
+        self.unit_counter = options["unit_counter"]
         self.recovery_engine = options["recovery_engine"]
         self.access_engine = options["access_engine"]
         self.backup_engine = options["backup_engine"]
@@ -605,6 +609,8 @@ class HostedWorkspaceRecoveryService:
         )
         self.last_restore_evidence_report: RestoreEvidenceReport | None = None
         self._op_lock = threading.Lock()
+        self.pending_switch_retry: str | None = None
+        self.pending_switch_discovery = False
         self._last_wrapped_dek_b64: str | None = None
         self._last_wrapped_key_ref: str | None = None
         self._previews: dict[str, RestorePreview] = {}
@@ -1950,6 +1956,7 @@ class HostedWorkspaceRecoveryService:
                     text(
                         "SELECT operation_id FROM restore_operations "
                         "WHERE phase IN ('prepared', 'fenced', 'restored', 'validated', 'needs_attention') "
+                        "OR (phase='switched' AND new_access_epoch IS NULL) "
                         "ORDER BY started_at DESC LIMIT 1"
                     )
                 )
@@ -1960,7 +1967,7 @@ class HostedWorkspaceRecoveryService:
                 conn.execute(
                     text(
                         "SELECT operation_id FROM restore_operations "
-                        "WHERE phase = 'switched' ORDER BY started_at DESC LIMIT 1"
+                        "WHERE phase = 'switched' AND new_access_epoch IS NOT NULL ORDER BY started_at DESC LIMIT 1"
                     )
                 )
                 .scalars()
@@ -2018,6 +2025,7 @@ class HostedWorkspaceRecoveryService:
                     text(
                         "SELECT operation_id FROM restore_operations "
                         "WHERE phase IN ('prepared', 'fenced', 'restored', 'validated', 'needs_attention') "
+                        "OR (phase='switched' AND new_access_epoch IS NULL) "
                         "ORDER BY started_at DESC LIMIT 1"
                     )
                 )
@@ -2028,7 +2036,7 @@ class HostedWorkspaceRecoveryService:
                 conn.execute(
                     text(
                         "SELECT operation_id FROM restore_operations "
-                        "WHERE phase = 'switched' ORDER BY started_at DESC LIMIT 1"
+                        "WHERE phase = 'switched' AND new_access_epoch IS NOT NULL ORDER BY started_at DESC LIMIT 1"
                     )
                 )
                 .scalars()
@@ -2227,6 +2235,18 @@ class HostedWorkspaceRecoveryService:
 
     def _run_source_fence(self, *, kind: Literal["maintenance_fence", "drain"], op_id: str) -> None:
         if self.source_lifecycle is None:
+            if kind == "maintenance_fence":
+                with immediate_transaction(self.access_engine) as db:
+                    if (
+                        db.execute(
+                            text(
+                                "UPDATE access_meta SET maintenance_operation_id=:op WHERE id=1 AND maintenance_operation_id IS NULL"
+                            ),
+                            {"op": op_id},
+                        ).rowcount
+                        != 1
+                    ):
+                        raise RestoreDeniedError("Another operation holds the maintenance fence.")
             return
         with self.access_engine.connect() as conn:
             meta = (
@@ -2268,22 +2288,44 @@ class HostedWorkspaceRecoveryService:
         if self.source_lifecycle is None:
             with immediate_transaction(self.access_engine) as conn:
                 now = self.clock()
-                conn.execute(
-                    text(
-                        "UPDATE access_meta SET access_epoch = access_epoch + 1, "
-                        "restore_generation = restore_generation + 1, "
-                        "maintenance_operation_id = NULL, revision = revision + 1 WHERE id = 1"
-                    )
-                )
+                meta = conn.execute(
+                    text("""
+                    UPDATE access_meta SET access_epoch = access_epoch + 1,
+                    restore_generation = restore_generation + 1,
+                    maintenance_operation_id = NULL, revision = revision + 1
+                    WHERE id = 1 AND maintenance_operation_id = :op
+                    RETURNING access_epoch, revision, effective_access
+                """),
+                    {"op": op_id},
+                ).one()
                 conn.execute(
                     text("UPDATE access_sessions SET revoked_at = :now WHERE revoked_at IS NULL"),
                     {"now": now},
                 )
-                return int(
-                    conn.execute(
-                        text("SELECT access_epoch FROM access_meta WHERE id = 1")
-                    ).scalar_one()
+                receipt = SourceResult(
+                    access_epoch=meta.access_epoch,
+                    effective_enabled=meta.effective_access == "enabled",
+                    receipt_ref=f"source-receipt:{op_id}",
                 )
+                conn.execute(
+                    text("""
+                    INSERT INTO access_receipts (operation_id,idempotency_key,request_hash,kind,
+                    access_epoch,source_revision,result_json,recorded_at)
+                    VALUES (:op,:key,:digest,'restore_binding',:epoch,:revision,:result,:now)
+                """),
+                    dict(
+                        op=op_id,
+                        key=f"restore-verify-binding-{op_id}",
+                        digest=semantic_hash(
+                            VerifyRestoreBinding(point_id=point_id, restore_operation_id=op_id)
+                        ),
+                        epoch=meta.access_epoch,
+                        revision=meta.revision,
+                        result=receipt.model_dump_json(),
+                        now=now,
+                    ),
+                )
+                return meta.access_epoch
         with self.access_engine.connect() as conn:
             meta = (
                 conn.execute(text("SELECT revision, access_epoch FROM access_meta WHERE id = 1"))
@@ -2346,6 +2388,10 @@ class HostedWorkspaceRecoveryService:
             or payload.preview_id != preview_id
         ):
             raise SemanticConflict()
+        if row["state"] in ("running", "needs_attention"):
+            resumed = self.resume_switched_restore(row["operation_id"])
+            if resumed is not None:
+                return resumed
         return self._outcome_from_row(row)
 
     def confirm_restore(
@@ -2515,29 +2561,25 @@ class HostedWorkspaceRecoveryService:
 
                 self._mark_validated(op_id)
 
-            # Phase: switched -> commit active_business_ref in recovery.sqlite FIRST while
-            # maintenance_operation_id still fences traffic (#12), THEN run verify_restore_binding.
-            switched_at, result = self._switch_workspace(new_gen, op_id, point_id, target_ref)
+            switched_at = self._switch_workspace(new_gen, op_id, target_ref)
             switched = True
-            self._r2_finalize_restore_inventory(op_id, prior_ref, True, switched_at)
-
-            self._verify_switched_binding(
+            return self._finish_switch(
                 _SwitchedWorkspace(
                     op_id=op_id,
                     point_id=point_id,
                     prior_ref=prior_ref,
                     switched_at=switched_at,
                     target_ref=target_ref,
-                ),
+                )
             )
-
-            return self._restore_success(command, result, switched_at)
         except Exception as error:
             if not prepared:
                 raise
+            if switched:
+                self.pending_switch_retry = op_id
             self._handle_failed_restore_inventory(op_id, switched)
             _clean_up_failed_restore(self, switched, target_dir, op_id)
-            return self._fail_workspace_restore(command, error, op_id, point_id)
+            return self._fail_workspace_restore(error, op_id, point_id)
         finally:
             self._op_lock.release()
 
@@ -2565,7 +2607,7 @@ class HostedWorkspaceRecoveryService:
                 detail = self.restore_operation_detail(operation_id)
                 assert detail is not None
                 return detail
-            if row["phase"] != "switched":
+            if row["phase"] != "switched" or row["new_access_epoch"] is None:
                 raise RestoreDeniedError("Only a switched restore can be accepted.")
             conn.execute(
                 text(
@@ -2893,13 +2935,52 @@ class HostedWorkspaceRecoveryService:
                 {"vref": f"integrity:{op_id}", "now": validated_at, "op_id": op_id},
             )
 
-    def _switch_workspace(self, new_gen, op_id, point_id, target_ref):
+    def resume_switched_restore(self, operation_id: str | None = None):
+        """Resume only the authorized, active incarnation, never repeat its switch."""
+        # A startup read can fail before we know which operation owns the fence.
+        if operation_id is None:
+            self.pending_switch_discovery = True
+        if not self._op_lock.acquire(blocking=False):
+            raise BackupConflictError()
+        try:
+            with self.recovery_engine.connect() as conn:
+                row = (
+                    conn.execute(
+                        text("""
+                    SELECT r.* FROM restore_operations r
+                    JOIN recovery_operations o USING(operation_id)
+                    JOIN recovery_meta m ON m.id=1 AND m.active_business_ref=r.target_business_ref
+                    AND m.source_generation=r.new_source_generation
+                    WHERE r.phase='switched' AND r.new_access_epoch IS NULL
+                    AND o.state IN ('running','needs_attention')
+                    AND (:op IS NULL OR r.operation_id=:op)
+                """),
+                        {"op": operation_id},
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+            if operation_id is None:
+                self.pending_switch_discovery = False
+            if row is None:
+                return None
+            context = _SwitchedWorkspace(
+                op_id=row["operation_id"],
+                point_id=row["point_id"],
+                prior_ref=row["prior_business_ref"],
+                target_ref=row["target_business_ref"],
+                switched_at=row["updated_at"],
+            )
+            try:
+                return self._finish_switch(context)
+            except Exception as error:
+                self.pending_switch_retry = context.op_id
+                return self._fail_workspace_restore(error, context.op_id, context.point_id)
+        finally:
+            self._op_lock.release()
+
+    def _switch_workspace(self, new_gen, op_id, target_ref):
         switched_at = self.clock()
-        result = WorkspaceRecoveryResult(
-            point_id=point_id,
-            phase="restored",
-            receipt_ref=f"op:{op_id}",
-        )
         with immediate_transaction(self.recovery_engine) as conn:
             conn.execute(
                 text(
@@ -2916,26 +2997,54 @@ class HostedWorkspaceRecoveryService:
                 ),
                 {"now": switched_at, "op_id": op_id},
             )
-            conn.execute(
-                text(
-                    "UPDATE recovery_operations SET state = 'succeeded', "
-                    "result_json = :res, error_code = NULL, updated_at = :now, "
-                    "revision = revision + 1 WHERE operation_id = :op_id"
-                ),
-                {"res": result.model_dump_json(), "now": switched_at, "op_id": op_id},
+        return switched_at
+
+    def _reconcile_binding(self, context: _SwitchedWorkspace):
+        # Access commits its receipt and fence release together. A process may
+        # exit before Recovery publishes the corresponding success.
+        with self.access_engine.connect() as conn:
+            epoch = conn.scalar(
+                text("""
+                SELECT access_epoch FROM access_receipts
+                WHERE kind='restore_binding' AND idempotency_key=:key
+            """),
+                {"key": f"restore-verify-binding-{context.op_id}"},
             )
-        return switched_at, result
+        if epoch is not None:
+            return epoch
+        self._r2_finalize_restore_inventory(
+            context.op_id, context.prior_ref, True, context.switched_at
+        )
+        from app.modules.hosted_access.infrastructure.restored_units import (
+            RestoreSnapshots,
+            measure_restored_units,
+        )
 
-    def _verify_switched_binding(self, context: _SwitchedWorkspace):
+        measure_restored_units(
+            self.access_engine,
+            RestoreSnapshots(
+                target=_business_db_path(self.workspace_root / context.target_ref),
+                prior=_business_db_path(self.workspace_root / context.prior_ref),
+            ),
+            context.op_id,
+            self.clock(),
+            counter=self.unit_counter,
+        )
+        return self._run_verify_restore_binding(point_id=context.point_id, op_id=context.op_id)
 
-        new_epoch = self._run_verify_restore_binding(point_id=context.point_id, op_id=context.op_id)
+    def _finish_switch(self, context: _SwitchedWorkspace):
+        new_epoch = self._reconcile_binding(context)
+        result = WorkspaceRecoveryResult(
+            point_id=context.point_id, phase="restored", receipt_ref=f"op:{context.op_id}"
+        )
+        now = self.clock()
         with immediate_transaction(self.recovery_engine) as conn:
             conn.execute(
                 text(
                     "UPDATE restore_operations SET new_access_epoch = :new_epoch, "
                     "updated_at = :now WHERE operation_id = :op_id"
                 ),
-                {"new_epoch": new_epoch, "now": self.clock(), "op_id": context.op_id},
+                {"new_epoch": new_epoch, "now": now, "op_id": context.op_id},
             )
             self._record_audit(
                 conn,
@@ -2951,17 +3060,23 @@ class HostedWorkspaceRecoveryService:
                 },
             )
 
-    def _restore_success(self, command, result, switched_at):
+            row = (
+                conn.execute(
+                    text("""
+                UPDATE recovery_operations SET state='succeeded', result_json=:result,
+                error_code=NULL, updated_at=:now, revision=revision+1
+                WHERE operation_id=:op AND state IN ('running','needs_attention') RETURNING *
+            """),
+                    dict(result=result.model_dump_json(), now=now, op=context.op_id),
+                )
+                .mappings()
+                .one()
+            )
+        self.pending_switch_retry = None
         self._publish_summary_best_effort()
-        return OperationOutcome[WorkspaceRecoveryResult](
-            operation=command.reference(),
-            state=OperationState.SUCCEEDED,
-            revision=2,
-            observed_at=switched_at,
-            result=result,
-        )
+        return self._outcome_from_row(row)
 
-    def _fail_workspace_restore(self, command, error, op_id, point_id):
+    def _fail_workspace_restore(self, error, op_id, point_id):
         err_code = error.code if isinstance(error, HostedRecoveryError) else "restore_failed"
         failed_at = self.clock()
         with immediate_transaction(self.recovery_engine) as conn:
@@ -2972,13 +3087,19 @@ class HostedWorkspaceRecoveryService:
                 ),
                 {"now": failed_at, "op_id": op_id},
             )
-            conn.execute(
-                text(
-                    "UPDATE recovery_operations SET state = 'failed', "
-                    "error_code = :err, updated_at = :now, revision = revision + 1 "
-                    "WHERE operation_id = :op_id AND state NOT IN ('succeeded', 'failed')"
-                ),
-                {"err": err_code, "now": failed_at, "op_id": op_id},
+            row = (
+                conn.execute(
+                    text("""
+                UPDATE recovery_operations SET state=CASE WHEN EXISTS (
+                    SELECT 1 FROM restore_operations WHERE operation_id=:op_id AND phase='switched'
+                ) THEN 'needs_attention' ELSE 'failed' END,
+                error_code=:err, updated_at=:now, revision=revision+1
+                WHERE operation_id=:op_id AND state NOT IN ('succeeded','failed') RETURNING *
+            """),
+                    dict(err=err_code, now=failed_at, op_id=op_id),
+                )
+                .mappings()
+                .one()
             )
             self._record_audit(
                 conn,
@@ -2988,14 +3109,7 @@ class HostedWorkspaceRecoveryService:
                 now=failed_at,
                 facts={"point_id": point_id, "error_code": err_code},
             )
-        return OperationOutcome[WorkspaceRecoveryResult](
-            operation=command.reference(),
-            state=OperationState.FAILED,
-            revision=2,
-            observed_at=failed_at,
-            result=None,
-            error_code=err_code,
-        )
+        return self._outcome_from_row(row)
 
 
 def prepare_restored_layout(target_dir, workspace_id, clock):
