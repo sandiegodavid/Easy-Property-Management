@@ -1,20 +1,21 @@
-Code Review & Re-Review — Commit 8accc1d6 -> a4f9a9ee (epm-ctl PR 4: declarative host reconciler and workstation CLI)
+Code Review & Re-Review — Commit 8accc1d6 -> a4f9a9ee -> 0db553f5 (epm-ctl PR 4: declarative host reconciler and workstation CLI)
 Branch: ai_reset_random_add
 Reviewed against:
   - docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md (§3.5, §4 PR 4, §5 Validation Test Matrix)
   - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID, fail-closed security/isolation/backup/smoke invariants, zero lint suppressions, check_module_complexity.py)
   - Live host scripts & SQLite schemas: launch_operator.py, operator_backup_runner.py, candidate_onboarding.py, run_identity.py, service_runtime.py, health_probes.py, hosted_writer_lock.py, shared_identity_entry.py, build_hosted_release.py, admin_0001_initial.py, admin_recovery_0001_initial.py, pilot0_release_cleanup.py
 Initial review date: 2026-12-25 (commit 8accc1d6)
-Re-review Round 1 date: 2026-12-25 (commit a4f9a9ee)
+Re-review Round 1 date: 2026-12-25 (commit a4f9a9ee — 12 resolved, 2 still open, 1 regressed)
+Re-review Round 2 date: 2026-12-25 (commit 0db553f5 — 15 of 15 resolved)
 
-Re-review Round 1 summary:
-  - 12 of 15 findings: resolved (moved to end with review date 2026-12-25)
-  - 2 findings: still open (Findings 2, 8)
-  - 1 finding: regressed (Finding 9)
-  - Static & focused test checks on a4f9a9ee:
+Re-review Round 2 summary:
+  - 15 of 15 findings: resolved (all moved to end with review date 2026-12-25)
+  - 0 still open findings
+  - 0 regressed findings
+  - Static & focused test checks on 0db553f5:
     * Focused pytest (test_reconciler.py, test_release_manifest.py, test_host_bundle.py,
       test_release_staging.py, test_pilot0_release_cleanup_wizard.py): 52 passed
-    * ruff check & ruff format --check (all 7 changed/added Python files): PASSED
+    * ruff check & ruff format --check (all PR 4 Python files): PASSED
     * scripts/check_module_complexity.py: PASSED ({} / 0 findings)
     * Zero `# noqa` / `# type: ignore` suppressions across PR 4 files: VERIFIED
 
@@ -22,33 +23,7 @@ Re-review Round 1 summary:
 OPEN / REGRESSED FINDINGS
 ================================================================================
 
-1. [P0] [regressed — 2026-12-25] (Original Finding 9) `register_qualified_release()` acquires blocking `fcntl.flock(LOCK_EX)` on `writer.lock`, deadlocking 30s against the running Admin container's process-lifetime `HostedWriterLock`
-   - Files & lines:
-     * application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:320-325 (`_register_qualified_release_sqlite`), 727-768 (`_register_qualified_release_as_central_uid`)
-     * application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:678, 818
-   - Cross-checked against:
-     * application/apps/server/app/platform/hosted_writer_lock.py:20-49 (`HostedWriterLock`)
-     * application/apps/server/app/modules/hosted_access/infrastructure/shared_identity_entry.py:429
-     * application/deploy/hosted-mvp/gcp/candidate_onboarding.py:249
-   - Status note: Local image tagging (`tag_docker_image`) and dropping to UID `65532:65532` via `setpriv` are properly implemented. However, adding blocking `fcntl.flock(lock_fd, fcntl.LOCK_EX)` on `admin_db.parent / "writer.lock"` introduced a live-host deadlock: `shared_identity_entry.py:429` holds `HostedWriterLock(deployment.writer_lock)` (`flock(LOCK_EX)`) for the entire lifetime of the running Admin container, while `reconciler.py:678,818` calls `register_qualified_release()` while `epm-h03-identity.service` is still running (and operator-only rollouts never stop Admin at all). The subprocess blocks until `timeout=30` raises `subprocess.TimeoutExpired` (uncaught in `reconciler.py:296`, crashing `epm-ctl-host` with a traceback).
-   - Remediation: Remove `fcntl.flock` on `writer.lock` from `_register_qualified_release_sqlite()`. Keep the `setpriv --reuid=65532 --regid=65532 --clear-groups` UID drop (which prevents root-owned WAL/SHM files) and perform the insert inside an explicit SQLite `BEGIN IMMEDIATE` transaction (`isolation_level=None`, `timeout=10.0`, matching `candidate_onboarding.py`'s WAL-safe concurrent write pattern). Add a focused test confirming `register_qualified_release()` succeeds while `HostedWriterLock` is held on `writer.lock`.
-
-2. [P0] [still open — 2026-12-25] (Original Finding 2) `_restart_control_plane()` inspects the restarted Admin container once immediately after `systemctl restart`, racing `Type=simple` `epm-h03-identity.service` startup
-   - Files & lines:
-     * application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:604-618 (`_restart_control_plane`)
-     * application/apps/server/app/modules/host_agent/infrastructure/host_services.py:634 (`Type=simple`)
-   - Cross-checked against:
-     * application/deploy/hosted-mvp/gcp/run_identity.py:880-945
-     * application/scripts/epm-pilot0-rollout.sh:908-910
-   - Status note: `check_container_health_ready()` now correctly probes container-loopback `http://127.0.0.1:8081/health/ready` via `docker exec`. However, `epm-h03-identity.service` is `Type=simple`, so `systemctl restart epm-h03-identity.service` returns immediately — 10–20 seconds BEFORE `run_identity.py` finishes stopping the old container, running `image_inventory()`, minting the bearer token, starting the new Admin container, and writing `/run/epm-h0312-identity/host/registration.json`. Calling `_find_admin_container_ref(_classify_containers(self._ops.list_containers(), release))` once immediately after `systemctl_restart()` will either fail immediately with `"Admin container not running after identity restart"` or probe the dying old container.
-   - Remediation: Poll `self._ops.list_containers()` with a bounded timeout (e.g., 60s, configurable/injectable for unit tests) until a running Admin container matching `release.admin_image.digest` (`in_sync=True`) is observed, and only then probe `check_container_health_ready(admin_ref, require_zero_degraded=False)`. Add a focused test simulating delayed Admin container startup after `systemctl_restart("epm-h03-identity.service")`.
-
-3. [P1] [still open — 2026-12-25] (Original Finding 8) `redeploy-zero-op` on the same release tag leaves `epm-h07-*` daemons stopped after `zero_op_reset_and_seed()`
-   - Files & lines:
-     * application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:668-690 (`zero_op_reset_and_seed`)
-     * application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:441-445, 502-527 (`_services_needing_restart`)
-   - Status note: Atomic `/etc/epm/onboarding.json` syncing and invoking `/opt/epm/host-agent-onboarding/bin/python` with `PYTHONPATH=releases/current` after stopping `epm-h07-*` are properly implemented. However, when `mode == "redeploy-zero-op"` runs on the already-active release tag (e.g., zero-op host reset on the same release), `symlink_change`, `onboarding_update`, and `unit_diffs` are all `False`, so `_services_needing_restart()` returns `()`. As a result, `zero_op_reset_and_seed()` stops all `epm-h07-*` units and `_restart_control_plane()` never starts them back up (nor restarts `epm-h03-identity.service` to load the refreshed `qualification.json`).
-   - Remediation: When `request.mode == "redeploy-zero-op"`, include all enabled `epm-h07-{role}.service` units and `epm-h03-identity.service` in `_services_needing_restart()` so control-plane and onboarding daemons are always restarted cleanly after `zero_op_reset_and_seed()`. Assert those restarts in the zero-op test.
+None. Zero actionable findings remain.
 
 ================================================================================
 RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
@@ -57,35 +32,44 @@ RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
 1. [P0] [resolved — 2026-12-25] (Original Finding 1) Operator container creation parity & host isolation
    - Resolved in a4f9a9ee: `reconciler_ops.py:486-525, 848-916` aligns `_build_operator_create_cmd()` with `launch_operator.py:build_docker_create_args` (`--network epm-op-<slug>`, NO `/run/epm-backup-proxy` mount, rw `/run/epm-central-identity`, `--tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m`, `-ec`), fails closed on missing `export_spool` and `systemctl_stop()` errors, removes stale operator sockets, ensures `/run/epm-notices`, and cleans up the container if `--register-service` fails.
 
-2. [P0] [resolved — 2026-12-25] (Original Finding 3) `verify_service_runtime()` safe `verify-shared` check
+2. [P0] [resolved — 2026-12-25] (Original Finding 2) Container-loopback `/health/ready` probes & bounded post-restart Admin startup polling
+   - Resolved across a4f9a9ee & 0db553f5: `reconciler_ops.py:48-54, 444-475, 816-834` probes container-loopback `http://127.0.0.1:8081/health/ready` via `docker exec` (asserting `status == "ready"` and `degradedModules == []` for Operators); `reconciler.py:278-289, 765-792` adds configurable `admin_ready_timeout_seconds` / `admin_poll_interval_seconds` and `_wait_for_in_sync_admin_container()` polling until a running Admin container matching `release.admin_image.digest` (`in_sync=True`) appears after `Type=simple` `epm-h03-identity.service` restart before probing readiness. Verified by delayed-startup polling test in `test_reconciler.py:499-534`.
+
+3. [P0] [resolved — 2026-12-25] (Original Finding 3) `verify_service_runtime()` safe `verify-shared` check
    - Resolved in a4f9a9ee: `reconciler_ops.py:558-582` verifies `epm-h03-identity.service` is active and invokes `service_runtime verify-shared --config /run/epm-h0312-identity/host/services.json` instead of deny-only `verify --config /etc/epm/host-services.json`, eliminating the destructive `self.contain()` trigger during read-only `verify`.
 
-3. [P0] [resolved — 2026-12-25] (Original Finding 4) Unnamed live Admin container recognition & O(1) batched `docker inspect`
+4. [P0] [resolved — 2026-12-25] (Original Finding 4) Unnamed live Admin container recognition & O(1) batched `docker inspect`
    - Resolved in a4f9a9ee: `reconciler_ops.py:299-310, 418-438, 791-813` and `reconciler.py:143-178` read `/run/epm-h0312-identity/host/registration.json` (`shared.container_id`) and run a single `docker ps -aq --no-trunc` + one batched `docker inspect`, classifying unnamed Admin containers cleanly via `role_hint="admin"` and `container_id`.
 
-4. [P0] [resolved — 2026-12-25] (Original Finding 5) `ar-generic://` host bundle ref parsing & SHA-256 cache verification
+5. [P0] [resolved — 2026-12-25] (Original Finding 5) `ar-generic://` host bundle ref parsing & SHA-256 cache verification
    - Resolved in a4f9a9ee: `reconciler_ops.py:610-666, 920-939` parses PR 2's `ar-generic://<loc>/<proj>/<repo>/<pkg>/<ver>/<file>` format (plus legacy refs and explicit `--bundle-archive` error for `local://`), verifies SHA-256 on cache hits (re-downloading corrupt caches), verifies downloaded SHA-256, sets `0o644`, and atomically replaces with directory fsync.
 
-5. [P0] [resolved — 2026-12-25] (Original Finding 6) Admin pre-restart backup gate parity with `verify_admin_recovery()`
+6. [P0] [resolved — 2026-12-25] (Original Finding 6) Admin pre-restart backup gate parity with `verify_admin_recovery()`
    - Resolved in a4f9a9ee: `reconciler_ops.py:216-297` joins `control_backup_state` (`id=1`) with `control_recovery_points` (`p.point_id = b.last_point_id`), enforcing `p.state = 'verified'`, `b.protection_state IN ('healthy','unchanged')`, `b.dirty_since IS NULL`, `b.last_error_code IS NULL`, `b.consecutive_failures = 0`, `p.retain_until > current_ms`, and `0 <= current_ms - verified_at <= max_age_seconds * 1000`. Verified against real `admin_recovery_0001_initial` schema.
 
-6. [P0] [resolved — 2026-12-25] (Original Finding 7) Two-phase `apply` cohort progression & post-apply `verify`
+7. [P0] [resolved — 2026-12-25] (Original Finding 7) Two-phase `apply` cohort progression & post-apply `verify`
    - Resolved in a4f9a9ee: `reconciler.py:446-464, 709-733` and `epm_ctl_cli.py:310-390` track `canary_present` so canary-already-in-sync retries still gate cohort rollout behind `SMOKE-01..05`, absent-canary hosts roll `phase="cohort"` + `verify`, and solo-canary hosts run post-apply `verify` after passing smoke.
 
-7. [P1] [resolved — 2026-12-25] (Original Finding 10) Rollback preflight, split-brain recovery & drop-in symlink check
-   - Resolved in a4f9a9ee: `reconciler.py:131, 777-848` enforces `assert_not_symlinked(dropin_dir)`, verifies staged release integrity and ensures/tags target images in `_preflight_rollback()` before any mutation, swaps symlink first with rollback-on-error if pointer write fails, and records `pointer:<tag>` only when changed.
+8. [P1] [resolved — 2026-12-25] (Original Finding 8) Atomic `/etc/epm/onboarding.json` sync, zero-op bootstrap venv/`PYTHONPATH`, and same-tag daemon restarts
+   - Resolved across a4f9a9ee & 0db553f5: `reconciler.py:203-242` atomically updates `release_id`, `release_digest`, and canonical `application_dir` in `/etc/epm/onboarding.json`; `reconciler_ops.py:668-690` stops `epm-h07-*` and invokes `/opt/epm/host-agent-onboarding/bin/python` with `PYTHONPATH=releases/current`; `reconciler.py:528-535` sets `force_restart_all = (request.mode == "redeploy-zero-op")` so all enabled `epm-h07-*` units and `epm-h03-identity.service` always restart after `zero_op_reset_and_seed()`, even on the same release tag. Verified in `test_reconciler.py:491-497`.
 
-8. [P1] [resolved — 2026-12-25] (Original Finding 11) Complete audit trail for failures, refusals, and `smoke_verdict` / `"halted_smoke"`
-   - Resolved in a4f9a9ee: `reconciler.py:295-335, 868-878` and `epm_ctl_cli.py:251-277` append audit records on refused/failed `apply` and `rollback` attempts and record canary `smoke_verdict` (`passed`/`failed`) and `outcome="halted_smoke"` via `record-audit`.
+9. [P0] [resolved — 2026-12-25] (Original Finding 9) Local docker tagging, UID `65532` drop, and non-deadlocking SQLite `BEGIN IMMEDIATE` catalog writes
+   - Resolved across a4f9a9ee & 0db553f5: `reconciler.py:553-570` tags `<image_prefix>-{admin,operator}:<release_tag>` locally after pull/verify; `reconciler_ops.py:324-373, 727-768` drops to UID/GID `65532:65532` via `setpriv` when running as root and executes the insert inside an explicit SQLite `BEGIN IMMEDIATE` transaction (`isolation_level=None`, `timeout=10.0`, rollback-on-error) without blocking on Admin's process-lifetime `HostedWriterLock`; `reconciler.py:331-337` catches `subprocess.SubprocessError` cleanly. Verified in `test_reconciler.py:739-750` while holding an exclusive `flock` on `writer.lock`.
 
-9. [P1] [resolved — 2026-12-25] (Original Finding 12) Upfront `--smoke-storage-state` validation & absolute resolution
-   - Resolved in a4f9a9ee: `epm_ctl_cli.py:53-66, 280-310` validates `--smoke-storage-state` (non-symlinked, absolute, readable, non-empty) and refuses missing state via read-only `plan` before sending any mutating `apply` RPC.
+10. [P1] [resolved — 2026-12-25] (Original Finding 10) Rollback preflight, split-brain recovery & drop-in symlink check
+    - Resolved in a4f9a9ee: `reconciler.py:131, 777-848` enforces `assert_not_symlinked(dropin_dir)`, verifies staged release integrity and ensures/tags target images in `_preflight_rollback()` before any mutation, swaps symlink first with rollback-on-error if pointer write fails, and records `pointer:<tag>` only when changed.
 
-10. [P2] [resolved — 2026-12-25] (Original Finding 13) `sudo env PYTHONPATH` & resilient CLI/RPC error handling
+11. [P1] [resolved — 2026-12-25] (Original Finding 11) Complete audit trail for failures, refusals, and `smoke_verdict` / `"halted_smoke"`
+    - Resolved in a4f9a9ee: `reconciler.py:295-335, 868-878` and `epm_ctl_cli.py:251-277` append audit records on refused/failed `apply` and `rollback` attempts and record canary `smoke_verdict` (`passed`/`failed`) and `outcome="halted_smoke"` via `record-audit`.
+
+12. [P1] [resolved — 2026-12-25] (Original Finding 12) Upfront `--smoke-storage-state` validation & absolute resolution
+    - Resolved in a4f9a9ee: `epm_ctl_cli.py:53-66, 280-310` validates `--smoke-storage-state` (non-symlinked, absolute, readable, non-empty) and refuses missing state via read-only `plan` before sending any mutating `apply` RPC.
+
+13. [P2] [resolved — 2026-12-25] (Original Finding 13) `sudo env PYTHONPATH` & resilient CLI/RPC error handling
     - Resolved in a4f9a9ee: `epm_ctl_cli.py:36-40, 88-144, 444-482` uses `sudo env PYTHONPATH=/opt/epm/releases/current ...`, handles subprocess & JSON validation failures cleanly in `send_host_request()`, and catches manifest/transport exceptions in `run_cli()`.
 
-11. [P2] [resolved — 2026-12-25] (Original Finding 14) Zero `# noqa: E402` lint suppressions
+14. [P2] [resolved — 2026-12-25] (Original Finding 14) Zero `# noqa: E402` lint suppressions
     - Resolved in a4f9a9ee: CLI moved to `app.modules.host_agent.infrastructure.epm_ctl_cli` with thin `importlib` wrapper in `application/scripts/epm_ctl.py`; all 3 `# noqa: E402` suppressions removed (0 lint/type suppressions verified).
 
-12. [P2] [resolved — 2026-12-25] (Original Finding 15) Expanded focused unit tests for `SystemHostOperations` & real SQLite schemas
-    - Resolved in a4f9a9ee: `test_reconciler.py` now tests `_build_operator_create_cmd` parity/isolation, real `admin_recovery_0001_initial` and `admin_0001_initial` schemas via `initialize_store()`, `_parse_generic_artifact_ref()` + corrupt cache self-heal, unnamed live Admin container classification, `verify_service_runtime()` `verify-shared`, canary-already-in-sync retry, rollback preflight split-brain protection, `redeploy-zero-op`, symlink rejections, failure/smoke-halt audit logging, and `cleanup` paths.
+15. [P2] [resolved — 2026-12-25] (Original Finding 15) Expanded focused unit tests for `SystemHostOperations` & real SQLite schemas
+    - Resolved across a4f9a9ee & 0db553f5: `test_reconciler.py` covers `_build_operator_create_cmd` parity/isolation, real `admin_recovery_0001_initial` and `admin_0001_initial` schemas via `initialize_store()` (including concurrent `writer.lock` hold), `_parse_generic_artifact_ref()` + corrupt cache self-heal, unnamed live Admin container classification, delayed `Type=simple` Admin startup polling, `verify_service_runtime()` `verify-shared`, canary-already-in-sync retry, rollback preflight split-brain protection, same-tag `redeploy-zero-op` service restarts, symlink rejections, failure/smoke-halt audit logging, and `cleanup` paths.
