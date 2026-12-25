@@ -26,6 +26,10 @@ from typing import Iterable
 
 OPT_ROOT = Path("/opt/epm")
 ADMIN_RUN_IDENTITY = Path("/opt/epm/h0312/run_identity.py")
+CURRENT_RELEASE_FILE = Path("/etc/epm/current-release.json")
+PREVIOUS_RELEASE_FILE = Path("/etc/epm/previous-release.json")
+IDENTITY_UNIT_FILE = Path("/etc/systemd/system/epm-h03-identity.service")
+IDENTITY_UNIT_DROPIN_DIR = Path("/etc/systemd/system/epm-h03-identity.service.d")
 ADMIN_SQLITE = Path("/srv/epm/data/host/h0312-identity/admin.sqlite")
 
 CORE_OPT_PROTECTED = frozenset(
@@ -33,10 +37,14 @@ CORE_OPT_PROTECTED = frozenset(
         "agent-bundle",
         "demo",
         "h0312",
+        "h07-onboarding",
         "host-agent",
+        "host-agent-onboarding",
         "pilot0",
         "python",
+        "releases",
         "tools",
+        "venvs",
     }
 )
 
@@ -51,6 +59,7 @@ OPT_REFERENCE_ROOTS = (
 
 OPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 MANIFEST_RE = re.compile(r'^MANIFEST\s*=\s*"([0-9a-f]{64})"$', re.MULTILINE)
+ENV_ADMIN_SHA_RE = re.compile(r"EPM_ADMIN_IMAGE_SHA=(?:sha256:)?([0-9a-f]{64})\b")
 CONTAINER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 MIN_SHORT_ID_LEN = 12
@@ -132,6 +141,7 @@ class ClassifiedOptDir:
 @dataclass(frozen=True)
 class ImageProtectionContext:
     admin_manifest_digest: str | None = None
+    release_pointer_digests: tuple[str, ...] = ()
     catalog_latest_digests: tuple[str, ...] = ()
     catalog_referenced_digests: tuple[str, ...] = ()
     keep_refs: tuple[str, ...] = ()
@@ -157,6 +167,7 @@ class _NormalizedProtection:
     running_by_image: dict[str, list[str]]
     stopped_by_image: dict[str, list[str]]
     manifest: str | None
+    release_pointers: set[str]
     latest_catalog: set[str]
     referenced_catalog: set[str]
     keep_list: list[str]
@@ -169,7 +180,11 @@ def _image_protection_reasons(img: ImageRecord, prot: _NormalizedProtection) -> 
         f"running container: {n}" for n in sorted(prot.running_by_image.get(norm_id, ()))
     )
     if prot.manifest and norm_id == prot.manifest:
-        reasons.append("active Admin MANIFEST (/opt/epm/h0312/run_identity.py)")
+        reasons.append("active Admin MANIFEST (/etc/epm/current-release.json or run_identity.py)")
+    if norm_id in prot.release_pointers:
+        reasons.append(
+            "active/previous release pointer (/etc/epm/{current,previous}-release.json or systemd)"
+        )
     if norm_id in prot.latest_catalog:
         reasons.append("latest qualified_releases catalog entry")
     if norm_id in prot.referenced_catalog:
@@ -206,6 +221,7 @@ def classify_images(
         manifest=(
             normalize_digest(ctx.admin_manifest_digest) if ctx.admin_manifest_digest else None
         ),
+        release_pointers={normalize_digest(d) for d in ctx.release_pointer_digests if d},
         latest_catalog={normalize_digest(d) for d in ctx.catalog_latest_digests if d},
         referenced_catalog={normalize_digest(d) for d in ctx.catalog_referenced_digests if d},
         keep_list=[k.strip() for k in ctx.keep_refs if k.strip()],
@@ -310,6 +326,59 @@ def classify_opt_dirs(
         )
         for entry in entries
     ]
+
+
+def _digests_in_release_json(path: Path) -> set[str]:
+    if not path.is_file() or path.is_symlink():
+        return set()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Unreadable release pointer {path}: {exc}") from exc
+    digests: set[str] = set()
+    for key in ("admin_image", "operator_image"):
+        entry = data.get(key)
+        if isinstance(entry, dict) and isinstance(entry.get("digest"), str):
+            norm = normalize_digest(entry["digest"])
+            if re.fullmatch(r"sha256:[0-9a-f]{64}", norm):
+                digests.add(norm)
+    return digests
+
+
+def read_systemd_admin_digests(
+    unit_file: Path = IDENTITY_UNIT_FILE,
+    dropin_dir: Path = IDENTITY_UNIT_DROPIN_DIR,
+) -> set[str]:
+    candidates: list[Path] = [unit_file]
+    if dropin_dir.is_dir():
+        candidates.extend(sorted(dropin_dir.glob("*.conf")))
+    found: set[str] = set()
+    for path in candidates:
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for match in ENV_ADMIN_SHA_RE.finditer(text):
+            found.add(f"sha256:{match.group(1)}")
+    return found
+
+
+def read_release_pointer_digests(
+    *,
+    current_path: Path = CURRENT_RELEASE_FILE,
+    previous_path: Path = PREVIOUS_RELEASE_FILE,
+    unit_file: Path = IDENTITY_UNIT_FILE,
+    dropin_dir: Path = IDENTITY_UNIT_DROPIN_DIR,
+    legacy_run_identity: Path = ADMIN_RUN_IDENTITY,
+) -> set[str]:
+    """Union all active/previous Admin & Operator digests from release pointers and systemd."""
+    digests: set[str] = set()
+    digests.update(_digests_in_release_json(current_path))
+    digests.update(_digests_in_release_json(previous_path))
+    digests.update(read_systemd_admin_digests(unit_file, dropin_dir))
+    legacy = read_admin_manifest(legacy_run_identity)
+    if legacy:
+        digests.add(legacy)
+    return digests
 
 
 def read_admin_manifest(path: Path = ADMIN_RUN_IDENTITY) -> str | None:
@@ -467,12 +536,14 @@ def host_state(keep_refs: Iterable[str]) -> dict[str, object]:
     containers = query_docker_containers()
     images = query_docker_images()
     manifest = read_admin_manifest()
+    pointer_digests = read_release_pointer_digests()
     latest_catalog, ref_catalog = read_catalog_digests()
     classified_images = classify_images(
         images,
         containers,
         ImageProtectionContext(
             admin_manifest_digest=manifest,
+            release_pointer_digests=tuple(sorted(pointer_digests)),
             catalog_latest_digests=tuple(latest_catalog),
             catalog_referenced_digests=tuple(ref_catalog),
             keep_refs=tuple(keep_refs),

@@ -31,27 +31,37 @@ done
 [[ "$(uname -s)" == "Darwin" ]] || { echo "Run from macOS." >&2; exit 2; }
 [[ -t 0 && -t 1 ]] || { echo "Run interactively in a terminal." >&2; exit 2; }
 
-# --- Target constants (mirror epm-hosted-add-operator.sh) -------------------
-PROJECT="project-47b72bb7-ba90-42c9-910"
-ZONE="us-west1-b"
+# --- Target constants (loaded from application/deploy/hosts/<target>.json) --
+REPO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+HOST_SPEC="$REPO/application/deploy/hosts/${TARGET}.json"
+[[ -f "$HOST_SPEC" ]] || { echo "ERROR: Missing host spec: $HOST_SPEC" >&2; exit 2; }
+eval "$(python3 - "$HOST_SPEC" <<'PYEOF'
+import json, shlex, sys
+from pathlib import Path
+spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+pairs = {
+    "PROJECT": spec["gcp"]["project"],
+    "ZONE": spec["gcp"]["zone"],
+    "VM": spec["gcp"]["vm"],
+    "INSTANCE_ID": spec["gcp"]["instance_id"],
+    "DISK_UUID": spec["host"]["data_disk_uuid"],
+    "DOMAIN": spec["host"]["domain"],
+    "IMAGE_PREFIX": spec["host"]["image_prefix"],
+    "R2_BUCKET": spec["storage"]["r2_recovery_bucket"],
+    "SPEC_R2_ENDPOINT": spec["storage"]["r2_endpoint"],
+    "ONBOARDING_CONFIG": spec["host"]["onboarding_config"],
+    "ADMIN_DB": spec["host"]["admin_db"],
+}
+for k, v in pairs.items():
+    print(f"{k}={shlex.quote(str(v))}")
+PYEOF
+)"
 if [[ "$TARGET" == "candidate" ]]; then
-  VM="epm-h07-candidate"; INSTANCE_ID="5946111602763725039"
-  DISK_UUID="acf1e7e8-3cde-4855-aab2-acd5a2ef684e"
-  DOMAIN="epmdemo.xyz"; IMAGE_PREFIX="epm-h07"
-  R2_BUCKET="epm-h07-candidate-recovery"
-  ONBOARDING_CONFIG="/etc/epm/onboarding.json"
   DEFAULT_TAG="h07-$(date -u +%Y%m%d)-r1"
 else
-  VM="epm-h02-host"; INSTANCE_ID="6955052781247608210"
-  DISK_UUID="8d2fd2e0-274b-4535-90d5-da78aa6bd9b6"
-  DOMAIN="stedana.com"; IMAGE_PREFIX="epm-pilot0"
-  R2_BUCKET="epm-hosted-recovery"
-  ONBOARDING_CONFIG="/etc/epm/onboarding.json"
   DEFAULT_TAG="pilot0-$(date -u +%Y%m%d)-r1"
 fi
-R2_ENDPOINT="${R2_ENDPOINT:-https://af47b25f59f829ac1fea7ceee6b2a6e3.r2.cloudflarestorage.com}"
-ADMIN_DB="/srv/epm/data/host/h0312-identity/admin.sqlite"
-REPO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+R2_ENDPOINT="${R2_ENDPOINT:-$SPEC_R2_ENDPOINT}"
 STATE_DIR="$HOME/Library/Application Support/EPM/hosted-redeploy/$TARGET"
 mkdir -p "$STATE_DIR"
 
@@ -252,10 +262,15 @@ PYEOF
         echo \"Registry cleared: \$reg\"
       fi
     done
-    if [ -f /srv/epm/data/host/inventory/inventory.sqlite ]; then
-      cp -a /srv/epm/data/host/inventory/inventory.sqlite /srv/epm/data/host/inventory/inventory.sqlite.pre-redeploy-\$STAMP
-      python3 -c \"import sqlite3; db=sqlite3.connect(\\\"/srv/epm/data/host/inventory/inventory.sqlite\\\"); db.execute(\\\"DELETE FROM operator_principals\\\"); db.commit(); print(\\\"inventory principals cleared\\\")\" || true
-    fi
+    for inv_db in \
+      /srv/epm/data/host/inventory/inventory.sqlite \
+      /srv/epm/data/host/backup-proxy/inventory.sqlite \
+      /srv/epm/data/host/h07-onboarding/inventory.sqlite; do
+      if [ -f \"\$inv_db\" ]; then
+        cp -a \"\$inv_db\" \"\$inv_db.pre-redeploy-\$STAMP\"
+        python3 -c \"import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute(\\\"DELETE FROM operator_principals\\\"); db.commit(); print(\\\"inventory principals cleared:\\\", sys.argv[1])\" \"\$inv_db\" || true
+      fi
+    done
     getent group epm-export-spool >/dev/null || groupadd --system epm-export-spool
     install -d -o root -g epm-export-spool -m 1770 /srv/epm/export-spool
     echo \"Stale operator state cleared.\"'"
@@ -378,7 +393,38 @@ redeploy_admin() {
     set -e
     NEW_ID=\$(sudo docker image inspect --format '{{.Id}}' \
       $IMAGE_PREFIX-admin:$RELEASE_TAG | sed 's/^sha256://')
+    OP_ID=\$(sudo docker image inspect --format '{{.Id}}' \
+      $IMAGE_PREFIX-operator:$RELEASE_TAG | sed 's/^sha256://')
     printf '%s\n' \"\$NEW_ID\" | grep -Eq '^[0-9a-f]{64}\$'
+    printf '%s\n' \"\$OP_ID\" | grep -Eq '^[0-9a-f]{64}\$'
+    sudo NEW_ID=\"\$NEW_ID\" OP_ID=\"\$OP_ID\" RELEASE_TAG='$RELEASE_TAG' IMAGE_PREFIX='$IMAGE_PREFIX' python3 - <<'PYEOF'
+import datetime, json, os
+from pathlib import Path
+current = Path('/etc/epm/current-release.json')
+previous = Path('/etc/epm/previous-release.json')
+current.parent.mkdir(parents=True, exist_ok=True)
+if current.is_file() and not current.is_symlink():
+    prev_tmp = previous.with_name(f'.previous-release.json.tmp.{os.getpid()}')
+    prev_tmp.write_text(current.read_text(encoding='utf-8'), encoding='utf-8')
+    os.chmod(prev_tmp, 0o644)
+    os.replace(prev_tmp, previous)
+tag = os.environ['RELEASE_TAG']
+prefix = os.environ['IMAGE_PREFIX']
+payload = {
+    'schema_version': 1,
+    'release_tag': tag,
+    'release_ref': f'rel:{tag}',
+    'created_at': datetime.datetime.now(datetime.UTC).strftime('%Y-%m-%dT%H:%M:%SZ'),
+    'schema_compat': 'greenfield-v1',
+    'admin_image': {'ref': f'{prefix}-admin:{tag}', 'digest': 'sha256:' + os.environ['NEW_ID']},
+    'operator_image': {'ref': f'{prefix}-operator:{tag}', 'digest': 'sha256:' + os.environ['OP_ID']},
+}
+tmp = current.with_name(f'.current-release.json.tmp.{os.getpid()}')
+tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+os.chmod(tmp, 0o644)
+os.replace(tmp, current)
+print('Wrote /etc/epm/current-release.json ->', tag)
+PYEOF
     UNIT=\$(sudo systemctl show -p FragmentPath --value epm-h03-identity.service)
     if ! sudo grep -q 'EPM_ADMIN_IMAGE_SHA=' \"\$UNIT\"; then
       # Env may live in a drop-in; systemctl cat lists every file.
@@ -386,14 +432,11 @@ redeploy_admin() {
         if sudo grep -q 'EPM_ADMIN_IMAGE_SHA=' \"\$f\"; then UNIT=\"\$f\"; break; fi
       done
     fi
-    sudo grep -q 'EPM_ADMIN_IMAGE_SHA=' \"\$UNIT\" || {
-      echo 'ERROR: EPM_ADMIN_IMAGE_SHA not set in identity unit.' >&2
-      echo 'Align this host first: add Environment=\"EPM_ADMIN_IMAGE_SHA=<live digest>\"' >&2
-      echo 'to epm-h03-identity.service (see hosted-redeploy.md).' >&2
-      exit 1; }
-    sudo cp -p \"\$UNIT\" \"\$UNIT.bak-\$(date -u +%Y%m%dT%H%M%SZ)\"
-    sudo sed -i -E \"s/EPM_ADMIN_IMAGE_SHA=[0-9a-f]{64}/EPM_ADMIN_IMAGE_SHA=\$NEW_ID/\" \"\$UNIT\"
-    sudo grep -n 'EPM_ADMIN_IMAGE_SHA=' \"\$UNIT\"
+    if sudo grep -q 'EPM_ADMIN_IMAGE_SHA=' \"\$UNIT\"; then
+      sudo cp -p \"\$UNIT\" \"\$UNIT.bak-\$(date -u +%Y%m%dT%H%M%SZ)\"
+      sudo sed -i -E \"s/EPM_ADMIN_IMAGE_SHA=[0-9a-f]{64}/EPM_ADMIN_IMAGE_SHA=\$NEW_ID/\" \"\$UNIT\"
+      sudo grep -n 'EPM_ADMIN_IMAGE_SHA=' \"\$UNIT\"
+    fi
     sudo systemctl restart epm-ingress-projection.service
     sudo systemctl stop epm-tunnel.service || true
     sudo systemctl stop epm-h03-identity.service || true
@@ -407,7 +450,7 @@ redeploy_admin() {
     curl -s -o /dev/null -w 'admin %{http_code}\n' https://admin.$DOMAIN/"
   say "Verify Admin sign-in at https://admin.$DOMAIN/ and zero operators listed."
   confirm "Admin sign-in works and zero operators are listed?" \
-    || die "Post-redeploy verification not confirmed. Rollback: restore run_identity.py backup and restart identity service."
+    || die "Post-redeploy verification not confirmed. Rollback: restore /etc/epm/previous-release.json (and unit backup if present) and restart epm-h03-identity.service."
 }
 
 cleanup_releases() {

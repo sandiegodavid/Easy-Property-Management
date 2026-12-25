@@ -280,3 +280,58 @@ def test_cleanup_has_no_shared_staging_deletion():
     assert "remove-tmp" not in wizard_functions()
     assert "epm-*" not in wizard_functions()
     assert not hasattr(cleanup, "action_remove_tmp")
+
+
+def test_read_release_pointer_digests_protects_current_previous_systemd_and_h07_dirs(
+    tmp_path: Path,
+) -> None:
+    cur_admin = "1" * 64
+    cur_op = "2" * 64
+    prev_admin = "3" * 64
+    systemd_sha = "4" * 64
+    dropin_sha = "5" * 64
+
+    current = tmp_path / "current-release.json"
+    previous = tmp_path / "previous-release.json"
+    unit = tmp_path / "epm-h03-identity.service"
+    dropin_dir = tmp_path / "epm-h03-identity.service.d"
+    dropin_dir.mkdir()
+
+    current.write_text(
+        f'{{"admin_image":{{"digest":"sha256:{cur_admin}"}},"operator_image":{{"digest":"sha256:{cur_op}"}}}}',
+        encoding="utf-8",
+    )
+    previous.write_text(
+        f'{{"admin_image":{{"digest":"sha256:{prev_admin}"}}}}',
+        encoding="utf-8",
+    )
+    unit.write_text(f'Environment="EPM_ADMIN_IMAGE_SHA={systemd_sha}"\n', encoding="utf-8")
+    (dropin_dir / "99-pin.conf").write_text(
+        f'Environment="EPM_ADMIN_IMAGE_SHA={dropin_sha}"\n', encoding="utf-8"
+    )
+
+    digests = cleanup.read_release_pointer_digests(
+        current_path=current,
+        previous_path=previous,
+        unit_file=unit,
+        dropin_dir=dropin_dir,
+        legacy_run_identity=tmp_path / "missing.py",
+    )
+    assert digests == {
+        f"sha256:{cur_admin}",
+        f"sha256:{cur_op}",
+        f"sha256:{prev_admin}",
+        f"sha256:{systemd_sha}",
+        f"sha256:{dropin_sha}",
+    }
+
+    # Verify h07-onboarding, host-agent-onboarding, releases, venvs are core protected.
+    opt = tmp_path / "opt-epm"
+    opt.mkdir()
+    for name in ("h07-onboarding", "host-agent-onboarding", "releases", "venvs", "old-staging"):
+        (opt / name).mkdir()
+    classified = cleanup.classify_opt_dirs(opt, [], [])
+    by_name = {d.name: d for d in classified}
+    for protected_name in ("h07-onboarding", "host-agent-onboarding", "releases", "venvs"):
+        assert by_name[protected_name].protected
+    assert not by_name["old-staging"].protected

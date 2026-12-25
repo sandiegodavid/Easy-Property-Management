@@ -69,7 +69,7 @@ bash application/scripts/epm-pilot0-rollout.sh [rollout|inspect|smoke|rollback|c
 # Inspect and reclaim unused release artifacts
 bash application/scripts/epm-pilot0-release-cleanup.sh [cleanup|inspect]
 
-# Guided H07 Admin Add Operator wizard (without live email; supersedes legacy epm-pilot0-add-operator.sh)
+# Guided H07 Admin Add Operator wizard (without live email)
 bash application/scripts/epm-hosted-add-operator.sh --target pilot0
 
 # Read-only Pilot 0 host preflight check (run on VM with host Python 3.14)

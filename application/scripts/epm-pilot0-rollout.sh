@@ -193,6 +193,28 @@ DEFAULT_INSTANCE="epm-h02-host"
 DEFAULT_CANARY_SLUG="demo-a"
 DEFAULT_DOMAIN="stedana.com"
 
+load_pilot0_host_defaults() {
+  local host_json="$1" py_bin="$2"
+  [[ -f "$host_json" && -x "$py_bin" ]] || return 0
+  local loaded
+  loaded="$("$py_bin" - "$host_json" <<'PY'
+import json, shlex, sys
+from pathlib import Path
+data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+pairs = {
+    "DEFAULT_PROJECT": data["gcp"]["project"],
+    "DEFAULT_ZONE": data["gcp"]["zone"],
+    "DEFAULT_INSTANCE": data["gcp"]["vm"],
+    "DEFAULT_CANARY_SLUG": data["rollout"]["canary_slug"],
+    "DEFAULT_DOMAIN": data["host"]["domain"],
+}
+for k, v in pairs.items():
+    print(f"{k}={shlex.quote(str(v))}")
+PY
+)"
+  eval "$loaded"
+}
+
 AGENT_BUNDLE_DIR="/private/tmp/epm-agent-bundle"
 BUILD_DIR=""
 CONTEXTS_ARCHIVE=""
@@ -463,12 +485,32 @@ for op_id, op in sorted(registry.get("operators", {}).items()):
         "status": status,
     }
 
-identity_path = Path("/opt/epm/h0312/run_identity.py")
 manifest = ""
-if identity_path.is_file():
-    match = re.search(r'^MANIFEST = "([0-9a-f]{64})"$', identity_path.read_text(encoding="utf-8"), flags=re.M)
-    if match:
-        manifest = match.group(1)
+current_release = Path("/etc/epm/current-release.json")
+if current_release.is_file() and not current_release.is_symlink():
+    try:
+        rel_data = json.loads(current_release.read_text(encoding="utf-8"))
+        raw = ((rel_data.get("admin_image") or {}).get("digest") or "").removeprefix("sha256:")
+        if re.fullmatch(r"[0-9a-f]{64}", raw):
+            manifest = raw
+    except (OSError, json.JSONDecodeError):
+        pass
+if not manifest:
+    for unit_path in (
+        Path("/etc/systemd/system/epm-h03-identity.service"),
+        *sorted(Path("/etc/systemd/system/epm-h03-identity.service.d").glob("*.conf")),
+    ):
+        if unit_path.is_file():
+            m = re.search(r"EPM_ADMIN_IMAGE_SHA=(?:sha256:)?([0-9a-f]{64})\b", unit_path.read_text(encoding="utf-8", errors="replace"))
+            if m:
+                manifest = m.group(1)
+                break
+if not manifest:
+    identity_path = Path("/opt/epm/h0312/run_identity.py")
+    if identity_path.is_file():
+        match = re.search(r'^MANIFEST = "([0-9a-f]{64})"$', identity_path.read_text(encoding="utf-8"), flags=re.M)
+        if match:
+            manifest = match.group(1)
 
 print(json.dumps({"admin_manifest": manifest, "operators": operators}, indent=2, sort_keys=True))
 PY
@@ -508,7 +550,7 @@ recreate_operator_containers() {
 
   say "Recreating Operator container(s) [$target_slugs] on $image_ref..."
   vm_python "$image_ref" "$target_slugs" <<'PY'
-import json, subprocess, sys, time
+import grp, json, os, subprocess, sys, time
 from pathlib import Path
 
 IMAGE = sys.argv[1]
@@ -574,9 +616,11 @@ for op_id, op in selected:
             os.chown(tmp, CENTRAL_UID, CENTRAL_UID)
             tmp.chmod(0o600)
             tmp.replace(ws_cfg_path)
+    spool_gid = grp.getgrnam("epm-export-spool").gr_gid
     subprocess.run([
         "docker", "create", "--name", ctr_name, "--restart", "no",
         "--pull", "never", "--user", f"{CENTRAL_UID}:{CENTRAL_UID}",
+        "--group-add", str(spool_gid),
         "--network", net_name, "--ip", op_ip,
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=32m",
@@ -584,6 +628,7 @@ for op_id, op in selected:
         "--mount", f"type=bind,source=/srv/epm/data/workspace/{op_id},target=/data/workspace",
         "--mount", f"type=bind,source=/srv/epm/data/control/{op_id},target=/data/control",
         "--mount", f"type=bind,source=/srv/epm/data/scratch/{op_id},target=/data/scratch",
+        "--mount", "type=bind,source=/srv/epm/export-spool,target=/srv/epm/export-spool",
         "--mount", "type=bind,source=/run/epm-notices,target=/run/epm,readonly",
         "--mount", "type=bind,source=/run/epm-central-identity,target=/run/epm-central-identity",
         "--mount", f"type=bind,source=/run/epm-operator-sockets/{op_id},target=/run/epm-identity-sockets",
@@ -617,7 +662,8 @@ ready_check = (
     "import json, urllib.request; "
     "r = urllib.request.urlopen('http://127.0.0.1:8081/health/ready', timeout=5); "
     "body = r.read().decode(); "
-    "assert r.status == 200 and json.loads(body).get('status') == 'ready', (r.status, body); "
+    "payload = json.loads(body); "
+    "assert r.status == 200 and payload.get('status') == 'ready' and not payload.get('degradedModules'), (r.status, body); "
     "print(r.status, body)"
 )
 for ctr in rolled:
@@ -682,14 +728,15 @@ roll_admin_service() {
     die "Invalid Admin target (expected 64-hex digest or epm-pilot0-admin:<tag>): $target_spec"
   fi
 
-  say "Updating /opt/epm/h0312/run_identity.py MANIFEST and restarting epm-h03-identity.service..."
-  vm_python "$target_spec" "$is_digest" "${HOST_SERVICES[@]}" <<'PY'
-import datetime, os, re, shutil, subprocess, sys, time
+  say "Updating /etc/epm/current-release.json and restarting epm-h03-identity.service..."
+  vm_python "$target_spec" "$is_digest" "${EPM_RELEASE_TAG:-}" "${HOST_SERVICES[@]}" <<'PY'
+import datetime, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
 target_spec = sys.argv[1]
 is_digest = sys.argv[2] == "true"
-services = sys.argv[3:]
+release_tag_arg = sys.argv[3]
+services = sys.argv[4:]
 
 if is_digest:
     new_id = target_spec
@@ -705,34 +752,61 @@ subprocess.run(["docker","image","inspect","sha256:"+new_id],check=True,stdout=s
 subprocess.run(["/opt/epm/python/bin/python3","-B","/opt/epm/pilot0/operator_backup_runner.py","--verify-admin"],check=True)
 print(f"NEW_ID={new_id}")
 
-identity_path = Path("/opt/epm/h0312/run_identity.py")
-stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d")
-backup_path = identity_path.with_name(f"run_identity.py.bak-{stamp}")
-if backup_path.exists():
-    stamp_full = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d-%H%M%S")
-    backup_path = identity_path.with_name(f"run_identity.py.bak-{stamp_full}")
-shutil.copy2(identity_path, backup_path)
-print(f"Backed up {identity_path} -> {backup_path}")
+current_path = Path("/etc/epm/current-release.json")
+previous_path = Path("/etc/epm/previous-release.json")
+current_path.parent.mkdir(parents=True, exist_ok=True)
+prior_payload = None
+if current_path.is_file() and not current_path.is_symlink():
+    prior_payload = json.loads(current_path.read_text(encoding="utf-8"))
+    prev_tmp = previous_path.with_name(f".previous-release.json.tmp.{os.getpid()}")
+    prev_tmp.write_text(json.dumps(prior_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.chmod(prev_tmp, 0o644)
+    os.replace(prev_tmp, previous_path)
 
-original = identity_path.read_text(encoding="utf-8")
-updated, count = re.subn(
-    r'^MANIFEST = "[0-9a-f]{64}"$',
-    f'MANIFEST = "{new_id}"',
-    original,
-    count=1,
-    flags=re.M,
-)
-if count != 1:
-    raise SystemExit("MANIFEST line not found in /opt/epm/h0312/run_identity.py")
+tag = release_tag_arg or f"admin-{new_id[:12]}"
+new_payload = {
+    "schema_version": 1,
+    "release_tag": tag,
+    "release_ref": f"rel:{tag}",
+    "created_at": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "schema_compat": "greenfield-v1",
+    "admin_image": {
+        "ref": target_spec if not is_digest else f"sha256:{new_id}",
+        "digest": f"sha256:{new_id}",
+    },
+}
+if isinstance(prior_payload, dict) and prior_payload.get("operator_image"):
+    new_payload["operator_image"] = prior_payload["operator_image"]
 
-tmp_path = identity_path.with_name(f".run_identity.py.tmp.{os.getpid()}")
-tmp_path.write_text(updated, encoding="utf-8")
-os.chmod(tmp_path, identity_path.stat().st_mode & 0o777)
-os.replace(tmp_path, identity_path)
+tmp_path = current_path.with_name(f".current-release.json.tmp.{os.getpid()}")
+tmp_path.write_text(json.dumps(new_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+os.chmod(tmp_path, 0o644)
+os.replace(tmp_path, current_path)
+print(f"Updated {current_path} -> admin sha256:{new_id}")
 
-for lineno, line in enumerate(identity_path.read_text(encoding="utf-8").splitlines(), start=1):
-    if line.startswith("MANIFEST = "):
-        print(f"{lineno}:{line}")
+# Transitional sync: if systemd unit/drop-in sets EPM_ADMIN_IMAGE_SHA, keep it aligned.
+unit_candidates = [
+    Path("/etc/systemd/system/epm-h03-identity.service"),
+    *sorted(Path("/etc/systemd/system/epm-h03-identity.service.d").glob("*.conf")),
+]
+unit_changed = False
+for unit_path in unit_candidates:
+    if not unit_path.is_file():
+        continue
+    text = unit_path.read_text(encoding="utf-8", errors="replace")
+    updated_unit, count = re.subn(
+        r"EPM_ADMIN_IMAGE_SHA=(?:sha256:)?[0-9a-f]{64}\b",
+        f"EPM_ADMIN_IMAGE_SHA={new_id}",
+        text,
+    )
+    if count:
+        u_tmp = unit_path.with_name(f".{unit_path.name}.tmp.{os.getpid()}")
+        u_tmp.write_text(updated_unit, encoding="utf-8")
+        os.chmod(u_tmp, unit_path.stat().st_mode & 0o777)
+        os.replace(u_tmp, unit_path)
+        unit_changed = True
+if unit_changed:
+    subprocess.run(["systemctl", "daemon-reload"], check=True)
 
 subprocess.run(["systemctl", "restart", "epm-h03-identity.service"], check=True)
 time.sleep(20)
@@ -805,13 +879,29 @@ for svc in services:
 print("\n=== Running containers ===")
 print(subprocess.check_output(["docker", "ps", "--format", "{{.Names}} {{.Image}} {{.Status}}"], text=True).rstrip())
 
-print("\n=== Admin MANIFEST ===")
-identity = Path("/opt/epm/h0312/run_identity.py")
-if identity.is_file():
-    m = re.search(r'^MANIFEST = "([0-9a-f]{64})"$', identity.read_text(encoding="utf-8"), flags=re.M)
-    print(f"  {m.group(0) if m else '(not found)'}")
+print("\n=== Active Admin Release Pointer ===")
+current_release = Path("/etc/epm/current-release.json")
+if current_release.is_file() and not current_release.is_symlink():
+    print(f"  /etc/epm/current-release.json: {current_release.read_text(encoding='utf-8').strip()}")
 else:
-    print("  (run_identity.py missing)")
+    found_env = False
+    for unit_path in (
+        Path("/etc/systemd/system/epm-h03-identity.service"),
+        *sorted(Path("/etc/systemd/system/epm-h03-identity.service.d").glob("*.conf")),
+    ):
+        if unit_path.is_file():
+            m = re.search(r"EPM_ADMIN_IMAGE_SHA=(?:sha256:)?([0-9a-f]{64})\b", unit_path.read_text(encoding="utf-8", errors="replace"))
+            if m:
+                print(f"  {unit_path}: EPM_ADMIN_IMAGE_SHA={m.group(1)}")
+                found_env = True
+                break
+    if not found_env:
+        identity = Path("/opt/epm/h0312/run_identity.py")
+        if identity.is_file():
+            m = re.search(r'^MANIFEST = "([0-9a-f]{64})"$', identity.read_text(encoding="utf-8"), flags=re.M)
+            print(f"  {m.group(0) if m else '(not found)'}")
+        else:
+            print("  (run_identity.py missing)")
 
 print("\n=== Registered Pilot 0 operators & /health/ready ===")
 reg_path = Path("/etc/epm/pilot0-operators/registry.json")
@@ -933,7 +1023,7 @@ PY
       say "Using snapshot Admin MANIFEST: $admin_target"
     fi
     valid_sha256_hex "$admin_target" || die "Expected 64 lowercase hex characters for Admin MANIFEST."
-    confirm "Restore MANIFEST=$admin_target in /opt/epm/h0312/run_identity.py and restart?" ||
+    confirm "Restore Admin release pointer to $admin_target in /etc/epm/current-release.json and restart?" ||
       die "Admin rollback cancelled."
     roll_admin_service "$admin_target"
   else
@@ -1061,7 +1151,7 @@ sudo docker image inspect --format '{{.RepoTags}} {{.Id}}' epm-pilot0-operator:$
 
   stage "Roll live Pilot 0 Admin (epm-h03-identity.service) & verify (Section 4)"
   note "Gotcha: qualified_releases is immutable — never UPDATE rows; INSERT a new release_id only when admitting new operators."
-  if confirm "Update /opt/epm/h0312/run_identity.py MANIFEST to epm-pilot0-admin:$EPM_RELEASE_TAG and restart?"; then
+  if confirm "Update /etc/epm/current-release.json to epm-pilot0-admin:$EPM_RELEASE_TAG and restart?"; then
     roll_admin_service "epm-pilot0-admin:${EPM_RELEASE_TAG}"
   else
     SKIPPED+=("Admin rollout (epm-h03-identity.service -> epm-pilot0-admin:$EPM_RELEASE_TAG)")
@@ -1112,6 +1202,7 @@ EOF
   repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
   application="$repo/application"
   python_path="$(resolve_python)"
+  load_pilot0_host_defaults "$application/deploy/hosts/pilot0.json" "$python_path"
   state_dir="$HOME/Library/Application Support/EPM/pilot0-rollout"
   snapshot_dir="$state_dir/snapshots"
   mkdir -p "$state_dir" "$snapshot_dir"

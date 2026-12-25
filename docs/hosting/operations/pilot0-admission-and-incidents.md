@@ -50,7 +50,7 @@ The wizard targets `epm-h02-host` and runs without live transactional email. It 
 
 If provisioning does not produce a claim URL, stop and inspect the wizard's reported safe stage in Admin. Do not create a second assignment, repeat **Create and invite**, or manually construct a claim URL. Resolve the original operation before retrying.
 
-Record start time, actor, and elapsed Admin minutes in [PILOT_0_COST_AND_OPS_WORKSHEET.md](../qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md). The older `epm-pilot0-add-operator.sh` manual flow is legacy and is not the standard H07 admission path.
+Record start time, actor, and elapsed Admin minutes in [PILOT_0_COST_AND_OPS_WORKSHEET.md](../qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md).
 
 ### Transfer Operator Email (Onboarding Handoff)
 

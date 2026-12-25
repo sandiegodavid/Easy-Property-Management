@@ -1,6 +1,6 @@
 # `epm-ctl` — Declarative Host Release & Configuration Reconciler Design
 
-- **Status:** Accepted for PR 1 implementation (2026-12-25; PR 1 in progress)
+- **Status:** PR 1 complete & locally verified (2026-12-25); PR 2–PR 4 planned
 - **Scope:** Hosted GCE + Docker + systemd operations (`epm-h07-candidate` / `epmdemo.xyz`, Pilot 0 `epm-h02-host` / `stedana.com`, and future multi-host VMs). Standalone local/demo mode is unaffected.
 - **Owning & Related Documents:**
   - [Hosted Live Architecture](../hosting/ARCHITECTURE.md)
@@ -266,7 +266,7 @@ Every `apply` executes these exact phases in order, aborting fail-closed before 
 
 Each PR is independently valuable, reversible, and tested before moving to the next:
 
-### PR 1 — Single Host Inventory, `/etc/epm/current-release.json` Authority & Wizard P0/P1 Fixes *(~1 day — In Progress)*
+### PR 1 — Single Host Inventory, `/etc/epm/current-release.json` Authority & Wizard P0/P1 Fixes *(**Done — 2026-12-25**)*
 
 **Goal:** Eliminate the active `MANIFEST` vs `EPM_ADMIN_IMAGE_SHA` vs `onboarding.json` drift, close the `pilot0_release_cleanup.py` protection gap, fix P0/P1 wizard bugs from §1.1, and retire obsolete `epm-pilot0-add-operator.sh` **with zero host downtime**.
 
@@ -283,6 +283,7 @@ Each PR is independently valuable, reversible, and tested before moving to the n
 - **Files to retire:**
   - Delete obsolete `application/scripts/epm-pilot0-add-operator.sh` and `application/scripts/tests/test_pilot0_add_operator_wizard.py`, updating docs referencing it (`docs/development/scripts.md`, `docs/hosting/operations/`).
 - **Zero-downtime live host cutover for PR 1:** Run a one-shot helper (`python -m app.modules.host_agent.infrastructure.release_manifest seed-from-live`) on `epm-h07-candidate` and `epm-h02-host` that inspects the currently running Admin & Operator containers and writes `/etc/epm/current-release.json` without restarting any container.
+- **PR 1 Checkpoint (2026-12-25):** Implemented `application/deploy/hosts/{candidate,pilot0}.json`, `app.modules.host_agent.infrastructure.release_manifest`, fail-closed `run_identity.py` release resolution, `pilot0_release_cleanup.py` multi-source digest & H07 `/opt/epm` protections, P0/P1 fixes across `epm-pilot0-rollout.sh`, `epm-pilot0-release-cleanup.sh`, `epm-hosted-redeploy.sh`, and `epm-hosted-add-operator.sh`, and retirement of obsolete `epm-pilot0-add-operator.sh`. Verified: `93/93` focused tests passed (`test_release_manifest.py`, `test_pilot0_release_cleanup_wizard.py`, `test_pilot0_rollout_wizard.py`, `test_operator_backup_runner.py`), `ruff check` & `ruff format --check` clean, `check_module_complexity.py` `{}` (0 findings), and `bash -n` clean on all 4 shell wizards. Zero SQLite schema changes (`app.workspace_audit` unaffected).
 
 ### PR 2 — Artifact Registry & Pre-Merged Host Bundle Pipeline *(~1.5 days)*
 

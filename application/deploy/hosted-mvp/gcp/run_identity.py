@@ -1,5 +1,6 @@
 """Supervise the qualification identity runtime with outbound mail held."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_network
 import json
@@ -32,6 +33,11 @@ from app.modules.host_agent.infrastructure.service_config import ServiceInputs
 from app.modules.host_agent.infrastructure.service_runtime import ServiceRuntime, shared_endpoint
 from app.modules.host_agent.infrastructure.auth_projection import _route, auth_config
 from app.modules.host_agent.infrastructure.host_services import tunnel_config
+from app.modules.host_agent.infrastructure.release_manifest import (
+    DEFAULT_CURRENT_RELEASE_PATH,
+    ResolvedAdminRelease,
+    resolve_admin_release,
+)
 from app.platform.hosted_contracts.semantic import semantic_hash
 
 P = "project-47b72bb7-ba90-42c9-910"
@@ -44,12 +50,16 @@ EMAIL_PATH = "/auth/email-link"
 RELAY = Path("/run/epm-identity-relay")
 ACTIVE_CONFIG = Path("/etc/epm/host-services.json")
 TUNNEL = Path("/run/epm-projections/tunnel/config.json")
-MANIFEST = os.environ.get(
-    "EPM_ADMIN_IMAGE_SHA",
-    "fbd748d8c3ffbbb230337f27672b8479bb841ce2dc8ff4f5772144816c9ea7f8",
+CURRENT_RELEASE_PATH = Path(
+    os.environ.get("EPM_CURRENT_RELEASE_PATH", str(DEFAULT_CURRENT_RELEASE_PATH))
 )
-IMAGE = "sha256:" + MANIFEST
 CENTRAL = 65532
+
+
+def _active_admin_release() -> ResolvedAdminRelease:
+    return resolve_admin_release(current_path=CURRENT_RELEASE_PATH)
+
+
 SNI = "shared.h03.internal"
 PILOT0_REGISTRY = Path("/etc/epm/pilot0-operators/registry.json")
 CENTRAL_SOCK_DIR = Path("/run/epm-central-identity")
@@ -151,7 +161,8 @@ def waiter(path, predicate, attempts=30):
     raise RuntimeError(f"{path} not ready")
 
 
-def seed_source(control, deployment_id, login, app_root):
+def seed_source(control, deployment_id, login, app_root, *, image_id: str | None = None):
+    image = image_id or _active_admin_release().image_id
     code = """
 from pathlib import Path
 import sys
@@ -188,7 +199,7 @@ path.chmod(0o600)
         f"type=bind,source={control},target=/control",
         "--entrypoint",
         "/opt/epm/venv/bin/python",
-        IMAGE,
+        image,
         "-B",
         "-c",
         code,
@@ -198,7 +209,8 @@ path.chmod(0o600)
     )
 
 
-def image_inventory():
+def image_inventory(*, image_id: str | None = None):
+    image = image_id or _active_admin_release().image_id
     code = """
 from pathlib import Path
 from hashlib import sha256
@@ -229,7 +241,7 @@ print(json.dumps({"root":str(application_root()),"index":sha256((admin/"index.ht
             "no-new-privileges",
             "--entrypoint",
             "/opt/epm/venv/bin/python",
-            IMAGE,
+            image,
             "-B",
             "-c",
             code,
@@ -453,7 +465,23 @@ def _stage_candidate_onboarding(stage: Path, control: Path, admin_cfg: dict[str,
             admin_cfg["public_base_domain"] = central_host
 
 
-def _prepare_control_dir(stage, control, deployment, assets, target):
+@dataclass(frozen=True)
+class _ControlDirContext:
+    stage: Path
+    control: Path
+    deployment: str
+    assets: dict[str, object]
+    target: object
+
+
+def _prepare_control_dir(ctx: _ControlDirContext, admin_release: ResolvedAdminRelease):
+    stage, control, deployment, assets, target = (
+        ctx.stage,
+        ctx.control,
+        ctx.deployment,
+        ctx.assets,
+        ctx.target,
+    )
     setup_data = json.loads((stage / "setup.json").read_bytes())
     origins = setup_data["origins"]
     firebase_project = setup_data["realm"]["project_id"]
@@ -473,7 +501,13 @@ def _prepare_control_dir(stage, control, deployment, assets, target):
     os.chown(STORE, CENTRAL, CENTRAL)
     assert STORE.resolve(strict=True) == STORE and STORE.stat().st_mode & 0o777 == PRIVATE_DIR_MODE
     if not (STORE / "admin.sqlite").exists():
-        seed_source(STORE, deployment, origins["central"], assets["root"])
+        seed_source(
+            STORE,
+            deployment,
+            origins["central"],
+            assets["root"],
+            image_id=admin_release.image_id,
+        )
     for name, material in (
         ("signer", Ed25519PrivateKey.generate().private_bytes_raw()),
         ("mail-key", os.urandom(32)),
@@ -525,7 +559,7 @@ def _prepare_control_dir(stage, control, deployment, assets, target):
         "scratch_root": "/control/admin-scratch",
         "backup_proxy_socket": "/control/backup-proxy/backup-proxy.sock",
         "backup_proxy_uid": 940,
-        "release_ref": "rel-pilot0-h0610",
+        "release_ref": admin_release.release_ref,
     }
     _stage_candidate_onboarding(stage, control, admin_cfg)
     write(control / "admin.json", admin_cfg, CENTRAL)
@@ -689,7 +723,7 @@ def _build_runtime_inputs():
     return previous, inputs, proxy_user, endpoint
 
 
-def _start_shared_container(control, target):
+def _start_shared_container(control, target, *, image_id: str):
     _sync_admin_incarnation()
     admin_db_mount = (
         "type=bind,source=/srv/epm/data/host/h0312-identity/admin.sqlite,"
@@ -737,7 +771,7 @@ def _start_shared_container(control, target):
         "type=bind,source=/run/epm-central-identity,target=/run/epm-central-identity",
         "--entrypoint",
         "/bin/sh",
-        IMAGE,
+        image_id,
         "-ec",
         SHARED_ENTRY_CMD,
     )
@@ -787,10 +821,12 @@ def qualify(stage, *, private_only):
     publication_attempted = False
     processes = []
     try:
-        assets = image_inventory()
+        admin_release = _active_admin_release()
+        assets = image_inventory(image_id=admin_release.image_id)
         control = ROOT / "control"
         trust, origins, firebase_project, account = _prepare_control_dir(
-            stage, control, inputs.metadata.deployment_id, assets, target
+            _ControlDirContext(stage, control, inputs.metadata.deployment_id, assets, target),
+            admin_release,
         )
         assert runtime.engine.inspect_network(target.name) is None
         target_to_remove = target
@@ -800,7 +836,7 @@ def qualify(stage, *, private_only):
         processes.append(proxy)
         manifest = SharedIdentityManifest(
             component_id=str(uuid4()),
-            artifact_sha256=MANIFEST,
+            artifact_sha256=admin_release.digest_hex,
             private_endpoint_id=endpoint,
             central_origin=origins["central"],
             admin_origin=origins["admin"],
@@ -808,7 +844,7 @@ def qualify(stage, *, private_only):
             route_policy="separate_exact_host_method_allowlists_v4",
             admin_routes=ADMIN_H07_ROUTES,
         )
-        container = _start_shared_container(control, target)
+        container = _start_shared_container(control, target, image_id=admin_release.image_id)
         actual = runtime.engine.inspect(container)
         registration = SharedRegistration(
             manifest=manifest,

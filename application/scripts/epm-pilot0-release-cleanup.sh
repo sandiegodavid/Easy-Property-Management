@@ -198,6 +198,10 @@ HOST_SERVICES=(
   epm-tunnel.service
   epm-backup-proxy.service
   epm-host-guardian.service
+  epm-h07-capacity.service
+  epm-h07-controller.service
+  epm-h07-worker.service
+  epm-h07-test-sender.service
   google-cloud-ops-agent.service
 )
 
@@ -279,7 +283,7 @@ collect_keep_args() {
   KEEP_ARGS=()
   say "Automatic protections (always enforced on the host):"
   step "All running containers and their images"
-  step "Active Admin MANIFEST image (/opt/epm/h0312/run_identity.py)"
+  step "Active/previous release pointers (/etc/epm/{current,previous}-release.json, systemd EPM_ADMIN_IMAGE_SHA, run_identity.py)"
   step "Latest qualified_releases catalog entry & operator-referenced releases in admin.sqlite"
   step "Offline-build Python base image (python:*)"
   step "Core /opt/epm runtime directories and anything referenced by systemd, /etc/epm, or running processes"
@@ -440,7 +444,7 @@ action_cleanup() {
 
   printf '\n'
   say "2. Unreferenced /opt/epm qualification & legacy agent directories:"
-  note "Core runtime dirs (python, agent-bundle, demo, h0312, pilot0, host-agent, tools)"
+  note "Core runtime dirs (python, agent-bundle, demo, h0312, h07-onboarding, host-agent, host-agent-onboarding, pilot0, releases, tools, venvs)"
   note "and anything referenced by systemd, /etc/epm, symlinks, or running processes are protected."
   local opt_choice=""
   printf '  %sUnreferenced /opt/epm action [all/select/skip, default: skip]:%s ' "$BOLD" "$RESET"

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "target": "candidate",
+  "label": "Candidate",
+  "environment": "staging",
+  "gcp": {
+    "project": "project-47b72bb7-ba90-42c9-910",
+    "zone": "us-west1-b",
+    "vm": "epm-h07-candidate",
+    "instance_id": "5946111602763725039",
+    "artifact_registry_repo": "us-west1-docker.pkg.dev/project-47b72bb7-ba90-42c9-910/epm-hosted",
+    "oauth_audience_project": "epm-h07-auth-59461116"
+  },
+  "host": {
+    "data_mount": "/srv/epm/data",
+    "data_disk_uuid": "acf1e7e8-3cde-4855-aab2-acd5a2ef684e",
+    "domain": "epmdemo.xyz",
+    "image_prefix": "epm-h07",
+    "profile_ref": "gcp-amd64-candidate-onboarding-v1",
+    "auth_dir": "/etc/epm/auth",
+    "admin_db": "/srv/epm/data/host/h0312-identity/admin.sqlite",
+    "admin_recovery_db": "/srv/epm/data/host/admin-recovery/admin-recovery.sqlite",
+    "host_inventory_db": "/srv/epm/data/host/inventory/inventory.sqlite",
+    "onboarding_config": "/etc/epm/onboarding.json",
+    "local_claim_inbox": "/srv/epm/data/host/h07-test-inbox/invitations.json",
+    "current_release_path": "/etc/epm/current-release.json",
+    "previous_release_path": "/etc/epm/previous-release.json"
+  },
+  "storage": {
+    "r2_recovery_bucket": "epm-h07-candidate-recovery",
+    "r2_evidence_bucket": "epm-h07-candidate-evidence",
+    "r2_endpoint": "https://af47b25f59f829ac1fea7ceee6b2a6e3.r2.cloudflarestorage.com"
+  },
+  "rollout": {
+    "canary_slug": "demo-a",
+    "allow_zero_op_redeploy": true,
+    "require_admin_backup_before_restart": false,
+    "offer_open_claim_in_browser": true,
+    "default_sync_services": true,
+    "retained_releases": 2
+  },
+  "components": {
+    "h03_identity": true,
+    "h07_onboarding": true,
+    "storage_001": false
+  }
+}

@@ -258,7 +258,11 @@ def test_recreate_operator_containers_never_passes_health_cmd() -> None:
     code_lines = [line for line in res.stdout.splitlines() if not line.lstrip().startswith("#")]
     assert not any("--health-cmd" in line for line in code_lines)
     assert "'--pull', 'never'" in res.stdout or '"--pull", "never"' in res.stdout
+    assert "import grp, json, os, subprocess, sys, time" in res.stdout
+    assert "/srv/epm/export-spool" in res.stdout
+    assert "--group-add" in res.stdout
     assert "http://127.0.0.1:8081/health/ready" in res.stdout
+    assert "degradedModules" in res.stdout
 
 
 def test_rollout_never_resets_and_requires_verified_capture_before_removal():
@@ -334,7 +338,9 @@ def test_roll_admin_service_validates_target_and_checks_all_six_services() -> No
         "google-cloud-ops-agent.service",
     ):
         assert svc in ok.stdout
-    assert "os.replace(tmp_path, identity_path)" in ok.stdout
+    assert "os.replace(tmp_path, current_path)" in ok.stdout
+    assert "/etc/epm/current-release.json" in ok.stdout
+    assert "/etc/epm/previous-release.json" in ok.stdout
     assert "identitytoolkit bearer refreshed (600s)" in ok.stdout
 
 

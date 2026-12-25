@@ -159,52 +159,63 @@ while (( $# > 0 )); do
   esac
 done
 
-case "$TARGET" in
-  candidate)
-    TARGET_LABEL="Candidate"
-    TARGET_PROJECT="${TARGET_PROJECT:-${CANDIDATE_PROJECT:-project-47b72bb7-ba90-42c9-910}}"
-    TARGET_ZONE="${TARGET_ZONE:-${CANDIDATE_ZONE:-us-west1-b}}"
-    TARGET_VM="${TARGET_VM:-${CANDIDATE_VM:-epm-h07-candidate}}"
-    TARGET_INSTANCE_ID="${TARGET_INSTANCE_ID:-5946111602763725039}"
-    TARGET_DISK_UUID="${TARGET_DISK_UUID:-acf1e7e8-3cde-4855-aab2-acd5a2ef684e}"
-    TARGET_DOMAIN="${TARGET_DOMAIN:-${CANDIDATE_DOMAIN:-epmdemo.xyz}}"
-    TARGET_PROFILE_REF="${TARGET_PROFILE_REF:-gcp-amd64-candidate-onboarding-v1}"
-    AUDIENCE_URL="${AUDIENCE_URL:-https://console.cloud.google.com/auth/audience?project=epm-h07-auth-59461116}"
-    AUTH_DIR="${AUTH_DIR:-/etc/epm/auth}"
-    ONBOARDING_CONFIG="${ONBOARDING_CONFIG:-/etc/epm/onboarding.json}"
-    INBOX_FILE="${INBOX_FILE:-/srv/epm/data/host/h07-test-inbox/invitations.json}"
-    HOST_INVENTORY_DB="${HOST_INVENTORY_DB:-/srv/epm/data/host/inventory/inventory.sqlite}"
-    REQUIRE_ADMIN_BACKUP="false"
-    OFFER_OPEN_CLAIM="true"
-    : "${SYNC_SERVICES:=true}"
-    ;;
-  pilot0)
-    TARGET_LABEL="Pilot 0"
-    TARGET_PROJECT="${TARGET_PROJECT:-project-47b72bb7-ba90-42c9-910}"
-    TARGET_ZONE="${TARGET_ZONE:-us-west1-b}"
-    TARGET_VM="${TARGET_VM:-epm-h02-host}"
-    TARGET_INSTANCE_ID="${TARGET_INSTANCE_ID:-6955052781247608210}"
-    TARGET_DISK_UUID="${TARGET_DISK_UUID:-8d2fd2e0-274b-4535-90d5-da78aa6bd9b6}"
-    TARGET_DOMAIN="${TARGET_DOMAIN:-stedana.com}"
-    TARGET_PROFILE_REF="${TARGET_PROFILE_REF:-gcp-amd64-pilot0-onboarding-v1}"
-    AUDIENCE_URL="${AUDIENCE_URL:-https://console.cloud.google.com/auth/audience?project=project-47b72bb7-ba90-42c9-910}"
-    AUTH_DIR="${AUTH_DIR:-/etc/epm/auth}"
-    ONBOARDING_CONFIG="${ONBOARDING_CONFIG:-/etc/epm/onboarding.json}"
-    INBOX_FILE="${INBOX_FILE:-/srv/epm/data/host/h07-manual-inbox/invitations.json}"
-    HOST_INVENTORY_DB="${HOST_INVENTORY_DB:-/srv/epm/data/host/backup-proxy/inventory.sqlite}"
-    REQUIRE_ADMIN_BACKUP="true"
-    OFFER_OPEN_CLAIM="false"
-    : "${SYNC_SERVICES:=false}"
-    ;;
-  *)
-    echo "Unsupported --target '$TARGET' (expected 'candidate' or 'pilot0')." >&2
-    exit 2
-    ;;
-esac
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ONBOARDING_PY="$APP_DIR/deploy/hosted-mvp/gcp/candidate_onboarding.py"
+HOST_SPEC="$APP_DIR/deploy/hosts/${TARGET}.json"
+if [[ ! -f "$HOST_SPEC" ]]; then
+  echo "Unsupported --target '$TARGET' (missing host inventory $HOST_SPEC)." >&2
+  exit 2
+fi
+eval "$(python3 - "$HOST_SPEC" <<'PY'
+import json, shlex, sys
+from pathlib import Path
+spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+pairs = {
+    "SPEC_LABEL": spec["label"],
+    "SPEC_PROJECT": spec["gcp"]["project"],
+    "SPEC_ZONE": spec["gcp"]["zone"],
+    "SPEC_VM": spec["gcp"]["vm"],
+    "SPEC_INSTANCE_ID": spec["gcp"]["instance_id"],
+    "SPEC_DISK_UUID": spec["host"]["data_disk_uuid"],
+    "SPEC_DOMAIN": spec["host"]["domain"],
+    "SPEC_PROFILE_REF": spec["host"]["profile_ref"],
+    "SPEC_AUDIENCE_URL": f"https://console.cloud.google.com/auth/audience?project={spec['gcp']['oauth_audience_project']}",
+    "SPEC_AUTH_DIR": spec["host"]["auth_dir"],
+    "SPEC_ONBOARDING_CONFIG": spec["host"]["onboarding_config"],
+    "SPEC_INBOX_FILE": spec["host"]["local_claim_inbox"],
+    "SPEC_HOST_INVENTORY_DB": spec["host"]["host_inventory_db"],
+    "SPEC_REQUIRE_ADMIN_BACKUP": str(spec["rollout"]["require_admin_backup_before_restart"]).lower(),
+    "SPEC_OFFER_OPEN_CLAIM": str(spec["rollout"]["offer_open_claim_in_browser"]).lower(),
+    "SPEC_DEFAULT_SYNC_SERVICES": str(spec["rollout"]["default_sync_services"]).lower(),
+}
+for k, v in pairs.items():
+    print(f"{k}={shlex.quote(str(v))}")
+PY
+)"
+TARGET_LABEL="$SPEC_LABEL"
+if [[ "$TARGET" == "candidate" ]]; then
+  TARGET_PROJECT="${TARGET_PROJECT:-${CANDIDATE_PROJECT:-$SPEC_PROJECT}}"
+  TARGET_ZONE="${TARGET_ZONE:-${CANDIDATE_ZONE:-$SPEC_ZONE}}"
+  TARGET_VM="${TARGET_VM:-${CANDIDATE_VM:-$SPEC_VM}}"
+  TARGET_DOMAIN="${TARGET_DOMAIN:-${CANDIDATE_DOMAIN:-$SPEC_DOMAIN}}"
+else
+  TARGET_PROJECT="${TARGET_PROJECT:-$SPEC_PROJECT}"
+  TARGET_ZONE="${TARGET_ZONE:-$SPEC_ZONE}"
+  TARGET_VM="${TARGET_VM:-$SPEC_VM}"
+  TARGET_DOMAIN="${TARGET_DOMAIN:-$SPEC_DOMAIN}"
+fi
+TARGET_INSTANCE_ID="${TARGET_INSTANCE_ID:-$SPEC_INSTANCE_ID}"
+TARGET_DISK_UUID="${TARGET_DISK_UUID:-$SPEC_DISK_UUID}"
+TARGET_PROFILE_REF="${TARGET_PROFILE_REF:-$SPEC_PROFILE_REF}"
+AUDIENCE_URL="${AUDIENCE_URL:-$SPEC_AUDIENCE_URL}"
+AUTH_DIR="${AUTH_DIR:-$SPEC_AUTH_DIR}"
+ONBOARDING_CONFIG="${ONBOARDING_CONFIG:-$SPEC_ONBOARDING_CONFIG}"
+INBOX_FILE="${INBOX_FILE:-$SPEC_INBOX_FILE}"
+HOST_INVENTORY_DB="${HOST_INVENTORY_DB:-$SPEC_HOST_INVENTORY_DB}"
+REQUIRE_ADMIN_BACKUP="$SPEC_REQUIRE_ADMIN_BACKUP"
+OFFER_OPEN_CLAIM="$SPEC_OFFER_OPEN_CLAIM"
+: "${SYNC_SERVICES:=$SPEC_DEFAULT_SYNC_SERVICES}"
 
 _ssh_host() {
   gcloud compute ssh "$TARGET_VM" \
@@ -275,8 +286,11 @@ if [[ "$SYNC_SERVICES" == "true" ]]; then
       -C "$APP_DIR" alembic.ini demo/dataset.json demo/seed.py \
       | _ssh_host "sudo AUTH_DIR='${AUTH_DIR}' ONBOARDING_CONFIG='${ONBOARDING_CONFIG}' INBOX_FILE='${INBOX_FILE}' HOST_INVENTORY_DB='${HOST_INVENTORY_DB}' TARGET_DOMAIN='${TARGET_DOMAIN}' TARGET_DISK_UUID='${TARGET_DISK_UUID}' TARGET_PROFILE_REF='${TARGET_PROFILE_REF}' bash -lc '
 set -eu
-mkdir -p /opt/epm/h07-onboarding /opt/epm/h07-onboarding/schema-lib/demo /opt/epm/pilot0
+mkdir -p /opt/epm/h07-onboarding /opt/epm/h07-onboarding/schema-lib/demo /opt/epm/pilot0 /opt/epm/h0312
 tar -xf - -C /opt/epm/h07-onboarding
+if [ -f /opt/epm/h07-onboarding/run_identity.py ]; then
+  install -o root -g root -m 0644 /opt/epm/h07-onboarding/run_identity.py /opt/epm/h0312/run_identity.py
+fi
 for f in launch_operator.py operator_backup_runner.py; do
   if [ -f \"/opt/epm/h07-onboarding/\$f\" ]; then
     mv -f \"/opt/epm/h07-onboarding/\$f\" \"/opt/epm/pilot0/\$f\"
