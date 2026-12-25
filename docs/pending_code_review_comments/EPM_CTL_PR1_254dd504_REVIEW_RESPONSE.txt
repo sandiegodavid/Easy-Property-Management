@@ -72,3 +72,22 @@ Validation Results:
 - bash -n on all 4 shell wizards: PASSED
 - python3 -I - --help < scripts/pilot0_release_cleanup.py: PASSED
 - Focused pytest (test_release_manifest.py, test_pilot0_release_cleanup_wizard.py, test_pilot0_rollout_wizard.py, test_operator_backup_runner.py): 99 passed in 2.70s
+
+
+================================================================================
+Round 2 Update — Finding #7 [P0] Resolution (2026-12-25)
+================================================================================
+
+7. [P0] epm-hosted-redeploy.sh HOST_INVENTORY reinit in 0750 dir & schema_root resolution
+   - application/scripts/epm-hosted-redeploy.sh:288-343:
+     - Creates a private `0700` staging directory (`tempfile.mkdtemp(prefix=f".{dst_path.name}.seed.", dir=dst_path.parent)` + `os.chmod(seed_dir, 0o700)`) so `hosted_schema._private_file()` passes even when `dst_path.parent` is `0750` (e.g., `/srv/epm/data/host/backup-proxy`).
+     - Resolves `schema_root` across `(application_root(), Path("/opt/epm/h07-onboarding/schema-lib"), Path("/opt/epm/host-agent/lib"))` checking for `database/host-inventory-migrations` and fails closed if absent.
+     - Seeds the fresh `HOST_INVENTORY` DB and copies `host_identity` BEFORE moving the live `dst_path` (plus `-wal`/`-shm` sidecars) aside to `.pre-redeploy-$STAMP`, then applies original UID/GID/mode and atomically replaces `dst_path`, cleaning up `seed_dir` in `finally`.
+   - application/apps/server/app/modules/host_agent/tests/test_release_manifest.py:446-508:
+     - Added `test_redeploy_pyinv_resets_populated_host_inventory_in_0750_dir`, extracting and executing the exact `PYINV` script against a real populated `HostedStore.HOST_INVENTORY` DB in a `0750` directory (`0640` file + `-wal`/`-shm` sidecars).
+
+Validation Results (Round 2):
+- ruff check & ruff format --check (6 changed Python files): PASSED
+- .venv/bin/python scripts/check_module_complexity.py: PASSED (Module findings {})
+- bash -n scripts/epm-hosted-redeploy.sh: PASSED
+- Focused pytest: 100 passed in 3.33s

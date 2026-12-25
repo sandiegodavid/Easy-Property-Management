@@ -290,41 +290,56 @@ PYEOF
       /srv/epm/data/host/backup-proxy/inventory.sqlite \
       /srv/epm/data/host/h07-onboarding/inventory.sqlite; do
       if [ -f \"\$inv_db\" ]; then
-        mv \"\$inv_db\" \"\$inv_db.pre-redeploy-\$STAMP\"
-        for suffix in -wal -shm; do
-          if [ -f \"\$inv_db\$suffix\" ]; then
-            mv \"\$inv_db\$suffix\" \"\$inv_db.pre-redeploy-\$STAMP\$suffix\"
-          fi
-        done
-        /opt/epm/host-agent-onboarding/bin/python -B - \"\$inv_db\" \"\$inv_db.pre-redeploy-\$STAMP\" <<PYINV
-import os, sqlite3, stat, sys
+        /opt/epm/host-agent-onboarding/bin/python -B - \"\$inv_db\" \"\$STAMP\" <<PYINV
+import os, shutil, sqlite3, stat, sys, tempfile
 from pathlib import Path
 from app.platform.config import application_root
 from app.platform.hosted_schema import initialize_store
 from app.platform.schema_resources import HostedStore
 dst_path = Path(sys.argv[1])
-old_path = Path(sys.argv[2])
-old_stat = old_path.stat()
-tmp_path = dst_path.with_name(f\".{dst_path.name}.seed.{os.getpid()}\")
-tmp_path.unlink(missing_ok=True)
-initialize_store(HostedStore.HOST_INVENTORY, tmp_path, application_directory=application_root())
-old = sqlite3.connect(f\"file:{old_path}?mode=ro\", uri=True)
-new = sqlite3.connect(str(tmp_path))
+stamp = sys.argv[2]
+old_stat = dst_path.stat()
+candidates = (
+    application_root(),
+    Path(\"/opt/epm/h07-onboarding/schema-lib\"),
+    Path(\"/opt/epm/host-agent/lib\"),
+)
+schema_root = next(
+    (c for c in candidates if (c / \"database\" / \"host-inventory-migrations\").is_dir()),
+    None,
+)
+if schema_root is None:
+    raise SystemExit(f\"host-inventory-migrations not found under {candidates}\")
+seed_dir = Path(tempfile.mkdtemp(prefix=f\".{dst_path.name}.seed.\", dir=dst_path.parent))
+os.chmod(seed_dir, 0o700)
 try:
-    if old.execute(\"SELECT 1 FROM sqlite_master WHERE type=char(116,97,98,108,101) AND name=char(104,111,115,116,95,105,100,101,110,116,105,116,121)\").fetchone():
-        rows = old.execute(\"SELECT * FROM host_identity\").fetchall()
-        if rows:
-            ph = \",\".join(\"?\" * len(rows[0]))
-            new.executemany(f\"INSERT INTO host_identity VALUES ({ph})\", rows)
-            new.commit()
-    assert new.execute(\"SELECT count(*) FROM operator_principals\").fetchone()[0] == 0
+    tmp_path = seed_dir / dst_path.name
+    initialize_store(HostedStore.HOST_INVENTORY, tmp_path, application_directory=schema_root)
+    old = sqlite3.connect(f\"file:{dst_path}?mode=ro\", uri=True)
+    new = sqlite3.connect(str(tmp_path))
+    try:
+        if old.execute(\"SELECT 1 FROM sqlite_master WHERE type=char(116,97,98,108,101) AND name=char(104,111,115,116,95,105,100,101,110,116,105,116,121)\").fetchone():
+            rows = old.execute(\"SELECT * FROM host_identity\").fetchall()
+            if rows:
+                ph = \",\".join(\"?\" * len(rows[0]))
+                new.executemany(f\"INSERT INTO host_identity VALUES ({ph})\", rows)
+                new.commit()
+        assert new.execute(\"SELECT count(*) FROM operator_principals\").fetchone()[0] == 0
+    finally:
+        new.close()
+        old.close()
+    os.chown(tmp_path, old_stat.st_uid, old_stat.st_gid)
+    os.chmod(tmp_path, stat.S_IMODE(old_stat.st_mode))
+    backup_base = Path(f\"{dst_path}.pre-redeploy-{stamp}\")
+    os.replace(dst_path, backup_base)
+    for suffix in (\"-wal\", \"-shm\"):
+        sidecar = Path(f\"{dst_path}{suffix}\")
+        if sidecar.exists():
+            os.replace(sidecar, Path(f\"{backup_base}{suffix}\"))
+    os.replace(tmp_path, dst_path)
+    print(\"HOST_INVENTORY reinitialized cleanly:\", dst_path)
 finally:
-    new.close()
-    old.close()
-os.chown(tmp_path, old_stat.st_uid, old_stat.st_gid)
-os.chmod(tmp_path, stat.S_IMODE(old_stat.st_mode))
-os.replace(tmp_path, dst_path)
-print(\"HOST_INVENTORY reinitialized cleanly:\", dst_path)
+    shutil.rmtree(seed_dir, ignore_errors=True)
 PYINV
       fi
     done

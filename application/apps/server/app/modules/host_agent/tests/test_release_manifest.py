@@ -441,3 +441,68 @@ def test_wizards_host_specs_traversal_guard_and_redeploy_inventory_reset() -> No
     assert "rel-pilot0-h0610" not in run_id
     assert "resolve_admin_release" in run_id
     assert not (app_root / "scripts" / "epm-pilot0-add-operator.sh").exists()
+
+
+def test_redeploy_pyinv_resets_populated_host_inventory_in_0750_dir(tmp_path: Path) -> None:
+    import sqlite3
+
+    from app.platform.hosted_schema import initialize_store
+    from app.platform.schema_resources import HostedStore
+
+    app_root = Path(__file__).resolve().parents[6]
+    redeploy = (app_root / "scripts" / "epm-hosted-redeploy.sh").read_text(encoding="utf-8")
+    pyinv = redeploy.split("<<PYINV\n", 1)[1].split("\nPYINV", 1)[0].replace('\\"', '"')
+
+    # Seed a populated HOST_INVENTORY in a 0700 staging dir, then move it into a 0750 dir
+    # (mirroring /srv/epm/data/host/backup-proxy owned root:epm-backup-proxy mode 0750).
+    seed_dir = tmp_path / "seed"
+    seed_dir.mkdir(mode=0o700)
+    src_db = seed_dir / "inventory.sqlite"
+    initialize_store(HostedStore.HOST_INVENTORY, src_db, application_directory=app_root)
+    conn = sqlite3.connect(src_db)
+    conn.execute(
+        "INSERT INTO host_identity (id, host_id, deployment_id, filesystem_identity, "
+        "agent_contract_version, created_at) VALUES (1, ?, ?, 'uuid-1', 'v1', 1000)",
+        ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"),
+    )
+    conn.execute(
+        "INSERT INTO operator_principals (operator_id, workspace_id, host_uid, host_gid, "
+        "assigned_at, retired_at, cleanup_verified_at, revision) "
+        "VALUES (?, ?, 100001, 100001, 1000, NULL, NULL, 1)",
+        ("33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"),
+    )
+    conn.commit()
+    conn.close()
+
+    proxy_dir = tmp_path / "backup-proxy"
+    proxy_dir.mkdir(mode=0o750)
+    proxy_dir.chmod(0o750)
+    live_db = proxy_dir / "inventory.sqlite"
+    src_db.replace(live_db)
+    live_db.chmod(0o640)
+    (proxy_dir / "inventory.sqlite-wal").write_bytes(b"wal")
+    (proxy_dir / "inventory.sqlite-shm").write_bytes(b"shm")
+
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", pyinv, str(live_db), "20261225T180000Z"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "HOST_INVENTORY reinitialized cleanly" in proc.stdout
+    assert stat.S_IMODE(live_db.stat().st_mode) == 0o640
+    assert (proxy_dir / "inventory.sqlite.pre-redeploy-20261225T180000Z").is_file()
+    assert (proxy_dir / "inventory.sqlite.pre-redeploy-20261225T180000Z-wal").is_file()
+    assert (proxy_dir / "inventory.sqlite.pre-redeploy-20261225T180000Z-shm").is_file()
+    assert not any(p.name.startswith(".inventory.sqlite.seed.") for p in proxy_dir.iterdir())
+
+    verify = sqlite3.connect(live_db)
+    try:
+        assert verify.execute("SELECT count(*) FROM operator_principals").fetchone()[0] == 0
+        host_rows = verify.execute(
+            "SELECT host_id, filesystem_identity FROM host_identity"
+        ).fetchall()
+        assert host_rows == [("11111111-1111-4111-8111-111111111111", "uuid-1")]
+    finally:
+        verify.close()
