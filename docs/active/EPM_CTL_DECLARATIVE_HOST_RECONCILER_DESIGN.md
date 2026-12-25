@@ -1,6 +1,6 @@
 # `epm-ctl` — Declarative Host Release & Configuration Reconciler Design
 
-- **Status:** PR 1–PR 3 complete & review-verified (`13/13`, `10/10`, `12/12` resolved); PR 4 in progress (2026-12-25)
+- **Status:** PR 1–PR 3 complete & review-verified (`13/13`, `10/10`, `12/12` resolved); PR 4 implemented & locally verified (2026-12-25)
 - **Scope:** Hosted GCE + Docker + systemd operations (`epm-h07-candidate` / `epmdemo.xyz`, Pilot 0 `epm-h02-host` / `stedana.com`, and future multi-host VMs). Standalone local/demo mode is unaffected.
 - **Owning & Related Documents:**
   - [Hosted Live Architecture](../hosting/ARCHITECTURE.md)
@@ -299,11 +299,13 @@ Each PR is independently valuable, reversible, and tested before moving to the n
 - Updated [`pilot0_release_cleanup.py`](../../application/scripts/pilot0_release_cleanup.py) with `HostState`, `classify_staged_releases()`, `classify_venvs()`, `remove-releases`, `remove-venvs`, `.staging-*` & `/proc/<pid>/environ` process protection, and fail-closed pointer/symlink/manifest checks (pure Python stdlib, zero `# type: ignore`).
 - **PR 3 Checkpoint (2026-12-25):** Review-verified (`12/12` findings resolved in `f89091e3`; see `EPM_CTL_PR3_adfd8150_REVIEW_COMMENTS.txt`). Verified `58/58` focused tests (including live subprocess `PYTHONPATH=<releases>/current` `application_root()` + 5-store `resource_config()` check), `ruff check` & `ruff format --check` clean, `check_module_complexity.py` `{}` (0 findings), and `python3 -I` stdlib check clean. Zero SQLite schema changes (`app.workspace_audit` unaffected).
 
-### PR 4 — `epm-ctl` Reconciler (`inspect` / `plan` / `apply` / `verify` / `rollback` / `cleanup`) *(~3–4 days)*
+### PR 4 — `epm-ctl` Reconciler (`inspect` / `plan` / `apply` / `verify` / `rollback` / `cleanup`) *(**Done — 2026-12-25**)*
 
-- Implement `epm-ctl` (workstation CLI) and `epm-ctl-host` (VM-side `flock`-fenced reconciler) covering both **in-place rollout** and **zero-operator greenfield redeploy** (`--mode redeploy-zero-op`, gated behind typed confirmation and `rollout.allow_zero_op_redeploy: true`).
-- Enforce automatic pre-restart backup verification and post-canary `SMOKE-01`–`SMOKE-05` execution before cohort completion.
-- Update [hosted-redeploy.md](../hosting/operations/hosted-redeploy.md) and [pilot0-release-rollout.md](../hosting/operations/pilot0-release-rollout.md) to use `epm-ctl`, then deprecate/remove duplicated bash logic from `epm-pilot0-rollout.sh` and `epm-hosted-redeploy.sh`.
+- Added [`reconciler_contracts.py`](../../application/apps/server/app/modules/host_agent/infrastructure/reconciler_contracts.py) (strict Pydantic `HostReconcileRequest`, `HostInspectReport`, `ReconcilePlan`, `ReconcileResult`, `AuditHistoryEvent`, exit codes `0`–`5`), [`reconciler_ops.py`](../../application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py) (`HostOperations` protocol, `SystemHostOperations` aligned with live `admin.sqlite`/`admin-recovery.sqlite`/`registry.json`/`host-services.json`, exclusive non-blocking `ReconcileLock`, `atomic_write_text_file`, `0600` `append_audit_event`, and `epm-ingress-projection.service` active-identity refusal), and [`reconciler.py`](../../application/apps/server/app/modules/host_agent/infrastructure/reconciler.py) (`HostReconciler` + `epm-ctl-host` stdin/stdout JSON CLI).
+- Added [`epm_ctl.py`](../../application/scripts/epm_ctl.py) and executable wrapper [`epm-ctl`](../../application/scripts/epm-ctl) implementing workstation GCP VM instance-ID fencing, IAP SSH typed JSON RPC, local Playwright `SMOKE-01`–`SMOKE-05` canary gating (halting cohort rollout fail-closed with exit code `5` and exact rollback command), and `inspect`/`plan`/`apply`/`verify`/`rollback`/`cleanup`.
+- Packaged `scripts/pilot0_release_cleanup.py` into `host_bundle.py` so `/opt/epm/releases/current/scripts/pilot0_release_cleanup.py` is version-pinned with every host release.
+- Updated [`hosted-redeploy.md`](../hosting/operations/hosted-redeploy.md), [`pilot0-release-rollout.md`](../hosting/operations/pilot0-release-rollout.md), and [`scripts.md`](../development/scripts.md) to document `epm-ctl`.
+- **PR 4 Checkpoint (2026-12-25):** Verified focused reconciler + host-agent + bundle + staging + cleanup test suites, `ruff check` & `ruff format --check` clean, `check_module_complexity.py` `{}` (0 findings), and `./scripts/epm-ctl --help` clean. Zero SQLite schema changes (`app.workspace_audit` unaffected).
 
 ---
 

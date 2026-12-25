@@ -116,6 +116,8 @@ def _mode_to_str(mode: int) -> Literal["0644", "0755"]:
 def _expected_mode_for_path(relpath: str) -> Literal["0644", "0755"]:
     if relpath.startswith("gcp/") and relpath.removeprefix("gcp/") in EXECUTABLE_GCP_FILES:
         return "0755"
+    if relpath == "scripts/pilot0_release_cleanup.py":
+        return "0755"
     return "0644"
 
 
@@ -127,6 +129,7 @@ def _required_exact_paths() -> set[str]:
         "demo/dataset.json",
         "demo/seed.py",
         "dependencies.lock",
+        "scripts/pilot0_release_cleanup.py",
         *(f"gcp/{name}" for name in ALLOWED_GCP_FILES),
     }
     for store, dirname in STORE_MIGRATION_DIRS.items():
@@ -336,6 +339,10 @@ def _collect_gcp_and_demo_files(
     collected["demo/dataset.json"] = (dataset_bytes, 0o644)
     collected["demo/seed.py"] = (seed_bytes, 0o644)
     collected["dependencies.lock"] = (lock_bytes, 0o644)
+    collected["scripts/pilot0_release_cleanup.py"] = (
+        _read_regular_bytes(app_dir / "scripts" / "pilot0_release_cleanup.py"),
+        0o755,
+    )
     return collected, sha256(lock_bytes).hexdigest(), sha256(dataset_bytes).hexdigest()
 
 

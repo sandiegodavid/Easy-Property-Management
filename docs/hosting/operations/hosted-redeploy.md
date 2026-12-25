@@ -2,7 +2,16 @@
 
 Canonical greenfield zero-operator redeploy runbook for both **`epm-h07-candidate`** (`epmdemo.xyz`) and **Pilot 0 (`epm-h02-host`, `stedana.com`)**, verified live on both hosts (2026-12-24).
 
-Implemented interactively by `application/scripts/epm-hosted-redeploy.sh`. **Never point Pilot 0 in-place rollout scripts (`epm-pilot0-rollout.sh`, `epm-pilot0-release-cleanup.sh`) at `epm-h07-candidate`.**
+For declarative release inspection, planning, convergence, zero-drift verification, and rollback, use **`application/scripts/epm-ctl`** (backed by `application/deploy/hosts/{candidate,pilot0}.json` and `/etc/epm/current-release.json`):
+
+```bash
+# Read-only inspection, diff plan, and zero-drift verification
+application/scripts/epm-ctl inspect --target candidate
+application/scripts/epm-ctl plan --target candidate --release release-<tag>.json
+application/scripts/epm-ctl verify --target candidate
+```
+
+For destructive operator + R2 bucket wipes on zero-operator hosts, use the interactive wizard `application/scripts/epm-hosted-redeploy.sh` (which also reads `application/deploy/hosts/<target>.json` and updates `/etc/epm/current-release.json`). **Never point Pilot 0 in-place rollout scripts (`epm-pilot0-rollout.sh`, `epm-pilot0-release-cleanup.sh`) at `epm-h07-candidate`.**
 
 ```bash
 # Always inspect target state first

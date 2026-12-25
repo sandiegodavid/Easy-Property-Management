@@ -70,7 +70,21 @@ Use this for [checkout-based serving](../../manual/installation.md), not release
 
 ## Installation and workspace selection
 
-### Pilot 0 GCP live rollout wizard
+### Declarative host release CLI (`epm-ctl`) & release builder (`build_hosted_release.py`)
+
+[CLI wrapper](../../application/scripts/epm-ctl) · [Driver](../../application/scripts/epm_ctl.py) · [Release builder](../../application/scripts/build_hosted_release.py).
+Declarative, idempotent host release and configuration reconciler for hosted GCE targets (`application/deploy/hosts/{candidate,pilot0}.json`). Verifies GCP VM instance ID and `/srv/epm/data` disk UUID, enforces exclusive `/run/epm/reconcile.lock`, requires fresh verified off-host backups before any Admin or Operator restart, stages immutable `/opt/epm/releases/<tag>` bundles with atomic `current` symlink activation, renders systemd units with conditional `daemon-reload`, gates cohort rollout on `SMOKE-01`–`SMOKE-05`, and appends `0600` JSONL audit records to `/var/lib/epm/release-history.jsonl`.
+
+```bash
+application/scripts/epm-ctl inspect --target pilot0
+application/scripts/epm-ctl plan --target pilot0 --release release-<tag>.json
+application/scripts/epm-ctl apply --target pilot0 --release release-<tag>.json --smoke-storage-state /path/to/state.json
+application/scripts/epm-ctl verify --target pilot0
+application/scripts/epm-ctl rollback --target pilot0
+application/scripts/epm-ctl cleanup --target pilot0 [--apply]
+```
+
+### Pilot 0 GCP live rollout wizard (legacy break-glass)
 
 [Source](../../application/scripts/epm-pilot0-rollout.sh). Guided macOS wizard implementing
 [pilot0-release-rollout.md](../hosting/operations/pilot0-release-rollout.md) for `epm-h02-host`

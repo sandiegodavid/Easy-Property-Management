@@ -28,20 +28,18 @@ recovery and smoke gates.
 
 ## Choose the rollout path
 
-- For a schema-compatible Operator release that interoperates with the running shared
-  identity service, the interactive macOS wizard offers `rollout`, `inspect`,
-  `smoke`, `rollback` and `cleanup`. Review the maintenance and recovery gates
-  below before selecting rollout. Skip the optional Admin restart on this path.
-  The wizard records previous image IDs and the
-  Admin `MANIFEST` in a private snapshot under
-  `~/Library/Application Support/EPM/pilot0-rollout/snapshots/`.
-- Use the manual sequence for shared Admin/Central, handoff or relay protocol
-  changes. The wizard's full path runs its initial canary gate before its optional
-  Admin deployment. A coupled release must pass with the new shared service already
-  active while the remaining Operator containers are on their previous images.
-- Confirm schema compatibility before rollout. The wizard preserves existing
-  workspaces. Stop for incompatible changes and qualify a data-preserving
-  upgrade first. See the
+- **Recommended declarative path (`epm-ctl`):** Build immutable Linux AMD64 images + pre-merged host bundle via `.github/workflows/build-hosted-release.yml` (or `application/scripts/build_hosted_release.py`), then inspect, plan, apply (with enforced pre-restart Admin/Operator backup gates and automatic `SMOKE-01`–`SMOKE-05` canary gating before cohort rollout), verify zero drift, or roll back:
+  ```bash
+  application/scripts/epm-ctl inspect --target pilot0
+  application/scripts/epm-ctl plan --target pilot0 --release release-<tag>.json
+  application/scripts/epm-ctl apply --target pilot0 --release release-<tag>.json \
+    --smoke-storage-state /path/to/demo-a-storage-state.json
+  application/scripts/epm-ctl verify --target pilot0
+  application/scripts/epm-ctl rollback --target pilot0
+  ```
+- **Legacy interactive macOS wizard (`epm-pilot0-rollout.sh`):** Retained for break-glass/offline macOS-packaged rollouts. Reads host defaults from `application/deploy/hosts/pilot0.json` and writes `/etc/epm/current-release.json` + `/etc/epm/previous-release.json`. Review the maintenance and recovery gates below before selecting rollout.
+- Confirm schema compatibility before rollout. Both `epm-ctl` and the wizard preserve existing
+  workspaces and refuse incompatible `schema_compat` transitions while live operators exist. See the
   [schema upgrade design](../research/SQLITE_SCHEMA_UPGRADE_WORKFLOW_2026-10-31.md).
 
 ```bash
