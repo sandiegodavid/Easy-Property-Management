@@ -18,6 +18,7 @@ const statusLabels: Record<components["schemas"]["RecoveryMetadata"]["status"], 
   reconciled: "Submission checked",
   discarded: "Discarded",
   expired: "Expired",
+  quarantined: "Quarantined",
 };
 
 function resumeUrl(record: components["schemas"]["RecoveryMetadata"]): string {

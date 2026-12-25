@@ -19850,7 +19850,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "active" | "outcome_unknown" | "reconciled" | "discarded" | "expired";
+            status: "active" | "outcome_unknown" | "reconciled" | "discarded" | "expired" | "quarantined";
         };
         /** RecoveryPage */
         RecoveryPage: {
@@ -19940,7 +19940,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "active" | "outcome_unknown" | "reconciled" | "discarded" | "expired";
+            status: "active" | "outcome_unknown" | "reconciled" | "discarded" | "expired" | "quarantined";
         };
         /** RecurringChargeRequest */
         RecurringChargeRequest: {
@@ -25225,7 +25225,10 @@ export interface components {
             remainingDegradedModules: components["schemas"]["IntegrityModuleResponse"][];
             /** Replayed */
             replayed: boolean;
-            result: components["schemas"]["PrepaidCheckMutationResponse"];
+            /** Result */
+            result: {
+                [key: string]: unknown;
+            };
             /** Targetid */
             targetId: string;
         };

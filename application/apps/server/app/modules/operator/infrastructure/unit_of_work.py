@@ -491,9 +491,129 @@ class SQLiteOperatorTransaction:
             self.connection, value["form_key"], value["attempt_key"], value["request_fingerprint"]
         )
 
+    def resolve_remediation_outcome(self, value):
+        """Return (receipt_dict, authoritative_fingerprint) if a matching committed outcome exists."""
+        from datetime import timedelta
+
+        from app.modules.operator.application.recovery_schemas import validate_payload
+        from app.modules.operator.domain.models import identifier, source_identifier, utc
+        from app.modules.operator.infrastructure.schema_validation import portable_json
+
+        attempt_key = value.get("attempt_key")
+        if attempt_key is None:
+            return None
+        try:
+            identifier(attempt_key)
+            payload = portable_json(value["payload_json"])
+            if validate_payload(value["form_key"], value["schema_version"], payload) != payload:
+                return None
+            if value["source_id"] is not None:
+                source_identifier(value["source_kind"], value["source_id"])
+            if utc(value["expires_at"]) != utc(value["saved_at"]) + timedelta(days=30):
+                return None
+            if self.attempt_closed(value, attempt_key):
+                return None
+        except ValueError, TypeError, KeyError, AttributeError:
+            return None
+
+        binding = self.references.commands.get(value["form_key"])
+        if binding is not None:
+            return self._resolve_bound_remediation_outcome(value, payload, binding)
+        return self._resolve_legacy_remediation_outcome(value)
+
+    def _resolve_bound_remediation_outcome(self, value, payload, binding):
+        from app.modules.operator.application.recovery_results import receipt_projection
+        from app.modules.operator.infrastructure.schema_validation import _validate_command_identity
+
+        try:
+            _validate_command_identity(value, binding)
+            outcome = binding.reader.outcome(
+                self.connection, value["attempt_key"], family=binding.family
+            )
+            if outcome is None or outcome.action != binding.receipt_action:
+                return None
+            if binding.source_kind is not None and outcome.source_id != value["source_id"]:
+                return None
+            fp_payload = (
+                binding.fingerprint_payload(self.connection, value["source_id"], payload)
+                if binding.fingerprint_payload is not None
+                else payload
+            )
+            calculated = binding.fingerprint(value["source_id"], fp_payload, value["attempt_key"])
+            if outcome.request_fingerprint != calculated:
+                return None
+            receipt = receipt_projection(outcome, binding.result_kind, value["attempt_key"])
+            return receipt, outcome.request_fingerprint
+        except ValueError, TypeError, KeyError, AttributeError:
+            return None
+
+    def _resolve_legacy_remediation_outcome(self, value):
+        import re
+
+        from app.modules.operator.domain.models import OperatorConflict
+
+        req_fp = value.get("request_fingerprint")
+        if not isinstance(req_fp, str) or not re.fullmatch("[0-9a-f]{64}", req_fp):
+            return None
+        try:
+            receipt = self.references.resolve_attempt(
+                self.connection, value["form_key"], value["attempt_key"], req_fp
+            )
+        except OperatorConflict, ValueError, TypeError, KeyError:
+            return None
+        return (receipt, req_fp) if receipt is not None else None
+
+    def close_attempt_for_quarantine(self, value, instant):
+        """Close an uncommitted open attempt fence when quarantining a recovery record."""
+        import re
+        from uuid import uuid4
+
+        from sqlalchemy import text
+
+        from app.modules.operator.domain.models import identifier
+        from app.platform.attempt_fences import CommandAttemptFenceModel
+
+        attempt_key = value.get("attempt_key")
+        req_fp = value.get("request_fingerprint")
+        if not isinstance(attempt_key, str) or not isinstance(req_fp, str):
+            return None
+        try:
+            identifier(attempt_key)
+        except ValueError:
+            return None
+        if not re.fullmatch("[0-9a-f]{64}", req_fp):
+            return None
+        try:
+            receipt_table = self.references.attempt_namespace(value["form_key"])
+        except KeyError:
+            return None
+        if not re.fullmatch(r"[a-z_]+", receipt_table):
+            return None
+        if self.attempt_closed(value, attempt_key):
+            return None
+        committed = self.connection.execute(
+            text(f"SELECT 1 FROM {receipt_table} WHERE idempotency_key = :key LIMIT 1"),
+            {"key": attempt_key},
+        ).first()
+        if committed is not None:
+            return None
+        self.connection.execute(
+            CommandAttemptFenceModel.__table__.insert().values(
+                id=str(uuid4()),
+                attempt_key=attempt_key,
+                receipt_table=receipt_table,
+                recovery_id=value["id"],
+                form_key=value["form_key"],
+                request_fingerprint=req_fp,
+                created_at=instant.isoformat(),
+            )
+        )
+        return attempt_key, req_fp
+
     def record_change(self, **change):
+        reason = change.pop("reason", "Operator support record changed.")
         self.recorder.record_change(
             self.connection.connection.driver_connection,
-            reason="Operator support record changed.",
+            reason=reason,
             **change,
         )

@@ -992,6 +992,7 @@ def create_app(  # noqa: C901, PLR0915
             build_local_integrity_router(
                 runtime=runtime,
                 prepaid_checks=prepaid_checks,
+                operator_service=operator,
             )
         )
         app.include_router(build_session_router())

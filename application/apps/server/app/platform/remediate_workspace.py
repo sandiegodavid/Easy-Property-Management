@@ -7,10 +7,14 @@ import json
 from pathlib import Path
 from uuid import uuid4
 
+from app.bootstrap.communication_context import SQLiteCommunicationContextOperations
+from app.bootstrap.operator_recovery import RecoverySourcePorts
+from app.bootstrap.operator_support import compose_operator
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
 from app.modules.finance.application.prepaid_check_service import PrepaidCheckService
 from app.modules.finance.infrastructure.unit_of_work import SQLiteFinanceUnitOfWork
+from app.modules.intake.infrastructure.source_reader import SQLiteIntakeSourceReader
 from app.modules.leases.infrastructure.context_reader import SQLiteLeaseContextReader
 from app.modules.parties.infrastructure.unit_of_work import SQLitePartyOperations
 from app.modules.portfolio.infrastructure.context_reader import SQLitePortfolioContextReader
@@ -44,15 +48,28 @@ def main(argv: list[str] | None = None) -> int:
     try:
         recorder = AuditRecorder(SQLiteAuditRepository(service.paths.database))
         portfolio = SQLitePortfolioContextReader()
+        party_operations = SQLitePartyOperations(service.paths.database)
+        task_operations = SQLiteTaskTransactionOperations()
         prepaid_checks = PrepaidCheckService(
             SQLiteFinanceUnitOfWork(
                 service.paths.database,
                 recorder,
                 SQLiteLeaseContextReader(portfolio),
                 portfolio,
-                SQLitePartyOperations(service.paths.database),
-                SQLiteTaskTransactionOperations(),
+                party_operations,
+                task_operations,
             )
+        )
+        operator_service, *_rest = compose_operator(
+            service,
+            runtime,
+            recorder,
+            RecoverySourcePorts(
+                portfolio,
+                party_operations,
+                SQLiteCommunicationContextOperations(task_operations, SQLiteIntakeSourceReader()),
+            ),
+            allow_writes=True,
         )
         result = execute_remediation(
             RemediationCommand(
@@ -66,6 +83,7 @@ def main(argv: list[str] | None = None) -> int:
             ),
             runtime=runtime,
             prepaid_checks=prepaid_checks,
+            operator_service=operator_service,
         )
         print(json.dumps(result, indent=2))
         return 0

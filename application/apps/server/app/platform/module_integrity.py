@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 from typing import Literal
@@ -13,8 +13,18 @@ from sqlalchemy import select, text
 
 from app.bootstrap.operator_recovery_composition import compose_recovery_bindings
 from app.modules.operator.application.recovery_results import receipt_projection
-from app.modules.operator.infrastructure.schema_validation import _validate_command_identity
-from app.modules.operator.infrastructure.sqlalchemy_models import OperatorRecoveryModel
+from app.modules.operator.application.recovery_schemas import validate_payload
+from app.modules.operator.domain.models import identifier, source_identifier, utc
+from app.modules.operator.infrastructure.schema_validation import (
+    _latest_recovery_matches,
+    _validate_command_identity,
+    _validate_recovery_attempt,
+    portable_json,
+)
+from app.modules.operator.infrastructure.sqlalchemy_models import (
+    OperatorOperationModel,
+    OperatorRecoveryModel,
+)
 
 AccessMode = Literal["blocked", "read_only"]
 
@@ -150,40 +160,77 @@ class ModuleIntegrityReport:
         }
 
 
+def _check_recovery_row_invariants(connection, row, bindings, latest_ops) -> None:
+    identifier(row["id"])
+    payload = portable_json(row["payload_json"])
+    if validate_payload(row["form_key"], row["schema_version"], payload) != payload:
+        raise ValueError("Recovery payload is not normalized.")
+    if row["source_id"] is not None:
+        source_identifier(row["source_kind"], row["source_id"])
+    _validate_recovery_attempt(row)
+    if utc(row["expires_at"]) != utc(row["saved_at"]) + timedelta(days=30):
+        raise ValueError("Invalid acknowledged expiry.")
+    latest = latest_ops.get(row["id"])
+    if latest is not None and (
+        latest["resulting_revision"] != row["revision"]
+        or not _latest_recovery_matches(row, json.loads(latest["result_json"]))
+    ):
+        raise ValueError("Recovery state differs from recorded result.")
+    binding = bindings.get(row["form_key"])
+    if binding is None:
+        return
+    _validate_command_identity(row, binding)
+    if row["attempt_key"] is not None:
+        fp_payload = (
+            binding.fingerprint_payload(connection, row["source_id"], payload)
+            if binding.fingerprint_payload is not None
+            else payload
+        )
+        calculated = binding.fingerprint(row["source_id"], fp_payload, row["attempt_key"])
+        if calculated != row["request_fingerprint"]:
+            raise ValueError("Recovery attempt no longer matches its saved command.")
+    if row["receipt_json"] is not None:
+        receipt = portable_json(row["receipt_json"])
+        outcome = binding.reader.outcome(connection, row["attempt_key"], family=binding.family)
+        if (
+            outcome is None
+            or receipt != receipt_projection(outcome, binding.result_kind, row["attempt_key"])
+            or outcome.action != binding.receipt_action
+            or outcome.request_fingerprint != row["request_fingerprint"]
+            or (binding.source_kind is not None and outcome.source_id != row["source_id"])
+        ):
+            raise ValueError("Reconciled recovery lost its original owning receipt.")
+
+
+def _latest_recovery_operations(connection) -> dict[str, Mapping[str, object]]:
+    latest: dict[str, Mapping[str, object]] = {}
+    ops = connection.execute(
+        select(OperatorOperationModel.__table__).where(
+            OperatorOperationModel.entity_type == "operator_recovery"
+        )
+    ).mappings()
+    for op in ops:
+        entity_id = str(op["entity_id"])
+        if entity_id not in latest or int(latest[entity_id]["resulting_revision"]) < int(
+            op["resulting_revision"]
+        ):
+            latest[entity_id] = op
+    return latest
+
+
 def diagnose_command_recovery(connection) -> list[IntegrityFinding]:
     """Return non-PII diagnostic findings for operator recovery records."""
     findings: list[IntegrityFinding] = []
     bindings = compose_recovery_bindings()
+    latest_ops = _latest_recovery_operations(connection)
     rows = connection.execute(
-        select(OperatorRecoveryModel.__table__).where(
-            OperatorRecoveryModel.form_key.in_(tuple(bindings))
-        )
+        select(OperatorRecoveryModel.__table__).order_by(OperatorRecoveryModel.id.asc())
     ).mappings()
     for row in rows:
-        binding = bindings[row["form_key"]]
+        if row["status"] == "quarantined":
+            continue
         try:
-            payload = json.loads(row["payload_json"])
-            _validate_command_identity(row, binding)
-            if row["attempt_key"] is not None:
-                if binding.fingerprint_payload is not None:
-                    payload = binding.fingerprint_payload(connection, row["source_id"], payload)
-                calculated = binding.fingerprint(row["source_id"], payload, row["attempt_key"])
-                if calculated != row["request_fingerprint"]:
-                    raise ValueError("Recovery attempt no longer matches its saved command.")
-            if row["receipt_json"] is not None:
-                receipt = json.loads(row["receipt_json"])
-                outcome = binding.reader.outcome(
-                    connection, row["attempt_key"], family=binding.family
-                )
-                if (
-                    outcome is None
-                    or receipt
-                    != receipt_projection(outcome, binding.result_kind, row["attempt_key"])
-                    or outcome.action != binding.receipt_action
-                    or outcome.request_fingerprint != row["request_fingerprint"]
-                    or (binding.source_kind is not None and outcome.source_id != row["source_id"])
-                ):
-                    raise ValueError("Reconciled recovery lost its original owning receipt.")
+            _check_recovery_row_invariants(connection, row, bindings, latest_ops)
         except Exception as error:
             findings.append(
                 IntegrityFinding(
@@ -196,6 +243,7 @@ def diagnose_command_recovery(connection) -> list[IntegrityFinding]:
                         "formKey": str(row["form_key"]),
                         "status": str(row["status"]),
                         "sourceId": str(row["source_id"]) if row["source_id"] is not None else None,
+                        "hasAttemptKey": row["attempt_key"] is not None,
                         "errorType": type(error).__name__,
                     },
                 )
@@ -289,6 +337,22 @@ def suggest_module_remediations(
                             f"Void scheduled prepaid check {finding.target_id} because "
                             f"expectation {finding.details.get('expectationId')} "
                             "is already voided or has active rent receipts."
+                        ),
+                    )
+                )
+    elif module_key == "operator_recovery":
+        for finding in findings:
+            if finding.validator == "operator_recovery" and finding.target_revision is not None:
+                suggestions.append(
+                    SuggestedRemediation(
+                        action_id="operator.reconcile_or_quarantine_recovery_record",
+                        target_id=finding.target_id,
+                        expected_target_revision=finding.target_revision,
+                        finding_digest=finding.digest(),
+                        summary=(
+                            f"Reconcile recovery record {finding.target_id} to its owning "
+                            "committed receipt if present, or quarantine it while preserving "
+                            "audit history."
                         ),
                     )
                 )

@@ -597,6 +597,7 @@ def _integrity_handlers(app, runtime, inputs, current_binding, lock):
                     ),
                     runtime=runtime,
                     prepaid_checks=app.state.prepaid_check_service,
+                    operator_service=getattr(app.state, "operator_service", None),
                 )
             except RemediationError as error:
                 return IntegrityRemediationReply(

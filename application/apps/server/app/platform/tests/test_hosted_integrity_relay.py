@@ -140,9 +140,26 @@ def test_destination_dispatch_routes_integrity_calls_to_bound_handlers() -> None
         deadline=deadline,
     )
     assert rem.applied is True
+    rem_ops = dispatch(
+        ExecuteIntegrityRemediation(
+            binding=binding,
+            action_id="operator.reconcile_or_quarantine_recovery_record",
+            target_id=str(uuid4()),
+            expected_target_revision=2,
+            expected_finding_digest="d" * 64,
+            approval_reason="Quarantine corrupt recovery",
+            consent_reference="consent-2",
+            principal_id="admin-1",
+            admin_operation_id=str(uuid4()),
+            idempotency_key=str(uuid4()),
+        ),
+        deadline=deadline,
+    )
+    assert rem_ops.applied is True
     assert calls == [
         "inspect",
         "recheck:('finance',)",
         "inspect",
         "remediate:finance.void_superseded_prepaid_check",
+        "remediate:operator.reconcile_or_quarantine_recovery_record",
     ]

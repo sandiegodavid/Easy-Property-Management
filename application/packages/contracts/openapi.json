@@ -40233,7 +40233,8 @@
               "outcome_unknown",
               "reconciled",
               "discarded",
-              "expired"
+              "expired",
+              "quarantined"
             ],
             "title": "Status",
             "type": "string"
@@ -40508,7 +40509,8 @@
               "outcome_unknown",
               "reconciled",
               "discarded",
-              "expired"
+              "expired",
+              "quarantined"
             ],
             "title": "Status",
             "type": "string"
@@ -56317,7 +56319,9 @@
             "type": "boolean"
           },
           "result": {
-            "$ref": "#/components/schemas/PrepaidCheckMutationResponse"
+            "additionalProperties": true,
+            "title": "Result",
+            "type": "object"
           },
           "targetId": {
             "title": "Targetid",

@@ -73,6 +73,26 @@ A manual alternate output is supported with `python -m app backup --output /abso
 
 For an approved local repair, provide the file name or recorded absolute path of an encrypted backup that this workspace previously created and verified. The repair checks the file against that workspace’s backup inventory and rejects missing, modified, or foreign archives. Use the most recent verified backup available.
 
+To inspect a Tier 2 module integrity notice locally without modifying the database, run:
+
+```bash
+python -m app.platform.diagnose_workspace /absolute/path/to/property-management.sqlite
+```
+
+After capturing a verified backup, apply an allowlisted repair (`finance.void_superseded_prepaid_check` or `operator.reconcile_or_quarantine_recovery_record`) with the inspected target ID, expected revision, and finding digest:
+
+```bash
+python -m app.platform.remediate_workspace \
+  --action-id operator.reconcile_or_quarantine_recovery_record \
+  --target-id <record-uuid> \
+  --expected-revision <revision> \
+  --finding-digest <64-hex-digest> \
+  --reason "<approval reason>" \
+  --backup-ref /absolute/path/to/verified-archive.epm-backup
+```
+
+Quarantining a corrupt unfinished-form recovery record reconciles it to an existing committed domain receipt if one matches, or transitions the record to terminal `quarantined` status while closing any open uncommitted attempt fence and preserving audit history.
+
 ## Export
 
 ```bash

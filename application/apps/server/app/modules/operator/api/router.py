@@ -148,7 +148,9 @@ class RecoveryMetadata(Contract):
     formKey: str
     schemaVersion: StrictInt
     revision: StrictInt
-    status: Literal["active", "outcome_unknown", "reconciled", "discarded", "expired"]
+    status: Literal[
+        "active", "outcome_unknown", "reconciled", "discarded", "expired", "quarantined"
+    ]
     savedAt: AwareDatetime
     expiresAt: AwareDatetime
     sourceKind: str | None

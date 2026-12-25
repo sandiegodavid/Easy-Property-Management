@@ -115,6 +115,22 @@ def validate_operator_preferences_data(connection):
         raise MigrationSchemaError("Retained Operator preferences are invalid.") from error
 
 
+def _validate_recovery_row(row):
+    identifier(row["id"])
+    if row["status"] == "quarantined":
+        if not isinstance(json.loads(row["payload_json"]), dict):
+            raise ValueError("Quarantined recovery payload must be a JSON object.")
+        return
+    payload = portable_json(row["payload_json"])
+    if validate_payload(row["form_key"], row["schema_version"], payload) != payload:
+        raise ValueError("Recovery payload is not normalized.")
+    if row["source_id"] is not None:
+        source_identifier(row["source_kind"], row["source_id"])
+    _validate_recovery_attempt(row)
+    if utc(row["expires_at"]) != utc(row["saved_at"]) + timedelta(days=30):
+        raise ValueError("Invalid acknowledged expiry.")
+
+
 def validate_operator_recovery_data(connection):
     """Tier 2 row-level recovery and operation-chain validation."""
     try:
@@ -125,15 +141,7 @@ def validate_operator_recovery_data(connection):
         }
         active = 0
         for row in recovery.values():
-            identifier(row["id"])
-            payload = portable_json(row["payload_json"])
-            if validate_payload(row["form_key"], row["schema_version"], payload) != payload:
-                raise ValueError("Recovery payload is not normalized.")
-            if row["source_id"] is not None:
-                source_identifier(row["source_kind"], row["source_id"])
-            _validate_recovery_attempt(row)
-            if utc(row["expires_at"]) != utc(row["saved_at"]) + timedelta(days=30):
-                raise ValueError("Invalid acknowledged expiry.")
+            _validate_recovery_row(row)
             active += row["status"] in {"active", "outcome_unknown"}
         if active > MAX_ACTIVE_RECOVERY:
             raise ValueError("Recovery capacity exceeded.")
@@ -168,6 +176,8 @@ def validate_command_recovery(connection, bindings: Mapping[str, RecoveryBinding
             )
         ).mappings()
         for row in rows:
+            if row["status"] == "quarantined":
+                continue
             binding = bindings[row["form_key"]]
             payload = portable_json(row["payload_json"])
             _validate_command_identity(row, binding)
@@ -231,15 +241,7 @@ def validate_operator_data(connection):
         _validate_preferences(preferences)
         active = 0
         for row in recovery.values():
-            identifier(row["id"])
-            payload = portable_json(row["payload_json"])
-            if validate_payload(row["form_key"], row["schema_version"], payload) != payload:
-                raise ValueError("Recovery payload is not normalized.")
-            if row["source_id"] is not None:
-                source_identifier(row["source_kind"], row["source_id"])
-            _validate_recovery_attempt(row)
-            if utc(row["expires_at"]) != utc(row["saved_at"]) + timedelta(days=30):
-                raise ValueError("Invalid acknowledged expiry.")
+            _validate_recovery_row(row)
             active += row["status"] in {"active", "outcome_unknown"}
         if active > MAX_ACTIVE_RECOVERY:
             raise ValueError("Recovery capacity exceeded.")
@@ -351,9 +353,33 @@ def _validate_operations(connection, preferences, recovery):
     for values in revisions.values():
         if sorted(values) != list(range(len(values))):
             raise ValueError("Operator revision history is incomplete.")
-    for history in recovery_history.values():
-        _validate_recovery_history(history)
+    for entity_id, history in recovery_history.items():
+        current_row = recovery.get(entity_id)
+        _validate_recovery_history(
+            history,
+            is_quarantined=current_row is not None and current_row["status"] == "quarantined",
+        )
     _validate_latest_results(preferences, recovery, latest)
+
+
+def _consume_operation_fence(row, request, result, closures):
+    kind = request.get("kind")
+    if kind == "recovery_returned":
+        attempt_key = request["attemptKey"]
+        request_fingerprint = request["requestFingerprint"]
+    elif kind == "recovery_quarantined" and request.get("closedAttemptKey") is not None:
+        attempt_key = request["closedAttemptKey"]
+        request_fingerprint = request["closedRequestFingerprint"]
+    else:
+        return
+    fence = closures.pop((row["entity_id"], attempt_key), None)
+    if (
+        fence is None
+        or fence["recovery_id"] != row["entity_id"]
+        or fence["form_key"] != result["formKey"]
+        or fence["request_fingerprint"] != request_fingerprint
+    ):
+        raise ValueError("Returned input lost its durable command closure.")
 
 
 def _validate_single_operation(row, state_bundle, audit_bundle, trackers):
@@ -365,49 +391,72 @@ def _validate_single_operation(row, state_bundle, audit_bundle, trackers):
     utc(row["created_at"])
     request, result = portable_json(row["request_json"]), portable_json(row["result_json"])
     _validate_request_result(row, request, result)
-    if request.get("kind") == "recovery_returned":
-        fence = closures.pop((row["entity_id"], request["attemptKey"]), None)
-        if (
-            fence is None
-            or fence["recovery_id"] != row["entity_id"]
-            or fence["form_key"] != result["formKey"]
-            or fence["request_fingerprint"] != request["requestFingerprint"]
-        ):
-            raise ValueError("Returned input lost its durable command closure.")
+    _consume_operation_fence(row, request, result, closures)
     _validate_operation_result(row, request, result, recovery, preferences)
     entity = (row["entity_type"], row["entity_id"])
     # Creation-time ties are ordered by the revision, not random operation UUIDs.
     revisions.setdefault(entity, []).append(row["expected_revision"])
     if entity not in latest or latest[entity]["resulting_revision"] < row["resulting_revision"]:
         latest[entity] = row
-    change = _validate_operation_audit(row, result, audit_by_operation, mutations)
+    change = _validate_operation_audit(row, request, result, audit_by_operation, mutations)
     if row["entity_type"] == "operator_recovery":
         recovery_history.setdefault(row["entity_id"], []).append((row, request, result, change))
 
 
-def _validate_recovery_history(history):
+def _validate_recovery_history(history, *, is_quarantined=False):
     previous = None
     for row, request, result, change in sorted(
         history, key=lambda item: item[0]["resulting_revision"]
     ):
         state = {key: result[key] for key in (*RECOVERY_FIELDS, "payload", "receipt")}
         before = json.loads(change["before_snapshot"]) if change["before_snapshot"] else None
-        expected_before = (
-            {key: value for key, value in previous.items() if key not in RECOVERY_PRIVATE_FIELDS}
-            if previous is not None
-            else None
-        )
-        if before != expected_before:
-            raise ValueError("Recovery mutation does not follow its recorded predecessor.")
-        if (
-            validate_payload(state["formKey"], state["schemaVersion"], state["payload"])
-            != state["payload"]
-        ):
-            raise ValueError("Invalid historical recovery payload.")
-        if utc(state["expiresAt"]) != utc(state["savedAt"]) + timedelta(days=30):
-            raise ValueError("Invalid historical recovery expiry.")
+        _validate_history_before(request, state, previous, before)
+        if not is_quarantined:
+            if (
+                validate_payload(state["formKey"], state["schemaVersion"], state["payload"])
+                != state["payload"]
+            ):
+                raise ValueError("Invalid historical recovery payload.")
+            if utc(state["expiresAt"]) != utc(state["savedAt"]) + timedelta(days=30):
+                raise ValueError("Invalid historical recovery expiry.")
         _validate_history_transition(row, request, state, previous)
         previous = state
+
+
+def _validate_history_before(request, state, previous, before):
+    if request["kind"] == "recovery_quarantined":
+        if (
+            previous is None
+            or not isinstance(before, dict)
+            or before.get("id") != state["id"]
+            or before.get("revision") != previous["revision"]
+        ):
+            raise ValueError("Quarantined recovery lost its recorded predecessor.")
+        return
+    expected_before = (
+        {key: value for key, value in previous.items() if key not in RECOVERY_PRIVATE_FIELDS}
+        if previous is not None
+        else None
+    )
+    if before != expected_before:
+        raise ValueError("Recovery mutation does not follow its recorded predecessor.")
+
+
+def _validate_terminal_recovery_result(row, request, result):
+    status = {
+        "discarded": "discarded",
+        "reconciled": "reconciled",
+        "expired": "expired",
+        "quarantined": "quarantined",
+    }[row["action"]]
+    if result["status"] != status:
+        raise ValueError("Recovery transition differs from its receipt.")
+    if request["kind"] == "recovery_quarantined" and (
+        request.get("remediated") is not True
+        or (request.get("closedAttemptKey") is None)
+        != (request.get("closedRequestFingerprint") is None)
+    ):
+        raise ValueError("Invalid quarantined recovery command metadata.")
 
 
 def _validate_request_result(row, request, result):
@@ -419,6 +468,7 @@ def _validate_request_result(row, request, result):
         "recovery_discarded": "discarded",
         "recovery_reconciled": "reconciled",
         "recovery_expire": "expired",
+        "recovery_quarantined": "quarantined",
     }
     if kinds.get(request.get("kind")) != row["action"]:
         raise ValueError("Operation action differs from its command.")
@@ -430,19 +480,7 @@ def _validate_request_result(row, request, result):
     if request["kind"] == "recovery_save":
         _validate_recovery_save(row, request, result)
     elif request["kind"] == "recovery_attempt":
-        if (
-            result["status"] != "outcome_unknown"
-            or result["attemptKey"] != request["attemptKey"]
-            or (
-                request["requestFingerprint"] is not None
-                and result["requestFingerprint"] != request["requestFingerprint"]
-            )
-            or (
-                request["requestFingerprint"] is None
-                and not source_owns_fingerprint(result["formKey"])
-            )
-        ):
-            raise ValueError("Recovery attempt differs from its receipt.")
+        _validate_recovery_attempt_result(request, result)
     elif request["kind"] == "recovery_returned":
         if (
             result["status"] != "active"
@@ -451,11 +489,22 @@ def _validate_request_result(row, request, result):
         ):
             raise ValueError("Returned form retained a closed attempt.")
     else:
-        status = {"discarded": "discarded", "reconciled": "reconciled", "expired": "expired"}[
-            row["action"]
-        ]
-        if result["status"] != status:
-            raise ValueError("Recovery transition differs from its receipt.")
+        _validate_terminal_recovery_result(row, request, result)
+
+
+def _validate_recovery_attempt_result(request, result):
+    if (
+        result["status"] != "outcome_unknown"
+        or result["attemptKey"] != request["attemptKey"]
+        or (
+            request["requestFingerprint"] is not None
+            and result["requestFingerprint"] != request["requestFingerprint"]
+        )
+        or (
+            request["requestFingerprint"] is None and not source_owns_fingerprint(result["formKey"])
+        )
+    ):
+        raise ValueError("Recovery attempt differs from its receipt.")
 
 
 def _validate_command_identity(row, binding):
@@ -553,7 +602,20 @@ def _validate_operation_result(row, request, result, recovery, preferences):
         raise ValueError("Command revision differs from receipt.")
 
 
-def _validate_operation_audit(row, result, audit_by_operation, mutations):
+def _valid_operation_actor(change, request) -> bool:
+    if change["actor_kind"] in {"local_operator", "hosted_operator"}:
+        return True
+    return (
+        request.get("remediated") is True
+        and request.get("kind") in {"recovery_quarantined", "recovery_reconciled"}
+        and change["actor_kind"] == "system"
+        and isinstance(change["actor_reference"], str)
+        and change["actor_reference"].startswith("admin:")
+        and len(change["actor_reference"]) > len("admin:")
+    )
+
+
+def _validate_operation_audit(row, request, result, audit_by_operation, mutations):
     event = audit_by_operation.pop(row["id"], None)
     if (
         event is None
@@ -575,13 +637,28 @@ def _validate_operation_audit(row, result, audit_by_operation, mutations):
     if (
         change is None
         or change["occurred_at"] != row["created_at"]
-        or change["actor_kind"] not in {"local_operator", "hosted_operator"}
+        or not _valid_operation_actor(change, request)
+        or event["actor_kind"] != change["actor_kind"]
+        or event["actor_reference"] != change["actor_reference"]
     ):
         raise ValueError("Missing correlated record mutation.")
     expected = audit_metadata(result)
     if json.loads(change["after_snapshot"]) != expected:
         raise ValueError("Mutation snapshot differs from recorded result.")
     return change
+
+
+def _latest_recovery_matches(row, result) -> bool:
+    if any(result[api] != row[stored] for api, stored in RECOVERY_FIELDS.items()):
+        return False
+    if row["status"] == "quarantined":
+        receipt = json.loads(row["receipt_json"]) if row["receipt_json"] is not None else None
+        return result["payload"] == json.loads(row["payload_json"]) and result["receipt"] == receipt
+    return (
+        canonical(result["payload"]) == row["payload_json"]
+        and (canonical(result["receipt"]) if result["receipt"] is not None else None)
+        == row["receipt_json"]
+    )
 
 
 def _validate_latest_results(preferences, recovery, latest):
@@ -608,12 +685,7 @@ def _validate_latest_results(preferences, recovery, latest):
         if operation is None or operation["resulting_revision"] != row["revision"]:
             raise ValueError("Recovery history is incomplete.")
         result = json.loads(operation["result_json"])
-        if (
-            any(result[api] != row[stored] for api, stored in RECOVERY_FIELDS.items())
-            or canonical(result["payload"]) != row["payload_json"]
-            or (canonical(result["receipt"]) if result["receipt"] is not None else None)
-            != row["receipt_json"]
-        ):
+        if not _latest_recovery_matches(row, result):
             raise ValueError("Recovery state differs from recorded result.")
 
 
@@ -627,12 +699,27 @@ def _validate_history_transition(row, request, state, previous):
     permitted = {
         "recovery_attempt": {"active"},
         "recovery_returned": {"outcome_unknown"},
-        "recovery_reconciled": {"outcome_unknown"},
+        "recovery_reconciled": (
+            {"outcome_unknown", "reconciled"}
+            if request.get("remediated") is True
+            else {"outcome_unknown"}
+        ),
         "recovery_discarded": {"active", "reconciled"},
         "recovery_expire": {"active", "reconciled"},
+        "recovery_quarantined": {
+            "active",
+            "outcome_unknown",
+            "reconciled",
+            "discarded",
+            "expired",
+        },
     }
     if previous["status"] not in permitted[kind]:
         raise ValueError("Illegal recovery lifecycle transition.")
+    if kind == "recovery_quarantined":
+        if state["id"] != previous["id"] or state["formKey"] != previous["formKey"]:
+            raise ValueError("Quarantined recovery changed its identity.")
+        return
     changed = _validate_history_transition_kind(row, request, state, previous)
     if any(state[key] != previous[key] for key in state.keys() - changed):
         raise ValueError("Recovery transition rewrote preserved evidence.")
@@ -659,6 +746,8 @@ def _validate_history_transition_kind(row, request, state, previous) -> set[str]
             raise ValueError("Invalid historical owning attempt.")
     elif kind == "recovery_reconciled":
         changed.add("receipt")
+        if request.get("remediated") is True:
+            changed.add("requestFingerprint")
         if (
             not isinstance(state["receipt"], dict)
             or state["receipt"].get("attemptKey") != previous["attemptKey"]

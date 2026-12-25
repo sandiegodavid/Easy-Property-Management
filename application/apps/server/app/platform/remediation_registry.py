@@ -6,25 +6,40 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import json
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import text
 
-from app.modules.finance.api.prepaid_check_router import PrepaidCheckMutationResponse
 from app.modules.finance.domain.models import (
     FinanceConflictError,
     FinanceNotFoundError,
     PrepaidCheckTransitionCommand,
 )
+from app.modules.operator.domain.models import (
+    OperatorConflict,
+    OperatorError,
+    OperatorNotFound,
+)
 from app.platform.actor_context import SupportActor, support_actor_scope
 from app.platform.api_errors import api_problem
-from app.platform.module_integrity import diagnose_finance_prepaid_checks
+from app.platform.module_integrity import (
+    diagnose_command_recovery,
+    diagnose_finance_prepaid_checks,
+)
 from app.platform.sqlite_engine import create_sqlite_engine
 from app.modules.workspace.application.backup_models import BackupError
 from app.modules.workspace.application.backup_policy import WorkspaceLockCoordinator
 from app.modules.workspace.application.backup_state import BackupStateStore
+
+FINANCE_VOID_ACTION = "finance.void_superseded_prepaid_check"
+OPERATOR_RECOVERY_ACTION = "operator.reconcile_or_quarantine_recovery_record"
+ACTION_MODULES: dict[str, str] = {
+    FINANCE_VOID_ACTION: "finance",
+    OPERATOR_RECOVERY_ACTION: "operator_recovery",
+}
 
 
 class RemediationError(RuntimeError):
@@ -80,7 +95,7 @@ def _canonical_uuid(value: str, label: str) -> str:
 def _remediation_facts(command: RemediationCommand) -> dict[str, object]:
     return {
         "actionId": command.action_id,
-        "module": "finance",
+        "module": ACTION_MODULES[command.action_id],
         "targetId": command.target_id,
         "expectedTargetRevision": command.expected_target_revision,
         "findingDigest": command.expected_finding_digest,
@@ -92,49 +107,126 @@ def _remediation_facts(command: RemediationCommand) -> dict[str, object]:
     }
 
 
-def _replay_prepaid_void(database_path, command: RemediationCommand) -> tuple[dict, str] | None:
-    """Replay only a committed, audited remediation, preserving its original result."""
+def _check_replay_audit_match(
+    command: RemediationCommand,
+    original_snapshot: str | None,
+    recorded_reason: str | None,
+    actor_reference: str | None,
+) -> str:
+    original = json.loads(original_snapshot) if original_snapshot else {}
+    expected = _remediation_facts(command)
+    # Hosted transport can report a newer verified point on retry.
+    if command.support_actor and "preRemediationBackupRef" in original:
+        expected["preRemediationBackupRef"] = original["preRemediationBackupRef"]
+    if (
+        recorded_reason != command.approval_reason.strip()
+        or any(original.get(key) != value for key, value in expected.items())
+        or (
+            command.support_actor
+            and actor_reference != f"admin:{command.support_actor.principal_id}"
+        )
+    ):
+        raise RemediationError(
+            "remediation_idempotency_conflict",
+            "This idempotency key does not match a committed remediation.",
+            status_code=409,
+        )
+    return str(original["preRemediationBackupRef"])
+
+
+def _replay_prepaid_void(conn, command: RemediationCommand) -> tuple[dict, str] | None:
+    row = (
+        conn.execute(
+            text(
+                "SELECT c.action, c.target_id, c.response_json, "
+                "a.after_snapshot, a.reason, a.actor_reference "
+                "FROM finance_command_operations c LEFT JOIN audit_events a "
+                "ON a.entity_type = 'workspace_remediation' "
+                "AND a.entity_id = c.idempotency_key "
+                "AND a.action = 'applied' WHERE c.idempotency_key = :key"
+            ),
+            {"key": command.idempotency_key},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        return None
+    if row["action"] != "void_prepaid_check" or row["target_id"] != command.target_id:
+        raise RemediationError(
+            "remediation_idempotency_conflict",
+            "This idempotency key does not match a committed remediation.",
+            status_code=409,
+        )
+    backup_ref = _check_replay_audit_match(
+        command, row["after_snapshot"], row["reason"], row["actor_reference"]
+    )
+    return json.loads(row["response_json"]), backup_ref
+
+
+def _replay_operator_recovery(conn, command: RemediationCommand) -> tuple[dict, str] | None:
+    row = (
+        conn.execute(
+            text(
+                "SELECT o.entity_type, o.entity_id, o.action, o.result_json, "
+                "a.after_snapshot, a.reason, a.actor_reference "
+                "FROM operator_operations o LEFT JOIN audit_events a "
+                "ON a.entity_type = 'workspace_remediation' "
+                "AND a.entity_id = o.idempotency_key "
+                "AND a.action = 'applied' WHERE o.idempotency_key = :key"
+            ),
+            {"key": command.idempotency_key},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        return None
+    if (
+        row["entity_type"] != "operator_recovery"
+        or row["entity_id"] != command.target_id
+        or row["action"] not in {"reconciled", "quarantined"}
+    ):
+        raise RemediationError(
+            "remediation_idempotency_conflict",
+            "This idempotency key does not match a committed remediation.",
+            status_code=409,
+        )
+    backup_ref = _check_replay_audit_match(
+        command, row["after_snapshot"], row["reason"], row["actor_reference"]
+    )
+    return json.loads(row["result_json"]), backup_ref
+
+
+def _replay_committed_remediation(
+    database_path, command: RemediationCommand
+) -> tuple[dict, str] | None:
+    """Replay only a committed, audited remediation, rejecting cross-action key collisions."""
     engine = create_sqlite_engine(database_path)
     try:
         with engine.connect() as conn:
-            row = (
-                conn.execute(
-                    text(
-                        "SELECT c.action, c.target_id, c.response_json, "
-                        "a.after_snapshot, a.reason, a.actor_reference "
-                        "FROM finance_command_operations c LEFT JOIN audit_events a "
-                        "ON a.entity_type = 'workspace_remediation' "
-                        "AND a.entity_id = c.idempotency_key "
-                        "AND a.action = 'applied' WHERE c.idempotency_key = :key"
-                    ),
-                    {"key": command.idempotency_key},
-                )
-                .mappings()
-                .one_or_none()
+            replayed = (
+                _replay_prepaid_void(conn, command)
+                if command.action_id == FINANCE_VOID_ACTION
+                else _replay_operator_recovery(conn, command)
             )
-            if row is None:
-                return None
-            original = json.loads(row["after_snapshot"]) if row["after_snapshot"] else {}
-            expected = _remediation_facts(command)
-            # Hosted transport can report a newer verified point on retry.
-            if command.support_actor and "preRemediationBackupRef" in original:
-                expected["preRemediationBackupRef"] = original["preRemediationBackupRef"]
-            if (
-                row["action"] != "void_prepaid_check"
-                or row["target_id"] != command.target_id
-                or row["reason"] != command.approval_reason.strip()
-                or any(original.get(key) != value for key, value in expected.items())
-                or (
-                    command.support_actor
-                    and row["actor_reference"] != f"admin:{command.support_actor.principal_id}"
-                )
-            ):
+            if replayed is not None:
+                return replayed
+            prior_audit = conn.execute(
+                text(
+                    "SELECT 1 FROM audit_events "
+                    "WHERE entity_type = 'workspace_remediation' "
+                    "AND entity_id = :key AND action = 'applied' LIMIT 1"
+                ),
+                {"key": command.idempotency_key},
+            ).first()
+            if prior_audit is not None:
                 raise RemediationError(
                     "remediation_idempotency_conflict",
-                    "This idempotency key does not match a committed remediation.",
+                    "This idempotency key belongs to another committed remediation.",
                     status_code=409,
                 )
-            return json.loads(row["response_json"]), original["preRemediationBackupRef"]
+            return None
     finally:
         engine.dispose()
 
@@ -170,7 +262,7 @@ def _validate_command(command: RemediationCommand) -> tuple[str, str]:
             status_code=409,
         )
 
-    if command.action_id != "finance.void_superseded_prepaid_check":
+    if command.action_id not in ACTION_MODULES:
         raise RemediationError(
             "unsupported_remediation_action",
             f"Unsupported remediation action: {command.action_id}",
@@ -184,7 +276,8 @@ def execute_remediation(
     command: RemediationCommand,
     *,
     runtime,
-    prepaid_checks,
+    prepaid_checks=None,
+    operator_service=None,
 ) -> dict[str, object]:
     """Execute an allowlisted deterministic Tier 2 repair and re-check the module live."""
     if not runtime.ready or not runtime.can_write or runtime.error:
@@ -195,7 +288,7 @@ def execute_remediation(
         )
     reason, backup_ref = _validate_command(command)
     database_path = runtime.service.paths.database
-    replayed = _replay_prepaid_void(database_path, command)
+    replayed = _replay_committed_remediation(database_path, command)
     if replayed is not None:
         result, original_backup_ref = replayed
         return _remediation_response(runtime, command, result, original_backup_ref, replayed=True)
@@ -203,30 +296,38 @@ def execute_remediation(
         try:
             with WorkspaceLockCoordinator(runtime.service.paths).operation():
                 _require_local_backup(runtime, backup_ref)
-                result = _apply_remediation(command, prepaid_checks, database_path, reason)
+                result = _apply_remediation(
+                    command,
+                    database_path,
+                    reason,
+                    prepaid_checks=prepaid_checks,
+                    operator_service=operator_service,
+                )
         except BackupError as error:
             raise RemediationError("workspace_backup_busy", str(error), status_code=409) from error
     else:
-        result = _apply_remediation(command, prepaid_checks, database_path, reason)
+        result = _apply_remediation(
+            command,
+            database_path,
+            reason,
+            prepaid_checks=prepaid_checks,
+            operator_service=operator_service,
+        )
     return _remediation_response(runtime, command, result, backup_ref, replayed=False)
 
 
-def _apply_remediation(command, prepaid_checks, database_path, reason: str):
-    target_id, idem_key = command.target_id, command.idempotency_key
+def _verify_matching_finding(
+    database_path, command: RemediationCommand, diagnoser, missing_msg: str
+):
     engine = create_sqlite_engine(database_path)
     try:
         with engine.connect() as conn:
-            findings = diagnose_finance_prepaid_checks(conn)
+            findings = diagnoser(conn)
     finally:
         engine.dispose()
-
-    matching = next((item for item in findings if item.target_id == target_id), None)
+    matching = next((item for item in findings if item.target_id == command.target_id), None)
     if matching is None:
-        raise RemediationError(
-            "finding_changed",
-            "Target prepaid check no longer matches a superseded scheduled-check finding.",
-            status_code=409,
-        )
+        raise RemediationError("finding_changed", missing_msg, status_code=409)
     if matching.digest() != command.expected_finding_digest:
         raise RemediationError(
             "finding_changed",
@@ -234,6 +335,33 @@ def _apply_remediation(command, prepaid_checks, database_path, reason: str):
             status_code=409,
         )
 
+
+def _apply_remediation(
+    command: RemediationCommand,
+    database_path,
+    reason: str,
+    *,
+    prepaid_checks=None,
+    operator_service=None,
+):
+    if command.action_id == FINANCE_VOID_ACTION:
+        return _apply_prepaid_void(command, prepaid_checks, database_path, reason)
+    return _apply_operator_recovery_remediation(command, operator_service, database_path, reason)
+
+
+def _apply_prepaid_void(command, prepaid_checks, database_path, reason: str):
+    if prepaid_checks is None:
+        raise RemediationError(
+            "remediation_service_unavailable",
+            "Prepaid check service is unavailable for remediation.",
+            status_code=503,
+        )
+    _verify_matching_finding(
+        database_path,
+        command,
+        diagnose_finance_prepaid_checks,
+        "Target prepaid check no longer matches a superseded scheduled-check finding.",
+    )
     scope_ctx = (
         support_actor_scope(command.support_actor)
         if command.support_actor is not None
@@ -249,7 +377,7 @@ def _apply_remediation(command, prepaid_checks, database_path, reason: str):
     def record_remediation(tx, context):
         tx.record_change(
             entity_type="workspace_remediation",
-            entity_id=idem_key,
+            entity_id=command.idempotency_key,
             action="applied",
             before=None,
             after=facts,
@@ -260,10 +388,10 @@ def _apply_remediation(command, prepaid_checks, database_path, reason: str):
 
     with scope_ctx:
         try:
-            result = prepaid_checks.void(
-                target_id,
+            return prepaid_checks.void(
+                command.target_id,
                 PrepaidCheckTransitionCommand(
-                    idempotency_key=idem_key,
+                    idempotency_key=command.idempotency_key,
                     confirmed=True,
                     reason=audit_reason,
                 ),
@@ -278,19 +406,74 @@ def _apply_remediation(command, prepaid_checks, database_path, reason: str):
         except FinanceConflictError as error:
             raise RemediationError("remediation_conflict", str(error), status_code=409) from error
 
-    return result
+
+def _apply_operator_recovery_remediation(command, operator_service, database_path, reason: str):
+    if operator_service is None:
+        raise RemediationError(
+            "remediation_service_unavailable",
+            "Operator recovery service is unavailable for remediation.",
+            status_code=503,
+        )
+    _verify_matching_finding(
+        database_path,
+        command,
+        diagnose_command_recovery,
+        "Target recovery record no longer matches an operator recovery integrity finding.",
+    )
+    scope_ctx = (
+        support_actor_scope(command.support_actor)
+        if command.support_actor is not None
+        else nullcontext()
+    )
+    audit_reason = (
+        f"[admin:{command.support_actor.principal_id}] {reason}"
+        if command.support_actor is not None
+        else reason
+    )
+    facts = _remediation_facts(command)
+
+    def record_remediation(tx, correlation_id: str, occurred_at: datetime):
+        tx.record_change(
+            entity_type="workspace_remediation",
+            entity_id=command.idempotency_key,
+            action="applied",
+            before=None,
+            after=facts,
+            reason=reason,
+            correlation_id=correlation_id,
+            occurred_at=occurred_at,
+        )
+
+    with scope_ctx:
+        try:
+            return operator_service.remediate_corrupt_recovery(
+                command.target_id,
+                expected_revision=command.expected_target_revision,
+                idempotency_key=command.idempotency_key,
+                reason=audit_reason,
+                on_remediated=record_remediation,
+            )
+        except OperatorNotFound as error:
+            raise RemediationError(
+                "remediation_target_not_found", str(error), status_code=404
+            ) from error
+        except OperatorConflict as error:
+            raise RemediationError("remediation_conflict", str(error), status_code=409) from error
+        except OperatorError as error:
+            raise RemediationError("remediation_invalid", str(error), status_code=400) from error
 
 
 def _remediation_response(runtime, command, result, backup_ref, *, replayed: bool):
-    runtime.recheck_degraded_modules(modules={"finance"})
+    module_key = ACTION_MODULES[command.action_id]
+    runtime.recheck_degraded_modules(modules={module_key})
     return {
         "actionId": command.action_id,
-        "module": "finance",
+        "module": module_key,
         "targetId": command.target_id,
         "replayed": replayed,
         "preRemediationBackupRef": backup_ref,
         "result": json.loads(json.dumps(result, default=str)),
-        "recheckCleared": "finance" not in runtime.degraded_modules,
+        "recheckCleared": module_key not in runtime.degraded_modules,
         "remainingDegradedModules": [
             report.to_admin_dict() for report in runtime.degraded_modules.values()
         ],
@@ -338,7 +521,7 @@ class WorkspaceRemediationResponse(BaseModel):
     targetId: str
     replayed: bool
     preRemediationBackupRef: str
-    result: PrepaidCheckMutationResponse
+    result: dict[str, Any]
     recheckCleared: bool
     remainingDegradedModules: list[IntegrityModuleResponse]
 
@@ -355,7 +538,7 @@ class LocalRemediationInput(BaseModel):
     idempotencyKey: UUID
 
 
-def build_local_integrity_router(*, runtime, prepaid_checks) -> APIRouter:
+def build_local_integrity_router(*, runtime, prepaid_checks, operator_service=None) -> APIRouter:
     """Local-only loopback workspace integrity & remediation endpoints (never mounted on hosted)."""
     router = APIRouter(tags=["workspace"])
 
@@ -417,6 +600,7 @@ def build_local_integrity_router(*, runtime, prepaid_checks) -> APIRouter:
                 ),
                 runtime=runtime,
                 prepaid_checks=prepaid_checks,
+                operator_service=operator_service,
             )
         except RemediationError as error:
             raise api_problem(error.status_code, error.code, str(error)) from error
