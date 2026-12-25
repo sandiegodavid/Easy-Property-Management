@@ -7,7 +7,9 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
+import time
 
 from app.modules.host_agent.infrastructure.host_services import (
     ONBOARDING_SERVICE_ROLES,
@@ -273,9 +275,18 @@ def _find_admin_container_ref(containers: tuple[ContainerDigestStatus, ...]) -> 
 class HostReconciler:
     """Declarative host release & configuration reconciler with strict fail-closed invariants."""
 
-    def __init__(self, ops: HostOperations, *, paths: ReconcilerPaths = ReconcilerPaths()) -> None:
+    def __init__(
+        self,
+        ops: HostOperations,
+        *,
+        paths: ReconcilerPaths = ReconcilerPaths(),
+        admin_ready_timeout_seconds: float = 60.0,
+        admin_poll_interval_seconds: float = 1.0,
+    ) -> None:
         self._ops = ops
         self._paths = paths
+        self._admin_ready_timeout_seconds = admin_ready_timeout_seconds
+        self._admin_poll_interval_seconds = admin_poll_interval_seconds
 
     def execute(self, request: HostReconcileRequest) -> ReconcileResult:
         """Dispatch one typed reconcile request with disk-UUID fencing and lock protection."""
@@ -317,7 +328,13 @@ class HostReconciler:
         }
         try:
             return handlers[request.verb](request)
-        except (HostOperationError, ReleaseManifestError, ReleaseStagingError, ValueError) as exc:
+        except (
+            HostOperationError,
+            ReleaseManifestError,
+            ReleaseStagingError,
+            subprocess.SubprocessError,
+            ValueError,
+        ) as exc:
             self._audit_failure_if_mutating(request, str(exc))
             return ReconcileResult(
                 ok=False,
@@ -508,8 +525,13 @@ class HostReconciler:
         symlink_change = release.host_bundle is not None and cur_link != release.release_tag
 
         containers = _classify_containers(self._ops.list_containers(), release)
+        force_restart_all = request.mode == "redeploy-zero-op"
         services = self._services_needing_restart(
-            host_spec, unit_diffs, stale_dropins, containers, symlink_change or onboarding_update
+            host_spec,
+            unit_diffs,
+            stale_dropins,
+            containers,
+            symlink_change or onboarding_update or force_restart_all,
         )
         canary_present = bool(
             host_spec.rollout.canary_slug
@@ -740,18 +762,30 @@ class HostReconciler:
             changed.append("systemctl:daemon-reload")
         return reloaded
 
+    def _wait_for_in_sync_admin_container(self, release: ReleaseManifest) -> str:
+        deadline = time.monotonic() + self._admin_ready_timeout_seconds
+        while True:
+            containers = _classify_containers(self._ops.list_containers(), release)
+            for container in containers:
+                if container.role == "admin" and container.running and container.in_sync:
+                    return container.container_id or container.name
+            if time.monotonic() >= deadline:
+                raise HostOperationError(
+                    "Timed out waiting for restarted Admin container matching "
+                    f"{release.admin_image.digest}"
+                )
+            time.sleep(self._admin_poll_interval_seconds)
+
     def _restart_control_plane(
         self, host_spec: TargetHostSpec, services: tuple[str, ...], release: ReleaseManifest
     ) -> tuple[str, ...]:
+        del host_spec
         restarted: list[str] = []
         for unit in services:
             self._ops.systemctl_restart(unit)
             restarted.append(unit)
         if "epm-h03-identity.service" in restarted:
-            containers = _classify_containers(self._ops.list_containers(), release)
-            admin_ref = _find_admin_container_ref(containers)
-            if admin_ref is None:
-                raise HostOperationError("Admin container not running after identity restart")
+            admin_ref = self._wait_for_in_sync_admin_container(release)
             ok, detail = self._ops.check_container_health_ready(
                 admin_ref, require_zero_degraded=False
             )

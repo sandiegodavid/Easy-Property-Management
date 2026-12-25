@@ -324,54 +324,53 @@ def _register_qualified_release_sqlite(
     artifact_ref: str,
     qualification_ref: str,
 ) -> tuple[str, bool]:
-    """Insert-only operator qualified_releases registration guarded by writer.lock."""
-    lock_path = admin_db.parent / "writer.lock"
+    """Insert-only operator qualified_releases registration using SQLite BEGIN IMMEDIATE."""
     assert_not_symlinked(admin_db)
-    assert_not_symlinked(lock_path)
-    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    conn = sqlite3.connect(str(admin_db), timeout=10.0, isolation_level=None)
     try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        conn = sqlite3.connect(str(admin_db), timeout=10.0)
-        try:
-            existing = conn.execute(
-                "SELECT release_id FROM qualified_releases "
-                "WHERE component = 'operator' AND artifact_digest = ? LIMIT 1",
-                (digest_hex,),
-            ).fetchone()
-            if existing is not None:
-                return str(existing[0]), False
-            cols = [r[1] for r in conn.execute("PRAGMA table_info(qualified_releases)").fetchall()]
-            prev = conn.execute(
-                "SELECT * FROM qualified_releases "
-                "WHERE component = 'operator' ORDER BY qualified_at DESC LIMIT 1"
-            ).fetchone()
-            if prev is None:
-                raise HostOperationError(
-                    "No prior qualified operator release in admin.sqlite to inherit schema fields"
-                )
-            row = dict(zip(cols, prev, strict=True))
-            new_id = str(uuid.uuid4())
-            row.update(
-                release_id=new_id,
-                artifact_digest=digest_hex,
-                artifact_ref=artifact_ref,
-                qualification_ref=qualification_ref,
-                state="qualified",
-                qualified_at=int(time.time() * 1000),
-                revision=1,
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT release_id FROM qualified_releases "
+            "WHERE component = 'operator' AND artifact_digest = ? LIMIT 1",
+            (digest_hex,),
+        ).fetchone()
+        if existing is not None:
+            conn.execute("COMMIT")
+            return str(existing[0]), False
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(qualified_releases)").fetchall()]
+        prev = conn.execute(
+            "SELECT * FROM qualified_releases "
+            "WHERE component = 'operator' ORDER BY qualified_at DESC LIMIT 1"
+        ).fetchone()
+        if prev is None:
+            conn.execute("ROLLBACK")
+            raise HostOperationError(
+                "No prior qualified operator release in admin.sqlite to inherit schema fields"
             )
-            placeholders = ",".join("?" for _ in cols)
-            conn.execute(
-                f"INSERT INTO qualified_releases ({','.join(cols)}) VALUES ({placeholders})",
-                [row[c] for c in cols],
-            )
-            conn.commit()
-            return new_id, True
-        finally:
-            conn.close()
+        row = dict(zip(cols, prev, strict=True))
+        new_id = str(uuid.uuid4())
+        row.update(
+            release_id=new_id,
+            artifact_digest=digest_hex,
+            artifact_ref=artifact_ref,
+            qualification_ref=qualification_ref,
+            state="qualified",
+            qualified_at=int(time.time() * 1000),
+            revision=1,
+        )
+        placeholders = ",".join("?" for _ in cols)
+        conn.execute(
+            f"INSERT INTO qualified_releases ({','.join(cols)}) VALUES ({placeholders})",
+            [row[c] for c in cols],
+        )
+        conn.execute("COMMIT")
+        return new_id, True
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
     finally:
-        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        os.close(lock_fd)
+        conn.close()
 
 
 @dataclass(frozen=True)

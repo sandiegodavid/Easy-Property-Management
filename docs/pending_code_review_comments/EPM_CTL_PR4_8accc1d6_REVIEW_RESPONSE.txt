@@ -71,3 +71,28 @@ Validation results:
 - `./scripts/epm-ctl --help`: PASSED
 - Focused pytest (`test_reconciler.py` 5/5 + PR 1–PR 3 suites 64/64 = 69 passed, 0 failed)
 - SQLite schema / `app.workspace_audit` impact: none (zero schema or business validation changes)
+
+================================================================================
+Round 2 Addendum — Addressing Remaining 3 Findings from Re-review Round 1 (a4f9a9ee)
+Date: 2026-12-25
+================================================================================
+
+1. [P0] [regressed] Original Finding 9 — Removed writer.lock flock deadlock in register_qualified_release()
+   - Files: application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:321-368, reconciler.py:303-310
+   - Change: Removed `fcntl.flock(LOCK_EX)` on `writer.lock` from `_register_qualified_release_sqlite()` (which deadlocked against Admin's process-lifetime `HostedWriterLock`). Kept `setpriv --reuid=65532 --regid=65532 --clear-groups` UID drop and used an explicit SQLite `BEGIN IMMEDIATE` transaction (`isolation_level=None`, `timeout=10.0`, with rollback-on-error) matching `candidate_onboarding.py`. Added `subprocess.SubprocessError` handling in `_execute_locked_or_readonly()`.
+   - Test: `test_real_admin_and_admin_recovery_sqlite_schemas` in `test_reconciler.py` holds an exclusive `fcntl.flock(LOCK_EX)` on `writer.lock` while verifying `register_qualified_release()` succeeds cleanly.
+
+2. [P0] [still open] Original Finding 2 — Bounded readiness polling after Type=simple identity restart
+   - File: application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:276-288, 608-634
+   - Change: Added configurable `admin_ready_timeout_seconds` (default 60s) and `admin_poll_interval_seconds` (default 1.0s) to `HostReconciler`, and `_wait_for_in_sync_admin_container()` which polls `list_containers()` until a running Admin container matching `release.admin_image.digest` (`in_sync=True`) appears before probing `check_container_health_ready()`.
+   - Test: `test_fail_closed_gates_rollback_preflight_audit_failures_and_cleanup` simulates 2 delayed polls returning the old Admin container before the new in-sync Admin container appears on poll 3.
+
+3. [P1] [still open] Original Finding 8 — Restarting epm-h07-* and identity on same-tag redeploy-zero-op
+   - File: application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:442-450
+   - Change: Passed `force_restart_all=(request.mode == "redeploy-zero-op")` into `_services_needing_restart()` so all enabled `epm-h07-{capacity,controller,worker,test-sender}.service` units and `epm-h03-identity.service` are always restarted after `zero_op_reset_and_seed()`.
+   - Test: Asserted all 5 units (`epm-h07-*` + `epm-h03-identity.service`) are restarted during same-tag `redeploy-zero-op`.
+
+Round 2 validation:
+- `ruff check` & `ruff format --check`: PASSED (0 suppressions)
+- `.venv/bin/python scripts/check_module_complexity.py`: PASSED (`Module findings {}`)
+- Focused pytest (`test_reconciler.py`): 5 passed, 0 failed

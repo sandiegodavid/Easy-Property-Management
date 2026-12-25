@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import fcntl
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sqlite3
 import stat
@@ -467,8 +469,9 @@ def test_fail_closed_gates_rollback_preflight_audit_failures_and_cleanup(
     cur_after = json.loads(Path(spec.host.current_release_path).read_text(encoding="utf-8"))
     assert cur_after["release_tag"] == rel2.release_tag  # pointer NOT mutated!
 
-    # Zero-op redeploy with live_ops == 0 succeeds when confirmed
+    # Zero-op redeploy on the SAME release tag MUST restart all epm-h07-* daemons and identity
     ops.live_operator_count = 0
+    ops.restarted_units.clear()
     ops.containers = [
         LiveContainer(
             name="epm-admin", container_id="cid-a", image_id=rel2.admin_image.digest, running=True
@@ -485,6 +488,50 @@ def test_fail_closed_gates_rollback_preflight_audit_failures_and_cleanup(
         )
     )
     assert zop.ok and ops.zero_op_calls == 1
+    assert set(ops.restarted_units) == {
+        "epm-h07-capacity.service",
+        "epm-h07-controller.service",
+        "epm-h07-worker.service",
+        "epm-h07-test-sender.service",
+        "epm-h03-identity.service",
+    }
+
+    # Delayed Type=simple Admin startup after systemctl restart polls until in-sync Admin appears
+    polls = {"count": 0}
+    orig_list = ops.list_containers
+
+    def _delayed_admin_containers() -> tuple[LiveContainer, ...]:
+        polls["count"] += 1
+        if polls["count"] <= 2:
+            return (
+                LiveContainer(
+                    name="old_admin",
+                    container_id="cid-old",
+                    image_id=f"sha256:{'0' * 64}",
+                    running=True,
+                    role_hint="admin",
+                ),
+            )
+        return (
+            LiveContainer(
+                name="new_admin",
+                container_id="cid-new",
+                image_id=rel2.admin_image.digest,
+                running=True,
+                role_hint="admin",
+            ),
+        )
+
+    delayed_reconciler = HostReconciler(
+        ops, paths=paths, admin_ready_timeout_seconds=5.0, admin_poll_interval_seconds=0.01
+    )
+    monkeypatch.setattr(ops, "list_containers", _delayed_admin_containers)
+    restarted_delayed = delayed_reconciler._restart_control_plane(
+        spec, ("epm-h03-identity.service",), rel2
+    )
+    assert restarted_delayed == ("epm-h03-identity.service",)
+    assert polls["count"] == 3
+    monkeypatch.setattr(ops, "list_containers", orig_list)
 
     # Symlinked drop-in dir rejected
     dropin_dir = paths.systemd_dir / "epm-h03-identity.service.d"
@@ -689,10 +736,18 @@ def test_real_admin_and_admin_recovery_sqlite_schemas(tmp_path: Path) -> None:
 
     rel, _arch = _make_release(tmp_path, "pilot0-20261225-r1", "a" * 64, "b" * 64)
     spec = load_target_host("pilot0", hosts_dir=APP_ROOT / "deploy" / "hosts")
-    rid, inserted = SystemHostOperations().register_qualified_release(adm_db, rel, spec)
-    assert rid is not None and inserted is True
-    rid2, inserted2 = SystemHostOperations().register_qualified_release(adm_db, rel, spec)
-    assert rid2 == rid and inserted2 is False
+    # Prove register_qualified_release succeeds while Admin holds process-lifetime writer.lock!
+    writer_lock = adm_dir / "writer.lock"
+    lock_fd = os.open(writer_lock, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        rid, inserted = SystemHostOperations().register_qualified_release(adm_db, rel, spec)
+        assert rid is not None and inserted is True
+        rid2, inserted2 = SystemHostOperations().register_qualified_release(adm_db, rel, spec)
+        assert rid2 == rid and inserted2 is False
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
     assert SystemHostOperations().count_live_operators(adm_db) == 0
 
 
