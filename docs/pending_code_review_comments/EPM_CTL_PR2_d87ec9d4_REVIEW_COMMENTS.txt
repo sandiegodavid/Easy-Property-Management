@@ -1,355 +1,111 @@
-Code Review — Commit d87ec9d4 (epm-ctl PR 2: pre-merged host bundle, release builder, and CI workflow)
+Code Review & Re-Review — Commit d87ec9d4 -> 30deca7b (epm-ctl PR 2: pre-merged host bundle, release builder, and CI workflow)
 Branch: ai_reset_random_add
 Reviewed against:
   - docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md (§3.2, §3.3, §4 PR 2, §5 Validation Test Matrix)
-  - AGENTS.md (Code reviews, Clean Code & SOLID, security & fail-closed boundaries, testing)
-Review date: 2026-12-25
-Static & focused test verification on d87ec9d4:
-  - ruff check (4 changed Python files): PASSED
-  - ruff format --check (4 changed Python files): PASSED
-  - check_module_complexity.py: PASSED ({} / 0 findings)
-  - focused pytest (test_host_bundle.py, test_build_hosted_release.py): 9 passed
+  - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID, security & fail-closed boundaries, testing)
+Initial review date: 2026-12-25 (commit d87ec9d4)
+Re-review Round 1 date: 2026-12-25 (commit 30deca7b)
 
-Summary: 10 actionable findings (2 P0, 5 P1, 3 P2), grouped by module/boundary.
-
-================================================================================
-1. CI WORKFLOW (.github/workflows/build-hosted-release.yml)
-================================================================================
-
-1. [P0] CI dependency lock, wheelhouse download, and offline uv build will fail deterministically
-   Location:
-     - .github/workflows/build-hosted-release.yml:61, 74-86, 108-124
-     - Cross-referenced with: application/deploy/hosted-mvp/verify_build_inputs.py:21-35,
-       application/deploy/hosted-mvp/Dockerfile.admin:5-7,
-       application/deploy/hosted-mvp/Dockerfile.operator:5-7,
-       application/deploy/hosted-mvp/resolve_lock.py:16-80,
-       application/deploy/hosted-mvp/build-constraints.txt:1,
-       application/scripts/hosted_package.py:114-126
-   Details:
-     Three separate defects cause every non-mocked CI run to fail before images build:
-     (a) Line 61 runs `uv venv .venv --python 3.14` without `--seed`, creating a
-         seedless virtualenv without `pip`. Line 78 then runs
-         `.venv/bin/python -m pip download ...`, which fails immediately with
-         `No module named pip`.
-     (b) Line 77 runs `uv pip compile pyproject.toml --python-version 3.14
-         --python-platform x86_64-unknown-linux-gnu -o /tmp/epm-ci-deps/dependencies.lock`,
-         which emits unhashed `package==version` lines (and even with `--generate-hashes`,
-         `uv pip compile` emits multi-line backslash-continued entries with multiple
-         PyPI artifact hashes per package). Both `Dockerfile.{admin,operator}:5,7`
-         (`pip install --require-hashes`) and `verify_build_inputs.py:21-35` strictly
-         require single-line `<pkg>==<ver> --hash=sha256:<64-hex>` entries whose
-         hashes match the downloaded `wheelhouse/*.whl` files 1-to-1.
-     (c) `build_hosted_release.py` calls `hosted_package.prepare()` -> `build_wheel()`
-         (`hosted_package.py:114-126`), which runs `uv build ... --wheel --offline
-         --build-constraints build-constraints.txt` (pinning `setuptools==84.0.0`).
-         The workflow never primes `uv`'s offline build cache against
-         `deploy/hosted-mvp/build-constraints.txt` (as documented in
-         `docs/hosting/operations/host-provisioning-and-packaging.md` §3.2), so
-         `uv build --offline` fails on a fresh runner.
-   Action:
-     - Generate `/tmp/epm-ci-deps/dependencies.lock` and `wheels/` using the
-       existing `application/deploy/hosted-mvp/resolve_lock.py` inside the pinned
-       base image (`docker.io/library/python@sha256:1faf2343...`) per
-       `host-provisioning-and-packaging.md` §3.1 (or produce the exact 1-to-1
-       `<pkg>==<ver> --hash=sha256:<wheel_sha256>` format verified by
-       `verify_build_inputs.py`).
-     - Pass `--seed` to `uv venv` if `.venv/bin/python -m pip` is invoked.
-     - Prime `uv`'s offline wheel-builder cache with
-       `uv build --wheel --build-constraints deploy/hosted-mvp/build-constraints.txt --out-dir /tmp/epm-uv-prime`
-       before invoking `build_hosted_release.py`.
-
-2. [P1] Unpinned mutable GitHub Action tags, unpinned uv install, and over-broad top-level id-token: write
-   Location:
-     - .github/workflows/build-hosted-release.yml:22-24, 32, 44, 49, 60, 89, 93, 100, 127
-   Details:
-     - All 7 actions (`actions/checkout@v4`, `actions/setup-python@v5`,
-       `actions/setup-node@v4`, `docker/setup-buildx-action@v3`,
-       `google-github-actions/auth@v2`, `google-github-actions/setup-gcloud@v2`,
-       `actions/upload-artifact@v4`) are referenced by mutable major tags instead
-       of immutable 40-character commit SHAs in a release-publishing workflow with
-       GCP Workload Identity Federation push access (`GCP_RELEASE_BUILDER_SA`).
-     - `actions/checkout` omits `persist-credentials: false`, leaving `GITHUB_TOKEN`
-       in `.git/config` across npm/pip/docker steps.
-     - Top-level `permissions` grants `id-token: write` even when `inputs.push` is
-       `false` (the default dry-run/local-archive mode).
-     - Line 60 (`python -m pip install --upgrade pip uv`) installs a floating
-       unpinned `uv` version on every release build.
-   Action:
-     - Pin all GitHub Actions to full 40-char commit SHAs (with version comments)
-       and pass `persist-credentials: false` on `actions/checkout`.
-     - Set top-level `permissions: {}` and scope `id-token: write` strictly to
-       the push job (e.g., separate dry-run vs push jobs or job-level permissions
-       gated on `inputs.push`).
-     - Pin the `uv` version explicitly (e.g., `uv==<pinned-version>`).
-
-3. [P2] Offline CI artifact omits images-<tag>.tar, Docker auth hardcodes us-west1, and frontend builds run twice
-   Location:
-     - .github/workflows/build-hosted-release.yml:65-72, 103-105, 126-135
-   Details:
-     - Lines 126-135 (`actions/upload-artifact`) upload only `release-<tag>.json`
-       and `epm-host-bundle-<tag>.tar.gz`. When `inputs.push == false`
-       (`--local-archive`), `build_hosted_release.py:345-347` creates
-       `/tmp/epm-release-out/images-<tag>.tar`, which is never uploaded, leaving
-       the offline artifact incomplete.
-     - Line 105 hardcodes `gcloud auth configure-docker us-west1-docker.pkg.dev --quiet`
-       instead of deriving the registry host from `application/deploy/hosts/<target>.json`
-       (`gcp.artifact_registry_repo`), which will break for multi-region hosts.
-     - Lines 69-71 run `npm run build && npm run build:admin && npm run build:central`,
-       which `hosted_package.prepare()` (`hosted_package.py:93, 172`) immediately
-       runs a second time inside `build_hosted_release.py`.
-   Action:
-     - Include `/tmp/epm-release-out/images-${{ inputs.release_tag }}.tar` when
-       `inputs.push == false` (or conditionally upload it alongside the manifest
-       and host bundle).
-     - Derive the Artifact Registry host from `deploy/hosts/<target>.json` before
-       calling `gcloud auth configure-docker`.
-     - Remove the duplicate `npm run build*` invocations from the workflow (keeping
-       `npm ci`) or avoid rebuilding inside `hosted_package.prepare()`.
+Re-review Round 1 summary:
+  - 10 of 10 findings: resolved (all moved to end with review date 2026-12-25)
+  - 0 still open findings
+  - 0 regressed findings
+  - Static & focused test checks on 30deca7b:
+    * ruff check (5 changed Python files): PASSED
+    * ruff format --check (5 changed Python files): PASSED
+    * scripts/check_module_complexity.py: PASSED ({} / 0 findings)
+    * CI YAML parse + live execution of REGISTRY_HOST target-lookup snippet (candidate & pilot0): PASSED
+    * Focused pytest (test_host_bundle.py, test_release_manifest.py,
+      test_build_hosted_release.py, test_pilot0_release_cleanup_wizard.py): 44 passed
 
 ================================================================================
-2. RELEASE BUILDER (application/scripts/build_hosted_release.py)
+OPEN / REGRESSED FINDINGS
 ================================================================================
 
-4. [P0] Registry manifest digest vs Docker Image ID mismatch breaks run_identity.py and pilot0_release_cleanup.py on --push releases, plus imagetools inspect TOCTOU race
-   Location:
-     - application/scripts/build_hosted_release.py:80-99, 135-177, 349-363
-     - Cross-referenced with:
-       application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:153-171, 303-310,
-       application/deploy/hosted-mvp/gcp/run_identity.py:236, 284, 845,
-       application/scripts/pilot0_release_cleanup.py:178-190, 520-530
-   Details:
-     - In `--push` mode (`push=True`), `_resolve_pushed_digest()` (lines 135-146)
-       returns the OCI registry **manifest digest** (`RepoDigest`,
-       `sha256(manifest JSON)`), and `_build_component_image()` writes it into
-       `ImagePin.digest` (line 175).
-     - In `--local-archive` mode (`push=False`), `_resolve_pushed_digest()` (line 147)
-       reads `--iidfile`, which contains the Docker **Image Config ID** (`{{.Id}}`,
-       `sha256(config JSON)`).
-     - For any Docker/OCI image, the registry manifest digest and the Docker Image ID
-       are two different SHA-256 hashes. Yet downstream host consumers treat
-       `ReleaseManifest.{admin,operator}_image.digest` as a local Docker Image ID:
-       * `release_manifest.resolve_admin_release()` (`release_manifest.py:303-310`)
-         sets `image_id = manifest.admin_image.digest` (bare `sha256:<hex>`), and
-         `run_identity.py:236, 284, 845` passes that bare digest directly to
-         `docker run --pull never ... <image_id>`. Docker cannot look up a local
-         image by bare `sha256:<manifest-digest>` (only by config Image ID or full
-         `<repo>@sha256:<manifest-digest>`), so `epm-h03-identity.service` will
-         fail to start a `--push` release.
-       * `pilot0_release_cleanup.py:178-190, 520-530` matches protected digests
-         from `/etc/epm/{current,previous}-release.json` solely against
-         `docker images --no-trunc {{.ID}}` (Image Config ID, not `RepoDigests`).
-         A stopped `--push` Admin or Operator image will therefore NOT match and
-         can be classified as unprotected and pruned.
-     - Additionally, `build_docker_buildx_command()` passes `--iidfile` even in
-       `--push` mode where it is discarded, and `_resolve_pushed_digest()` queries
-       the mutable tag `image_tag` over the network via `docker buildx imagetools
-       inspect` (TOCTOU race if another push updates the same tag concurrently).
-   Action:
-     - Pass `--metadata-file <path>` to `docker buildx build` so Buildx atomically
-       emits both `containerimage.digest` (registry manifest digest for
-       `ref = f"{repo}@{manifest_digest}"`) and `containerimage.config.digest`
-       (Docker Image Config ID) directly from the build/push result without a
-       second mutable-tag `imagetools inspect` call.
-     - Establish one unambiguous digest contract across `ReleaseManifest`,
-       `build_hosted_release.py`, `run_identity.py`, and `pilot0_release_cleanup.py`:
-       either store the Docker Image Config ID in `digest` alongside the pinned
-       manifest-digest `ref` (`<repo>@sha256:<manifest>`) — or add an explicit
-       `image_id` / `manifest_digest` field and update `run_identity.py` and
-       `pilot0_release_cleanup.py` (including matching `RepoDigests`) accordingly.
-
-5. [P1] --push uploads immutable Generic package before packaging/building images, stranding partial releases and breaking retries
-   Location:
-     - application/scripts/build_hosted_release.py:250-348
-   Details:
-     - Lines 260-273 execute `gcloud artifacts generic upload --package=epm-host-bundle
-       --version=<release_tag> --source=<archive>` BEFORE `hosted_package.prepare()`
-       (lines 297-318) and BEFORE both `_build_component_image()` calls (lines 325-343).
-     - Artifact Registry Generic package versions are immutable: `gcloud artifacts
-       generic upload --source=...` has no overwrite flag and fails if the
-       `<package>:<version>` already exists.
-     - Consequently, any failure during `hosted_package.prepare()` or Docker
-       build/push leaves an orphaned `epm-host-bundle:<release_tag>` in Artifact
-       Registry and permanently breaks retrying the same `--release-tag`, even
-       though `epm-host-bundle-<tag>.tar.gz` is byte-for-byte deterministic.
-   Action:
-     - Prepare all local build contexts (`hosted_package.prepare`), build/verify
-       `epm-host-bundle-<tag>.tar.gz`, and push the Docker images BEFORE uploading
-       the immutable Generic host bundle.
-     - Make the Generic upload idempotent on retry: query Artifact Registry first
-       (or handle already-exists) and compare the remote file's SHA-256 against
-       `built_bundle.sha256` — reuse if identical, fail closed if mismatched.
-
-6. [P1] Stale contexts/ dir breaks retries on same --output-dir; missing required mode flag; non-atomic images-<tag>.tar and unvalidated --generic-repo
-   Location:
-     - application/scripts/build_hosted_release.py:62-75, 160-162, 235-245, 293-318, 345-347, 390-405
-     - Cross-referenced with: application/scripts/hosted_package.py:155-159
-   Details:
-     - Lines 293-318 reuse persistent `out_dir/contexts/{operator,admin}` without
-       cleaning them up or verifying `_assert_not_symlinked`. Because
-       `hosted_package.prepare()` (`hosted_package.py:155-159`) raises
-       `ArtifactInvalid` when `config.output.exists()`, retrying or building a
-       second release in the same `--output-dir` fails immediately and leaves
-       large build contexts behind on disk.
-     - Lines 390-405 define `mode = parser.add_mutually_exclusive_group()` without
-       `required=True` (and `execute_release_build()` does not reject all-false
-       flags). Running without `--push`, `--local-archive`, or `--host-bundle-only`
-       silently loads images into the local Docker daemon, skips `docker save`,
-       and emits a `release-<tag>.json` pointing to mutable local tags and
-       `local://...` with no `images-<tag>.tar` archive.
-     - Lines 345-347 pass `images_tar = out_dir / f"images-{options.release_tag}.tar"`
-       directly to `docker save -o` without `_assert_not_symlinked(images_tar)` or
-       atomic temp-file + `os.replace`, so an interrupted save leaves a truncated
-       tarball at the final path.
-     - Lines 62-75 (`parse_artifact_registry_repo`) never validate
-       `generic_repo_override` against `^[a-z0-9][a-z0-9-]{0,62}$`, allowing
-       slashes/traversal/whitespace into `--repository=` and `ar-generic://...`.
-   Action:
-     - Stage `operator` and `admin` build contexts inside a
-       `tempfile.TemporaryDirectory(prefix=".contexts-", dir=out_dir)` (also hold
-       metadata/iid temp files there) so retries are clean and symlink-safe.
-     - Set `required=True` on the CLI mode group and enforce that exactly one of
-       `push`, `local_archive`, or `host_bundle_only` is set in
-       `execute_release_build()`.
-     - Validate `generic_repo_override` against Artifact Registry repo naming rules.
-     - Guard `images_tar` with `_assert_not_symlinked()` and write via a temp file
-       in `out_dir` + `fsync` + `os.replace` + directory `fsync`.
+None. Zero actionable findings remain.
 
 ================================================================================
-3. PRE-MERGED HOST BUNDLE (application/apps/server/app/modules/host_agent/infrastructure/host_bundle.py)
+RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
 ================================================================================
 
-7. [P1] Unbounded total decompressed size and member count allow decompression-bomb OOM DoS during archive verification
-   Location:
-     - application/apps/server/app/modules/host_agent/infrastructure/host_bundle.py:30, 114, 158-162, 333-360, 391-411
-   Details:
-     - `MAX_BUNDLE_MEMBER_BYTES = 64 * 1024 * 1024` caps only single files.
-       `_read_verified_archive_members()` (lines 333-360) buffers every extracted
-       member simultaneously in `members_map: dict[str, bytes]` with NO total
-       uncompressed byte budget and NO maximum member count (`BundleManifest.files`
-       at line 114 also lacks `max_length`, unlike `hosted_artifacts.py:78` which
-       caps at `max_length=5000`).
-     - A small (< 64 MiB) crafted gzip-compressed tar containing hundreds of 64 MiB
-       zero-filled regular files passes `_read_regular_bytes()` and allocates
-       multi-GiB of RAM before manifest validation runs.
-     - Both `_read_regular_bytes()` (line 162) and `_read_verified_archive_members()`
-       (line 352) call unbounded `.read()` after checking size metadata instead of
-       bounded `.read(limit + 1)` (leaving a TOCTOU window on growing files and
-       relying solely on tar header `member.size`).
-   Action:
-     - Enforce explicit caps: `MAX_BUNDLE_TOTAL_BYTES` (e.g., 128 MiB),
-       `MAX_BUNDLE_MEMBERS` (e.g., 5,000, mirrored on `BundleManifest.files`
-       `Field(min_length=1, max_length=5000)`), and `member.size < 0` rejection.
-     - Read with bounded `.read(remaining + 1)` / `.read(MAX_BUNDLE_MEMBER_BYTES + 1)`
-       and abort immediately if any single member or cumulative total exceeds its cap.
+1. [P0] [resolved — 2026-12-25] CI dependency lock, wheelhouse download, and offline uv build failed deterministically
+   - Resolved in 30deca7b: `.github/workflows/build-hosted-release.yml:25-26, 63-86, 157-180`
+     passes `--seed` to `uv venv --seed .venv --python 3.14`, primes `uv`'s offline build
+     cache via `uv build --wheel --build-constraints deploy/hosted-mvp/build-constraints.txt`,
+     and generates `dependencies.lock` + `wheels/` using `application/deploy/hosted-mvp/resolve_lock.py`
+     inside the pinned `docker.io/library/python@sha256:1faf2343...` base image with
+     `--user "$(id -u):$(id -g)"` matching `verify_build_inputs.py` and `Dockerfile.{admin,operator}` 1-to-1.
 
-8. [P1] verify_host_bundle_archive() does not validate required bundle contents (app, 6 migration trees, gcp scripts, demo/seed.py) or safe tar permission modes
-   Location:
-     - application/apps/server/app/modules/host_agent/infrastructure/host_bundle.py:84-95, 114-140, 193-235, 333-388
-   Details:
-     - `BundleManifest._check_invariants()` (lines 125-139) and
-       `_verify_manifest_matches_members()` (lines 363-388) check that
-       `included_stores == ALL_HOSTED_STORES` and that `files` matches the tar
-       inventory, `dependencies.lock`, and `demo/dataset.json` — but NEVER verify
-       that `files` actually contains `app/__init__.py`, `alembic.ini`,
-       `database/hosted_ddl.py`, all 6 store migration trees (`env.py`,
-       non-business `alembic.ini`, and at least one `versions/*.py` per store),
-       required `gcp/` scripts (`ALLOWED_GCP_FILES`), or `demo/seed.py`. A
-       truncated or malicious archive declaring all 6 stores while omitting `app/`,
-       `database/`, and `gcp/` passes verification.
-     - `_read_verified_archive_members()` (lines 336-354) never checks
-       `member.mode`, and `BundleFileEntry` does not record/verify mode. A tar
-       member with setuid/setgid/sticky bits (`0o7000`), group/world-writable bits
-       (`0o022`), or stripped `+x` on `EXECUTABLE_GCP_FILES` passes verification
-       (high risk once PR 3 extracts verified bundles as root into
-       `/opt/epm/releases/<tag>`).
-     - `_validate_bundle_relpath()` (lines 84-95) allows hidden files/dirs not
-       starting with `._` (e.g. `.env`, `.git/...`) and NUL/control characters
-       (`\x00`, `\n`), and does not guard against file-vs-directory prefix
-       collisions (e.g. `gcp` and `gcp/run_identity.py`).
-     - `verify_host_bundle_archive()` does not reject duplicate JSON keys or
-       secret-like keys in `bundle-manifest.json` (unlike `hosted_artifacts.py:217`
-       and `release_manifest.py:265`), and `build_host_bundle()` runs
-       `_audit_no_private_key()` only on `app/` and `gcp/` (skipping `database/`,
-       `demo/`, and `dependencies.lock` during build).
-   Action:
-     - Enforce required bundle inventory invariants in `BundleManifest` /
-       `_verify_manifest_matches_members()` (`app/__init__.py`, `alembic.ini`,
-       `database/hosted_ddl.py`, every store's `env.py` + non-business
-       `alembic.ini` + >= 1 `versions/*.py`, `ALLOWED_GCP_FILES`, `demo/seed.py`,
-       `demo/dataset.json`, `dependencies.lock`).
-     - Validate `member.mode` (reject any `mode & ~0o777` or `mode & 0o022`, allow
-       only `{0o644, 0o755}`, and verify executable mode matches
-       `EXECUTABLE_GCP_FILES` or record `mode` in `BundleFileEntry`).
-     - Tighten `_validate_bundle_relpath()` to reject any leading-dot segment
-       (`part.startswith(".")`), control characters, and file/dir prefix collisions.
-     - Reject duplicate/secret-like JSON keys when loading `bundle-manifest.json`
-       and apply `_audit_no_private_key()` uniformly across all collected build
-       entries.
+2. [P1] [resolved — 2026-12-25] Unpinned mutable GitHub Action tags, unpinned uv, and over-broad top-level id-token: write
+   - Resolved in 30deca7b: `.github/workflows/build-hosted-release.yml:22-37, 49-63, 89, 111, 121-192, 224`
+     sets top-level `permissions: {}`, splits `build-local-archive` (`contents: read`) and
+     `build-and-push` (`contents: read`, `id-token: write`), pins all 7 official GitHub Actions
+     to verified 40-char commit SHAs, sets `persist-credentials: false` on `actions/checkout`,
+     and pins `UV_VERSION: "0.12.15"`. Verified by
+     `test_ci_workflow_pins_actions_scopes_permissions_and_avoids_run_injection`.
 
-================================================================================
-4. ARCHITECTURE / CLEAN CODE & SOLID BOUNDARIES
-================================================================================
+3. [P2] [resolved — 2026-12-25] Offline CI artifact omitted images-<tag>.tar, Docker auth hardcoded us-west1, and frontend builds ran twice
+   - Resolved in 30deca7b: `.github/workflows/build-hosted-release.yml:69-71, 110-118, 163-165, 194-205`
+     uploads `/tmp/epm-release-out/images-${{ inputs.release_tag }}.tar` in `build-local-archive`,
+     derives `REGISTRY_HOST` from `load_target_host(os.environ["TARGET"]).gcp.artifact_registry_repo`
+     (verified against both `candidate` and `pilot0`), and removes duplicate `npm run build*` steps.
 
-9. [P2] Private-symbol cross-module coupling, monolithic execute_release_build(), and dropped stdout on command failure
-   Location:
-     - application/apps/server/app/modules/host_agent/infrastructure/host_bundle.py:22-27
-     - application/scripts/build_hosted_release.py:37-47, 127-132, 235-366
-   Details:
-     - Both `host_bundle.py` (`_assert_not_symlinked`, `_fsync_directory`) and
-       `build_hosted_release.py` (`_assert_not_symlinked`, `_atomic_write_json`)
-       import underscore-prefixed private internals from `release_manifest.py`.
-     - `execute_release_build()` (`build_hosted_release.py:235-366`, 132 lines)
-       combines flag validation, host bundle creation/verification/upload,
-       `--host-bundle-only` summary output, `hosted_package.prepare()`, Docker
-       Buildx builds, `docker save`, and `ReleaseManifest` serialization in one
-       function — making ordering invariants (Finding 5) easy to violate.
-     - `_run_checked()` (`build_hosted_release.py:127-132`) discards `proc.stdout`
-       when a subprocess fails, hiding error messages from tools that write
-       diagnostics to stdout.
-   Action:
-     - Export `assert_not_symlinked`, `fsync_directory`, and `atomic_write_json`
-       as public helpers in `release_manifest.py` (keeping private aliases only if
-       needed internally).
-     - Split `execute_release_build()` into focused single-responsibility helpers
-       (e.g., `_validate_build_options`, `_build_and_verify_host_bundle`,
-       `_prepare_and_build_images`, `_publish_host_bundle`).
-     - Include `proc.stdout.strip()` in `_run_checked()` error messages when
-       present (especially when `proc.stderr` is empty).
+4. [P0] [resolved — 2026-12-25] Registry manifest digest vs Docker Image ID mismatch and imagetools inspect TOCTOU race
+   - Resolved in 30deca7b: `release_manifest.py:156-159` adds optional `manifest_digest` to
+     `ImagePin` so `ImagePin.digest` is unambiguously the Docker Image Config ID
+     (`containerimage.config.digest` / `{{.Id}}`) across both `--push` and `--local-archive`
+     modes while `ImagePin.ref` carries `<repo>@sha256:<manifest_digest>` on `--push`;
+     `build_hosted_release.py:92-115, 224-272` switches to `docker buildx build --metadata-file`,
+     eliminating the mutable-tag `imagetools inspect` race. Verified end-to-end against
+     `resolve_admin_release()` and `pilot0_release_cleanup.read_release_pointer_digests()` in
+     `test_execute_release_build_push_metadata_ordering_idempotency_and_downstream_compat`.
 
-================================================================================
-5. TEST COVERAGE (test_host_bundle.py & test_build_hosted_release.py)
-================================================================================
+5. [P1] [resolved — 2026-12-25] --push uploaded immutable Generic package before packaging/building images
+   - Resolved in 30deca7b: `build_hosted_release.py:173-221, 376-416` executes
+     `_prepare_and_build_images()` strictly before `_publish_host_bundle_idempotent()`, and
+     probes `gcloud artifacts files list --format=json` (which `gcloud` returns with hex
+     `hashes[].value`) to reuse matching remote SHA-256 uploads idempotently and fail closed on
+     SHA-256 mismatch. Verified by `test_push_does_not_upload_generic_bundle_when_image_build_fails`
+     and `test_execute_release_build_push_metadata_ordering_idempotency_and_downstream_compat`.
 
-10. [P2] Missing focused tests for tar-bomb/mode/inventory security, build retry/ordering, CLI validation, and workflow invariants
-    Location:
-      - application/apps/server/app/modules/host_agent/tests/test_host_bundle.py:1-200
-      - application/scripts/tests/test_build_hosted_release.py:1-226
-    Details:
-      - `test_host_bundle.py` lacks tests for:
-        * hardlink (`tarfile.LNKTYPE`) and special-file (FIFO/device) tar members;
-        * duplicate member names inside a tar archive (`host_bundle.py:344`);
-        * total decompressed byte cap and member-count cap (decompression bomb);
-        * unsafe tar file modes (setuid/setgid/world-writable) and `0o755` vs
-          `0o644` mode preservation on `EXECUTABLE_GCP_FILES`;
-        * archives whose `bundle-manifest.json` declares all 6 `included_stores`
-          but omits `app/`, `database/` migrations, `gcp/`, or `demo/seed.py`;
-        * symlinks inside source `app/` or `database/` trees and symlinked output
-          paths during `build_host_bundle()`;
-        * `dependencies.lock` / `demo/dataset.json` hash mismatch against manifest.
-      - `test_build_hosted_release.py` lacks tests for:
-        * retrying `execute_release_build()` twice in the same `--output-dir`
-          (currently fails due to persistent `contexts/`);
-        * `--push` failure ordering (verifying `gcloud artifacts generic upload`
-          is NOT called when `hosted_package.prepare()` or Docker build/push fails,
-          and idempotent retry on existing matching Generic package vs fail-closed
-          on SHA-256 mismatch);
-        * `--metadata-file` digest extraction (both registry manifest digest and
-          Docker Image Config ID) and compatibility with `resolve_admin_release()`
-          and `pilot0_release_cleanup.py`;
-        * CLI `main(argv)` error paths (missing mode flag, invalid `--generic-repo`,
-          missing `--wheelhouse`, macOS `/tmp` rejection);
-        * static validation of `.github/workflows/build-hosted-release.yml`
-          (valid YAML, SHA-pinned actions, no `${{ inputs.* }}` in `run:` blocks).
-    Action:
-      Add focused unit tests covering each of the above cases alongside fixes for
-      Findings 1-9.
+6. [P1] [resolved — 2026-12-25] Stale contexts/ broke retries, missing required mode flag, non-atomic images-<tag>.tar, and unvalidated --generic-repo
+   - Resolved in 30deca7b: `build_hosted_release.py:80-83, 275-289, 302-306, 338-371, 434-449`
+     stages build contexts and Buildx metadata inside `TemporaryDirectory(prefix=".contexts-", dir=out_dir)`,
+     sets `required=True` on the CLI mode group and enforces exact-one mode in `_validate_build_options()`,
+     validates `generic_repo_override` with `GCP_IDENT_RE`, and writes `images-<tag>.tar` atomically
+     via `_save_images_tar_atomically()` (`assert_not_symlinked` + `mkstemp` + `fchmod(0o644)` +
+     `fsync` + `os.replace` + `fsync_directory`). Verified by
+     `test_execute_release_build_local_archive_is_retryable_and_saves_images_tar_atomically` and
+     `test_cli_main_validation_and_error_paths`.
+
+7. [P1] [resolved — 2026-12-25] Unbounded total decompressed size and member count allowed decompression-bomb OOM DoS
+   - Resolved in 30deca7b: `host_bundle.py:30-32, 172, 214-230, 364-415` enforces
+     `MAX_BUNDLE_TOTAL_BYTES = 128 MiB`, `MAX_BUNDLE_MEMBERS = 5000` (mirrored on
+     `BundleManifest.files`), `member.size < 0` rejection, and bounded `.read(cap + 1)` reads
+     in both `_read_regular_bytes()` and `_read_single_member()`. Verified by
+     `test_verify_host_bundle_enforces_total_byte_and_member_count_caps`.
+
+8. [P1] [resolved — 2026-12-25] verify_host_bundle_archive() did not validate required bundle contents or safe tar permission modes
+   - Resolved in 30deca7b: `host_bundle.py:88-198, 318-319, 349-361, 418-475` adds
+     `BundleFileEntry.mode: Literal["0644", "0755"]`, enforces `_check_required_bundle_paths()`,
+     `_check_no_prefix_collisions()`, and exact executable-mode checks (`0755` for
+     `EXECUTABLE_GCP_FILES`, `0644` otherwise), rejects special bits (`mode & ~0o777`),
+     group/world-writable bits (`mode & 0o022`), leading-dot path segments, control characters,
+     duplicate/secret-like JSON keys in `bundle-manifest.json`, and audits all collected build
+     files uniformly for private key material. Verified by `test_host_bundle.py`.
+
+9. [P2] [resolved — 2026-12-25] Private-symbol cross-module coupling, monolithic execute_release_build(), and dropped stdout on command failure
+   - Resolved in 30deca7b: `release_manifest.py:55-70, 202-270` exports public
+     `reject_secret_keys`, `assert_not_symlinked`, `fsync_directory`, and `atomic_write_json`
+     consumed by `host_bundle.py` and `build_hosted_release.py`; `build_hosted_release.py:165-171, 300-416`
+     decomposes `execute_release_build()` into focused single-responsibility helpers and includes
+     both `stderr` and `stdout` in `_run_checked()` failure messages.
+
+10. [P2] [resolved — 2026-12-25] Missing focused tests for tar-bomb/mode/inventory security, build retry/ordering, CLI validation, and workflow invariants
+    - Resolved in 30deca7b: `test_host_bundle.py` (6 comprehensive test functions) and
+      `test_build_hosted_release.py` (6 comprehensive test functions) cover hardlinks, FIFOs,
+      duplicate tar members, total byte & member-count caps, unsafe modes & `0755`/`0644`
+      preservation, missing required inventory entries, source/output symlinks, lock/dataset
+      hash mismatches, uniform private-key build audit, same-`--output-dir` retry, `--push`
+      ordering & idempotency/mismatch, `--metadata-file` downstream compatibility, CLI error
+      paths, and static CI workflow security checks.
