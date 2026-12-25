@@ -1,0 +1,65 @@
+Code Review Response — Commit d87ec9d4 (epm-ctl PR 2)
+Date: 2026-12-25
+Original Review: docs/pending_code_review_comments/EPM_CTL_PR2_d87ec9d4_REVIEW_COMMENTS.txt
+
+All 10 findings (2 P0, 5 P1, 3 P2) have been addressed:
+
+1. [P0] CI dependency lock, wheelhouse download, and offline uv build backend cache
+   - .github/workflows/build-hosted-release.yml:62-92, 146-176:
+     - Passed `--seed` to `uv venv --seed .venv --python 3.14` and pinned `uv==0.12.15`.
+     - Replaced `uv pip compile` + `pip download` with `application/deploy/hosted-mvp/resolve_lock.py` executed inside the exact pinned base image (`docker.io/library/python@sha256:1faf2343e747208b2a36e5f2b5ff908ec3b2d0078a6a7bfe73b535698fe83909`) with `--user "$(id -u):$(id -g)"` so `dependencies.lock` and `wheels/` match `verify_build_inputs.py` and `Dockerfile.{admin,operator}` 1-to-1.
+     - Added `uv build --wheel --build-constraints deploy/hosted-mvp/build-constraints.txt --out-dir /tmp/epm-uv-prime` to prime `uv`'s offline wheel-builder cache prior to running `build_hosted_release.py`.
+
+2. [P1] SHA-pinned GitHub Actions, persist-credentials: false, pinned uv, and job-scoped id-token: write
+   - .github/workflows/build-hosted-release.yml:22-198:
+     - Set top-level `permissions: {}` and split into `build-local-archive` (`permissions: { contents: read }`, `if: ${{ !inputs.push }}`) and `build-and-push` (`permissions: { contents: read, id-token: write }`, `if: ${{ inputs.push }}`).
+     - Pinned all 7 GitHub Actions to full 40-char commit SHAs (with version comments) and set `persist-credentials: false` on `actions/checkout`.
+     - Pinned `UV_VERSION: "0.12.15"`.
+
+3. [P2] Offline images-<tag>.tar upload, dynamic registry host, and removal of duplicate frontend builds
+   - .github/workflows/build-hosted-release.yml:72-75, 111-118, 190-200:
+     - Included `/tmp/epm-release-out/images-${{ inputs.release_tag }}.tar` in `build-local-archive`'s `upload-artifact` step.
+     - Derived `REGISTRY_HOST` dynamically from `load_target_host(TARGET).gcp.artifact_registry_repo` before calling `gcloud auth configure-docker`.
+     - Removed duplicate `npm run build*` steps (keeping `npm ci`, since `hosted_package.prepare()` runs the builds).
+
+4. [P0] Unambiguous Docker Image Config ID vs OCI manifest digest contract & --metadata-file
+   - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:166-169:
+     - Added optional `manifest_digest` to `ImagePin`; `ImagePin.digest` is ALWAYS the Docker Image Config ID (`containerimage.config.digest` / `{{.Id}}`), matching `run_identity.py` and `pilot0_release_cleanup.py` identically in both `--push` and `--local-archive` modes, while `ImagePin.ref` carries `<repo>@sha256:<manifest_digest>` in `--push` mode.
+   - application/scripts/build_hosted_release.py:92-116, 224-272:
+     - Replaced `--iidfile` + mutable-tag `docker buildx imagetools inspect` with `--metadata-file` capturing both `containerimage.config.digest` and `containerimage.digest` atomically with zero TOCTOU race.
+
+5. [P1] --push Generic bundle upload ordering & retry idempotency
+   - application/scripts/build_hosted_release.py:184-243, 376-416:
+     - Moved `_publish_host_bundle_idempotent()` AFTER `_prepare_and_build_images()` so failed packaging/image builds never orphan an immutable Generic package version.
+     - Checks existing Artifact Registry files via `gcloud artifacts files list --format=json` and reuses if the remote SHA-256 matches `built_bundle.sha256` (failing closed on SHA-256 mismatch).
+
+6. [P1] Clean temporary build contexts, required mode flag, atomic images-<tag>.tar, and --generic-repo validation
+   - application/scripts/build_hosted_release.py:72-90, 275-290, 311-374, 434-449:
+     - Staged `operator`/`admin` build contexts and Buildx metadata files inside `tempfile.TemporaryDirectory(prefix=".contexts-", dir=out_dir)`.
+     - Set `required=True` on the CLI mode mutually-exclusive group and enforced exact-one mode selection in `_validate_build_options()`.
+     - Validated `generic_repo_override` against `GCP_IDENT_RE`.
+     - Added `_save_images_tar_atomically()` using `assert_not_symlinked`, temp file + `fchmod(0o644)` + `fsync` + `os.replace` + `fsync_directory`.
+
+7. [P1] Decompression-bomb total byte cap, member count cap, and bounded reads in host_bundle.py
+   - application/apps/server/app/modules/host_agent/infrastructure/host_bundle.py:30-35, 169-175, 200-220, 344-420:
+     - Added `MAX_BUNDLE_TOTAL_BYTES = 128 MiB`, `MAX_BUNDLE_MEMBERS = 5000` (mirrored on `BundleManifest.files` `max_length=MAX_BUNDLE_MEMBERS`), `member.size < 0` check, and bounded `.read(cap + 1)` reads in both `_read_regular_bytes` and `_read_single_member`.
+
+8. [P1] Required bundle inventory invariants, tar permission mode verification, tightened relpath & uniform key audit
+   - application/apps/server/app/modules/host_agent/infrastructure/host_bundle.py:86-195, 290-395:
+     - Added `mode: Literal["0644", "0755"]` to `BundleFileEntry`; enforced `_check_required_bundle_paths` (`app/__init__.py`, `alembic.ini`, `database/hosted_ddl.py`, all 6 store migration trees with `env.py`, non-business `alembic.ini`, >=1 `versions/*.py`, `ALLOWED_GCP_FILES`, `demo/{dataset.json,seed.py}`, `dependencies.lock`), `_check_no_prefix_collisions`, and exact executable-mode checks (`0755` for `EXECUTABLE_GCP_FILES`, `0644` for all other files).
+     - Rejected special bits (`mode & ~0o777`), group/world-writable bits (`mode & 0o022`), and non-`{0o644, 0o755}` regular file modes in `_validate_tar_member_mode`.
+     - Tightened `_validate_bundle_relpath` to reject any leading-dot segment and control chars; rejected duplicate JSON keys and secret-like keys in `_parse_bundle_manifest`; applied `_audit_no_private_key` uniformly to every file during `build_host_bundle`.
+
+9. [P2] Public cross-module helpers, decomposed execute_release_build, and stdout diagnostics
+   - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:55-68, 195-260: Exported public `assert_not_symlinked`, `fsync_directory`, `atomic_write_json`, `reject_secret_keys`.
+   - application/scripts/build_hosted_release.py:165-175, 311-416: Decomposed `execute_release_build` into `_validate_build_options`, `_build_and_verify_host_bundle`, `_prepare_and_build_images`, `_publish_host_bundle_idempotent`, and `_save_images_tar_atomically`; included `proc.stdout` alongside `proc.stderr` in `_run_checked`.
+
+10. [P2] Expanded focused test suites
+    - application/apps/server/app/modules/host_agent/tests/test_host_bundle.py: Added tests for hardlinks, FIFOs, duplicate tar members, decompression-bomb total/count caps, unsafe tar modes & `0755`/`0644` preservation, missing required bundle inventory entries, source/output symlinks during build, lock/dataset hash mismatch, and uniform private-key audit.
+    - application/scripts/tests/test_build_hosted_release.py: Added tests for same-`--output-dir` retry, `--push` failure ordering (zero `gcloud` calls on failed Docker build), idempotent retry vs SHA-256 mismatch on Generic upload, `--metadata-file` digest compatibility with `resolve_admin_release` and `pilot0_release_cleanup.py`, CLI `main(argv)` error paths, and static YAML/security validation of `.github/workflows/build-hosted-release.yml`.
+
+Validation Results:
+- ruff check (5 Python files): PASSED (All checks passed!)
+- ruff format --check (5 Python files): PASSED (5 files already formatted)
+- .venv/bin/python scripts/check_module_complexity.py: PASSED (Module findings {})
+- Focused pytest (test_host_bundle.py, test_release_manifest.py, test_build_hosted_release.py, test_pilot0_release_cleanup_wizard.py): 44 passed in 12.98s

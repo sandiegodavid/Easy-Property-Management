@@ -52,7 +52,7 @@ def normalize_sha256_digest(value: str) -> str:
     return f"sha256:{hex_part}"
 
 
-def _reject_secret_keys(data: object) -> None:
+def reject_secret_keys(data: object) -> None:
     if isinstance(data, dict):
         for key, value in data.items():
             lowered = str(key).lower()
@@ -61,10 +61,13 @@ def _reject_secret_keys(data: object) -> None:
                 for token in ("secret", "password", "private_key", "token", "credential")
             ):
                 raise ValueError(f"Secret-like key is forbidden in host/release spec: {key!r}")
-            _reject_secret_keys(value)
+            reject_secret_keys(value)
     elif isinstance(data, list):
         for item in data:
-            _reject_secret_keys(item)
+            reject_secret_keys(item)
+
+
+_reject_secret_keys = reject_secret_keys
 
 
 class _StrictModel(BaseModel):
@@ -153,6 +156,7 @@ class TargetHostSpec(_StrictModel):
 class ImagePin(_StrictModel):
     ref: Annotated[str, Field(min_length=1, max_length=300)]
     digest: Annotated[str, Field(pattern=DIGEST_RE.pattern)]
+    manifest_digest: Annotated[str, Field(pattern=DIGEST_RE.pattern)] | None = None
 
 
 class HostBundlePin(_StrictModel):
@@ -195,7 +199,7 @@ class ResolvedAdminRelease:
     source: str
 
 
-def _assert_not_symlinked(path: Path) -> None:
+def assert_not_symlinked(path: Path) -> None:
     """Reject symlinks on the target path or any ancestor component (including dangling)."""
     current = path
     while True:
@@ -207,9 +211,12 @@ def _assert_not_symlinked(path: Path) -> None:
         current = parent
 
 
+_assert_not_symlinked = assert_not_symlinked
+
+
 def _read_text_nofollow(path: Path) -> str:
     """Read a regular file safely without following symlinks."""
-    _assert_not_symlinked(path)
+    assert_not_symlinked(path)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
@@ -224,8 +231,8 @@ def _read_text_nofollow(path: Path) -> str:
         return handle.read()
 
 
-def _fsync_directory(directory: Path) -> None:
-    _assert_not_symlinked(directory)
+def fsync_directory(directory: Path) -> None:
+    assert_not_symlinked(directory)
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     dir_fd = os.open(directory, flags)
     try:
@@ -234,12 +241,15 @@ def _fsync_directory(directory: Path) -> None:
         os.close(dir_fd)
 
 
-def _atomic_write_json(
+_fsync_directory = fsync_directory
+
+
+def atomic_write_json(
     path: Path, payload: Mapping[str, object], mode: int = RELEASE_FILE_MODE
 ) -> None:
-    _assert_not_symlinked(path)
+    assert_not_symlinked(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _assert_not_symlinked(path)
+    assert_not_symlinked(path)
     encoded = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.tmp.", dir=path.parent)
     tmp_path = Path(tmp_name)
@@ -250,10 +260,13 @@ def _atomic_write_json(
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_path, path)
-        _fsync_directory(path.parent)
+        fsync_directory(path.parent)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+_atomic_write_json = atomic_write_json
 
 
 def default_hosts_dir() -> Path:

@@ -21,13 +21,17 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.modules.host_agent.infrastructure.release_manifest import (
     HEX64_RE,
     TAG_RE,
-    _assert_not_symlinked,
-    _fsync_directory,
+    assert_not_symlinked,
+    fsync_directory,
+    reject_secret_keys,
 )
 
 SOURCE_DATE_EPOCH = 1704067200
 MAX_BUNDLE_MEMBER_BYTES = 64 * 1024 * 1024
+MAX_BUNDLE_TOTAL_BYTES = 128 * 1024 * 1024
+MAX_BUNDLE_MEMBERS = 5000
 PRIVATE_KEY_RE = re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+ALLOWED_FILE_MODES = frozenset({0o644, 0o755})
 
 ALL_HOSTED_STORES: tuple[str, ...] = (
     "admin",
@@ -82,25 +86,73 @@ SKIPPED_APP_FILES: frozenset[str] = frozenset(
     }
 )
 
-FORBIDDEN_MEMBER_PARTS: frozenset[str] = frozenset({".DS_Store", "__pycache__"})
-
 
 class HostBundleError(RuntimeError):
     """Raised when building or verifying a hosted release bundle fails closed."""
 
 
 def _validate_bundle_relpath(raw: str) -> str:
+    if not raw or "\\" in raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError(f"Unsafe or non-canonical bundle path: {raw!r}")
     path = PurePosixPath(raw)
     if (
-        not raw
-        or path.is_absolute()
+        path.is_absolute()
         or str(path) != raw
-        or "\\" in raw
-        or any(part in {"..", "."} for part in path.parts)
-        or any(part.startswith("._") or part in FORBIDDEN_MEMBER_PARTS for part in path.parts)
+        or any(part.startswith(".") or part == "__pycache__" for part in path.parts)
     ):
         raise ValueError(f"Unsafe or non-canonical bundle path: {raw!r}")
     return raw
+
+
+def _mode_to_str(mode: int) -> Literal["0644", "0755"]:
+    if mode == 0o755:
+        return "0755"
+    if mode == 0o644:
+        return "0644"
+    raise HostBundleError(f"Unsupported file permission mode: {oct(mode)}")
+
+
+def _expected_mode_for_path(relpath: str) -> Literal["0644", "0755"]:
+    if relpath.startswith("gcp/") and relpath.removeprefix("gcp/") in EXECUTABLE_GCP_FILES:
+        return "0755"
+    return "0644"
+
+
+def _required_exact_paths() -> set[str]:
+    required = {
+        "app/__init__.py",
+        "alembic.ini",
+        "database/hosted_ddl.py",
+        "demo/dataset.json",
+        "demo/seed.py",
+        "dependencies.lock",
+        *(f"gcp/{name}" for name in ALLOWED_GCP_FILES),
+    }
+    for store, dirname in STORE_MIGRATION_DIRS.items():
+        required.add(f"database/{dirname}/env.py")
+        if store != "business":
+            required.add(f"database/{dirname}/alembic.ini")
+    return required
+
+
+def _check_required_bundle_paths(path_set: set[str]) -> None:
+    missing = sorted(_required_exact_paths() - path_set)
+    if missing:
+        raise ValueError(f"Host bundle missing required files: {missing}")
+    for store, dirname in STORE_MIGRATION_DIRS.items():
+        prefix = f"database/{dirname}/versions/"
+        if not any(p.startswith(prefix) and p.endswith(".py") for p in path_set):
+            raise ValueError(f"Host bundle missing migration revision for store {store}")
+
+
+def _check_no_prefix_collisions(paths: list[str]) -> None:
+    path_set = set(paths)
+    for relpath in paths:
+        parts = PurePosixPath(relpath).parts
+        for idx in range(1, len(parts)):
+            ancestor = "/".join(parts[:idx])
+            if ancestor in path_set:
+                raise ValueError(f"File/directory path collision in bundle: {ancestor!r}")
 
 
 class BundleFileEntry(BaseModel):
@@ -109,6 +161,7 @@ class BundleFileEntry(BaseModel):
     path: Annotated[str, Field(min_length=1, max_length=512)]
     sha256: Annotated[str, Field(pattern=HEX64_RE.pattern)]
     size_bytes: Annotated[int, Field(ge=0, le=MAX_BUNDLE_MEMBER_BYTES)]
+    mode: Literal["0644", "0755"] = "0644"
 
     @field_validator("path")
     @classmethod
@@ -126,7 +179,9 @@ class BundleManifest(BaseModel):
     python_lock_sha256: Annotated[str, Field(pattern=HEX64_RE.pattern)]
     seed_dataset_sha256: Annotated[str, Field(pattern=HEX64_RE.pattern)]
     included_stores: tuple[str, ...]
-    files: tuple[BundleFileEntry, ...]
+    files: Annotated[
+        tuple[BundleFileEntry, ...], Field(min_length=1, max_length=MAX_BUNDLE_MEMBERS)
+    ]
 
     @field_validator("created_at")
     @classmethod
@@ -146,6 +201,14 @@ class BundleManifest(BaseModel):
             raise ValueError("Duplicate file entries in bundle-manifest.json")
         if "bundle-manifest.json" in paths:
             raise ValueError("bundle-manifest.json must not list itself")
+        _check_no_prefix_collisions(paths)
+        _check_required_bundle_paths(set(paths))
+        for entry in self.files:
+            expected_mode = _expected_mode_for_path(entry.path)
+            if entry.mode != expected_mode:
+                raise ValueError(
+                    f"Unexpected mode {entry.mode} for {entry.path} (expected {expected_mode})"
+                )
         return self
 
 
@@ -166,8 +229,8 @@ class BuiltHostBundle:
     manifest: BundleManifest
 
 
-def _read_regular_bytes(path: Path) -> bytes:
-    _assert_not_symlinked(path)
+def _read_regular_bytes(path: Path, *, max_bytes: int = MAX_BUNDLE_MEMBER_BYTES) -> bytes:
+    assert_not_symlinked(path)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
@@ -177,9 +240,12 @@ def _read_regular_bytes(path: Path) -> bytes:
         info = os.fstat(handle.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise HostBundleError(f"Not a regular file: {path}")
-        if info.st_size > MAX_BUNDLE_MEMBER_BYTES:
+        if info.st_size > max_bytes:
             raise HostBundleError(f"File exceeds size cap ({info.st_size} bytes): {path}")
-        return handle.read()
+        data = handle.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise HostBundleError(f"File grew past size cap ({max_bytes} bytes): {path}")
+        return data
 
 
 def _audit_no_private_key(relpath: str, data: bytes) -> None:
@@ -189,7 +255,7 @@ def _audit_no_private_key(relpath: str, data: bytes) -> None:
 
 def _collect_app_files(app_dir: Path) -> dict[str, tuple[bytes, int]]:
     source_root = app_dir / "apps" / "server" / "app"
-    _assert_not_symlinked(source_root)
+    assert_not_symlinked(source_root)
     if not source_root.is_dir():
         raise HostBundleError(f"Missing server app directory: {source_root}")
     collected: dict[str, tuple[bytes, int]] = {}
@@ -203,9 +269,7 @@ def _collect_app_files(app_dir: Path) -> dict[str, tuple[bytes, int]]:
             raise HostBundleError(f"Symlink forbidden inside server app tree: {path}")
         if path.is_file() and path.suffix == ".py":
             bundle_path = _validate_bundle_relpath("app/" + rel.as_posix())
-            data = _read_regular_bytes(path)
-            _audit_no_private_key(bundle_path, data)
-            collected[bundle_path] = (data, 0o644)
+            collected[bundle_path] = (_read_regular_bytes(path), 0o644)
     if "app/__init__.py" not in collected:
         raise HostBundleError("Server app package missing app/__init__.py")
     return collected
@@ -213,22 +277,24 @@ def _collect_app_files(app_dir: Path) -> dict[str, tuple[bytes, int]]:
 
 def _collect_database_files(app_dir: Path) -> dict[str, tuple[bytes, int]]:
     db_root = app_dir / "database"
-    _assert_not_symlinked(db_root)
+    assert_not_symlinked(db_root)
     collected: dict[str, tuple[bytes, int]] = {
         "alembic.ini": (_read_regular_bytes(app_dir / "alembic.ini"), 0o644),
         "database/hosted_ddl.py": (_read_regular_bytes(db_root / "hosted_ddl.py"), 0o644),
     }
     for store, dirname in STORE_MIGRATION_DIRS.items():
         store_dir = db_root / dirname
-        _assert_not_symlinked(store_dir)
+        assert_not_symlinked(store_dir)
         if not store_dir.is_dir():
             raise HostBundleError(f"Missing migration directory for store {store}: {store_dir}")
         if store != "business":
-            ini_rel = f"database/{dirname}/alembic.ini"
-            collected[ini_rel] = (_read_regular_bytes(store_dir / "alembic.ini"), 0o644)
-        env_rel = f"database/{dirname}/env.py"
-        collected[env_rel] = (_read_regular_bytes(store_dir / "env.py"), 0o644)
+            collected[f"database/{dirname}/alembic.ini"] = (
+                _read_regular_bytes(store_dir / "alembic.ini"),
+                0o644,
+            )
+        collected[f"database/{dirname}/env.py"] = (_read_regular_bytes(store_dir / "env.py"), 0o644)
         versions_dir = store_dir / "versions"
+        assert_not_symlinked(versions_dir)
         versions = sorted(versions_dir.glob("*.py"))
         if not versions:
             raise HostBundleError(f"No migration revisions found for store {store}: {versions_dir}")
@@ -247,9 +313,7 @@ def _collect_gcp_and_demo_files(
     for name in ALLOWED_GCP_FILES:
         mode = 0o755 if name in EXECUTABLE_GCP_FILES else 0o644
         rel = _validate_bundle_relpath(f"gcp/{name}")
-        data = _read_regular_bytes(gcp_root / name)
-        _audit_no_private_key(rel, data)
-        collected[rel] = (data, mode)
+        collected[rel] = (_read_regular_bytes(gcp_root / name), mode)
     dataset_bytes = _read_regular_bytes(demo_root / "dataset.json")
     seed_bytes = _read_regular_bytes(demo_root / "seed.py")
     lock_bytes = _read_regular_bytes(lock_file)
@@ -260,9 +324,9 @@ def _collect_gcp_and_demo_files(
 
 
 def _write_deterministic_tar_gz(output_archive: Path, entries: dict[str, tuple[bytes, int]]) -> str:
-    _assert_not_symlinked(output_archive)
+    assert_not_symlinked(output_archive)
     output_archive.parent.mkdir(parents=True, exist_ok=True)
-    _assert_not_symlinked(output_archive)
+    assert_not_symlinked(output_archive)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{output_archive.name}.tmp.", dir=output_archive.parent
     )
@@ -291,7 +355,7 @@ def _write_deterministic_tar_gz(output_archive: Path, entries: dict[str, tuple[b
             os.fsync(raw_handle.fileno())
         digest_hex = sha256(tmp_path.read_bytes()).hexdigest()
         os.replace(tmp_path, output_archive)
-        _fsync_directory(output_archive.parent)
+        fsync_directory(output_archive.parent)
         return digest_hex
     except BaseException:
         tmp_path.unlink(missing_ok=True)
@@ -302,7 +366,7 @@ def build_host_bundle(spec: HostBundleBuildSpec) -> BuiltHostBundle:
     """Build a deterministic pre-merged host bundle archive containing app, all 6 stores, gcp, demo."""
     if not TAG_RE.fullmatch(spec.release_tag):
         raise HostBundleError(f"Invalid release_tag: {spec.release_tag!r}")
-    _assert_not_symlinked(spec.output_archive)
+    assert_not_symlinked(spec.output_archive)
     entries: dict[str, tuple[bytes, int]] = {}
     entries.update(_collect_app_files(spec.application_dir))
     entries.update(_collect_database_files(spec.application_dir))
@@ -310,10 +374,17 @@ def build_host_bundle(spec: HostBundleBuildSpec) -> BuiltHostBundle:
         spec.application_dir, spec.lock_file
     )
     entries.update(gcp_demo)
+    for relpath, (data, _mode) in entries.items():
+        _audit_no_private_key(relpath, data)
 
     file_entries = tuple(
-        BundleFileEntry(path=relpath, sha256=sha256(data).hexdigest(), size_bytes=len(data))
-        for relpath, (data, _mode) in sorted(entries.items())
+        BundleFileEntry(
+            path=relpath,
+            sha256=sha256(data).hexdigest(),
+            size_bytes=len(data),
+            mode=_mode_to_str(mode),
+        )
+        for relpath, (data, mode) in sorted(entries.items())
     )
     created = spec.created_at or datetime.fromtimestamp(SOURCE_DATE_EPOCH, UTC).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
@@ -335,12 +406,58 @@ def build_host_bundle(spec: HostBundleBuildSpec) -> BuiltHostBundle:
     return BuiltHostBundle(archive_path=spec.output_archive, sha256=archive_sha, manifest=manifest)
 
 
-def _read_verified_archive_members(archive_bytes: bytes) -> dict[str, bytes]:
-    members_map: dict[str, bytes] = {}
+def _validate_tar_member_mode(member: tarfile.TarInfo, relpath: str) -> str:
+    if member.mode & ~0o777:
+        raise HostBundleError(
+            f"Special permission bits forbidden in archive ({oct(member.mode)}): {relpath}"
+        )
+    perm = member.mode & 0o777
+    if perm & 0o022:
+        raise HostBundleError(f"Group/world writable permission forbidden ({oct(perm)}): {relpath}")
+    if member.isdir():
+        return f"0{perm:03o}"
+    if perm not in ALLOWED_FILE_MODES:
+        raise HostBundleError(f"Disallowed file mode ({oct(perm)}) for {relpath}")
+    return _mode_to_str(perm)
+
+
+def _read_single_member(
+    archive: tarfile.TarFile, member: tarfile.TarInfo, relpath: str, remaining_total: int
+) -> bytes:
+    if member.size < 0 or member.size > MAX_BUNDLE_MEMBER_BYTES:
+        raise HostBundleError(f"Archive member size out of bounds ({member.size}): {relpath}")
+    if member.size > remaining_total:
+        raise HostBundleError(
+            f"Archive total decompressed size exceeds {MAX_BUNDLE_TOTAL_BYTES} bytes at {relpath}"
+        )
+    extracted = archive.extractfile(member)
+    if extracted is None:
+        raise HostBundleError(f"Unreadable archive member: {relpath}")
+    read_cap = min(MAX_BUNDLE_MEMBER_BYTES, remaining_total)
+    data = extracted.read(read_cap + 1)
+    if len(data) > read_cap or len(data) != member.size:
+        raise HostBundleError(f"Archive member size mismatch or cap exceeded: {relpath}")
+    _audit_no_private_key(relpath, data)
+    return data
+
+
+def _read_verified_archive_members(
+    archive_bytes: bytes,
+    *,
+    max_total_bytes: int = MAX_BUNDLE_TOTAL_BYTES,
+    max_members: int = MAX_BUNDLE_MEMBERS,
+) -> dict[str, tuple[bytes, str]]:
+    members_map: dict[str, tuple[bytes, str]] = {}
+    total_bytes = 0
+    seen_count = 0
     try:
         with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as archive:
             for member in archive.getmembers():
+                seen_count += 1
+                if seen_count > max_members + 1:
+                    raise HostBundleError(f"Archive member count exceeds limit ({max_members})")
                 relpath = _validate_bundle_relpath(member.name)
+                mode_str = _validate_tar_member_mode(member, relpath)
                 if member.isdir():
                     continue
                 if not member.isreg():
@@ -349,14 +466,9 @@ def _read_verified_archive_members(archive_bytes: bytes) -> dict[str, bytes]:
                     )
                 if relpath in members_map:
                     raise HostBundleError(f"Duplicate archive entry: {relpath}")
-                if member.size > MAX_BUNDLE_MEMBER_BYTES:
-                    raise HostBundleError(f"Archive member exceeds size cap: {relpath}")
-                extracted = archive.extractfile(member)
-                if extracted is None:
-                    raise HostBundleError(f"Unreadable archive member: {relpath}")
-                data = extracted.read()
-                _audit_no_private_key(relpath, data)
-                members_map[relpath] = data
+                data = _read_single_member(archive, member, relpath, max_total_bytes - total_bytes)
+                total_bytes += len(data)
+                members_map[relpath] = (data, mode_str)
     except HostBundleError:
         raise
     except (tarfile.TarError, gzip.BadGzipFile, OSError, ValueError) as exc:
@@ -364,8 +476,27 @@ def _read_verified_archive_members(archive_bytes: bytes) -> dict[str, bytes]:
     return members_map
 
 
+def _parse_bundle_manifest(raw_manifest: bytes) -> BundleManifest:
+    def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise HostBundleError(f"Duplicate JSON key in bundle-manifest.json: {key!r}")
+            result[key] = value
+        return result
+
+    try:
+        parsed = json.loads(raw_manifest.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+        reject_secret_keys(parsed)
+        return BundleManifest.model_validate(parsed)
+    except HostBundleError:
+        raise
+    except Exception as exc:
+        raise HostBundleError(f"Invalid bundle-manifest.json: {exc}") from exc
+
+
 def _verify_manifest_matches_members(
-    manifest: BundleManifest, members_map: dict[str, bytes]
+    manifest: BundleManifest, members_map: dict[str, tuple[bytes, str]]
 ) -> None:
     expected = {entry.path: entry for entry in manifest.files}
     actual_paths = set(members_map) - {"bundle-manifest.json"}
@@ -374,24 +505,30 @@ def _verify_manifest_matches_members(
     if missing or extra:
         raise HostBundleError(f"Bundle inventory mismatch (missing={missing}, extra={extra})")
     for relpath, entry in expected.items():
-        data = members_map[relpath]
+        data, mode_str = members_map[relpath]
         if len(data) != entry.size_bytes or sha256(data).hexdigest() != entry.sha256:
             raise HostBundleError(f"Checksum or size mismatch for {relpath}")
-    if "dependencies.lock" not in members_map or (
-        sha256(members_map["dependencies.lock"]).hexdigest() != manifest.python_lock_sha256
-    ):
+        if mode_str != entry.mode:
+            raise HostBundleError(
+                f"Mode mismatch for {relpath}: archive has {mode_str}, manifest has {entry.mode}"
+            )
+    lock_data = members_map["dependencies.lock"][0]
+    if sha256(lock_data).hexdigest() != manifest.python_lock_sha256:
         raise HostBundleError("dependencies.lock does not match python_lock_sha256")
-    if "demo/dataset.json" not in members_map or (
-        sha256(members_map["demo/dataset.json"]).hexdigest() != manifest.seed_dataset_sha256
-    ):
+    dataset_data = members_map["demo/dataset.json"][0]
+    if sha256(dataset_data).hexdigest() != manifest.seed_dataset_sha256:
         raise HostBundleError("demo/dataset.json does not match seed_dataset_sha256")
 
 
 def verify_host_bundle_archive(
-    archive_path: Path, *, expected_sha256: str | None = None
+    archive_path: Path,
+    *,
+    expected_sha256: str | None = None,
+    max_total_bytes: int = MAX_BUNDLE_TOTAL_BYTES,
+    max_members: int = MAX_BUNDLE_MEMBERS,
 ) -> BundleManifest:
-    """Strictly verify archive checksum, tar member safety, manifest inventory, and hashes."""
-    archive_bytes = _read_regular_bytes(archive_path)
+    """Strictly verify archive checksum, tar member safety, modes, manifest inventory, and hashes."""
+    archive_bytes = _read_regular_bytes(archive_path, max_bytes=max_total_bytes)
     actual_sha = sha256(archive_bytes).hexdigest()
     if expected_sha256 is not None:
         want = expected_sha256.strip().lower().removeprefix("sha256:")
@@ -399,13 +536,12 @@ def verify_host_bundle_archive(
             raise HostBundleError(
                 f"Host bundle SHA-256 mismatch: expected {want}, got {actual_sha}"
             )
-    members_map = _read_verified_archive_members(archive_bytes)
-    raw_manifest = members_map.get("bundle-manifest.json")
-    if raw_manifest is None:
+    members_map = _read_verified_archive_members(
+        archive_bytes, max_total_bytes=max_total_bytes, max_members=max_members
+    )
+    manifest_entry = members_map.get("bundle-manifest.json")
+    if manifest_entry is None:
         raise HostBundleError("Host bundle missing bundle-manifest.json")
-    try:
-        manifest = BundleManifest.model_validate_json(raw_manifest)
-    except Exception as exc:
-        raise HostBundleError(f"Invalid bundle-manifest.json: {exc}") from exc
+    manifest = _parse_bundle_manifest(manifest_entry[0])
     _verify_manifest_matches_members(manifest, members_map)
     return manifest
