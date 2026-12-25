@@ -203,6 +203,11 @@ class BundleManifest(BaseModel):
             raise ValueError("bundle-manifest.json must not list itself")
         _check_no_prefix_collisions(paths)
         _check_required_bundle_paths(set(paths))
+        by_path = {entry.path: entry for entry in self.files}
+        if by_path["dependencies.lock"].sha256 != self.python_lock_sha256:
+            raise ValueError("manifest python_lock_sha256 does not match dependencies.lock entry")
+        if by_path["demo/dataset.json"].sha256 != self.seed_dataset_sha256:
+            raise ValueError("manifest seed_dataset_sha256 does not match demo/dataset.json entry")
         for entry in self.files:
             expected_mode = _expected_mode_for_path(entry.path)
             if entry.mode != expected_mode:
@@ -229,7 +234,7 @@ class BuiltHostBundle:
     manifest: BundleManifest
 
 
-def _read_regular_bytes(path: Path, *, max_bytes: int = MAX_BUNDLE_MEMBER_BYTES) -> bytes:
+def read_regular_bytes(path: Path, *, max_bytes: int = MAX_BUNDLE_MEMBER_BYTES) -> bytes:
     assert_not_symlinked(path)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -246,6 +251,9 @@ def _read_regular_bytes(path: Path, *, max_bytes: int = MAX_BUNDLE_MEMBER_BYTES)
         if len(data) > max_bytes:
             raise HostBundleError(f"File grew past size cap ({max_bytes} bytes): {path}")
         return data
+
+
+_read_regular_bytes = read_regular_bytes
 
 
 def _audit_no_private_key(relpath: str, data: bytes) -> None:
@@ -476,7 +484,7 @@ def _read_verified_archive_members(
     return members_map
 
 
-def _parse_bundle_manifest(raw_manifest: bytes) -> BundleManifest:
+def parse_bundle_manifest(raw_manifest: bytes) -> BundleManifest:
     def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
         result: dict[str, object] = {}
         for key, value in pairs:
@@ -493,6 +501,9 @@ def _parse_bundle_manifest(raw_manifest: bytes) -> BundleManifest:
         raise
     except Exception as exc:
         raise HostBundleError(f"Invalid bundle-manifest.json: {exc}") from exc
+
+
+_parse_bundle_manifest = parse_bundle_manifest
 
 
 def _verify_manifest_matches_members(
@@ -520,14 +531,14 @@ def _verify_manifest_matches_members(
         raise HostBundleError("demo/dataset.json does not match seed_dataset_sha256")
 
 
-def verify_host_bundle_archive(
+def verify_host_bundle_archive_members(
     archive_path: Path,
     *,
     expected_sha256: str | None = None,
     max_total_bytes: int = MAX_BUNDLE_TOTAL_BYTES,
     max_members: int = MAX_BUNDLE_MEMBERS,
-) -> BundleManifest:
-    """Strictly verify archive checksum, tar member safety, modes, manifest inventory, and hashes."""
+) -> tuple[BundleManifest, dict[str, tuple[bytes, str]]]:
+    """Strictly verify archive checksum, tar member safety, modes, manifest, and return members."""
     archive_bytes = _read_regular_bytes(archive_path, max_bytes=max_total_bytes)
     actual_sha = sha256(archive_bytes).hexdigest()
     if expected_sha256 is not None:
@@ -544,4 +555,21 @@ def verify_host_bundle_archive(
         raise HostBundleError("Host bundle missing bundle-manifest.json")
     manifest = _parse_bundle_manifest(manifest_entry[0])
     _verify_manifest_matches_members(manifest, members_map)
+    return manifest, members_map
+
+
+def verify_host_bundle_archive(
+    archive_path: Path,
+    *,
+    expected_sha256: str | None = None,
+    max_total_bytes: int = MAX_BUNDLE_TOTAL_BYTES,
+    max_members: int = MAX_BUNDLE_MEMBERS,
+) -> BundleManifest:
+    """Strictly verify archive checksum, tar member safety, modes, manifest inventory, and hashes."""
+    manifest, _members = verify_host_bundle_archive_members(
+        archive_path,
+        expected_sha256=expected_sha256,
+        max_total_bytes=max_total_bytes,
+        max_members=max_members,
+    )
     return manifest

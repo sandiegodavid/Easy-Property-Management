@@ -404,3 +404,72 @@ def test_read_release_pointer_digests_fails_closed_on_symlinks_and_malformed_jso
     )
     found = cleanup.read_systemd_admin_digests(unit, tmp_path / "missing.d")
     assert found == {f"sha256:{'a' * 64}"}
+
+
+def test_classify_staged_releases_and_venvs_protects_current_previous_and_live_procs(
+    tmp_path: Path,
+) -> None:
+    releases = tmp_path / "releases"
+    venvs = tmp_path / "venvs"
+    releases.mkdir()
+    venvs.mkdir()
+
+    lock_cur = "1" * 64
+    lock_prev = "2" * 64
+    lock_old = "3" * 64
+    for tag, lock in (
+        ("pilot0-20261224-r1", lock_old),
+        ("pilot0-20261225-r1", lock_prev),
+        ("pilot0-20261226-r1", lock_cur),
+    ):
+        d = releases / tag
+        d.mkdir()
+        (d / "bundle-manifest.json").write_text(
+            f'{{"python_lock_sha256": "{lock}"}}', encoding="utf-8"
+        )
+    (releases / ".staging-orphan").mkdir()
+    (releases / "current").symlink_to("pilot0-20261226-r1")
+    (releases / "previous").symlink_to("pilot0-20261225-r1")
+
+    for short in (lock_cur[:12], lock_prev[:12], lock_old[:12]):
+        (venvs / short).mkdir()
+
+    rel_classified = {d.name: d for d in cleanup.classify_staged_releases(releases, [], [])}
+    assert rel_classified["pilot0-20261226-r1"].protected
+    assert rel_classified["pilot0-20261225-r1"].protected
+    assert not rel_classified["pilot0-20261224-r1"].protected
+    assert not rel_classified[".staging-orphan"].protected
+
+    venv_classified = {d.name: d for d in cleanup.classify_venvs(venvs, releases, [], [])}
+    assert venv_classified[lock_cur[:12]].protected
+    assert venv_classified[lock_prev[:12]].protected
+    assert not venv_classified[lock_old[:12]].protected
+
+    # Running process referencing old venv protects it
+    procs = [(Path("/proc/42/exe"), f"{venvs}/{lock_old[:12]}/bin/python".encode())]
+    venv_with_proc = {d.name: d for d in cleanup.classify_venvs(venvs, releases, [], procs)}
+    assert venv_with_proc[lock_old[:12]].protected
+
+    # Pointer file protects both its release_tag and lock venv before symlink swap
+    pointer = tmp_path / "current-release.json"
+    pointer.write_text(
+        '{"release_tag": "pilot0-20261224-r1", '
+        f'"host_bundle": {{"python_lock_sha256": "{lock_old}"}}}}',
+        encoding="utf-8",
+    )
+    opts = cleanup.ReleaseScanOptions(pointer_files=(pointer,))
+    rel_with_ptr = {
+        d.name: d for d in cleanup.classify_staged_releases(releases, [], [], options=opts)
+    }
+    assert rel_with_ptr["pilot0-20261224-r1"].protected
+    venv_with_ptr = {
+        d.name: d for d in cleanup.classify_venvs(venvs, releases, [], [], options=opts)
+    }
+    assert venv_with_ptr[lock_old[:12]].protected
+
+    # Non-symlink file at releases/current fails closed
+    bad_releases = tmp_path / "bad-releases"
+    bad_releases.mkdir()
+    (bad_releases / "current").write_text("not-a-symlink", encoding="utf-8")
+    with pytest.raises(ValueError, match="Expected symlink"):
+        cleanup.classify_staged_releases(bad_releases, [], [])

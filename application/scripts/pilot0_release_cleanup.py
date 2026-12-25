@@ -25,6 +25,8 @@ import subprocess
 from typing import Iterable
 
 OPT_ROOT = Path("/opt/epm")
+RELEASES_ROOT = OPT_ROOT / "releases"
+VENVS_ROOT = OPT_ROOT / "venvs"
 ADMIN_RUN_IDENTITY = Path("/opt/epm/h0312/run_identity.py")
 CURRENT_RELEASE_FILE = Path("/etc/epm/current-release.json")
 PREVIOUS_RELEASE_FILE = Path("/etc/epm/previous-release.json")
@@ -57,6 +59,7 @@ OPT_REFERENCE_ROOTS = (
     Path("/opt/epm/pilot0"),
 )
 
+STAGING_DIR_RE = re.compile(r"^\.staging-[A-Za-z0-9][A-Za-z0-9._-]*$")
 OPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 MANIFEST_RE = re.compile(r'^MANIFEST\s*=\s*"([0-9a-f]{64})"$', re.MULTILINE)
 ENV_ADMIN_SHA_RE = re.compile(r"EPM_ADMIN_IMAGE_SHA=(?:sha256:)?([0-9a-f]{64})\b", re.IGNORECASE)
@@ -328,6 +331,166 @@ def classify_opt_dirs(
     ]
 
 
+def _read_release_link_target(link_path: Path) -> str | None:
+    if not link_path.exists() and not link_path.is_symlink():
+        return None
+    if not link_path.is_symlink():
+        raise ValueError(f"Expected symlink at {link_path}, found non-symlink")
+    raw = os.readlink(link_path)
+    if not raw or "/" in raw or "\\" in raw or raw in {".", ".."}:
+        raise ValueError(f"Unsafe release symlink target at {link_path}: {raw!r}")
+    return raw
+
+
+def _read_release_pointer_metadata(path: Path) -> tuple[str | None, str | None]:
+    if not path.exists() and not path.is_symlink():
+        return None, None
+    payload = json.loads(_read_regular_nofollow(path))
+    require(isinstance(payload, dict), f"Malformed release pointer JSON: {path}")
+    tag = payload.get("release_tag")
+    release_tag = (
+        tag.strip() if isinstance(tag, str) and OPT_NAME_RE.fullmatch(tag.strip()) else None
+    )
+    lock_short: str | None = None
+    bundle = payload.get("host_bundle")
+    if isinstance(bundle, dict):
+        lock_sha = str(bundle.get("python_lock_sha256", "")).strip().lower()
+        if re.fullmatch(r"[0-9a-f]{64}", lock_sha):
+            lock_short = lock_sha[:12]
+    return release_tag, lock_short
+
+
+def _collect_dir_references(
+    target_root: Path,
+    reference_roots: Iterable[Path],
+    processes: Iterable[tuple[Path, bytes]],
+    protect,
+) -> None:
+    for ref_root in reference_roots:
+        for path, data in scan_path(ref_root):
+            for name in references_in(data, target_root):
+                protect(name, f"referenced by {path}")
+    for path, data in processes:
+        for name in references_in(data, target_root):
+            protect(name, f"running process: {path}")
+
+
+@dataclass(frozen=True)
+class ReleaseScanOptions:
+    sizes: dict[str, str] | None = None
+    pointer_files: tuple[Path, ...] = ()
+
+
+def _protect_release_links_and_pointers(
+    releases_root: Path, pointer_files: Iterable[Path], protect
+) -> None:
+    for link_name in ("current", "previous"):
+        target = _read_release_link_target(releases_root / link_name)
+        if target is not None:
+            protect(target, f"active symlink: releases/{link_name}")
+    for pointer in pointer_files:
+        tag, _lock = _read_release_pointer_metadata(pointer)
+        if tag is not None:
+            protect(tag, f"release pointer: {pointer.name}")
+
+
+def classify_staged_releases(
+    releases_root: Path,
+    reference_roots: Iterable[Path],
+    processes: Iterable[tuple[Path, bytes]],
+    *,
+    options: ReleaseScanOptions | None = None,
+) -> list[ClassifiedOptDir]:
+    """Classify /opt/epm/releases/<tag> protecting current, previous, pointers, refs, and procs."""
+    _assert_not_symlinked(releases_root)
+    if not releases_root.is_dir():
+        return []
+    opts = options or ReleaseScanOptions()
+    reasons_map: dict[str, set[str]] = {}
+
+    def protect(name: str, reason: str) -> None:
+        reasons_map.setdefault(name, set()).add(reason)
+
+    _protect_release_links_and_pointers(releases_root, opts.pointer_files, protect)
+    _collect_dir_references(releases_root, reference_roots, processes, protect)
+
+    size_lookup = opts.sizes or {}
+    results: list[ClassifiedOptDir] = []
+    for entry in sorted(releases_root.iterdir(), key=lambda p: p.name):
+        if entry.name in {"current", "previous"}:
+            continue
+        if entry.is_symlink() or not entry.is_dir():
+            protect(entry.name, "not a regular directory")
+        elif not OPT_NAME_RE.fullmatch(entry.name) and not STAGING_DIR_RE.fullmatch(entry.name):
+            protect(entry.name, "unexpected release directory name")
+        results.append(
+            ClassifiedOptDir(
+                name=entry.name,
+                size=size_lookup.get(entry.name, "?"),
+                reasons=sorted(reasons_map.get(entry.name, ())),
+            )
+        )
+    return results
+
+
+def _protect_release_link_venvs(
+    releases_root: Path, pointer_files: Iterable[Path], protect
+) -> None:
+    if releases_root.is_dir() and not releases_root.is_symlink():
+        for link_name in ("current", "previous"):
+            target = _read_release_link_target(releases_root / link_name)
+            if target is None:
+                continue
+            manifest_path = releases_root / target / "bundle-manifest.json"
+            if manifest_path.is_file() or manifest_path.is_symlink():
+                raw = json.loads(_read_regular_nofollow(manifest_path))
+                lock_sha = str(raw.get("python_lock_sha256", "")).strip().lower()
+                if re.fullmatch(r"[0-9a-f]{64}", lock_sha):
+                    protect(lock_sha[:12], f"lock venv for releases/{link_name} ({target})")
+    for pointer in pointer_files:
+        _tag, lock_short = _read_release_pointer_metadata(pointer)
+        if lock_short is not None:
+            protect(lock_short, f"lock venv for release pointer: {pointer.name}")
+
+
+def classify_venvs(
+    venvs_root: Path,
+    releases_root: Path,
+    reference_roots: Iterable[Path],
+    processes: Iterable[tuple[Path, bytes]],
+    *,
+    options: ReleaseScanOptions | None = None,
+) -> list[ClassifiedOptDir]:
+    """Classify /opt/epm/venvs/<lock> protecting venvs used by current/previous releases & procs."""
+    _assert_not_symlinked(venvs_root)
+    if not venvs_root.is_dir():
+        return []
+    opts = options or ReleaseScanOptions()
+    reasons_map: dict[str, set[str]] = {}
+
+    def protect(name: str, reason: str) -> None:
+        reasons_map.setdefault(name, set()).add(reason)
+
+    _protect_release_link_venvs(releases_root, opts.pointer_files, protect)
+    _collect_dir_references(venvs_root, reference_roots, processes, protect)
+
+    size_lookup = opts.sizes or {}
+    results: list[ClassifiedOptDir] = []
+    for entry in sorted(venvs_root.iterdir(), key=lambda p: p.name):
+        if entry.is_symlink() or not entry.is_dir():
+            protect(entry.name, "not a regular directory")
+        elif not re.fullmatch(r"[0-9a-f]{12}", entry.name):
+            protect(entry.name, "unexpected venv directory name")
+        results.append(
+            ClassifiedOptDir(
+                name=entry.name,
+                size=size_lookup.get(entry.name, "?"),
+                reasons=sorted(reasons_map.get(entry.name, ())),
+            )
+        )
+    return results
+
+
 def _assert_not_symlinked(path: Path) -> None:
     cur = path
     while True:
@@ -585,21 +748,62 @@ def host_state(keep_refs: Iterable[str]) -> dict[str, object]:
             keep_refs=tuple(keep_refs),
         ),
     )
+    procs = list(process_references())
     opt_dirs = (
         classify_opt_dirs(
             OPT_ROOT,
             OPT_REFERENCE_ROOTS,
-            process_references(),
+            procs,
             sizes=query_opt_sizes(OPT_ROOT),
         )
         if OPT_ROOT.is_dir()
+        else []
+    )
+    pointer_files = (CURRENT_RELEASE_FILE, PREVIOUS_RELEASE_FILE)
+    staged_releases = (
+        classify_staged_releases(
+            RELEASES_ROOT,
+            OPT_REFERENCE_ROOTS,
+            procs,
+            options=ReleaseScanOptions(
+                sizes=query_opt_sizes(RELEASES_ROOT), pointer_files=pointer_files
+            ),
+        )
+        if RELEASES_ROOT.is_dir()
+        else []
+    )
+    venvs = (
+        classify_venvs(
+            VENVS_ROOT,
+            RELEASES_ROOT,
+            OPT_REFERENCE_ROOTS,
+            procs,
+            options=ReleaseScanOptions(
+                sizes=query_opt_sizes(VENVS_ROOT), pointer_files=pointer_files
+            ),
+        )
+        if VENVS_ROOT.is_dir()
         else []
     )
     return {
         "containers": containers,
         "images": classified_images,
         "opt_dirs": opt_dirs,
+        "staged_releases": staged_releases,
+        "venvs": venvs,
     }
+
+
+def _print_dir_section(title: str, prefix: str, entries: list[ClassifiedOptDir]) -> None:
+    if not entries:
+        return
+    prot = [d for d in entries if d.protected]
+    rem = [d for d in entries if not d.protected]
+    print(f"\n=== {title} ({len(prot)} protected, {len(rem)} removable) ===")
+    for d in prot:
+        print(f"  KEEP      {d.size:>6}  {prefix}/{d.name}  -- {'; '.join(d.reasons)}")
+    for d in rem:
+        print(f"  REMOVABLE {d.size:>6}  {prefix}/{d.name}")
 
 
 def print_inspect(state: dict[str, object], *, as_json: bool) -> None:
@@ -649,6 +853,26 @@ def print_inspect(state: dict[str, object], *, as_json: bool) -> None:
             "removable_opt_dirs": [
                 {"name": d.name, "size": d.size} for d in opt_dirs if not d.protected
             ],
+            "protected_releases": [
+                {"name": d.name, "size": d.size, "reasons": d.reasons}
+                for d in state.get("staged_releases", ())  # type: ignore[union-attr]
+                if d.protected
+            ],
+            "removable_releases": [
+                {"name": d.name, "size": d.size}
+                for d in state.get("staged_releases", ())  # type: ignore[union-attr]
+                if not d.protected
+            ],
+            "protected_venvs": [
+                {"name": d.name, "size": d.size, "reasons": d.reasons}
+                for d in state.get("venvs", ())  # type: ignore[union-attr]
+                if d.protected
+            ],
+            "removable_venvs": [
+                {"name": d.name, "size": d.size}
+                for d in state.get("venvs", ())  # type: ignore[union-attr]
+                if not d.protected
+            ],
         }
         print(json.dumps(payload, indent=2))
         return
@@ -675,13 +899,17 @@ def print_inspect(state: dict[str, object], *, as_json: bool) -> None:
             f"  ({ci.record.created_at})"
         )
 
-    prot_opt = [d for d in opt_dirs if d.protected]
-    rem_opt = [d for d in opt_dirs if not d.protected]
-    print(f"\n=== /opt/epm DIRECTORIES ({len(prot_opt)} protected, {len(rem_opt)} removable) ===")
-    for d in prot_opt:
-        print(f"  KEEP      {d.size:>6}  /opt/epm/{d.name}  -- {'; '.join(d.reasons)}")
-    for d in rem_opt:
-        print(f"  REMOVABLE {d.size:>6}  /opt/epm/{d.name}")
+    _print_dir_section("/opt/epm DIRECTORIES", "/opt/epm", opt_dirs)
+    _print_dir_section(
+        "/opt/epm/releases",
+        "/opt/epm/releases",
+        state.get("staged_releases", []),  # type: ignore[arg-type]
+    )
+    _print_dir_section(
+        "/opt/epm/venvs",
+        "/opt/epm/venvs",
+        state.get("venvs", []),  # type: ignore[arg-type]
+    )
 
 
 def action_remove_containers(names: list[str], *, all_stopped: bool) -> None:
@@ -763,6 +991,24 @@ def _assert_no_mount_under(target: Path) -> None:
         require(not mount.is_relative_to(target), f"Refusing mount inside {target}: {mount}")
 
 
+def _safe_remove_subdirs(root: Path, targets: list[str], label: str) -> None:
+    if not targets:
+        print(f"No unreferenced {label} to remove.")
+        return
+    require(shutil.rmtree.avoids_symlink_attacks, "Safe directory removal unavailable.")
+    for name in targets:
+        target = root / name
+        _assert_no_mount_under(target)
+        for directory in (root, target):
+            info = directory.lstat()
+            require(
+                stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                f"Refusing unsafe directory ownership/permissions: {directory}",
+            )
+        shutil.rmtree(target)
+        print(f"Removed unreferenced {label}: {target}")
+
+
 def action_remove_opt_dirs(names: list[str], *, all_unreferenced: bool) -> None:
     opt_dirs = classify_opt_dirs(
         OPT_ROOT,
@@ -783,21 +1029,64 @@ def action_remove_opt_dirs(names: list[str], *, all_unreferenced: bool) -> None:
                 f"Refusing to remove protected /opt/epm/{name}: {'; '.join(by_name[name].reasons)}",
             )
             targets.append(name)
-    if not targets:
-        print("No unreferenced /opt/epm directories to remove.")
-        return
-    require(shutil.rmtree.avoids_symlink_attacks, "Safe directory removal unavailable.")
-    for name in targets:
-        target = OPT_ROOT / name
-        _assert_no_mount_under(target)
-        for directory in (OPT_ROOT, target):
-            info = directory.lstat()
+    _safe_remove_subdirs(OPT_ROOT, targets, "directory")
+
+
+def action_remove_releases(names: list[str], *, all_unreferenced: bool) -> None:
+    releases = classify_staged_releases(
+        RELEASES_ROOT,
+        OPT_REFERENCE_ROOTS,
+        list(process_references()),
+        options=ReleaseScanOptions(
+            sizes=query_opt_sizes(RELEASES_ROOT),
+            pointer_files=(CURRENT_RELEASE_FILE, PREVIOUS_RELEASE_FILE),
+        ),
+    )
+    by_name = {d.name: d for d in releases}
+    if all_unreferenced:
+        targets = [d.name for d in releases if not d.protected]
+    else:
+        targets = []
+        for name in names:
             require(
-                stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
-                f"Refusing unsafe directory ownership/permissions: {directory}",
+                OPT_NAME_RE.fullmatch(name) is not None
+                or STAGING_DIR_RE.fullmatch(name) is not None,
+                f"Invalid release dir name: {name}",
             )
-        shutil.rmtree(target)
-        print(f"Removed unreferenced directory: {target}")
+            require(name in by_name, f"{RELEASES_ROOT}/{name} does not exist.")
+            require(
+                not by_name[name].protected,
+                f"Refusing to remove protected release {name}: {'; '.join(by_name[name].reasons)}",
+            )
+            targets.append(name)
+    _safe_remove_subdirs(RELEASES_ROOT, targets, "release")
+
+
+def action_remove_venvs(names: list[str], *, all_unreferenced: bool) -> None:
+    venvs = classify_venvs(
+        VENVS_ROOT,
+        RELEASES_ROOT,
+        OPT_REFERENCE_ROOTS,
+        list(process_references()),
+        options=ReleaseScanOptions(
+            sizes=query_opt_sizes(VENVS_ROOT),
+            pointer_files=(CURRENT_RELEASE_FILE, PREVIOUS_RELEASE_FILE),
+        ),
+    )
+    by_name = {d.name: d for d in venvs}
+    if all_unreferenced:
+        targets = [d.name for d in venvs if not d.protected]
+    else:
+        targets = []
+        for name in names:
+            require(bool(re.fullmatch(r"[0-9a-f]{12}", name)), f"Invalid venv dir name: {name}")
+            require(name in by_name, f"{VENVS_ROOT}/{name} does not exist.")
+            require(
+                not by_name[name].protected,
+                f"Refusing to remove protected venv {name}: {'; '.join(by_name[name].reasons)}",
+            )
+            targets.append(name)
+    _safe_remove_subdirs(VENVS_ROOT, targets, "venv")
 
 
 def main() -> None:
@@ -810,6 +1099,8 @@ def main() -> None:
             "remove-images",
             "prune-builder",
             "remove-opt-dirs",
+            "remove-releases",
+            "remove-venvs",
         ),
     )
     parser.add_argument("--keep", action="append", default=[])
@@ -835,6 +1126,10 @@ def main() -> None:
         action_prune_builder(include_all=args.prune_all)
     elif args.action == "remove-opt-dirs":
         action_remove_opt_dirs(args.dir, all_unreferenced=args.all_unreferenced)
+    elif args.action == "remove-releases":
+        action_remove_releases(args.dir, all_unreferenced=args.all_unreferenced)
+    elif args.action == "remove-venvs":
+        action_remove_venvs(args.dir, all_unreferenced=args.all_unreferenced)
 
 
 if __name__ == "__main__":

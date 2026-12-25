@@ -599,6 +599,90 @@ WantedBy=timers.target
 """
 
 
+def _require_safe_unit_path(value: str) -> str:
+    from pathlib import PurePosixPath
+    import re
+
+    if (
+        not isinstance(value, str)
+        or not value.startswith("/")
+        or re.fullmatch(r"/[A-Za-z0-9._/-]+", value) is None
+        or ".." in PurePosixPath(value).parts
+        or str(PurePosixPath(value)) != value
+    ):
+        raise HostAgentDenied()
+    return value
+
+
+def identity_service_unit(
+    *,
+    python_bin: str = "/opt/epm/host-agent/bin/python",
+    releases_current: str = "/opt/epm/releases/current",
+    auth_dir: str = "/etc/epm/h0312",
+) -> str:
+    """Render epm-h03-identity.service pointing at the atomic /opt/epm/releases/current symlink."""
+    python_bin = _require_safe_unit_path(python_bin)
+    releases_current = _require_safe_unit_path(releases_current)
+    auth_dir = _require_safe_unit_path(auth_dir)
+    return f"""[Unit]
+Description=EPM protected identity qualification with email held
+Requires=srv-epm-data.mount docker.service epm-gateway.service epm-egress.service
+Wants=epm-tunnel.service
+After=srv-epm-data.mount docker.service epm-gateway.service epm-egress.service epm-tunnel.service
+BindsTo=epm-gateway.service epm-network-policy.service
+
+[Service]
+Type=simple
+User=root
+UMask=0077
+Environment="PYTHONPATH={releases_current}"
+ExecStart={python_bin} -B {releases_current}/gcp/run_identity.py {auth_dir}
+KillMode=mixed
+TimeoutStopSec=65
+Restart=no
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+ONBOARDING_SERVICE_ROLES = ("capacity", "controller", "worker", "test-sender")
+
+
+def onboarding_service_unit(
+    role: str,
+    *,
+    python_bin: str = "/opt/epm/host-agent-onboarding/bin/python",
+    releases_current: str = "/opt/epm/releases/current",
+    onboarding_config: str = "/etc/epm/onboarding.json",
+) -> str:
+    """Render an H07 onboarding systemd unit pointing at /opt/epm/releases/current."""
+    if role not in ONBOARDING_SERVICE_ROLES:
+        raise HostAgentDenied()
+    python_bin = _require_safe_unit_path(python_bin)
+    releases_current = _require_safe_unit_path(releases_current)
+    onboarding_config = _require_safe_unit_path(onboarding_config)
+    return f"""[Unit]
+Description=EPM hosted onboarding ({role})
+Requires=srv-epm-data.mount
+After=srv-epm-data.mount network-online.target
+
+[Service]
+Type=simple
+User=root
+UMask=0077
+Environment="PYTHONPATH={releases_current}"
+ExecStart={python_bin} -B {releases_current}/gcp/candidate_onboarding.py --config {onboarding_config} {role}
+Restart=on-failure
+RestartSec=3
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
 def path_parent(value):
     from pathlib import Path
 
