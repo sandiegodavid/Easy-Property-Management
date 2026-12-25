@@ -1,0 +1,386 @@
+Code Review — Commit 254dd504 (Implement epm-ctl PR 1: host inventories, release pointer authority, and wizard fixes)
+Branch: ai_reset_random_add
+Reviewed against:
+  - docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md (§1.1, §3.1, §3.2, §4 PR 1, §5 Validation Test Matrix)
+  - AGENTS.md (Clean Code & SOLID, host invariants, security/fail-closed boundaries, backup-before-restart, testing)
+Review date: 2026-12-25
+
+Static & focused test verification on 254dd504:
+  - ruff check / ruff format --check (6 changed Python files): PASSED
+  - check_module_complexity.py: PASSED (0 findings)
+  - python3 -I - --help < application/scripts/pilot0_release_cleanup.py: PASSED (stdlib-only safe)
+  - Focused pytest (test_release_manifest.py, test_pilot0_release_cleanup_wizard.py,
+    test_pilot0_rollout_wizard.py): 68 passed
+
+Summary of actionable findings: 13 total (3 P0, 5 P1, 4 P2, 1 P3)
+
+================================================================================
+MODULE 1: run_identity.py & Host Service Sync
+  (application/deploy/hosted-mvp/gcp/run_identity.py,
+   application/scripts/epm-hosted-add-operator.sh,
+   application/scripts/epm-hosted-redeploy.sh)
+================================================================================
+
+1. [P0] Deploying run_identity.py crashes epm-h03-identity.service with ModuleNotFoundError because the identity venv is never updated with release_manifest.py
+   - Files:
+     - application/deploy/hosted-mvp/gcp/run_identity.py:36-40
+     - application/scripts/epm-hosted-add-operator.sh:285-293, 428-429
+     - application/deploy/hosts/candidate.json:40 (default_sync_services: true)
+     - application/scripts/epm-hosted-redeploy.sh:303-328 (sync_venv)
+     - Reference: application/deploy/hosted-mvp/gcp/epm-h03-identity.service:12,
+       application/deploy/hosted-mvp/gcp/epm-h03-identity.service.d/95-source-inspector.conf:3
+   - Issue:
+     run_identity.py:36-40 now performs an unconditional top-level import of
+     `app.modules.host_agent.infrastructure.release_manifest`. On live hosts,
+     epm-h03-identity.service executes `/opt/epm/host-agent/bin/python` (or
+     `/opt/epm/host-agent-source-inspector-20261125/bin/python` via drop-in).
+     Running `epm-hosted-add-operator.sh --target candidate` (where
+     `default_sync_services` is true by default) or `--target pilot0 --sync-services`
+     installs the new run_identity.py into `/opt/epm/h0312/run_identity.py` (line 292)
+     and then restarts `epm-ingress-projection.service` (deny-only) and
+     `epm-h03-identity.service` (lines 428-429) without ever installing
+     `release_manifest.py` into the identity service's venv. Likewise,
+     `epm-hosted-redeploy.sh` `sync_venv` (lines 303-328) updates only
+     `/opt/epm/host-agent-onboarding/lib/python3.14/site-packages/app`, never
+     `/opt/epm/host-agent` or the source-inspector drop-in venv. On any existing
+     live host, restarting `epm-h03-identity.service` will crash immediately with
+     `ModuleNotFoundError`, leaving Admin, Central login, and all Operator routes
+     stuck behind deny-only ingress.
+     Additionally, `epm-hosted-add-operator.sh:292` uses `install` without removing
+     `/opt/epm/h07-onboarding/run_identity.py`, leaving a stale duplicate copy
+     (unlike lines 294-299, which `mv -f` `launch_operator.py` and
+     `operator_backup_runner.py`).
+   - Recommendation:
+     Either (a) sync `release_manifest.py` (or the `app` package) into the actual
+     Python venv invoked by `epm-h03-identity.service` (resolving effective
+     `ExecStart` via `systemctl show -p ExecStart`) in both `--sync-services` and
+     `sync_venv`, and verify `<identity-python> -B -c "import app.modules.host_agent.infrastructure.release_manifest"`
+     BEFORE overwriting `/opt/epm/h0312/run_identity.py` or restarting identity; or
+     (b) provide a stdlib-only fail-closed fallback inside `run_identity.py` when
+     `release_manifest` is not yet present in the pre-PR3 identity venv while
+     keeping the exact same fail-closed semantics. Also remove
+     `/opt/epm/h07-onboarding/run_identity.py` after installing to `/opt/epm/h0312/`.
+
+================================================================================
+MODULE 2: release_manifest.py
+  (application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py)
+================================================================================
+
+2. [P1] Incomplete symlink protection (dangling parents & ancestor components), TOCTOU file reads, and fail-open symlink handling in digest collection
+   - Files:
+     - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:173-186
+     - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:189-208
+     - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:215-241
+     - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:266-279
+     - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:306-313
+   - Issues:
+     a) `_assert_not_symlinked` (lines 173-179) gates parent detection on
+        `if parent.exists() and parent.is_symlink():`. For a dangling parent
+        symlink, `parent.exists()` is False, bypassing the check. It also checks
+        only `path` and immediate `path.parent`, missing symlinked intermediate
+        ancestor components (e.g., `/etc/epm` symlinked when writing
+        `/etc/epm/sub/current-release.json`).
+     b) `load_release_manifest` (line 237) and `load_target_host` (line 222) use
+        `path.read_text()` instead of opening with `os.O_RDONLY | os.O_NOFOLLOW`,
+        leaving a check-then-open TOCTOU race. `load_target_host` (line 220) does
+        not call `_assert_not_symlinked(path)` (omitting parent checks).
+        `_fsync_directory` (line 182) calls `os.open(directory, os.O_RDONLY)`
+        without `os.O_DIRECTORY | os.O_NOFOLLOW`. `_atomic_write_json` (line 203)
+        calls path-based `tmp_path.chmod(mode)` instead of `os.fchmod(fd, mode)`.
+     c) `resolve_admin_release` (line 272) checks `if current_path.is_symlink() or current_path.exists():`
+        before calling `_assert_not_symlinked(current_path)`. If `current_path.parent`
+        is a symlink (empty or dangling), it silently skips the symlink check and
+        falls back to `EPM_ADMIN_IMAGE_SHA`.
+     d) `_digests_from_release_file` (line 307) executes
+        `if not path.is_file() or path.is_symlink(): return set()`. If a release
+        pointer file is replaced by a symlink, digest collection fails open with
+        an empty set instead of raising `ReleaseManifestError`.
+   - Recommendation:
+     Remove the `parent.exists()` guard so dangling symlinks are always caught,
+     check ancestor components up to a resolved boundary, read files via
+     `os.open(..., os.O_RDONLY | os.O_NOFOLLOW)` (and `_fsync_directory` with
+     `os.O_DIRECTORY | os.O_NOFOLLOW`), use `os.fchmod` before closing the temp
+     fd, call `_assert_not_symlinked` unconditionally in `resolve_admin_release` and
+     `load_target_host`, and fail closed on symlinks in `_digests_from_release_file`.
+
+3. [P1] write_release_manifest and CLI write-pointer / seed-from-live clobber previous-release.json on retry because equality includes created_at
+   - Files:
+     - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:244-262
+     - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:406-459
+   - Issue:
+     `_cmd_write_pointer` (line 417) and `_cmd_seed_from_live` (line 440) set
+     `created_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")` on every call.
+     `write_release_manifest` (line 259) checks `if prior == manifest: return False`,
+     which includes `created_at`. Re-running `write-pointer` or `seed-from-live`
+     with the exact same `--release-tag` and image digests 1+ seconds later
+     evaluates `prior != manifest`, returns `changed: true`, and overwrites
+     `previous-release.json` with the current release — destroying the actual
+     rollback pointer. This violates Design §3.5 step 5 ("Save existing
+     `/etc/epm/current-release.json` -> `/etc/epm/previous-release.json` (only
+     when `release_tag` changes)") and §5 Idempotency ("resumes cleanly on retry
+     without corrupting `previous-release.json`").
+   - Recommendation:
+     Compare release content excluding `created_at` to detect idempotent no-ops
+     (`return False`), and rotate `current -> previous` only when
+     `prior.release_tag != manifest.release_tag` (or when image/bundle pins
+     actually change across distinct tags).
+
+4. [P2] collect_protected_release_digests omits systemd .d/*.conf drop-ins by default and uses case-sensitive hex regex
+   - Files:
+     - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:35, 327-341
+   - Issue:
+     Design §3.2 requires protecting `Environment="EPM_ADMIN_IMAGE_SHA=..."` from
+     `/etc/systemd/system/epm-h03-identity.service` OR its `.d/*.conf` drop-ins.
+     `collect_protected_release_digests` defaults `identity_unit_paths` to
+     `(DEFAULT_IDENTITY_UNIT_PATH,)` only and never scans
+     `/etc/systemd/system/epm-h03-identity.service.d/*.conf` by default (unlike
+     `pilot0_release_cleanup.py:348-362`). Additionally, `ENV_ADMIN_SHA_RE`
+     (line 35) matches only lowercase `[0-9a-f]{64}` without `re.IGNORECASE`,
+     unlike `normalize_sha256_digest`.
+   - Recommendation:
+     Scan `/etc/systemd/system/epm-h03-identity.service.d/*.conf` by default
+     (supporting an optional `identity_dropin_dir` override for tests) and compile
+     `ENV_ADMIN_SHA_RE` with `re.IGNORECASE` while normalizing matched hex via
+     `.lower()`.
+
+5. [P3] Schema validation and CLI contract nits in release_manifest.py
+   - Files:
+     - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:32, 81-98, 287-289, 467
+     - Reference: application/database/hosted_ddl.py:66,
+       application/apps/server/app/modules/hosted_recovery/domain/models.py:285,
+       docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md:275
+   - Issues:
+     a) `HostPathsSpec` absolute path fields (`r"^/[A-Za-z0-9._/-]+$"`) allow
+        `..` path traversal segments (e.g., `/etc/epm/../../tmp/x`).
+     b) `REF_RE` (`r"^[A-Za-z0-9:._-]{1,160}$"`) permits leading `:`, `.`, `_`, `-`
+        and length up to 160, whereas `hosted_ddl.py:66` (`REF` SQLite CHECK)
+        requires starting with `[A-Za-z0-9]` and `hosted_recovery/domain/models.py:285`
+        caps `release_ref` at 128 chars; `resolve_admin_release` (lines 287-289)
+        also does not validate `EPM_ADMIN_RELEASE_REF` against `REF_RE`.
+     c) Design doc §4 PR 1 (line 275) names the CLI subcommand `print-target-env`,
+        whereas `release_manifest.py:467` implements `show-target`. Align the
+        design doc or add a CLI alias.
+
+================================================================================
+MODULE 3: pilot0_release_cleanup.py
+  (application/scripts/pilot0_release_cleanup.py)
+================================================================================
+
+6. [P1] _digests_in_release_json fails open on symlinked or malformed release pointers (and raises AttributeError on non-dict JSON)
+   - Files:
+     - application/scripts/pilot0_release_cleanup.py:62, 331-345
+   - Issue:
+     a) Line 332 (`if not path.is_file() or path.is_symlink(): return set()`)
+        silently returns an empty set when `/etc/epm/current-release.json` or
+        `/etc/epm/previous-release.json` is a symlink (and does not check
+        `path.parent.is_symlink()` or open with `os.O_NOFOLLOW`).
+     b) If a release pointer file exists and parses as non-dict JSON (e.g. `[]`),
+        `data.get(key)` raises `AttributeError` rather than `ValueError`.
+     c) If a release pointer file exists as a JSON object but lacks a valid
+        64-hex `admin_image.digest` (or has a malformed `operator_image.digest`),
+        lines 339-344 silently skip it and return `set()` instead of failing
+        closed. Because `admin.sqlite` `qualified_releases` only tracks operator
+        releases (not admin releases), failing open when Admin is stopped during
+        maintenance can allow `remove-images --all-removable` to prune the live
+        or rollback Admin image.
+     d) `ENV_ADMIN_SHA_RE` (line 62) is case-sensitive (`[0-9a-f]{64}`).
+   - Recommendation:
+     Fail closed (`raise ValueError(...)`) if `current-release.json` or
+     `previous-release.json` (or its parent) is a symlink, cannot be opened with
+     `os.O_NOFOLLOW`, is not a JSON dict, lacks a valid 64-hex `admin_image.digest`,
+     or has a non-null `operator_image` with an invalid digest. Add `re.IGNORECASE`
+     + `.lower()` to `ENV_ADMIN_SHA_RE`.
+
+================================================================================
+MODULE 4: epm-hosted-redeploy.sh
+  (application/scripts/epm-hosted-redeploy.sh)
+================================================================================
+
+7. [P0] Clearing operator_principals via DELETE FROM operator_principals fails silently on HOST_INVENTORY SQLite DBs due to BEFORE DELETE trigger + `|| true`
+   - Files:
+     - application/scripts/epm-hosted-redeploy.sh:265-273
+     - Verified against:
+       application/database/host-inventory-migrations/versions/host_inventory_0001_initial.py:230,
+       application/database/hosted_ddl.py:121-125,
+       application/deploy/hosted-mvp/gcp/candidate_onboarding.py:451-458
+   - Issue:
+     `HostedStore.HOST_INVENTORY` (used to initialize
+     `/srv/epm/data/host/h07-onboarding/inventory.sqlite` at
+     `candidate_onboarding.py:453` and `/srv/epm/data/host/inventory/inventory.sqlite`)
+     creates `BEFORE DELETE` triggers via `hosted_ddl.immutable(..., retain=True)`
+     (`operator_principals_retained`, `resource_bindings_retained`,
+     `ingress_bindings_retained`, `provisioning_effects_retained`). Empirically
+     verified against `initialize_store(HostedStore.HOST_INVENTORY, ...)`:
+     `DELETE FROM operator_principals` raises
+     `sqlite3.IntegrityError: retained hosted record` whenever any row exists.
+     Because line 271 ends with `|| true`, the error is silently swallowed and
+     zero rows are cleared — defeating the PR 1 fix for §1.1 (`epm-hosted-redeploy.sh`
+     gap #1). In addition, `wipe_host` runs while `epm-h07-{capacity,controller,worker}.service`
+     and `epm-backup-proxy.service` are still active (`epm-h07-*` are not stopped
+     until `qualify_release`), and deleting only `operator_principals` without
+     clearing dependent `resource_bindings`, `ingress_bindings`, `project_assignments`,
+     and `provisioning_effects` would leave orphaned FK rows and colliding
+     `UNIQUE(public_origin)` / relative-path bindings.
+   - Recommendation:
+     Stop `epm-h07-{capacity,controller,worker,test-sender}.service` and
+     `epm-backup-proxy.service` before resetting inventory stores in `wipe_host`.
+     For `HOST_INVENTORY` stores (`h07-onboarding/inventory.sqlite` and
+     `inventory/inventory.sqlite`), move the old DB + `-wal`/`-shm` aside to
+     `.pre-redeploy-$STAMP` and re-initialize a fresh store preserving only
+     `host_identity` (or let `candidate_onboarding.py bootstrap` re-create
+     `h07-onboarding/inventory.sqlite`). Remove `|| true` so database reset
+     failures abort fail-closed.
+
+8. [P1] redeploy_admin unconditionally clobbers /etc/epm/previous-release.json on retry and omits symlink/fsync guards
+   - Files:
+     - application/scripts/epm-hosted-redeploy.sh:400-427
+   - Issue:
+     a) Lines 406-410 unconditionally copy `current-release.json` to
+        `previous-release.json` without checking whether `release_tag` or image
+        digests changed. Re-running `redeploy_admin` for the same release
+        overwrites `previous-release.json` with the current release, destroying
+        the rollback pointer.
+     b) Line 406 (`if current.is_file() and not current.is_symlink():`) silently
+        skips a symlinked `current-release.json` and then overwrites it via
+        `os.replace(tmp, current)`; neither `previous.is_symlink()` nor
+        `current.parent.is_symlink()` is checked, and neither the temp files nor
+        `/etc/epm` are `fsync`ed.
+   - Recommendation:
+     Fail closed if `current`, `previous`, or `current.parent` is a symlink;
+     validate existing `current-release.json` and rotate to `previous-release.json`
+     only when `release_tag` / image pins change; `fsync` temp files and `/etc/epm`.
+
+================================================================================
+MODULE 5: epm-pilot0-rollout.sh
+  (application/scripts/epm-pilot0-rollout.sh)
+================================================================================
+
+9. [P0] roll_admin_service writes stale operator_image into /etc/epm/current-release.json, unconditionally clobbers previous-release.json, and fails open on symlinks
+   - Files:
+     - application/scripts/epm-pilot0-rollout.sh:740-786, 1155
+   - Issue:
+     a) During `action_rollout`, Stages 6-7 recreate all Operator containers on
+        `epm-pilot0-operator:${EPM_RELEASE_TAG}` without updating
+        `/etc/epm/current-release.json`. Stage 8 (line 1155) then invokes
+        `roll_admin_service "epm-pilot0-admin:${EPM_RELEASE_TAG}"` without
+        passing the rolled Operator image ref/digest. Inside `roll_admin_service`
+        (lines 778-779):
+          if isinstance(prior_payload, dict) and prior_payload.get("operator_image"):
+              new_payload["operator_image"] = prior_payload["operator_image"]
+        This copies the OLD `operator_image` from the previous release into the
+        NEW `current-release.json`. As a result, `current-release.json` permanently
+        records a stale `operator_image` digest for the new `release_tag`, and
+        `pilot0_release_cleanup.py` protects the stale digest instead of the
+        newly rolled-out Operator image whenever containers are stopped.
+     b) Lines 759-764 unconditionally overwrite `/etc/epm/previous-release.json`
+        on every run (including same-release retries and `action_rollback`),
+        destroying the actual rollback pointer.
+     c) Line 759 (`if current_path.is_file() and not current_path.is_symlink():`)
+        silently skips symlinked `current_path`, omits symlink checks on
+        `previous_path` and `current_path.parent`, and omits `fsync`.
+   - Recommendation:
+     Pass the active Operator image ref/digest into `roll_admin_service` (from
+     `epm-pilot0-operator:${EPM_RELEASE_TAG}` during `rollout`, or the rolled-back
+     operator image / live container digest during `rollback`) so
+     `current-release.json` records the real `operator_image`. Rotate
+     `previous-release.json` only when `release_tag` or image digests change,
+     fail closed on symlinks, and `fsync` temp files and `/etc/epm`.
+
+10. [P1] recreate_operator_containers resolves epm-export-spool AFTER stopping and deleting the live container, and ignores /etc/epm/host-services.json
+    - Files:
+      - application/scripts/epm-pilot0-rollout.sh:595-631
+      - Compare against: application/deploy/hosted-mvp/gcp/launch_operator.py:55-68
+    - Issue:
+      `recreate_operator_containers` stops the systemd unit (line 597) and
+      deletes the running container with `docker rm -f ctr_name` (line 598)
+      BEFORE resolving `spool_gid = grp.getgrnam("epm-export-spool").gr_gid`
+      (line 619). If the group or `/srv/epm/export-spool` directory is missing,
+      the script crashes AFTER the live operator container has already been
+      destroyed. In addition, `launch_operator.py:55-68` resolves both
+      `layout.export_spool` and `export_spool_gid` from `/etc/epm/host-services.json`,
+      whereas `epm-pilot0-rollout.sh` hardcodes `epm-export-spool` and
+      `/srv/epm/export-spool`.
+    - Recommendation:
+      Resolve `spool_path` and `spool_gid` from `/etc/epm/host-services.json`
+      (falling back to `/srv/epm/export-spool` + `grp.getgrnam("epm-export-spool")`)
+      and verify `spool_path.is_dir()` BEFORE the loop stops or deletes any
+      operator container.
+
+11. [P1] epm-pilot0-rollout.sh omits the 4 epm-h07-* services from HOST_SERVICES (PR 1 spec gap) and uses inverted systemd drop-in precedence
+    - Files:
+      - application/scripts/epm-pilot0-rollout.sh:196-198, 223-230, 499-507, 888-896
+      - Spec reference: docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md:35 (§1.1 item 5)
+    - Issues:
+      a) Design §1.1 item (5) explicitly requires adding H07 service checks to
+         `epm-pilot0-rollout.sh` in PR 1 (matching `epm-pilot0-release-cleanup.sh:201-204`).
+         `HOST_SERVICES` (lines 223-230) still lists only the 6 pre-H07 services
+         and omits `epm-h07-capacity.service`, `epm-h07-controller.service`,
+         `epm-h07-worker.service`, and `epm-h07-test-sender.service`.
+      b) `capture_pre_rollout_snapshot` (lines 499-507) and `action_inspect`
+         (lines 888-896) iterate the base unit `epm-h03-identity.service` before
+         `epm-h03-identity.service.d/*.conf` and `break` on the FIRST match. In
+         systemd, drop-ins override the base unit and later drop-ins/lines
+         override earlier ones; breaking on the first match captures (and would
+         roll back to!) an overridden stale digest whenever a drop-in overrides
+         `EPM_ADMIN_IMAGE_SHA`.
+      c) `load_pilot0_host_defaults` (line 198) returns 0 silently if `pilot0.json`
+         is missing instead of failing closed.
+    - Recommendation:
+      Add the 4 `epm-h07-*` units to `HOST_SERVICES` (and update the rollout
+      wizard test), evaluate systemd base unit + sorted drop-ins taking the last
+      non-comment `EPM_ADMIN_IMAGE_SHA=` assignment, and fail closed if
+      `deploy/hosts/pilot0.json` is missing.
+
+================================================================================
+MODULE 6: epm-hosted-add-operator.sh
+  (application/scripts/epm-hosted-add-operator.sh)
+================================================================================
+
+12. [P2] Unvalidated --target / EPM_TARGET allows path traversal when loading HOST_SPEC
+    - Files:
+      - application/scripts/epm-hosted-add-operator.sh:132, 140, 165-169
+    - Issue:
+      Commit 254dd504 replaced the `case "$TARGET" in candidate|pilot0)` guard
+      with `HOST_SPEC="$APP_DIR/deploy/hosts/${TARGET}.json"` without validating
+      `TARGET`. Values such as `--target ../../some/file` or `EPM_TARGET=../foo`
+      traverse outside `application/deploy/hosts/` and load arbitrary JSON files
+      (unlike `epm-hosted-redeploy.sh:27` and `release_manifest.load_target_host:216`).
+      In addition, all three wizards (`epm-hosted-add-operator.sh:168-193`,
+      `epm-hosted-redeploy.sh:36-57`, `epm-pilot0-rollout.sh:196-216`) duplicate
+      inline raw `json.loads` parsing instead of validating through `TargetHostSpec`
+      (skipping `target` match, `extra="forbid"`, and secret-key rejection).
+    - Recommendation:
+      Validate `[[ "$TARGET" =~ ^[a-z0-9][a-z0-9-]*$ ]]` (or restrict to
+      `candidate|pilot0`) before constructing `HOST_SPEC`, reject symlinked
+      `HOST_SPEC` (`! -L "$HOST_SPEC"`), verify `spec["target"] == TARGET`, and
+      use `release_manifest.py show-target` where `.venv/bin/python` is available.
+
+================================================================================
+MODULE 7: Test Coverage Gaps
+  (application/apps/server/app/modules/host_agent/tests/test_release_manifest.py,
+   application/scripts/tests/test_pilot0_release_cleanup_wizard.py,
+   application/scripts/tests/test_pilot0_rollout_wizard.py)
+================================================================================
+
+13. [P2] Missing focused tests for PR 1 security, idempotency, and wizard contracts
+    - Files:
+      - application/apps/server/app/modules/host_agent/tests/test_release_manifest.py
+      - application/scripts/tests/test_pilot0_release_cleanup_wizard.py
+      - application/scripts/tests/test_pilot0_rollout_wizard.py
+    - Gaps:
+      a) `test_release_manifest.py` does not test: symlinked parent / ancestor
+         directories or dangling parent symlinks (Design §5); calling
+         `write-pointer` or `seed-from-live` twice across distinct timestamps to
+         verify `previous-release.json` is preserved; `seed-from-live` CLI at all;
+         `collect_protected_release_digests` scanning `.d/*.conf` drop-ins and
+         failing closed on symlinked pointers; or functional behavior of
+         `run_identity._active_admin_release()` (currently only a source-text
+         substring check).
+      b) `test_pilot0_release_cleanup_wizard.py` does not test
+         `_digests_in_release_json` against symlinked pointers, non-dict JSON,
+         missing `admin_image`, or malformed digests.
+      c) `test_pilot0_rollout_wizard.py` does not test `load_pilot0_host_defaults`,
+         does not execute the inline Python of `capture_pre_rollout_snapshot` or
+         `roll_admin_service` against pointer/drop-in fixtures (which would have
+         caught Findings #9 and #11b), and checks only the 6 legacy services
+         rather than the 10 services including `epm-h07-*`.

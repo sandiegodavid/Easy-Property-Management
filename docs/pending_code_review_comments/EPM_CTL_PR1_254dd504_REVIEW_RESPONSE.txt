@@ -1,0 +1,74 @@
+Code Review Response — Commit 254dd504 (epm-ctl PR 1)
+Date: 2026-12-25
+Original Review: docs/pending_code_review_comments/EPM_CTL_PR1_254dd504_REVIEW_COMMENTS.txt
+
+All 13 findings (3 P0, 5 P1, 4 P2, 1 P3) have been addressed:
+
+1. [P0] run_identity.py ModuleNotFoundError on pre-PR3 identity venvs & stale h07-onboarding copy
+   - application/deploy/hosted-mvp/gcp/run_identity.py:39-112: Added a stdlib-only fail-closed fallback implementation of `resolve_admin_release` when `app.modules.host_agent.infrastructure.release_manifest` is not yet installed in the identity service's venv, enforcing identical symlink/ancestor checks (`O_NOFOLLOW`), JSON/digest/release_ref validation, and fail-closed refusal when neither `/etc/epm/current-release.json` nor `EPM_ADMIN_IMAGE_SHA` is present.
+   - application/scripts/epm-hosted-add-operator.sh:313-317: Removes `/opt/epm/h07-onboarding/run_identity.py` after `install` to `/opt/epm/h0312/run_identity.py`.
+
+2. [P1] Symlink protection, TOCTOU file reads, O_DIRECTORY|O_NOFOLLOW fsync, fchmod, and fail-closed digest collection
+   - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:189-243, 250-355:
+     - `_assert_not_symlinked` now walks the target and every ancestor component up to root without gating on `.exists()` (catching dangling and intermediate parent symlinks).
+     - Added `_read_text_nofollow` using `os.open(..., os.O_RDONLY | os.O_NOFOLLOW)` + `stat.S_ISREG` check, used by both `load_target_host` and `load_release_manifest`.
+     - `_fsync_directory` checks `_assert_not_symlinked` and opens with `os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW`.
+     - `_atomic_write_json` applies `os.fchmod(handle.fileno(), mode)` on the open temp fd before writing/fsyncing.
+     - `resolve_admin_release` calls `_assert_not_symlinked(current_path)` unconditionally before checking existence.
+     - `_digests_from_release_file` calls `_assert_not_symlinked(path)` unconditionally and fails closed on symlinks.
+
+3. [P1] Idempotent write_release_manifest & CLI retries preserving previous-release.json
+   - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:173-177, 275-296: Added `ReleaseManifest.pin_identity()` excluding `created_at`; `write_release_manifest` compares `prior.pin_identity() == manifest.pin_identity()` so repeated `write-pointer` / `seed-from-live` invocations return `changed: false` and never clobber `previous-release.json`.
+
+4. [P2] collect_protected_release_digests systemd drop-ins & case-insensitive hex regex
+   - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:29, 38, 345-377: Compiled `ENV_ADMIN_SHA_RE` with `re.IGNORECASE` + `.lower()` normalization, skipped `#`/`;` comment lines, and defaulted `identity_dropin_dir = DEFAULT_IDENTITY_DROPIN_DIR` (`/etc/systemd/system/epm-h03-identity.service.d`) so `.d/*.conf` drop-ins are scanned automatically.
+
+5. [P3] Schema validation & CLI contract nits
+   - application/apps/server/app/modules/host_agent/infrastructure/release_manifest.py:35, 99-115, 314-319, 494-498:
+     - Added `_reject_parent_traversal` validator on all `HostPathsSpec` absolute path fields rejecting `..` components.
+     - Tightened `REF_RE` to `^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$` matching `hosted_ddl.py` and `hosted_recovery`.
+     - Validated `EPM_ADMIN_RELEASE_REF` against `REF_RE` in `resolve_admin_release`.
+     - Added `print-target-env` alias alongside `show-target`.
+
+6. [P1] pilot0_release_cleanup.py fail-closed release pointer parsing
+   - application/scripts/pilot0_release_cleanup.py:62, 331-395: Added `_assert_not_symlinked`, `_read_regular_nofollow` (`O_NOFOLLOW` + `S_ISREG`), and `_parse_image_digest`; `_digests_in_release_json` now fails closed (`ValueError`) on symlinked pointers/ancestors, non-dict JSON, missing/malformed `admin_image.digest`, or malformed non-null `operator_image.digest`. Compiled `ENV_ADMIN_SHA_RE` with `re.IGNORECASE` and skipped comments.
+
+7. [P0] epm-hosted-redeploy.sh HOST_INVENTORY reset vs BEFORE DELETE triggers
+   - application/scripts/epm-hosted-redeploy.sh:235-236, 286-326, 405:
+     - Stops `epm-h07-{capacity,controller,worker,test-sender}.service` and `epm-backup-proxy.service` before resetting inventory DBs.
+     - Moves each existing `inventory.sqlite` (+ `-wal`/`-shm` sidecars) aside to `.pre-redeploy-$STAMP` and re-initializes a fresh `HostedStore.HOST_INVENTORY` preserving `host_identity`, original UID/GID, and file mode, asserting `operator_principals` count == 0 without `|| true`.
+     - Restarts `epm-backup-proxy.service` immediately after reset and restarts `epm-h07-test-sender.service` in `qualify_release`.
+
+8. [P1] epm-hosted-redeploy.sh idempotent release pointer rotation, symlink & fsync guards
+   - application/scripts/epm-hosted-redeploy.sh:416-477: Added ancestor/file symlink checks (`O_NOFOLLOW`), `os.fchmod`, temp-file + directory `fsync`, and `pin_identity` comparison so retries do not overwrite `/etc/epm/previous-release.json`.
+
+9. [P0] epm-pilot0-rollout.sh operator_image pin freshness, idempotent rotation & symlink/fsync guards
+   - application/scripts/epm-pilot0-rollout.sh:740-865, 1070-1120, 1230:
+     - `roll_admin_service` now accepts optional `operator_spec`, inspects its digest, and writes the actual new `operator_image` into `/etc/epm/current-release.json` (passed from `action_rollout` Stage 8 and `action_rollback`).
+     - Added ancestor/file symlink checks (`O_NOFOLLOW`), `os.fchmod`, temp-file + `/etc/epm` directory `fsync`, and `pin_identity` check so retries do not clobber `/etc/epm/previous-release.json`.
+
+10. [P1] epm-pilot0-rollout.sh pre-stop export-spool resolution from /etc/epm/host-services.json
+    - application/scripts/epm-pilot0-rollout.sh:600-665: Resolves `spool_path` and `spool_gid` from `/etc/epm/host-services.json` (fallback `/srv/epm/export-spool` + `grp.getgrnam("epm-export-spool")`) and validates `spool_path.is_dir()` BEFORE stopping or deleting any live operator container.
+
+11. [P1] epm-pilot0-rollout.sh H07 HOST_SERVICES, systemd drop-in last-wins precedence & fail-closed defaults loader
+    - application/scripts/epm-pilot0-rollout.sh:196-260, 505-535, 945-975:
+      - Added `epm-h07-{capacity,controller,worker,test-sender}.service` to `HOST_SERVICES`.
+      - Updated `capture_pre_rollout_snapshot` and `action_inspect` to take the LAST non-comment case-insensitive `EPM_ADMIN_IMAGE_SHA=` across base unit + sorted `.d/*.conf` drop-ins.
+      - `load_pilot0_host_defaults` now fails closed on missing/symlinked `pilot0.json` and validates via `release_manifest.py show-target`.
+
+12. [P2] epm-hosted-add-operator.sh target traversal guard & validated host spec loading
+    - application/scripts/epm-hosted-add-operator.sh:162-215 (and epm-hosted-redeploy.sh:34-75):
+      - Strictly validates `[[ "$TARGET" =~ ^[a-z0-9][a-z0-9-]*$ ]]`, rejects symlinked `HOST_SPEC`, and loads via `release_manifest.py show-target` when `.venv/bin/python` is present (with target-match verification on fallback).
+
+13. [P2] Expanded focused test coverage
+    - application/apps/server/app/modules/host_agent/tests/test_release_manifest.py: Added tests for parent/ancestor/dangling symlinks, repeated `write-pointer`/`seed-from-live` idempotency, `seed-from-live` CLI, `print-target-env` alias, `..` traversal & `REF_RE` bounds, drop-ins & comment skipping, functional `run_identity._active_admin_release()` (both primary & stdlib fallback), and `--target ../../etc/passwd` rejection.
+    - application/scripts/tests/test_pilot0_release_cleanup_wizard.py: Added tests for symlinked/non-dict/missing-admin/bad-operator release pointers and case-insensitive systemd env parsing.
+    - application/scripts/tests/test_pilot0_rollout_wizard.py: Added tests for `load_pilot0_host_defaults` (happy & fail-closed), pre-rm export-spool resolution, all 10 `HOST_SERVICES`, functional inline execution of `roll_admin_service` (verifying `operator_image` update and retry preservation of `previous-release.json`), and functional `capture_pre_rollout_snapshot` drop-in last-wins precedence.
+
+Validation Results:
+- ruff check (all 6 changed Python files): PASSED (All checks passed!)
+- ruff format --check (all 6 changed Python files): PASSED (6 files already formatted)
+- .venv/bin/python scripts/check_module_complexity.py: PASSED (Module findings {})
+- bash -n on all 4 shell wizards: PASSED
+- python3 -I - --help < scripts/pilot0_release_cleanup.py: PASSED
+- Focused pytest (test_release_manifest.py, test_pilot0_release_cleanup_wizard.py, test_pilot0_rollout_wizard.py, test_operator_backup_runner.py): 99 passed in 2.70s

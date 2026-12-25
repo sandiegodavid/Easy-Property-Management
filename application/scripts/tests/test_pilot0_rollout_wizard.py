@@ -260,7 +260,10 @@ def test_recreate_operator_containers_never_passes_health_cmd() -> None:
     assert "'--pull', 'never'" in res.stdout or '"--pull", "never"' in res.stdout
     assert "import grp, json, os, subprocess, sys, time" in res.stdout
     assert "/srv/epm/export-spool" in res.stdout
+    assert "/etc/epm/host-services.json" in res.stdout
     assert "--group-add" in res.stdout
+    # Export spool resolution & existence check must happen BEFORE docker rm destroys live container
+    assert res.stdout.index("spool_path.is_dir()") < res.stdout.index('"docker", "rm"')
     assert "http://127.0.0.1:8081/health/ready" in res.stdout
     assert "degradedModules" in res.stdout
 
@@ -319,14 +322,16 @@ def test_smoke_gate_passes_env_vars_for_live_and_local(tmp_path: Path) -> None:
     assert "BASE=http://localhost:18802 STATE= ARGS=run test:smoke" in local.stdout
 
 
-def test_roll_admin_service_validates_target_and_checks_all_six_services() -> None:
+def test_roll_admin_service_validates_target_and_checks_all_ten_services() -> None:
     bad = run_shell("roll_admin_service not-a-valid-target")
     assert bad.returncode != 0
     assert "Invalid Admin target" in bad.stderr
 
     ok = run_shell(
         'vm_python() { printf "ARGS:%s\\n" "$*"; cat; }\n'
-        "roll_admin_service epm-pilot0-admin:pilot0-20261126-ui"
+        "EPM_RELEASE_TAG=pilot0-20261225-r1\n"
+        "roll_admin_service epm-pilot0-admin:pilot0-20261225-r1 "
+        "epm-pilot0-operator:pilot0-20261225-r1"
     )
     assert ok.returncode == 0, ok.stderr
     for svc in (
@@ -335,13 +340,178 @@ def test_roll_admin_service_validates_target_and_checks_all_six_services() -> No
         "epm-tunnel.service",
         "epm-backup-proxy.service",
         "epm-host-guardian.service",
+        "epm-h07-capacity.service",
+        "epm-h07-controller.service",
+        "epm-h07-worker.service",
+        "epm-h07-test-sender.service",
         "google-cloud-ops-agent.service",
     ):
         assert svc in ok.stdout
-    assert "os.replace(tmp_path, current_path)" in ok.stdout
+    assert "epm-pilot0-operator:pilot0-20261225-r1" in ok.stdout
+    assert "atomic_write_json(current_path, new_payload)" in ok.stdout
     assert "/etc/epm/current-release.json" in ok.stdout
     assert "/etc/epm/previous-release.json" in ok.stdout
     assert "identitytoolkit bearer refreshed (600s)" in ok.stdout
+
+
+def test_load_pilot0_host_defaults_loads_valid_and_fails_closed(tmp_path: Path) -> None:
+    app_dir = SCRIPTS.parent
+    ok = run_shell(
+        f"load_pilot0_host_defaults {shlex.quote(str(app_dir / 'deploy/hosts/pilot0.json'))} "
+        f"{shlex.quote(sys.executable)}\n"
+        'printf "%s|%s|%s\\n" "$DEFAULT_INSTANCE" "$DEFAULT_DOMAIN" "$DEFAULT_CANARY_SLUG"'
+    )
+    assert ok.returncode == 0, ok.stderr
+    assert ok.stdout.strip() == "epm-h02-host|stedana.com|demo-a"
+
+    missing = run_shell(
+        f"load_pilot0_host_defaults {shlex.quote(str(tmp_path / 'missing.json'))} "
+        f"{shlex.quote(sys.executable)}"
+    )
+    assert missing.returncode != 0
+    assert "Missing or symlinked host inventory" in missing.stderr
+
+    link = tmp_path / "pilot0.json"
+    link.symlink_to(app_dir / "deploy/hosts/pilot0.json")
+    symlinked = run_shell(
+        f"load_pilot0_host_defaults {shlex.quote(str(link))} {shlex.quote(sys.executable)}"
+    )
+    assert symlinked.returncode != 0
+
+
+def test_roll_admin_inline_python_updates_operator_pin_and_preserves_previous_on_retry(
+    tmp_path: Path,
+) -> None:
+    # Extract inline Python from roll_admin_service and execute against tmp_path paths.
+    captured = run_shell(
+        "vm_python() { cat; }\n"
+        "EPM_RELEASE_TAG=pilot0-20261225-r1\n"
+        "roll_admin_service epm-pilot0-admin:pilot0-20261225-r1 "
+        "epm-pilot0-operator:pilot0-20261225-r1"
+    )
+    assert captured.returncode == 0
+    raw_py = captured.stdout.split("import datetime", 1)[1]
+    script_body = "import datetime" + raw_py
+
+    etc_epm = tmp_path / "etc-epm"
+    etc_epm.mkdir()
+    systemd_dir = tmp_path / "systemd"
+    (systemd_dir / "epm-h03-identity.service.d").mkdir(parents=True)
+    current = etc_epm / "current-release.json"
+    previous = etc_epm / "previous-release.json"
+
+    old_admin = "1" * 64
+    old_op = "2" * 64
+    new_admin = "3" * 64
+    new_op = "4" * 64
+    current.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "release_tag": "pilot0-20261224-r1",
+                "release_ref": "rel:pilot0-20261224-r1",
+                "created_at": "2026-12-24T00:00:00Z",
+                "schema_compat": "greenfield-v1",
+                "admin_image": {"ref": "epm-pilot0-admin:old", "digest": f"sha256:{old_admin}"},
+                "operator_image": {"ref": "epm-pilot0-operator:old", "digest": f"sha256:{old_op}"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    patched = (
+        script_body.replace("/etc/epm/current-release.json", str(current))
+        .replace("/etc/epm/previous-release.json", str(previous))
+        .replace(
+            "/etc/systemd/system/epm-h03-identity.service",
+            str(systemd_dir / "epm-h03-identity.service"),
+        )
+        .replace("time.sleep(20)", "pass")
+    )
+
+    harness = (
+        "import subprocess, sys\n"
+        "def fake_check_output(cmd, **kw):\n"
+        "    if cmd[:3] == ['docker', 'image', 'inspect']:\n"
+        f"        return 'sha256:{new_admin}\\n' if 'admin' in cmd[-1] else 'sha256:{new_op}\\n'\n"
+        "    if cmd[:2] == ['docker', 'ps']:\n"
+        f"        return 'epm-admin {new_admin[:12]} Up\\n'\n"
+        "    if cmd[0] == 'journalctl':\n"
+        "        return 'identitytoolkit bearer refreshed (600s)\\n'\n"
+        "    return ''\n"
+        "def fake_run(cmd, **kw):\n"
+        "    return subprocess.CompletedProcess(cmd, 0, stdout='active\\n', stderr='')\n"
+        "subprocess.check_output = fake_check_output\n"
+        "subprocess.run = fake_run\n" + patched
+    )
+
+    args = [
+        sys.executable,
+        "-c",
+        harness,
+        "epm-pilot0-admin:pilot0-20261225-r1",
+        "false",
+        "pilot0-20261225-r1",
+        "epm-pilot0-operator:pilot0-20261225-r1",
+        "epm-h03-identity.service",
+    ]
+    run1 = subprocess.run(args, capture_output=True, text=True, check=False)
+    assert run1.returncode == 0, run1.stderr
+    cur_data = json.loads(current.read_text(encoding="utf-8"))
+    prev_data = json.loads(previous.read_text(encoding="utf-8"))
+    assert cur_data["admin_image"]["digest"] == f"sha256:{new_admin}"
+    assert cur_data["operator_image"]["digest"] == f"sha256:{new_op}"
+    assert prev_data["admin_image"]["digest"] == f"sha256:{old_admin}"
+    assert prev_data["operator_image"]["digest"] == f"sha256:{old_op}"
+
+    # Retry identical release -> previous-release.json MUST still hold old_admin/old_op!
+    run2 = subprocess.run(args, capture_output=True, text=True, check=False)
+    assert run2.returncode == 0, run2.stderr
+    assert "Unchanged" in run2.stdout
+    assert (
+        json.loads(previous.read_text(encoding="utf-8"))["admin_image"]["digest"]
+        == f"sha256:{old_admin}"
+    )
+
+
+def test_capture_pre_rollout_snapshot_uses_systemd_dropin_last_wins_precedence(
+    tmp_path: Path,
+) -> None:
+    snap_path = tmp_path / "snap.json"
+    run_shell(
+        "vm_python() { cat; }\n"
+        f"python_path={shlex.quote(sys.executable)}\n"
+        f"ENV_FILE={shlex.quote(str(tmp_path / 'rollout.env'))}\n"
+        f"capture_pre_rollout_snapshot {shlex.quote(str(snap_path))} || true"
+    )
+    raw_py = snap_path.read_text(encoding="utf-8")
+    assert "import json, re, subprocess" in raw_py
+
+    reg_path = tmp_path / "registry.json"
+    reg_path.write_text('{"operators": {}}', encoding="utf-8")
+    unit = tmp_path / "epm-h03-identity.service"
+    dropin_dir = tmp_path / "epm-h03-identity.service.d"
+    dropin_dir.mkdir()
+    base_sha = "1" * 64
+    override_sha = "2" * 64
+    unit.write_text(f'Environment="EPM_ADMIN_IMAGE_SHA={base_sha}"\n', encoding="utf-8")
+    (dropin_dir / "99-override.conf").write_text(
+        f'Environment="EPM_ADMIN_IMAGE_SHA={override_sha.upper()}"\n'
+        f'# Environment="EPM_ADMIN_IMAGE_SHA={"9" * 64}"\n',
+        encoding="utf-8",
+    )
+
+    patched = (
+        raw_py.replace("/etc/epm/pilot0-operators/registry.json", str(reg_path))
+        .replace("/etc/epm/current-release.json", str(tmp_path / "missing-current.json"))
+        .replace("/etc/systemd/system/epm-h03-identity.service", str(unit))
+        .replace("/opt/epm/h0312/run_identity.py", str(tmp_path / "missing-run.py"))
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", patched], capture_output=True, text=True, check=True
+    )
+    snap = json.loads(proc.stdout)
+    assert snap["admin_manifest"] == override_sha
 
 
 def test_snapshot_capture_and_operator_listing(tmp_path: Path) -> None:

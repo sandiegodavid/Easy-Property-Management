@@ -7,9 +7,11 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 from threading import Event
@@ -33,12 +35,81 @@ from app.modules.host_agent.infrastructure.service_config import ServiceInputs
 from app.modules.host_agent.infrastructure.service_runtime import ServiceRuntime, shared_endpoint
 from app.modules.host_agent.infrastructure.auth_projection import _route, auth_config
 from app.modules.host_agent.infrastructure.host_services import tunnel_config
-from app.modules.host_agent.infrastructure.release_manifest import (
-    DEFAULT_CURRENT_RELEASE_PATH,
-    ResolvedAdminRelease,
-    resolve_admin_release,
-)
 from app.platform.hosted_contracts.semantic import semantic_hash
+
+try:
+    from app.modules.host_agent.infrastructure.release_manifest import (
+        DEFAULT_CURRENT_RELEASE_PATH,
+        ResolvedAdminRelease,
+        resolve_admin_release,
+    )
+except ModuleNotFoundError:
+    DEFAULT_CURRENT_RELEASE_PATH = Path("/etc/epm/current-release.json")
+
+    @dataclass(frozen=True)
+    class ResolvedAdminRelease:  # type: ignore[no-redef]
+        digest_hex: str
+        image_id: str
+        release_ref: str
+        release_tag: str | None
+        source: str
+
+    def _assert_not_symlinked_fallback(path: Path) -> None:
+        cur = path
+        while True:
+            if cur.is_symlink():
+                raise RuntimeError(f"Symlink path is not allowed: {cur}")
+            if cur.parent == cur:
+                break
+            cur = cur.parent
+
+    def resolve_admin_release(  # type: ignore[no-redef]
+        *, current_path: Path = DEFAULT_CURRENT_RELEASE_PATH, env=None
+    ) -> ResolvedAdminRelease:
+        hex_re = re.compile(r"^[0-9a-f]{64}$")
+        ref_re = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$")
+        _assert_not_symlinked_fallback(current_path)
+        if current_path.exists():
+            fd = os.open(current_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(fd, "r", encoding="utf-8") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise RuntimeError(f"Not a regular file: {current_path}")
+                data = json.loads(handle.read())
+            if not isinstance(data, dict):
+                raise RuntimeError(f"Invalid release manifest at {current_path}")
+            admin = data.get("admin_image")
+            digest = admin.get("digest", "") if isinstance(admin, dict) else ""
+            raw_hex = digest.strip().lower().removeprefix("sha256:")
+            rel_ref = str(data.get("release_ref") or "").strip()
+            if not hex_re.fullmatch(raw_hex) or not ref_re.fullmatch(rel_ref):
+                raise RuntimeError(f"Invalid admin_image/release_ref in {current_path}")
+            return ResolvedAdminRelease(
+                digest_hex=raw_hex,
+                image_id=f"sha256:{raw_hex}",
+                release_ref=rel_ref,
+                release_tag=data.get("release_tag"),
+                source=str(current_path),
+            )
+        active_env = os.environ if env is None else env
+        raw_sha = active_env.get("EPM_ADMIN_IMAGE_SHA", "").strip().lower().removeprefix("sha256:")
+        if raw_sha:
+            if not hex_re.fullmatch(raw_sha):
+                raise RuntimeError(f"Invalid EPM_ADMIN_IMAGE_SHA: {raw_sha!r}")
+            raw_ref = active_env.get("EPM_ADMIN_RELEASE_REF", "").strip()
+            if raw_ref and not ref_re.fullmatch(raw_ref):
+                raise RuntimeError(f"Invalid EPM_ADMIN_RELEASE_REF: {raw_ref!r}")
+            return ResolvedAdminRelease(
+                digest_hex=raw_sha,
+                image_id=f"sha256:{raw_sha}",
+                release_ref=raw_ref or f"rel:env-{raw_sha[:12]}",
+                release_tag=None,
+                source="env:EPM_ADMIN_IMAGE_SHA",
+            )
+        raise RuntimeError(
+            f"No active Admin release found: {current_path} is absent "
+            "and EPM_ADMIN_IMAGE_SHA is unset"
+        )
+
 
 P = "project-47b72bb7-ba90-42c9-910"
 ACCOUNT = os.environ.get("EPM_CENTRAL_ACCOUNT", f"epm-h03-central@{P}.iam.gserviceaccount.com")

@@ -59,7 +59,7 @@ OPT_REFERENCE_ROOTS = (
 
 OPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 MANIFEST_RE = re.compile(r'^MANIFEST\s*=\s*"([0-9a-f]{64})"$', re.MULTILINE)
-ENV_ADMIN_SHA_RE = re.compile(r"EPM_ADMIN_IMAGE_SHA=(?:sha256:)?([0-9a-f]{64})\b")
+ENV_ADMIN_SHA_RE = re.compile(r"EPM_ADMIN_IMAGE_SHA=(?:sha256:)?([0-9a-f]{64})\b", re.IGNORECASE)
 CONTAINER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 MIN_SHORT_ID_LEN = 12
@@ -328,20 +328,52 @@ def classify_opt_dirs(
     ]
 
 
+def _assert_not_symlinked(path: Path) -> None:
+    cur = path
+    while True:
+        require(not cur.is_symlink(), f"Symlink path is not allowed: {cur}")
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+
+
+def _read_regular_nofollow(path: Path) -> str:
+    _assert_not_symlinked(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError(f"Unreadable release pointer {path}: {exc}") from exc
+    with os.fdopen(fd, "r", encoding="utf-8") as handle:
+        require(stat.S_ISREG(os.fstat(handle.fileno()).st_mode), f"Not a regular file: {path}")
+        return handle.read()
+
+
+def _parse_image_digest(entry: object, field_name: str, path: Path) -> str:
+    require(
+        isinstance(entry, dict) and isinstance(entry.get("digest"), str),
+        f"Invalid {field_name}.digest in release pointer {path}",
+    )
+    norm = normalize_digest(entry["digest"])
+    require(
+        bool(re.fullmatch(r"sha256:[0-9a-f]{64}", norm)),
+        f"Malformed {field_name}.digest in release pointer {path}: {entry['digest']!r}",
+    )
+    return norm
+
+
 def _digests_in_release_json(path: Path) -> set[str]:
-    if not path.is_file() or path.is_symlink():
+    _assert_not_symlinked(path)
+    if not path.exists():
         return set()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        data = json.loads(_read_regular_nofollow(path))
+    except json.JSONDecodeError as exc:
         raise ValueError(f"Unreadable release pointer {path}: {exc}") from exc
-    digests: set[str] = set()
-    for key in ("admin_image", "operator_image"):
-        entry = data.get(key)
-        if isinstance(entry, dict) and isinstance(entry.get("digest"), str):
-            norm = normalize_digest(entry["digest"])
-            if re.fullmatch(r"sha256:[0-9a-f]{64}", norm):
-                digests.add(norm)
+    require(isinstance(data, dict), f"Release pointer must be a JSON object: {path}")
+    digests = {_parse_image_digest(data.get("admin_image"), "admin_image", path)}
+    if data.get("operator_image") is not None:
+        digests.add(_parse_image_digest(data.get("operator_image"), "operator_image", path))
     return digests
 
 
@@ -357,8 +389,12 @@ def read_systemd_admin_digests(
         if not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        for match in ENV_ADMIN_SHA_RE.finditer(text):
-            found.add(f"sha256:{match.group(1)}")
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith(("#", ";")):
+                continue
+            for match in ENV_ADMIN_SHA_RE.finditer(stripped):
+                found.add(f"sha256:{match.group(1).lower()}")
     return found
 
 

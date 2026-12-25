@@ -9,9 +9,10 @@ from datetime import UTC, datetime
 import json
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -24,15 +25,16 @@ LOGGER = logging.getLogger(__name__)
 DEFAULT_CURRENT_RELEASE_PATH = Path("/etc/epm/current-release.json")
 DEFAULT_PREVIOUS_RELEASE_PATH = Path("/etc/epm/previous-release.json")
 DEFAULT_IDENTITY_UNIT_PATH = Path("/etc/systemd/system/epm-h03-identity.service")
+DEFAULT_IDENTITY_DROPIN_DIR = Path("/etc/systemd/system/epm-h03-identity.service.d")
 DEFAULT_LEGACY_RUN_IDENTITY_PATH = Path("/opt/epm/h0312/run_identity.py")
 
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 TAG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
-REF_RE = re.compile(r"^[A-Za-z0-9:._-]{1,160}$")
+REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$")
 GCP_IDENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
-ENV_ADMIN_SHA_RE = re.compile(r"EPM_ADMIN_IMAGE_SHA=(?:sha256:)?([0-9a-f]{64})\b")
+ENV_ADMIN_SHA_RE = re.compile(r"EPM_ADMIN_IMAGE_SHA=(?:sha256:)?([0-9a-f]{64})\b", re.IGNORECASE)
 LEGACY_MANIFEST_RE = re.compile(r'^MANIFEST\s*=\s*"([0-9a-f]{64})"$', re.MULTILINE)
 RELEASE_FILE_MODE = 0o644
 
@@ -97,6 +99,23 @@ class HostPathsSpec(_StrictModel):
         DEFAULT_PREVIOUS_RELEASE_PATH
     )
 
+    @field_validator(
+        "data_mount",
+        "auth_dir",
+        "admin_db",
+        "admin_recovery_db",
+        "host_inventory_db",
+        "onboarding_config",
+        "local_claim_inbox",
+        "current_release_path",
+        "previous_release_path",
+    )
+    @classmethod
+    def _reject_parent_traversal(cls, value: str) -> str:
+        if ".." in PurePosixPath(value).parts:
+            raise ValueError(f"Parent traversal ('..') is forbidden in host path: {value!r}")
+        return value
+
 
 class HostStorageSpec(_StrictModel):
     r2_recovery_bucket: Annotated[str, Field(pattern=GCP_IDENT_RE.pattern)]
@@ -160,6 +179,12 @@ class ReleaseManifest(_StrictModel):
         datetime.fromisoformat(value.replace("Z", "+00:00"))
         return value
 
+    def pin_identity(self) -> dict[str, object]:
+        """Return release content excluding created_at for idempotent comparisons."""
+        data = self.model_dump(mode="json")
+        data.pop("created_at", None)
+        return data
+
 
 @dataclass(frozen=True)
 class ResolvedAdminRelease:
@@ -171,15 +196,38 @@ class ResolvedAdminRelease:
 
 
 def _assert_not_symlinked(path: Path) -> None:
-    if path.is_symlink():
-        raise ReleaseManifestError(f"Symlink path is not allowed: {path}")
-    parent = path.parent
-    if parent.exists() and parent.is_symlink():
-        raise ReleaseManifestError(f"Symlinked parent directory is not allowed: {parent}")
+    """Reject symlinks on the target path or any ancestor component (including dangling)."""
+    current = path
+    while True:
+        if current.is_symlink():
+            raise ReleaseManifestError(f"Symlink path is not allowed: {current}")
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+
+
+def _read_text_nofollow(path: Path) -> str:
+    """Read a regular file safely without following symlinks."""
+    _assert_not_symlinked(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError as exc:
+        raise ReleaseManifestError(f"File not found: {path}") from exc
+    except OSError as exc:
+        raise ReleaseManifestError(f"Cannot safely open {path}: {exc}") from exc
+    with os.fdopen(fd, "r", encoding="utf-8") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ReleaseManifestError(f"Not a regular file: {path}")
+        return handle.read()
 
 
 def _fsync_directory(directory: Path) -> None:
-    dir_fd = os.open(directory, os.O_RDONLY)
+    _assert_not_symlinked(directory)
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_fd = os.open(directory, flags)
     try:
         os.fsync(dir_fd)
     finally:
@@ -197,10 +245,10 @@ def _atomic_write_json(
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as handle:
+            os.fchmod(handle.fileno(), mode)
             handle.write(encoded)
             handle.flush()
             os.fsync(handle.fileno())
-        tmp_path.chmod(mode)
         os.replace(tmp_path, path)
         _fsync_directory(path.parent)
     except BaseException:
@@ -217,9 +265,7 @@ def load_target_host(target: str, hosts_dir: Path | None = None) -> TargetHostSp
         raise ReleaseManifestError(f"Invalid target name: {target!r}")
     root = hosts_dir or default_hosts_dir()
     path = root / f"{target}.json"
-    if not path.is_file() or path.is_symlink():
-        raise ReleaseManifestError(f"Host inventory not found: {path}")
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw = json.loads(_read_text_nofollow(path))
     _reject_secret_keys(raw)
     spec = TargetHostSpec.model_validate(raw)
     if spec.target != target:
@@ -230,11 +276,9 @@ def load_target_host(target: str, hosts_dir: Path | None = None) -> TargetHostSp
 
 
 def load_release_manifest(path: Path = DEFAULT_CURRENT_RELEASE_PATH) -> ReleaseManifest:
-    _assert_not_symlinked(path)
-    if not path.is_file():
-        raise ReleaseManifestError(f"Release manifest not found: {path}")
+    text = _read_text_nofollow(path)
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(text)
         _reject_secret_keys(raw)
         return ReleaseManifest.model_validate(raw)
     except Exception as exc:
@@ -249,14 +293,14 @@ def write_release_manifest(
 ) -> bool:
     """Atomically write current-release.json, preserving the prior release in previous-release.json.
 
-    Returns True if the pointer changed, False if the identical manifest was already active.
+    Compares release pin content excluding created_at so retries are idempotent and never clobber
+    previous-release.json. Returns True if the pointer changed, False on no-op.
     """
     _assert_not_symlinked(current_path)
     _assert_not_symlinked(previous_path)
-    prior: ReleaseManifest | None = None
     if current_path.exists():
         prior = load_release_manifest(current_path)
-        if prior == manifest:
+        if prior.pin_identity() == manifest.pin_identity():
             return False
         _atomic_write_json(previous_path, prior.model_dump(mode="json"))
     _atomic_write_json(current_path, manifest.model_dump(mode="json"))
@@ -269,7 +313,8 @@ def resolve_admin_release(
     env: Mapping[str, str] | None = None,
 ) -> ResolvedAdminRelease:
     """Resolve active Admin image digest and release_ref fail-closed."""
-    if current_path.is_symlink() or current_path.exists():
+    _assert_not_symlinked(current_path)
+    if current_path.exists():
         manifest = load_release_manifest(current_path)
         digest_hex = manifest.admin_image.digest.removeprefix("sha256:")
         return ResolvedAdminRelease(
@@ -284,9 +329,13 @@ def resolve_admin_release(
     if raw_sha:
         normalized = normalize_sha256_digest(raw_sha)
         digest_hex = normalized.removeprefix("sha256:")
-        release_ref = (
-            active_env.get("EPM_ADMIN_RELEASE_REF", "").strip() or f"rel:env-{digest_hex[:12]}"
-        )
+        raw_ref = active_env.get("EPM_ADMIN_RELEASE_REF", "").strip()
+        if raw_ref:
+            if not REF_RE.fullmatch(raw_ref):
+                raise ReleaseManifestError(f"Invalid EPM_ADMIN_RELEASE_REF: {raw_ref!r}")
+            release_ref = raw_ref
+        else:
+            release_ref = f"rel:env-{digest_hex[:12]}"
         LOGGER.warning(
             "legacy_env_release_pin_used: %s missing; using EPM_ADMIN_IMAGE_SHA",
             current_path,
@@ -304,7 +353,8 @@ def resolve_admin_release(
 
 
 def _digests_from_release_file(path: Path) -> set[str]:
-    if not path.is_file() or path.is_symlink():
+    _assert_not_symlinked(path)
+    if not path.exists():
         return set()
     manifest = load_release_manifest(path)
     digests = {manifest.admin_image.digest}
@@ -319,8 +369,12 @@ def _digests_from_systemd_units(unit_paths: Iterable[Path]) -> set[str]:
         if not unit_path.is_file():
             continue
         text = unit_path.read_text(encoding="utf-8", errors="replace")
-        for match in ENV_ADMIN_SHA_RE.finditer(text):
-            found.add(f"sha256:{match.group(1)}")
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith(("#", ";")):
+                continue
+            for match in ENV_ADMIN_SHA_RE.finditer(stripped):
+                found.add(f"sha256:{match.group(1).lower()}")
     return found
 
 
@@ -329,18 +383,22 @@ def collect_protected_release_digests(
     current_path: Path = DEFAULT_CURRENT_RELEASE_PATH,
     previous_path: Path = DEFAULT_PREVIOUS_RELEASE_PATH,
     identity_unit_paths: Iterable[Path] = (DEFAULT_IDENTITY_UNIT_PATH,),
+    identity_dropin_dir: Path | None = DEFAULT_IDENTITY_DROPIN_DIR,
     legacy_run_identity_path: Path = DEFAULT_LEGACY_RUN_IDENTITY_PATH,
 ) -> set[str]:
     """Return the union of all active/rollback Admin and Operator image digests."""
     protected: set[str] = set()
     protected.update(_digests_from_release_file(current_path))
     protected.update(_digests_from_release_file(previous_path))
-    protected.update(_digests_from_systemd_units(identity_unit_paths))
+    all_units = list(identity_unit_paths)
+    if identity_dropin_dir is not None and identity_dropin_dir.is_dir():
+        all_units.extend(sorted(identity_dropin_dir.glob("*.conf")))
+    protected.update(_digests_from_systemd_units(all_units))
     if legacy_run_identity_path.is_file():
         text = legacy_run_identity_path.read_text(encoding="utf-8", errors="replace")
         match = LEGACY_MANIFEST_RE.search(text)
         if match:
-            protected.add(f"sha256:{match.group(1)}")
+            protected.add(f"sha256:{match.group(1).lower()}")
     return protected
 
 
@@ -425,7 +483,11 @@ def _cmd_write_pointer(args: argparse.Namespace) -> int:
     )
     print(
         json.dumps(
-            {"changed": changed, "release_tag": manifest.release_tag, "admin_digest": admin_digest}
+            {
+                "changed": changed,
+                "release_tag": manifest.release_tag,
+                "admin_digest": admin_digest,
+            }
         )
     )
     return 0
@@ -464,7 +526,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    show = sub.add_parser("show-target", help="Validate and emit host target config")
+    show = sub.add_parser(
+        "show-target",
+        aliases=["print-target-env"],
+        help="Validate and emit host target config",
+    )
     show.add_argument("--target", required=True)
     show.add_argument("--hosts-dir", default=None)
     show.add_argument("--format", choices=("shell", "json"), default="shell")

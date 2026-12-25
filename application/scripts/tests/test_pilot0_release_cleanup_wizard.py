@@ -335,3 +335,72 @@ def test_read_release_pointer_digests_protects_current_previous_systemd_and_h07_
     for protected_name in ("h07-onboarding", "host-agent-onboarding", "releases", "venvs"):
         assert by_name[protected_name].protected
     assert not by_name["old-staging"].protected
+
+
+def test_read_release_pointer_digests_fails_closed_on_symlinks_and_malformed_json(
+    tmp_path: Path,
+) -> None:
+    # Symlinked pointer file
+    real = tmp_path / "real.json"
+    real.write_text('{"admin_image":{"digest":"sha256:' + "1" * 64 + '"}}', encoding="utf-8")
+    link = tmp_path / "current-release.json"
+    link.symlink_to(real)
+    with pytest.raises(ValueError, match="Symlink"):
+        cleanup.read_release_pointer_digests(
+            current_path=link,
+            previous_path=tmp_path / "missing-prev.json",
+            unit_file=tmp_path / "missing.service",
+            dropin_dir=tmp_path / "missing.d",
+            legacy_run_identity=tmp_path / "missing.py",
+        )
+
+    # Non-dict JSON
+    arr = tmp_path / "array.json"
+    arr.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="JSON object"):
+        cleanup.read_release_pointer_digests(
+            current_path=arr,
+            previous_path=tmp_path / "missing-prev.json",
+            unit_file=tmp_path / "missing.service",
+            dropin_dir=tmp_path / "missing.d",
+            legacy_run_identity=tmp_path / "missing.py",
+        )
+
+    # Missing admin_image
+    no_admin = tmp_path / "no-admin.json"
+    no_admin.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="admin_image"):
+        cleanup.read_release_pointer_digests(
+            current_path=no_admin,
+            previous_path=tmp_path / "missing-prev.json",
+            unit_file=tmp_path / "missing.service",
+            dropin_dir=tmp_path / "missing.d",
+            legacy_run_identity=tmp_path / "missing.py",
+        )
+
+    # Malformed operator_image digest
+    bad_op = tmp_path / "bad-op.json"
+    bad_op.write_text(
+        '{"admin_image":{"digest":"sha256:'
+        + "1" * 64
+        + '"},"operator_image":{"digest":"sha256:short"}}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="operator_image"):
+        cleanup.read_release_pointer_digests(
+            current_path=bad_op,
+            previous_path=tmp_path / "missing-prev.json",
+            unit_file=tmp_path / "missing.service",
+            dropin_dir=tmp_path / "missing.d",
+            legacy_run_identity=tmp_path / "missing.py",
+        )
+
+    # Case-insensitive systemd env + comment skipping
+    unit = tmp_path / "epm-h03-identity.service"
+    unit.write_text(
+        f'# Environment="EPM_ADMIN_IMAGE_SHA={"9" * 64}"\n'
+        f'Environment="EPM_ADMIN_IMAGE_SHA={"A" * 64}"\n',
+        encoding="utf-8",
+    )
+    found = cleanup.read_systemd_admin_digests(unit, tmp_path / "missing.d")
+    assert found == {f"sha256:{'a' * 64}"}

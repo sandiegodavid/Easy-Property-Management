@@ -34,11 +34,31 @@ done
 # --- Target constants (loaded from application/deploy/hosts/<target>.json) --
 REPO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOST_SPEC="$REPO/application/deploy/hosts/${TARGET}.json"
-[[ -f "$HOST_SPEC" ]] || { echo "ERROR: Missing host spec: $HOST_SPEC" >&2; exit 2; }
-eval "$(python3 - "$HOST_SPEC" <<'PYEOF'
+[[ -f "$HOST_SPEC" && ! -L "$HOST_SPEC" ]] || {
+  echo "ERROR: Missing or symlinked host spec: $HOST_SPEC" >&2; exit 2; }
+if [[ -x "$REPO/application/.venv/bin/python" ]]; then
+  eval "$(PYTHONPATH="$REPO/application/apps/server" \
+    "$REPO/application/.venv/bin/python" -B \
+    -m app.modules.host_agent.infrastructure.release_manifest \
+    show-target --target "$TARGET" --hosts-dir "$REPO/application/deploy/hosts")"
+  PROJECT="$EPM_HOST_PROJECT"
+  ZONE="$EPM_HOST_ZONE"
+  VM="$EPM_HOST_VM"
+  INSTANCE_ID="$EPM_HOST_INSTANCE_ID"
+  DISK_UUID="$EPM_HOST_DISK_UUID"
+  DOMAIN="$EPM_HOST_DOMAIN"
+  IMAGE_PREFIX="$EPM_HOST_IMAGE_PREFIX"
+  R2_BUCKET="$EPM_HOST_R2_RECOVERY_BUCKET"
+  SPEC_R2_ENDPOINT="$EPM_HOST_R2_ENDPOINT"
+  ONBOARDING_CONFIG="$EPM_HOST_ONBOARDING_CONFIG"
+  ADMIN_DB="$EPM_HOST_ADMIN_DB"
+else
+  eval "$(python3 - "$HOST_SPEC" "$TARGET" <<'PYEOF'
 import json, shlex, sys
 from pathlib import Path
 spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+if spec.get("target") != sys.argv[2]:
+    raise SystemExit(f"Target mismatch in {sys.argv[1]}")
 pairs = {
     "PROJECT": spec["gcp"]["project"],
     "ZONE": spec["gcp"]["zone"],
@@ -55,7 +75,8 @@ pairs = {
 for k, v in pairs.items():
     print(f"{k}={shlex.quote(str(v))}")
 PYEOF
-)"
+  )"
+fi
 if [[ "$TARGET" == "candidate" ]]; then
   DEFAULT_TAG="h07-$(date -u +%Y%m%d)-r1"
 else
@@ -207,6 +228,8 @@ wipe_host() {
     systemctl restart epm-ingress-projection.service
     systemctl stop epm-tunnel.service || true
     systemctl stop epm-h03-identity.service || true
+    systemctl stop epm-h07-capacity.service epm-h07-controller.service epm-h07-worker.service epm-h07-test-sender.service || true
+    systemctl stop epm-backup-proxy.service || true
     for unit in \$(systemctl list-units --plain --no-legend \"epm-pilot0-operator@*.service\" \"epm-operator@*.service\" 2>/dev/null | awk \"{print \\\$1}\"); do
       systemctl stop \"\$unit\" || true
     done
@@ -267,10 +290,46 @@ PYEOF
       /srv/epm/data/host/backup-proxy/inventory.sqlite \
       /srv/epm/data/host/h07-onboarding/inventory.sqlite; do
       if [ -f \"\$inv_db\" ]; then
-        cp -a \"\$inv_db\" \"\$inv_db.pre-redeploy-\$STAMP\"
-        python3 -c \"import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute(\\\"DELETE FROM operator_principals\\\"); db.commit(); print(\\\"inventory principals cleared:\\\", sys.argv[1])\" \"\$inv_db\" || true
+        mv \"\$inv_db\" \"\$inv_db.pre-redeploy-\$STAMP\"
+        for suffix in -wal -shm; do
+          if [ -f \"\$inv_db\$suffix\" ]; then
+            mv \"\$inv_db\$suffix\" \"\$inv_db.pre-redeploy-\$STAMP\$suffix\"
+          fi
+        done
+        /opt/epm/host-agent-onboarding/bin/python -B - \"\$inv_db\" \"\$inv_db.pre-redeploy-\$STAMP\" <<PYINV
+import os, sqlite3, stat, sys
+from pathlib import Path
+from app.platform.config import application_root
+from app.platform.hosted_schema import initialize_store
+from app.platform.schema_resources import HostedStore
+dst_path = Path(sys.argv[1])
+old_path = Path(sys.argv[2])
+old_stat = old_path.stat()
+tmp_path = dst_path.with_name(f\".{dst_path.name}.seed.{os.getpid()}\")
+tmp_path.unlink(missing_ok=True)
+initialize_store(HostedStore.HOST_INVENTORY, tmp_path, application_directory=application_root())
+old = sqlite3.connect(f\"file:{old_path}?mode=ro\", uri=True)
+new = sqlite3.connect(str(tmp_path))
+try:
+    if old.execute(\"SELECT 1 FROM sqlite_master WHERE type=char(116,97,98,108,101) AND name=char(104,111,115,116,95,105,100,101,110,116,105,116,121)\").fetchone():
+        rows = old.execute(\"SELECT * FROM host_identity\").fetchall()
+        if rows:
+            ph = \",\".join(\"?\" * len(rows[0]))
+            new.executemany(f\"INSERT INTO host_identity VALUES ({ph})\", rows)
+            new.commit()
+    assert new.execute(\"SELECT count(*) FROM operator_principals\").fetchone()[0] == 0
+finally:
+    new.close()
+    old.close()
+os.chown(tmp_path, old_stat.st_uid, old_stat.st_gid)
+os.chmod(tmp_path, stat.S_IMODE(old_stat.st_mode))
+os.replace(tmp_path, dst_path)
+print(\"HOST_INVENTORY reinitialized cleanly:\", dst_path)
+PYINV
       fi
     done
+    systemctl start epm-backup-proxy.service
+    systemctl is-active epm-backup-proxy.service
     getent group epm-export-spool >/dev/null || groupadd --system epm-export-spool
     install -d -o root -g epm-export-spool -m 1770 /srv/epm/export-spool
     echo \"Stale operator state cleared.\"'"
@@ -381,7 +440,7 @@ r.execute("UPDATE control_backup_state SET last_point_id=NULL,protected_admin_sn
 r.commit()
 print('control recovery state reset')
 PYEOF2
-    sudo systemctl start epm-h07-capacity.service epm-h07-controller.service epm-h07-worker.service"
+    sudo systemctl start epm-h07-capacity.service epm-h07-controller.service epm-h07-worker.service epm-h07-test-sender.service"
 }
 
 
@@ -398,16 +457,54 @@ redeploy_admin() {
     printf '%s\n' \"\$NEW_ID\" | grep -Eq '^[0-9a-f]{64}\$'
     printf '%s\n' \"\$OP_ID\" | grep -Eq '^[0-9a-f]{64}\$'
     sudo NEW_ID=\"\$NEW_ID\" OP_ID=\"\$OP_ID\" RELEASE_TAG='$RELEASE_TAG' IMAGE_PREFIX='$IMAGE_PREFIX' python3 - <<'PYEOF'
-import datetime, json, os
+import datetime, json, os, stat, tempfile
 from pathlib import Path
+def assert_not_symlinked(p: Path) -> None:
+    cur = p
+    while True:
+        if cur.is_symlink():
+            raise SystemExit(f'Symlink path is not allowed: {cur}')
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+def read_nofollow(p: Path) -> dict:
+    assert_not_symlinked(p)
+    fd = os.open(p, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    with os.fdopen(fd, 'r', encoding='utf-8') as h:
+        if not stat.S_ISREG(os.fstat(h.fileno()).st_mode):
+            raise SystemExit(f'Not a regular file: {p}')
+        data = json.loads(h.read())
+    if not isinstance(data, dict):
+        raise SystemExit(f'Invalid release manifest JSON object: {p}')
+    return data
+def atomic_write(p: Path, payload: dict) -> None:
+    assert_not_symlinked(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    assert_not_symlinked(p)
+    encoded = (json.dumps(payload, indent=2, sort_keys=True) + '\n').encode('utf-8')
+    fd, tmp_name = tempfile.mkstemp(prefix=f'.{p.name}.tmp.', dir=p.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, 'wb') as h:
+            os.fchmod(h.fileno(), 0o644)
+            h.write(encoded)
+            h.flush()
+            os.fsync(h.fileno())
+        os.replace(tmp_path, p)
+        dfd = os.open(p.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0))
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+def pin_identity(d: dict) -> dict:
+    return {k: v for k, v in d.items() if k != 'created_at'}
 current = Path('/etc/epm/current-release.json')
 previous = Path('/etc/epm/previous-release.json')
-current.parent.mkdir(parents=True, exist_ok=True)
-if current.is_file() and not current.is_symlink():
-    prev_tmp = previous.with_name(f'.previous-release.json.tmp.{os.getpid()}')
-    prev_tmp.write_text(current.read_text(encoding='utf-8'), encoding='utf-8')
-    os.chmod(prev_tmp, 0o644)
-    os.replace(prev_tmp, previous)
+assert_not_symlinked(current)
+assert_not_symlinked(previous)
 tag = os.environ['RELEASE_TAG']
 prefix = os.environ['IMAGE_PREFIX']
 payload = {
@@ -419,11 +516,17 @@ payload = {
     'admin_image': {'ref': f'{prefix}-admin:{tag}', 'digest': 'sha256:' + os.environ['NEW_ID']},
     'operator_image': {'ref': f'{prefix}-operator:{tag}', 'digest': 'sha256:' + os.environ['OP_ID']},
 }
-tmp = current.with_name(f'.current-release.json.tmp.{os.getpid()}')
-tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-os.chmod(tmp, 0o644)
-os.replace(tmp, current)
-print('Wrote /etc/epm/current-release.json ->', tag)
+if current.exists():
+    prior = read_nofollow(current)
+    if pin_identity(prior) == pin_identity(payload):
+        print('Unchanged /etc/epm/current-release.json ->', tag)
+    else:
+        atomic_write(previous, prior)
+        atomic_write(current, payload)
+        print('Rotated previous-release.json & wrote /etc/epm/current-release.json ->', tag)
+else:
+    atomic_write(current, payload)
+    print('Wrote /etc/epm/current-release.json ->', tag)
 PYEOF
     UNIT=\$(sudo systemctl show -p FragmentPath --value epm-h03-identity.service)
     if ! sudo grep -q 'EPM_ADMIN_IMAGE_SHA=' \"\$UNIT\"; then

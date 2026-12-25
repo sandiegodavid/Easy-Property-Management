@@ -162,15 +162,43 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ONBOARDING_PY="$APP_DIR/deploy/hosted-mvp/gcp/candidate_onboarding.py"
-HOST_SPEC="$APP_DIR/deploy/hosts/${TARGET}.json"
-if [[ ! -f "$HOST_SPEC" ]]; then
-  echo "Unsupported --target '$TARGET' (missing host inventory $HOST_SPEC)." >&2
+if [[ ! "$TARGET" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+  echo "Unsupported --target '$TARGET' (invalid target identifier)." >&2
   exit 2
 fi
-eval "$(python3 - "$HOST_SPEC" <<'PY'
+HOST_SPEC="$APP_DIR/deploy/hosts/${TARGET}.json"
+if [[ ! -f "$HOST_SPEC" || -L "$HOST_SPEC" ]]; then
+  echo "Unsupported --target '$TARGET' (missing or symlinked host inventory $HOST_SPEC)." >&2
+  exit 2
+fi
+if [[ -x "$APP_DIR/.venv/bin/python" ]]; then
+  eval "$(PYTHONPATH="$APP_DIR/apps/server" \
+    "$APP_DIR/.venv/bin/python" -B \
+    -m app.modules.host_agent.infrastructure.release_manifest \
+    show-target --target "$TARGET" --hosts-dir "$APP_DIR/deploy/hosts")"
+  SPEC_LABEL="$EPM_HOST_LABEL"
+  SPEC_PROJECT="$EPM_HOST_PROJECT"
+  SPEC_ZONE="$EPM_HOST_ZONE"
+  SPEC_VM="$EPM_HOST_VM"
+  SPEC_INSTANCE_ID="$EPM_HOST_INSTANCE_ID"
+  SPEC_DISK_UUID="$EPM_HOST_DISK_UUID"
+  SPEC_DOMAIN="$EPM_HOST_DOMAIN"
+  SPEC_PROFILE_REF="$EPM_HOST_PROFILE_REF"
+  SPEC_AUDIENCE_URL="$EPM_HOST_AUDIENCE_URL"
+  SPEC_AUTH_DIR="$EPM_HOST_AUTH_DIR"
+  SPEC_ONBOARDING_CONFIG="$EPM_HOST_ONBOARDING_CONFIG"
+  SPEC_INBOX_FILE="$EPM_HOST_INBOX_FILE"
+  SPEC_HOST_INVENTORY_DB="$EPM_HOST_INVENTORY_DB"
+  SPEC_REQUIRE_ADMIN_BACKUP="$EPM_HOST_REQUIRE_ADMIN_BACKUP"
+  SPEC_OFFER_OPEN_CLAIM="$EPM_HOST_OFFER_OPEN_CLAIM"
+  SPEC_DEFAULT_SYNC_SERVICES="$EPM_HOST_DEFAULT_SYNC_SERVICES"
+else
+  eval "$(python3 - "$HOST_SPEC" "$TARGET" <<'PY'
 import json, shlex, sys
 from pathlib import Path
 spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+if spec.get("target") != sys.argv[2]:
+    raise SystemExit(f"Target mismatch in {sys.argv[1]}")
 pairs = {
     "SPEC_LABEL": spec["label"],
     "SPEC_PROJECT": spec["gcp"]["project"],
@@ -192,7 +220,8 @@ pairs = {
 for k, v in pairs.items():
     print(f"{k}={shlex.quote(str(v))}")
 PY
-)"
+  )"
+fi
 TARGET_LABEL="$SPEC_LABEL"
 if [[ "$TARGET" == "candidate" ]]; then
   TARGET_PROJECT="${TARGET_PROJECT:-${CANDIDATE_PROJECT:-$SPEC_PROJECT}}"
@@ -290,6 +319,7 @@ mkdir -p /opt/epm/h07-onboarding /opt/epm/h07-onboarding/schema-lib/demo /opt/ep
 tar -xf - -C /opt/epm/h07-onboarding
 if [ -f /opt/epm/h07-onboarding/run_identity.py ]; then
   install -o root -g root -m 0644 /opt/epm/h07-onboarding/run_identity.py /opt/epm/h0312/run_identity.py
+  rm -f /opt/epm/h07-onboarding/run_identity.py
 fi
 for f in launch_operator.py operator_backup_runner.py; do
   if [ -f \"/opt/epm/h07-onboarding/\$f\" ]; then
