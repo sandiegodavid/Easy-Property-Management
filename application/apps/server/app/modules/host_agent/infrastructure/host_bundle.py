@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.modules.host_agent.infrastructure.release_manifest import (
     HEX64_RE,
+    RESERVED_RELEASE_NAMES,
     TAG_RE,
     assert_not_symlinked,
     fsync_directory,
@@ -182,6 +183,13 @@ class BundleManifest(BaseModel):
     files: Annotated[
         tuple[BundleFileEntry, ...], Field(min_length=1, max_length=MAX_BUNDLE_MEMBERS)
     ]
+
+    @field_validator("release_tag")
+    @classmethod
+    def _reject_reserved_tag(cls, value: str) -> str:
+        if value in RESERVED_RELEASE_NAMES:
+            raise ValueError(f"Reserved release_tag is forbidden: {value!r}")
+        return value
 
     @field_validator("created_at")
     @classmethod
@@ -372,7 +380,7 @@ def _write_deterministic_tar_gz(output_archive: Path, entries: dict[str, tuple[b
 
 def build_host_bundle(spec: HostBundleBuildSpec) -> BuiltHostBundle:
     """Build a deterministic pre-merged host bundle archive containing app, all 6 stores, gcp, demo."""
-    if not TAG_RE.fullmatch(spec.release_tag):
+    if not TAG_RE.fullmatch(spec.release_tag) or spec.release_tag in RESERVED_RELEASE_NAMES:
         raise HostBundleError(f"Invalid release_tag: {spec.release_tag!r}")
     assert_not_symlinked(spec.output_archive)
     entries: dict[str, tuple[bytes, int]] = {}

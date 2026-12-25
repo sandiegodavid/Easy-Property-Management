@@ -60,6 +60,8 @@ OPT_REFERENCE_ROOTS = (
 )
 
 STAGING_DIR_RE = re.compile(r"^\.staging-[A-Za-z0-9][A-Za-z0-9._-]*$")
+RELEASE_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
+RESERVED_RELEASE_NAMES = frozenset({"current", "previous"})
 OPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 MANIFEST_RE = re.compile(r'^MANIFEST\s*=\s*"([0-9a-f]{64})"$', re.MULTILINE)
 ENV_ADMIN_SHA_RE = re.compile(r"EPM_ADMIN_IMAGE_SHA=(?:sha256:)?([0-9a-f]{64})\b", re.IGNORECASE)
@@ -245,7 +247,10 @@ def classify_images(
 
 def references_in(data: bytes, root: Path) -> set[str]:
     prefix = re.escape(str(root).encode())
-    return {name.decode() for name in re.findall(prefix + rb"/([A-Za-z0-9][A-Za-z0-9._-]*)", data)}
+    return {
+        name.decode()
+        for name in re.findall(prefix + rb"/((?:\.staging-)?[A-Za-z0-9][A-Za-z0-9._-]*)", data)
+    }
 
 
 def scan_path(path: Path) -> Iterable[tuple[Path, bytes]]:
@@ -337,26 +342,42 @@ def _read_release_link_target(link_path: Path) -> str | None:
     if not link_path.is_symlink():
         raise ValueError(f"Expected symlink at {link_path}, found non-symlink")
     raw = os.readlink(link_path)
-    if not raw or "/" in raw or "\\" in raw or raw in {".", ".."}:
+    if (
+        not raw
+        or "/" in raw
+        or "\\" in raw
+        or raw in {".", ".."}
+        or raw in RESERVED_RELEASE_NAMES
+        or RELEASE_TAG_RE.fullmatch(raw) is None
+    ):
         raise ValueError(f"Unsafe release symlink target at {link_path}: {raw!r}")
     return raw
 
 
 def _read_release_pointer_metadata(path: Path) -> tuple[str | None, str | None]:
-    if not path.exists() and not path.is_symlink():
+    _assert_not_symlinked(path)
+    if not path.exists():
         return None, None
     payload = json.loads(_read_regular_nofollow(path))
     require(isinstance(payload, dict), f"Malformed release pointer JSON: {path}")
     tag = payload.get("release_tag")
-    release_tag = (
-        tag.strip() if isinstance(tag, str) and OPT_NAME_RE.fullmatch(tag.strip()) else None
+    require(
+        isinstance(tag, str)
+        and tag.strip() not in RESERVED_RELEASE_NAMES
+        and RELEASE_TAG_RE.fullmatch(tag.strip()) is not None,
+        f"Invalid release_tag in release pointer {path}: {tag!r}",
     )
+    release_tag = tag.strip()
     lock_short: str | None = None
     bundle = payload.get("host_bundle")
-    if isinstance(bundle, dict):
+    if bundle is not None:
+        require(isinstance(bundle, dict), f"Invalid host_bundle in release pointer {path}")
         lock_sha = str(bundle.get("python_lock_sha256", "")).strip().lower()
-        if re.fullmatch(r"[0-9a-f]{64}", lock_sha):
-            lock_short = lock_sha[:12]
+        require(
+            bool(re.fullmatch(r"[0-9a-f]{64}", lock_sha)),
+            f"Invalid host_bundle.python_lock_sha256 in release pointer {path}",
+        )
+        lock_short = lock_sha[:12]
     return release_tag, lock_short
 
 
@@ -381,6 +402,15 @@ class ReleaseScanOptions:
     pointer_files: tuple[Path, ...] = ()
 
 
+@dataclass(frozen=True)
+class HostState:
+    containers: list[ContainerRecord]
+    images: list[ClassifiedImage]
+    opt_dirs: list[ClassifiedOptDir]
+    staged_releases: list[ClassifiedOptDir]
+    venvs: list[ClassifiedOptDir]
+
+
 def _protect_release_links_and_pointers(
     releases_root: Path, pointer_files: Iterable[Path], protect
 ) -> None:
@@ -403,8 +433,9 @@ def classify_staged_releases(
 ) -> list[ClassifiedOptDir]:
     """Classify /opt/epm/releases/<tag> protecting current, previous, pointers, refs, and procs."""
     _assert_not_symlinked(releases_root)
-    if not releases_root.is_dir():
+    if not releases_root.exists():
         return []
+    require(releases_root.is_dir(), f"Releases root is not a directory: {releases_root}")
     opts = options or ReleaseScanOptions()
     reasons_map: dict[str, set[str]] = {}
 
@@ -417,7 +448,7 @@ def classify_staged_releases(
     size_lookup = opts.sizes or {}
     results: list[ClassifiedOptDir] = []
     for entry in sorted(releases_root.iterdir(), key=lambda p: p.name):
-        if entry.name in {"current", "previous"}:
+        if entry.name in RESERVED_RELEASE_NAMES:
             continue
         if entry.is_symlink() or not entry.is_dir():
             protect(entry.name, "not a regular directory")
@@ -436,17 +467,29 @@ def classify_staged_releases(
 def _protect_release_link_venvs(
     releases_root: Path, pointer_files: Iterable[Path], protect
 ) -> None:
-    if releases_root.is_dir() and not releases_root.is_symlink():
+    _assert_not_symlinked(releases_root)
+    if releases_root.exists():
+        require(releases_root.is_dir(), f"Releases root is not a directory: {releases_root}")
         for link_name in ("current", "previous"):
             target = _read_release_link_target(releases_root / link_name)
             if target is None:
                 continue
             manifest_path = releases_root / target / "bundle-manifest.json"
-            if manifest_path.is_file() or manifest_path.is_symlink():
-                raw = json.loads(_read_regular_nofollow(manifest_path))
-                lock_sha = str(raw.get("python_lock_sha256", "")).strip().lower()
-                if re.fullmatch(r"[0-9a-f]{64}", lock_sha):
-                    protect(lock_sha[:12], f"lock venv for releases/{link_name} ({target})")
+            require(
+                manifest_path.exists() or manifest_path.is_symlink(),
+                f"Active release releases/{link_name} ({target}) missing bundle-manifest.json",
+            )
+            raw = json.loads(_read_regular_nofollow(manifest_path))
+            require(
+                isinstance(raw, dict),
+                f"Malformed bundle-manifest.json for releases/{link_name} ({target})",
+            )
+            lock_sha = str(raw.get("python_lock_sha256", "")).strip().lower()
+            require(
+                bool(re.fullmatch(r"[0-9a-f]{64}", lock_sha)),
+                f"Invalid python_lock_sha256 in {manifest_path}",
+            )
+            protect(lock_sha[:12], f"lock venv for releases/{link_name} ({target})")
     for pointer in pointer_files:
         _tag, lock_short = _read_release_pointer_metadata(pointer)
         if lock_short is not None:
@@ -463,8 +506,9 @@ def classify_venvs(
 ) -> list[ClassifiedOptDir]:
     """Classify /opt/epm/venvs/<lock> protecting venvs used by current/previous releases & procs."""
     _assert_not_symlinked(venvs_root)
-    if not venvs_root.is_dir():
+    if not venvs_root.exists():
         return []
+    require(venvs_root.is_dir(), f"Venvs root is not a directory: {venvs_root}")
     opts = options or ReleaseScanOptions()
     reasons_map: dict[str, set[str]] = {}
 
@@ -702,7 +746,7 @@ def process_references() -> Iterable[tuple[Path, bytes]]:
     for process in proc_root.iterdir():
         if not process.name.isdecimal():
             continue
-        for leaf in ("cmdline", "maps", "cwd", "exe"):
+        for leaf in ("cmdline", "environ", "maps", "cwd", "exe"):
             path = process / leaf
             try:
                 data = os.readlink(path).encode() if leaf in {"cwd", "exe"} else path.read_bytes()
@@ -731,7 +775,7 @@ def query_opt_sizes(opt_root: Path = OPT_ROOT) -> dict[str, str]:
     return sizes
 
 
-def host_state(keep_refs: Iterable[str]) -> dict[str, object]:
+def host_state(keep_refs: Iterable[str]) -> HostState:
     containers = query_docker_containers()
     images = query_docker_images()
     manifest = read_admin_manifest()
@@ -760,38 +804,34 @@ def host_state(keep_refs: Iterable[str]) -> dict[str, object]:
         else []
     )
     pointer_files = (CURRENT_RELEASE_FILE, PREVIOUS_RELEASE_FILE)
-    staged_releases = (
-        classify_staged_releases(
-            RELEASES_ROOT,
-            OPT_REFERENCE_ROOTS,
-            procs,
-            options=ReleaseScanOptions(
-                sizes=query_opt_sizes(RELEASES_ROOT), pointer_files=pointer_files
-            ),
-        )
-        if RELEASES_ROOT.is_dir()
-        else []
+    release_sizes = (
+        query_opt_sizes(RELEASES_ROOT)
+        if RELEASES_ROOT.is_dir() and not RELEASES_ROOT.is_symlink()
+        else {}
     )
-    venvs = (
-        classify_venvs(
-            VENVS_ROOT,
-            RELEASES_ROOT,
-            OPT_REFERENCE_ROOTS,
-            procs,
-            options=ReleaseScanOptions(
-                sizes=query_opt_sizes(VENVS_ROOT), pointer_files=pointer_files
-            ),
-        )
-        if VENVS_ROOT.is_dir()
-        else []
+    staged_releases = classify_staged_releases(
+        RELEASES_ROOT,
+        OPT_REFERENCE_ROOTS,
+        procs,
+        options=ReleaseScanOptions(sizes=release_sizes, pointer_files=pointer_files),
     )
-    return {
-        "containers": containers,
-        "images": classified_images,
-        "opt_dirs": opt_dirs,
-        "staged_releases": staged_releases,
-        "venvs": venvs,
-    }
+    venv_sizes = (
+        query_opt_sizes(VENVS_ROOT) if VENVS_ROOT.is_dir() and not VENVS_ROOT.is_symlink() else {}
+    )
+    venvs = classify_venvs(
+        VENVS_ROOT,
+        RELEASES_ROOT,
+        OPT_REFERENCE_ROOTS,
+        procs,
+        options=ReleaseScanOptions(sizes=venv_sizes, pointer_files=pointer_files),
+    )
+    return HostState(
+        containers=containers,
+        images=classified_images,
+        opt_dirs=opt_dirs,
+        staged_releases=staged_releases,
+        venvs=venvs,
+    )
 
 
 def _print_dir_section(title: str, prefix: str, entries: list[ClassifiedOptDir]) -> None:
@@ -806,10 +846,10 @@ def _print_dir_section(title: str, prefix: str, entries: list[ClassifiedOptDir])
         print(f"  REMOVABLE {d.size:>6}  {prefix}/{d.name}")
 
 
-def print_inspect(state: dict[str, object], *, as_json: bool) -> None:
-    containers: list[ContainerRecord] = state["containers"]  # type: ignore[assignment]
-    images: list[ClassifiedImage] = state["images"]  # type: ignore[assignment]
-    opt_dirs: list[ClassifiedOptDir] = state["opt_dirs"]  # type: ignore[assignment]
+def print_inspect(state: HostState, *, as_json: bool) -> None:
+    containers = state.containers
+    images = state.images
+    opt_dirs = state.opt_dirs
 
     if as_json:
         payload = {
@@ -855,23 +895,19 @@ def print_inspect(state: dict[str, object], *, as_json: bool) -> None:
             ],
             "protected_releases": [
                 {"name": d.name, "size": d.size, "reasons": d.reasons}
-                for d in state.get("staged_releases", ())  # type: ignore[union-attr]
+                for d in state.staged_releases
                 if d.protected
             ],
             "removable_releases": [
-                {"name": d.name, "size": d.size}
-                for d in state.get("staged_releases", ())  # type: ignore[union-attr]
-                if not d.protected
+                {"name": d.name, "size": d.size} for d in state.staged_releases if not d.protected
             ],
             "protected_venvs": [
                 {"name": d.name, "size": d.size, "reasons": d.reasons}
-                for d in state.get("venvs", ())  # type: ignore[union-attr]
+                for d in state.venvs
                 if d.protected
             ],
             "removable_venvs": [
-                {"name": d.name, "size": d.size}
-                for d in state.get("venvs", ())  # type: ignore[union-attr]
-                if not d.protected
+                {"name": d.name, "size": d.size} for d in state.venvs if not d.protected
             ],
         }
         print(json.dumps(payload, indent=2))
@@ -900,16 +936,8 @@ def print_inspect(state: dict[str, object], *, as_json: bool) -> None:
         )
 
     _print_dir_section("/opt/epm DIRECTORIES", "/opt/epm", opt_dirs)
-    _print_dir_section(
-        "/opt/epm/releases",
-        "/opt/epm/releases",
-        state.get("staged_releases", []),  # type: ignore[arg-type]
-    )
-    _print_dir_section(
-        "/opt/epm/venvs",
-        "/opt/epm/venvs",
-        state.get("venvs", []),  # type: ignore[arg-type]
-    )
+    _print_dir_section("/opt/epm/releases", "/opt/epm/releases", state.staged_releases)
+    _print_dir_section("/opt/epm/venvs", "/opt/epm/venvs", state.venvs)
 
 
 def action_remove_containers(names: list[str], *, all_stopped: bool) -> None:
@@ -936,7 +964,7 @@ def action_remove_containers(names: list[str], *, all_stopped: bool) -> None:
 
 def action_remove_images(refs: list[str], keep_refs: list[str], *, all_removable: bool) -> None:
     state = host_state(keep_refs)
-    classified: list[ClassifiedImage] = state["images"]  # type: ignore[assignment]
+    classified = state.images
     if all_removable:
         targets = [ci.record.remove_target for ci in classified if not ci.protected]
     else:

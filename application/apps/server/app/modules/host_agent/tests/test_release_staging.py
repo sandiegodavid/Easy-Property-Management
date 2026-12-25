@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 from pathlib import Path
+import stat
+import subprocess
+import sys
 
 import pytest
 
 from app.modules.host_agent.application.dispatch import HostAgentDenied
+from app.modules.host_agent.infrastructure import release_staging
 from app.modules.host_agent.infrastructure.host_bundle import (
     HostBundleBuildSpec,
     HostBundleError,
@@ -119,12 +122,16 @@ def test_stage_activate_retry_rollback_and_prune_lifecycle(tmp_path: Path) -> No
     orphan = releases_root / ".staging-crashed-1234"
     orphan.mkdir()
 
-    # Running process referencing r1 protects r1 from pruning
-    proc_bytes = [f"{releases_root}/pilot0-20261224-r1/gcp/run_identity.py".encode()]
+    # Quoted & delimited running process referencing r1 & current protects r1 without polluting tags
+    proc_bytes = [
+        f'PYTHONPATH="{releases_root}/pilot0-20261224-r1";{releases_root}/current/gcp/run_identity.py'.encode()
+    ]
     dry = prune_staged_releases(
         releases_root=releases_root, running_process_data=proc_bytes, apply=False
     )
     assert "pilot0-20261224-r1" in dry.protected_tags
+    assert "current" not in dry.protected_tags
+    assert "previous" not in dry.protected_tags
     assert dry.removed_tags == ()
     assert dry.removed_staging_dirs == (".staging-crashed-1234",)
     assert orphan.exists()  # dry run must not delete
@@ -147,11 +154,27 @@ def test_stage_activate_retry_rollback_and_prune_lifecycle(tmp_path: Path) -> No
 
 
 def test_stage_and_activate_fail_closed_on_checksum_drift_tampering_and_symlinks(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     releases_root = tmp_path / "releases"
     venvs_root = tmp_path / "venvs"
     archive, sha = _build_bundle(tmp_path, "pilot0-20261225-r1")
+
+    # Reserved tag names ("current", "previous") rejected in builder and staging
+    lock = tmp_path / "reserved.lock"
+    lock.write_text("fastapi==0.115.0\n", encoding="utf-8")
+    for reserved in ("current", "previous"):
+        with pytest.raises(HostBundleError, match="Invalid release_tag"):
+            build_host_bundle(
+                HostBundleBuildSpec(
+                    application_dir=APP_ROOT,
+                    lock_file=lock,
+                    output_archive=tmp_path / f"{reserved}.tar.gz",
+                    release_tag=reserved,
+                )
+            )
+        with pytest.raises(ReleaseStagingError, match="Invalid or reserved"):
+            activate_staged_release(reserved, releases_root=releases_root)
 
     # Wrong expected SHA aborts before touching releases_root or creating any dir
     with pytest.raises(HostBundleError, match="SHA-256 mismatch"):
@@ -173,10 +196,21 @@ def test_stage_and_activate_fail_closed_on_checksum_drift_tampering_and_symlinks
             expected_release_tag="pilot0-other-tag",
         )
 
-    # Stage cleanly, then tamper with a file on disk -> verify & activate fail closed
+    # Stage cleanly, then test tampered file, tampered dir mode, and rogue empty dir
     staged = stage_host_bundle(
         archive, releases_root=releases_root, venvs_root=venvs_root, expected_sha256=sha
     )
+    rogue_dir = staged.release_dir / "rogue-empty"
+    rogue_dir.mkdir(mode=0o755)
+    with pytest.raises(ReleaseStagingError, match="directory drift"):
+        verify_staged_release_dir(staged.release_dir)
+    rogue_dir.rmdir()
+
+    (staged.release_dir / "gcp").chmod(0o775)
+    with pytest.raises(ReleaseStagingError, match="directory mode mismatch"):
+        verify_staged_release_dir(staged.release_dir)
+    (staged.release_dir / "gcp").chmod(0o755)
+
     (staged.release_dir / "gcp" / "run_identity.py").write_text("# tampered\n", encoding="utf-8")
     with pytest.raises(ReleaseStagingError, match="checksum/size mismatch"):
         verify_staged_release_dir(staged.release_dir)
@@ -190,35 +224,115 @@ def test_stage_and_activate_fail_closed_on_checksum_drift_tampering_and_symlinks
     with pytest.raises(ReleaseManifestError, match="Symlink"):
         stage_host_bundle(archive, releases_root=link_root, venvs_root=venvs_root)
 
-    # Unsafe symlink targets (path escape) in releases/current and releases/previous rejected
+    # Unsafe and self-referential symlink targets rejected
     clean_root = tmp_path / "clean-releases"
     stage_host_bundle(archive, releases_root=clean_root, venvs_root=venvs_root, expected_sha256=sha)
     (clean_root / "current").symlink_to("../etc")
     with pytest.raises(ReleaseStagingError, match="Unsafe or non-canonical"):
         rollback_staged_release(releases_root=clean_root, target_tag="pilot0-20261225-r1")
     (clean_root / "current").unlink()
+    (clean_root / "current").symlink_to("current")
+    with pytest.raises(ReleaseStagingError, match="Unsafe or non-canonical"):
+        activate_staged_release("pilot0-20261225-r1", releases_root=clean_root)
+    (clean_root / "current").unlink()
     (clean_root / "previous").symlink_to("/etc/passwd")
     with pytest.raises(ReleaseStagingError, match="Unsafe or non-canonical"):
         rollback_staged_release(releases_root=clean_root)
 
-    # Failed extraction leaves zero orphan .staging-* directories
+    # Failed extraction leaves zero orphan .staging-* directories (via monkeypatch, no type:ignore)
     fail_root = tmp_path / "fail-releases"
-    with pytest.raises(ReleaseStagingError, match="checksum/size mismatch"):
-        from app.modules.host_agent.infrastructure import release_staging
 
-        orig_verify = release_staging._verify_file_on_disk
+    def _boom(*_args, **_kwargs):
+        raise ReleaseStagingError("checksum/size mismatch simulated")
 
-        def _boom(*_args, **_kwargs):
-            raise ReleaseStagingError("checksum/size mismatch simulated")
-
-        release_staging._verify_file_on_disk = _boom  # type: ignore[assignment]
-        try:
-            stage_host_bundle(
-                archive, releases_root=fail_root, venvs_root=venvs_root, expected_sha256=sha
-            )
-        finally:
-            release_staging._verify_file_on_disk = orig_verify  # type: ignore[assignment]
+    monkeypatch.setattr(release_staging, "_verify_file_on_disk", _boom)
+    with pytest.raises(ReleaseStagingError, match="checksum/size mismatch simulated"):
+        stage_host_bundle(
+            archive, releases_root=fail_root, venvs_root=venvs_root, expected_sha256=sha
+        )
     assert list(fail_root.iterdir()) == []
+
+
+def test_stage_under_umask_077_and_live_pythonpath_application_root(tmp_path: Path) -> None:
+    releases_root = tmp_path / "opt" / "epm" / "releases"
+    venvs_root = tmp_path / "opt" / "epm" / "venvs"
+    archive, sha = _build_bundle(tmp_path, "pilot0-20261225-r1")
+
+    old_umask = os.umask(0o077)
+    try:
+        staged = stage_host_bundle(
+            archive, releases_root=releases_root, venvs_root=venvs_root, expected_sha256=sha
+        )
+    finally:
+        os.umask(old_umask)
+
+    # Newly created parent dirs and releases_root must be 0755 regardless of umask 077
+    assert stat.S_IMODE(releases_root.stat().st_mode) == 0o755
+    assert stat.S_IMODE(releases_root.parent.stat().st_mode) == 0o755
+    assert stat.S_IMODE(staged.release_dir.stat().st_mode) == 0o755
+
+    activate_staged_release("pilot0-20261225-r1", releases_root=releases_root)
+
+    # Live subprocess with PYTHONPATH=<releases>/current resolves canonical application_root()
+    # and passes schema_resources.resource_config() for all 5 hosted stores.
+    probe = (
+        "import json\n"
+        "from app.platform.config import application_root\n"
+        "from app.platform.schema_resources import HostedStore, resource_config\n"
+        "root = application_root()\n"
+        "stores = [s.value for s in HostedStore if resource_config(s, application_directory=root)]\n"
+        "print(json.dumps({'root': str(root), 'stores': stores}))\n"
+    )
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(releases_root / "current")}
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", probe],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert Path(payload["root"]) == staged.release_dir.resolve()
+    assert len(payload["stores"]) == 5
+
+
+def test_activate_restores_previous_on_swap_failure_and_rollback_rejects_noop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    releases_root = tmp_path / "releases"
+    venvs_root = tmp_path / "venvs"
+    a1, s1 = _build_bundle(tmp_path, "pilot0-20261224-r1")
+    a2, s2 = _build_bundle(tmp_path, "pilot0-20261225-r1")
+    a3, s3 = _build_bundle(tmp_path, "pilot0-20261226-r1")
+    for arch, digest in ((a1, s1), (a2, s2), (a3, s3)):
+        stage_host_bundle(
+            arch, releases_root=releases_root, venvs_root=venvs_root, expected_sha256=digest
+        )
+    activate_staged_release("pilot0-20261224-r1", releases_root=releases_root)
+    activate_staged_release("pilot0-20261225-r1", releases_root=releases_root)
+    assert os.readlink(releases_root / "current") == "pilot0-20261225-r1"
+    assert os.readlink(releases_root / "previous") == "pilot0-20261224-r1"
+
+    # Simulate failure when swapping current -> r3: previous must be restored to r1!
+    orig_replace = release_staging._atomic_replace_symlink
+
+    def _fail_on_current(root: Path, link_name: str, target_tag: str) -> Path:
+        if link_name == "current":
+            raise OSError("simulated ENOSPC on current swap")
+        return orig_replace(root, link_name, target_tag)
+
+    monkeypatch.setattr(release_staging, "_atomic_replace_symlink", _fail_on_current)
+    with pytest.raises(OSError, match="simulated ENOSPC"):
+        activate_staged_release("pilot0-20261226-r1", releases_root=releases_root)
+    assert os.readlink(releases_root / "current") == "pilot0-20261225-r1"
+    assert os.readlink(releases_root / "previous") == "pilot0-20261224-r1"
+
+    # If previous == current, rollback without --to must fail closed rather than no-op
+    monkeypatch.setattr(release_staging, "_atomic_replace_symlink", orig_replace)
+    orig_replace(releases_root, "previous", "pilot0-20261225-r1")
+    with pytest.raises(ReleaseStagingError, match="both point to"):
+        rollback_staged_release(releases_root=releases_root)
 
 
 def test_cli_stage_activate_and_rollback(tmp_path: Path, capsys) -> None:
@@ -260,16 +374,16 @@ def test_systemd_unit_templates_reference_releases_current() -> None:
     id_unit = identity_service_unit()
     assert 'Environment="PYTHONPATH=/opt/epm/releases/current"' in id_unit
     assert (
-        "ExecStart=/opt/epm/host-agent/bin/python -B /opt/epm/releases/current/gcp/run_identity.py /etc/epm/h0312"
+        "ExecStart=/opt/epm/host-agent/bin/python -B /opt/epm/releases/current/gcp/run_identity.py /etc/epm/auth"
         in id_unit
     )
     assert "Restart=no" in id_unit
 
-    # Checked-in unit file matches template
-    checked_in = (
-        APP_ROOT / "deploy" / "hosted-mvp" / "gcp" / "epm-h03-identity.service"
-    ).read_text(encoding="utf-8")
+    # Checked-in unit file matches template and stale 95-source-inspector drop-in is retired
+    gcp_dir = APP_ROOT / "deploy" / "hosted-mvp" / "gcp"
+    checked_in = (gcp_dir / "epm-h03-identity.service").read_text(encoding="utf-8")
     assert checked_in == id_unit
+    assert not (gcp_dir / "epm-h03-identity.service.d" / "95-source-inspector.conf").exists()
 
     for role in ONBOARDING_SERVICE_ROLES:
         unit = onboarding_service_unit(role)

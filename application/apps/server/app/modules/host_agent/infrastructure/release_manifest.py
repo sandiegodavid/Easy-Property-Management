@@ -31,6 +31,7 @@ DEFAULT_LEGACY_RUN_IDENTITY_PATH = Path("/opt/epm/h0312/run_identity.py")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 TAG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
+RESERVED_RELEASE_NAMES = frozenset({"current", "previous"})
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$")
 GCP_IDENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
@@ -176,6 +177,13 @@ class ReleaseManifest(_StrictModel):
     operator_image: ImagePin | None = None
     host_bundle: HostBundlePin | None = None
     seed_dataset_sha256: Annotated[str, Field(pattern=HEX64_RE.pattern)] | None = None
+
+    @field_validator("release_tag")
+    @classmethod
+    def _reject_reserved_tag(cls, value: str) -> str:
+        if value in RESERVED_RELEASE_NAMES:
+            raise ValueError(f"Reserved release_tag is forbidden: {value!r}")
+        return value
 
     @field_validator("created_at")
     @classmethod

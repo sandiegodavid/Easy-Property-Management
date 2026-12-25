@@ -618,7 +618,7 @@ def identity_service_unit(
     *,
     python_bin: str = "/opt/epm/host-agent/bin/python",
     releases_current: str = "/opt/epm/releases/current",
-    auth_dir: str = "/etc/epm/h0312",
+    auth_dir: str = "/etc/epm/auth",
 ) -> str:
     """Render epm-h03-identity.service pointing at the atomic /opt/epm/releases/current symlink."""
     python_bin = _require_safe_unit_path(python_bin)
