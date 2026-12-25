@@ -1,5 +1,7 @@
 # H01.6 synthetic UI/API state contracts
 
+> **Historical H01.6 baseline note:** `H01_UI_CONTRACTS.json` is a test-pinned H01.6 presentation contract fixture (loaded by `test_hosted_ui_contracts.py`). For current live Operator Settings and Admin UI behavior, legacy `50 MB` byte-quota bars and `50,000,000`-byte defaults were superseded by `STORAGE-001.5` (unmetered fair-use evidence storage) and `SUB-001`–`SUB-003` (active-unit subscription capacity).
+
 [H01_UI_CONTRACTS.json](H01_UI_CONTRACTS.json) freezes 24 synthetic snapshots for
 Admin list/add/detail and Operator Settings/recovery. They are **contract fixtures**,
 not screens, HTTP routes, current access grants, deployed responses or proof that

@@ -199,15 +199,19 @@ docker run --rm --platform linux/amd64 --read-only \
    - Verify the installer reserved `epm-backup-proxy` (`uid=940`), fetch `/etc/epm/secrets/r2.json` (`0600`) via `install_services.r2_credential("project-47b72bb7-ba90-42c9-910")`, write `/etc/epm/backup-proxy.json` (`0640 root:epm-backup-proxy`), add `/run/epm-backup-proxy` (`0711`) to `/etc/tmpfiles.d/epm-host.conf`, and `systemctl enable --now epm-backup-proxy.service`.
 4. **Initialize `admin-recovery.sqlite` & seed Pilot 0 metadata in `admin.sqlite`:**
    - Create `/srv/epm/data/host/{admin-recovery,admin-control,admin-scratch}` (`0700 65532:65532`) and run `initialize_store(HostedStore.ADMIN_RECOVERY, ...)` inside the built `epm-pilot0-admin:<tag>` image.
-   - Seed `admin.sqlite` with `bootstrap_free_v1_policy` (`05038762-822b-5aa1-8906-99c94decabbc`), an initial `qualified_releases` row pointing to the built `epm-pilot0-operator:<tag>` digest, `capacity_profiles` (`pilot0-free-v1`), and `capacity_snapshots` (`complete=True`).
-5. **Wire Admin mounts & `v3` route policy in `/opt/epm/h0312/run_identity.py`:**
-   > **Gotcha 1 (Mount Allowlist):** `verify_runtime_mounts` in `shared_identity_registration.py` only allows bind mounts under `/control`, `/run/epm-identity-relay`, and `/run/epm-central-identity`, and `/control` is mounted read-only. Create stub dirs `admin-recovery`, `admin-control`, `admin-scratch`, and `backup-proxy` inside `/run/epm-h0312-identity/control` (`0700 65532:65532`), bind `/run/epm-backup-proxy` at `/control/backup-proxy`, and set `"backup_proxy_socket": "/control/backup-proxy/backup-proxy.sock"` in `admin.json`.
+   - Seed `admin.sqlite` with `bootstrap_workspace_policies` / `bootstrap_pilot_v1_policy` (`policy_bootstrap.py`, Pilot v1 policy ID `181dd8e6-aaf2-52db-a864-13bc8df41c16`, `plan_code='pilot'`, `max_units=None`, `storage_mode='unmetered_fair_use'`, `usable_bytes=None`), an initial `qualified_releases` row pointing to the built `epm-pilot0-operator:<tag>` digest, `capacity_profiles` (`r2-sqlite-v1` flat `1 GiB / 64 MiB / 1.25 GiB` or Pilot 0 onboarding profile), and `capacity_snapshots` (`complete=True`).
+5. **Wire Admin mounts & `v3` route policy in `/opt/epm/h0312/run_identity.py` (with `EPM_ADMIN_IMAGE_SHA` in `epm-h03-identity.service`):**
+   > **Gotcha 1 (Mount Allowlist):** `verify_runtime_mounts` in `shared_identity_registration.py` only allows bind mounts under `/control`, `/run/epm-identity-relay`, and `/run/epm-central-identity`, and `/control` is mounted read-only. Create stub dirs `admin-recovery`, `admin-control`, `admin-scratch`, and `backup-proxy` inside `/run/epm-h0312-identity/control` (`0700 65532:65532`), bind `/run/epm-backup-proxy` at `/control/backup-proxy`, and set `"backup_proxy_socket": "/control/backup-proxy/backup-proxy.sock"` in `admin.json`. Also ensure `/srv/epm/export-spool` exists (`root:epm-export-spool`, mode `1770`) for detached portable exports.
    >
    > **Gotcha 2 (`v3` Route Policy):** `SharedIdentityManifest` defaults to `v1` (auth routes only), causing Caddy to return `403` on `/api/admin/bootstrap` and `/api/admin/operators`. Pass `route_policy="separate_exact_host_method_allowlists_v3"` and `admin_routes=ADMIN_H05_ROUTES`.
-6. **Verify all 6 host services are `active`:**
+6. **Verify live host services (core + H07 onboarding) are `active`:**
    ```bash
    sudo systemctl is-active \
      epm-backup-proxy.service epm-h03-identity.service \
+     epm-h07-capacity.service epm-h07-controller.service \
+     epm-h07-worker.service epm-h07-test-sender.service \
      epm-gateway.service epm-tunnel.service \
      epm-host-guardian.service google-cloud-ops-agent.service
    ```
+7. **Implemented `STORAGE-001` host units (activate after Cloudflare Create-Only Evidence Worker + `epm-evidence` bucket rollout):**
+   - `epm-r2-cred-issuer.service`, `epm-blob-proxy.service` (`/etc/epm/blob-proxy-policy.json`), `epm-evidence-gc-reader.service`, `epm-evidence-gc.{service,timer}`, and `epm-storage-alerts.{service,timer}` (defined in `host_agent/infrastructure/host_services.py`; qualify live via `gcp/qualify_storage_001_1_live.py`, `gcp/qualify_r2_sqlite_v1.py`, and `gcp/qualify_export_spool.py`).

@@ -2,9 +2,9 @@
 
 ## Now — Hosted foundation and Pilot 0
 
-HOSTED-001 [Pilot 0 (`H01–H06`)](hosting/design/mvp/delivery-plan.md#implementation-slices) is **LIVE / GO** (2026-11-24) under the [backlog](FEATURE_BACKLOG.md): private container/storage, managed identity, Admin-lite onboarding, Free 50 MB usage safeguards, nightly verified off-host recovery, GCP observability, and `$250/mo` budget alerts are live for invited Free operators within qualified capacity (no Stripe, idle-wake automation, or per-operator update scheduling).
+HOSTED-001 [Pilot 0 (`H01–H06`)](hosting/design/mvp/delivery-plan.md#implementation-slices) is **LIVE / GO** under the [backlog](FEATURE_BACKLOG.md), and **`H07` automated Add Operator** is deployed on Pilot 0 (`stedana.com`; live `SMOKE-01`–`SMOKE-05` verification and live transactional email remain open gates). **`STORAGE-001`** (Cloudflare R2 evidence storage retiring the legacy 50 MB logical storage quota in favor of `unmetered_fair_use` + flat `r2-sqlite-v1` host-disk safety limits) and **`H08` (`SUB-001`–`SUB-003`)** (unit-based subscription policy, usage reporting, and capacity enforcement) are implemented and locally verified, pending live GCP/Cloudflare rollout and hosted qualification.
 
-Use observed repeat use, support time and before-credit spend to decide further investment. H07–H12 add automated provisioning, paid tiers/recovery, subscriptions, independent updates, idle-wake and paid/growth qualification. Launch/growth budgets are $250/$300 monthly before credits, subject to measured workloads; no 100-operator guarantee follows from a small pilot.
+Use observed repeat use, support time, and before-credit spend to gate remaining commercial slices: `SUB-004`–`SUB-008` (commercial plan management/trials), `H09` (Stripe billing), `H10` (independent updates), `H11` (Trial idle-wake), and `H12` (paid/growth qualification). Launch/growth budgets are \$250/\$300 monthly before credits, subject to measured workloads; no 100-operator guarantee follows from a small pilot.
 
 ## Next — Tenant and owner portals
 
@@ -12,14 +12,14 @@ PORTAL-001 and PORTAL-002 follow HOSTED-001 in priority. [Their plan](active/POR
 
 ## Core product scope and other functional work
 
-Stedana is **hosted-first** (December 11, 2026): production customers run in isolated hosted workspaces, while local single-operator mode remains a development, test, and synthetic-demo mode. Current module/UI guides describe delivered operator workflows. The following product areas retain the status and phase recorded in the backlog; this list is not a claim that they are all implemented or immediate prerequisites to hosting.
+Stedana is **hosted-first**: production customers run in isolated hosted workspaces, paired with a planned free unlimited standalone local edition (with dev/test/demo fixtures kept isolated). Current module/UI guides describe delivered operator workflows. The following product areas retain the status and phase recorded in the backlog; this list is not a claim that they are all implemented or immediate prerequisites to hosting.
 
 Deliver complete, understandable workflows for:
 
 - One verified operator per isolated hosted workspace with managed sign-in, off-host encrypted recovery, and portable encrypted export (with local external-workspace mode retained for development, testing, and demos).
 - Portfolio setup for self-owned and client-managed properties.
 - Reviewed Excel and read-only Google Sheets snapshot imports for properties, owners, and providers, with explicit create/link/skip and duplicate-safe retries.
-- The confirmed [operator experience](ui/operator-experience.md): configurable navigation, property/owner directories, Providers, Light/Dark Settings, full-summary-bar inline expansion, drafts, information reviews, and visible waiting/follow-up work.
+- The confirmed [operator experience](ui/operator-experience.md): configurable navigation, property/owner directories, Providers, system-default appearance with Light/Dark override in Settings, full-summary-bar inline expansion, drafts, information reviews, and visible waiting/follow-up work.
 - Manual eviction/legal-matter tracking with attorney links and sourced milestone/deadline records, plus property-linked HOA violation notices with explicit response and closure.
 - Single-family homes, condos, townhomes, and offices.
 - Tenants, leases, pre-move-in/post-move-out condition reports, rent tracking, security-deposit settlement, recorded payment methods, prepaid-check deposit reminders, expenses, and a manual owner/tenant communication ledger with task follow-up.
@@ -58,7 +58,7 @@ Success means a small operator can complete monthly rent, vacancy-to-lease, and 
 
 ## Later hosted extensions — Collaboration and interoperability
 
-- Advanced staff roles and collaboration beyond the single-operator hosted foundation.
+- Multi-user role-based portfolio teams beyond the single-operator hosted foundation ([SEC-002](active/SEC-002_DESIGN.md), design proposed).
 - Remote hosted MCP gateway (Streamable HTTP + per-workspace OAuth) for external-agent interoperability if requested by operators.
 - Portable workspace export and import safeguards preserving stable IDs, history, attachments, and financial totals without lock-in.
 - Secure direct intake from owners and tenants.

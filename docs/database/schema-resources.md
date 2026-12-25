@@ -156,8 +156,11 @@ The H07.7 fresh-store revisions add the [claim fields and partial unique indexes
 
 SUB-002 Slice 2 extends the greenfield Admin baseline in place. The
 [observation projection](admin-operations.md#operator_source_observations--h04)
-adds eight nullable unit fields and `ck_unit_observation`. Existing indexes and
-triggers are unchanged. Fresh stores use this definition.
+adds eight nullable unit fields constrained by `ck_unit_observation` (`unit_binding_id`,
+`resource_generation`, `applied_policy_revision`, `active_units`, `unit_measured_at`,
+`unit_reported_at`, `unit_source_revision`, `unit_state`), and SUB-003 Slice 3 adds
+a ninth nullable column `unit_overage_since` on `operator_source_observations`.
+Existing indexes and triggers are unchanged. Fresh stores use this definition.
 
 `admin_0001_initial` contains 28 tables including the [H07.6 outbox watermark, unique provider and reissue keys, budget and delivery evidence](admin-operations.md#invitation_outbox), [H07.2 admission](admin-operations.md#admission_attempts), [H07.1 automation](admin-operations.md#provisioning_jobs), and `SUB-001` Slice 1 (`workspace_policies`, `workspace_subscriptions`, and `operations.kind` adding `apply_policy`) across control metadata, identity flows, admission, and operational audit. `workspace_policies` generalizes `storage_policies` with `plan_code`, `policy_version`, nullable `max_units` (`NULL` iff `plan_code = 'pilot'`), `storage_mode = 'unmetered_fair_use'`, nullable `usable_bytes` (`NULL`), and `is_test_only`, while `workspace_subscriptions` tracks desired assignment, operation dispatch binding, expected revision, effective snapshot, and receipt reference separately from provider accounting. In `STORAGE-001.5`, `operator_source_observations` adds nullable `sqlite_bytes`, `r2_dedup_bytes`, and `r2_object_count` columns. The owning
 revision and [shared column helper](../../application/database/hosted_ddl.py) define
@@ -188,7 +191,9 @@ subject-null metadata with the admitted epoch. In `SUB-001` Slice 1, the develop
 baseline extends `access_meta` with `plan_code`, `policy_version`, `max_units`
 (`NULL` iff `plan_code = 'pilot'`), `storage_mode` (`unmetered_fair_use` with
 `usable_bytes IS NULL`), `subscription_lifecycle`, `subscription_effective_at`, and
-`subscription_expires_at`, removing `unit_limited` as a storage mode. Structural readiness grants no login.
+`subscription_expires_at`, removing `unit_limited` as a storage mode. In `SUB-003`
+Slice 3, `usage_state` adds `restored_units`, `restored_units_at`, `overage_since`,
+and `ck_restored_units`. Structural readiness grants no login.
 
 Local audit-to-receipt and replacement-to-predecessor FKs use RESTRICT. Central,
 business and inventory references remain logical, including draft session ownership.
@@ -224,9 +229,9 @@ and duplicate-key-free JSON validation.
 
 [Resources](../../application/database/recovery-migrations/) · [Dictionary](operator-recovery.md)
 
-`recovery_0001_initial` (implemented in H05.1, extended in STORAGE-001.2) contains seven initially empty tables in
+`recovery_0001_initial` (implemented in H05.1, extended in STORAGE-001.2 and STORAGE-001.3) contains eight initially empty tables in
 the `recovery_` revision namespace: `recovery_meta`, `recovery_operations`,
-`recovery_points`, `backup_state`, `restore_operations`, `recovery_audit` and `evidence_keys`. The owning
+`recovery_points`, `backup_state`, `restore_operations`, `recovery_audit`, `evidence_keys`, and `evidence_ref_publication_state`. The owning
 revision and [shared column helper](../../application/database/hosted_ddl.py) define all
 DDL separately from business and hosted-access data. Schema creation seeds no workspace
 binding, encryption key reference, recovery points or operations. Triggers enforce

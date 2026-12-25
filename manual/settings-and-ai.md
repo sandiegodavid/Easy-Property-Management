@@ -10,7 +10,7 @@ Hidden destinations remain under More and contextual links. Hiding Owners can si
 
 **Provider categories** manages the provider catalog, not Maintenance or expense categories. **Unfinished forms** in the header opens saved-input/recovery; see [daily operation](daily-operation.md#save-resume-and-correct).
 
-Workspace backup/location administration uses installer commands; there is no Workspace Settings page.
+In the **local standalone edition**, workspace backup/location administration uses installer CLI commands and there is no Workspace Settings page. In **hosted workspaces**, **Settings** also includes workspace plan and unit capacity (**View unit breakdown**, **Refresh workspace status**), **Files and storage → Fair use and upload limits**, **Protection and recovery** (**Backup protection** and **Restored evidence status → Verify pending evidence**), and **Data and backup** self-service restore (see [daily operation](daily-operation.md#check-workspace-capacity)).
 
 ## Product feedback
 

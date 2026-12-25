@@ -2,7 +2,7 @@
 
 [R2 Evidence Storage Design](r2-evidence-storage.md) · [Hosted MVP Delivery Plan](delivery-plan.md) · [Hosted MVP Design Index](../HOSTED_MVP_DESIGN.md)
 
-**Last updated:** 2026-12-21
+**Last updated:** 2026-12-24 *(merged in `e7ae0391`; subsequently extended by `SUB-001` in `03a8bce1`, which generalized `storage_policies` → `workspace_policies` and `quota_mode` → `storage_mode`)*
 
 ## Slice Status
 
@@ -71,11 +71,11 @@
 
 - `pytest apps/server/app/modules/host_agent/tests/test_storage_001_4.py apps/server/app/modules/host_agent/tests/test_host_services.py apps/server/app/modules/hosted_admin/tests/test_h04_schema_bootstrap.py apps/server/app/modules/hosted_access/tests/test_identity_persistence.py apps/server/app/modules/hosted_access/tests/test_h04_source_usage_settings.py apps/server/app/platform/tests/test_hosted_schema.py apps/server/app/platform/tests/test_access_schema.py apps/server/app/platform/tests/test_hosted_ui_contracts.py -q` → **308 passed** (`STORAGE-001.4` fenced GC, verified erasure, `AdmittedWorkspacePolicy` schema/admission/>50 MB, `r2-sqlite-v1` capacity profile & near-cap 320 MiB restore headroom, ops/budget alerts, and `epm-evidence-gc` unit hardening; no Operator business SQLite schema changes so `workspace_audit` required no changes)
 
-- `pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py apps/server/app/modules/files/tests/test_storage_001_2.py -q` → **28 passed** (includes re-review regression coverage for Findings #3, #5, #6, #7 at `012a7385` in [STORAGE-001.3_b33efb09_REVIEW_COMMENTS.txt](../../../pending_code_review_comments/STORAGE-001.3_b33efb09_REVIEW_COMMENTS.txt); see [STORAGE-001.3_b33efb09_REVIEW_RESPONSE.txt](../../../pending_code_review_comments/STORAGE-001.3_b33efb09_REVIEW_RESPONSE.txt))
+- `pytest apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py apps/server/app/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py apps/server/app/modules/files/tests/test_storage_001_2.py -q` → **28 passed** (includes `STORAGE-001.3` re-review regression coverage merged in `e7ae0391`)
 
-- `pytest apps/server/app/modules/files/tests/test_storage_001_2.py apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py -q` → **20 passed** (includes real `IdentityBinding` / `WorkspaceScope` / `OperatorDeployment` launcher startup verification via `operator_entry.candidate()` with proxy substitute for Finding #6 in [STORAGE-001.2_0c830654_REVIEW_COMMENTS.txt](../../../pending_code_review_comments/STORAGE-001.2_0c830654_REVIEW_COMMENTS.txt); see [STORAGE-001.2_0c830654_REVIEW_RESPONSE.txt](../../../pending_code_review_comments/STORAGE-001.2_0c830654_REVIEW_RESPONSE.txt))
+- `pytest apps/server/app/modules/files/tests/test_storage_001_2.py apps/server/app/modules/hosted_access/tests/test_h04_hosted_business_composition.py -q` → **20 passed** (includes real `IdentityBinding` / `WorkspaceScope` / `OperatorDeployment` launcher startup verification via `operator_entry.candidate()` with proxy substitute, merged in `e7ae0391`)
 - `pytest apps/server/app/modules/files/tests/test_storage_001_2.py apps/server/app/modules/inspections/tests/test_command_readiness.py apps/server/app/modules/files/tests/test_verification_and_replay.py -q` → **27 passed**
-- `pytest apps/server/app/modules/host_agent/tests/test_blob_storage_001_1.py apps/server/app/modules/host_agent/tests/test_host_services.py -q` → **20 passed** (includes regression coverage for all 5 findings in [STORAGE-001.1_fcb91af8_REVIEW_COMMENTS.txt](../../../pending_code_review_comments/STORAGE-001.1_fcb91af8_REVIEW_COMMENTS.txt); see [STORAGE-001.1_fcb91af8_REVIEW_RESPONSE.txt](../../../pending_code_review_comments/STORAGE-001.1_fcb91af8_REVIEW_RESPONSE.txt))
+- `pytest apps/server/app/modules/host_agent/tests/test_blob_storage_001_1.py apps/server/app/modules/host_agent/tests/test_host_services.py -q` → **20 passed** (includes `STORAGE-001.1` review regression coverage merged in `e7ae0391`)
 - `node --test deploy/hosted-mvp/cloudflare/evidence-worker/test/worker.test.mjs` → **4/4 passed**
 - `ruff check` and `ruff format --check` on all new/modified Python files → **All checks passed / already formatted**
 - `python scripts/check_module_complexity.py` → **`Module findings {}`** (zero complexity violations)

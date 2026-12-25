@@ -11,10 +11,9 @@ This folder holds the **accepted HOSTED-001 specification** governing both live 
 - [mvp/releases.md](mvp/releases.md) — Independent component releases, per-operator update scheduling (`H10`), and post-Pilot 0 SQLite schema upgrade principles.
 - [SQLite schema upgrade workflow](../research/SQLITE_SCHEMA_UPGRADE_WORKFLOW_2026-10-31.md) — Accepted H10 per-operator SQLite schema upgrade workflow, release-history freezing, transactional DDL rebuilds, and qualification matrix.
 - [mvp/implementation-contracts.md](mvp/implementation-contracts.md) — 6-store schema ownership map (`H07–H11` additions) and post-Pilot 0 forward-only schema evolution contract.
-- [Pilot 0 capacity snapshot refresh](pilot0-capacity-refresh.md) — proposed host timer, publication safeguards, and validation.
 
 ## Implementation designs
 
-- [H07 automated Add Operator](mvp/automated-provisioning.md) — Admin workflow, provisioning, invitation delivery and automatic activation.
-- [STORAGE-001 R2 evidence storage & quota retirement](mvp/r2-evidence-storage.md) — Proposed design for moving hosted operator evidence blobs to Cloudflare R2 behind `epm-blob-proxy` with container-side KMS CSE, reference-only backups, true erasure, and retiring user-facing storage quotas.
-- [SEC-002 Multi-user role-based workspace access](../../active/SEC-002_DESIGN.md) — Proposed design for hosted portfolio team roles (`Primary`, `Administrator`, `Editor`, `Reader`), Primary transfer, private-relay login routing, `max_members` policy caps, and restore-safe membership isolation (post-Pilot 0, after `H07`/`SUB-001`–`SUB-004`/`STORAGE-001`).
+- [H07 automated Add Operator](mvp/automated-provisioning.md) ([status & pins](mvp/h07-8-checkpoint.md)) — Admin workflow, provisioning, periodic capacity observation (`epm-h07-capacity.service`), invitation delivery, and automatic activation.
+- [STORAGE-001 R2 evidence storage & quota retirement](mvp/r2-evidence-storage.md) ([checkpoint](mvp/storage-001-checkpoint.md)) — Implemented & locally verified (`STORAGE-001.1`–`STORAGE-001.5`; live Worker/GCP rollout pending): Cloudflare R2 evidence blobs behind `epm-blob-proxy`, container-side KMS CSE, reference-only backups, true erasure, and retirement of user-facing storage quotas.
+- [SEC-002 Multi-user role-based workspace access](../../active/SEC-002_DESIGN.md) — Proposed design for hosted portfolio team roles (`Primary`, `Administrator`, `Editor`, `Reader`), Primary transfer, private-relay login routing, `max_members` policy caps, and restore-safe membership isolation (post-Pilot 0, after `H07`/`SUB-001`–`SUB-004`/`STORAGE-001`; DDL deferred).

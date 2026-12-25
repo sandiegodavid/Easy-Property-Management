@@ -185,7 +185,7 @@ EPM_SMOKE_STORAGE_STATE=/private/path/to/canary-state.json \
 npm run test:smoke
 ```
 
-All [SMOKE-01 through SMOKE-05 checks](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md#5-rollout-integration--passfail-gate)
+All [SMOKE-01 through SMOKE-05 checks](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md)
 must pass. On failure, halt expansion, collect sanitized traces and HTTP/console
 evidence, clean up any canary fixtures and restore the previous compatible image
 pins for a release-induced defect. Preserve all committed writes after ingress
@@ -195,7 +195,7 @@ reopens. Verify readiness and rerun the live gate after rollback.
 
 ## 4. Roll Live Pilot 0 Admin (`epm-h03-identity.service`)
 
-`epm-h03-identity.service` runs `/opt/epm/h0312/run_identity.py`, which pins the Admin container image via the top-level `MANIFEST` constant (64-hex `sha256` without the `sha256:` prefix).
+> **Important (2026-12-24 alignment note):** Both `epm-h02-host` and `epm-h07-candidate` now select the Admin image via `Environment="EPM_ADMIN_IMAGE_SHA=<digest>"` inside `epm-h03-identity.service` (used by `epm-hosted-redeploy.sh`; see [hosted-redeploy.md](hosted-redeploy.md)). Note that legacy in-place helpers (`epm-pilot0-rollout.sh` and `pilot0_release_cleanup.py`) still expect a top-level `MANIFEST = "..."` line in `/opt/epm/h0312/run_identity.py` — verify which selector is active on the VM before running an in-place Admin roll, or update `EPM_ADMIN_IMAGE_SHA` in the systemd unit and `daemon-reload` directly.
 
 1. Back up `/opt/epm/h0312/run_identity.py`, set the verified Admin image ID and restart `epm-h03-identity.service`. Run this only inside the approved maintenance sequence.
    ```bash
@@ -249,7 +249,7 @@ reopens. Verify readiness and rerun the live gate after rollback.
 
 ### Admin source inspection
 
-The private Host Agent identity relay reads effective access and logical usage from the bound Operator. Verify **Refresh source** on Demo A and check **Source access** and **Free usage** against the source. For protocol changes, follow the coordinated [canary sequence](#3-canary-and-cohort-rollout).
+The private Host Agent identity relay reads effective access, subscription/active-unit usage (`SUB-002`), and internal SQLite/R2 storage diagnostics (`STORAGE-001.5`) from the bound Operator. Verify **Refresh source** on Demo A and check **Source access** and usage readings against the source. For protocol changes, follow the coordinated [canary sequence](#3-canary-and-cohort-rollout).
 
 ---
 

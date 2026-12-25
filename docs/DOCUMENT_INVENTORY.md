@@ -6,9 +6,9 @@ Consolidated October 11, 2026. Existing backlog status is preserved; source/mode
 
 | Reference | Scope and status |
 | --- | --- |
-| [Hosting Hub](hosting/README.md) & [HOSTED_MVP_DESIGN.md](hosting/design/HOSTED_MVP_DESIGN.md) | HOSTED-001 Pilot 0 (`H01–H06`) **LIVE / GO** (2026-11-24); `H07–H12` planned pending 4-week Pilot 0 evaluation |
+| [Hosting Hub](hosting/README.md) & [HOSTED_MVP_DESIGN.md](hosting/design/HOSTED_MVP_DESIGN.md) | HOSTED-001 Pilot 0 (`H01–H06`) **LIVE / GO**; `H07` automated Add Operator deployed (live smoke & email pending); `STORAGE-001` & `SUB-001`–`SUB-003` implemented locally; remaining `H08–H12` gated on Pilot 0 evaluation |
 | [PORTALS_IMPLEMENTATION_PLAN.md](active/PORTALS_IMPLEMENTATION_PLAN.md) | Planned PORTAL-001/002 using GA FIN-009 and PAY-001/002 source contracts; outside Pilot 0 |
-| [Hosted acceptance register](hosting/qualification/HOSTED_MVP_ACCEPTANCE.md) | Pilot 0 (`H01–H06`) **GO** (6/6 live GCP launch-day gates complete); `H07–H12` remain open |
+| [Hosted acceptance register](hosting/qualification/HOSTED_MVP_ACCEPTANCE.md) | Pilot 0 (`H01–H06`) **GO**; `H07` deployed (live smoke/email pending); `STORAGE-001` & `SUB-001`–`SUB-003` locally verified; remaining `H08–H12` open |
 
 ## Existing source disposition
 
@@ -27,6 +27,7 @@ its recorded paths and pins.
 | application/apps/server/app/platform/hosted_contracts/README.md | [Shared hosted contract rules](platform/hosted-contracts.md) |
 | application/deploy/hosted-mvp/local-test/README.md | [Local Docker Hosted Test Environment](hosting/operations/local-docker-test-stack.md) |
 | application/deploy/feedback/README.md and application/deploy/invite-request/README.md | [Operator Google Forms Setup](hosting/operations/google-forms-setup.md) |
+| application/deploy/hosted-mvp/cloudflare/evidence-worker/README.md | [R2 Evidence Storage (`STORAGE-001`)](hosting/design/mvp/r2-evidence-storage.md) |
 
 ### Backlog design disposition
 
@@ -84,21 +85,22 @@ its recorded paths and pins.
 | TASK-002_DESIGN.md | ✅ Done | [tasks.md](modules/tasks.md) | Broader Home composition delivered in DASH-001 | [original design](archive/designs/TASK-002_DESIGN.md), [completed acceptance](archive/designs/TASK-002_DESIGN_COMPLETED_2026-10-13.md) |
 | TASK-002_TEST_MATRIX.md | Historical delivery / validation evidence | — | — | [TASK-002_TEST_MATRIX.md](archive/validation/TASK-002_TEST_MATRIX.md) |
 | TEN-001_DESIGN.md | ✅ Done | [tenants.md](modules/tenants.md) | — | [TEN-001_DESIGN.md](archive/designs/TEN-001_DESIGN.md) |
-| UI-001_DESIGN.md | Core UI delivered; consolidated October 12, 2026 | [operator-experience.md](ui/operator-experience.md), [workflows.md](ui/workflows.md), [frontend-architecture.md](ui/frontend-architecture.md) | —; follow-ups in DASH-001/UI-002 | [Completed design](archive/designs/UI-001_DESIGN_COMPLETED_2026-10-12.md); earlier partial snapshot retained |
-| UI-001_IMPLEMENTATION_MATRIX.md | Backend/browser acceptance delivered through Slice 57 | [validation.md](ui/validation.md), module browser boundaries | —; follow-ups in DASH-001/UI-002 | [Completed matrix](archive/implementation-plans/UI-001_IMPLEMENTATION_MATRIX_COMPLETED_2026-10-12.md); earlier backend matrix retained |
+| UI-001_DESIGN.md | Core UI delivered; consolidated October 12, 2026 | [operator-experience.md](ui/operator-experience.md), [workflows.md](ui/workflows.md), [frontend-architecture.md](ui/frontend-architecture.md) | Feature-owned UI lives with each backlog item (`UI-002/003/004` retired) | [Completed design](archive/designs/UI-001_DESIGN_COMPLETED_2026-10-12.md); earlier partial snapshot retained |
+| UI-001_IMPLEMENTATION_MATRIX.md | Backend/browser acceptance delivered through Slice 57 | [validation.md](ui/validation.md), module browser boundaries | Feature-owned browser proof | [Completed matrix](archive/implementation-plans/UI-001_IMPLEMENTATION_MATRIX_COMPLETED_2026-10-12.md); earlier backend matrix retained |
 | UNIVERSAL_READER_RESEARCH.md | Research / exploratory proposal | — | [UNIVERSAL_READER_RESEARCH.md](research/universal-reader/UNIVERSAL_READER_RESEARCH.md) | — |
 | VEND-001_DESIGN.md | ✅ Done | [providers.md](modules/providers.md) | — | [Original design](archive/designs/VEND-001_DESIGN.md), [completed acceptance](archive/designs/VEND-001_DESIGN_COMPLETED_2026-10-12.md) |
 | VEND-002_DESIGN.md | ✅ Done | [providers.md](modules/providers.md) | — | [Original design](archive/designs/VEND-002_DESIGN.md), [completed acceptance](archive/designs/VEND-002_DESIGN_COMPLETED_2026-10-12.md) |
 | VEND-CAT-001_DESIGN.md | ✅ Done | [providers.md](modules/providers.md) | — | [original design](archive/designs/VEND-CAT-001_DESIGN.md), [completed acceptance](archive/designs/VEND-CAT-001_DESIGN_COMPLETED_2026-10-13.md) |
 | ARCHITECTURE.md | Current implementation reference rewritten | [ARCHITECTURE.md](ARCHITECTURE.md) | — | [ARCHITECTURE_PLAN.md](archive/implementation-plans/ARCHITECTURE_PLAN.md) |
-| command-history.md | ✅ Implemented (Phases 1–3 redesigned & delivered: `app/platform/command_history/` kit, `SpecAuditScope` write-time enforcement, and `validate_command_chain` across all 9 Phase 2–3 modules; Phase 4 deferred) | [command-history.md](platform/command-history.md) | — | [COMMAND_HISTORY_REDESIGN.md](active/COMMAND_HISTORY_REDESIGN.md) |
+| command-history.md | ✅ Implemented (`app/platform/command_history/` kit, `SpecAuditScope`, and `validate_command_chain` across all Phase 2–3 modules) | [command-history.md](platform/command-history.md) | — | Git history (`705c7c15`) |
+| STORAGE-001 (R2 evidence storage) | 🟡 Implemented & locally verified (`STORAGE-001.1`–`STORAGE-001.5`; live Worker/GCP rollout pending) | [files.md](modules/files.md), [workspace.md](modules/workspace.md) | [r2-evidence-storage.md](hosting/design/mvp/r2-evidence-storage.md), [storage-001-checkpoint.md](hosting/design/mvp/storage-001-checkpoint.md) | — |
+| SUB-001 / SUB-002 / SUB-003 (Unit subscriptions) | 🟡 Implemented & locally verified (hosted qualification pending; `SUB-004`–`SUB-011` planned) | [portfolio.md](modules/portfolio.md), [operator.md](modules/operator.md) | [workspace-subscriptions.md](hosting/design/mvp/workspace-subscriptions.md), [SUB-001](active/SUB-001_DESIGN.md), [SUB-002](active/SUB-002_DESIGN.md), [SUB-003](active/SUB-003_DESIGN.md) | — |
+| SEC-002 (Multi-user RBAC) | Design proposed (DDL & implementation deferred) | — | [SEC-002_DESIGN.md](active/SEC-002_DESIGN.md) | — |
 
 ## Reading and evidence boundary
 
-Module guides consolidate verified source ownership and implemented code paths. Exact schema/API details are linked to current models, baseline, routers and generated contracts. Historical designs retain deeper rationale. Remaining UI requirements and original acceptance constraints were extracted to active feature documents rather than inferred complete from existing backend tests.
+Module guides consolidate verified source ownership and implemented code paths. Exact schema/API details are linked to current models, baseline, routers, and generated contracts. Historical designs retain deeper rationale. Remaining UI requirements and original acceptance constraints live in their owning active feature designs (`UI-002/003/004` were retired on 2026-10-22).
 
-Quoted Maintenance work dates are present in source validation/models; the older backlog phrase saying they are pending is corrected to pending UI. The AI production registries are empty despite implemented governance infrastructure. The final UI-001 matrix records delivery through Slice 57, including manual Intake, accessibility and encrypted restart/restore acceptance. Current behavior/evidence is consolidated into UI/module guides; Home subsequently completed DASH-001 acceptance on October 14, 2026; extension work remains UI-002.
+The AI production registries remain empty despite implemented governance infrastructure. Core UI-001 and DASH-001 Home acceptance are consolidated into the UI/module guides.
 
-Pending review comments and design-versus-code defects remain subject to their owning reviews. No application code or backlog scope is changed by this consolidation. UI-001 status reflects the existing completed matrix; other feature acceptance and reviews remain independently governed.
-
-Root product brief, decisions, backlog and roadmap remain product/delivery authorities. Agent working notes, collaboration guidance, code-quality policy and review-comment files retain their roles.
+Root product brief, decisions, backlog, and roadmap remain product/delivery authorities. [AGENTS.md](../AGENTS.md), agent notes, code-quality policy, and active review-comment files retain their roles.

@@ -91,10 +91,14 @@ The generated workspace contains:
 | Returned (NSF) rent receipts   |       1 |
 | Tenants / lease participants   | 12 / 12 |
 | Fully funded security deposits |       9 |
+| Security deposit settlements   |       4 |
+| Prepaid checks                 |       6 |
 | Late-fee policy versions       |       5 |
 | Late-fee assessments           |       4 |
 | Late-fee waivers               |       2 |
 | Late-fee receipts              |       2 |
+| Owner rent reports             |       3 |
+| Owner concerns                 |       2 |
 | Providers                      |      20 |
 | Paid expenses                  |      40 |
 | Recorded communications        |       6 |
@@ -102,6 +106,7 @@ The generated workspace contains:
 | Appointments                   |       3 |
 | Quotes                         |       6 |
 | Condition reports              |       1 |
+| Tasks                          |       7 |
 
 Every occupied rental, including both rented offices, has monthly USD rent and an agreed deposit equal to one month's rent, with an actual deposit receipt. The vacant cottage, three co-owned homes and Harbor Offices' two vacant suites have no fabricated leases or deposits.
 

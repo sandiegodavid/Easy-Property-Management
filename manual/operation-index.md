@@ -13,11 +13,14 @@ Use this index for uncommon actions. Action names below are checked against the 
 | Home filters, refresh, checks for items needing action, View all, inventory and source drill-down | [Daily operation](daily-operation.md) |
 | Search, archived filters, directory restart, expand/collapse | [Daily operation](daily-operation.md#navigate-and-find-records) |
 | Save/resume unfinished form, check original result, retry original attempt, discard when permitted | [Recovery](daily-operation.md#save-resume-and-correct), [troubleshooting](troubleshooting.md) |
-| Show/hide/reorder navigation, Light/Dark, restore/save preferences | [Settings](settings-and-ai.md#appearance-and-navigation) |
+| Show/hide/reorder navigation, Use system appearance / Light / Dark, restore/save preferences | [Settings](settings-and-ai.md#appearance-and-navigation) |
+| Check hosted unit capacity (**View unit breakdown**, **Refresh workspace status**) | [Check workspace capacity](daily-operation.md#check-workspace-capacity) |
+| Review fair-use upload limits and verify hosted restored evidence (**Verify pending evidence**) | [Settings and AI](settings-and-ai.md), [Evidence](tasks-and-evidence.md#attach-inspect-and-archive-files) |
 | Connection create/edit/enable/disable, credential set/clear, synthetic probe/uncertainty, model/action limits/redaction, global pause and draft review | [AI controls](settings-and-ai.md#built-in-ai-availability); only registered capabilities are available |
 | Review recorded information and required gaps | [Daily operation](daily-operation.md#information-review) |
 | Preview/synchronize rent, allocation review, payment-method suggestion and financial correction | [Money](money.md) |
 | Inspect/download retained files, archive link history and reselect evidence | [Evidence](tasks-and-evidence.md#attach-inspect-and-archive-files) |
+| Audit an Operator workspace snapshot offline (`python -m app.workspace_audit`) | [Data protection](data-and-recovery.md#audit-an-operator-workspace-offline) |
 | Configure backup destination, validate workspace, backup/alternate output, export, validate archive, restore/switch/relocate | [Data protection](data-and-recovery.md) |
 | Enable/disable/check/run-due automatic backup | [Automatic backup](data-and-recovery.md#optional-automatic-daily-backups) |
 

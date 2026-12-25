@@ -2,12 +2,7 @@
 
 [Developer docs](../README.md) · [Contract package](../../application/apps/server/app/platform/hosted_contracts/) · [Hosted Live Architecture](../hosting/ARCHITECTURE.md)
 
-H01.3 supplies strict values and pure envelopes for H02–H05 owners. Nothing here
-opens a store, authorizes a request, sends a command or registers an API/CLI.
-Owning action payloads, actor checks, transactions and persistence remain in their
-application modules. The package imports only the standard library and Pydantic.
-Existing business receipt/domain contracts are unchanged; the older UUID validator
-cannot be imported here because its module also imports SQLAlchemy.
+`app/platform/hosted_contracts/` supplies strict value types, canonical command/outcome envelopes (`semantic.py`, `operations.py`), bounded read/cursor envelopes (`reads.py`), authority/actor contracts (`authority.py`), compatibility manifests (`compatibility.py`), and presentation state primitives (`ui_states.py`, including `STORAGE-001` `StorageUsage` with `quota_mode = "unmetered_fair_use"`, nullable `usable_bytes`, `sqlite_bytes`, `r2_dedup_bytes`, and `r2_object_count`) consumed across `H02–H07`, `STORAGE-001`, and `SUB-001`–`SUB-003`. Nothing in this package opens a store, authorizes a request, sends a command, or registers an API/CLI; owning modules implement persistence, immutability, and UI gates over these types. The package imports only the standard library and Pydantic. Existing business receipt/domain contracts are unchanged.
 
 ## Canonical semantic intent
 
@@ -66,8 +61,9 @@ atomic unique-key reservation, current fences and effect reconciliation remain t
 owning repository/service's obligations. This function provides no durable deduplication.
 
 `transport_timeout` creates an unknown observation requiring `check_original_result`;
-it cannot mutate a retained success, fabricate a failed effect or authorize replay.
-Types are frozen, but repository-level terminal-result immutability remains a later proof.
+it cannot mutate a retained success, fabricate a failed effect, or authorize replay.
+Types are frozen; owning H02–H07 repositories enforce terminal-result immutability
+via SQLite triggers and schema validators.
 
 Use existing `platform.api_errors.domain_problem` at router boundaries (semantic
 conflict 409), and its shared `validation_problem` for malformed typed input (422)
@@ -84,7 +80,4 @@ revision and ordering version. It bounds pages to 1–50 and ordering positions 
 1–8 strings of up to 1,024 characters, allowing human-name sort keys. Those strings
 are ordering data, not resource locators. A changed context requires a fresh restart.
 
-This is a typed internal envelope, not an opaque encoder, signature, authentication
-proof, snapshot query or pagination implementation. Owning adapters must validate
-trusted capture/source context, authorize scope, encode/verify bounded opaque tokens
-and execute bounded queries. No schema, runtime, provider or UI gate is enabled here.
+This package defines typed internal envelopes rather than an opaque encoder, signature, authentication proof, snapshot query, or pagination implementation. Owning adapters in `hosted_access`, `hosted_admin`, `hosted_recovery`, and `host_agent` validate trusted capture/source context, authorize scope, encode/verify bounded opaque tokens, and execute bounded queries.

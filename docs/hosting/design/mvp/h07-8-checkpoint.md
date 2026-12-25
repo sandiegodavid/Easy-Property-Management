@@ -1,6 +1,6 @@
 # H07 · Qualification & Candidate Status
 
-**Status (updated 2026-12-23): H07.1–H07.8 implemented and verified in Local Docker and on `epm-h07-candidate` (`h07-20261220-r2`), and deployed to Pilot 0 (`epm-h02-host`, `stedana.com`, release `h07-20261220-r3`) with all one-time H07 host prerequisites active. Demo C was admitted with a fresh empty workspace using the existing operator and workspace IDs; the previous workspace had no user-entered data. The live `SMOKE-01`–`SMOKE-05` gate was skipped and remains unverified. Live transactional email remains disabled (`403`).**
+**Status (updated 2026-12-24): H07.1–H07.8 are implemented and verified in Local Docker, on `epm-h07-candidate` (`epmdemo.xyz`), and on Pilot 0 (`epm-h02-host`, `stedana.com`). On 2026-12-24 both hosts were cleanly redeployed zero-operator via `epm-hosted-redeploy.sh` (aligning `/etc/epm/auth`, `/etc/epm/onboarding.json`, and `EPM_ADMIN_IMAGE_SHA`), and `demo-a` (Sample portfolio) was provisioned and claimed on both hosts. The live `SMOKE-01`–`SMOKE-05` canary gate and live transactional email (`403`) remain open.**
 
 - **Design & architecture:** [automated-provisioning.md](automated-provisioning.md)
 - **Remaining production rollout gates:** [h07-8-qualification.md](../../../active/h07-8-qualification.md)
@@ -71,24 +71,17 @@ Synthetic qualification trials on `epm-h07-candidate` (`e2-standard-2`, 2 vCPU /
 
 ---
 
-## Pilot 0 (`epm-h02-host`) H07 deployment (`h07-20261220-r3`)
+## Pilot 0 (`epm-h02-host`) H07 deployment
 
-`epm-h02-host` (`stedana.com`, VM ID `6955052781247608210`, disk UUID `8d2fd2e0-274b-4535-90d5-da78aa6bd9b6`) was cleanly rebuilt and redeployed on **2026-12-20** with zero operators and all one-time H07 host prerequisites enabled (live transactional email disabled):
+`epm-h02-host` (`stedana.com`, VM ID `6955052781247608210`, disk UUID `8d2fd2e0-274b-4535-90d5-da78aa6bd9b6`) runs the H07 onboarding stack with live transactional email disabled (`403`). On **2026-12-24**, both `epm-h07-candidate` (`h07-20261224-r1`) and `epm-h02-host` were cleanly redeployed zero-operator with `epm-hosted-redeploy.sh` (using `EPM_ADMIN_IMAGE_SHA` in `epm-h03-identity.service`, `/etc/epm/auth/{setup,provider}.json`, `/etc/epm/onboarding.json`, and `/srv/epm/export-spool`), and `demo-a` (Sample portfolio) was provisioned and claimed on both hosts.
 
 | Artifact / Setting | Value |
 | --- | --- |
-| **Admin image** | `epm-pilot0-admin:h07-20261220-r3` (`sha256:d7eb212165e75122388a76da3937b5b4fda3fa352b072bba2b34ed11560dc47d`) |
-| **Operator image** | `epm-pilot0-operator:h07-20261220-r3` (`sha256:5638997c3c7203da29fc2118380b48e867499b79a6863ab37bd5a72036b3f1c5`) |
-| **Registered catalog release ID** | `c98fb2c8-3a96-4e6b-897f-4ad68ef32ae2` |
-| **Auth & email state** | Google-only (`/etc/epm/h07-auth/{setup,provider}.json`, `0` email budget), Admin bound to `5E3hAzSr1ZNufUoz9NrizqyK7D22` (`dctech92130@gmail.com`), `admin.stedana.com` → `200`, `POST login.stedana.com/auth/email-link` → `403` |
-| **Onboarding config & services** | `/etc/epm/h07-onboarding.json` (`profile_ref: gcp-amd64-pilot0-onboarding-v1`, `host_inventory_db: /srv/epm/data/host/backup-proxy/inventory.sqlite`, `inbox_file: /srv/epm/data/host/h07-manual-inbox/invitations.json`), all 4 `epm-h07-*` units active |
-| **Verified Admin control recovery** | Off-host R2 + Cloud KMS point `1608cdf3-56d4-4c86-95cc-ef0964df2f3a` (`verify_admin_control_point` OK) |
+| **Auth & email state** | Google-only (`/etc/epm/auth/{setup,provider}.json`, `0` email budget), Admin bound to `5E3hAzSr1ZNufUoz9NrizqyK7D22` (`dctech92130@gmail.com`), `admin.stedana.com` → `200`, `POST login.stedana.com/auth/email-link` → `403` |
+| **Onboarding config & services** | `/etc/epm/onboarding.json` (`profile_ref: gcp-amd64-pilot0-onboarding-v1`, `host_inventory_db: /srv/epm/data/host/backup-proxy/inventory.sqlite`, `inbox_file: /srv/epm/data/host/h07-manual-inbox/invitations.json`), all 4 `epm-h07-*` units active |
+| **Live image pins** | Confirm current running Admin (`EPM_ADMIN_IMAGE_SHA`) and Operator catalog digests via `bash application/scripts/epm-hosted-redeploy.sh --target pilot0 inspect` before any rollout or admission. |
 
-Add operators without live email using `bash application/scripts/epm-hosted-add-operator.sh --target pilot0`. Demo C was admitted using this flow; run `SMOKE-01`–`SMOKE-05` on this first canary before any further hosted admissions. The suite was skipped for this admission, so the canary gate is still open.
-
-### Latest Pilot 0 admission
-
-On 2026-12-23, Demo C was rolled forward to a fresh empty workspace, reusing its existing operator and workspace IDs. The previous workspace was discarded before any user data was entered. The operator was reported successfully added. The live canary smoke suite was explicitly skipped; do not treat the admission as a passed canary until all five checks pass.
+Add operators without live email using `bash application/scripts/epm-hosted-add-operator.sh --target pilot0`. Run `SMOKE-01`–`SMOKE-05` on the admitted canary (`demo-a.stedana.com`) before any further hosted admissions.
 
 ---
 

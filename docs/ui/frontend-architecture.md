@@ -6,13 +6,13 @@
 
 The browser delivers Portfolio/identity/Provider, Lease/Inspection, Money/reporting, Maintenance, manual communications, Tasks/waiting, owner concerns, search and information review, AI-governance controls and manual Intake. [Workflow guide](workflows.md) maps their source authority and code. Home uses independent full-summary/live-attention queries, capture-bound source pages, visible transition/minute refresh and source-owned commands; completed acceptance is recorded in [DASH-001](../archive/designs/DASH-001_DESIGN_COMPLETED_2026-10-14.md). Production AI capabilities require owning registrations; [functional intake/review backlogs](../active/DATA-002_DESIGN.md) retains its deferred workflows.
 
-Implementation uses `src/app` for routing/bootstrap, `src/shared` for contextual reads, search, information review and recovery, and `src/workflows` for source forms/records. It does not use the earlier proposed per-feature folder tree. React Router, TanStack Query and React Hook Form separate navigation, remote facts and editable input. Generated contract files are replaced reproducibly, never hand-edited.
+Implementation uses `src/app` for routing/bootstrap, `src/shared` for contextual reads, search, information review and recovery, `src/workflows` for source forms/records, and `src/admin` + `src/central` for the hosted Admin and Central login portals (`npm run build:admin`, `npm run build:central`). React Router, TanStack Query and React Hook Form separate navigation, remote facts and editable input. Generated contract files (including `@epm/contracts/hosted-usage`) are replaced reproducibly, never hand-edited.
 
 ## Bootstrap, routes and context
 
 [workspace-gate.tsx](../../application/apps/web/src/app/workspace-gate.tsx) gates children on typed bootstrap. [workspace-scope.ts](../../application/apps/web/src/app/workspace-scope.ts) separates workspace/runtime query identities. Busy/missing/invalid/unsupported workspace and connection errors are distinct. No failed load becomes an empty directory.
 
-[destinations.ts](../../application/apps/web/src/app/destinations.ts) defines permanent destinations and allowed Property/Owner child sections. Home and Settings stay fixed; hidden available destinations remain under More/context. Typed IDs/sections map to canonical paths; source targets are not arbitrary URLs. Appearance/navigation persist through revision-safe Operator preferences.
+[destinations.ts](../../application/apps/web/src/app/destinations.ts) defines permanent destinations and allowed Property/Owner child sections. Home and Settings stay fixed; hidden available destinations remain under More/context. Typed IDs/sections map to canonical paths; source targets are not arbitrary URLs. Navigation order/visibility persists through revision-safe Operator preferences (`Save preferences`), while Appearance (`epm.appearance.override` in `localStorage`, defaulting to system appearance on first run) and Automatic refresh save immediately in the browser.
 
 ## State ownership
 

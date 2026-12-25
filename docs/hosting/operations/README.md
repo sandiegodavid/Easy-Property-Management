@@ -14,7 +14,8 @@ This directory is the runbook for provisioning, deploying, monitoring and recove
 | [backup-restore-and-maintenance.md](backup-restore-and-maintenance.md) | Host and Operator backup paths, nightly assessment qualification, `recovery-status.sock` relay, Operator restore & Minimal Recovery Mode, Admin `repair_runtime`, whole-host control loss reconstruction, 4-phase announced maintenance windows, and production `workspace_invalid` remediation. |
 | [observability-and-budgets.md](observability-and-budgets.md) | Structured redacted JSON logging, negative secret-leak audit, GCP Ops Agent, 3 log-based metrics, 7 Cloud Monitoring alert policies, external uptime check, and `$250/mo` before-credit budget. |
 | [pilot0-admission-and-incidents.md](pilot0-admission-and-incidents.md) | H07 Admin Add Operator admission, capacity snapshot refresh, safe retry/seed failure handling, alert triage matrix, runtime repair, audited break-glass policy, and 7-day retirement window. |
-| [pilot0-release-rollout.md](pilot0-release-rollout.md) | Interactive rollout wizard & command-by-command cross-host macOS → VM offline packaging, immutable AMD64 OCI image builds, live Pilot 0 Operator rollout (canary-first + `SMOKE-01`..`05` gate + schema compatibility checks), Admin (`epm-h03-identity.service`) rollout, and the [December 2 host cleanup record](pilot0-release-rollout.md#7-december-2-2026-host-cleanup-record). |
+| [pilot0-release-rollout.md](pilot0-release-rollout.md) | Interactive rollout wizard & command-by-command cross-host macOS → VM offline packaging, immutable AMD64 OCI image builds, live Pilot 0 Operator rollout (canary-first + `SMOKE-01`..`05` gate + schema compatibility checks), Admin (`epm-h03-identity.service`) rollout, and release cleanup. |
+| [hosted-redeploy.md](hosted-redeploy.md) | Canonical zero-operator hosted redeploy runbook (`epm-hosted-redeploy.sh`) for both `epm-h07-candidate` (`epmdemo.xyz`) and Pilot 0 (`epm-h02-host` / `stedana.com`), including venv/schema sync, fresh `admin.sqlite` seeding, R2 bucket wipe, `EPM_ADMIN_IMAGE_SHA` rollout, and post-redeploy `Add operator` checks. |
 | [local-dev-and-qualification.md](local-dev-and-qualification.md) | Local pre-release gates, Mac Docker Desktop lab & interactive local test stack, Lima native Linux qualification, native GCP qualification runners, and post-deploy smoke gate ([HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md)). |
 | [local-docker-test-stack.md](local-docker-test-stack.md) | Local Docker Compose test stack (`http://localhost:18801` / `18802`), provisioning profile, local fault/state control `curl` recipes, and **Add Operator** Option A & Option B walkthroughs. |
 | [google-forms-setup.md](google-forms-setup.md) | Product-owned Google Forms ("Send feedback" and "Request invite") Apps Script deployment and operator workspace URL configuration. |
@@ -44,11 +45,9 @@ export OWNER_NAME="DC Technology"
 | **Cloud KMS** | Keyring `epm-h05-recovery` (`us-west1`), keys `operator-workspace-kek` and `admin-control-kek` (90-day rotation) |
 | **Cloudflare R2 & Secrets** | Bucket `epm-hosted-recovery` (WNAM, account `af47b25f59f829ac1fea7ceee6b2a6e3`), token `epm-h05-backup-proxy`, GCP Secret `epm-h05-r2-credentials`; Tunnel secret `epm-tunnel-d87e220e-e2a9-48c5-a67b-318255777bce` |
 | **Monitoring & Budget IDs** | Email channel `10994584444383148615` · Uptime check `epm-pilot0-host-heartbeat-LjGDGoURNUM` · `$250/mo` Budget `7b2ec8a9-1f99-4e31-a74b-040623e8d33a` · 7 alert policies (see [observability-and-budgets.md](observability-and-budgets.md)) |
-| **Observed Operator image (2026-12-20 deployment snapshot)** | `epm-pilot0-operator:h07-20261220-r3` (`sha256:5638997c3c7203da29fc2118380b48e867499b79a6863ab37bd5a72036b3f1c5`) · 0 active operators at snapshot time; Demo C was admitted afterwards (see [H07 qualification status](../design/mvp/h07-8-checkpoint.md)) |
-| **Observed Admin image (2026-12-20)** | `epm-pilot0-admin:h07-20261220-r3` (`sha256:d7eb212165e75122388a76da3937b5b4fda3fa352b072bba2b34ed11560dc47d`) with H07 onboarding services (`epm-h07-{capacity,controller,worker,test-sender}`) and live email disabled (`403`) |
-| **Latest Registered Catalog Release** | `epm-pilot0-operator:h07-20261220-r3` (`sha256:5638997c3c7203da29fc2118380b48e867499b79a6863ab37bd5a72036b3f1c5`) · Release ID `c98fb2c8-3a96-4e6b-897f-4ad68ef32ae2` |
-| **Pinned Policy & Seed** | Free v1 policy `05038762-822b-5aa1-8906-99c94decabbc` · Sample portfolio seed auto-pinned from `demo/dataset.json` + `demo/seed.py` |
-| **Pilot 0 Capacity (`gcp-amd64-pilot0-onboarding-v1`)** | Live H07 capacity publisher (`epm-h07-capacity.service`) publishes snapshots against `e2-standard-2`; the 0-commitment count is from the 2026-12-20 deployment snapshot. |
+| **Pinned Policy & Seed** | Pilot v1 policy `181dd8e6-aaf2-52db-a864-13bc8df41c16` (`plan_code='pilot'`, `max_units=None`, `storage_mode='unmetered_fair_use'`, `usable_bytes=None`) · Sample portfolio seed auto-pinned from `demo/dataset.json` + `demo/seed.py` |
+| **Live Deployment State** | On **2026-12-24**, both `epm-h07-candidate` and `epm-h02-host` were cleanly redeployed zero-operator via `epm-hosted-redeploy.sh` (`/etc/epm/auth`, `/etc/epm/onboarding.json`, `EPM_ADMIN_IMAGE_SHA`), and `demo-a` (Sample portfolio) was provisioned and claimed; inspect current running image digests before any rollout. |
+| **Pilot 0 Capacity (`gcp-amd64-pilot0-onboarding-v1`)** | Live H07 capacity publisher (`epm-h07-capacity.service`) publishes snapshots against `e2-standard-2`. |
 
 Before any change, use [rollout inspection](pilot0-release-rollout.md#choose-the-rollout-path)
 to confirm the running pins. The registered admission release can differ from the running release.
@@ -61,14 +60,20 @@ for a fresh verified point on the active binding.
 Run from the repository root (or `application/` for `npm`):
 
 ```bash
-# Inspect Pilot 0 or run a compatible rollout under the release runbook
+# Inspect or run a zero-operator redeploy (candidate or pilot0; greenfield reset)
+bash application/scripts/epm-hosted-redeploy.sh --target candidate|pilot0 [inspect]
+
+# Inspect Pilot 0 or run a compatible in-place rollout under the release runbook
 bash application/scripts/epm-pilot0-rollout.sh [rollout|inspect|smoke|rollback|cleanup]
 
 # Inspect and reclaim unused release artifacts
 bash application/scripts/epm-pilot0-release-cleanup.sh [cleanup|inspect]
 
-# Guided H07 Admin Add Operator wizard (without live email; supports candidate or pilot0)
+# Guided H07 Admin Add Operator wizard (without live email; supersedes legacy epm-pilot0-add-operator.sh)
 bash application/scripts/epm-hosted-add-operator.sh --target pilot0
+
+# Read-only Pilot 0 host preflight check (run on VM with host Python 3.14)
+# /opt/epm/python/bin/python3 application/scripts/h07_preflight.py
 
 # Guided Pilot 0 operator email transfer (e.g. onboarding/import Gmail -> real owner's Gmail)
 bash application/scripts/epm-pilot0-transfer-email.sh

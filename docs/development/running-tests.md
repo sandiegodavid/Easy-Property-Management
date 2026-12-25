@@ -30,14 +30,20 @@ For changed Python files:
 
 ## 2. Backend Tests (`pytest`)
 
-Always invoke pytest via `.venv/bin/python -m pytest` (not `.venv/bin/pytest` directly). Because [pyproject.toml](../../application/pyproject.toml#L55) sets `--import-mode=importlib`, running `.venv/bin/pytest` directly omits `application/` from `sys.path` and fails to import `scripts.hosted_package` in hosted artifact/access tests.
+Always invoke pytest via `.venv/bin/python -m pytest` (not `.venv/bin/pytest` directly). Because [pyproject.toml](../../application/pyproject.toml#L54) sets `--import-mode=importlib`, running `.venv/bin/pytest` directly omits `application/` from `sys.path` and fails to import `scripts.hosted_package` in hosted artifact/access tests.
 
 ```bash
-# Full backend suite
+# Full server backend suite (testpaths = ["apps/server/app"])
 .venv/bin/python -m pytest
+
+# Script and demo test suites (not included in bare pytest due to testpaths)
+.venv/bin/python -m pytest scripts/tests demo/test_demo.py
 
 # Focused module or file
 .venv/bin/python -m pytest apps/server/app/modules/tasks/tests/test_tasks.py
+
+# Offline read-only workspace snapshot audit
+.venv/bin/python -m app.workspace_audit /path/to/workspace-or-snapshot.sqlite
 
 # Discovery only (no tests executed)
 .venv/bin/python -m pytest --collect-only -q

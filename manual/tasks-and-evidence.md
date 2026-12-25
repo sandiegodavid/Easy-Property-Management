@@ -65,7 +65,13 @@ Retaining evidence does not automatically create a Maintenance issue or recorded
 1. Start from the actual Lease, issue, expense, deposit, owner report or Inspection observation.
 2. Choose its Attach action, select the file and review purpose/context.
 3. Wait for the file result. If the business record saved but upload failed, retry only evidence.
-4. Open metadata/history and download only when content is available.
+4. Open metadata/history and download only when content is available. Hosted R2 audio and video attachments support in-place seeking (`Range` streaming).
 5. Archive the association with required reason/confirmation when incorrect or no longer active. This is not a general permanent-delete action.
 
-Do not place files manually into managed `files/` or edit database rows. Recovery saves the expected name, size, and hash. Reselect the original file after restart. Use the file actions on the source record for evidence and installer commands for workspace administration.
+**Upload limits and allowed file types:**
+- **Hosted workspaces (fair-use limits):** **25 MB** for email (`.eml`, `.msg`), **50 MB** for images (JPEG, PNG, WebP, HEIC/HEIF, TIFF), documents (PDF, TXT, CSV, Office documents), and audio, and **100 MB** for video (MP4, MOV, WebM). Raw archives (`.zip`, `.tar`, `.7z`), executables, `.svg`, and `.html` are rejected, and file bytes are verified against the declared type.
+- **Local standalone edition:** 50 MiB upload ceiling under `files/managed/`.
+
+After a hosted restore, files still awaiting full integrity verification appear under **Settings → Protection and recovery → Restored evidence status**, where you can run **Verify pending evidence**. Contact support before replacing any file reported `missing` or `quarantined`.
+
+Do not place files manually into managed `files/` or edit database rows. Recovery saves the expected name, size, and hash. Reselect the original file after restart. Use the file actions on the source record for evidence and installer commands for local workspace administration.

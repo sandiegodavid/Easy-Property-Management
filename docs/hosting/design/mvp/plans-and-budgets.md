@@ -23,9 +23,7 @@ Use the [workspace subscriptions](workspace-subscriptions.md) catalog for active
 - Include compute, persistent storage, backups, authentication, transactional email,
   networking and monitoring. Track billing/payment-provider fees separately and
   disclose them in the unit-economics model; tenant payment fees are out of scope.
-- The user reports Google credits of approximately $300/month until February.
-  Confirm actual account terms/end date before financial planning. Credits fund
-  validation and experiments; they do not reduce the recorded steady-state cost.
+- Confirmed GCP credits expire **January 22, 2027** (recorded in [PILOT_0_COST_AND_OPS_WORKSHEET.md](../../qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md)). Credits fund validation and experiments; they do not reduce the recorded steady-state before-credit cost.
 - Admin authorizes a spending envelope. Automation may place/provision capacity
   within it, using qualified profiles. Exceeding it requires explicit approval.
   Budget alerts are not enforcement. Account for delayed metering and outstanding

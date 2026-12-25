@@ -15,7 +15,7 @@ FastAPI · hosted origin/session policy (or local dev loopback) · packaged web 
     └─ shared runtime, audit, errors and storage mechanics
     │
     ├─ private workspace SQLite database (persistent container mount / local dev folder)
-    ├─ managed evidence files (private mount; planned Cloudflare R2 blob storage)
+    ├─ managed evidence files (local/demo filesystem; hosted Cloudflare R2 CSE under STORAGE-001)
     └─ off-host encrypted recovery (Cloudflare R2 + GCP Cloud KMS; platform secret custody)
 ```
 
@@ -33,6 +33,7 @@ The backend and core UI-001 browser workflows are implemented, including Money, 
 | `tenants` | Tenant role/profile and contact preference | [Tenants](modules/tenants.md) |
 | `leases` | Terms, participants, contract lifecycle, renewal and termination | [Leases](modules/leases.md) |
 | `inspections` | Condition reports, evidence, acknowledgment and comparison | [Inspections](modules/inspections.md) |
+| `maintenance` | Property issues, reporter attribution, quotes, assignments, appointments and work journals | [Maintenance](modules/maintenance.md) |
 | `vendors` | Provider profiles, categories, references and reputation links | [Providers](modules/providers.md) |
 | `finance` | Expected/recorded rent, actual expenses/refunds, checks, deposits and summaries | [Finance](modules/finance.md) |
 | `owner_accounting` | Owner rent claims and verified Finance receipt provenance | [Owner accounting](modules/owner-accounting.md) |
@@ -42,6 +43,8 @@ The backend and core UI-001 browser workflows are implemented, including Money, 
 | `intake` | Canonical retained source evidence, identity and revision lineage | [Intake](modules/intake.md) |
 | `ai_governance` | Provider-neutral configuration, governed generation/review infrastructure | [AI governance](modules/ai-governance.md) |
 | `operator` | Bounded source compositions, information review, preferences and incomplete forms | [Operator](modules/operator.md) |
+
+Hosted control and runtime packages (`host_agent`, `hosted_access`, `hosted_admin`, `hosted_recovery`) live alongside business modules under `application/apps/server/app/modules/` and are documented in [Hosted Live Architecture](hosting/ARCHITECTURE.md).
 
 Navigation names differ from package boundaries. An Owners view can compose Portfolio, concerns, communication and whole-property money; it does not own those records. Documents and interactions are contextual. Operator composes Home from source-module reads in `bootstrap/operator_support.py` and registers those reads in `bootstrap/api.py`. Legal/HOA cases, spreadsheet intake and connected-assistant transport are separate planned delivery, rather than existing modules hidden behind the navigation.
 
@@ -71,7 +74,7 @@ Source authority must remain visible across coordination:
 
 ## Shared platform contracts
 
-[Persistence](platform/persistence.md) defines immediate writes, deferred snapshots, current-schema validation, original-result replay and portable validation. [Command history](platform/command-history.md) defines the shared `app/platform/command_history/` spec, envelope, and chain validation kit. [API contracts](platform/api-contracts.md) defines the shared problem envelope and generated-contract boundary. [Transport and security](platform/security-and-audit.md) defines hosted gateway/session references, local dev Host/Origin controls, secrets and disclosure.
+[Persistence](platform/persistence.md) defines immediate writes, deferred snapshots, current-schema validation, Tier 1 (DDL) vs. Tier 2 (module-scoped) integrity isolation, offline `python -m app.workspace_audit` verification sharing the runtime validator registry, original-result replay, and portable validation. [Command history](platform/command-history.md) defines the shared `app/platform/command_history/` spec, envelope, and chain validation kit. [API contracts](platform/api-contracts.md) defines the shared problem envelope and generated-contract boundary. [Transport and security](platform/security-and-audit.md) defines hosted gateway/session references, local dev Host/Origin controls, secrets and disclosure.
 
 Store monetary values as integer USD cents and exact formatted decimal strings. Use stored Property zones for business dates, aware UTC instants for event time and explicit captured `asOf` for read classifications. Keep aggregate revisions, append markers and runtime epochs distinct.
 
@@ -91,9 +94,9 @@ Research and planned feature designs separate an EPM-invoked draft action, a sha
 
 [HOSTED-001](hosting/design/mvp/delivery-plan.md#implementation-slices) and [Hosted Live Architecture](hosting/ARCHITECTURE.md) define the primary production runtime. The modular business core runs in dedicated non-root operator containers with persistent private SQLite/files, one authoritative writer, registered subdomains, and shared Cloudflare gateway + central managed login. Admin/control jobs, protected inventory/host agent, and effective hosted-access authority remain distinct from each business workspace. PostgreSQL, Kubernetes, staff collaboration, and local/cloud sync are not prerequisites.
 
-Pilot 0 (`H01–H06`) is **LIVE / GO** for invited Free operators within qualified capacity with isolation, identity, usage safeguards, and nightly verified off-host/control recovery proofs. H07–H12 cover automated provisioning, unit entitlements, later provider billing, releases, runtime management and growth qualification.
+Pilot 0 (`H01–H06`) is **LIVE / GO** for invited operators within qualified capacity with isolation, identity, usage safeguards, and nightly verified off-host/control recovery proofs. `H07` (automated Add Operator) is implemented and deployed (live canary smoke & transactional email gates pending), and `STORAGE-001` (Cloudflare R2 evidence storage + quota retirement) is implemented and locally verified (live GCP/Cloudflare Worker rollout pending). Remaining `H08–H12` slices cover commercial subscription management, later provider billing, releases, runtime management, and growth qualification.
 
-**Planned [workspace subscriptions](hosting/design/mvp/workspace-subscriptions.md).** Admin owns versioned assignments and terms. Hosted Access applies trusted revisions independently of session revocation. Portfolio counts active Spaces under active parents in the business transaction. A shared workspace guard serializes policy changes and capacity writes across the two stores. Admin displays asynchronous observations. Restore preserves current grants. Unit caps, infrastructure safeguards and service permissions are independent. Standalone local operation has an explicit unlimited policy without online licensing.
+**[Workspace subscriptions](hosting/design/mvp/workspace-subscriptions.md) (`SUB-001`–`SUB-003` implemented & locally verified; hosted qualification and `SUB-004`–`SUB-011` pending).** Admin owns versioned `workspace_policies` and `workspace_subscriptions`. Hosted Access applies trusted revisions independently of session revocation. Portfolio counts active Spaces under active parents in the business transaction and enforces unit limits (`unit_limit_exceeded`) pre-commit. A shared workspace guard serializes policy changes and capacity writes across the two stores. Admin displays asynchronous observations. Restore preserves current grants and records restore-time unit overage. Unit caps, infrastructure safeguards (`r2-sqlite-v1`), and service permissions are independent. Standalone local operation uses `StandaloneUnlimitedPolicy` without online licensing.
 
 PORTAL-001/002 add tenant/owner grants and scoped source compositions after hosting. No portal reuses the broad operator actor or opens another workspace/control database. Operator, tenant and owner rent/lease/payment views share source facts; Maintenance owns tenant issues, Owner management owns owner concerns and Finance owns rent/late-fee accounting. [Portal plan](active/PORTALS_IMPLEMENTATION_PLAN.md) defines UI/backend acceptance; [Finance](modules/late-fees.md) owns reviewed late-fee assessment and publishes source-owned explanations.
 

@@ -32,6 +32,8 @@ The outer Lease operation also validates its own Lease revision. A contract end 
 
 `/api/properties` and child `/spaces` operations own inventory. `/api/spaces/{id}/status`, occupancy and availability routes own operational status. Inventory and status operations have separate read-only ID/key lookup routes. Property lists and status summaries return bounded source facts; the [Operator module](operator.md) composes contextual directories and owner views.
 
+`GET /api/portfolio/unit-capacity` (`Cache-Control: no-store`, `hosted_access/api/unit_capacity.py`) provides an advisory capacity preview against the workspace's active-unit count (`SUB-002`/`SUB-003`). Unit-increasing portfolio mutations (property/space create and restore) enforce hosted unit entitlements pre-commit under the shared workspace guard (`409 unit_limit_exceeded`, `403 subscription_restricted`, `503 hosted_entitlement_unavailable`), while standalone local mode uses `StandaloneUnlimitedPolicy`.
+
 Property filters combine ownership, lifecycle, occupancy, availability and attention with AND semantics; a multi-space Property matches occupancy and availability when the same active Space meets both selected conditions. Filtered recognition previews and rental counts use those same Space predicates. Matching totals use the same predicates before the cursor, and page selection/hydration share one snapshot. `/api/portfolio/status-summary` returns active-inventory counts from one aggregate query under the owning read transaction without loading full inventory or status histories. A property scope checks that the property exists and restricts the aggregate to it. The availability breakdown includes Not available and Not set.
 
 ## Code path for timeline work

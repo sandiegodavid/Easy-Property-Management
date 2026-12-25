@@ -8,11 +8,11 @@ Delivered workflows cover portfolio and people, leases and inspections, maintena
 
 ## Immediate delivery
 
-The [backlog](docs/FEATURE_BACKLOG.md#now--hosted-mvp-then-tenant-and-owner-portals) schedules HOSTED-001, followed by tenant PORTAL-001 and owner PORTAL-002. **Pilot 0 (`H01–H06`) is LIVE / GO**; slices `H07–H12` remain planned pending the 4-week Pilot 0 repeat-use evaluation (see [hosted delivery plan](docs/hosting/design/mvp/delivery-plan.md#implementation-slices) and [hosting hub](docs/hosting/README.md)).
+The [backlog](docs/FEATURE_BACKLOG.md#now--hosted-mvp-then-tenant-and-owner-portals) schedules HOSTED-001, followed by tenant PORTAL-001 and owner PORTAL-002. **Pilot 0 (`H01–H06`) is LIVE / GO**, **`H07` automated Add Operator** is deployed on Pilot 0 (live `SMOKE-01`–`SMOKE-05` verification and live transactional email remain open gates), and **`STORAGE-001`** (Cloudflare R2 evidence storage + quota retirement) plus **`H08` (`SUB-001`–`SUB-003`)** (unit-based subscription foundation) are implemented and locally verified pending live rollout and hosted qualification. Remaining `H08` (`SUB-004`–`SUB-008`) and `H09–H12` slices stay gated on the 4-week Pilot 0 repeat-use evaluation (see [hosted delivery plan](docs/hosting/design/mvp/delivery-plan.md#implementation-slices) and [hosting hub](docs/hosting/README.md)).
 
-The first release milestone is **Pilot 0 at H06**: invited operators within qualified capacity, Free Pilot 0 workspaces, Admin-lite provisioning, nightly verified off-host backups and rehearsed restore. Keep containers running, use one announced maintenance window, and record manual operational time and gross cost. No Stripe, idle-wake automation or per-operator update scheduling in this pilot.
+The first release milestone is **Pilot 0 (`H01–H06` + `H07`)**: invited operators within qualified capacity, unlimited-unit Pilot workspaces, automated Add Operator provisioning, nightly verified off-host backups, and rehearsed self-service restore. Containers stay running with one announced maintenance window, and manual operational time and gross cost are tracked. No Stripe, idle-wake automation, or per-operator update scheduling in Pilot 0.
 
-Later slices deliver automated provisioning, a unit-count-based pricing catalog (paired with Cloudflare R2 evidence storage and fair-use limits under [STORAGE-001](docs/hosting/design/mvp/r2-evidence-storage.md)), [manual unit subscriptions](docs/hosting/design/mvp/workspace-subscriptions.md), a shared commercial recovery target, later Stripe operator billing and independent updates. Tenant/owner portals then add scoped rent, late-fee explanations, lease terms and payments; tenants report issues, and owners report concerns and view reports. [Portal delivery](docs/active/PORTALS_IMPLEMENTATION_PLAN.md) reuses [GA lease late fees](docs/modules/late-fees.md) and PAY-001/002 for payment execution.
+Delivered locally and queued for hosted rollout: Cloudflare R2 evidence storage with fair-use limits (`STORAGE-001`, [design](docs/hosting/design/mvp/r2-evidence-storage.md) · [checkpoint](docs/hosting/design/mvp/storage-001-checkpoint.md)) and unit-based subscriptions (`SUB-001`–`SUB-003`, [workspace subscriptions](docs/hosting/design/mvp/workspace-subscriptions.md)). Later slices add commercial subscription controls (`SUB-004`–`SUB-008`), a shared commercial recovery target, Stripe operator billing (`H09`), independent updates (`H10`), and Trial idle-wake (`H11`). Tenant and owner portals then add scoped rent, late-fee explanations, lease terms, and payments; tenants report issues, and owners report concerns and view reports. [Portal delivery](docs/active/PORTALS_IMPLEMENTATION_PLAN.md) reuses [GA lease late fees](docs/modules/late-fees.md) and PAY-001/002 for payment execution.
 
 All four portals (Admin, Operator, Tenant, Owner) are **hosted-only in production** and support local development and testing. Local development support does not make unimplemented portals available to customers. See the [deployment matrix](docs/hosting/design/mvp/scope.md#development-and-production-deployment-boundary).
 
@@ -33,12 +33,14 @@ The application uses React, Vite and TypeScript in the browser, with Python, Fas
 ```text
 manual/                         Operator setup, task guides and troubleshooting
 docs/                           Architecture, module guides, active work and archives
+biz/                            Live stedana.com static landing page and GTM docs
 application/
   apps/server/                  FastAPI modules and backend tests
-  apps/web/                     React workflows and browser tests
+  apps/web/                     React workflows (Operator, Admin, Central) and browser tests
   packages/                     Shared UI, generated API contracts and test support
-  database/sqlite-migrations/   Current greenfield schema baseline
-  scripts/                      Development, build and deployment helpers
+  database/                     Greenfield Alembic schema baselines (business + hosted stores)
+  deploy/                       Hosted Docker/GCP/Cloudflare Worker tooling, local-test harness & Google Forms scripts
+  scripts/                      Development, build, quality-gate and deployment helpers
   demo/                         Synthetic portfolio and demo tooling
 ```
 
@@ -64,7 +66,9 @@ Keep this Python environment active for the commands below. Build and test tooli
 
 Use Docker Desktop on the Mac for routine hosted-container development; the native
 Python/Vite Operator workflow below remains supported. Hosted build/launch tooling
-lives under `application/deploy/hosted-mvp/` (Pilot 0 `H01–H06` live).
+lives under `application/deploy/hosted-mvp/` (including the local Docker hosted
+fault/state harness in `local-test/` and the Cloudflare R2 Evidence Worker in
+`cloudflare/evidence-worker/`).
 
 Keep the separate Lima `epm-quota-test` VM for native Linux quota/sandbox/host-agent
 and reboot tests, stopped when unused. Preserve its baseline before installing Docker
@@ -176,7 +180,7 @@ npm run package:web
 npm run test:web -- apps/web/tests/home-layout.spec.ts
 ```
 
-Packaged browser tests start local FastAPI servers on ports 18744/18745 with disposable workspaces and the wheel's extracted assets. `npm run test:web` without a selector runs all browser suites. See [code-quality requirements](docs/CODE_QUALITY.md) for Python Ruff checks and [browser validation](docs/ui/validation.md) for recorded acceptance evidence.
+Packaged browser tests start local FastAPI servers on ports 18744/18745 with disposable workspaces and the wheel's extracted assets. `npm run test:web` without a selector runs all browser suites. For backend module complexity checks run `.venv/bin/python scripts/check_module_complexity.py`, and for offline read-only workspace snapshot audits run `.venv/bin/python -m app.workspace_audit <workspace-or-sqlite-path>`. See [running tests](docs/development/running-tests.md), [code-quality requirements](docs/CODE_QUALITY.md), and [browser validation](docs/ui/validation.md).
 
 ### Demo end-to-end tests (Playwright)
 
@@ -220,4 +224,5 @@ Optional automatic daily backups are enabled with `python -m app enable-automati
 
 ### Managed file storage
 
-Managed photos, attachments and evidence files are stored locally under the external workspace (`files/managed/<sha256>`) with `fileStorageProvider` set to `"local"`. AWS S3 file storage is not supported; remote storage for photo, attachment and evidence blobs will migrate to Cloudflare R2. See the [Files guide](docs/modules/files.md) for integrity and verification behavior.
+- **Local / demo workspaces** store managed photos, attachments, and evidence files locally under `files/managed/<sha256>` (`fileStorageProvider: "local"`, 50 MiB limit).
+- **Hosted workspaces (`STORAGE-001`, implemented and locally verified, pending live GCP/Cloudflare Worker rollout)** store evidence blobs encrypted in Cloudflare R2 (`epm-evidence`) using container-side chunked `AES-256-GCM` (`epm-evidence-cse-v1`), `epm-blob-proxy` / `epm-r2-cred-issuer`, the Create-Only Evidence Worker, fair-use category upload limits (25 MB email, 50 MB images/documents/audio, 100 MB video), `Range` media playback, and reference-only R2 backups. AWS S3 file storage is not supported. See the [Files guide](docs/modules/files.md) for integrity and verification behavior.

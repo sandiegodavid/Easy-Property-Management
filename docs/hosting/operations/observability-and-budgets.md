@@ -89,6 +89,9 @@ gcloud monitoring uptime create epm-pilot0-host-heartbeat \
   --protocol=https --path=/ --period=5 --timeout=10
 
 # 3. $250/mo before-credit Billing Budget (live ID: 7b2ec8a9-1f99-4e31-a74b-040623e8d33a)
+#    Note: once STORAGE-001.4 R2 Worker is live, Pilot 0 reserves $10/mo for Cloudflare
+#    (adjusting the GCP sub-budget to $240/mo) and surfaces combined GCP + Cloudflare gross
+#    spend badges via /api/admin/storage-budget and epm-storage-alerts.{service,timer}.
 gcloud billing budgets create \
   --billing-account="$BILLING_ACCOUNT" \
   --billing-project="$PROJECT_ID" \

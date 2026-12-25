@@ -19,11 +19,14 @@
 | Message/situation | Safe response |
 | --- | --- |
 | Unfinished form saved | Input is recoverable; official submission still requires its action. |
-| Outcome unknown | **Check original result**. If instructed, **Retry original attempt** with the same retained request; do not open a new replacement transaction. |
+| Outcome unknown | Choose **Check submission**. If instructed, use **Retry same submission**, **Fix and continue**, or **Discard…**; do not open a new replacement transaction. |
 | Source changed/revision conflict | Review the latest owning record, preserve/recheck edits and explicitly confirm current source before resubmission. |
 | Missing child after removal | Recover the original operation from the saved attempt; a later missing-child read does not prove the removal failed. |
 | File reselection required | Select the original bytes. Name/size/hash must match; a different file needs a new properly reviewed upload flow. |
 | Payment saved, upload failed | Inspect the payment/receipt first, then retry only the evidence attachment. |
+| Upload rejected (type, mismatch, size, or rate limit) | Check hosted category caps (25 MB email; 50 MB images/documents/audio; 100 MB video) and disallowed formats (`.zip`/archives, executables, `.svg`, `.html`). For burst rate limits (`429`), wait for the indicated retry interval and resubmit with your preserved form inputs. |
+| Unit limit reached or subscription restricted | Choose **Save draft and manage units**, open **Settings → View unit breakdown**, or click **Refresh workspace status** if your plan recently changed. |
+| Section temporarily unavailable (module integrity) | Note the support reference shown in the notice and contact support rather than retrying writes; unaffected sections remain usable. |
 | Invalid field/oversized content | Keep input, correct the indicated field or reduce the identified content/file size. Do not split financial records merely to bypass validation. |
 | Saved-form capacity reached | Review completed/resolvable entries through Unfinished forms. Do not discard unresolved command outcomes to make space. |
 
@@ -39,9 +42,9 @@ Open the source detail and history. Distinguish agreement from actual receipt, e
 
 ## Evidence unavailable or backup failed
 
-Inspect the retained metadata/storage state. Do not manually change managed paths. For remote evidence, ask the installer to check configured bucket/version access. A full Intake read may fail when its required audit cannot be recorded; do not bypass that read protection.
+Inspect the retained metadata/storage state. Do not manually change managed paths. In hosted workspaces, open **Settings → Protection and recovery → Restored evidence status** and run **Verify pending evidence** if files are still pending verification after a restore; if files report `missing` or `quarantined`, keep your original copies and contact support rather than altering managed paths. A full Intake read may fail when its required audit cannot be recorded; do not bypass that read protection.
 
-For backups, verify the destination is mounted/supported, sufficient storage is available, passphrase is correct and required remote file versions are accessible. Use the command's failure reason, preserve the original workspace/archive and contact support rather than disabling validation.
+For local archive backups, verify the destination is mounted/supported, sufficient storage is available, the passphrase is correct, and local `files/` are intact and verifiable. For hosted off-host R2 backups, check **Settings → Data and backup** / **Backup protection**. Use the reported failure reason, preserve the original workspace/archive, and contact support rather than disabling validation.
 
 ## Contact support
 

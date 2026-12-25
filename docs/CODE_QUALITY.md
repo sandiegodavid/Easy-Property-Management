@@ -15,13 +15,22 @@ For business module changes, also run the required four-rule complexity gate fro
 
 This runs `C901`, `PLR0912`, `PLR0913`, and `PLR0915` across non-test
 `apps/server/app/modules` independently of the broader module ignores in
-`application/pyproject.toml` and fails on any violation (zero-tolerance gate).
+`application/pyproject.toml` and fails on any violation (zero-tolerance gate;
+all 768 historical baseline warnings were cleared in December 2026).
 Pass `--base HEAD` (or a merge base) only when inspecting per-file deltas
 against a historical revision.
 
+### Workspace data auditing
+
+Whenever a database schema or validation rule changes, update the shared
+integrity checks, offline audit coverage (`python -m app.workspace_audit`), and
+focused tests (`apps/server/app/platform/tests/test_workspace_audit.py`) in the
+same change so runtime verification and the standalone CLI stay on the same
+validator registry.
+
 ## React, TypeScript, and JavaScript
 
-The React/Vite application, shared UI package and generated contracts are implemented; remaining browser workflows follow the active UI delivery plan. Use npm, one workspace manifest, and one committed lockfile under `application/`; install dependencies with `npm ci` on a current Node.js LTS release.
+The React/Vite application, shared UI package, and generated contracts are implemented; new UI workflows ship with their owning feature's browser acceptance tests (see [running tests](development/running-tests.md)). Use npm, one workspace manifest, and one committed lockfile under `application/`; install dependencies with `npm ci` on a current Node.js LTS release.
 
 From `application/`, run:
 
@@ -30,9 +39,10 @@ npm ci
 npm run lint
 npm run format:check
 npm run typecheck
+npm run contracts:check
 ```
 
-`npm run check` runs all three validation commands. `npm run lint:fix` applies available ESLint fixes; `npm run format` applies Prettier formatting. Review automatic changes, then rerun validation.
+`npm run check` runs lint, formatting, and type checking; `npm run contracts:check` verifies generated OpenAPI/TypeScript contract reproducibility without touching SQLite. `npm run lint:fix` applies available ESLint fixes; `npm run format` applies Prettier formatting. Review automatic changes, then rerun validation.
 
 ### Rules and responsibilities
 
@@ -49,4 +59,4 @@ Type checking must cover the actual frontend and generated contracts. A no-sourc
 
 ## Completion gate
 
-Run the applicable checks after the final edit. A change is ready when lint, formatting, type checking (where applicable), and the required focused behavioral checks pass. A missing dependency or unavailable tool is an incomplete check, not a passing result. Keep [AGENTS.md](../AGENTS.md)'s implementation instructions aligned with these commands.
+Run the applicable checks after the final edit. A change is ready when lint, formatting, type checking (where applicable), and the required focused behavioral checks pass. After every hosted deployment, run the live canary smoke suite (`SMOKE-01`–`SMOKE-05`, [Hosted Operator Post-Deploy Smoke Design](active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md)). A missing dependency or unavailable tool is an incomplete check, not a passing result. Keep [AGENTS.md](../AGENTS.md)'s implementation instructions aligned with these commands.

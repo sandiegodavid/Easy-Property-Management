@@ -74,7 +74,7 @@ Use this for [checkout-based serving](../../manual/installation.md), not release
 
 [Source](../../application/scripts/epm-pilot0-rollout.sh). Guided macOS wizard implementing
 [pilot0-release-rollout.md](../hosting/operations/pilot0-release-rollout.md) for `epm-h02-host`
-(`epmdemo.xyz`) over IAP. The runbook specifies when the wizard can be used and when shared identity or
+(`stedana.com`) over IAP. The runbook specifies when the wizard can be used and when shared identity or
 schema changes require a manual rollout. Use `inspect` for a read-only host check.
 The wizard also provides `smoke`, `rollback` and `cleanup`.
 
@@ -85,6 +85,26 @@ bash application/scripts/epm-pilot0-rollout.sh --help
 
 Persists non-secret defaults and pre-rollout snapshots under
 `~/Library/Application Support/EPM/pilot0-rollout/`. Run interactively on macOS.
+
+### Hosted zero-operator redeploy wizard
+
+[Source](../../application/scripts/epm-hosted-redeploy.sh). Interactive macOS wizard implementing
+[hosted-redeploy.md](../hosting/operations/hosted-redeploy.md) for `--target candidate` (`epmdemo.xyz`)
+or `--target pilot0` (`stedana.com`). Syncs venv/schemas, preserves `control_meta`/`admin_principals`/`qualified_releases`/`workspace_policies`, wipes operators and R2 recovery bucket, seeds fresh `admin.sqlite`, updates `EPM_ADMIN_IMAGE_SHA`, and cleans obsolete release images.
+
+```bash
+bash application/scripts/epm-hosted-redeploy.sh --target candidate|pilot0 [inspect]
+```
+
+### Additional hosted operations, quality & test helpers
+
+- [`epm-pilot0-release-cleanup.sh`](../../application/scripts/epm-pilot0-release-cleanup.sh) & [`pilot0_release_cleanup.py`](../../application/scripts/pilot0_release_cleanup.py) — Conservative Pilot 0 host release, Docker image, and staging cleanup wizard/helper.
+- [`epm-pilot0-transfer-email.sh`](../../application/scripts/epm-pilot0-transfer-email.sh) — Transfers a Pilot 0 Operator workspace on `epm-h02-host` (`stedana.com`) to a new Gmail while preserving business data/workspace IDs.
+- [`epm-pilot0-download-db.sh`](../../application/scripts/epm-pilot0-download-db.sh) — Downloads a consistent SQLite snapshot of a hosted Pilot 0 Operator database over IAP SSH/SCP for consented troubleshooting.
+- [`h07_preflight.py`](../../application/scripts/h07_preflight.py) — Read-only Pilot 0 host preflight checker (run with host Python 3.14).
+- [`hosted_package.py`](../../application/scripts/hosted_package.py) — Prepares allowlisted hosted component build contexts (`admin`, `operator`, `central`, `host_agent`) paired with `npm run build:admin` and `npm run build:central`.
+- [`check_module_complexity.py`](../../application/scripts/check_module_complexity.py) — Zero-tolerance `C901`/`PLR0912`/`PLR0913`/`PLR0915` gate for `apps/server/app/modules/` (required by `AGENTS.md`).
+- [`hosted_status_smoke_server.py`](../../application/scripts/hosted_status_smoke_server.py), [`managed_form_server.py`](../../application/scripts/managed_form_server.py), and [`list_web_tests.mjs`](../../application/scripts/list_web_tests.mjs) — Local Playwright status/managed-form test servers and web spec listing helper.
 
 ### Hosted H07 add-operator wizard (without live email)
 

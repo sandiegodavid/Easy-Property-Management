@@ -1,6 +1,6 @@
 # Workspace subscriptions and unit pricing
 
-**Accepted design · implementation in progress.** [SUB-001](../../../active/SUB-001_DESIGN.md) covers fresh Pilot provisioning and local recovery checks. Hosted rollout remains gated. This is the product and technical authority for SUB-001–011 under HOSTED-001. Prices are experiments. Nothing here authorizes charging, changing a live assignment or retiring data. See the [backlog](../../../FEATURE_BACKLOG.md#workspace-subscriptions), [delivery gates](delivery-plan.md#implementation-slices), [physical sizing](subscriptions-storage-and-runtime.md), [recovery](recovery.md) and [commercial plan](../../../../biz/gtm/stedana-marketing-pricing-plan.md).
+**Accepted design · implementation in progress.** [SUB-001](../../../active/SUB-001_DESIGN.md), [SUB-002](../../../active/SUB-002_DESIGN.md), and [SUB-003](../../../active/SUB-003_DESIGN.md) are implemented and locally verified (policy authority, unit counting/observations/UI, transactional capacity enforcement, and restore overage measurement). Hosted rollout and commercial enablement (`SUB-004`–`SUB-011`) remain gated. This is the product and technical authority for SUB-001–011 under HOSTED-001. Prices are experiments. Nothing here authorizes charging, changing a live assignment or retiring data. See the [backlog](../../../FEATURE_BACKLOG.md#workspace-subscriptions), [delivery gates](delivery-plan.md#implementation-slices), [physical sizing](subscriptions-storage-and-runtime.md), [recovery](recovery.md) and [commercial plan](../../../../biz/gtm/stedana-marketing-pricing-plan.md).
 
 ## What the customer buys
 
@@ -43,7 +43,7 @@ For an authorized, finite active subscription, permit a resulting count no great
 
 ## Authority and persistence
 
-| Owner | Planned contract |
+| Owner | Contract (`SUB-001`–`SUB-003` implemented locally; `SUB-004+` planned) |
 | --- | --- |
 | Admin catalog | Generalize storage_policies to workspace_policies. Publish immutable (plan_code, policy_version) with stable policy_id, nullable positive max_units, independent storage_mode, reserved usable_bytes, backup_interval_seconds, retained_nightly_points and keep_warm. Remove unit_limited as a storage mode. Reject absent fields and inconsistent combinations. Only an explicit valid unlimited policy permits null max_units |
 | Admin subscription | Workspace identity, desired assignment, last acknowledged assignment, increasing assignment revision, lifecycle, effective and expiry times, terms reference, authorization basis, scheduled changes and durable operation history. Trial eligibility survives workspace deletion under a bounded identity-retention policy |

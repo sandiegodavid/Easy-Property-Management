@@ -11,13 +11,13 @@
 ## 1. Pre-Admission Gate (Per Invited Operator)
 
 1. **Verified Capacity Headroom (No Arbitrary Count Cap):**
-   - Check Admin-lite **Cohort Overview** and host metrics (`disk/percent_used`, `memory/percent_used`, `cpu/utilization`).
-   - Confirm qualified physical disk, inode, and RAM headroom remain above reserve margins (`HOSTED_MVP_H04_9_FREE_SIZING.json` + `HOSTED_MVP_H05_9_RECOVERY_SIZING.json`).
+   - Check Admin **Cohort Overview** and host metrics (`disk/percent_used`, `memory/percent_used`, `cpu/utilization`).
+   - Confirm qualified physical disk, inode, and RAM headroom remain above reserve margins (`r2-sqlite-v1` flat SQLite profile `1 GiB / 64 MiB / 1.25 GiB` once `STORAGE-001` is live; historical Pilot 0 sizing pins in `HOSTED_MVP_H04_9_FREE_SIZING.json` + `HOSTED_MVP_H05_9_RECOVERY_SIZING.json`).
    - Five operators is an initial test target, **not** a hard cap. Admit a 6th+ operator only if qualified host resources permit; if capacity is unknown, stale, or exhausted, leave the request `Pending` (`Capacity review required`) and never overcommit.
 2. **Google OAuth Testing Allowlist:**
    - Add the invited operator's exact Google email to **GCP Console → project `project-47b72bb7-ba90-42c9-910` → Google Auth Platform → Audience → Test users** (limit: 100 test users).
 3. **Pilot 0 Disclosure (Zero Paid Claims):**
-   - Confirm the operator understands Pilot 0 is Free, invitation-only, best-effort support, 24h nightly backup objective with platform-managed encryption keys (not zero-knowledge), shared announced maintenance window, and no contractual SLA.
+   - Confirm the operator understands Pilot 0 is Free, invitation-only, best-effort support, 24h nightly backup objective with platform-managed encryption keys (not zero-knowledge), encrypted cloud object storage with fair-use limits for uploaded evidence (`STORAGE-001`), shared announced maintenance window, and no contractual SLA.
 
 ### 1.1 Refresh or Revise Host Capacity
 
@@ -28,7 +28,7 @@ If **Add operator** reports an unavailable or stale capacity observation, check 
 3. If measured use requires a reserve change, review and register a new immutable profile revision, preserve the recovery reserve and per-Operator budget unless separately approved, and publish a fresh snapshot referencing that revision (see [README.md](README.md#live-pilot-0-host-inventory--constants) for current live reserves and active headroom).
 4. Run the existing admission planner with a proposed pending commitment using the pinned Free budget. A preview does not reserve capacity. Submit in Admin only after confirming the result and reload the form to pick up the latest snapshot. Admission rechecks the profile and commitments in its own transaction.
 
-Periodic refresh remains manual today. See the [automation proposal](../design/pilot0-capacity-refresh.md).
+Periodic capacity observation runs automatically via `epm-h07-capacity.service` (`capacity_observer.py`). Use the manual procedure above only when investigating stale/failed observations or registering a revised capacity profile.
 
 ---
 
@@ -118,41 +118,16 @@ To investigate and reproduce the issue you reported (<brief description of issue
 
 Under our Pilot 0 support policy:
 - Purpose & Scope: Used solely to reproduce and diagnose <brief description of issue>.
-- Actor: <Your Name / Support Email> (DC Technology).
+- Actor: <Your Name / Support Email> (Stedana / DC Technology).
 - Duration / Expiry: Temporary troubleshooting window ending no later than <YYYY-MM-DD> (or upon issue resolution, whichever comes first).
 - Handling & Deletion: The temporary copy will be stored only on the support engineer's local workstation during troubleshooting and permanently deleted once investigation is complete. No backup encryption keys are exported.
 
 Please reply to this email confirming:
-"I authorize DC Technology support (<Your Name>) to capture and inspect a temporary read-only copy of my <workspace_slug> workspace database to troubleshoot <brief description of issue> until <YYYY-MM-DD>."
-
-Thank you,
-<Your Name>
-DC Technology (dctech92130@gmail.com)
-```
-
-**Template for customer written consent:**
-
-```
-Subject: Request for Temporary Support Access to Troubleshoot Your Workspace (<workspace_slug>)
-
-Hi <Operator Name>,
-
-To investigate and reproduce the issue you reported (<brief description of issue / ticket #>), we need your written permission to temporarily inspect a read-only copy of your workspace database (<workspace_slug>).
-
-Under our Pilot 0 support policy:
-
-Purpose & Scope: Used solely to reproduce and diagnose <brief description of issue>.
-Actor: <Your Name / Support Email> (Stedana).
-Duration / Expiry: Temporary troubleshooting window ending no later than <YYYY-MM-DD> (or upon issue resolution, whichever comes first).
-Handling & Deletion: The temporary copy will be stored only on the support engineer's local workstation during troubleshooting and permanently deleted once investigation is complete. No backup encryption keys are exported.
-
-Please reply to this email confirming:
-
 "I authorize Stedana support (<Your Name>) to capture and inspect a temporary read-only copy of my <workspace_slug> workspace database to troubleshoot <brief description of issue> until <YYYY-MM-DD>."
 
 Thank you,
 <Your Name>
-Stedana (support@stedana.com)
+Stedana (dctech92130@gmail.com)
 ```
 
 ---
@@ -160,9 +135,9 @@ Stedana (support@stedana.com)
 ## 4. Deliberate Workspace Retirement (7-Day Hold — H06 D10)
 
 Never hard-delete an active or newly retired workspace immediately:
-1. **Day 0 (Disable & Fence):** Disable the operator in Admin-lite (revokes sessions and fences ingress). Capture one final verified recovery point via `epm-backup-proxy` and confirm `manifest_sha256` is recorded.
+1. **Day 0 (Disable & Fence):** Disable the operator in Admin (revokes sessions and fences ingress). Capture one final verified recovery point via `epm-backup-proxy` and confirm `manifest_sha256` is recorded.
 2. **Days 0–7 (Hold Window):** Retain disabled workspace data and encrypted R2 recovery points for **7 full days** (reversible via operator-authenticated re-enable/restore).
-3. **Day 7+ (Final Retirement & Verified Cleanup):** Run explicit `retire_resources` through host-agent. Verify container removal, `ext4` project-quota tree cleanup (`cleanup_verified_at` recorded in `inventory.sqlite`), R2 prefix cleanup, and Google OAuth Testing allowlist removal. Record completion in `admin_audit` and the Pilot 0 worksheet.
+3. **Day 7+ (Final Retirement & Verified Cleanup):** Run explicit `retire_resources` through host-agent. Verify container removal, `ext4` project-quota tree cleanup (`cleanup_verified_at` recorded in `inventory.sqlite`), R2 prefix cleanup (once `STORAGE-001` is active, run `host_agent/infrastructure/evidence_erasure.py` to delete both `epm-evidence` and `epm-backups` deployment-scoped prefixes and verify 0 remaining objects), and Google OAuth Testing allowlist removal. Record completion in `admin_audit` and the Pilot 0 worksheet.
 
 ## H07 first-canary gate and incident handling
 

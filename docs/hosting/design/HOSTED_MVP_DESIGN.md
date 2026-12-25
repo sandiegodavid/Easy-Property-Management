@@ -1,6 +1,6 @@
 # Hosted MVP Design (`HOSTED-001`)
 
-**Status:** Pilot 0 (`H01–H06`) **LIVE / GO** (2026-11-24). H07 is implemented and deployed; Demo C was admitted with a fresh empty workspace, but the live `SMOKE-01`–`SMOKE-05` gate was skipped and remains unverified. Live transactional email remains disabled. Slices `H08–H12` remain planned and are gated on the 4-week Pilot 0 repeat-use evaluation. See [H07 qualification status](mvp/h07-8-checkpoint.md).
+**Status:** Pilot 0 (`H01–H06`) **LIVE / GO**. **H07** is implemented and deployed on both `epm-h07-candidate` and Pilot 0 (`epm-h02-host`; live `SMOKE-01`–`SMOKE-05` verification and live transactional email remain open gates). **`STORAGE-001`** (`STORAGE-001.1`–`STORAGE-001.5`) and **`H08` (`SUB-001`–`SUB-003`)** are implemented and locally verified, pending live Worker/GCP rollout and hosted qualification. Remaining `H08` (`SUB-004`–`SUB-008`) and `H09–H12` slices remain gated on the 4-week Pilot 0 repeat-use evaluation. See [H07 qualification status](mvp/h07-8-checkpoint.md) and [STORAGE-001 checkpoint](mvp/storage-001-checkpoint.md).
 
 This is the master navigation index for the accepted `HOSTED-001` specification under [`mvp/`](mvp/delivery-plan.md). Together these focused guides define the long-term product and architecture requirements for `H01–H12`.
 
@@ -19,7 +19,7 @@ This is the master navigation index for the accepted `HOSTED-001` specification 
 | Hosted Operator sign-in and renewal | [operator-sign-in.md](mvp/operator-sign-in.md) |
 | Unit pricing, policy delivery and commercial lifecycle | [workspace-subscriptions.md](mvp/workspace-subscriptions.md) |
 | Subscriptions, storage and runtime behavior | [subscriptions-storage-and-runtime.md](mvp/subscriptions-storage-and-runtime.md) |
-| Hosted R2 evidence storage & quota retirement (`STORAGE-001`, proposed) | [r2-evidence-storage.md](mvp/r2-evidence-storage.md) |
+| Hosted R2 evidence storage & quota retirement (`STORAGE-001`, locally verified; rollout pending) | [r2-evidence-storage.md](mvp/r2-evidence-storage.md) · [checkpoint](mvp/storage-001-checkpoint.md) |
 | Workload-based physical storage sizing acceptance | [Measured peaks, margins and exhaustion checks](mvp/subscriptions-storage-and-runtime.md#per-tier-physical-storage-sizing-acceptance) |
 | Backup, recovery, nightly late-fee assessment and retirement | [recovery.md](mvp/recovery.md) |
 | Independent releases and operator update experience | [releases.md](mvp/releases.md) |

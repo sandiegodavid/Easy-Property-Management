@@ -2,7 +2,7 @@
 
 ## Hosted production security boundary
 
-Stedana is **hosted-first**. In production, [Hosted Live Architecture](../hosting/ARCHITECTURE.md) and [HOSTED-001](../hosting/design/mvp/delivery-plan.md#implementation-slices) enforce registered-origin routing behind Cloudflare Tunnel + Caddy, central managed login with host-only sessions, MFA Admin, and restricted container/host authority (`SO_PEERCRED` proxies, zero cloud credentials inside containers). Tenant/owner actors require separate source-validated grants in [PORTAL-001/002](../active/PORTALS_IMPLEMENTATION_PLAN.md). Do not treat the local-client header or a hidden navigation item as hosted authorization. Hosted scheduled backups use platform-managed GCP Cloud KMS envelope encryption and Cloudflare R2 outside business archives, not an operator-entered portable-backup passphrase.
+Stedana is **hosted-first**. In production, [Hosted Live Architecture](../hosting/ARCHITECTURE.md) and [HOSTED-001](../hosting/design/mvp/delivery-plan.md#implementation-slices) enforce registered-origin routing behind Cloudflare Tunnel + Caddy, central managed login with host-only sessions, MFA Admin, restricted container/host authority (`SO_PEERCRED` proxies, zero cloud credentials inside containers), hosted R2 evidence CSE (`STORAGE-001`: container-side chunked `AES-256-GCM` `epm-evidence-cse-v1` with KMS-wrapped workspace KEKs in `recovery.sqlite`, `epm-blob-proxy` two-phase commit leases, and server-side allowlist/magic-byte/OOXML upload verification), and server-enforced unit-based entitlements (`SUB-001`–`SUB-003`: signed `apply_policy` into `access_meta` enforced pre-commit on unit-increasing writes). Tenant/owner actors require separate source-validated grants in [PORTAL-001/002](../active/PORTALS_IMPLEMENTATION_PLAN.md). Do not treat the local-client header or a hidden navigation item as hosted authorization. Hosted scheduled backups use platform-managed GCP Cloud KMS envelope encryption and Cloudflare R2 outside business archives, not an operator-entered portable-backup passphrase.
 
 ## Local development & demo loopback transport
 
@@ -16,7 +16,7 @@ Opening a registered public SPA page from an external link is allowed for GET/HE
 
 ## Files and packaged content
 
-File paths/URLs are not public capabilities. Downloads verify recorded content, use safe attachment disposition and nosniff, and enforce owning links. Secrets, workspace files, environment files and source maps cannot enter the packaged public build. SPA fallback serves only registered supported HTML routes; unknown API paths/assets/follow-up routes cannot receive the app entry page.
+File paths/URLs are not public capabilities. Downloads verify recorded content, return safe attachment disposition, `X-Content-Type-Options: nosniff`, and `Cache-Control: no-store`, support authenticated R2 chunked `Range` decryption (`206 Partial Content`, `Accept-Ranges: bytes`), and enforce owning links; hosted uploads enforce category size caps, MIME/magic-byte sniffing, and OOXML zip-bomb defense. Secrets, workspace files, environment files, and source maps cannot enter the packaged public build. SPA fallback serves only registered supported HTML routes; unknown API paths/assets/follow-up routes cannot receive the app entry page.
 
 ## Secrets and AI
 

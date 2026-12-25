@@ -4,11 +4,13 @@
 
 Operator composes source-owned facts for property/owner directories and overviews, search and information review. It owns preferences, manual information-review provenance and incomplete-form recovery. It cannot turn a presentation fact into a domain transition.
 
-Bootstrap returns a typed ready/busy/unavailable envelope before domain reads, with validated workspace identity/runtime epoch, capabilities and truthful writer permission. Unavailable is never an empty portfolio. Supported recovery actions distinguish actual operations from local setup guidance. Ordinary operations enforce runtime readiness inside their application boundary.
+Bootstrap returns a typed ready/busy/unavailable envelope before domain reads, with validated workspace identity/runtime epoch, capabilities, truthful writer permission, and non-PII Tier 2 module degradation notices (`degradedModules`, `module_integrity.py` — isolating `operator_recovery` as read-blocked and `operator_coverage` as read-only with `X-EPM-Module-Degraded`). Unavailable is never an empty portfolio. Supported recovery actions distinguish actual operations from local setup guidance. Ordinary operations enforce runtime readiness inside their application boundary.
 
 ## Preferences and navigation
 
-Preferences persist light/dark, destination order and hideable destinations, with revision-zero defaults read without writing. Home/Settings are fixed. Hidden destinations remain under More and contextual links; obligations are still source facts. Preference changes use revision/key, atomic audit and original-result recovery.
+Server `operator_preferences` persists `light`/`dark`, destination order, and hideable destinations, with revision-zero defaults read without writing. In the browser (`theme.ts`, `preferences.tsx`), **Use system appearance** (`"system"`, following `prefers-color-scheme: dark`) is the first-run default stored in browser `localStorage` and auto-saved immediately on change; explicit Light/Dark overrides also auto-save locally, while navigation order/visibility persists through revision-safe **Save preferences** (`operator_preferences`) with atomic audit and original-result recovery. Home/Settings are fixed; hidden destinations remain under More and contextual links.
+
+In hosted workspaces, `GET /api/hosted/settings` and `POST /api/hosted/settings/verify-evidence` additionally project `SUB-001`–`SUB-003` unit-based subscription/capacity status, fair-use storage limits, backup protection, and batched post-restore R2 evidence verification.
 
 ## Directories and overviews
 

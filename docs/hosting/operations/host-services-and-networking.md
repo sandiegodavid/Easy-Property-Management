@@ -14,9 +14,21 @@ All host daemons run under dedicated unprivileged OS identities with dropped cap
 | `epm-tunnel.service` | `cloudflared` `2026.10.7`; receives exact 3-field Tunnel JSON via `LoadCredential` at `/run/credentials/epm-tunnel.service/tunnel.json`; exact routing + deny catch-all. |
 | `epm-backup-proxy.service` | Dedicated user `epm-backup-proxy` (`uid=940`); receives R2 creds via `LoadCredential=r2.json:/etc/epm/secrets/r2.json`; listens on `/run/epm-backup-proxy/backup-proxy.sock`; resolves caller R2 prefix strictly via kernel `SO_PEERCRED` UID → `/srv/epm/data/host/backup-proxy/inventory.sqlite`. Zero dependency on Admin or ingress. |
 | `epm-host-guardian.service` | Live `HostAgent` supervision (`--registry /srv/epm/data/host/stops --config /etc/epm/host-services.json`); verifies containers against `inventory.sqlite`, Caddy `Gateway`, and `ext4 prjquota`; stops containers on drift/uncertainty. |
-| `epm-h03-identity.service` | Runs the shared `epm-pilot0-admin:<release>` container (`admin.stedana.com` + `login.stedana.com`; see [README.md](README.md) for current digest), projects `v3` Admin/Central/Operator routes, and relays UID-authenticated Admin source-inspection reads. |
+| `epm-h03-identity.service` | Runs the shared `epm-pilot0-admin:<release>` container (`admin.stedana.com` + `login.stedana.com`, selected via `EPM_ADMIN_IMAGE_SHA`), projects `v3` Admin/Central/Operator routes, and relays UID-authenticated Admin source-inspection reads. |
+| `epm-h07-{capacity,controller,worker,test-sender}.service` | H07 automated Add Operator daemons: periodic capacity publisher (`capacity_observer.py`), container/network controller, async claim/provisioning worker, and local-inbox/outbox sender (live transactional email disabled on Pilot 0). |
 | `epm-ingress-projection.service` | Prerequisite unit that regenerates protected Caddy/Tunnel/egress projections atomically (`ProjectionPublisher`, root `0640`, fsynced) after network setup. |
 | `google-cloud-ops-agent.service` | Ships host metrics and redacted structured JSON logs to GCP Cloud Monitoring & Cloud Logging. |
+
+### Implemented `STORAGE-001` R2 Evidence Units (Pending Live Worker Rollout)
+
+Defined in `app/modules/host_agent/infrastructure/host_services.py` and locally verified; activate on Pilot 0 after deploying the Cloudflare Create-Only Evidence Worker (`application/deploy/hosted-mvp/cloudflare/evidence-worker/`) and passing `qualify_storage_001_1_live.py`:
+
+| Unit | Role |
+| --- | --- |
+| `epm-r2-cred-issuer.service` | Isolated credential issuer minting per-operator short-lived R2 temp credentials and Ed25519 Worker tokens. |
+| `epm-blob-proxy.service` | `SO_PEERCRED`-fenced streaming proxy (zero plaintext/R2 credentials in Operator containers) enforcing reloadable rate limits (`/etc/epm/blob-proxy-policy.json`), durable two-phase `blob-reservations.sqlite`, and 4-leg `transfer-metrics.sqlite`. |
+| `epm-evidence-gc-reader.service` & `epm-evidence-gc.{service,timer}` | Fenced 7-day-grace orphan blob sweep verifying `committing` leases, signed `evidence-refs.json`, and live/`prior-N` business references. |
+| `epm-storage-alerts.{service,timer}` | Evaluates per-operator R2 storage/egress alerts (`100 GB` / `500 GB`) and combined GCP + Cloudflare gross spend budget badges (`/api/admin/storage-budget`). |
 
 ### Inspect live host processes
 
@@ -119,7 +131,8 @@ Expected headers:
 - `X-Content-Type-Options: nosniff`
 - `Cache-Control: no-store`
 - `Referrer-Policy: no-referrer`
-- `Content-Security-Policy`: strict `default-src 'none'; ...; frame-ancestors 'none'; base-uri 'none'` (`script-src` only on Admin/Central HTML routes; `form-action 'none'` on JSON API routes; intentionally omitted on Firebase's `/__/auth/handler` and `/__/auth/iframe` so Google/TOTP popups function).
+- `Content-Security-Policy`: strict `default-src 'none'; ...; frame-ancestors 'none'; base-uri 'none'` (`script-src` only on Admin/Central HTML routes; `img-src 'self' data: blob:; media-src 'self'` on Operator UI for local preview cache & media playback; `form-action 'none'` on JSON API routes; intentionally omitted on Firebase's `/__/auth/handler` and `/__/auth/iframe` so Google/TOTP popups function).
+- **Upload & evidence serving (`STORAGE-001.2`):** Hosted upload body caps align to `100 MB + 256 KiB` on `POST /api/files` and `POST /api/condition-observations/{observation_id}/evidence` (`request_body.py`); `/api/files/{file_id}/content` serves `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and authenticated HTTP `Range` (`206` / `416`) streaming for R2 objects.
 
 The [Operator sign-in update](../design/mvp/operator-sign-in.md) also permits a
 single nonce-bound script on the transfer pages. Their CSP pins the destination

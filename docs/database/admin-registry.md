@@ -9,8 +9,7 @@ In this guide: [Pilot 0 Admin database](#pilot-0-admin-database) · [`control_me
 ## Pilot 0 Admin database
 
 The [H02.2 current baseline](schema-resources.md#main-admin)
-now includes the 22 Pilot 0 tables, two [H07.2 tables](admin-operations.md#admission_attempts) and three [H07.1 tables](admin-operations.md#provisioning_jobs) and local FKs, with exact structural validation
-and separate protected deployment binding. Schema creation populates no authority.
+now includes 28 tables: the 22 Pilot 0 tables (with `workspace_policies` generalizing `storage_policies`), two [H07.2 tables](admin-operations.md#admission_attempts), three [H07.1 tables](admin-operations.md#provisioning_jobs), and one `SUB-001` table (`workspace_subscriptions`), plus local FKs, exact structural validation, and separate protected deployment binding. Schema creation populates no authority.
 
 H02 implements the complete Pilot 0 main-Admin structural baseline across this guide,
 [identity](admin-identity.md) and [operations](admin-operations.md), keeping all local
@@ -86,6 +85,7 @@ to `workspace_policies`, removes `unit_limited` as a storage mode, and seeds unl
 Pilot v1 (`plan_code = 'pilot'`, `max_units IS NULL`, `is_test_only = 0`) and test-only
 commercial definitions (`is_test_only = 1`).
 
+<a id="workspace_subscriptions--sub-001"></a>
 ### `workspace_subscriptions` — SUB-001 desired and effective assignments
 
 Stores each workspace's desired policy assignment, operation dispatch binding, expected

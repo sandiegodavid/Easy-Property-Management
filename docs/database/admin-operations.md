@@ -135,8 +135,8 @@ aggregate and detail reads use the Admin snapshot alone.
 | `unit_measured_at` | `TIME` | Yes | — | Time of that count, retained on failure. |
 | `unit_reported_at` | `TIME` | Yes | — | Capture time of the last accepted report, including unavailable measurements. |
 | `unit_source_revision` | `REV` | Yes | — | Ordering watermark independent of access and storage failures. |
-| `unit_overage_since` | `TIME` | Yes | — | Source overage start used for review after 30 days with fresh, matching terms and counts. |
 | `unit_state` | `CODE` | Yes | — | Null before reporting, otherwise known, stale or unavailable. |
+| `unit_overage_since` | `TIME` | Yes | — | Source overage start used for review after 30 days with fresh, matching terms and counts. |
 | `effective_enabled` | `BOOLEAN` | Yes | — | Cached source `effective_access = enabled` state when known/stale. |
 | `usage_bytes` | `COUNT` | Yes | — | Cached combined logical SQLite + retained local file usage bytes when known/stale. |
 | `usable_bytes` | `POSITIVE` | Yes | — | Nullable cached logical allowance bytes (`NULL` under `unmetered_fair_use` in `STORAGE-001.4`). |
@@ -149,7 +149,9 @@ aggregate and detail reads use the Admin snapshot alone.
 | `freshness_state` | `TEXT` | No | — | CHECK `known`, `stale`, `unknown`, or `unavailable`. |
 | `revision` | `REV` | No | — | Monotonic Admin projection revision. |
 
-The `ck_unit_observation` check requires all eight unit fields to be null before reporting.
+The `ck_unit_observation` check constrains the eight unit-observation fields (`unit_binding_id`
+through `unit_state`) to be null before reporting; `unit_overage_since` is a ninth nullable
+column governed by service and overage-review logic.
 A reported state requires binding, generation, policy revision, report time and source
 revision. Unavailable requires null count and measurement time. Known and stale require
 both, with measurement time no later than report time. Reads also treat a superseded
