@@ -1,0 +1,73 @@
+Review Response — Commit 8accc1d6 (epm-ctl PR 4)
+Date: 2026-12-25
+Original Review: docs/pending_code_review_comments/EPM_CTL_PR4_8accc1d6_REVIEW_COMMENTS.txt
+
+All 15 actionable findings (7 P0, 5 P1, 3 P2) have been addressed and validated:
+
+1. [P0] Operator container creation parity & host isolation
+   - File: application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:486-525, 678-750
+   - Change: Aligned `_build_operator_create_cmd()` directly with `launch_operator.py:build_docker_create_args` (`--network epm-op-<slug>`, NO `/run/epm-backup-proxy` mount, rw `--mount type=bind,source=/run/epm-central-identity,target=/run/epm-central-identity`, `--tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m`, `--security-opt no-new-privileges`, `-ec`). Updated `_resolve_export_spool()` to fall back to `grp.getgrnam("epm-export-spool").gr_gid` and fail closed if the export spool dir is missing. Updated `systemctl_stop()` to fail closed on error and `roll_operator_container()` to unlink stale `/run/epm-operator-sockets/<id>/<id>.sock`, ensure `/run/epm-notices`, and remove the recreated container if `--register-service` fails.
+
+2. [P0] Container-loopback /health/ready probes via docker exec
+   - Files: application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:48-54, 444-475, 646-664; reconciler.py:591-619, 738-761
+   - Change: Replaced unexposed public HTTPS probes with `check_container_health_ready()` executing `http://127.0.0.1:8081/health/ready` inside the container via `docker exec <container_ref> /opt/epm/venv/bin/python -I -c ...`, asserting HTTP 200 plus `status == "ready"` and `degradedModules == []` for Operators.
+
+3. [P0] Safe verify_service_runtime() via verify-shared
+   - File: application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:558-582
+   - Change: When `epm-h03-identity.service` is active, invokes `service_runtime verify-shared --config /run/epm-h0312-identity/host/services.json` instead of deny-only `verify --config /etc/epm/host-services.json` (which triggered `self.contain()`). Returns `(False, "epm-h03-identity.service is not active")` if identity is inactive.
+
+4. [P0] Unnamed live Admin container recognition & O(1) batched docker inspect
+   - Files: application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:72-78, 300-310, 418-438, 623-643; reconciler.py:143-178, 376-380
+   - Change: Added `container_id` and `role_hint` to `LiveContainer` and `ContainerDigestStatus`. `SystemHostOperations.list_containers()` reads `/run/epm-h0312-identity/host/registration.json` (`shared.container_id`) and executes O(1) batched `docker ps -aq --no-trunc` + single `docker inspect` across all IDs, matching unnamed Admin containers reliably for `inspect`, `plan`, `apply`, and `verify`.
+
+5. [P0] ar-generic:// host bundle ref parsing & SHA-256 cache verification
+   - File: application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:610-666, 753-772
+   - Change: Updated `_parse_generic_artifact_ref()` to parse PR 2's canonical `ar-generic://<location>/<project>/<repo>/<package>/<version>/<filename>` URLs (plus legacy generic refs and explicit `--bundle-archive` guidance for `local://`). Updated `ensure_bundle_archive()` to verify SHA-256 on cached files before trusting cache hits, re-download on mismatch, verify downloaded SHA-256, `chmod 0o644`, and atomically replace.
+
+6. [P0] Admin pre-restart backup gate parity with verify_admin_recovery()
+   - File: application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:216-297
+   - Change: Joined `control_backup_state b` (`id = 1`) with `control_recovery_points p` (`p.point_id = b.last_point_id`), enforcing `p.state = 'verified'`, `b.protection_state IN ('healthy', 'unchanged')`, `b.dirty_since IS NULL`, `b.last_error_code IS NULL`, `b.consecutive_failures = 0`, `p.retain_until > now_ms`, and `0 <= now_ms - p.verified_at <= max_age_seconds * 1000` (rejecting future timestamp skew).
+
+7. [P0] Two-phase apply cohort progression & post-apply verify
+   - Files: application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:446-464, 709-733; application/apps/server/app/modules/host_agent/infrastructure/epm_ctl_cli.py:310-390
+   - Change: Tracked `canary_present` on `ReconcilePlan`. When `phase == "canary"` and `cohort_slugs` remain while `canary_slug` is already in sync, reconciler still returns `awaiting_canary_smoke=True` so retries cannot bypass `SMOKE-01..05`. When `canary_slug` is absent while `cohort_slugs` exist, `epm_ctl_cli` proceeds to `phase="cohort"` + `verify`. Post-apply `verify` now always runs after canary smoke passes even when the cohort is empty.
+
+8. [P1] Atomic /etc/epm/onboarding.json sync & zero-op bootstrap parity
+   - Files: application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:203-242, 439-445, 650-653, 819-822; reconciler_ops.py:668-690
+   - Change: Added `_desired_onboarding_updates()` and `_sync_onboarding_config()` to detect drift in `inspect`/`plan`/`verify` and atomically update `release_id`, `release_digest`, and canonical `application_dir` in `/etc/epm/onboarding.json`. Updated `zero_op_reset_and_seed()` to stop `epm-h07-*` units and invoke `/opt/epm/host-agent-onboarding/bin/python` with `PYTHONPATH=releases/current`.
+
+9. [P1] Local docker tag for launch_operator.py & UID 65532 + writer.lock catalog writes
+   - Files: application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:313-366, 408-413, 527-539, 693-726; reconciler.py:553-570
+   - Change: Added `tag_docker_image()` tagging `<image_prefix>-{admin,operator}:<release_tag>` locally after pull/verify. Guarded `register_qualified_release()` with `fcntl.flock` on `writer.lock` and `setpriv --reuid=65532 --regid=65532 --clear-groups` when running as root; returned `(release_id, inserted)` and failed closed if no prior operator catalog row exists.
+
+10. [P1] Rollback preflight & split-brain protection + drop-in symlink check
+    - File: application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:131, 777-848
+    - Change: Added `assert_not_symlinked(dropin_dir)` in `_compute_unit_diffs()`. Added `_preflight_rollback()` verifying target staged release integrity and ensuring/tagging target Docker images BEFORE mutating units or pointers. Flipped symlink first with rollback-on-error if pointer write fails, and recorded `pointer:<tag>` only when `write_release_manifest()` returned `True`.
+
+11. [P1] Complete audit trail for failures, refusals, and smoke_verdict / halted_smoke
+    - Files: application/apps/server/app/modules/host_agent/infrastructure/reconciler_contracts.py:24-26, 61; reconciler.py:310-335, 868-878; epm_ctl_cli.py:251-277
+    - Change: Added `_audit_failure_if_mutating()` so every refused or failed `apply`/`rollback` appends an audit event to `release-history.jsonl`, and added `record-audit` verb so `epm_ctl_cli` records canary `smoke_verdict` (`passed`/`failed`) and `outcome="halted_smoke"` on smoke failure.
+
+12. [P1] Upfront --smoke-storage-state validation & absolute resolution
+    - File: application/apps/server/app/modules/host_agent/infrastructure/epm_ctl_cli.py:53-66, 280-310
+    - Change: Added `resolve_smoke_storage_state()` (checks `assert_not_symlinked`, resolves `os.path.abspath`, verifies non-empty readable file) and `_preflight_smoke_state_if_needed()` which refuses missing `--smoke-storage-state` via read-only `plan` BEFORE sending any mutating `apply` RPC.
+
+13. [P2] sudo env PYTHONPATH & resilient CLI/RPC error handling
+    - File: application/apps/server/app/modules/host_agent/infrastructure/epm_ctl_cli.py:36-40, 88-144, 444-482
+    - Change: Changed `HOST_RECONCILER_CMD` to `sudo env PYTHONPATH=/opt/epm/releases/current ...`, wrapped `send_host_request()` against subprocess and JSON `ValidationError` exceptions, and wrapped `_dispatch_command()` in `run_cli()` to exit cleanly with `EXIT_ERROR`.
+
+14. [P2] Zero # noqa: E402 lint suppressions
+    - Files: application/apps/server/app/modules/host_agent/infrastructure/epm_ctl_cli.py, application/scripts/epm_ctl.py, application/apps/server/app/modules/host_agent/tests/test_reconciler.py
+    - Change: Moved CLI driver into `app.modules.host_agent.infrastructure.epm_ctl_cli` and replaced `application/scripts/epm_ctl.py` with a thin `importlib` wrapper; removed all 3 `# noqa: E402` suppressions (0 lint/type suppressions across PR 4).
+
+15. [P2] Expanded focused tests for live-host seams & real SQLite schemas
+    - File: application/apps/server/app/modules/host_agent/tests/test_reconciler.py
+    - Change: Added focused tests covering `_build_operator_create_cmd()` parity/isolation & missing `export_spool`, real `admin_recovery_0001_initial` & `admin_0001_initial` schema validation (`initialize_store`), `_parse_generic_artifact_ref()` + corrupt cache self-heal, unnamed live Admin container recognition, `verify_service_runtime()` `verify-shared`, canary-already-in-sync retry, rollback preflight split-brain protection, `redeploy-zero-op`, symlink rejection, failure/smoke-halt audit logging, and `cleanup` dry-run vs `--apply`.
+
+Validation results:
+- `ruff check` on all 6 changed Python files: PASSED (0 suppressions)
+- `ruff format --check` on all 6 changed Python files: PASSED
+- `.venv/bin/python scripts/check_module_complexity.py`: PASSED (`Module findings {}`)
+- `./scripts/epm-ctl --help`: PASSED
+- Focused pytest (`test_reconciler.py` 5/5 + PR 1–PR 3 suites 64/64 = 69 passed, 0 failed)
+- SQLite schema / `app.workspace_audit` impact: none (zero schema or business validation changes)

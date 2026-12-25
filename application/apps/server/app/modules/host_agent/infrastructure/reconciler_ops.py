@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import fcntl
+import grp
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -15,10 +17,9 @@ import subprocess
 import tempfile
 import time
 from typing import Protocol
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 import uuid
 
+from app.modules.host_agent.infrastructure.host_services import ONBOARDING_SERVICE_ROLES
 from app.modules.host_agent.infrastructure.reconciler_contracts import (
     AuditHistoryEvent,
     BackupFreshnessStatus,
@@ -34,6 +35,27 @@ from app.modules.host_agent.infrastructure.release_manifest import (
 FORBIDDEN_WITH_ACTIVE_IDENTITY = frozenset({"epm-ingress-projection.service"})
 DEFAULT_LOCK_PATH = Path("/run/epm/reconcile.lock")
 DEFAULT_HISTORY_PATH = Path("/var/lib/epm/release-history.jsonl")
+DEFAULT_SHARED_SERVICES_CONFIG = Path("/run/epm-h0312-identity/host/services.json")
+DEFAULT_SHARED_REGISTRATION = Path("/run/epm-h0312-identity/host/registration.json")
+DEFAULT_ONBOARDING_PYTHON = Path("/opt/epm/host-agent-onboarding/bin/python")
+CENTRAL_UID = 65532
+EXPORT_SPOOL_GROUP = "epm-export-spool"
+OPERATOR_ENTRY_CMD = (
+    "rm -f /run/epm-identity-sockets/*.sock; "
+    "mkdir -m 700 /tmp/epm-identity-sockets; "
+    "exec /opt/epm/venv/bin/python -B "
+    "-m app.modules.hosted_access.infrastructure.operator_entry "
+    "--configuration /control/deployment.json "
+    "--tls-key /control/tls.key "
+    "--tls-certificate /control/tls.pem"
+)
+CONTAINER_HEALTH_PROBE_PY = (
+    "import json, sys, urllib.request\n"
+    "req = urllib.request.Request('http://127.0.0.1:8081/health/ready')\n"
+    "with urllib.request.urlopen(req, timeout=5) as r:\n"
+    "    body = r.read().decode('utf-8', errors='replace')\n"
+    "    print(json.dumps({'status': r.status, 'body': body}))\n"
+)
 
 
 class ReconcileLockError(RuntimeError):
@@ -47,7 +69,7 @@ class HostOperationError(RuntimeError):
 @dataclass(frozen=True)
 class OperatorRollSpec:
     ctr_name: str
-    slot: int
+    slug: str
     op_ip: str
     operator_id: str
     image_id: str
@@ -58,6 +80,8 @@ class LiveContainer:
     name: str
     image_id: str
     running: bool
+    container_id: str = ""
+    role_hint: str | None = None
 
 
 class HostOperations(Protocol):
@@ -67,13 +91,16 @@ class HostOperations(Protocol):
     def disk_free_bytes(self, path: Path) -> int: ...
     def inspect_docker_image_id(self, ref_or_digest: str) -> str | None: ...
     def pull_docker_image(self, ref: str) -> str: ...
+    def tag_docker_image(self, image_digest: str, tag_ref: str) -> None: ...
     def load_docker_archive(self, archive_path: Path) -> None: ...
     def list_containers(self) -> tuple[LiveContainer, ...]: ...
     def systemctl_is_active(self, unit: str) -> bool: ...
     def systemctl_daemon_reload(self) -> None: ...
     def systemctl_restart(self, unit: str) -> None: ...
     def systemctl_stop(self, unit: str) -> None: ...
-    def check_health_ready(self, url: str, *, require_zero_degraded: bool) -> tuple[bool, str]: ...
+    def check_container_health_ready(
+        self, container_ref: str, *, require_zero_degraded: bool
+    ) -> tuple[bool, str]: ...
     def verify_admin_control_backup(
         self, admin_recovery_db: Path, max_age_seconds: int
     ) -> BackupFreshnessStatus: ...
@@ -83,7 +110,7 @@ class HostOperations(Protocol):
     ) -> None: ...
     def register_qualified_release(
         self, admin_db: Path, manifest: ReleaseManifest, host_spec: TargetHostSpec
-    ) -> bool: ...
+    ) -> tuple[str | None, bool]: ...
     def count_live_operators(self, admin_db: Path) -> int: ...
     def verify_service_runtime(self, releases_current: Path) -> tuple[bool, str]: ...
     def run_cleanup(self, *, apply: bool, extra_keep: tuple[str, ...]) -> str: ...
@@ -186,8 +213,12 @@ def append_audit_event(history_path: Path, event: AuditHistoryEvent) -> None:
     fsync_directory(history_path.parent)
 
 
-def _run_cmd(args: list[str], *, timeout: int = 180) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+def _run_cmd(
+    args: list[str], *, timeout: int = 180, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        args, capture_output=True, text=True, timeout=timeout, env=env, check=False
+    )
 
 
 def _open_readonly_sqlite(db_path: Path) -> sqlite3.Connection:
@@ -195,37 +226,10 @@ def _open_readonly_sqlite(db_path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
 
 
-def _parse_epoch_seconds(value: object) -> float | None:
-    if isinstance(value, (int, float)):
-        return float(value) / 1000.0 if value > 10_000_000_000 else float(value)
-    if isinstance(value, str) and value.strip():
-        try:
-            return datetime.fromisoformat(value.strip().replace("Z", "+00:00")).timestamp()
-        except ValueError:
-            return None
-    return None
-
-
-def _select_latest_control_point_sql(cols: set[str]) -> str:
-    has_verified = "verified_at" in cols
-    if has_verified and "state" in cols:
-        return (
-            "SELECT verified_at FROM control_recovery_points "
-            "WHERE state = 'verified' ORDER BY verified_at DESC LIMIT 1"
-        )
-    if has_verified:
-        return "SELECT verified_at FROM control_recovery_points ORDER BY verified_at DESC LIMIT 1"
-    if "state" in cols:
-        return (
-            "SELECT captured_at FROM control_recovery_points "
-            "WHERE state = 'verified' ORDER BY captured_at DESC LIMIT 1"
-        )
-    return "SELECT captured_at FROM control_recovery_points ORDER BY captured_at DESC LIMIT 1"
-
-
 def _inspect_control_backup_db(
-    admin_recovery_db: Path, max_age_seconds: int
+    admin_recovery_db: Path, max_age_seconds: int, *, now_ms: int | None = None
 ) -> BackupFreshnessStatus:
+    """Verify Admin control recovery freshness matching operator_backup_runner.verify_admin_recovery."""
     if not admin_recovery_db.is_file():
         return BackupFreshnessStatus(
             admin_control_ok=False,
@@ -238,16 +242,13 @@ def _inspect_control_backup_db(
             admin_control_ok=False, admin_control_detail=f"cannot open admin-recovery.sqlite: {exc}"
         )
     try:
-        cols = {
-            row[1] for row in conn.execute("PRAGMA table_info(control_recovery_points)").fetchall()
-        }
-        if not cols:
-            return BackupFreshnessStatus(
-                admin_control_ok=False,
-                admin_control_detail="control_recovery_points table missing",
-            )
-        query = _select_latest_control_point_sql(cols)
-        row = conn.execute(query).fetchone()
+        row = conn.execute(
+            "SELECT p.verified_at, p.retain_until, b.protection_state, b.dirty_since, "
+            "b.last_error_code, b.consecutive_failures "
+            "FROM control_backup_state b JOIN control_recovery_points p "
+            "ON p.point_id = b.last_point_id "
+            "WHERE b.id = 1 AND p.state = 'verified'"
+        ).fetchone()
     except sqlite3.Error as exc:
         return BackupFreshnessStatus(
             admin_control_ok=False, admin_control_detail=f"query failed: {exc}"
@@ -255,40 +256,144 @@ def _inspect_control_backup_db(
     finally:
         conn.close()
 
-    if row is None or row[0] is None:
+    return _evaluate_control_backup_row(row, max_age_seconds, now_ms=now_ms)
+
+
+def _evaluate_control_backup_row(
+    row: tuple[object, ...] | None, max_age_seconds: int, *, now_ms: int | None = None
+) -> BackupFreshnessStatus:
+    if row is None:
         return BackupFreshnessStatus(
             admin_control_ok=False,
-            admin_control_detail="no verified control recovery point found",
+            admin_control_detail="no verified active control_backup_state recovery point",
         )
-    point_epoch = _parse_epoch_seconds(row[0])
-    if point_epoch is None:
+    verified_at, retain_until, state, dirty_since, last_err, failures = row
+    current_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    if state not in ("healthy", "unchanged"):
         return BackupFreshnessStatus(
             admin_control_ok=False,
-            admin_control_detail=f"unparseable recovery point timestamp: {row[0]!r}",
+            admin_control_detail=f"control protection_state is {state!r}",
         )
-    age = max(0, int(time.time() - point_epoch))
-    ok = age <= max_age_seconds
-    detail = f"latest verified control point age={age}s (max={max_age_seconds}s)"
+    if dirty_since is not None or last_err is not None or int(str(failures)) != 0:
+        return BackupFreshnessStatus(
+            admin_control_ok=False,
+            admin_control_detail=(
+                f"unprotected or degraded control state "
+                f"(dirty_since={dirty_since}, last_error_code={last_err}, failures={failures})"
+            ),
+        )
+    if not isinstance(verified_at, int) or not isinstance(retain_until, int):
+        return BackupFreshnessStatus(
+            admin_control_ok=False, admin_control_detail="non-integer recovery timestamps"
+        )
+    if retain_until <= current_ms:
+        return BackupFreshnessStatus(
+            admin_control_ok=False, admin_control_detail="latest control recovery point expired"
+        )
+    age_ms = current_ms - verified_at
+    if age_ms < 0:
+        return BackupFreshnessStatus(
+            admin_control_ok=False,
+            admin_control_detail=f"future-dated verified_at timestamp (skew={age_ms}ms)",
+        )
+    age_s = age_ms // 1000
+    ok = age_ms <= max_age_seconds * 1000
     return BackupFreshnessStatus(
-        admin_control_ok=ok, admin_control_age_seconds=age, admin_control_detail=detail
+        admin_control_ok=ok,
+        admin_control_age_seconds=age_s,
+        admin_control_detail=f"latest verified control point age={age_s}s (max={max_age_seconds}s)",
     )
+
+
+def _read_shared_admin_container_id(registration_path: Path) -> str | None:
+    assert_not_symlinked(registration_path)
+    if not registration_path.is_file():
+        return None
+    try:
+        payload = json.loads(registration_path.read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError:
+        return None
+    shared = payload.get("shared") if isinstance(payload, dict) else None
+    cid = shared.get("container_id") if isinstance(shared, dict) else None
+    return cid.strip() if isinstance(cid, str) and cid.strip() else None
+
+
+def _register_qualified_release_sqlite(
+    admin_db: Path,
+    digest_hex: str,
+    artifact_ref: str,
+    qualification_ref: str,
+) -> tuple[str, bool]:
+    """Insert-only operator qualified_releases registration guarded by writer.lock."""
+    lock_path = admin_db.parent / "writer.lock"
+    assert_not_symlinked(admin_db)
+    assert_not_symlinked(lock_path)
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        conn = sqlite3.connect(str(admin_db), timeout=10.0)
+        try:
+            existing = conn.execute(
+                "SELECT release_id FROM qualified_releases "
+                "WHERE component = 'operator' AND artifact_digest = ? LIMIT 1",
+                (digest_hex,),
+            ).fetchone()
+            if existing is not None:
+                return str(existing[0]), False
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(qualified_releases)").fetchall()]
+            prev = conn.execute(
+                "SELECT * FROM qualified_releases "
+                "WHERE component = 'operator' ORDER BY qualified_at DESC LIMIT 1"
+            ).fetchone()
+            if prev is None:
+                raise HostOperationError(
+                    "No prior qualified operator release in admin.sqlite to inherit schema fields"
+                )
+            row = dict(zip(cols, prev, strict=True))
+            new_id = str(uuid.uuid4())
+            row.update(
+                release_id=new_id,
+                artifact_digest=digest_hex,
+                artifact_ref=artifact_ref,
+                qualification_ref=qualification_ref,
+                state="qualified",
+                qualified_at=int(time.time() * 1000),
+                revision=1,
+            )
+            placeholders = ",".join("?" for _ in cols)
+            conn.execute(
+                f"INSERT INTO qualified_releases ({','.join(cols)}) VALUES ({placeholders})",
+                [row[c] for c in cols],
+            )
+            conn.commit()
+            return new_id, True
+        finally:
+            conn.close()
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
+
+@dataclass(frozen=True)
+class SystemHostPaths:
+    python_bin: Path = Path("/opt/epm/host-agent/bin/python")
+    onboarding_python_bin: Path = DEFAULT_ONBOARDING_PYTHON
+    cleanup_script: Path = Path("/opt/epm/releases/current/scripts/pilot0_release_cleanup.py")
+    operator_registry: Path = Path("/etc/epm/pilot0-operators/registry.json")
+    host_services_config: Path = Path("/etc/epm/host-services.json")
+    shared_registration: Path = DEFAULT_SHARED_REGISTRATION
 
 
 class SystemHostOperations:
     """Production Linux host operations used by epm-ctl-host on GCE VMs."""
 
-    def __init__(
-        self,
-        *,
-        python_bin: Path = Path("/opt/epm/host-agent/bin/python"),
-        cleanup_script: Path = Path("/opt/epm/releases/current/scripts/pilot0_release_cleanup.py"),
-        operator_registry: Path = Path("/etc/epm/pilot0-operators/registry.json"),
-        host_services_config: Path = Path("/etc/epm/host-services.json"),
-    ) -> None:
-        self._python_bin = python_bin
-        self._cleanup_script = cleanup_script
-        self._operator_registry = operator_registry
-        self._host_services_config = host_services_config
+    def __init__(self, paths: SystemHostPaths = SystemHostPaths()) -> None:
+        self._python_bin = paths.python_bin
+        self._onboarding_python_bin = paths.onboarding_python_bin
+        self._cleanup_script = paths.cleanup_script
+        self._operator_registry = paths.operator_registry
+        self._host_services_config = paths.host_services_config
+        self._shared_registration = paths.shared_registration
 
     def read_mount_uuid(self, mount_point: Path) -> str:
         proc = _run_cmd(["findmnt", "-no", "UUID", str(mount_point)], timeout=15)
@@ -318,6 +423,13 @@ class SystemHostOperations:
             raise HostOperationError(f"Pulled image {ref} could not be inspected")
         return image_id
 
+    def tag_docker_image(self, image_digest: str, tag_ref: str) -> None:
+        proc = _run_cmd(["docker", "tag", image_digest, tag_ref], timeout=30)
+        if proc.returncode != 0:
+            raise HostOperationError(
+                f"docker tag {image_digest} {tag_ref} failed: {proc.stderr.strip()}"
+            )
+
     def load_docker_archive(self, archive_path: Path) -> None:
         assert_not_symlinked(archive_path)
         proc = _run_cmd(["docker", "load", "-i", str(archive_path)], timeout=600)
@@ -325,27 +437,27 @@ class SystemHostOperations:
             raise HostOperationError(f"docker load {archive_path} failed: {proc.stderr.strip()}")
 
     def list_containers(self) -> tuple[LiveContainer, ...]:
-        proc = _run_cmd(
-            ["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.State}}"], timeout=30
+        """O(1)-subprocess batched container inventory recognizing unnamed Admin containers."""
+        admin_cid = _read_shared_admin_container_id(self._shared_registration)
+        ids_proc = _run_cmd(["docker", "ps", "-aq", "--no-trunc"], timeout=30)
+        if ids_proc.returncode != 0:
+            raise HostOperationError(f"docker ps failed: {ids_proc.stderr.strip()}")
+        ids = [line.strip() for line in ids_proc.stdout.splitlines() if line.strip()]
+        if not ids:
+            return ()
+        insp = _run_cmd(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                "{{.Id}}\t{{.Name}}\t{{.Image}}\t{{.State.Running}}",
+                *ids,
+            ],
+            timeout=30,
         )
-        if proc.returncode != 0:
-            raise HostOperationError(f"docker ps failed: {proc.stderr.strip()}")
-        containers: list[LiveContainer] = []
-        for line in proc.stdout.splitlines():
-            parts = line.split("\t")
-            if len(parts) != 3:
-                continue
-            name, _img, state = parts
-            insp = _run_cmd(["docker", "inspect", "--format", "{{.Image}}", name], timeout=15)
-            image_id = (
-                normalize_sha256_digest(insp.stdout.strip())
-                if insp.returncode == 0 and insp.stdout.strip()
-                else ""
-            )
-            containers.append(
-                LiveContainer(name=name, image_id=image_id, running=state == "running")
-            )
-        return tuple(containers)
+        if insp.returncode != 0:
+            raise HostOperationError(f"docker inspect failed: {insp.stderr.strip()}")
+        return _parse_batched_container_inspect(insp.stdout, admin_cid)
 
     def systemctl_is_active(self, unit: str) -> bool:
         proc = _run_cmd(["systemctl", "is-active", "--quiet", unit], timeout=15)
@@ -368,30 +480,38 @@ class SystemHostOperations:
             raise HostOperationError(f"systemctl restart {unit} failed: {proc.stderr.strip()}")
 
     def systemctl_stop(self, unit: str) -> None:
-        _run_cmd(["systemctl", "stop", unit], timeout=60)
+        proc = _run_cmd(["systemctl", "stop", unit], timeout=60)
+        if proc.returncode != 0:
+            raise HostOperationError(f"systemctl stop {unit} failed: {proc.stderr.strip()}")
 
-    def check_health_ready(self, url: str, *, require_zero_degraded: bool) -> tuple[bool, str]:
+    def check_container_health_ready(
+        self, container_ref: str, *, require_zero_degraded: bool
+    ) -> tuple[bool, str]:
+        """Probe container loopback http://127.0.0.1:8081/health/ready via docker exec."""
         deadline = time.monotonic() + 60.0
         last_error = "no response"
         while time.monotonic() < deadline:
-            try:
-                req = Request(url, headers={"Accept": "application/json"})
-                with urlopen(req, timeout=10) as resp:
-                    body = resp.read().decode("utf-8", errors="replace")
-                    if resp.status == 200:
-                        if not require_zero_degraded:
-                            return True, "ok"
-                        payload = json.loads(body)
-                        degraded = payload.get("degradedModules", [])
-                        if payload.get("status") == "ready" and degraded == []:
-                            return True, "ready (0 degraded modules)"
-                        last_error = (
-                            f"status={payload.get('status')!r} degradedModules={degraded!r}"
-                        )
-                    else:
-                        last_error = f"HTTP {resp.status}"
-            except (HTTPError, URLError, OSError, json.JSONDecodeError) as exc:
-                last_error = str(exc)
+            proc = _run_cmd(
+                [
+                    "docker",
+                    "exec",
+                    container_ref,
+                    "/opt/epm/venv/bin/python",
+                    "-I",
+                    "-c",
+                    CONTAINER_HEALTH_PROBE_PY,
+                ],
+                timeout=15,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                ok, detail = _evaluate_health_probe_output(
+                    proc.stdout.strip(), require_zero_degraded=require_zero_degraded
+                )
+                if ok:
+                    return True, detail
+                last_error = detail
+            else:
+                last_error = proc.stderr.strip() or proc.stdout.strip() or "docker exec failed"
             time.sleep(2.0)
         return False, last_error
 
@@ -413,17 +533,19 @@ class SystemHostOperations:
         del host_spec
         entry = _load_operator_registry_entry(self._operator_registry, slug)
         operator_id = str(entry["operator_id"])
-        slot = int(entry["slot"])
         op_ip = str(entry["ip"])
         ctr_name = f"epm-op-{slug}"
         unit = f"epm-pilot0-operator@{slug}.service"
         if self.systemctl_is_active(unit):
             self.systemctl_stop(unit)
         _run_cmd(["docker", "rm", "-f", ctr_name], timeout=60)
+        stale_sock = Path(f"/run/epm-operator-sockets/{operator_id}/{operator_id}.sock")
+        stale_sock.unlink(missing_ok=True)
+        _ensure_dir_0755(Path("/run/epm-notices"))
         create_args = _build_operator_create_cmd(
             OperatorRollSpec(
                 ctr_name=ctr_name,
-                slot=slot,
+                slug=slug,
                 op_ip=op_ip,
                 operator_id=operator_id,
                 image_id=image_digest,
@@ -441,52 +563,26 @@ class SystemHostOperations:
             timeout=120,
         )
         if reg.returncode != 0:
+            _run_cmd(["docker", "rm", "-f", ctr_name], timeout=30)
             raise HostOperationError(
                 f"Failed to register/start operator service {slug}: {reg.stderr.strip()}"
             )
 
     def register_qualified_release(
         self, admin_db: Path, manifest: ReleaseManifest, host_spec: TargetHostSpec
-    ) -> bool:
+    ) -> tuple[str | None, bool]:
         if manifest.operator_image is None or not admin_db.is_file():
-            return False
-        assert_not_symlinked(admin_db)
+            return None, False
         digest_hex = manifest.operator_image.digest.removeprefix("sha256:")
-        conn = sqlite3.connect(str(admin_db), timeout=10.0)
-        try:
-            exists = conn.execute(
-                "SELECT 1 FROM qualified_releases "
-                "WHERE component = 'operator' AND artifact_digest = ? LIMIT 1",
-                (digest_hex,),
-            ).fetchone()
-            if exists is not None:
-                return False
-            cols = [r[1] for r in conn.execute("PRAGMA table_info(qualified_releases)").fetchall()]
-            prev = conn.execute(
-                "SELECT * FROM qualified_releases "
-                "WHERE component = 'operator' ORDER BY qualified_at DESC LIMIT 1"
-            ).fetchone()
-            if prev is None:
-                return False
-            row = dict(zip(cols, prev, strict=True))
-            row.update(
-                release_id=str(uuid.uuid4()),
-                artifact_digest=digest_hex,
-                artifact_ref=f"{host_spec.host.image_prefix}-operator:{manifest.release_tag}",
-                qualification_ref=f"{host_spec.target}:{manifest.release_tag}",
-                state="qualified",
-                qualified_at=int(time.time() * 1000),
-                revision=1,
+        artifact_ref = f"{host_spec.host.image_prefix}-operator:{manifest.release_tag}"
+        qualification_ref = f"{host_spec.target}:{manifest.release_tag}"
+        if os.geteuid() == 0:
+            return _register_qualified_release_as_central_uid(
+                self._python_bin, admin_db, digest_hex, artifact_ref, qualification_ref
             )
-            placeholders = ",".join("?" for _ in cols)
-            conn.execute(
-                f"INSERT INTO qualified_releases ({','.join(cols)}) VALUES ({placeholders})",
-                [row[c] for c in cols],
-            )
-            conn.commit()
-            return True
-        finally:
-            conn.close()
+        return _register_qualified_release_sqlite(
+            admin_db, digest_hex, artifact_ref, qualification_ref
+        )
 
     def count_live_operators(self, admin_db: Path) -> int:
         if not admin_db.is_file():
@@ -510,25 +606,28 @@ class SystemHostOperations:
             conn.close()
 
     def verify_service_runtime(self, releases_current: Path) -> tuple[bool, str]:
+        """Verify active shared runtime via verify-shared without triggering deny-only containment."""
+        if not self.systemctl_is_active("epm-h03-identity.service"):
+            return False, "epm-h03-identity.service is not active"
+        assert_not_symlinked(DEFAULT_SHARED_SERVICES_CONFIG)
+        if not DEFAULT_SHARED_SERVICES_CONFIG.is_file():
+            return False, f"missing shared runtime config {DEFAULT_SHARED_SERVICES_CONFIG}"
         env = dict(os.environ, PYTHONPATH=str(releases_current))
-        proc = subprocess.run(
+        proc = _run_cmd(
             [
                 str(self._python_bin),
                 "-B",
                 "-m",
                 "app.modules.host_agent.infrastructure.service_runtime",
-                "verify",
+                "verify-shared",
                 "--config",
-                "/etc/epm/host-services.json",
+                str(DEFAULT_SHARED_SERVICES_CONFIG),
             ],
-            env=env,
-            capture_output=True,
-            text=True,
             timeout=60,
-            check=False,
+            env=env,
         )
         if proc.returncode != 0:
-            return False, proc.stderr.strip() or proc.stdout.strip() or "service_runtime failed"
+            return False, proc.stderr.strip() or proc.stdout.strip() or "verify-shared failed"
         return True, "ok"
 
     def run_cleanup(self, *, apply: bool, extra_keep: tuple[str, ...]) -> str:
@@ -561,7 +660,11 @@ class SystemHostOperations:
         return "\n".join(line for line in outputs if line)
 
     def ensure_bundle_archive(
-        self, manifest: ReleaseManifest, bundle_archive_path: Path | None
+        self,
+        manifest: ReleaseManifest,
+        bundle_archive_path: Path | None,
+        *,
+        cache_dir: Path = Path("/var/cache/epm/bundles"),
     ) -> Path:
         if bundle_archive_path is not None:
             assert_not_symlinked(bundle_archive_path)
@@ -570,15 +673,16 @@ class SystemHostOperations:
             return bundle_archive_path
         if manifest.host_bundle is None:
             raise HostOperationError("Release manifest has no host_bundle reference")
-        filename = f"epm-host-bundle-{manifest.release_tag}.tar.gz"
-        dest = Path("/var/cache/epm/bundles") / filename
+        expected_sha = manifest.host_bundle.sha256
+        location, project, repo, package, version, filename = _parse_generic_artifact_ref(
+            manifest.host_bundle.ref,
+            default_filename=f"epm-host-bundle-{manifest.release_tag}.tar.gz",
+        )
+        dest = cache_dir / filename
         assert_not_symlinked(dest)
-        if dest.is_file():
+        if dest.is_file() and sha256(dest.read_bytes()).hexdigest() == expected_sha:
             return dest
         _ensure_dir_0755(dest.parent)
-        location, project, repo, package, version = _parse_generic_artifact_ref(
-            manifest.host_bundle.ref
-        )
         tmp_dir = Path(tempfile.mkdtemp(prefix=".bundle-dl-", dir=dest.parent))
         try:
             proc = _run_cmd(
@@ -603,6 +707,12 @@ class SystemHostOperations:
                     f"Failed to download host bundle {manifest.host_bundle.ref}: "
                     f"{proc.stderr.strip()}"
                 )
+            actual_sha = sha256(downloaded.read_bytes()).hexdigest()
+            if actual_sha != expected_sha:
+                raise HostOperationError(
+                    f"Downloaded host bundle SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"
+                )
+            os.chmod(downloaded, 0o644)
             os.replace(downloaded, dest)
             fsync_directory(dest.parent)
             return dest
@@ -612,12 +722,17 @@ class SystemHostOperations:
     def zero_op_reset_and_seed(
         self, host_spec: TargetHostSpec, manifest: ReleaseManifest, releases_current: Path
     ) -> None:
-        # Delegate to candidate_onboarding bootstrap after operator wipe on zero-op hosts.
+        del manifest
+        for role in ONBOARDING_SERVICE_ROLES:
+            unit = f"epm-h07-{role}.service"
+            if self.systemctl_is_active(unit):
+                self.systemctl_stop(unit)
         onboarding_script = releases_current / "gcp" / "candidate_onboarding.py"
         if onboarding_script.is_file() and Path(host_spec.host.onboarding_config).is_file():
+            env = dict(os.environ, PYTHONPATH=str(releases_current))
             proc = _run_cmd(
                 [
-                    str(self._python_bin),
+                    str(self._onboarding_python_bin),
                     "-B",
                     str(onboarding_script),
                     "--config",
@@ -625,11 +740,99 @@ class SystemHostOperations:
                     "bootstrap",
                 ],
                 timeout=180,
+                env=env,
             )
             if proc.returncode != 0:
                 raise HostOperationError(
                     f"Zero-op onboarding bootstrap failed: {proc.stderr.strip()}"
                 )
+
+
+def _register_qualified_release_as_central_uid(
+    python_bin: Path,
+    admin_db: Path,
+    digest_hex: str,
+    artifact_ref: str,
+    qualification_ref: str,
+) -> tuple[str | None, bool]:
+    snippet = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from app.modules.host_agent.infrastructure.reconciler_ops import "
+        "_register_qualified_release_sqlite\n"
+        "rid, inserted = _register_qualified_release_sqlite("
+        "Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4])\n"
+        "print(json.dumps({'release_id': rid, 'inserted': inserted}))\n"
+    )
+    proc = _run_cmd(
+        [
+            "setpriv",
+            f"--reuid={CENTRAL_UID}",
+            f"--regid={CENTRAL_UID}",
+            "--clear-groups",
+            str(python_bin),
+            "-B",
+            "-c",
+            snippet,
+            str(admin_db),
+            digest_hex,
+            artifact_ref,
+            qualification_ref,
+        ],
+        timeout=30,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise HostOperationError(
+            f"Failed to register qualified release under UID {CENTRAL_UID}: {proc.stderr.strip()}"
+        )
+    data = json.loads(proc.stdout.strip().splitlines()[-1])
+    return str(data["release_id"]), bool(data["inserted"])
+
+
+def _parse_batched_container_inspect(
+    stdout: str, admin_cid: str | None
+) -> tuple[LiveContainer, ...]:
+    containers: list[LiveContainer] = []
+    for line in stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 4:
+            continue
+        cid, raw_name, raw_image, raw_running = parts
+        name = raw_name.lstrip("/")
+        image_id = normalize_sha256_digest(raw_image) if raw_image.strip() else ""
+        is_admin = bool(admin_cid and (cid == admin_cid or cid.startswith(admin_cid)))
+        containers.append(
+            LiveContainer(
+                name=name,
+                container_id=cid,
+                image_id=image_id,
+                running=(raw_running.strip().lower() == "true"),
+                role_hint="admin" if is_admin else None,
+            )
+        )
+    return tuple(containers)
+
+
+def _evaluate_health_probe_output(
+    raw_stdout: str, *, require_zero_degraded: bool
+) -> tuple[bool, str]:
+    try:
+        outer = json.loads(raw_stdout)
+    except json.JSONDecodeError as exc:
+        return False, f"malformed probe JSON: {exc}"
+    status = outer.get("status")
+    if status != 200:
+        return False, f"HTTP {status}"
+    if not require_zero_degraded:
+        return True, "ok"
+    try:
+        payload = json.loads(str(outer.get("body", "")))
+    except json.JSONDecodeError as exc:
+        return False, f"malformed health body: {exc}"
+    degraded = payload.get("degradedModules", [])
+    if payload.get("status") == "ready" and degraded == []:
+        return True, "ready (0 degraded modules)"
+    return False, f"status={payload.get('status')!r} degradedModules={degraded!r}"
 
 
 def _load_operator_registry_entry(registry_path: Path, slug: str) -> dict[str, object]:
@@ -646,18 +849,26 @@ def _load_operator_registry_entry(registry_path: Path, slug: str) -> dict[str, o
     raise HostOperationError(f"Operator slug {slug!r} not found in {registry_path}")
 
 
-def _resolve_export_spool(host_services_config: Path) -> tuple[str, int]:
-    spool_path = "/srv/epm/export-spool"
-    spool_gid = 945
+def _resolve_export_spool(host_services_config: Path) -> tuple[Path, int]:
+    spool_path = Path("/srv/epm/export-spool")
+    spool_gid: int | None = None
     if host_services_config.is_file() and not host_services_config.is_symlink():
         data = json.loads(host_services_config.read_text(encoding="utf-8"))
         if isinstance(data, dict):
             layout = data.get("layout")
             if isinstance(layout, dict) and isinstance(layout.get("export_spool"), str):
-                spool_path = layout["export_spool"]
+                spool_path = Path(layout["export_spool"])
             gid = data.get("export_spool_gid")
             if isinstance(gid, int) and gid > 0:
                 spool_gid = gid
+    if spool_gid is None:
+        try:
+            spool_gid = grp.getgrnam(EXPORT_SPOOL_GROUP).gr_gid
+        except KeyError:
+            spool_gid = 945
+    assert_not_symlinked(spool_path)
+    if not spool_path.is_dir():
+        raise HostOperationError(f"Required export spool directory missing: {spool_path}")
     return spool_path, spool_gid
 
 
@@ -665,17 +876,9 @@ def _build_operator_create_cmd(
     spec: OperatorRollSpec,
     host_services_config: Path,
 ) -> list[str]:
+    """Build docker create command matching launch_operator.build_docker_create_args exactly."""
     spool_path, spool_gid = _resolve_export_spool(host_services_config)
     op_dir = f"/etc/epm/pilot0-operators/{spec.operator_id}"
-    entry_cmd = (
-        "rm -f /run/epm-identity-sockets/*.sock; "
-        "mkdir -m 700 /tmp/epm-identity-sockets; "
-        "exec /opt/epm/venv/bin/python -B "
-        "-m app.modules.hosted_access.infrastructure.operator_entry "
-        "--configuration /control/deployment.json "
-        "--tls-key /control/tls.key "
-        "--tls-certificate /control/tls.pem"
-    )
     return [
         "docker",
         "create",
@@ -686,56 +889,66 @@ def _build_operator_create_cmd(
         "--pull",
         "never",
         "--user",
-        "65532:65532",
+        f"{CENTRAL_UID}:{CENTRAL_UID}",
         "--group-add",
         str(spool_gid),
+        "--network",
+        f"epm-op-{spec.slug}",
+        "--ip",
+        spec.op_ip,
         "--read-only",
         "--cap-drop",
         "ALL",
         "--security-opt",
-        "no-new-privileges:true",
-        "--network",
-        f"epm-op-{spec.slot}",
-        "--ip",
-        spec.op_ip,
+        "no-new-privileges",
         "--tmpfs",
-        "/tmp:rw,noexec,nosuid,size=64m",
-        "-v",
-        f"/srv/epm/data/workspace/{spec.operator_id}:/data/workspace:rw",
-        "-v",
-        f"/srv/epm/data/control/{spec.operator_id}:/data/control:rw",
-        "-v",
-        f"/srv/epm/data/scratch/{spec.operator_id}:/data/scratch:rw",
-        "-v",
-        f"{op_dir}:/control:ro",
-        "-v",
-        f"/run/epm-operator-sockets/{spec.operator_id}:/run/epm-identity-sockets:rw",
-        "-v",
-        "/run/epm-central-identity:/run/epm-central-identity:ro",
-        "-v",
-        "/run/epm-backup-proxy:/run/epm-backup-proxy:ro",
-        "-v",
-        "/run/epm-notices:/run/epm:ro",
-        "-v",
-        f"{spool_path}:/srv/epm/export-spool:rw",
+        "/tmp:rw,nosuid,nodev,noexec,size=32m",
+        "--mount",
+        f"type=bind,source={op_dir},target=/control,readonly",
+        "--mount",
+        f"type=bind,source=/srv/epm/data/workspace/{spec.operator_id},target=/data/workspace",
+        "--mount",
+        f"type=bind,source=/srv/epm/data/control/{spec.operator_id},target=/data/control",
+        "--mount",
+        f"type=bind,source=/srv/epm/data/scratch/{spec.operator_id},target=/data/scratch",
+        "--mount",
+        f"type=bind,source={spool_path},target=/srv/epm/export-spool",
+        "--mount",
+        "type=bind,source=/run/epm-notices,target=/run/epm,readonly",
+        "--mount",
+        "type=bind,source=/run/epm-central-identity,target=/run/epm-central-identity",
+        "--mount",
+        f"type=bind,source=/run/epm-operator-sockets/{spec.operator_id},target=/run/epm-identity-sockets",
         "--entrypoint",
         "/bin/sh",
         spec.image_id,
-        "-c",
-        entry_cmd,
+        "-ec",
+        OPERATOR_ENTRY_CMD,
     ]
 
 
-def _parse_generic_artifact_ref(ref: str) -> tuple[str, str, str, str, str]:
-    """Parse '<location>-generic.pkg.dev/<project>/<repo>/<package>:<version>'."""
+def _parse_generic_artifact_ref(
+    ref: str, *, default_filename: str = ""
+) -> tuple[str, str, str, str, str, str]:
+    """Parse PR 2 `ar-generic://<loc>/<proj>/<repo>/<pkg>/<ver>/<file>` or legacy generic ref."""
+    if ref.startswith("local://"):
+        raise HostOperationError(
+            f"Local offline bundle ref {ref!r} requires passing --bundle-archive <path>"
+        )
+    if ref.startswith("ar-generic://"):
+        parts = ref.removeprefix("ar-generic://").split("/")
+        if len(parts) != 6 or any(not p or p in {".", ".."} for p in parts):
+            raise HostOperationError(f"Malformed ar-generic host_bundle ref: {ref!r}")
+        return parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]
     parts = ref.split("/")
     if len(parts) != 4 or not parts[0].endswith("-generic.pkg.dev") or ":" not in parts[3]:
         raise HostOperationError(f"Unsupported generic host_bundle ref: {ref!r}")
     location = parts[0].removesuffix("-generic.pkg.dev")
     package, version = parts[3].split(":", 1)
-    if not all((location, parts[1], parts[2], package, version)):
+    filename = default_filename or f"{package}-{version}.tar.gz"
+    if not all((location, parts[1], parts[2], package, version, filename)):
         raise HostOperationError(f"Incomplete generic host_bundle ref: {ref!r}")
-    return location, parts[1], parts[2], package, version
+    return location, parts[1], parts[2], package, version, filename
 
 
 def utc_now_iso() -> str:

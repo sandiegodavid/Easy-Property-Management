@@ -67,6 +67,15 @@ ADMIN_CONTAINER_NAMES = frozenset({"epm-admin", "epm-h03-admin"})
 
 
 @dataclass(frozen=True)
+class _DriftSnapshot:
+    cur_ptr: ReleaseManifest | None
+    cur_link: str | None
+    containers: tuple[ContainerDigestStatus, ...]
+    unit_diffs: tuple[UnitDiff, ...]
+    stale_dropins: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ReconcilerPaths:
     systemd_dir: Path = Path("/etc/systemd/system")
     releases_root: Path = DEFAULT_RELEASES_ROOT
@@ -132,8 +141,9 @@ def _compute_unit_diffs(
             )
         )
     dropin_dir = paths.systemd_dir / "epm-h03-identity.service.d"
+    assert_not_symlinked(dropin_dir)
     stale_dropins: list[str] = []
-    if dropin_dir.is_dir() and not dropin_dir.is_symlink():
+    if dropin_dir.is_dir():
         for name in STALE_IDENTITY_DROPINS:
             candidate = dropin_dir / name
             if candidate.exists() or candidate.is_symlink():
@@ -148,11 +158,17 @@ def _classify_containers(
     op_want = manifest.operator_image.digest if (manifest and manifest.operator_image) else None
     statuses: list[ContainerDigestStatus] = []
     for container in sorted(containers, key=lambda c: c.name):
-        if container.name in ADMIN_CONTAINER_NAMES or container.name.endswith("-admin"):
+        is_admin = (
+            container.role_hint == "admin"
+            or container.name in ADMIN_CONTAINER_NAMES
+            or container.name.endswith("-admin")
+        )
+        if is_admin:
             in_sync = bool(container.running and admin_want and container.image_id == admin_want)
             statuses.append(
                 ContainerDigestStatus(
                     name=container.name,
+                    container_id=container.container_id,
                     role="admin",
                     running=container.running,
                     actual_digest=container.image_id or None,
@@ -166,6 +182,7 @@ def _classify_containers(
             statuses.append(
                 ContainerDigestStatus(
                     name=container.name,
+                    container_id=container.container_id,
                     role="operator",
                     slug=slug,
                     running=container.running,
@@ -202,6 +219,57 @@ def _archive_release_manifest(manifest: ReleaseManifest, archive_dir: Path) -> N
     atomic_write_text_file(archive_path, content, mode=0o644)
 
 
+def _desired_onboarding_updates(
+    onboarding_path: Path,
+    release: ReleaseManifest,
+    releases_root: Path,
+    *,
+    release_id: str | None = None,
+) -> dict[str, object] | None:
+    assert_not_symlinked(onboarding_path)
+    if not onboarding_path.is_file():
+        return None
+    raw = json.loads(onboarding_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise HostOperationError(f"Malformed onboarding config JSON: {onboarding_path}")
+    updated = dict(raw)
+    if release.operator_image is not None:
+        updated["release_digest"] = release.operator_image.digest.removeprefix("sha256:")
+    if release_id is not None:
+        updated["release_id"] = release_id
+    if release.host_bundle is not None:
+        release_dir = releases_root / release.release_tag
+        canonical_dir = str(release_dir.resolve()) if release_dir.exists() else str(release_dir)
+        updated["application_dir"] = canonical_dir
+    return updated if updated != raw else None
+
+
+def _sync_onboarding_config(
+    host_spec: TargetHostSpec,
+    release: ReleaseManifest,
+    releases_root: Path,
+    *,
+    release_id: str | None,
+) -> bool:
+    onboarding_path = Path(host_spec.host.onboarding_config)
+    updated = _desired_onboarding_updates(
+        onboarding_path, release, releases_root, release_id=release_id
+    )
+    if updated is None:
+        return False
+    atomic_write_text_file(
+        onboarding_path, json.dumps(updated, indent=2, sort_keys=True) + "\n", mode=0o600
+    )
+    return True
+
+
+def _find_admin_container_ref(containers: tuple[ContainerDigestStatus, ...]) -> str | None:
+    for container in containers:
+        if container.role == "admin" and container.running:
+            return container.container_id or container.name
+    return None
+
+
 class HostReconciler:
     """Declarative host release & configuration reconciler with strict fail-closed invariants."""
 
@@ -211,7 +279,7 @@ class HostReconciler:
 
     def execute(self, request: HostReconcileRequest) -> ReconcileResult:
         """Dispatch one typed reconcile request with disk-UUID fencing and lock protection."""
-        mutating = request.verb in {"apply", "rollback"} or (
+        mutating = request.verb in {"apply", "rollback", "record-audit"} or (
             request.verb == "cleanup" and request.apply_cleanup
         )
         if not mutating:
@@ -245,10 +313,12 @@ class HostReconciler:
             "verify": self._handle_verify,
             "rollback": self._handle_rollback,
             "cleanup": self._handle_cleanup,
+            "record-audit": self._handle_record_audit,
         }
         try:
             return handlers[request.verb](request)
         except (HostOperationError, ReleaseManifestError, ReleaseStagingError, ValueError) as exc:
+            self._audit_failure_if_mutating(request, str(exc))
             return ReconcileResult(
                 ok=False,
                 exit_code=EXIT_ERROR,
@@ -256,6 +326,34 @@ class HostReconciler:
                 target=request.target_spec.target,
                 message=str(exc),
             )
+
+    def _audit_failure_if_mutating(self, request: HostReconcileRequest, detail: str) -> None:
+        if request.verb not in {"apply", "rollback"}:
+            return
+        outcome: AuditOutcome = (
+            "refused"
+            if any(
+                token in detail
+                for token in ("Refusing", "Incompatible", "requires confirmation token")
+            )
+            else "failed"
+        )
+        to_tag = request.release.release_tag if request.release else request.to_tag
+        try:
+            self._write_audit(
+                AuditHistoryEvent(
+                    timestamp=utc_now_iso(),
+                    actor=request.actor,
+                    target=request.target_spec.target,
+                    verb=request.verb,
+                    mode=request.mode,
+                    to_tag=to_tag,
+                    outcome=outcome,
+                    detail=detail,
+                )
+            )
+        except HostOperationError, ReleaseManifestError, OSError:
+            pass
 
     def _verify_disk_uuid(self, host_spec: TargetHostSpec) -> str | None:
         mount = Path(host_spec.host.data_mount)
@@ -280,7 +378,14 @@ class HostReconciler:
             Path(host_spec.host.admin_recovery_db), max_backup_age_seconds
         )
         drift = self._collect_drift_reasons(
-            cur_ptr, cur_link, containers, unit_diffs, stale_dropins
+            host_spec,
+            _DriftSnapshot(
+                cur_ptr=cur_ptr,
+                cur_link=cur_link,
+                containers=containers,
+                unit_diffs=unit_diffs,
+                stale_dropins=stale_dropins,
+            ),
         )
         return HostInspectReport(
             target=host_spec.target,
@@ -301,38 +406,52 @@ class HostReconciler:
 
     def _collect_drift_reasons(
         self,
-        cur_ptr: ReleaseManifest | None,
-        cur_link: str | None,
-        containers: tuple[ContainerDigestStatus, ...],
-        unit_diffs: tuple[UnitDiff, ...],
-        stale_dropins: tuple[str, ...],
+        host_spec: TargetHostSpec,
+        snapshot: _DriftSnapshot,
     ) -> tuple[str, ...]:
-        reasons = self._pointer_and_release_drift(cur_ptr, cur_link)
-        reasons.extend(f"systemd unit drift: {d.unit_name}" for d in unit_diffs if d.changed)
-        reasons.extend(f"stale drop-in present: {dropin}" for dropin in stale_dropins)
+        reasons = self._pointer_and_release_drift(host_spec, snapshot.cur_ptr, snapshot.cur_link)
+        reasons.extend(
+            f"systemd unit drift: {d.unit_name}" for d in snapshot.unit_diffs if d.changed
+        )
+        reasons.extend(f"stale drop-in present: {dropin}" for dropin in snapshot.stale_dropins)
+        if host_spec.components.h03_identity and not any(
+            c.role == "admin" for c in snapshot.containers
+        ):
+            reasons.append("admin container not found or not running")
         reasons.extend(
             f"container drift: {c.name} (actual={c.actual_digest}, desired={c.desired_digest})"
-            for c in containers
+            for c in snapshot.containers
             if not c.in_sync
         )
         return tuple(reasons)
 
     def _pointer_and_release_drift(
-        self, cur_ptr: ReleaseManifest | None, cur_link: str | None
+        self,
+        host_spec: TargetHostSpec,
+        cur_ptr: ReleaseManifest | None,
+        cur_link: str | None,
     ) -> list[str]:
         if cur_ptr is None:
             return ["missing /etc/epm/current-release.json"]
-        if cur_ptr.host_bundle is None:
-            return []
-        if cur_link != cur_ptr.release_tag:
-            return [
-                f"releases/current ({cur_link!r}) != current-release.json ({cur_ptr.release_tag!r})"
-            ]
-        try:
-            verify_staged_release_dir(self._paths.releases_root / cur_link)
-        except (ReleaseStagingError, ReleaseManifestError) as exc:
-            return [f"staged release integrity failed: {exc}"]
-        return []
+        reasons: list[str] = []
+        if cur_ptr.host_bundle is not None:
+            if cur_link != cur_ptr.release_tag:
+                reasons.append(
+                    f"releases/current ({cur_link!r}) != current-release.json ({cur_ptr.release_tag!r})"
+                )
+            else:
+                try:
+                    verify_staged_release_dir(self._paths.releases_root / cur_link)
+                except (ReleaseStagingError, ReleaseManifestError) as exc:
+                    reasons.append(f"staged release integrity failed: {exc}")
+        if (
+            _desired_onboarding_updates(
+                Path(host_spec.host.onboarding_config), cur_ptr, self._paths.releases_root
+            )
+            is not None
+        ):
+            reasons.append("onboarding.json drift against current-release.json")
+        return reasons
 
     def _handle_inspect(self, request: HostReconcileRequest) -> ReconcileResult:
         report = self._build_inspect_report(request.target_spec, request.max_backup_age_seconds)
@@ -378,13 +497,23 @@ class HostReconciler:
         images_to_pull = self._missing_images(release)
         bundle_needs_stage = self._bundle_needs_staging(release)
         unit_diffs, stale_dropins = _compute_unit_diffs(host_spec, self._paths)
+        onboarding_update = (
+            _desired_onboarding_updates(
+                Path(host_spec.host.onboarding_config), release, self._paths.releases_root
+            )
+            is not None
+        )
         daemon_reload = any(d.changed for d in unit_diffs) or bool(stale_dropins)
         pointer_change = cur_ptr is None or cur_ptr.pin_identity() != release.pin_identity()
         symlink_change = release.host_bundle is not None and cur_link != release.release_tag
 
         containers = _classify_containers(self._ops.list_containers(), release)
         services = self._services_needing_restart(
-            host_spec, unit_diffs, stale_dropins, containers, symlink_change
+            host_spec, unit_diffs, stale_dropins, containers, symlink_change or onboarding_update
+        )
+        canary_present = bool(
+            host_spec.rollout.canary_slug
+            and any(c.slug == host_spec.rollout.canary_slug for c in containers)
         )
         outdated_ops = tuple(c for c in containers if c.role == "operator" and not c.in_sync)
         canary_slug, cohort_slugs = _operator_slugs_for_rollout(
@@ -397,6 +526,7 @@ class HostReconciler:
             (
                 images_to_pull,
                 bundle_needs_stage,
+                onboarding_update,
                 daemon_reload,
                 pointer_change,
                 symlink_change,
@@ -415,11 +545,13 @@ class HostReconciler:
             bundle_needs_stage=bundle_needs_stage,
             unit_diffs=unit_diffs,
             stale_dropins_to_remove=stale_dropins,
+            onboarding_needs_update=onboarding_update,
             daemon_reload_needed=daemon_reload,
             pointer_will_change=pointer_change,
             symlink_will_change=symlink_change,
             services_to_restart=services,
             canary_slug=canary_slug,
+            canary_present=canary_present,
             cohort_slugs=cohort_slugs,
             backup_gates=backup_gates,
             zero_changes=zero_changes,
@@ -454,19 +586,19 @@ class HostReconciler:
         unit_diffs: tuple[UnitDiff, ...],
         stale_dropins: tuple[str, ...],
         containers: tuple[ContainerDigestStatus, ...],
-        symlink_change: bool,
+        runtime_or_config_changed: bool,
     ) -> tuple[str, ...]:
         changed_units = {d.unit_name for d in unit_diffs if d.changed}
         restarts: list[str] = []
         if host_spec.components.h07_onboarding:
             for role in ONBOARDING_SERVICE_ROLES:
                 unit = f"epm-h07-{role}.service"
-                if symlink_change or unit in changed_units:
+                if runtime_or_config_changed or unit in changed_units:
                     restarts.append(unit)
         admin_outdated = any(c.role == "admin" and not c.in_sync for c in containers)
         admin_present = any(c.role == "admin" for c in containers)
         if host_spec.components.h03_identity and (
-            symlink_change
+            runtime_or_config_changed
             or "epm-h03-identity.service" in changed_units
             or bool(stale_dropins)
             or admin_outdated
@@ -546,12 +678,9 @@ class HostReconciler:
                 f"{status.admin_control_detail}"
             )
 
-    def _stage_artifacts(
-        self, request: HostReconcileRequest, release: ReleaseManifest, changed: list[str]
+    def _ensure_images_present_and_tagged(
+        self, host_spec: TargetHostSpec, release: ReleaseManifest, changed: list[str]
     ) -> None:
-        if request.local_archive_path:
-            self._ops.load_docker_archive(Path(request.local_archive_path))
-            changed.append(f"loaded_archive:{Path(request.local_archive_path).name}")
         for label, pin in (
             ("admin", release.admin_image),
             ("operator", release.operator_image),
@@ -565,6 +694,18 @@ class HostReconciler:
                         f"Pulled {label} image digest mismatch: expected {pin.digest}, got {pulled_id}"
                     )
                 changed.append(f"pulled_image:{label}:{pin.digest}")
+            local_tag = f"{host_spec.host.image_prefix}-{label}:{release.release_tag}"
+            if self._ops.inspect_docker_image_id(local_tag) != pin.digest:
+                self._ops.tag_docker_image(pin.digest, local_tag)
+                changed.append(f"tagged_image:{local_tag}")
+
+    def _stage_artifacts(
+        self, request: HostReconcileRequest, release: ReleaseManifest, changed: list[str]
+    ) -> None:
+        if request.local_archive_path:
+            self._ops.load_docker_archive(Path(request.local_archive_path))
+            changed.append(f"loaded_archive:{Path(request.local_archive_path).name}")
+        self._ensure_images_present_and_tagged(request.target_spec, release, changed)
         if release.host_bundle is not None:
             bundle_path = self._ops.ensure_bundle_archive(
                 release,
@@ -600,17 +741,22 @@ class HostReconciler:
         return reloaded
 
     def _restart_control_plane(
-        self, host_spec: TargetHostSpec, services: tuple[str, ...]
+        self, host_spec: TargetHostSpec, services: tuple[str, ...], release: ReleaseManifest
     ) -> tuple[str, ...]:
         restarted: list[str] = []
         for unit in services:
             self._ops.systemctl_restart(unit)
             restarted.append(unit)
         if "epm-h03-identity.service" in restarted:
-            url = f"https://admin.{host_spec.host.domain}/health/ready"
-            ok, detail = self._ops.check_health_ready(url, require_zero_degraded=False)
+            containers = _classify_containers(self._ops.list_containers(), release)
+            admin_ref = _find_admin_container_ref(containers)
+            if admin_ref is None:
+                raise HostOperationError("Admin container not running after identity restart")
+            ok, detail = self._ops.check_container_health_ready(
+                admin_ref, require_zero_degraded=False
+            )
             if not ok:
-                raise HostOperationError(f"Admin health check failed at {url}: {detail}")
+                raise HostOperationError(f"Admin loopback /health/ready failed: {detail}")
         return tuple(restarted)
 
     def _roll_operator_slug(self, slug: str, image_digest: str, host_spec: TargetHostSpec) -> None:
@@ -621,10 +767,13 @@ class HostReconciler:
                 f"Refusing to restart operator {slug}: off-host backup gate failed ({detail})"
             )
         self._ops.roll_operator_container(slug, image_digest, host_spec, releases_current)
-        url = f"https://{slug}.{host_spec.host.domain}/health/ready"
-        ok, health_detail = self._ops.check_health_ready(url, require_zero_degraded=True)
+        ok, health_detail = self._ops.check_container_health_ready(
+            f"epm-op-{slug}", require_zero_degraded=True
+        )
         if not ok:
-            raise HostOperationError(f"Operator {slug} health check failed: {health_detail}")
+            raise HostOperationError(
+                f"Operator {slug} loopback /health/ready failed: {health_detail}"
+            )
 
     def _activate_pointers_and_catalog(
         self,
@@ -634,6 +783,12 @@ class HostReconciler:
     ) -> None:
         host_spec = request.target_spec
         _archive_release_manifest(release, self._paths.manifest_archive_dir)
+        if release.host_bundle is not None:
+            act = activate_staged_release(
+                release.release_tag, releases_root=self._paths.releases_root
+            )
+            if act.changed:
+                changed.append(f"symlink:current->{release.release_tag}")
         ptr_changed = write_release_manifest(
             release,
             current_path=Path(host_spec.host.current_release_path),
@@ -641,14 +796,15 @@ class HostReconciler:
         )
         if ptr_changed:
             changed.append(f"pointer:{release.release_tag}")
-        if release.host_bundle is not None:
-            act = activate_staged_release(
-                release.release_tag, releases_root=self._paths.releases_root
-            )
-            if act.changed:
-                changed.append(f"symlink:current->{release.release_tag}")
-        if self._ops.register_qualified_release(Path(host_spec.host.admin_db), release, host_spec):
+        release_id, inserted = self._ops.register_qualified_release(
+            Path(host_spec.host.admin_db), release, host_spec
+        )
+        if inserted:
             changed.append(f"qualified_release:{release.release_tag}")
+        if _sync_onboarding_config(
+            host_spec, release, self._paths.releases_root, release_id=release_id
+        ):
+            changed.append("updated:onboarding.json")
         if request.mode == "redeploy-zero-op":
             self._ops.zero_op_reset_and_seed(
                 host_spec, release, self._paths.releases_root / CURRENT_LINK_NAME
@@ -668,19 +824,6 @@ class HostReconciler:
 
         plan = self._compute_plan(request, release)
         if not plan.schema_compat_ok:
-            self._write_audit(
-                AuditHistoryEvent(
-                    timestamp=utc_now_iso(),
-                    actor=request.actor,
-                    target=host_spec.target,
-                    verb="apply",
-                    mode=request.mode,
-                    from_tag=from_tag,
-                    to_tag=release.release_tag,
-                    outcome="refused",
-                    detail=plan.schema_compat_reason or "",
-                )
-            )
             raise HostOperationError(plan.schema_compat_reason or "Incompatible schema_compat")
 
         if plan.zero_changes:
@@ -713,7 +856,7 @@ class HostReconciler:
         self._stage_artifacts(request, release, changed)
         daemon_reloaded = self._render_units(host_spec, plan, changed)
         self._activate_pointers_and_catalog(request, release, changed)
-        restarted = self._restart_control_plane(host_spec, plan.services_to_restart)
+        restarted = self._restart_control_plane(host_spec, plan.services_to_restart, release)
         changed.extend(f"restarted:{unit}" for unit in restarted)
 
         canary_rolled, cohort_rolled, remaining, awaiting_smoke = self._roll_operators(
@@ -746,7 +889,7 @@ class HostReconciler:
             cohort_rolled=cohort_rolled,
             remaining_cohort_slugs=remaining,
             awaiting_canary_smoke=awaiting_smoke,
-            message="Canary rolled; awaiting SMOKE-01..05 before cohort"
+            message="Canary ready; awaiting SMOKE-01..05 before cohort"
             if awaiting_smoke
             else "Host converged cleanly",
             plan=plan,
@@ -767,6 +910,8 @@ class HostReconciler:
                 self._roll_operator_slug(plan.canary_slug, digest, request.target_spec)
                 changed.append(f"rolled_canary:{plan.canary_slug}")
                 return plan.canary_slug, (), plan.cohort_slugs, True
+            if plan.canary_present and plan.cohort_slugs:
+                return request.target_spec.rollout.canary_slug, (), plan.cohort_slugs, True
             return None, (), plan.cohort_slugs, False
         cohort_targets = (
             plan.cohort_slugs
@@ -784,20 +929,18 @@ class HostReconciler:
         host_spec = request.target_spec
         report = self._build_inspect_report(host_spec, request.max_backup_age_seconds)
         drift = list(report.drift_reasons)
-        admin_url = f"https://admin.{host_spec.host.domain}/health/ready"
-        ok_admin, admin_detail = self._ops.check_health_ready(
-            admin_url, require_zero_degraded=False
-        )
-        if not ok_admin:
-            drift.append(f"admin health failed: {admin_detail}")
+        admin_ref = _find_admin_container_ref(report.containers)
+        if admin_ref is not None:
+            ok_admin, admin_detail = self._ops.check_container_health_ready(
+                admin_ref, require_zero_degraded=False
+            )
+            if not ok_admin:
+                drift.append(f"admin loopback health failed: {admin_detail}")
         if host_spec.rollout.canary_slug and any(
             c.slug == host_spec.rollout.canary_slug for c in report.containers
         ):
-            canary_url = (
-                f"https://{host_spec.rollout.canary_slug}.{host_spec.host.domain}/health/ready"
-            )
-            ok_canary, canary_detail = self._ops.check_health_ready(
-                canary_url, require_zero_degraded=True
+            ok_canary, canary_detail = self._ops.check_container_health_ready(
+                f"epm-op-{host_spec.rollout.canary_slug}", require_zero_degraded=True
             )
             if not ok_canary:
                 drift.append(
@@ -807,7 +950,7 @@ class HostReconciler:
             self._paths.releases_root / CURRENT_LINK_NAME
         )
         if not srv_ok:
-            drift.append(f"service_runtime verify failed: {srv_detail}")
+            drift.append(f"service_runtime verify-shared failed: {srv_detail}")
         passed = len(drift) == 0
         return ReconcileResult(
             ok=passed,
@@ -834,11 +977,13 @@ class HostReconciler:
             raise HostOperationError(f"No previous release pointer found at {prev_path}")
         return load_release_manifest(prev_path)
 
-    def _handle_rollback(self, request: HostReconcileRequest) -> ReconcileResult:
-        host_spec = request.target_spec
-        cur_ptr = _load_optional_pointer(Path(host_spec.host.current_release_path))
-        from_tag = cur_ptr.release_tag if cur_ptr else None
-        target_manifest = self._resolve_rollback_manifest(request)
+    def _preflight_rollback(
+        self,
+        host_spec: TargetHostSpec,
+        cur_ptr: ReleaseManifest | None,
+        target_manifest: ReleaseManifest,
+        request: HostReconcileRequest,
+    ) -> list[str]:
         live_ops = self._ops.count_live_operators(Path(host_spec.host.admin_db))
         if cur_ptr is not None and cur_ptr.schema_compat != target_manifest.schema_compat:
             if live_ops > 0 or not request.allow_incompatible_rollback:
@@ -846,24 +991,58 @@ class HostReconciler:
                     f"Refusing rollback across incompatible schema_compat "
                     f"({cur_ptr.schema_compat} -> {target_manifest.schema_compat}; live_ops={live_ops})"
                 )
+        if target_manifest.host_bundle is not None:
+            verify_staged_release_dir(self._paths.releases_root / target_manifest.release_tag)
+        preflight_changes: list[str] = []
+        self._ensure_images_present_and_tagged(host_spec, target_manifest, preflight_changes)
+        return preflight_changes
+
+    def _handle_rollback(self, request: HostReconcileRequest) -> ReconcileResult:
+        host_spec = request.target_spec
+        cur_ptr = _load_optional_pointer(Path(host_spec.host.current_release_path))
+        from_tag = cur_ptr.release_tag if cur_ptr else None
+        target_manifest = self._resolve_rollback_manifest(request)
+        changed = self._preflight_rollback(host_spec, cur_ptr, target_manifest, request)
         plan = self._compute_plan(request, target_manifest)
         self._enforce_admin_backup_gate(request, plan.services_to_restart)
-        changed: list[str] = []
         daemon_reloaded = self._render_units(host_spec, plan, changed)
-        write_release_manifest(
-            target_manifest,
-            current_path=Path(host_spec.host.current_release_path),
-            previous_path=Path(host_spec.host.previous_release_path),
-        )
-        changed.append(f"pointer:{target_manifest.release_tag}")
+
+        # Flip symlink first; if pointer write fails, restore symlink to avoid split-brain.
+        symlink_swapped = False
         if target_manifest.host_bundle is not None:
-            rollback_staged_release(
+            act = rollback_staged_release(
                 releases_root=self._paths.releases_root, target_tag=target_manifest.release_tag
             )
-            changed.append(f"symlink:current->{target_manifest.release_tag}")
-        restarted = self._restart_control_plane(host_spec, plan.services_to_restart)
-        for unit in restarted:
-            changed.append(f"restarted:{unit}")
+            symlink_swapped = act.changed
+            if act.changed:
+                changed.append(f"symlink:current->{target_manifest.release_tag}")
+        try:
+            ptr_changed = write_release_manifest(
+                target_manifest,
+                current_path=Path(host_spec.host.current_release_path),
+                previous_path=Path(host_spec.host.previous_release_path),
+            )
+            if ptr_changed:
+                changed.append(f"pointer:{target_manifest.release_tag}")
+        except BaseException:
+            if symlink_swapped and from_tag is not None:
+                rollback_staged_release(
+                    releases_root=self._paths.releases_root, target_tag=from_tag
+                )
+            raise
+
+        release_id, _inserted = self._ops.register_qualified_release(
+            Path(host_spec.host.admin_db), target_manifest, host_spec
+        )
+        if _sync_onboarding_config(
+            host_spec, target_manifest, self._paths.releases_root, release_id=release_id
+        ):
+            changed.append("updated:onboarding.json")
+
+        restarted = self._restart_control_plane(
+            host_spec, plan.services_to_restart, target_manifest
+        )
+        changed.extend(f"restarted:{unit}" for unit in restarted)
         if target_manifest.operator_image is not None:
             for slug in ([plan.canary_slug] if plan.canary_slug else []) + list(plan.cohort_slugs):
                 self._roll_operator_slug(slug, target_manifest.operator_image.digest, host_spec)
@@ -921,6 +1100,18 @@ class HostReconciler:
             changed_items=("cleanup:applied",) if request.apply_cleanup else (),
             message="Cleanup applied" if request.apply_cleanup else "Cleanup dry-run inspect",
             cleanup_output=output,
+        )
+
+    def _handle_record_audit(self, request: HostReconcileRequest) -> ReconcileResult:
+        if request.audit_event is None:
+            raise HostOperationError("record-audit requires audit_event")
+        self._write_audit(request.audit_event)
+        return ReconcileResult(
+            ok=True,
+            exit_code=EXIT_OK,
+            verb="record-audit",
+            target=request.target_spec.target,
+            message="Audit event recorded",
         )
 
     def _write_audit(self, event: AuditHistoryEvent) -> None:

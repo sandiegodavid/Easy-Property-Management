@@ -1,0 +1,215 @@
+Code Review — Commit 8accc1d6 (epm-ctl PR 4: declarative host reconciler and workstation CLI)
+Branch: ai_reset_random_add
+Reviewed against:
+  - docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md (§3.5, §4 PR 4, §5 Validation Test Matrix)
+  - AGENTS.md (Clean Code & SOLID, fail-closed security/isolation/backup/smoke invariants, zero lint suppressions, check_module_complexity.py)
+  - Live host scripts & SQLite schemas: launch_operator.py, operator_backup_runner.py, candidate_onboarding.py, run_identity.py, service_runtime.py, health_probes.py, build_hosted_release.py, admin_0001_initial.py, admin_recovery_0001_initial.py, pilot0_release_cleanup.py
+Review date: 2026-12-25
+
+Summary:
+  - 15 actionable findings: 7 P0, 5 P1, 3 P2
+  - Static & focused test checks on 8accc1d6:
+    * Focused pytest (test_reconciler.py, test_release_manifest.py, test_host_bundle.py,
+      test_release_staging.py, test_pilot0_release_cleanup_wizard.py): 51 passed
+    * ruff check & ruff format --check (all 6 changed Python files): PASSED
+    * scripts/check_module_complexity.py: PASSED ({} / 0 findings)
+    * NOTE: 3 new `# noqa: E402` suppressions were added (see Finding 14).
+
+================================================================================
+MODULE 1: reconciler_ops.py & reconciler.py — Live-Host Parity, Isolation & Backup Gates
+================================================================================
+
+1. [P0] Operator container creation uses wrong Docker network (`epm-op-<slot>` vs `epm-op-<slug>`), violates host isolation by mounting `/run/epm-backup-proxy`, and diverges from live launch hygiene
+   - Files & lines:
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:377-412 (`roll_operator_container`)
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:667-722 (`_build_operator_create_cmd`)
+   - Cross-checked against:
+     * application/deploy/hosted-mvp/gcp/launch_operator.py:85-136, 224-260
+     * application/deploy/hosted-mvp/gcp/operator_backup_runner.py:3-5
+     * application/scripts/epm-pilot0-rollout.sh:621-675
+     * docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md §2
+   - Actionable defects:
+     (a) Line 701 passes `"--network", f"epm-op-{spec.slot}"` (e.g. `epm-op-1`), whereas live hosts name per-operator Docker networks `epm-op-<slug>` (`launch_operator.py:224`, `epm-pilot0-rollout.sh:628`). Every live operator container roll will fail in `docker create`.
+     (b) Line 714 mounts `"/run/epm-backup-proxy:/run/epm-backup-proxy:ro"` into the shared-UID `65532` Operator web container. Per `operator_backup_runner.py:3-5`, `launch_operator.py:85-136`, and `epm-pilot0-rollout.sh:650-675`, Operator web containers MUST NOT mount `/run/epm-backup-proxy` (only short-lived per-HOST_UID offline backup workers may access that socket). This weakens host isolation.
+     (c) Line 712 mounts `/run/epm-central-identity` read-only (`:ro`), whereas `launch_operator.py:124` and `epm-pilot0-rollout.sh:668` mount it read-write (`type=bind,source=/run/epm-central-identity,target=/run/epm-central-identity`).
+     (d) Line 705 omits `nodev` from `--tmpfs` (`size=64m` vs `32m`); line 720 uses `"-c"` instead of `"-ec"` (failing to abort on `rm`/`mkdir` errors); `roll_operator_container()` ignores `systemctl_stop()` errors (line 346/386), does not ensure `/run/epm-notices` exists, does not remove stale `/run/epm-operator-sockets/<operator_id>/<operator_id>.sock`, does not verify `export_spool` exists on host before mounting (Docker `-v` silently creates a root-owned directory if absent) or fall back to `grp.getgrnam("epm-export-spool").gr_gid`, and does not remove (`docker rm -f`) the newly created stopped container if `--register-service` fails.
+   - Remediation: Reuse or match `launch_operator.py:build_docker_create_args` (`--network epm-op-<slug>`, `--mount type=bind,...`, NO `/run/epm-backup-proxy`, rw `/run/epm-central-identity`, `nodev` tmpfs, `-ec`), fail closed on `systemctl stop` / missing `export_spool`, remove stale socket before create, and clean up the created container if `--register-service` fails.
+
+2. [P0] Readiness checks probe unexposed public `https://.../health/ready` URLs instead of container-loopback `http://127.0.0.1:8081/health/ready`
+   - Files & lines:
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:349-368 (`check_health_ready`)
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:648, 659, 787, 797
+   - Cross-checked against:
+     * application/apps/server/app/modules/hosted_access/infrastructure/health_probes.py:1-4, 71-80
+     * application/apps/server/app/modules/hosted_access/infrastructure/shared_identity_entry.py:493-504
+     * application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:566-579
+     * application/apps/server/app/modules/host_agent/application/auth_routes.py:54-68
+     * application/scripts/epm-pilot0-rollout.sh:698-719
+   - Actionable defect: Both Admin and Operator bind `/health/live` and `/health/ready` exclusively to container loopback `127.0.0.1:8081` (`internal_health_server`), never exposed on public Caddy routes (`ADMIN_H07_ROUTES` excludes `/health/ready`; Operator port `8000` serves SPA/401 instead of health JSON). Probing `https://admin.<domain>/health/ready` and `https://<slug>.<domain>/health/ready` via `urlopen()` will time out after 60s and fail every live `apply`, `verify`, and `rollback`.
+   - Remediation: Check container readiness inside the container against `http://127.0.0.1:8081/health/ready` (via `docker exec <container> /opt/epm/venv/bin/python -I -c ...`, matching `epm-pilot0-rollout.sh:700-715`, asserting `status == "ready"` and `degradedModules == []` for Operators) and verify Admin via `service_runtime verify-shared` + Admin container loopback `/health/ready`.
+
+3. [P0] `verify_service_runtime()` invokes `service_runtime verify --config /etc/epm/host-services.json` while `epm-h03-identity.service` is active, always failing AND triggering destructive `self.contain()` during read-only `verify`
+   - Files & lines:
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:512-532 (`verify_service_runtime`)
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:806-810
+   - Cross-checked against:
+     * application/apps/server/app/modules/host_agent/infrastructure/service_runtime.py:290-366
+     * application/deploy/hosted-mvp/gcp/run_identity.py:766-795, 932-938
+   - Actionable defect: `/etc/epm/host-services.json` is the base deny-only configuration (`auth_registration=None`, `network.shared_identity=None`). While `epm-h03-identity.service` is active, Caddy serves live Admin/Login/Operator routes configured from `/run/epm-h0312-identity/host/services.json`. Running `service_runtime verify --config /etc/epm/host-services.json` compares live Caddy state against deny-only `closed_config`, ALWAYS raises `HostAgentUnavailable`, and falls into `service_runtime.py:331-337`'s `except` block which runs **`self.contain()` (`StopRegistry.contain_all()`)** — turning read-only `epm-ctl verify` into a destructive containment action.
+   - Remediation: When `epm-h03-identity.service` is active, verify via `service_runtime verify-shared --config /run/epm-h0312-identity/host/services.json` (which executes `_verify_shared_runtime()` before the `try...except self.contain()` block in `service_runtime.py:291-292`). Never invoke `service_runtime verify` against the deny-only `/etc/epm/host-services.json` while `epm-h03-identity.service` is running.
+
+4. [P0] Live Admin container (created unnamed by `run_identity.py`) is never recognized by `_classify_containers()`, breaking `inspect`, `verify`, and `apply` idempotency; `list_containers()` uses O(N) `docker inspect` calls
+   - Files & lines:
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:67, 146-158, 344-354
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:57-61, 310-330 (`list_containers`)
+   - Cross-checked against:
+     * application/deploy/hosted-mvp/gcp/run_identity.py:806-845, 916-935
+     * docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md §5 (Performance & churn budget)
+   - Actionable defects:
+     (a) `run_identity.py:_start_shared_container()` launches the Admin container with `docker run -d` and NO `--name`, so Docker assigns a random name (never `epm-admin`, `epm-h03-admin`, or `*-admin`). `_classify_containers()` therefore never matches the live Admin container: `inspect` omits Admin, `verify` misses Admin image drift or stopped Admin containers, and `plan`/`apply` always see `admin_present = False`, forcing an `epm-h03-identity.service` restart on every `apply` (including no-op retries and the second `cohort` phase of a rollout).
+     (b) `list_containers()` spawns `1 + N` sequential subprocesses (`docker ps -a` plus one `docker inspect` per container) instead of a single `docker ps -aq` + batched `docker inspect` call (`O(1)` subprocesses per Design §5).
+   - Remediation: Identify the live Admin container via `/run/epm-h0312-identity/host/registration.json` (`shared.container_id`, matching `run_identity.py:926-930`) and include `container_id` / role metadata on `LiveContainer`, fetched via O(1) batched `docker inspect`.
+
+5. [P0] `_parse_generic_artifact_ref()` rejects `ar-generic://...` URLs emitted by PR 2's `build_hosted_release.py --push`, breaking all live Artifact Registry bundle downloads
+   - Files & lines:
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:553-592 (`ensure_bundle_archive`)
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:725-736 (`_parse_generic_artifact_ref`)
+   - Cross-checked against:
+     * application/scripts/build_hosted_release.py:242-246, 480-488
+   - Actionable defects:
+     (a) `build_hosted_release.py --push` writes `host_bundle.ref` as `ar-generic://<location>/<project>/<generic_repo>/<package>/<version>/<filename>` (and `local://<filename>` for `--local-archive`). `_parse_generic_artifact_ref()` only accepts `<location>-generic.pkg.dev/<project>/<repo>/<package>:<version>`, so every real release manifest produced by PR 2 fails closed with `Unsupported generic host_bundle ref`.
+     (b) In `ensure_bundle_archive()`, if a cached file already exists at `/var/cache/epm/bundles/<filename>` (line 562), it is returned blindly without checking `manifest.host_bundle.sha256` (so a corrupt/truncated cached file cannot self-heal by re-downloading), and newly downloaded files are moved into place without explicit `0o644` permissions.
+   - Remediation: Parse the canonical `ar-generic://<location>/<project>/<repo>/<package>/<version>/<filename>` format produced by `build_hosted_release.py` (optionally supporting the legacy `<loc>-generic.pkg.dev/...` form if desired, and giving a clear `--bundle-archive` hint for `local://`), verify cached archive SHA-256 before trusting cache hits (re-downloading on mismatch), and `chmod 0o644` before atomic `os.replace`.
+
+6. [P0] Admin pre-restart backup gate (`_inspect_control_backup_db`) ignores `control_backup_state` dirty/error/protection columns, `retain_until`, and future-timestamp skew
+   - Files & lines:
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:203-274
+   - Cross-checked against:
+     * application/deploy/hosted-mvp/gcp/operator_backup_runner.py:424-436 (`verify_admin_recovery`)
+     * application/database/admin-recovery-migrations/versions/admin_recovery_0001_initial.py:130-241
+     * AGENTS.md (Hosted Operations)
+   - Actionable defect: `_inspect_control_backup_db()` only queries `SELECT verified_at FROM control_recovery_points WHERE state = 'verified' ORDER BY verified_at DESC LIMIT 1`. Unlike `operator_backup_runner.py:verify_admin_recovery()`, it ignores `control_backup_state` (`id=1`):
+     - `last_point_id = p.point_id`
+     - `protection_state IN ('healthy', 'unchanged')`
+     - `dirty_since IS NULL` (unprotected Admin changes since the last backup!)
+     - `last_error_code IS NULL` and `consecutive_failures = 0`
+     - `p.retain_until > now_ms`
+     It also clamps negative ages with `max(0, int(time.time() - point_epoch))` (line 268), accepting future-dated timestamps as `age=0` instead of failing closed (`0 <= now_ms - verified_at <= max_age_ms`). This allows `epm-ctl apply` to restart Admin while unprotected changes (`dirty_since IS NOT NULL`) or degraded backup states exist.
+   - Remediation: Match `operator_backup_runner.py:verify_admin_recovery()` by joining `control_backup_state b` (`id = 1`) with `control_recovery_points p` (`p.point_id = b.last_point_id`), enforcing `p.state = 'verified'`, `b.protection_state IN ('healthy', 'unchanged')`, `b.dirty_since IS NULL`, `b.last_error_code IS NULL`, `b.consecutive_failures = 0`, `p.retain_until > now_ms`, and `0 <= now_ms - p.verified_at <= max_age_seconds * 1000`.
+
+================================================================================
+MODULE 2: reconciler.py & epm_ctl.py — Rollout Ordering, Onboarding, Catalog, Rollback & Audit
+================================================================================
+
+7. [P0] Two-phase `apply` silently skips cohort rollout (exiting 0 "Host converged cleanly") whenever `canary_slug` is already in sync or absent on the host
+   - Files & lines:
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:438-441, 745-775
+     * application/scripts/epm_ctl.py:201-257 (`_execute_apply_with_canary_gate`)
+   - Actionable defect: `epm_ctl.py:203` always sends the first `apply` with `phase="canary"`. In `reconciler.py:438`, `outdated_ops` filters to `not c.in_sync`. If `canary_slug` (`demo-a`) is already running the target image (e.g., retrying `epm-ctl apply` after a transient smoke/SSH interruption, or on a host without `demo-a`) while cohort operators (`tenant-b`, etc.) remain on the old image:
+     1. `_operator_slugs_for_rollout()` returns `canary_slug=None, cohort_slugs=("tenant-b",)`.
+     2. `_roll_operators()` (line 762) returns `(None, (), ("tenant-b",), awaiting_smoke=False)`.
+     3. `_handle_apply()` returns `ok=True`, `exit_code=0`, `awaiting_canary_smoke=False`, `message="Host converged cleanly"`.
+     4. `epm_ctl.py:215` checks `if not first_res.ok or not first_res.awaiting_canary_smoke: return first_res` and exits `0` — never running `SMOKE-01..05` and silently leaving all cohort operators unupgraded!
+     Additionally, when `canary_slug` is the only operator on the host (`remaining_cohort_slugs == ()`), `epm_ctl.py:243` returns early without running the post-apply `verify` check that runs when a cohort exists.
+   - Remediation: When `phase == "canary"` and `remaining_cohort_slugs` is non-empty: if `canary_slug` exists on the host (even if already at the target digest), still set `awaiting_canary_smoke=True` (so retries cannot bypass smoke before rolling the cohort); if no canary container exists on the host, either fail closed unless explicitly allowed or have `epm_ctl.py` proceed to `phase="cohort"` cleanly; always run post-apply `verify` after canary smoke passes (even when `remaining_cohort_slugs` is empty and `--skip-cohort` is not set).
+
+8. [P1] `/etc/epm/onboarding.json` is never rendered/updated, and `zero_op_reset_and_seed()` uses the wrong Python venv without `PYTHONPATH` or stopping `epm-h07-*`
+   - Files & lines:
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:106-139, 636-650, 667-687
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:595-610 (`zero_op_reset_and_seed`)
+   - Cross-checked against:
+     * docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md §3.5 step 4
+     * application/deploy/hosted-mvp/gcp/candidate_onboarding.py:115-118, 302-325
+     * application/scripts/epm-hosted-redeploy.sh:420-458
+     * application/scripts/epm-hosted-add-operator.sh:345-372
+   - Actionable defects:
+     (a) Design §3.5 step 4 specifies atomically updating `/etc/epm/onboarding.json` alongside systemd units. Currently `epm-ctl` never updates `release_id`, `release_digest`, or `application_dir` (`/opt/epm/releases/current`) in `/etc/epm/onboarding.json` (nor shows it in `plan`/`verify`). Live hosts retain stale `release_id`/`release_digest` and old `application_dir` (`/opt/epm/h07-onboarding/schema-lib`), causing stale `qualification.json` and `_verify_schema_tree_alignment()` failures when migrations change.
+     (b) `zero_op_reset_and_seed()` runs `candidate_onboarding.py bootstrap` using `self._python_bin` (`/opt/epm/host-agent/bin/python`) instead of `/opt/epm/host-agent-onboarding/bin/python` (which `onboarding_service_unit()` and `epm-hosted-redeploy.sh:446` use), omits `PYTHONPATH=str(releases_current)`, and does not stop `epm-h07-*` daemons before bootstrapping.
+   - Remediation: Atomically update `/etc/epm/onboarding.json` (`0o600` or `0o640` matching host ownership, via `atomic_write_text_file`) with the registered `release_id`, `release_digest`, and `application_dir=/opt/epm/releases/current` whenever it exists; invoke `candidate_onboarding.py` with `/opt/epm/host-agent-onboarding/bin/python` and `PYTHONPATH=str(releases_current)` after stopping `epm-h07-*` daemons in `zero_op_reset_and_seed()`.
+
+9. [P1] `register_qualified_release()` writes an untagged Docker `artifact_ref` (breaking `launch_operator.py`) and opens `admin.sqlite` directly as `root` without UID `65532` drop or `writer.lock`
+   - Files & lines:
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:424-465 (`register_qualified_release`)
+     * application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:620-632, 680
+   - Cross-checked against:
+     * application/deploy/hosted-mvp/gcp/launch_operator.py:155-166
+     * application/scripts/epm-hosted-redeploy.sh:241
+   - Actionable defects:
+     (a) `register_qualified_release()` inserts `artifact_ref = f"{host_spec.host.image_prefix}-operator:{manifest.release_tag}"`, which `launch_operator.py:163` passes to `docker image inspect --format "{{.Id}}" <artifact_ref>`. Because `pull_docker_image()` pulls by Artifact Registry digest (`...@sha256:...`) and never runs `docker tag <digest> <artifact_ref>`, subsequent H07 operator provisioning fails with `No such image`.
+     (b) `sqlite3.connect(str(admin_db))` runs directly as `root` without dropping privileges to UID `65532:65532` (as `epm-hosted-redeploy.sh:241` does via `setpriv`) and without acquiring `writer.lock`. Opening a WAL-mode database owned by `65532:65532` as `root` (especially under `umask 0077`) can create `root:root`-owned `-wal`/`-shm` sidecar files that break all subsequent writes by the Admin container (`readonly database` / `disk I/O error`).
+     (c) Returning `bool` instead of the registered/existing `release_id` prevents syncing `/etc/epm/onboarding.json` cleanly, and returning `False` when `prev is None` silently skips registration without reporting an error.
+   - Remediation: Run `docker tag <operator_digest> <image_prefix>-operator:<release_tag>` (and similarly for Admin if referenced locally) during staging; perform `admin.sqlite` catalog writes under UID/GID `65532:65532` (and `HostedWriterLock` on `/srv/epm/data/host/h0312-identity/writer.lock`); return the resolved `release_id` so `onboarding.json` stays aligned.
+
+10. [P1] `_handle_rollback()` skips target image/bundle preflight checks and mutates `current-release.json` before `rollback_staged_release()` succeeds (split-brain risk)
+    - Files & lines:
+      * application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:831-897 (`_handle_rollback`)
+    - Actionable defects:
+      (a) `_handle_rollback()` never verifies that `target_manifest.admin_image.digest` and `target_manifest.operator_image.digest` are present in local Docker (nor pulls them if missing), and never pre-verifies `releases/<target_tag>` integrity before mutating units/pointers.
+      (b) Lines 855-866 call `write_release_manifest()` (mutating both `previous-release.json` and `current-release.json`) BEFORE calling `rollback_staged_release()`. If `rollback_staged_release()` raises (e.g., staged release directory missing or corrupted, or `previous == current`), `current-release.json` has already been overwritten while `/opt/epm/releases/current` still points to the broken release — leaving a split-brain host state.
+      (c) Line 860 unconditionally appends `pointer:<target_tag>` even when `write_release_manifest()` returns `False`.
+    - Remediation: Before writing units or pointers in `_handle_rollback()`, verify (or pull) required target Docker images and call `verify_staged_release_dir(releases_root / target_manifest.release_tag)` when `host_bundle` is set; restore symlink and pointer with failure recovery so a symlink failure never leaves `current-release.json` diverged from `/opt/epm/releases/current`; also reject symlinked `epm-h03-identity.service.d` via `assert_not_symlinked()` in `_compute_unit_diffs()` (line 131).
+
+11. [P1] Audit log (`release-history.jsonl`) omits failed/refused `apply` and `rollback` outcomes and never populates `smoke_verdict` or `"halted_smoke"`
+    - Files & lines:
+      * application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:242-255, 703-744, 831-897
+      * application/apps/server/app/modules/host_agent/infrastructure/reconciler_contracts.py:25, 134-146
+      * application/scripts/epm_ctl.py:216-240
+    - Cross-checked against:
+      * docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md §3.5 step 8
+    - Actionable defects:
+      (a) When `apply` or `rollback` fails or is refused (e.g., Admin/Operator backup gate refusal, digest mismatch, unit/health failure, incompatible rollback refusal), exceptions propagate to `_execute_locked_or_readonly()` without appending an `AuditHistoryEvent` (`outcome="failed"` or `"refused"`).
+      (b) `AuditOutcome` defines `"halted_smoke"` and `AuditHistoryEvent` defines `smoke_verdict`, yet `smoke_verdict` is always left at `"not_applicable"` and `"halted_smoke"` is never written when `SMOKE-01..05` fails (nor is `"passed"` recorded when smoke passes).
+    - Remediation: Ensure every mutating `apply` and `rollback` invocation appends a structured audit record on failure/refusal as well as success, and pass/record the canary `smoke_verdict` (`passed` / `failed` -> `outcome="halted_smoke"`) into `/var/lib/epm/release-history.jsonl`.
+
+================================================================================
+MODULE 3: epm_ctl.py — Workstation CLI Fail-Closed Gates & Error Handling
+================================================================================
+
+12. [P1] `epm-ctl apply` mutates the live host and rolls the canary BEFORE checking `--smoke-storage-state`, and relative `--smoke-storage-state` paths break under `cwd=APP_ROOT`
+    - Files & lines:
+      * application/scripts/epm_ctl.py:116-138 (`run_canary_smoke`)
+      * application/scripts/epm_ctl.py:200-241 (`_execute_apply_with_canary_gate`)
+    - Actionable defects:
+      (a) In `rollout` mode, `epm_ctl.py` sends the mutating `apply (phase="canary")` RPC over SSH BEFORE checking whether `--smoke-storage-state` was supplied and points to a readable, non-symlinked regular file. Omitting or mistyping `--smoke-storage-state` still restarts Admin and rolls the live canary container before aborting with `EXIT_SMOKE_FAILED`.
+      (b) Line 125 checks `storage_state.is_file()` relative to the caller's CWD, then passes unexpanded `str(storage_state)` in `EPM_SMOKE_STORAGE_STATE` to `subprocess.run(["npm", "run", "test:smoke"], cwd=str(APP_ROOT), env=env)`. Relative paths like `--smoke-storage-state ./demo-a-state.json` fail inside Playwright because `cwd` is `application/`.
+    - Remediation: Validate `--smoke-storage-state` upfront (after `assert_not_symlinked`, resolve to an absolute path via `os.path.abspath`, verify readable non-empty regular file) BEFORE sending mutating `apply` requests in `rollout` mode (or after a read-only `plan` shows an operator/canary roll is needed).
+
+13. [P2] Workstation SSH RPC breaks under default `sudo` `env_reset`, crashes with uncaught exceptions on non-JSON remote output or malformed `--release`
+    - Files & lines:
+      * application/scripts/epm_ctl.py:37-41 (`HOST_RECONCILER_CMD`)
+      * application/scripts/epm_ctl.py:85-114 (`send_host_request`)
+      * application/scripts/epm_ctl.py:265-305 (`run_cli`)
+    - Actionable defects:
+      (a) Line 39 uses `sudo PYTHONPATH=/opt/epm/releases/current /opt/epm/host-agent/bin/python ...`. Under standard Linux `sudo` (`Defaults env_reset` without explicit `SETENV` tag), `sudo VAR=val cmd` fails with `not allowed to set the following environment variables`. Use `sudo env PYTHONPATH=/opt/epm/releases/current /opt/epm/host-agent/bin/python ...`.
+      (b) Line 113 calls `ReconcileResult.model_validate_json(last_line)` without catching `ValueError`/`ValidationError`. If SSH or `epm-ctl-host` prints a non-JSON error or traceback to stdout, the CLI crashes with an unhandled traceback instead of returning a clean `ReconcileResult` (`EXIT_ERROR`) including stderr context.
+      (c) `run_cli()` wraps `resolve_target_spec` and `verify_instance_fence`, but does not catch `ReleaseManifestError`, `OSError`, or `subprocess.SubprocessError` from `_dispatch_command()` (e.g., missing/malformed/symlinked `--release` file or SSH timeout), producing raw tracebacks instead of `EXIT_ERROR`.
+    - Remediation: Switch to `sudo env PYTHONPATH=...`, handle JSON validation / subprocess errors in `send_host_request()`, and catch manifest/transport errors in `run_cli()` to exit cleanly with `EXIT_ERROR`.
+
+================================================================================
+MODULE 4: Lint Policy & Test Coverage
+================================================================================
+
+14. [P2] New `# noqa: E402` lint suppressions added in `epm_ctl.py` and `test_reconciler.py`
+    - Files & lines:
+      * application/scripts/epm_ctl.py:19, 27
+      * application/apps/server/app/modules/host_agent/tests/test_reconciler.py:52
+    - Cross-checked against:
+      * AGENTS.md (Implementation lint validation: "Preserve the configured lint rules. Do not add ignores, suppressions, or relaxed thresholds to make checks pass")
+    - Actionable defect: Three new `# noqa: E402` comments were added to silence `ruff` import-order checks after mutating `sys.path`.
+    - Remediation: Remove `# noqa: E402` (e.g. load `epm_ctl` in `test_reconciler.py` via `importlib.util.spec_from_file_location` inside a helper, and in `epm_ctl.py` either rely on `epm-ctl`'s `PYTHONPATH` or bootstrap `sys.path` via a clean entrypoint helper before importing).
+
+15. [P2] Missing focused unit tests for `SystemHostOperations` live-host seams and edge-case failure paths
+    - Files & lines:
+      * application/apps/server/app/modules/host_agent/tests/test_reconciler.py:1-583
+    - Cross-checked against:
+      * docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md §5 Validation Test Matrix
+    - Actionable defect: Nearly all of `SystemHostOperations` has zero unit test coverage, which allowed the P0 live-host parity regressions in Findings 1–6 to pass CI untested.
+    - Remediation: Add focused tests covering:
+      * `_build_operator_create_cmd()` parity with `launch_operator.py:build_docker_create_args` (network `epm-op-<slug>`, NO `/run/epm-backup-proxy`, rw `/run/epm-central-identity`, `-ec`, missing `export_spool` fail-closed);
+      * `_inspect_control_backup_db()` against the real `admin_recovery_0001_initial` schema (dirty `dirty_since`, non-healthy `protection_state`, `consecutive_failures > 0`, expired `retain_until`, future `verified_at`);
+      * `_parse_generic_artifact_ref()` against real `build_hosted_release.py` `ar-generic://...` output and corrupt cache re-download;
+      * `register_qualified_release()` against the real `admin_0001_initial` schema (all CHECK constraints/triggers) + image tagging;
+      * Live unnamed Admin container classification via `registration.json`;
+      * Two-phase `apply` when canary is already in sync or absent;
+      * Rollback preflight failure (missing image/staged dir) proving zero pointer split-brain;
+      * `redeploy-zero-op` with `live_ops == 0`, symlink rejection on lock/history/unit/drop-in paths, audit logging on failures & smoke halts, and `cleanup` dry-run vs `--apply` through both `HostReconciler` and `epm_ctl.run_cli`.
