@@ -1,76 +1,27 @@
-Code Review & Re-Review — Commit 254dd504 -> 441ae7e7 (epm-ctl PR 1: host inventories, release pointer authority, and wizard fixes)
+Code Review & Re-Review — Commit 254dd504 -> 441ae7e7 -> 3df49a65 (epm-ctl PR 1: host inventories, release pointer authority, and wizard fixes)
 Branch: ai_reset_random_add
 Reviewed against:
   - docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md (§1.1, §3.1, §3.2, §4 PR 1, §5 Validation Test Matrix)
   - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID, host invariants, security/fail-closed boundaries, backup-before-restart, testing)
 Initial review date: 2026-12-25 (commit 254dd504)
 Re-review Round 1 date: 2026-12-25 (commit 441ae7e7)
+Re-review Round 2 date: 2026-12-25 (commit 3df49a65)
 
-Re-review Round 1 summary:
-  - 12 of 13 findings: resolved (moved to end with review date 2026-12-25)
-  - 1 of 13 findings: still open (Finding 7 [P0] — fix crashes with HostedSchemaError on non-0700 backup-proxy directory after moving live inventory.sqlite aside)
+Re-review Round 2 summary:
+  - 13 of 13 findings: resolved (all moved to end with review date 2026-12-25)
+  - 0 still open findings
   - 0 regressed findings
-  - Static & focused test checks on 441ae7e7: ruff check PASSED, ruff format --check PASSED,
-    check_module_complexity.py PASSED (0 findings), bash -n PASSED on all 4 shell wizards,
+  - Static & focused test checks on 3df49a65: ruff check PASSED, ruff format --check PASSED,
+    check_module_complexity.py PASSED (0 findings), bash -n + nested shell/PYINV AST parse PASSED,
     python3 -I - --help < pilot0_release_cleanup.py PASSED, focused pytest
     (test_release_manifest.py, test_pilot0_release_cleanup_wizard.py,
-    test_pilot0_rollout_wizard.py, test_operator_backup_runner.py): 99 passed.
+    test_pilot0_rollout_wizard.py, test_operator_backup_runner.py): 100 passed.
 
 ================================================================================
 OPEN / REGRESSED FINDINGS
 ================================================================================
 
-7. [P0] [still open] epm-hosted-redeploy.sh HOST_INVENTORY reinit fails with HostedSchemaError on /srv/epm/data/host/backup-proxy/inventory.sqlite (after already moving the live DB aside)
-   - Files:
-     - application/scripts/epm-hosted-redeploy.sh:287-325
-     - Verified against:
-       application/apps/server/app/platform/hosted_schema.py:160-173 (`_private_file`),
-       application/apps/server/app/platform/hosted_artifacts.py:21-25 (`SCHEMAS`),
-       application/scripts/epm-hosted-redeploy.sh:378-390 (`sync_venv`)
-   - Issue:
-     Commit 441ae7e7 replaced `DELETE FROM operator_principals` with
-     `initialize_store(HostedStore.HOST_INVENTORY, tmp_path, application_directory=application_root())`
-     and properly stopped `epm-h07-*` and `epm-backup-proxy.service`, which fixes
-     the `BEFORE DELETE` trigger failure. However, the new reinit block has two
-     defects that break live Pilot 0 / candidate zero-operator redeploys:
-     a) Line 306 sets `tmp_path = dst_path.with_name(f".{dst_path.name}.seed.{os.getpid()}")`
-        inside `dst_path.parent`. `hosted_schema._private_file()` (line 172)
-        strictly enforces:
-          `if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077: raise HostedSchemaError()`
-        Because `epm-backup-proxy.service` runs as uid `940` (`epm-backup-proxy`)
-        and reads `/srv/epm/data/host/backup-proxy/inventory.sqlite`, its parent
-        directory `/srv/epm/data/host/backup-proxy` MUST have either `st_uid != 0`
-        or `st_mode & 0o077 != 0` (e.g. `0750 root:epm-backup-proxy`). Empirically
-        verified: running `initialize_store(HostedStore.HOST_INVENTORY, ...)` as
-        root inside a `0750` directory unconditionally raises `HostedSchemaError`.
-        Worse, lines 292-296 already executed `mv "$inv_db" "$inv_db.pre-redeploy-$STAMP"`
-        BEFORE `initialize_store` runs, so this crash leaves
-        `/srv/epm/data/host/backup-proxy/inventory.sqlite` missing on disk and
-        `epm-backup-proxy.service` stopped.
-     b) Line 308 passes `application_directory=application_root()` (which resolves
-        to `/opt/epm/host-agent-onboarding/lib`), whereas `sync_venv` (lines
-        378-390) copies only `admin` and `operator` migrations (neither image
-        packages `host-inventory-migrations`, which belongs to `host_agent` per
-        `hosted_artifacts.py:21-25`). If `host-inventory-migrations` lives in
-        `/opt/epm/h07-onboarding/schema-lib` or `/opt/epm/host-agent/lib` rather
-        than `/opt/epm/host-agent-onboarding/lib`, `initialize_store` raises
-        `SchemaResourcesUnavailable`.
-   - Recommendation:
-     1) Create a private root-owned `0700` staging directory on the same
-        filesystem (`seed_dir = Path(tempfile.mkdtemp(prefix=f".{dst_path.name}.seed.", dir=dst_path.parent))`)
-        and run `initialize_store` on `seed_dir / "inventory.sqlite"` so
-        `_private_file()` passes regardless of `dst_path.parent`'s ownership/mode
-        while keeping `os.replace` same-filesystem atomic.
-     2) Resolve `app_dir` as the first existing directory in
-        `(application_root(), Path("/opt/epm/h07-onboarding/schema-lib"), Path("/opt/epm/host-agent/lib"))`
-        containing `database/host-inventory-migrations`.
-     3) Seed the fresh DB and copy `host_identity` from the existing `$inv_db`
-        BEFORE moving `$inv_db` (+ `-wal`/`-shm`) aside to `.pre-redeploy-$STAMP`,
-        then `os.chown`/`os.chmod` and `os.replace(seeded, dst_path)`, cleaning
-        up `seed_dir` in a `finally` block so a seed error never leaves the live
-        inventory DB missing.
-     4) Add a focused test executing the `PYINV` inline block against a `0750`
-        directory containing a populated `HostedStore.HOST_INVENTORY` DB.
+None. Zero actionable findings remain.
 
 ================================================================================
 RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
@@ -117,6 +68,17 @@ RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
      non-null `operator_image.digest`, with case-insensitive `ENV_ADMIN_SHA_RE` and comment skipping;
      verified by `test_read_release_pointer_digests_fails_closed_on_symlinks_and_malformed_json`
      and standalone `python3 -I`.
+
+7. [P0] [resolved — 2026-12-25] epm-hosted-redeploy.sh HOST_INVENTORY reset failed silently on BEFORE DELETE trigger and then hit HostedSchemaError on 0750 backup-proxy dir
+   - Resolved in 441ae7e7 + 3df49a65: `epm-hosted-redeploy.sh:235-236, 288-343, 405` stops
+     `epm-h07-*` and `epm-backup-proxy.service`, resolves `schema_root` across
+     `(application_root(), /opt/epm/h07-onboarding/schema-lib, /opt/epm/host-agent/lib)` failing
+     closed if absent, seeds a fresh `HostedStore.HOST_INVENTORY` DB in a private `0700`
+     same-filesystem temp dir (`tempfile.mkdtemp(..., dir=dst_path.parent)` + `os.chmod(..., 0o700)`),
+     copies `host_identity`, verifies `operator_principals == 0`, applies original UID/GID/mode,
+     and only then moves the live DB (+ `-wal`/`-shm`) to `.pre-redeploy-$STAMP` and atomically
+     replaces `dst_path` (cleaning up `seed_dir` in `finally`); verified by
+     `test_redeploy_pyinv_resets_populated_host_inventory_in_0750_dir` (`test_release_manifest.py:446-508`).
 
 8. [P1] [resolved — 2026-12-25] epm-hosted-redeploy.sh redeploy_admin unconditionally clobbered previous-release.json on retry and lacked symlink/fsync guards
    - Resolved in 441ae7e7: `epm-hosted-redeploy.sh:419-477` enforces ancestor/file symlink checks,
