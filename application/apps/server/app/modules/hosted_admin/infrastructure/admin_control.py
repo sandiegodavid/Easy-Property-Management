@@ -627,12 +627,12 @@ class AdminControlService:
         self,
         actor: AdminAuthority,
         completion: IntegrityRemediationCompletion,
-    ) -> None:
+    ) -> bool:
         """Transition a pending/unknown integrity remediation operation and append completion audit."""
         now = self.clock()
         with immediate_transaction(self.engine) as conn:
             result_json = self._integrity_result_json(conn, completion)
-            conn.execute(
+            updated = conn.execute(
                 text(
                     "UPDATE main.operations "
                     "SET state = :state, revision = revision + 1, updated_at = :now, "
@@ -651,6 +651,8 @@ class AdminControlService:
                     "expected_rev": completion.expected_revision,
                 },
             )
+            if updated.rowcount == 0:
+                return False
             audit_action = {
                 "succeeded": "integrity_remediation_applied",
                 "failed": "integrity_remediation_rejected",
@@ -679,6 +681,7 @@ class AdminControlService:
                     if isinstance(item, dict) and item.get("module")
                 ],
             )
+        return True
 
     @staticmethod
     def _integrity_result_json(

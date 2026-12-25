@@ -16,7 +16,10 @@ from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
-from app.modules.hosted_access.application.managed_provider import ProviderDenied
+from app.modules.hosted_access.application.managed_provider import (
+    ProviderDenied,
+    ProviderUnavailable,
+)
 from app.modules.hosted_access.infrastructure.admin_sessions import AdminSessions
 from app.modules.hosted_admin.application.errors import AdminControlError
 from app.modules.hosted_admin.application.pilot_contracts import (
@@ -665,6 +668,35 @@ class _AdminLiteHandlers:
         except (AdminControlError, SemanticConflict, ValidationError) as error:
             return _error_response(error)
 
+    async def _call_integrity_read(
+        self,
+        relay_fn,
+        canonical_id: str,
+        workspace_id: str,
+        access_epoch: int,
+        *,
+        action_label: str,
+    ):
+        try:
+            reading = await run_in_threadpool(relay_fn, canonical_id, workspace_id, access_epoch)
+        except ProviderUnavailable:
+            return None, JSONResponse(
+                {
+                    "code": "integrity_relay_unavailable",
+                    "message": "Operator integrity inspection relay is temporarily unavailable.",
+                },
+                status_code=503,
+            )
+        except ProviderDenied:
+            return None, JSONResponse(
+                {
+                    "code": "integrity_relay_denied",
+                    "message": f"Operator access binding rejected the {action_label}.",
+                },
+                status_code=409,
+            )
+        return reading, None
+
     async def inspect_operator_integrity(self, operator_id: str, request: Request) -> JSONResponse:
         try:
             canonical_id = _canonical_uuid(operator_id)
@@ -681,9 +713,15 @@ class _AdminLiteHandlers:
             workspace_id, _comp_id, _rev, access_epoch = await run_in_threadpool(
                 _workspace_context, self.control, canonical_id
             )
-            reading = await run_in_threadpool(
-                relay.inspect_integrity, canonical_id, workspace_id, access_epoch
+            reading, error_resp = await self._call_integrity_read(
+                relay.inspect_integrity,
+                canonical_id,
+                workspace_id,
+                access_epoch,
+                action_label="integrity inspection",
             )
+            if error_resp is not None:
+                return error_resp
             await run_in_threadpool(
                 self.control.record_integrity_observation,
                 operator_id=canonical_id,
@@ -717,9 +755,15 @@ class _AdminLiteHandlers:
             workspace_id, _comp_id, _rev, access_epoch = await run_in_threadpool(
                 _workspace_context, self.control, canonical_id
             )
-            reading = await run_in_threadpool(
-                relay.recheck_integrity, canonical_id, workspace_id, access_epoch
+            reading, error_resp = await self._call_integrity_read(
+                relay.recheck_integrity,
+                canonical_id,
+                workspace_id,
+                access_epoch,
+                action_label="integrity re-check",
             )
+            if error_resp is not None:
+                return error_resp
             degraded_names = [
                 str(m.get("module"))
                 for m in reading.degraded_modules
@@ -746,6 +790,17 @@ class _AdminLiteHandlers:
             return JSONResponse(reading.model_dump(mode="json"))
         except (AdminControlError, SemanticConflict, ValidationError) as error:
             return _error_response(error)
+
+    async def _finish_remediation_relay_error(
+        self,
+        actor: AdminAuthority,
+        completion: IntegrityRemediationCompletion,
+        *,
+        body: dict[str, object],
+        status_code: int,
+    ) -> JSONResponse:
+        await run_in_threadpool(self.control.complete_integrity_remediation, actor, completion)
+        return JSONResponse(body, status_code=status_code)
 
     async def remediate_operator_integrity(
         self, operator_id: str, request: Request
@@ -814,10 +869,15 @@ class _AdminLiteHandlers:
                     request_payload=request_payload,
                 ),
             )
-            if op_state in {"succeeded", "failed"} and isinstance(cached_reply, dict):
+            if op_state in {"succeeded", "failed"}:
                 status_code = 200 if op_state == "succeeded" else 409
+                base = (
+                    cached_reply
+                    if isinstance(cached_reply, dict)
+                    else {"state": op_state, "code": "remediation_replayed"}
+                )
                 return JSONResponse(
-                    {**cached_reply, "replayed": True, "adminOperationId": admin_op_id},
+                    {**base, "replayed": True, "adminOperationId": admin_op_id},
                     status_code=status_code,
                 )
             try:
@@ -836,9 +896,30 @@ class _AdminLiteHandlers:
                     admin_operation_id=admin_op_id,
                     idempotency_key=canonical_idem,
                 )
-            except AdminControlError, TimeoutError, OSError:
-                await run_in_threadpool(
-                    self.control.complete_integrity_remediation,
+            except ProviderDenied:
+                denied_reply: dict[str, object] = {
+                    "code": "integrity_relay_denied",
+                    "message": "Operator access binding or epoch rejected the remediation request.",
+                    "state": "failed",
+                }
+                return await self._finish_remediation_relay_error(
+                    actor,
+                    IntegrityRemediationCompletion(
+                        operation_id=admin_op_id,
+                        expected_revision=op_rev,
+                        operator_id=canonical_id,
+                        workspace_id=workspace_id,
+                        access_epoch=access_epoch,
+                        outcome_state="failed",
+                        reply_dict=denied_reply,
+                        error_code="integrity_relay_denied",
+                        consent_reference=consent_ref.strip(),
+                    ),
+                    body={**denied_reply, "adminOperationId": admin_op_id},
+                    status_code=409,
+                )
+            except AdminControlError, ProviderUnavailable, TimeoutError, OSError:
+                return await self._finish_remediation_relay_error(
                     actor,
                     IntegrityRemediationCompletion(
                         operation_id=admin_op_id,
@@ -850,9 +931,7 @@ class _AdminLiteHandlers:
                         error_code="integrity_relay_unknown",
                         consent_reference=consent_ref.strip(),
                     ),
-                )
-                return JSONResponse(
-                    {
+                    body={
                         "code": "integrity_remediation_outcome_unknown",
                         "message": (
                             "Remediation dispatch did not return a definitive reply. "

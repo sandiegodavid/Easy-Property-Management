@@ -1,295 +1,140 @@
-Code Review — Commit ca768b54 (Slice 6: operator_recovery Quarantine Remediation & Design Completeness)
+Code Review & Re-Review — Commit ca768b54 -> e9d6ad54 (Slice 6: operator_recovery Quarantine Remediation & Design Completeness)
 Branch: ai_reset_random_add
 Reviewed against:
   - docs/active/MODULE_SCOPED_INTEGRITY_AND_SUPPORT_REMEDIATION_DESIGN.md
-  - AGENTS.md (Clean Code & SOLID, greenfield schema & docs/database parity, workspace audit & shared validator registry, security/auth/trust boundaries, idempotency, rollback, attempt fences, audit attribution, lint/complexity, docs/manual)
-Review date: 2026-12-25
+  - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID, greenfield schema & docs/database parity, workspace audit & shared validator registry, security/auth/trust boundaries, idempotency, rollback, attempt fences, audit attribution, lint/complexity, docs/manual)
+Initial review date: 2026-12-25 (commit ca768b54)
+Re-review date: 2026-12-25 (commit e9d6ad54)
 
-Static checks verified on ca768b54 (read-only):
-  - ruff check / ruff format --check (all 13 changed Python files): PASSED
-  - scripts/check_module_complexity.py: PASSED (0 findings)
-  - npm run lint / format:check / typecheck: PASSED (279 source files)
-  - focused pytest (test_operator_recovery_remediation.py, test_hosted_integrity_relay.py,
-    test_remediation_engine.py, test_workspace_audit.py): 22 passed
-
-================================================================================
-1. Hosted Operator Execution & Fencing Boundary (hosted_access / operator)
-================================================================================
-
-[P0] Hosted operator.reconcile_or_quarantine_recovery_record unconditionally fails with unhandled HostedAccessError (hosted_draft_lease_conflict)
-Files:
-  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:322-324, 585-601
-  - application/apps/server/app/modules/operator/application/service.py:72-76, 517-558
-  - application/apps/server/app/modules/hosted_access/infrastructure/managed_draft_leases.py:127-150
-  - application/apps/server/app/platform/remediation_registry.py:451-467
-Details:
-  On hosted deployments, compose_operator_identity attaches ManagedDraftLeases as
-  operator.recovery_authority. When Admin executes operator.reconcile_or_quarantine_recovery_record
-  over the Host Agent relay, execute_remediation enters support_actor_scope(...) (where
-  current_operator_actor() is None) and calls OperatorService.remediate_corrupt_recovery(...).
-  remediate_corrupt_recovery delegates to self._write_recovery(record_id, write), which enters
-  authority.mutation(record_id) -> ManagedDraftLeases.verify(record_id, None). verify() immediately
-  raises HostedAccessError("hosted_draft_lease_conflict", ..., 409). Neither
-  _apply_operator_recovery_remediation nor remediate_integrity catches HostedAccessError, so every
-  hosted execution crashes before mutating SQLite.
-Action:
-  In OperatorService.remediate_corrupt_recovery, do not require an interactive browser draft edit
-  lease when running under support_actor_scope (serialize through the hosted single-writer lock and
-  workspace_mutation_scope instead; consider also clearing/expiring any stale draft_leases row for
-  that record_id on quarantine). Add a hosted end-to-end test invoking
-  operator.reconcile_or_quarantine_recovery_record with ManagedDraftLeases attached.
-
-[P1] Hosted remediate_integrity bypasses workspace_mutation_scope and checks maintenance_active() outside the lock
-Files:
-  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:547-623
-  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:173-201 (reference pattern)
-Details:
-  Design doc Section 5.3.3 requires hosted remediation to run inside the same lock +
-  workspace_mutation_scope / commit_guard used by ManagedBusiness and
-  build_nightly_late_fee_callback, verifying maintenance_active() == False and access_epoch unchanged
-  before commit. Currently remediate_integrity checks maintenance_active() before acquiring
-  `with lock:` (TOCTOU race) and never wraps execute_remediation in workspace_mutation_scope or an
-  access.sqlite immediate_transaction fence verifying access_meta.maintenance_operation_id IS NULL.
-Action:
-  Re-check maintenance_active() inside `with lock:` and wrap execute_remediation in
-  workspace_mutation_scope with an admit_write guard on inputs.engine (matching
-  build_nightly_late_fee_callback) so remediation cannot race with maintenance drains or restores.
+Re-review summary:
+  - 12 of 13 findings: resolved (moved to end with review date 2026-12-25)
+  - 1 of 13 findings: still open (P0 — real relay ProviderUnavailable/ProviderDenied handling in hosted_admin)
+  - 0 regressed findings
+  - Static & focused test checks on e9d6ad54: ruff check PASSED, check_module_complexity.py PASSED (0 findings),
+    focused pytest (test_operator_recovery_remediation.py, test_hosted_integrity_relay.py,
+    test_remediation_engine.py, test_workspace_audit.py, test_hosted_schema.py,
+    test_coverage_recovery.py): 168 passed.
 
 ================================================================================
-2. Operator Recovery Validation, Quarantine & Diagnostics (operator / platform)
+OPEN / REGRESSED FINDINGS
 ================================================================================
 
-[P0] Quarantining a record whose historical recovery_save fails tightened validate_payload leaves operator_recovery permanently degraded and unrecoverable
-Files:
-  - application/apps/server/app/modules/operator/infrastructure/schema_validation.py:368-396, 415-430, 485-508, 787-798
-  - application/apps/server/app/platform/module_integrity.py:227-229
-Details:
-  _validate_recovery_history skips validate_payload(...) when is_quarantined=True, but
-  _validate_single_operation -> _validate_request_result -> _validate_recovery_save (line 788)
-  unconditionally calls validate_payload(request["formKey"], request["schemaVersion"],
-  request["payload"]) on every append-only operator_operations row with kind == "recovery_save",
-  even after the owning operator_recovery_records row transitions to status = 'quarantined'.
-  In the primary production failure mode (tightened form validation invalidating an existing saved
-  form), both operator_recovery_records.payload_json and the immutable operator_operations
-  request_json contain the old payload. After quarantine commits, validate_operator_recovery_data
-  still fails on the historical recovery_save row while diagnose_command_recovery skips quarantined
-  rows — leaving operator_recovery permanently degraded with zero findings/actions, and breaking
-  validate_latest_schema() and app.workspace_audit.
-Action:
-  Pass quarantined status into _validate_request_result / _validate_recovery_save so payload
-  re-validation via validate_payload is bypassed for quarantined records (while preserving canonical
-  JSON, field-equality, savedAt, and status checks). Add a test where an existing recovery_save row
-  in operator_operations fails validate_payload (e.g., via monkeypatched tightened schema) and verify
-  quarantine clears operator_recovery, validate_latest_schema, and workspace_audit.
+--------------------------------------------------------------------------------
+Hosted Admin API & Control-Plane Idempotency (hosted_admin)
+--------------------------------------------------------------------------------
 
-[P0] validate_coverage_recovery does not skip 'quarantined' rows; quarantining a coverage.review record leaves operator_coverage permanently degraded
+[P0] [still open — 2026-12-25] Hosted Admin remediation relay timeout/disconnect does not catch ProviderUnavailable / ProviderDenied (leaves operations stuck in 'pending' and returns HTTP 500)
 Files:
-  - application/apps/server/app/modules/operator/infrastructure/coverage_recovery.py:76-99
-  - application/apps/server/app/platform/module_integrity.py:179-181, 303-309
-  - application/apps/server/app/platform/remediation_registry.py:471-484
+  - application/apps/server/app/modules/hosted_admin/api/router.py:19, 846-905
+  - application/apps/server/app/modules/hosted_access/infrastructure/handoff_channel.py:191-197, 279-290
+  - application/apps/server/app/modules/hosted_access/application/managed_provider.py:8-18
+  - application/apps/server/app/modules/hosted_admin/infrastructure/admin_control.py:645-685
+  - application/apps/server/app/platform/tests/test_hosted_integrity_relay.py:315-330
 Details:
-  validate_coverage_recovery() validates all operator_recovery_records with form_key =
-  'coverage.review' without skipping status == 'quarantined'. If a corrupt coverage.review row is
-  quarantined via operator.reconcile_or_quarantine_recovery_record, operator_recovery passes while
-  validate_coverage_recovery continues failing operator_coverage, validate_latest_schema(), and
-  workspace_audit permanently. In addition, _check_recovery_row_invariants skips coverage.review
-  command/fingerprint/receipt checks (it is not in compose_recovery_bindings()),
-  diagnose_module_findings(..., "operator_coverage") returns [], and _remediation_response only
-  rechecks {"operator_recovery"} instead of also rechecking {"operator_coverage"}.
+  Commit e9d6ad54 correctly added greenfield admin.sqlite `operations` persistence
+  (`begin_integrity_remediation` / `complete_integrity_remediation`) so retries reuse the original
+  `admin_op_id` rather than regenerating a UUID. However, unknown-outcome handling on real hosted
+  relay failures remains broken:
+  1. In production (`shared_identity_entry.py:388`), `integrity_relay` is `SourceBrowserDirectory`.
+     Its `execute_integrity_remediation` -> `_private_call` (`handoff_channel.py:191-197`) catches
+     `HostAgentUnavailable` (socket timeout, disconnect, unreachable Operator container, deadline
+     expiry) and raises `ProviderUnavailable` (`RuntimeError`), and catches `HostAgentDenied` /
+     binding mismatch and raises `ProviderDenied` (`ValueError`).
+  2. `hosted_admin/api/router.py:862` only catches `except AdminControlError, TimeoutError, OSError:`
+     and line 904 only catches `(AdminControlError, SemanticConflict, ValidationError)`. Neither
+     catches `ProviderUnavailable` or `ProviderDenied` (the test `_FakeRelay` only raised raw
+     `TimeoutError`). Consequently, on a real hosted relay timeout/disconnect,
+     `complete_integrity_remediation(..., outcome_state="unknown")` is never called, the
+     `operations` row remains stuck in `state = 'pending'` with no `integrity_remediation_unknown`
+     audit event, and the endpoint returns an unhandled HTTP 500 instead of
+     `503 integrity_remediation_outcome_unknown`. (Likewise, `inspect_operator_integrity` and
+     `recheck_operator_integrity` at lines 684-750 do not catch `ProviderUnavailable` /
+     `ProviderDenied`.)
+  3. In `AdminControlService.complete_integrity_remediation` (`admin_control.py:648-685`), if the
+     guarded `UPDATE main.operations ... WHERE revision = :expected_rev AND state IN ('pending',
+     'running', 'unknown')` matches 0 rows (e.g., concurrent retry race), `record_audit(...)` still
+     unconditionally inserts a duplicate completion event into `admin_audit`.
 Action:
-  Add `if row["status"] == "quarantined": continue` to validate_coverage_recovery(); include
-  coverage.review invariant checks in the diagnostic probe; recheck both operator_recovery and
-  operator_coverage when operator.reconcile_or_quarantine_recovery_record executes; and add focused
-  tests for corrupt coverage.review reconciliation and quarantine.
-
-[P0] Branch A (reconciled) can commit an illegal or history-breaking operator_operations row that permanently corrupts operator_recovery
-Files:
-  - application/apps/server/app/modules/operator/application/service.py:665-681
-  - application/apps/server/app/modules/operator/infrastructure/unit_of_work.py:517-578
-  - application/apps/server/app/modules/operator/infrastructure/schema_validation.py:452-467, 687-719
-Details:
-  resolve_remediation_outcome(current) never checks current["status"] and never verifies that
-  current's preserved fields match its latest operator_operations snapshot:
-  (a) If a record in status 'discarded', 'expired', or 'active' still has an attempt_key with a
-      matching committed domain receipt, Branch A transitions it to action='reconciled'
-      (kind='recovery_reconciled', remediated=True). _validate_history_transition only allows
-      predecessor statuses {'outcome_unknown', 'reconciled'}, so the immutable operator_operations
-      row permanently breaks validate_operator_recovery_data ("Illegal recovery lifecycle
-      transition.").
-  (b) If an 'outcome_unknown'/'reconciled' row had out-of-band drift in non-private fields
-      (base_source_revision, saved_at+expires_at shifted together, or payload_json edited to another
-      valid payload matching a receipt), Branch A records a drifted before_snapshot/state that fails
-      _validate_history_before and _validate_history_transition ("Recovery mutation does not follow
-      its recorded predecessor." / "Recovery transition rewrote preserved evidence.").
-  (c) For standalone forms (coverage.review, task.create, maintenance.issue.create),
-      _resolve_legacy_remediation_outcome passes the corrupted stored request_fingerprint to
-      resolve_attempt instead of recomputing _standalone_fingerprint, preventing Branch A from
-      reconciling drifted fingerprints on standalone forms even when the committed receipt exists.
-Action:
-  Gate Branch A on current["status"] in {"outcome_unknown", "reconciled"} AND verification that
-  the latest operator_operations row exists and matches all preserved fields (falling back to Branch
-  B quarantine otherwise). In _resolve_legacy_remediation_outcome, recompute the authoritative
-  fingerprint via references._standalone_fingerprint (when supported) before resolving the receipt.
-
-[P1] GET /api/operator/recovery/{record_id} can crash with HTTP 500 on quarantined records
-Files:
-  - application/apps/server/app/modules/operator/application/service.py:298-308, 610-625
-  - application/apps/server/app/modules/operator/api/router.py:165-190, 318-323
-Details:
-  OperatorService.recovery(record_id) calls tx.validate_recovery(value) even when
-  value["status"] == "quarantined" (despite recovery_view ignoring `state` and setting
-  "not_reusable"). Corrupt payload_json values on quarantined forms (e.g., coverage.review missing
-  "subjectKind" or malformed command fields) can raise unhandled KeyError/TypeError (HTTP 500).
-  Additionally, RecoveryResponse strictly validates receipt (RecoveryReceipt), attemptKey (UUID),
-  sourceId (SourceId), and timestamps, raising FastAPI ResponseValidationError (HTTP 500) if a
-  quarantined row held corrupt values in those fields.
-Action:
-  Bypass tx.validate_recovery(value) when value["status"] != "active", and handle quarantined
-  records safely on GET /api/operator/recovery/{record_id} (either return a clean 409/410 terminal
-  error or return a safe non-failing representation without validating corrupt quarantined fields
-  against strict active-form models).
-
-[P1] GET /api/operator/changes is gated by operator_recovery degradation, breaking live change polling across all healthy pages
-Files:
-  - application/apps/server/app/modules/operator/api/router.py:249, 286, 300-303
-  - application/apps/web/src/app/hosted-changes.tsx:28-45
-Details:
-  _register_recovery_collection_routes mounts GET /api/operator/changes onto the `recovery`
-  sub-router guarded by module_integrity_dependency(runtime, "operator_recovery"). Because
-  operator_recovery is read-blocked, degrading operator_recovery causes /api/operator/changes to
-  return 503 module_degraded on every healthy page. HostedChanges then shows persistent stale-data
-  warnings across the entire app and cannot detect runtimeEpoch rotation when remediation clears.
-Action:
-  Register GET /changes on the main operator router (alongside /bootstrap and /preferences),
-  outside recovery_dependencies, and add a test confirming /api/operator/changes returns 200 OK
-  while operator_recovery is degraded.
-
-[P1] diagnose_command_recovery duplicates schema_validation.py instead of sharing validators, leaving coverage gaps and silent fence skips
-Files:
-  - application/apps/server/app/platform/module_integrity.py:163-247
-  - application/apps/server/app/modules/operator/infrastructure/schema_validation.py:114-160, 676-686
-  - application/apps/server/app/modules/operator/infrastructure/unit_of_work.py:580-619
-Details:
-  Per AGENTS.md (DRY and shared validator registry), _check_recovery_row_invariants duplicates
-  schema_validation.py logic and diverges from validate_operator_recovery_data /
-  validate_command_recovery:
-  - Missing latest operator_operations row (`latest is None`) fails _validate_latest_results
-    ("Recovery history is incomplete.") but is ignored by _check_recovery_row_invariants
-    (`if latest is not None`).
-  - Standalone forms (coverage.review, task.create, maintenance.issue.create, communication.record)
-    are skipped by the binding checks in _check_recovery_row_invariants.
-  - In close_attempt_for_quarantine (unit_of_work.py:595), a corrupt 64-character non-hex
-    request_fingerprint (allowed by operator_recovery_records CHECK, which only checks length=64)
-    causes an early `return None`, silently omitting the command_attempt_fences row and leaving the
-    uncommitted attempt_key un-fenced against delayed replay.
-Action:
-  Share per-row validation helpers between schema_validation.py and module_integrity.py so both
-  agree on every failure class (including missing operation history and standalone forms). When
-  closing an uncommitted valid attempt_key whose stored request_fingerprint is non-hex, derive a
-  deterministic valid 64-hex sentinel/hash (or reject non-hex consistently) so the attempt fence is
-  never silently skipped.
+  - Catch `ProviderUnavailable` (alongside `AdminControlError`, `TimeoutError`, `OSError`) in
+    `remediate_operator_integrity` to transition the operation to `state = 'unknown'` and return
+    `503 integrity_remediation_outcome_unknown`; map `ProviderDenied` to a clean failed/403 or 409
+    response (and handle `ProviderUnavailable` / `ProviderDenied` cleanly in
+    `inspect_operator_integrity` and `recheck_operator_integrity`).
+  - In `complete_integrity_remediation`, check `updated.rowcount == 0` before calling `record_audit`
+    and `record_integrity_observation` so raced/stale completions do not write duplicate audit rows.
+  - Extend `test_hosted_integrity_relay.py` so the simulated relay raises `ProviderUnavailable` (the
+    real exception raised by `SourceBrowserDirectory._private_call`) and verifies the `unknown`
+    operation transition, `503` response, and subsequent retry reconciliation.
 
 ================================================================================
-3. Hosted Admin API & Control-Plane Idempotency (hosted_admin)
+RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
 ================================================================================
 
-[P0] Typo `record_integrityrecord_audit` crashes every hosted Admin integrity re-check and remediation with AttributeError (HTTP 500)
-Files:
-  - application/apps/server/app/modules/hosted_admin/infrastructure/admin_control.py:395
-  - application/apps/server/app/modules/hosted_admin/api/router.py:709, 786
-Details:
-  AdminControlService defines `def record_integrityrecord_audit(...)` (line 395), while
-  hosted_admin/api/router.py calls `self.control.record_integrity_audit(...)` at lines 709 and 786.
-  Every hosted POST /api/admin/operators/{id}/integrity/check fails with HTTP 500, and every hosted
-  POST /api/admin/operators/{id}/integrity/remediate executes the repair on the Operator container
-  and then crashes with HTTP 500 without recording admin_audit.
-Action:
-  Rename record_integrityrecord_audit -> record_integrity_audit and add an Admin API integration
-  test exercising /integrity, /integrity/check, and /integrity/remediate against a real
-  AdminControlService and SQLite admin.sqlite database.
+1. [P0] [resolved — 2026-12-25] Hosted operator.reconcile_or_quarantine_recovery_record failed with unhandled HostedAccessError (hosted_draft_lease_conflict)
+   - Resolved in e9d6ad54: `OperatorService.remediate_corrupt_recovery` (`service.py:568-577`)
+     bypasses interactive draft-lease verification under `support_actor_scope` and invokes
+     `ManagedDraftLeases.release_for_remediation` (`managed_draft_leases.py:136-142`) on quarantine;
+     verified by `test_slice6_hosted_draft_lease_bypass_and_changes_polling_and_quarantined_get`.
 
-[P0] Hosted Admin remediation retries fail with 409 remediation_idempotency_conflict because admin_op_id is regenerated per request
-Files:
-  - application/apps/server/app/modules/hosted_admin/api/router.py:769-783
-  - application/apps/server/app/platform/remediation_registry.py:94-131
-Details:
-  remediate_operator_integrity generates a new `admin_op_id = str(uuid4())` on every POST request
-  without persisting an idempotent operation row in admin.sqlite. Operator records adminOperationId
-  in workspace_remediation audit_events.after_snapshot, and _check_replay_audit_match requires exact
-  equality on replay. Consequently, retrying the exact same hosted remediation request with the same
-  idempotencyKey after a timeout or 500 always fails with 409 remediation_idempotency_conflict,
-  violating Design Doc Section 5.3.2, Section 5.3.4, and Section 9.
-Action:
-  Persist pending remediation intent in admin.sqlite `operations` (under greenfield baseline
-  admin_0001_initial, extending operations.kind with 'remediate_integrity' and 'check_integrity' and
-  updating docs/database/admin-operations.md, overview.md, schema-resources.md) BEFORE relay
-  dispatch, mark `state = 'unknown'` on relay timeout/disconnect, and reuse the original
-  operation_id on retry with the same idempotencyKey.
+2. [P1] [resolved — 2026-12-25] Hosted remediate_integrity bypassed workspace_mutation_scope and checked maintenance_active() outside the lock
+   - Resolved in e9d6ad54: `operator_identity_runtime.py:553-695` acquires `with ctx.lock:` before
+     binding and `maintenance_active()` checks and wraps `execute_remediation` in
+     `workspace_mutation_scope` backed by an `access.sqlite` `immediate_transaction` guard verifying
+     `access_epoch` and `maintenance_operation_id IS NULL`.
 
-================================================================================
-4. Remaining Unfinished Design Doc Scope (Greenfield Completeness Check)
-================================================================================
+3. [P0] [resolved — 2026-12-25] Quarantining a record whose historical recovery_save fails tightened validate_payload left operator_recovery permanently degraded
+   - Resolved in e9d6ad54: `schema_validation.py:393-400, 469, 488, 794-800` threads
+     `is_quarantined` into `_validate_recovery_save`, skipping `validate_payload(...)` for
+     quarantined records while retaining canonical/field/timestamp checks; verified by
+     `test_slice6_tightened_payload_validation_and_local_http_backup_and_branch_a_drift`.
 
-[P1] Local-only Settings integrity diagnostics & backup-first repair UI is missing despite shell banner linking to /settings
-Files:
-  - application/apps/web/src/app/shell.tsx:669-676
-  - application/apps/web/src/app/preferences.tsx:214-375
-  - docs/active/MODULE_SCOPED_INTEGRITY_AND_SUPPORT_REMEDIATION_DESIGN.md:363-367, 439-443
-Details:
-  The design doc status was updated to "Slices 1-6 Implemented & Verified", and shell.tsx renders
-  `<Link to="/settings">Open Settings</Link>` in local mode when degradedModules is non-empty.
-  However, nothing in application/apps/web/src/ calls getWorkspaceIntegrity,
-  checkWorkspaceIntegrity, or remediateWorkspaceIntegrity; /settings has no local consistency-check,
-  pre-fix degraded-backup, or remediation confirmation UI. Per AGENTS.md ("Completion requires the
-  usable end-to-end operator workflow"), local Settings currently dead-ends the operator.
-Action:
-  Implement the local-only Settings -> Data & Backup integrity diagnostics + two-step backup-first
-  repair UI specified in Design Doc Section 6.1.5 (with Playwright/component tests), or explicitly
-  re-scope the status/banner so /settings is not a broken link.
+4. [P0] [resolved — 2026-12-25] validate_coverage_recovery did not skip 'quarantined' rows; quarantining coverage.review left operator_coverage permanently degraded
+   - Resolved in e9d6ad54: `coverage_recovery.py:78-80` skips quarantined rows in shared
+     `validate_coverage_recovery_row`; `module_integrity.py:176-206, 305-340` diagnoses and suggests
+     repairs for `operator_coverage`; `remediation_registry.py:356` rechecks both
+     `operator_recovery` and `operator_coverage`; verified by
+     `test_slice6_coverage_review_quarantine_clears_operator_coverage`.
 
-[P2] Unfinished Slice 4 / Slice 5 items & doc drift vs. "Slices 1-6 Implemented & Verified"
-Files:
-  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:644-666
-  - application/apps/web/src/admin/AdminWorkspace.tsx:1487-1595
-  - application/apps/web/src/app/shell.tsx:659-678
-  - docs/active/MODULE_SCOPED_INTEGRITY_AND_SUPPORT_REMEDIATION_DESIGN.md:196, 351-362, 370-371, 406, 456
-Details:
-  1. run_daily_drift_check() stages its online backup copy via TemporaryDirectory() in default /tmp
-     instead of the configured scratch directory, does not check scratch headroom before copying,
-     and does not emit a DeduplicatingAlertEmitter alert or publish an updated signed summary over
-     recovery-status.sock when new drift is detected (Design Doc Section 4.4.4).
-  2. Admin Operator Directory List lacks the O(1) Integrity status pill sourced from
-     operator_source_observations.degraded_modules_json (Design Doc Section 6.2.1 & Section 7).
-  3. Hosted degraded shell banner omits supportContact (Design Doc Section 6.1.2), and degraded
-     module primary views do not render dedicated blocked/read-only cards (Design Doc Section 6.1.4).
-  4. Design doc Section 4.3 states /health/ready returns `status == "ok"` while health_probes.py:42
-     and epm-pilot0-rollout.sh:620 return/assert `status == "ready"`; Section 7 & Section 10 still
-     refer to a forward `admin_0002` migration and Slice 6 forward business migration despite
-     greenfield baseline-in-place updates.
-Action:
-  Complete the remaining scratch-headroom/alerting/list-projection/UI items (or explicitly record
-  any intentionally deferred items in the design doc status/checkpoint instead of claiming Slices
-  1-6 fully complete) and align the design doc status strings and greenfield schema notes.
+5. [P0] [resolved — 2026-12-25] Branch A (reconciled) could commit an illegal or history-breaking operator_operations row
+   - Resolved in e9d6ad54: `unit_of_work.py:512-612` gates Branch A on
+     `status in {"outcome_unknown", "reconciled"}` plus `_preserved_fields_match_latest`, and
+     recomputes `_standalone_fingerprint` for standalone forms in `_resolve_legacy_remediation_outcome`.
 
-================================================================================
-5. Clean Code & SOLID Improvements (Slice 6 Changed Files)
-================================================================================
+6. [P1] [resolved — 2026-12-25] GET /api/operator/recovery/{record_id} could crash with HTTP 500 on quarantined records
+   - Resolved in e9d6ad54: `service.py:322-331` returns 409 `OperatorConflict` for quarantined rows
+     and skips `tx.validate_recovery(value)` for non-`active` statuses.
 
-[P2] Inline imports, SQL f-string table interpolation, untyped OpenAPI result, and SRP overload in remediation_registry.py
-Files:
-  - application/apps/server/app/modules/operator/infrastructure/unit_of_work.py:519-619
-  - application/apps/server/app/platform/remediation_registry.py:400-528
-Details:
-  1. unit_of_work.py uses repeated function-scoped imports (timedelta, re, uuid4, text,
-     CommandAttemptFenceModel, etc.) and interpolates `receipt_table` into raw SQL
-     `text(f"SELECT 1 FROM {receipt_table} ...")` instead of querying
-     `LocalBase.metadata.tables[receipt_table]` safely (as attempt_fences.py:145 already does).
-  2. WorkspaceRemediationResponse.result (remediation_registry.py:526) was widened from a typed
-     model to `dict[str, Any]`, weakening generated TypeScript contracts in @epm/contracts.
-  3. remediation_registry.py (608 lines) combines action dispatch (if/else on FINANCE_VOID_ACTION),
-     raw SQL replay lookups, local/hosted backup verification, domain service orchestration, and
-     FastAPI router/DTO definitions in one file, violating SRP and OCP as more actions are added.
-Action:
-  Move standard imports to module top, replace raw SQL table interpolation with
-  LocalBase.metadata.tables lookup, type WorkspaceRemediationResponse.result as a typed union
-  (or structured envelope), and split action specs/executors from the local FastAPI router.
+7. [P1] [resolved — 2026-12-25] GET /api/operator/changes was gated by operator_recovery degradation
+   - Resolved in e9d6ad54: `operator/api/router.py:255-257` registers `GET /changes` on the main
+     operator router outside `recovery_dependencies`, and `shell.tsx:591-598` disables background
+     `recoverySummary` polling while `operator_recovery` is degraded.
+
+8. [P1] [resolved — 2026-12-25] diagnose_command_recovery duplicated schema_validation.py and close_attempt_for_quarantine silently skipped non-hex fingerprints
+   - Resolved in e9d6ad54: `module_integrity.py:163-173` reuses shared
+     `validate_recovery_row_invariants`, `validate_command_recovery_row`, and
+     `validate_coverage_recovery_row` and flags `latest is None`; `unit_of_work.py:623-630` derives
+     a deterministic 64-hex SHA-256 hash when `request_fingerprint` is non-hex so uncommitted
+     attempt fences are never silently skipped.
+
+9. [P0] [resolved — 2026-12-25] Typo `record_integrityrecord_audit` crashed hosted Admin integrity re-check and remediation
+   - Resolved in e9d6ad54: renamed to `record_integrity_audit` (`admin_control.py:418`) and covered
+     by `test_admin_api_integrity_endpoints_persist_operations_retry_and_list_projection`.
+
+10. [P1] [resolved — 2026-12-25] Local-only Settings integrity diagnostics & backup-first repair UI was missing
+    - Resolved in e9d6ad54: added `POST /api/workspace/integrity/backup` in
+      `local_integrity_router.py:165-171`, wired `backups=backups` in `bootstrap/api.py:994`,
+      implemented `LocalWorkspaceIntegrity` (`apps/web/src/app/local-integrity.tsx`), and mounted
+      it in `apps/web/src/app/preferences.tsx:245`.
+
+11. [P2] [resolved — 2026-12-25] Unfinished Slice 4 / Slice 5 items & doc drift vs. "Slices 1-6 Implemented & Verified"
+    - Resolved in e9d6ad54: `operator_identity_runtime.py:700-750` stages drift snapshots in
+      configured scratch with disk headroom gating and alert/summary notification;
+      `admin_0001_initial.py`, `admin_control.py`, and `AdminWorkspace.tsx:1500, 1586-1592` project
+      and render the O(1) Integrity column; `shell.tsx` surfaces `supportContact` and dedicated
+      blocked/read-only route views; design and `docs/database/` files aligned.
+
+12. [P2] [resolved — 2026-12-25] Inline imports, SQL f-string interpolation, untyped OpenAPI result, and SRP overload in remediation_registry.py
+    - Resolved in e9d6ad54: `unit_of_work.py` moved imports to module top and replaced f-string SQL
+      with SQLAlchemy table metadata; `local_integrity_router.py` split local HTTP routes/DTOs with
+      typed `PrepaidCheckMutationResponse | RecoveryRemediationResult`; `remediation_registry.py`
+      refactored to Open/Closed `REMEDIATION_SPECS` dispatch.

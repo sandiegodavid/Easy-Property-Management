@@ -163,13 +163,50 @@ have been addressed in full.
   `REMEDIATION_SPECS: Mapping[str, RemediationActionSpec]` dispatch.
 
 ================================================================================
+Follow-up Round 2 — Remaining Open P0 Finding (2026-12-25)
+================================================================================
+
+[P0] Hosted Admin remediation relay timeout/disconnect did not catch ProviderUnavailable / ProviderDenied + stale completion audit guard
+- Updated `application/apps/server/app/modules/hosted_admin/api/router.py`:
+  - Imported `ProviderUnavailable` alongside `ProviderDenied` from
+    `app.modules.hosted_access.application.managed_provider`.
+  - Added `_call_integrity_read` helper (lines 671-698) scoping `ProviderUnavailable`
+    (`503 integrity_relay_unavailable`) and `ProviderDenied` (`409 integrity_relay_denied`)
+    strictly around `relay.inspect_integrity` and `relay.recheck_integrity` so auth/CSRF
+    `ProviderDenied` from `_authenticate` propagates untouched.
+  - Added `_finish_remediation_relay_error` helper (lines 783-792) and updated
+    `remediate_operator_integrity` (lines 794-958) to:
+    - Always short-circuit terminal `succeeded`/`failed` operations on retry without re-dispatching.
+    - Catch `ProviderDenied` on `relay.execute_integrity_remediation`, persist `state = 'failed'`
+      with `error_code = 'integrity_relay_denied'` and a replayable `reply_dict`, and return
+      `409 integrity_relay_denied`.
+    - Catch `AdminControlError`, `ProviderUnavailable`, `TimeoutError`, and `OSError` on
+      `relay.execute_integrity_remediation`, persist `state = 'unknown'`, and return
+      `503 integrity_remediation_outcome_unknown`.
+- Updated `AdminControlService.complete_integrity_remediation` in
+  `application/apps/server/app/modules/hosted_admin/infrastructure/admin_control.py` (lines 626-679)
+  to check `updated.rowcount == 0` and return `False` before calling `record_audit` or
+  `record_integrity_observation` so raced/stale completions never append duplicate audit rows.
+- Updated `application/apps/server/app/platform/tests/test_hosted_integrity_relay.py`:
+  - Updated `test_admin_api_integrity_endpoints_persist_operations_retry_and_list_projection` to
+    raise real `ProviderUnavailable()` from the relay on the initial remediation attempt, assert
+    `operations.state == 'unknown'` in `admin.sqlite`, and verify retry reconciliation reuses the
+    same `adminOperationId`.
+  - Added `test_admin_api_integrity_relay_faults_and_stale_completion_guard` covering
+    `ProviderUnavailable` on `inspect`, `ProviderDenied` on `recheck` and `remediate`, terminal
+    `failed` replay without re-dispatch, and stale `complete_integrity_remediation` returning
+    `False` with zero duplicate `admin_audit` rows.
+
+================================================================================
 Validation Summary
 ================================================================================
-- Python focused tests (187 tests across test_operator_recovery_remediation.py,
+- Round 1 Python focused tests (187 tests across test_operator_recovery_remediation.py,
   test_hosted_integrity_relay.py, test_remediation_engine.py, test_module_isolation_api.py,
   test_workspace_audit.py, test_hosted_schema.py, test_coverage_recovery.py, test_admin_control.py):
   ALL PASSED.
-- ruff check & ruff format --check (all 20 changed Python files): PASSED.
+- Round 2 Python focused tests (27 passed across test_hosted_integrity_relay.py,
+  test_operator_recovery_remediation.py, test_admin_control.py): ALL PASSED.
+- ruff check & ruff format --check (all changed Python files): PASSED.
 - .venv/bin/python scripts/check_module_complexity.py: PASSED (`Module findings {}`).
 - npm run contracts:check: PASSED.
 - npm run lint (eslint --max-warnings 0): PASSED.

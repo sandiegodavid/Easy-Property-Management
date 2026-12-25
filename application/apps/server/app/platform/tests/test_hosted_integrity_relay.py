@@ -20,11 +20,19 @@ from app.modules.hosted_access.application.handoff_channel import (
     check_reply,
 )
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
+from app.modules.hosted_access.application.managed_provider import (
+    ProviderDenied,
+    ProviderUnavailable,
+)
 from app.modules.hosted_access.infrastructure.handoff_channel import DestinationDispatch
 from app.modules.hosted_admin.api.router import build_admin_lite_router
-from app.modules.hosted_admin.infrastructure.admin_control import AdminControlService
+from app.modules.hosted_admin.infrastructure.admin_control import (
+    AdminControlService,
+    IntegrityRemediationCompletion,
+)
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import bootstrap_pilot_v1_policy
 from app.modules.hosted_admin.infrastructure.schema_store import DeploymentMetadata, bind_deployment
+from app.platform.hosted_contracts.authority import AdminAuthority
 from app.platform.hosted_contracts.values import WorkspaceScope
 from app.platform.hosted_schema import initialize_store
 from app.platform.schema_resources import HostedStore
@@ -275,10 +283,18 @@ def _make_admin_integrity_app(engine, app_dir: Path, ids: dict[str, str], now: i
         subject="sub-op",
     )
     seen_admin_op_ids: list[str] = []
-    should_timeout = [True]
+    relay_faults: dict[str, Exception | None] = {
+        "inspect": None,
+        "recheck": None,
+        "remediate": ProviderUnavailable(),
+    }
 
     class _FakeRelay:
         def inspect_integrity(self, _oid, _wid, _epoch):
+            err = relay_faults.get("inspect")
+            if err is not None:
+                relay_faults["inspect"] = None
+                raise err
             return IntegrityInspection(
                 binding=binding,
                 status="degraded",
@@ -290,13 +306,18 @@ def _make_admin_integrity_app(engine, app_dir: Path, ids: dict[str, str], now: i
             )
 
         def recheck_integrity(self, oid, wid, epoch):
+            err = relay_faults.get("recheck")
+            if err is not None:
+                relay_faults["recheck"] = None
+                raise err
             return self.inspect_integrity(oid, wid, epoch)
 
         def execute_integrity_remediation(self, _oid, _wid, _epoch, **kwargs):
             seen_admin_op_ids.append(kwargs["admin_operation_id"])
-            if should_timeout[0]:
-                should_timeout[0] = False
-                raise TimeoutError("relay timed out")
+            err = relay_faults.get("remediate")
+            if err is not None:
+                relay_faults["remediate"] = None
+                raise err
             return IntegrityRemediationReply(
                 binding=binding,
                 applied=True,
@@ -341,7 +362,7 @@ def _make_admin_integrity_app(engine, app_dir: Path, ids: dict[str, str], now: i
             read_body=_read_body,
         )
     )
-    return app, seen_admin_op_ids
+    return app, control, seen_admin_op_ids, relay_faults
 
 
 def test_admin_api_integrity_endpoints_persist_operations_retry_and_list_projection(
@@ -350,7 +371,7 @@ def test_admin_api_integrity_endpoints_persist_operations_retry_and_list_project
     now = 1_700_000_000_000
     app_dir, engine, ids = _seed_admin_integrity_db(tmp_path, now)
     operator_id = ids["operator_id"]
-    app, seen_admin_op_ids = _make_admin_integrity_app(engine, app_dir, ids, now)
+    app, _control, seen_admin_op_ids, _faults = _make_admin_integrity_app(engine, app_dir, ids, now)
     headers = {"X-CSRF-Token": "tok"}
     try:
         with TestClient(app) as client:
@@ -381,6 +402,12 @@ def test_admin_api_integrity_endpoints_persist_operations_retry_and_list_project
             assert first.status_code == HTTPStatus.SERVICE_UNAVAILABLE, first.text
             assert first.json()["state"] == "unknown"
             first_op_id = first.json()["adminOperationId"]
+            with engine.connect() as conn:
+                persisted_state = conn.execute(
+                    text("SELECT state FROM main.operations WHERE operation_id = :op_id"),
+                    {"op_id": first_op_id},
+                ).scalar_one()
+            assert persisted_state == "unknown"
 
             second = client.post(
                 f"/api/admin/operators/{operator_id}/integrity/remediate",
@@ -410,5 +437,100 @@ def test_admin_api_integrity_endpoints_persist_operations_retry_and_list_project
                 headers=headers,
             )
             assert conflict.status_code == HTTPStatus.CONFLICT
+    finally:
+        engine.dispose()
+
+
+def test_admin_api_integrity_relay_faults_and_stale_completion_guard(
+    tmp_path: Path,
+) -> None:
+    now = 1_700_000_000_000
+    app_dir, engine, ids = _seed_admin_integrity_db(tmp_path, now)
+    operator_id = ids["operator_id"]
+    app, control, seen_admin_op_ids, relay_faults = _make_admin_integrity_app(
+        engine, app_dir, ids, now
+    )
+    headers = {"X-CSRF-Token": "tok"}
+    try:
+        with TestClient(app) as client:
+            relay_faults["inspect"] = ProviderUnavailable()
+            unavail_inspect = client.get(f"/api/admin/operators/{operator_id}/integrity")
+            assert unavail_inspect.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+            assert unavail_inspect.json()["code"] == "integrity_relay_unavailable"
+
+            relay_faults["recheck"] = ProviderDenied()
+            denied_recheck = client.post(
+                f"/api/admin/operators/{operator_id}/integrity/check", headers=headers
+            )
+            assert denied_recheck.status_code == HTTPStatus.CONFLICT
+            assert denied_recheck.json()["code"] == "integrity_relay_denied"
+
+            relay_faults["remediate"] = ProviderDenied()
+            denied_body = {
+                "actionId": "operator.reconcile_or_quarantine_recovery_record",
+                "targetId": str(uuid4()),
+                "expectedTargetRevision": 2,
+                "expectedFindingDigest": "a" * 64,
+                "approvalReason": "Approved quarantine",
+                "consentReference": "ticket-901",
+                "idempotencyKey": str(uuid4()),
+            }
+            denied = client.post(
+                f"/api/admin/operators/{operator_id}/integrity/remediate",
+                json=denied_body,
+                headers=headers,
+            )
+            assert denied.status_code == HTTPStatus.CONFLICT, denied.text
+            assert denied.json()["code"] == "integrity_relay_denied"
+            denied_op_id = denied.json()["adminOperationId"]
+            with engine.connect() as conn:
+                denied_state = conn.execute(
+                    text("SELECT state FROM main.operations WHERE operation_id = :op_id"),
+                    {"op_id": denied_op_id},
+                ).scalar_one()
+                audit_before = conn.execute(
+                    text("SELECT COUNT(*) FROM main.admin_audit WHERE operation_id = :op_id"),
+                    {"op_id": denied_op_id},
+                ).scalar_one()
+            assert denied_state == "failed"
+
+            # Retrying a terminal failed ProviderDenied operation replays 409 without re-dispatch.
+            dispatch_count_before_replay = len(seen_admin_op_ids)
+            denied_replay = client.post(
+                f"/api/admin/operators/{operator_id}/integrity/remediate",
+                json=denied_body,
+                headers=headers,
+            )
+            assert denied_replay.status_code == HTTPStatus.CONFLICT, denied_replay.text
+            assert denied_replay.json()["replayed"] is True
+            assert denied_replay.json()["code"] == "integrity_relay_denied"
+            assert len(seen_admin_op_ids) == dispatch_count_before_replay
+
+            # Stale completion against an advanced operation must return False and skip audit.
+            stale_applied = control.complete_integrity_remediation(
+                AdminAuthority(
+                    deployment_id=ids["deployment_id"],
+                    principal_id=ids["principal_id"],
+                    identity_proof_ref="admin-session:test",
+                    mfa_verified_at=now - 10_000,
+                ),
+                IntegrityRemediationCompletion(
+                    operation_id=denied_op_id,
+                    expected_revision=1,
+                    operator_id=operator_id,
+                    workspace_id=ids["workspace_id"],
+                    access_epoch=2,
+                    outcome_state="unknown",
+                    error_code="integrity_relay_unknown",
+                    consent_reference="ticket-901",
+                ),
+            )
+            assert stale_applied is False
+            with engine.connect() as conn:
+                audit_after = conn.execute(
+                    text("SELECT COUNT(*) FROM main.admin_audit WHERE operation_id = :op_id"),
+                    {"op_id": denied_op_id},
+                ).scalar_one()
+            assert audit_after == audit_before
     finally:
         engine.dispose()
