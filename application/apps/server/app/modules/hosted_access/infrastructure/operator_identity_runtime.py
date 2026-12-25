@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import shutil
 import socket
 import sqlite3
 from collections.abc import Callable
@@ -382,7 +383,15 @@ def compose_operator_identity(
     inspect_source = _source_inspector(inputs, current_binding)
 
     inspect_integrity, recheck_integrity, remediate_integrity = _integrity_handlers(
-        app, runtime, inputs, current_binding, lock
+        _IntegrityHandlerContext(
+            app=app,
+            runtime=runtime,
+            inputs=inputs,
+            current_binding=current_binding,
+            lock=lock,
+            database=database,
+            namespaces=namespaces,
+        )
     )
 
     dispatch = DestinationDispatch(
@@ -541,106 +550,188 @@ def _with_unit_notifications(inputs, business, scheduled):
     return lifespan
 
 
-def _integrity_handlers(app, runtime, inputs, current_binding, lock):
-    inspect_integrity, recheck_integrity = _inspection_handlers(current_binding, inputs, runtime)
+def _remediation_admit_write(inputs, binding, runtime):
+    maintenance_active = inputs.business.maintenance_active if inputs.business is not None else None
+
+    @contextmanager
+    def admit_write():
+        with immediate_transaction(inputs.engine) as access:
+            row = access.execute(
+                text(
+                    "SELECT 1 FROM main.access_meta WHERE id = 1 "
+                    "AND deployment_id = :deployment_id AND operator_id = :operator_id "
+                    "AND workspace_id = :workspace_id AND access_epoch = :access_epoch "
+                    "AND maintenance_operation_id IS NULL"
+                ),
+                {
+                    "deployment_id": binding.deployment_id,
+                    "operator_id": binding.scope.operator_id,
+                    "workspace_id": binding.scope.workspace_id,
+                    "access_epoch": binding.access_epoch,
+                },
+            ).scalar_one_or_none()
+            if row is None or (maintenance_active is not None and maintenance_active()):
+                raise RemediationError(
+                    "maintenance_in_progress",
+                    "Workspace maintenance or access epoch change is in progress.",
+                    status_code=409,
+                )
+            if not runtime.ready or not runtime.can_write:
+                raise RemediationError(
+                    "workspace_unavailable",
+                    "Workspace writes are unavailable.",
+                    status_code=503,
+                )
+            yield lambda: None
+
+    return admit_write
+
+
+@dataclass(frozen=True)
+class _IntegrityHandlerContext:
+    app: object
+    runtime: object
+    inputs: OperatorIdentityInputs
+    current_binding: Callable
+    lock: RLock
+    database: Path | None = None
+    namespaces: object | None = None
+
+
+def _remediation_rejection(request, inputs, code: str, message: str) -> IntegrityRemediationReply:
+    return IntegrityRemediationReply(
+        binding=request.binding,
+        applied=False,
+        code=code,
+        message=message,
+        action_id=request.action_id,
+        target_id=request.target_id,
+        observed_at=inputs.clock(),
+    )
+
+
+def _run_remediation_under_fence(
+    ctx: _IntegrityHandlerContext, request, binding, last_point_id: str
+) -> IntegrityRemediationReply:
+    scope_cm = (
+        workspace_mutation_scope(
+            ctx.database,
+            _remediation_admit_write(ctx.inputs, binding, ctx.runtime),
+            namespaces=ctx.namespaces,
+            prepared_form=None,
+        )
+        if ctx.database is not None and ctx.namespaces
+        else nullcontext()
+    )
+    try:
+        with scope_cm:
+            outcome = execute_remediation(
+                RemediationCommand(
+                    action_id=request.action_id,
+                    target_id=request.target_id,
+                    expected_target_revision=request.expected_target_revision,
+                    expected_finding_digest=request.expected_finding_digest,
+                    approval_reason=request.approval_reason,
+                    idempotency_key=request.idempotency_key,
+                    pre_remediation_backup_ref=last_point_id,
+                    consent_reference=request.consent_reference,
+                    support_actor=SupportActor(
+                        principal_id=request.principal_id,
+                        admin_operation_id=request.admin_operation_id,
+                    ),
+                ),
+                runtime=ctx.runtime,
+                prepaid_checks=ctx.app.state.prepaid_check_service,
+                operator_service=getattr(ctx.app.state, "operator_service", None),
+            )
+    except RemediationError as error:
+        return _remediation_rejection(request, ctx.inputs, error.code, str(error))
+    return IntegrityRemediationReply(
+        binding=request.binding,
+        applied=True,
+        action_id=request.action_id,
+        target_id=request.target_id,
+        replayed=bool(outcome.get("replayed", False)),
+        recheck_cleared=bool(outcome.get("recheckCleared", False)),
+        pre_remediation_backup_ref=str(outcome["preRemediationBackupRef"]),
+        remaining_degraded_modules=tuple(outcome.get("remainingDegradedModules", ())),
+        observed_at=ctx.inputs.clock(),
+    )
+
+
+def _integrity_handlers(ctx: _IntegrityHandlerContext):
+    inspect_integrity, recheck_integrity = _inspection_handlers(
+        ctx.current_binding, ctx.inputs, ctx.runtime
+    )
 
     def remediate_integrity(request):
-        if request.binding != current_binding():
-            raise ProviderDenied()
-        if (
-            inputs.business is not None
-            and inputs.business.maintenance_active is not None
-            and inputs.business.maintenance_active()
-        ):
-            return IntegrityRemediationReply(
-                binding=request.binding,
-                applied=False,
-                code="maintenance_in_progress",
-                message="Workspace maintenance is currently in progress.",
-                action_id=request.action_id,
-                target_id=request.target_id,
-                observed_at=inputs.clock(),
-            )
-        with lock:
-            if request.binding != current_binding():
+        with ctx.lock:
+            binding = ctx.current_binding()
+            if request.binding != binding:
                 raise ProviderDenied()
+            business = ctx.inputs.business
+            if (
+                business is not None
+                and business.maintenance_active is not None
+                and business.maintenance_active()
+            ):
+                return _remediation_rejection(
+                    request,
+                    ctx.inputs,
+                    "maintenance_in_progress",
+                    "Workspace maintenance is currently in progress.",
+                )
             backup_ready, last_point_id, _verified_at, _dirty = verify_hosted_backup_ready(
-                inputs.recovery_service
+                ctx.inputs.recovery_service
             )
             if not backup_ready or last_point_id is None:
-                return IntegrityRemediationReply(
-                    binding=request.binding,
-                    applied=False,
-                    code="pre_remediation_backup_required",
-                    message=(
-                        "Capture and verify a fresh off-host backup before applying remediation."
-                    ),
-                    action_id=request.action_id,
-                    target_id=request.target_id,
-                    observed_at=inputs.clock(),
+                return _remediation_rejection(
+                    request,
+                    ctx.inputs,
+                    "pre_remediation_backup_required",
+                    "Capture and verify a fresh off-host backup before applying remediation.",
                 )
-            try:
-                outcome = execute_remediation(
-                    RemediationCommand(
-                        action_id=request.action_id,
-                        target_id=request.target_id,
-                        expected_target_revision=request.expected_target_revision,
-                        expected_finding_digest=request.expected_finding_digest,
-                        approval_reason=request.approval_reason,
-                        idempotency_key=request.idempotency_key,
-                        pre_remediation_backup_ref=last_point_id,
-                        consent_reference=request.consent_reference,
-                        support_actor=SupportActor(
-                            principal_id=request.principal_id,
-                            admin_operation_id=request.admin_operation_id,
-                        ),
-                    ),
-                    runtime=runtime,
-                    prepaid_checks=app.state.prepaid_check_service,
-                    operator_service=getattr(app.state, "operator_service", None),
-                )
-            except RemediationError as error:
-                return IntegrityRemediationReply(
-                    binding=request.binding,
-                    applied=False,
-                    code=error.code,
-                    message=str(error),
-                    action_id=request.action_id,
-                    target_id=request.target_id,
-                    observed_at=inputs.clock(),
-                )
-            return IntegrityRemediationReply(
-                binding=request.binding,
-                applied=True,
-                action_id=request.action_id,
-                target_id=request.target_id,
-                replayed=bool(outcome.get("replayed", False)),
-                recheck_cleared=bool(outcome.get("recheckCleared", False)),
-                pre_remediation_backup_ref=str(outcome["preRemediationBackupRef"]),
-                remaining_degraded_modules=tuple(outcome.get("remainingDegradedModules", ())),
-                observed_at=inputs.clock(),
-            )
+            return _run_remediation_under_fence(ctx, request, binding, last_point_id)
 
     return inspect_integrity, recheck_integrity, remediate_integrity
 
 
-def _with_scheduler(app, inputs, runtime, business, identity_cm):
-    if inputs.background_scheduler is None:
-        return identity_cm
-    if business is None or inputs.recovery_service is None:
-        raise ValueError("The Operator nightly scheduler requires managed business and recovery.")
-    database = business.database
-    assess_late_fees = build_nightly_late_fee_callback(
-        app.state.late_fee_service,
-        runtime,
-        inputs.recovery_service,
-        database=business.database,
-        access_engine=inputs.engine,
-        maintenance_active=business.inputs.maintenance_active,
-        namespaces=business.namespaces,
-    )
+def _copy_database_snapshot(database: Path, scratch_root: Path):
+    with TemporaryDirectory(prefix="epm-drift-", dir=scratch_root) as tmpdir:
+        copy_path = Path(tmpdir) / "workspace.sqlite"
+        src = sqlite3.connect(f"file:{database.resolve()}?mode=ro", uri=True)
+        try:
+            dst = sqlite3.connect(copy_path)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        return validate_tiered_schema(copy_path)
 
+
+def _notify_drift_change(inputs, updated, last_signature: list[frozenset[tuple[str, str]]]) -> None:
+    signature = frozenset((key, report.finding_digest) for key, report in updated.items())
+    if signature and signature != last_signature[0]:
+        logging.getLogger(__name__).error(
+            "module_integrity_drift_detected modules=%s",
+            ",".join(sorted(updated)),
+        )
+        publisher = getattr(inputs.recovery_service, "publish_protection_summary", None)
+        if callable(publisher):
+            try:
+                publisher()
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Failed to publish updated summary after drift detection."
+                )
+    last_signature[0] = signature
+
+
+def _build_daily_drift_check(inputs, runtime, business, database: Path):
     last_drift_day: list[int | None] = [None]
+    last_alert_signature: list[frozenset[tuple[str, str]]] = [frozenset()]
 
     def run_daily_drift_check() -> None:
         if not runtime.ready or database is None:
@@ -650,20 +741,38 @@ def _with_scheduler(app, inputs, runtime, business, identity_cm):
         day_bucket = inputs.clock() // 86_400_000
         if last_drift_day[0] == day_bucket:
             return
-        with TemporaryDirectory(prefix="epm-drift-") as tmpdir:
-            copy_path = Path(tmpdir) / "workspace.sqlite"
-            src = sqlite3.connect(f"file:{database.resolve()}?mode=ro", uri=True)
-            try:
-                dst = sqlite3.connect(copy_path)
-                try:
-                    src.backup(dst)
-                finally:
-                    dst.close()
-            finally:
-                src.close()
-            updated = validate_tiered_schema(copy_path)
+        configured = getattr(inputs.recovery_service, "scratch_root", None)
+        scratch_root = Path(configured) if configured is not None else Path(database).parent
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        db_size = Path(database).stat().st_size if Path(database).is_file() else 0
+        if shutil.disk_usage(scratch_root).free < max(db_size * 2, 16 * 1024 * 1024):
+            logging.getLogger(__name__).warning(
+                "module_integrity_drift_skipped reason=insufficient_scratch_headroom"
+            )
+            return
+        updated = _copy_database_snapshot(Path(database), scratch_root)
         runtime.replace_degraded_modules(updated)
+        _notify_drift_change(inputs, updated, last_alert_signature)
         last_drift_day[0] = day_bucket
+
+    return run_daily_drift_check
+
+
+def _with_scheduler(app, inputs, runtime, business, identity_cm):
+    if inputs.background_scheduler is None:
+        return identity_cm
+    if business is None or inputs.recovery_service is None:
+        raise ValueError("The Operator nightly scheduler requires managed business and recovery.")
+    assess_late_fees = build_nightly_late_fee_callback(
+        app.state.late_fee_service,
+        runtime,
+        inputs.recovery_service,
+        database=business.database,
+        access_engine=inputs.engine,
+        maintenance_active=business.inputs.maintenance_active,
+        namespaces=business.namespaces,
+    )
+    run_daily_drift_check = _build_daily_drift_check(inputs, runtime, business, business.database)
 
     @asynccontextmanager
     async def _identity_and_scheduler():

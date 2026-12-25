@@ -52,7 +52,7 @@ import {
 import { readResult } from "../workflows/reads";
 import { ContactList } from "../workflows/identity-detail";
 import { HostedMaintenanceBanner } from "./hosted-settings";
-import { hostedMode } from "./hosted-session-state";
+import { hostedMode, supportContact } from "./hosted-session-state";
 import { useFeedbackAvailability } from "./product-feedback";
 
 const IdentityWorkspace = lazy(() =>
@@ -500,6 +500,34 @@ function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
     </section>
   );
 }
+const ROUTE_DEGRADED_MODULES: ReadonlyArray<{ prefix: string; modules: readonly string[] }> = [
+  { prefix: "/money", modules: ["finance", "owner_accounting"] },
+  { prefix: "/properties", modules: ["portfolio"] },
+  { prefix: "/owners", modules: ["owner_management", "parties"] },
+  { prefix: "/renters", modules: ["tenants", "parties"] },
+  { prefix: "/leasing", modules: ["leases"] },
+  { prefix: "/maintenance", modules: ["maintenance"] },
+  { prefix: "/providers", modules: ["vendors"] },
+  { prefix: "/settings/recovery", modules: ["operator_recovery"] },
+  { prefix: "/coverage", modules: ["operator_coverage"] },
+];
+
+function degradedForRoute(
+  pathname: string,
+  degraded: ReadonlyArray<{
+    module: string;
+    label: string;
+    accessMode: string;
+    supportReference: string;
+  }>,
+) {
+  const entry = ROUTE_DEGRADED_MODULES.find(
+    (item) => pathname === item.prefix || pathname.startsWith(`${item.prefix}/`),
+  );
+  if (!entry) return null;
+  return degraded.find((item) => entry.modules.includes(item.module)) ?? null;
+}
+
 function Layout() {
   const feedback = useFeedbackAvailability();
   useParentScroll();
@@ -564,15 +592,20 @@ function Layout() {
       ? [item]
       : [];
   });
+  const recoveryDegraded = (bootstrap.degradedModules ?? []).some(
+    (item) => item.module === "operator_recovery",
+  );
   const recoverySummary = useQuery({
     queryKey: scope.key("recovery-list", undefined),
-    enabled: scope.canWrite,
+    enabled: scope.canWrite && !recoveryDegraded,
     retry: false,
     staleTime: 30_000,
     queryFn: ({ signal }) => fetchRecoveryPage(signal, undefined),
     select: (data) => data.matchingTotal,
   });
   const unfinishedCount = recoverySummary.data ?? 0;
+  const contact = hostedMode() ? supportContact() : null;
+  const routeDegraded = degradedForRoute(location.pathname, bootstrap.degradedModules ?? []);
   return (
     <div className="shell">
       <a className="skip-link" href="#workspace-content">
@@ -667,7 +700,8 @@ function Layout() {
                 Other workspace areas remain available.{" "}
                 {hostedMode() ? (
                   <>
-                    Reference: <code>{item.supportReference}</code>.
+                    Reference: <code>{item.supportReference}</code>
+                    {contact ? ` · Support: ${contact}` : ""}.
                   </>
                 ) : (
                   <>
@@ -691,9 +725,44 @@ function Layout() {
                 <ParentBackLink to="/settings">← Back to Settings</ParentBackLink>
               )}
             {location.pathname === "/search" && <ParentBackLink to="/home" />}
-            <Suspense fallback={<p role="status">Loading page…</p>}>
-              <Outlet />
-            </Suspense>
+            {routeDegraded?.accessMode === "blocked" ? (
+              <section
+                className="settings-card"
+                aria-label={`${routeDegraded.label} temporarily unavailable`}
+                data-testid="degraded-module-blocked-card"
+              >
+                <h2>{routeDegraded.label} is temporarily unavailable</h2>
+                <p>
+                  This workspace area is paused while a data consistency check is reviewed. Other
+                  workspace areas remain available.
+                </p>
+                <p>
+                  Reference: <code>{routeDegraded.supportReference}</code>
+                  {contact ? ` · Support: ${contact}` : ""}
+                </p>
+                <p>
+                  <Link to="/home">← Back to Home</Link>
+                  {!hostedMode() && (
+                    <>
+                      {" · "}
+                      <Link to="/settings">Open Settings</Link>
+                    </>
+                  )}
+                </p>
+              </section>
+            ) : (
+              <>
+                {routeDegraded?.accessMode === "read_only" && (
+                  <p role="status" data-testid="degraded-module-readonly-notice">
+                    <strong>{routeDegraded.label}</strong> is read-only while consistency check is
+                    under review (Reference: <code>{routeDegraded.supportReference}</code>).
+                  </p>
+                )}
+                <Suspense fallback={<p role="status">Loading page…</p>}>
+                  <Outlet />
+                </Suspense>
+              </>
+            )}
           </PageAsOfProvider>
         </section>
       </section>

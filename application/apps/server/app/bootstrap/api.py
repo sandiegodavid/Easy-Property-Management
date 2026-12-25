@@ -234,7 +234,7 @@ from app.platform.browser_transport import (
     BrowserTransportPolicy,
     TransportErrorResponse,
 )
-from app.platform.remediation_registry import build_local_integrity_router
+from app.platform.local_integrity_router import build_local_integrity_router
 from app.platform.version import application_version
 from app.platform.web_delivery import PACKAGED_WEB_ROOT, PackagedWebMiddleware
 
@@ -993,6 +993,7 @@ def create_app(  # noqa: C901, PLR0915
                 runtime=runtime,
                 prepaid_checks=prepaid_checks,
                 operator_service=operator,
+                backups=backups,
             )
         )
         app.include_router(build_session_router())

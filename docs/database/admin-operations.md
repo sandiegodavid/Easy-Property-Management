@@ -33,7 +33,7 @@ workspace and Admin backup/restore have separate owning operation tables.
 | `operation_id` | `ID` | No | — | Original owning operation identity; see local FK or logical-reference rules. PK. |
 | `operator_id` | `ID` | Yes | — | Operator identity; see table scope and relationship rules. FK operators. |
 | `component_deployment_id` | `ID` | Yes | — | Scoped component deployment assignment identity. FK component_deployments. |
-| `kind` | `TEXT` | No | — | Typed operation/effect kind; see allowed values below. (`provision`, `repair_runtime`, `disable`, `enable`, `rebind`, `retire`, `maintenance_release`, `reissue_invitation`, `refresh_source`, `apply_policy`). |
+| `kind` | `TEXT` | No | — | Typed operation/effect kind; see allowed values below. (`provision`, `repair_runtime`, `disable`, `enable`, `rebind`, `retire`, `maintenance_release`, `reissue_invitation`, `refresh_source`, `apply_policy`, `check_integrity`, `remediate_integrity`). |
 | `idempotency_key` | `TEXT` | No | — | Stable caller key identifying the original semantic request. |
 | `request_hash` | `HASH` | No | — | Hash of the canonical consequential request parameters. |
 | `request_json` | `TEXT` | No | — | Bounded canonical non-secret request for safe replay/reconciliation. |
@@ -143,6 +143,7 @@ aggregate and detail reads use the Admin snapshot alone.
 | `sqlite_bytes` | `COUNT` | Yes | — | Nullable measured committed SQLite database bytes (`STORAGE-001.5`); `NULL` when unavailable. |
 | `r2_dedup_bytes` | `COUNT` | Yes | — | Nullable measured deduplicated R2 evidence bytes (`STORAGE-001.5`); `NULL` when unavailable. |
 | `r2_object_count` | `COUNT` | Yes | — | Nullable measured distinct R2 evidence object count (`STORAGE-001.5`); `NULL` when unavailable. |
+| `degraded_modules_json` | `TEXT` | Yes | — | Nullable bounded JSON array (`<= 2048` bytes) of canonical Tier 2 degraded module keys for `O(1)` Admin list/detail integrity projection (`ck_source_obs_degraded_modules`). |
 | `source_revision` | `REV` | Yes | — | Source revision at observation capture when known/stale. |
 | `observed_at` | `TIME` | Yes | — | Timestamp of source capture when known/stale; `checked_at >= observed_at`. |
 | `checked_at` | `TIME` | No | — | Timestamp Admin last evaluated or recorded the observation. |

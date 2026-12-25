@@ -13,6 +13,7 @@ import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "./workspace-gate";
 import { hostedMode, managedHostedMode } from "./hosted-session-state";
 import { HostedSettings } from "./hosted-settings";
+import { LocalWorkspaceIntegrity } from "./local-integrity";
 import { defaultOrder, destination } from "./destinations";
 import { mutation, MutationFailure } from "../shared/mutations";
 import {
@@ -241,6 +242,7 @@ export function PreferenceSettings() {
       </header>
       {managedHostedMode() && <HostedSettings />}
       {!hostedMode() && <LocalPlan />}
+      {!hostedMode() && <LocalWorkspaceIntegrity />}
       {!writable && (
         <p className="settings-notice" role="status">
           Preference editing requires available preferences and workspace write access.

@@ -366,6 +366,28 @@ def _prefixed_operation(
     )
 
 
+@dataclass(frozen=True)
+class IntegrityRemediationIntent:
+    operator_id: str
+    workspace_id: str
+    access_epoch: int
+    idempotency_key: str
+    request_payload: dict[str, object]
+
+
+@dataclass(frozen=True)
+class IntegrityRemediationCompletion:
+    operation_id: str
+    expected_revision: int
+    operator_id: str
+    workspace_id: str
+    access_epoch: int
+    outcome_state: str
+    reply_dict: dict[str, object] | None = None
+    error_code: str | None = None
+    consent_reference: str | None = None
+
+
 class AdminControlService:
     """Owning Admin-lite control-plane implementation backed by the main Admin DB."""
 
@@ -392,13 +414,14 @@ class AdminControlService:
         self.source_inspector = options.get("source_inspector")
         self.integrity_relay = options.get("integrity_relay")
 
-    def record_integrityrecord_audit(
+    def record_integrity_audit(
         self,
         actor: AdminAuthority,
         *,
         action: str,
         operator_id: str,
         safe_facts: dict[str, object],
+        operation_id: str | None = None,
     ) -> str:
         """Append a non-secret integrity inspection/remediation event to admin_audit."""
         audit_id = str(uuid4())
@@ -408,13 +431,14 @@ class AdminControlService:
                 text(
                     "INSERT INTO main.admin_audit "
                     "(audit_id, actor_ref, action, operator_id, operation_id, recorded_at, safe_facts_json) "
-                    "VALUES (:audit_id, :actor_ref, :action, :operator_id, NULL, :recorded_at, :safe_facts_json)"
+                    "VALUES (:audit_id, :actor_ref, :action, :operator_id, :operation_id, :recorded_at, :safe_facts_json)"
                 ),
                 {
                     "audit_id": audit_id,
                     "actor_ref": f"admin:{actor.principal_id}",
                     "action": action,
                     "operator_id": operator_id,
+                    "operation_id": operation_id,
                     "recorded_at": now,
                     "safe_facts_json": json.dumps(
                         safe_facts, sort_keys=True, separators=(",", ":")
@@ -422,6 +446,286 @@ class AdminControlService:
                 },
             )
         return audit_id
+
+    def record_integrity_observation(
+        self,
+        *,
+        operator_id: str,
+        workspace_id: str,
+        access_epoch: int,
+        degraded_modules: list[str] | tuple[str, ...],
+    ) -> None:
+        """Persist bounded O(1) degraded module list onto operator_source_observations."""
+        encoded = json.dumps(
+            sorted({str(m) for m in degraded_modules if isinstance(m, str) and m}),
+            separators=(",", ":"),
+        )
+        if len(encoded) > 2048:
+            encoded = json.dumps(
+                sorted({str(m) for m in degraded_modules})[:20], separators=(",", ":")
+            )
+        now = self.clock()
+        with immediate_transaction(self.engine) as conn:
+            updated = conn.execute(
+                text(
+                    "UPDATE main.operator_source_observations "
+                    "SET degraded_modules_json = :degraded, revision = revision + 1 "
+                    "WHERE operator_id = :operator_id AND access_epoch = :access_epoch"
+                ),
+                {
+                    "degraded": encoded,
+                    "operator_id": operator_id,
+                    "access_epoch": access_epoch,
+                },
+            ).rowcount
+            if not updated:
+                conn.execute(
+                    text(
+                        "INSERT INTO main.operator_source_observations ("
+                        "operator_id, workspace_id, access_epoch, degraded_modules_json, "
+                        "checked_at, freshness_state, revision"
+                        ") VALUES ("
+                        ":operator_id, :workspace_id, :access_epoch, :degraded, "
+                        ":now, 'unknown', 1"
+                        ") ON CONFLICT(operator_id) DO UPDATE SET "
+                        "access_epoch = excluded.access_epoch, "
+                        "degraded_modules_json = excluded.degraded_modules_json, "
+                        "checked_at = excluded.checked_at, "
+                        "revision = revision + 1"
+                    ),
+                    {
+                        "operator_id": operator_id,
+                        "workspace_id": workspace_id,
+                        "access_epoch": access_epoch,
+                        "degraded": encoded,
+                        "now": now,
+                    },
+                )
+
+    def begin_integrity_remediation(
+        self,
+        actor: AdminAuthority,
+        intent: IntegrityRemediationIntent,
+    ) -> tuple[str, int, str, dict[str, object] | None]:
+        """Persist immutable pending remediation intent in admin.sqlite before relay dispatch."""
+        canonical_req = json.dumps(
+            {
+                "kind": "remediate_integrity",
+                "scope": {
+                    "kind": "workspace",
+                    "operator_id": intent.operator_id,
+                    "workspace_id": intent.workspace_id,
+                },
+                **intent.request_payload,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        req_hash = sha256(canonical_req.encode("utf-8")).hexdigest()
+        now = self.clock()
+        with immediate_transaction(self.engine) as conn:
+            self.verify_actor(conn, actor, now=now, sensitive=True)
+            existing = self._load_integrity_operation(conn, intent.idempotency_key)
+            if existing is not None:
+                return self._resolve_existing_integrity_op(
+                    conn, existing, intent.operator_id, req_hash
+                )
+            op_id = str(uuid4())
+            conn.execute(
+                text(
+                    "INSERT INTO main.operations ("
+                    "operation_id, operator_id, component_deployment_id, kind, idempotency_key, "
+                    "request_hash, request_json, actor_principal_id, system_actor, "
+                    "expected_revision, access_epoch, state, effect_reference, result_json, "
+                    "error_code, created_at, updated_at, revision"
+                    ") VALUES ("
+                    ":op_id, :operator_id, NULL, 'remediate_integrity', :key, "
+                    ":req_hash, :req_json, :principal_id, NULL, "
+                    "NULL, :access_epoch, 'pending', NULL, NULL, "
+                    "NULL, :now, :now, 1"
+                    ")"
+                ),
+                {
+                    "op_id": op_id,
+                    "operator_id": intent.operator_id,
+                    "key": intent.idempotency_key,
+                    "req_hash": req_hash,
+                    "req_json": canonical_req,
+                    "principal_id": actor.principal_id,
+                    "access_epoch": intent.access_epoch,
+                    "now": now,
+                },
+            )
+            record_audit(
+                conn,
+                AuditEntry(
+                    actor_ref=f"admin:{actor.principal_id}",
+                    action="integrity_remediation_requested",
+                    operator_id=intent.operator_id,
+                    operation_id=op_id,
+                    recorded_at=now,
+                    safe_facts={
+                        "actionId": intent.request_payload.get("actionId"),
+                        "targetId": intent.request_payload.get("targetId"),
+                        "expectedTargetRevision": intent.request_payload.get(
+                            "expectedTargetRevision"
+                        ),
+                        "consentReference": intent.request_payload.get("consentReference"),
+                    },
+                ),
+            )
+            return op_id, 1, "pending", None
+
+    @staticmethod
+    def _load_integrity_operation(conn: Connection, idempotency_key: str):
+        return (
+            conn.execute(
+                text(
+                    "SELECT operation_id, operator_id, request_hash, state, revision "
+                    "FROM main.operations "
+                    "WHERE kind = 'remediate_integrity' AND idempotency_key = :key"
+                ),
+                {"key": idempotency_key},
+            )
+            .mappings()
+            .one_or_none()
+        )
+
+    @staticmethod
+    def _resolve_existing_integrity_op(
+        conn: Connection, existing, operator_id: str, req_hash: str
+    ) -> tuple[str, int, str, dict[str, object] | None]:
+        if existing["request_hash"] != req_hash or existing["operator_id"] != operator_id:
+            raise AdminConflictError(
+                "remediation_idempotency_conflict",
+                "This idempotency key was already used for a different remediation request.",
+            )
+        op_id = str(existing["operation_id"])
+        state = str(existing["state"])
+        rev = int(existing["revision"])
+        if state not in {"succeeded", "failed"}:
+            return op_id, rev, state, None
+        audit_row = (
+            conn.execute(
+                text(
+                    "SELECT safe_facts_json FROM main.admin_audit "
+                    "WHERE operation_id = :op_id "
+                    "AND action IN ('integrity_remediation_applied', 'integrity_remediation_rejected') "
+                    "ORDER BY recorded_at DESC LIMIT 1"
+                ),
+                {"op_id": op_id},
+            )
+            .mappings()
+            .first()
+        )
+        cached = (
+            json.loads(audit_row["safe_facts_json"]).get("reply") if audit_row is not None else None
+        )
+        return op_id, rev, state, cached
+
+    def complete_integrity_remediation(
+        self,
+        actor: AdminAuthority,
+        completion: IntegrityRemediationCompletion,
+    ) -> None:
+        """Transition a pending/unknown integrity remediation operation and append completion audit."""
+        now = self.clock()
+        with immediate_transaction(self.engine) as conn:
+            result_json = self._integrity_result_json(conn, completion)
+            conn.execute(
+                text(
+                    "UPDATE main.operations "
+                    "SET state = :state, revision = revision + 1, updated_at = :now, "
+                    "result_json = :result_json, error_code = :error_code "
+                    "WHERE operation_id = :op_id AND kind = 'remediate_integrity' "
+                    "AND revision = :expected_rev AND state IN ('pending', 'running', 'unknown')"
+                ),
+                {
+                    "state": completion.outcome_state,
+                    "now": now,
+                    "result_json": result_json,
+                    "error_code": (
+                        completion.error_code if completion.outcome_state == "failed" else None
+                    ),
+                    "op_id": completion.operation_id,
+                    "expected_rev": completion.expected_revision,
+                },
+            )
+            audit_action = {
+                "succeeded": "integrity_remediation_applied",
+                "failed": "integrity_remediation_rejected",
+                "unknown": "integrity_remediation_unknown",
+            }[completion.outcome_state]
+            record_audit(
+                conn,
+                AuditEntry(
+                    actor_ref=f"admin:{actor.principal_id}",
+                    action=audit_action,
+                    operator_id=completion.operator_id,
+                    operation_id=completion.operation_id,
+                    recorded_at=now,
+                    safe_facts=self._integrity_completion_facts(completion),
+                ),
+            )
+        if completion.outcome_state == "succeeded" and completion.reply_dict is not None:
+            remaining = completion.reply_dict.get("remaining_degraded_modules") or ()
+            self.record_integrity_observation(
+                operator_id=completion.operator_id,
+                workspace_id=completion.workspace_id,
+                access_epoch=completion.access_epoch,
+                degraded_modules=[
+                    str(item["module"])
+                    for item in remaining
+                    if isinstance(item, dict) and item.get("module")
+                ],
+            )
+
+    @staticmethod
+    def _integrity_result_json(
+        conn: Connection, completion: IntegrityRemediationCompletion
+    ) -> str | None:
+        if completion.outcome_state != "succeeded":
+            return None
+        op_row = (
+            conn.execute(
+                text("SELECT setup_state, revision FROM main.operators WHERE operator_id = :id"),
+                {"id": completion.operator_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        op_state = _op_state_from_setup(op_row["setup_state"]) if op_row else "active"
+        op_rev = int(op_row["revision"]) if op_row else 1
+        return AdminResult(
+            resource_id=completion.operator_id, revision=op_rev, state=op_state
+        ).model_dump_json()
+
+    @staticmethod
+    def _integrity_completion_facts(
+        completion: IntegrityRemediationCompletion,
+    ) -> dict[str, object]:
+        facts: dict[str, object] = {
+            "adminOperationId": completion.operation_id,
+            "state": completion.outcome_state,
+            "consentReference": completion.consent_reference,
+            "errorCode": completion.error_code,
+        }
+        if completion.reply_dict is not None:
+            facts.update(
+                {
+                    "actionId": completion.reply_dict.get("action_id"),
+                    "targetId": completion.reply_dict.get("target_id"),
+                    "applied": completion.reply_dict.get("applied"),
+                    "code": completion.reply_dict.get("code"),
+                    "replayed": completion.reply_dict.get("replayed"),
+                    "recheckCleared": completion.reply_dict.get("recheck_cleared"),
+                    "preRemediationBackupRef": completion.reply_dict.get(
+                        "pre_remediation_backup_ref"
+                    ),
+                    "reply": completion.reply_dict,
+                }
+            )
+        return facts
 
     def verify_actor(
         self, connection: Connection, actor: AdminAuthority, *, now: int, sensitive: bool
@@ -1524,6 +1828,7 @@ class AdminControlService:
                         "  obs.usable_bytes AS obs_usable, obs.sqlite_bytes AS obs_sqlite_bytes, "
                         "  obs.r2_dedup_bytes AS obs_r2_dedup_bytes, "
                         "  obs.r2_object_count AS obs_r2_object_count, "
+                        "  obs.degraded_modules_json AS obs_degraded_modules_json, "
                         "  obs.source_revision AS obs_src_rev, "
                         "  obs.observed_at AS obs_at, obs.freshness_state AS obs_freshness, "
                         "  rec.protection_state AS rec_state, rec.verified_at AS rec_verified_at, "
@@ -1643,6 +1948,7 @@ class AdminControlService:
                         "  obs.usable_bytes AS obs_usable, obs.sqlite_bytes AS obs_sqlite_bytes, "
                         "  obs.r2_dedup_bytes AS obs_r2_dedup_bytes, "
                         "  obs.r2_object_count AS obs_r2_object_count, "
+                        "  obs.degraded_modules_json AS obs_degraded_modules_json, "
                         "  obs.source_revision AS obs_src_rev, "
                         "  obs.observed_at AS obs_at, obs.freshness_state AS obs_freshness, "
                         "  rec.protection_state AS rec_state, rec.verified_at AS rec_verified_at, "
@@ -1821,6 +2127,12 @@ class AdminControlService:
         )
         from app.modules.hosted_admin.infrastructure.invitation_delivery import LABELS
 
+        raw_degraded = row.get("obs_degraded_modules_json")
+        degraded_modules: tuple[str, ...] | None = (
+            tuple(str(item) for item in json.loads(raw_degraded))
+            if isinstance(raw_degraded, str)
+            else None
+        )
         return OperatorSummary(
             effective_plan_code=row["effective_plan_code"],
             effective_lifecycle=row["effective_lifecycle"],
@@ -1839,6 +2151,7 @@ class AdminControlService:
             access=access_section,
             usage=usage_section,
             protection=protection_section,
+            degraded_modules=degraded_modules,
             release_id=row["desired_release_id"],
             binding_id=row["component_deployment_id"],
             resource_generation=int(row["deployment_revision"]),

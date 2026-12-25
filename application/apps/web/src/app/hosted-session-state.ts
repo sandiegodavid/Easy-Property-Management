@@ -17,6 +17,14 @@ export function hostedMode() {
   return managedHostedMode() || deployment() === "hosted_demo";
 }
 
+export function supportContact(): string | null {
+  const value = document
+    .querySelector('meta[name="epm-administrator-contact"]')
+    ?.getAttribute("content")
+    ?.trim();
+  return value ? value : null;
+}
+
 export function hostedWritesAllowed() {
   return !hostedMode() || (!blocked && Date.now() < writeDeadline);
 }

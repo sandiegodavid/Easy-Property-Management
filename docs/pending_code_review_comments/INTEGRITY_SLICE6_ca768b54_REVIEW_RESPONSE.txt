@@ -1,0 +1,177 @@
+Code Review Response — Commit ca768b54 (Slice 6: operator_recovery Quarantine Remediation & Design Completeness)
+Branch: ai_reset_random_add
+Response date: 2026-12-25
+
+All 13 actionable findings (6 P0, 5 P1, 2 P2) from
+docs/pending_code_review_comments/INTEGRITY_SLICE6_ca768b54_REVIEW_COMMENTS.txt
+have been addressed in full.
+
+================================================================================
+1. Hosted Operator Execution & Fencing Boundary (hosted_access / operator)
+================================================================================
+
+[P0] Hosted operator.reconcile_or_quarantine_recovery_record failed with HostedAccessError (hosted_draft_lease_conflict)
+- Updated `OperatorService.remediate_corrupt_recovery` in
+  `application/apps/server/app/modules/operator/application/service.py` to detect
+  `current_support_actor() is not None`, bypass interactive browser draft edit-lease verification
+  (`self._write_recovery`), execute through `self.unit_of_work.write(write)` directly (under the
+  hosted single-writer lock + `workspace_mutation_scope`), and invoke
+  `authority.release_for_remediation(record_id)` when a record is quarantined.
+- Added `ManagedDraftLeases.release_for_remediation(record_id)` in
+  `application/apps/server/app/modules/hosted_access/infrastructure/managed_draft_leases.py` to
+  delete stale `draft_leases` rows in `access.sqlite` under `self.lock` + `self.owner.mutation()`.
+- Added regression test `test_slice6_hosted_draft_lease_bypass_and_changes_polling_and_quarantined_get`
+  in `application/apps/server/app/platform/tests/test_operator_recovery_remediation.py`.
+
+[P1] Hosted remediate_integrity bypassed workspace_mutation_scope and checked maintenance_active() outside the lock
+- Updated `_integrity_handlers`, `_remediation_admit_write`, and `_run_remediation_under_fence` in
+  `application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py`:
+  - Acquired `with ctx.lock:` before binding verification and `maintenance_active()`.
+  - Wrapped `execute_remediation(...)` inside `workspace_mutation_scope(ctx.database, _remediation_admit_write(...), namespaces=ctx.namespaces, prepared_form=None)` where `admit_write` verifies `main.access_meta` (`deployment_id`, `operator_id`, `workspace_id`, `access_epoch`, `maintenance_operation_id IS NULL`) inside an `immediate_transaction` on `access.sqlite` alongside `not maintenance_active()`.
+
+================================================================================
+2. Operator Recovery Validation, Quarantine & Diagnostics (operator / platform)
+================================================================================
+
+[P0] Quarantining a record whose historical recovery_save fails tightened validate_payload left operator_recovery degraded
+- Updated `_validate_single_operation`, `_validate_request_result`, and `_validate_recovery_save` in
+  `application/apps/server/app/modules/operator/infrastructure/schema_validation.py` to pass
+  `is_quarantined` so historical `recovery_save` rows of terminally quarantined records bypass
+  `validate_payload(...)` while preserving canonical JSON, field-equality, `savedAt`, and `status` checks.
+- Added regression test `test_slice6_tightened_payload_validation_and_local_http_backup_and_branch_a_drift`
+  in `application/apps/server/app/platform/tests/test_operator_recovery_remediation.py` verifying
+  strict `validate_latest_schema()` and offline `workspace_audit.audit()`.
+
+[P0] validate_coverage_recovery did not skip 'quarantined' rows; quarantining coverage.review left operator_coverage degraded
+- Updated `validate_coverage_recovery` and extracted shared `validate_coverage_recovery_row` in
+  `application/apps/server/app/modules/operator/infrastructure/coverage_recovery.py` to skip
+  `row["status"] == "quarantined"`.
+- Added `diagnose_coverage_recovery` and `operator_coverage` mapping in
+  `application/apps/server/app/platform/module_integrity.py`.
+- Updated `REMEDIATION_SPECS[OPERATOR_RECOVERY_ACTION].recheck_modules` in
+  `application/apps/server/app/platform/remediation_registry.py` to recheck both
+  `{"operator_recovery", "operator_coverage"}`.
+- Added regression test `test_slice6_coverage_review_quarantine_clears_operator_coverage` in
+  `application/apps/server/app/platform/tests/test_operator_recovery_remediation.py`.
+
+[P0] Branch A (reconciled) could commit an illegal or history-breaking operator_operations row
+- Updated `SQLiteOperatorTransaction.resolve_remediation_outcome`, `_latest_recovery_operation`,
+  `_preserved_fields_match_latest`, and `_resolve_legacy_remediation_outcome` in
+  `application/apps/server/app/modules/operator/infrastructure/unit_of_work.py`:
+  - Gated Branch A strictly on `value["status"] in {"outcome_unknown", "reconciled"}` AND exact
+    alignment of preserved non-reconciled fields and payload with the latest `operator_operations`
+    snapshot (falling back safely to Branch B quarantine on any out-of-band drift or missing history).
+  - Recomputed authoritative fingerprints for standalone forms (`coverage.review`, `task.create`,
+    `maintenance.issue.create`) via `self.references._standalone_fingerprint` before resolving receipts.
+- Verified with shifted-timestamp Branch A fallback test in
+  `test_slice6_tightened_payload_validation_and_local_http_backup_and_branch_a_drift`.
+
+[P1] GET /api/operator/recovery/{record_id} could crash with HTTP 500 on quarantined records
+- Updated `OperatorService.recovery` in
+  `application/apps/server/app/modules/operator/application/service.py` to raise `OperatorConflict`
+  (HTTP 409) for `status == "quarantined"` and skip `tx.validate_recovery(value)` for non-`active`
+  rows.
+- Verified in `test_slice6_hosted_draft_lease_bypass_and_changes_polling_and_quarantined_get`.
+
+[P1] GET /api/operator/changes was gated by operator_recovery degradation
+- Moved `@router.get("/changes", ...)` onto the main operator router (outside `recovery_dependencies`)
+  in `application/apps/server/app/modules/operator/api/router.py`.
+- Disabled the background `recoverySummary` query in `application/apps/web/src/app/shell.tsx` while
+  `operator_recovery` is degraded so healthy pages do not issue failing recovery list requests.
+- Verified in `test_slice6_hosted_draft_lease_bypass_and_changes_polling_and_quarantined_get`.
+
+[P1] diagnose_command_recovery duplicated schema_validation.py and close_attempt_for_quarantine silently skipped non-hex fingerprints
+- Exported shared `validate_recovery_row_invariants` and `validate_command_recovery_row` from
+  `application/apps/server/app/modules/operator/infrastructure/schema_validation.py` and shared
+  `validate_coverage_recovery_row` from `coverage_recovery.py`, and reused them directly in
+  `application/apps/server/app/platform/module_integrity.py` (also flagging missing
+  `operator_operations` history `latest is None`).
+- Updated `close_attempt_for_quarantine` in
+  `application/apps/server/app/modules/operator/infrastructure/unit_of_work.py` so a corrupt
+  non-hex 64-char `request_fingerprint` on an uncommitted valid `attempt_key` derives a deterministic
+  lowercase 64-hex SHA-256 hash instead of skipping fence insertion.
+- Verified in `test_slice6_hosted_draft_lease_bypass_and_changes_polling_and_quarantined_get`.
+
+================================================================================
+3. Hosted Admin API & Control-Plane Idempotency (hosted_admin)
+================================================================================
+
+[P0] Typo `record_integrityrecord_audit` crashed hosted Admin integrity re-check and remediation
+- Renamed `record_integrityrecord_audit` -> `record_integrity_audit` in
+  `application/apps/server/app/modules/hosted_admin/infrastructure/admin_control.py`.
+
+[P0] Hosted Admin remediation retries failed with 409 remediation_idempotency_conflict because admin_op_id was regenerated per request
+- Updated greenfield `application/database/admin-migrations/versions/admin_0001_initial.py`:
+  - Extended `operations.kind` CHECK to include `check_integrity` and `remediate_integrity`.
+  - Added nullable bounded `degraded_modules_json` (`ck_source_obs_degraded_modules`, JSON array
+    `<= 2048` bytes) to `operator_source_observations`.
+- Added `IntegrityRemediationIntent`, `IntegrityRemediationCompletion`, `begin_integrity_remediation`,
+  `complete_integrity_remediation`, and `record_integrity_observation` to
+  `application/apps/server/app/modules/hosted_admin/infrastructure/admin_control.py`.
+- Updated `application/apps/server/app/modules/hosted_admin/api/router.py` (`inspect_operator_integrity`,
+  `recheck_operator_integrity`, `remediate_operator_integrity`) to persist pending `operations` +
+  intent `admin_audit` before relay dispatch, transition to `state = 'unknown'` on relay
+  timeout/disconnect (`503`), reuse the exact same `admin_operation_id` on retry with the same
+  `idempotencyKey`, replay cached terminal outcomes, reject conflicting keys with `409`, and update
+  `operator_source_observations.degraded_modules_json`.
+- Added real `admin.sqlite` + `AdminControlService` integration test
+  `test_admin_api_integrity_endpoints_persist_operations_retry_and_list_projection` in
+  `application/apps/server/app/platform/tests/test_hosted_integrity_relay.py`.
+
+================================================================================
+4. Remaining Unfinished Design Doc Scope (Greenfield Completeness)
+================================================================================
+
+[P1] Local-only Settings integrity diagnostics & backup-first repair UI
+- Added local-only `POST /api/workspace/integrity/backup` (`allow_degraded_capture=True`) to
+  `application/apps/server/app/platform/local_integrity_router.py` and wired `backups=backups` in
+  `application/apps/server/app/bootstrap/api.py`; regenerated `@epm/contracts`.
+- Created `application/apps/web/src/app/local-integrity.tsx` (`LocalWorkspaceIntegrity`) and mounted
+  it in `application/apps/web/src/app/preferences.tsx` (`!hostedMode()`), implementing consistency
+  re-check, Step 1 verified pre-fix backup capture/selection, Step 2 findings & repair confirmation
+  panel with stable `idempotencyKey`, and live bootstrap refresh on success.
+
+[P2] Remaining Slice 4 / Slice 5 items & doc drift
+- Updated `_build_daily_drift_check`, `_copy_database_snapshot`, and `_notify_drift_change` in
+  `application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py` to
+  stage snapshots in configured scratch (`recovery_service.scratch_root` / DB parent), check free
+  disk headroom (`>= max(2 * db_size, 16 MiB)`), emit deduplicated drift alerts, and notify summary
+  publishers when present.
+- Projected `degraded_modules` onto `OperatorSummary` (`ui_contracts.py`, `admin_control.py`,
+  `admin-api.ts`) and rendered the `O(1)` **Integrity** column (`Healthy` / `Degraded (N)` /
+  `Unknown`) in `application/apps/web/src/admin/AdminWorkspace.tsx`.
+- Exported `supportContact()` in `application/apps/web/src/app/hosted-session-state.ts`, included
+  `supportContact` in the hosted degraded banner in `application/apps/web/src/app/shell.tsx`, and
+  rendered dedicated blocked unavailability cards and read-only route notices in `shell.tsx`.
+- Aligned `docs/active/MODULE_SCOPED_INTEGRITY_AND_SUPPORT_REMEDIATION_DESIGN.md` (`/health/ready`
+  `"status": "ready"` and greenfield baseline notes in §§4.3, 7, 10, 11) and updated
+  `docs/database/admin-operations.md`, `docs/database/overview.md`, and `docs/database/schema-resources.md`.
+
+================================================================================
+5. Clean Code & SOLID Improvements
+================================================================================
+
+[P2] Inline imports, SQL f-string interpolation, untyped OpenAPI result, and SRP overload
+- Moved imports to module top and replaced f-string SQL table interpolation with SQLAlchemy
+  `LocalBase.metadata.tables` / `table(receipt_table, column("idempotency_key"))` in
+  `application/apps/server/app/modules/operator/infrastructure/unit_of_work.py`.
+- Split local FastAPI routes and DTOs into
+  `application/apps/server/app/platform/local_integrity_router.py` with strongly typed
+  `WorkspaceRemediationResponse.result: PrepaidCheckMutationResponse | RecoveryRemediationResult`
+  (regenerating `@epm/contracts`), and refactored
+  `application/apps/server/app/platform/remediation_registry.py` to Open/Closed
+  `REMEDIATION_SPECS: Mapping[str, RemediationActionSpec]` dispatch.
+
+================================================================================
+Validation Summary
+================================================================================
+- Python focused tests (187 tests across test_operator_recovery_remediation.py,
+  test_hosted_integrity_relay.py, test_remediation_engine.py, test_module_isolation_api.py,
+  test_workspace_audit.py, test_hosted_schema.py, test_coverage_recovery.py, test_admin_control.py):
+  ALL PASSED.
+- ruff check & ruff format --check (all 20 changed Python files): PASSED.
+- .venv/bin/python scripts/check_module_complexity.py: PASSED (`Module findings {}`).
+- npm run contracts:check: PASSED.
+- npm run lint (eslint --max-warnings 0): PASSED.
+- npm run format:check (prettier --check): PASSED.
+- npm run typecheck: PASSED (280 source files).

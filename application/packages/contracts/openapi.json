@@ -29907,6 +29907,48 @@
         "title": "LinkResponse",
         "type": "object"
       },
+      "LocalBackupCaptureInput": {
+        "additionalProperties": false,
+        "properties": {
+          "passphrase": {
+            "maxLength": 256,
+            "minLength": 12,
+            "title": "Passphrase",
+            "type": "string"
+          }
+        },
+        "required": [
+          "passphrase"
+        ],
+        "title": "LocalBackupCaptureInput",
+        "type": "object"
+      },
+      "LocalBackupCaptureResponse": {
+        "properties": {
+          "archivePath": {
+            "title": "Archivepath",
+            "type": "string"
+          },
+          "createdAt": {
+            "title": "Createdat",
+            "type": "string"
+          },
+          "degradedModules": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Degradedmodules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "archivePath",
+          "createdAt",
+          "degradedModules"
+        ],
+        "title": "LocalBackupCaptureResponse",
+        "type": "object"
+      },
       "LocalRemediationInput": {
         "additionalProperties": false,
         "properties": {
@@ -40359,6 +40401,146 @@
           "attemptKey"
         ],
         "title": "RecoveryReceipt",
+        "type": "object"
+      },
+      "RecoveryRemediationResult": {
+        "description": "Typed receipt for operator.reconcile_or_quarantine_recovery_record.",
+        "properties": {
+          "asOf": {
+            "title": "Asof",
+            "type": "string"
+          },
+          "attemptKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attemptkey"
+          },
+          "baseSourceRevision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basesourcerevision"
+          },
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "formKey": {
+            "title": "Formkey",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "operationId": {
+            "title": "Operationid",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "receipt": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt"
+          },
+          "requestFingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestfingerprint"
+          },
+          "reuseState": {
+            "title": "Reusestate",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "savedAt": {
+            "title": "Savedat",
+            "type": "string"
+          },
+          "schemaVersion": {
+            "title": "Schemaversion",
+            "type": "integer"
+          },
+          "sourceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sourceid"
+          },
+          "sourceKind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sourcekind"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "outcome_unknown",
+              "reconciled",
+              "discarded",
+              "expired",
+              "quarantined"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "formKey",
+          "schemaVersion",
+          "revision",
+          "status",
+          "savedAt",
+          "expiresAt",
+          "payload",
+          "reuseState",
+          "asOf",
+          "operationId"
+        ],
+        "title": "RecoveryRemediationResult",
         "type": "object"
       },
       "RecoveryResponse": {
@@ -56319,9 +56501,15 @@
             "type": "boolean"
           },
           "result": {
-            "additionalProperties": true,
-            "title": "Result",
-            "type": "object"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrepaidCheckMutationResponse"
+              },
+              {
+                "$ref": "#/components/schemas/RecoveryRemediationResult"
+              }
+            ],
+            "title": "Result"
           },
           "targetId": {
             "title": "Targetid",
@@ -94239,6 +94427,57 @@
           }
         },
         "summary": "Integrity Status",
+        "tags": [
+          "workspace"
+        ]
+      }
+    },
+    "/api/workspace/integrity/backup": {
+      "post": {
+        "operationId": "createLocalPreRemediationBackup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocalBackupCaptureInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalBackupCaptureResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Pre Remediation Backup",
         "tags": [
           "workspace"
         ]

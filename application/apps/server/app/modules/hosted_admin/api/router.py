@@ -34,7 +34,11 @@ from app.modules.hosted_admin.infrastructure.reviewed_admission import (
     free_commitment,
     reviewed_result,
 )
-from app.modules.hosted_admin.infrastructure.admin_control import AdminControlService
+from app.modules.hosted_admin.infrastructure.admin_control import (
+    AdminControlService,
+    IntegrityRemediationCompletion,
+    IntegrityRemediationIntent,
+)
 from app.modules.hosted_admin.infrastructure.capacity_store import load_capacity_state
 from app.modules.hosted_admin.infrastructure.automation import (
     Deployment,
@@ -680,6 +684,17 @@ class _AdminLiteHandlers:
             reading = await run_in_threadpool(
                 relay.inspect_integrity, canonical_id, workspace_id, access_epoch
             )
+            await run_in_threadpool(
+                self.control.record_integrity_observation,
+                operator_id=canonical_id,
+                workspace_id=workspace_id,
+                access_epoch=access_epoch,
+                degraded_modules=[
+                    str(m.get("module"))
+                    for m in reading.degraded_modules
+                    if isinstance(m, dict) and m.get("module")
+                ],
+            )
             return JSONResponse(reading.model_dump(mode="json"))
         except (AdminControlError, SemanticConflict, ValidationError) as error:
             return _error_response(error)
@@ -705,6 +720,18 @@ class _AdminLiteHandlers:
             reading = await run_in_threadpool(
                 relay.recheck_integrity, canonical_id, workspace_id, access_epoch
             )
+            degraded_names = [
+                str(m.get("module"))
+                for m in reading.degraded_modules
+                if isinstance(m, dict) and m.get("module")
+            ]
+            await run_in_threadpool(
+                self.control.record_integrity_observation,
+                operator_id=canonical_id,
+                workspace_id=workspace_id,
+                access_epoch=access_epoch,
+                degraded_modules=degraded_names,
+            )
             await run_in_threadpool(
                 self.control.record_integrity_audit,
                 actor,
@@ -712,7 +739,7 @@ class _AdminLiteHandlers:
                 operator_id=canonical_id,
                 safe_facts={
                     "status": reading.status,
-                    "degradedModules": [m.get("module") for m in reading.degraded_modules],
+                    "degradedModules": degraded_names,
                     "backupReady": reading.backup_ready,
                 },
             )
@@ -763,46 +790,99 @@ class _AdminLiteHandlers:
                     "approvalReason, consentReference, and idempotencyKey are required.",
                     status=400,
                 )
+            canonical_target = _canonical_uuid(target_id)
+            canonical_idem = _canonical_uuid(idempotency_key)
             workspace_id, _comp_id, _rev, access_epoch = await run_in_threadpool(
                 _workspace_context, self.control, canonical_id
             )
-            admin_op_id = str(uuid4())
-            reply = await run_in_threadpool(
-                relay.execute_integrity_remediation,
-                canonical_id,
-                workspace_id,
-                access_epoch,
-                action_id=action_id.strip(),
-                target_id=_canonical_uuid(target_id),
-                expected_target_revision=expected_rev,
-                expected_finding_digest=finding_digest,
-                approval_reason=approval_reason.strip(),
-                consent_reference=consent_ref.strip(),
-                principal_id=actor.principal_id,
-                admin_operation_id=admin_op_id,
-                idempotency_key=_canonical_uuid(idempotency_key),
-            )
-            await run_in_threadpool(
-                self.control.record_integrity_audit,
+            request_payload: dict[str, object] = {
+                "actionId": action_id.strip(),
+                "targetId": canonical_target,
+                "expectedTargetRevision": expected_rev,
+                "expectedFindingDigest": finding_digest,
+                "approvalReason": approval_reason.strip(),
+                "consentReference": consent_ref.strip(),
+            }
+            admin_op_id, op_rev, op_state, cached_reply = await run_in_threadpool(
+                self.control.begin_integrity_remediation,
                 actor,
-                action="integrity_remediation_applied"
-                if reply.applied
-                else "integrity_remediation_rejected",
-                operator_id=canonical_id,
-                safe_facts={
-                    "adminOperationId": admin_op_id,
-                    "actionId": reply.action_id,
-                    "targetId": reply.target_id,
-                    "applied": reply.applied,
-                    "code": reply.code,
-                    "replayed": reply.replayed,
-                    "recheckCleared": reply.recheck_cleared,
-                    "preRemediationBackupRef": reply.pre_remediation_backup_ref,
-                    "consentReference": consent_ref.strip(),
-                },
+                IntegrityRemediationIntent(
+                    operator_id=canonical_id,
+                    workspace_id=workspace_id,
+                    access_epoch=access_epoch,
+                    idempotency_key=canonical_idem,
+                    request_payload=request_payload,
+                ),
+            )
+            if op_state in {"succeeded", "failed"} and isinstance(cached_reply, dict):
+                status_code = 200 if op_state == "succeeded" else 409
+                return JSONResponse(
+                    {**cached_reply, "replayed": True, "adminOperationId": admin_op_id},
+                    status_code=status_code,
+                )
+            try:
+                reply = await run_in_threadpool(
+                    relay.execute_integrity_remediation,
+                    canonical_id,
+                    workspace_id,
+                    access_epoch,
+                    action_id=action_id.strip(),
+                    target_id=canonical_target,
+                    expected_target_revision=expected_rev,
+                    expected_finding_digest=finding_digest,
+                    approval_reason=approval_reason.strip(),
+                    consent_reference=consent_ref.strip(),
+                    principal_id=actor.principal_id,
+                    admin_operation_id=admin_op_id,
+                    idempotency_key=canonical_idem,
+                )
+            except AdminControlError, TimeoutError, OSError:
+                await run_in_threadpool(
+                    self.control.complete_integrity_remediation,
+                    actor,
+                    IntegrityRemediationCompletion(
+                        operation_id=admin_op_id,
+                        expected_revision=op_rev,
+                        operator_id=canonical_id,
+                        workspace_id=workspace_id,
+                        access_epoch=access_epoch,
+                        outcome_state="unknown",
+                        error_code="integrity_relay_unknown",
+                        consent_reference=consent_ref.strip(),
+                    ),
+                )
+                return JSONResponse(
+                    {
+                        "code": "integrity_remediation_outcome_unknown",
+                        "message": (
+                            "Remediation dispatch did not return a definitive reply. "
+                            "Retry with the same idempotencyKey to reconcile."
+                        ),
+                        "adminOperationId": admin_op_id,
+                        "state": "unknown",
+                    },
+                    status_code=503,
+                )
+            reply_dict = reply.model_dump(mode="json")
+            await run_in_threadpool(
+                self.control.complete_integrity_remediation,
+                actor,
+                IntegrityRemediationCompletion(
+                    operation_id=admin_op_id,
+                    expected_revision=op_rev,
+                    operator_id=canonical_id,
+                    workspace_id=workspace_id,
+                    access_epoch=access_epoch,
+                    outcome_state="succeeded" if reply.applied else "failed",
+                    reply_dict=reply_dict,
+                    error_code=None if reply.applied else (reply.code or "remediation_rejected"),
+                    consent_reference=consent_ref.strip(),
+                ),
             )
             status_code = 200 if reply.applied else 409
-            return JSONResponse(reply.model_dump(mode="json"), status_code=status_code)
+            return JSONResponse(
+                {**reply_dict, "adminOperationId": admin_op_id}, status_code=status_code
+            )
         except (AdminControlError, SemanticConflict, ValidationError) as error:
             return _error_response(error)
 

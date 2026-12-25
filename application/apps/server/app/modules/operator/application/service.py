@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from app.modules.operator.application.ports import OperatorUnitOfWork, RecoveryEditAuthority
 from app.modules.operator.application.cursors import ReadCursor, decode_cursor, read_revision
 from app.modules.operator.application.recovery_schemas import validate_payload
+from app.platform.actor_context import current_support_actor
 from app.modules.operator.domain.models import (
     MAX_ACTIVE_RECOVERY,
     OperatorConflict,
@@ -318,8 +319,16 @@ class OperatorService:
 
         def read(tx):
             value = require_recovery(tx, record_id)
+            if value["status"] == "quarantined":
+                raise OperatorConflict(
+                    "This unfinished form was quarantined during workspace remediation "
+                    "and cannot be resumed."
+                )
             compatible = value["schema_version"] == 1
-            state = tx.validate_recovery(value) if compatible else "schema_incompatible"
+            if value["status"] == "active":
+                state = tx.validate_recovery(value) if compatible else "schema_incompatible"
+            else:
+                state = "not_reusable"
             return recovery_view(value, instant, state)
 
         return self.unit_of_work.read(read)
@@ -556,6 +565,16 @@ class OperatorService:
                 on_recorded=on_remediated,
             )
 
+        if current_support_actor() is not None:
+            result = self.unit_of_work.write(write)
+            authority = self.recovery_authority
+            if (
+                result.get("status") == "quarantined"
+                and authority is not None
+                and hasattr(authority, "release_for_remediation")
+            ):
+                authority.release_for_remediation(record_id)
+            return result
         return self._write_recovery(record_id, write)
 
     def _recovery_transition(self, record_id, action, expected_revision, idempotency_key):

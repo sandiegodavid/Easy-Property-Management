@@ -66,6 +66,7 @@ export interface OperatorSummary {
     point_age_ms?: number | null;
     proof_ref?: string | null;
   }>;
+  degraded_modules?: string[] | null;
   release_id: string;
   binding_id?: string | null;
   resource_generation?: number | null;

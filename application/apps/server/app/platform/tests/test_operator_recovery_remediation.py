@@ -14,6 +14,8 @@ import pytest
 
 from app import workspace_audit
 from app.bootstrap.api import create_app
+from app.modules.hosted_access.domain.models import HostedAccessError
+from app.modules.operator.application import recovery_schemas as rec_schemas
 from app.modules.workspace.application.service import LocalConfig, WorkspaceService
 from app.platform.actor_context import SupportActor
 from app.platform.module_integrity import diagnose_command_recovery
@@ -30,6 +32,7 @@ from app.platform.sqlite_engine import create_sqlite_engine
 
 EXPECTED_ATTEMPT_REVISION = 2
 EXPECTED_QUARANTINED_REVISION = 3
+SHA256_HEX_LEN = 64
 
 _PROPERTY_PAYLOAD = {
     "expectedPropertyRevision": 0,
@@ -531,3 +534,270 @@ def test_slice6_workspace_audit_detects_inconsistent_quarantined_data_and_cli_wo
     tampered_snap = _snapshot_db(ws.paths.database, tmp_path, "cli-tampered.sqlite")
     failed_checks = {c.name: c.status for c in workspace_audit.audit(tampered_snap)}
     assert failed_checks["operator_recovery"] == "failed"
+
+
+def test_slice6_hosted_draft_lease_bypass_and_changes_polling_and_quarantined_get(
+    tmp_path: Path,
+) -> None:
+    config, ws = _create_workspace(tmp_path)
+    app = create_app(config)
+    released: list[str] = []
+
+    class _StrictDraftLeases:
+        def mutation(self, _record_id: str):
+            raise HostedAccessError(
+                "hosted_draft_lease_conflict", "Interactive lease required", 409
+            )
+
+        def release_for_remediation(self, record_id: str) -> None:
+            released.append(record_id)
+
+    with TestClient(
+        app,
+        base_url="http://127.0.0.1:8000",
+        headers={"Origin": "http://127.0.0.1:8000"},
+    ) as client:
+        record_id, attempt_key = _prepare_property_recovery(app, with_attempt=True)
+        assert attempt_key is not None
+        # Non-hex 64-char fingerprint (allowed by SQLite length=64 CHECK) must still be fenced!
+        with closing(sqlite3.connect(ws.paths.database)) as db:
+            db.execute(
+                "UPDATE operator_recovery_records SET request_fingerprint = ? WHERE id = ?",
+                ("Z" * 64, record_id),
+            )
+            db.commit()
+
+        runtime = app.state.workspace_runtime
+        runtime.recheck_degraded_modules()
+        assert "operator_recovery" in runtime.degraded_modules
+
+        # Finding 2.5: /api/operator/changes stays 200 OK even while operator_recovery is blocked.
+        assert client.get("/api/operator/changes").status_code == HTTPStatus.OK
+        assert client.get("/api/operator/recovery").status_code == HTTPStatus.SERVICE_UNAVAILABLE
+
+        # Finding 1.1: Hosted ManagedDraftLeases attached does NOT block support_actor remediation.
+        app.state.operator_service.recovery_authority = _StrictDraftLeases()
+        finding = _single_finding(ws.paths.database)
+        outcome = execute_remediation(
+            RemediationCommand(
+                action_id=OPERATOR_RECOVERY_ACTION,
+                target_id=record_id,
+                expected_target_revision=finding.target_revision,
+                expected_finding_digest=finding.digest(),
+                approval_reason="Hosted support quarantine with ManagedDraftLeases",
+                idempotency_key=str(uuid4()),
+                pre_remediation_backup_ref="point-hosted-1",
+                consent_reference="ticket-701",
+                support_actor=SupportActor("admin-hosted-1", str(uuid4())),
+            ),
+            runtime=runtime,
+            prepaid_checks=app.state.prepaid_check_service,
+            operator_service=app.state.operator_service,
+        )
+        assert outcome["recheckCleared"] is True
+        assert outcome["result"]["status"] == "quarantined"
+        assert released == [record_id]
+
+        # Non-hex fingerprint still produced a valid 64-hex fence blocking delayed replay.
+        with closing(sqlite3.connect(ws.paths.database)) as db:
+            fence = db.execute(
+                "SELECT request_fingerprint FROM command_attempt_fences WHERE attempt_key = ?",
+                (attempt_key,),
+            ).fetchone()
+            assert fence is not None and len(fence[0]) == SHA256_HEX_LEN
+
+        delayed = client.post(
+            "/api/properties",
+            json={**_PROPERTY_PAYLOAD, "idempotencyKey": attempt_key},
+        )
+        assert delayed.status_code == HTTPStatus.CONFLICT
+
+        # Finding 2.4: GET /api/operator/recovery/{id} returns clean 409 on quarantined record.
+        get_res = client.get(f"/api/operator/recovery/{record_id}")
+        assert get_res.status_code == HTTPStatus.CONFLICT
+
+        validate_latest_schema(ws.paths.database)
+
+
+def test_slice6_tightened_payload_validation_and_local_http_backup_and_branch_a_drift(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config, ws = _create_workspace(tmp_path)
+    app = create_app(config)
+    with TestClient(
+        app,
+        base_url="http://127.0.0.1:8000",
+        headers={"Origin": "http://127.0.0.1:8000"},
+    ) as client:
+        backup_dir = tmp_path / "backups"
+        backup_dir.mkdir()
+        app.state.backup_service.configure_destination(backup_dir)
+
+        # Case 1 (Finding 2.3): outcome_unknown with committed receipt and shifted timestamps
+        # must NOT take Branch A (would violate history); it must safely fall back to Branch B!
+        drift_id, drift_attempt = _prepare_property_recovery(app, with_attempt=True)
+        assert drift_attempt is not None
+        created = client.post(
+            "/api/properties",
+            json={**_PROPERTY_PAYLOAD, "idempotencyKey": drift_attempt},
+        )
+        assert created.status_code == HTTPStatus.CREATED, created.text
+        with closing(sqlite3.connect(ws.paths.database)) as db:
+            db.execute(
+                "UPDATE operator_recovery_records "
+                "SET saved_at = '2026-01-01T00:00:00+00:00', "
+                "expires_at = '2026-01-31T00:00:00+00:00' WHERE id = ?",
+                (drift_id,),
+            )
+            db.commit()
+
+        # Case 2 (Finding 2.1): tightened validate_payload invalidating row and recovery_save.
+        tight_id, _ = _prepare_property_recovery(app, with_attempt=False)
+
+        real_validate = rec_schemas.validate_payload
+
+        def tightened_validate(form_key, schema_version, payload):
+            if (
+                form_key == "portfolio.property.create"
+                and payload.get("displayName") == "Oak Duplex"
+            ):
+                raise ValueError("Tightened validation rejects historical displayName.")
+            return real_validate(form_key, schema_version, payload)
+
+        monkeypatch.setattr(
+            "app.modules.operator.infrastructure.schema_validation.validate_payload",
+            tightened_validate,
+        )
+        monkeypatch.setattr(
+            "app.modules.operator.infrastructure.unit_of_work.validate_payload",
+            tightened_validate,
+        )
+
+        runtime = app.state.workspace_runtime
+        runtime.recheck_degraded_modules()
+        assert "operator_recovery" in runtime.degraded_modules
+
+        # Finding 4.1: Local HTTP pre-fix backup endpoint captures a verified degraded archive.
+        backup_res = client.post(
+            "/api/workspace/integrity/backup",
+            json={"passphrase": "correct horse battery staple"},
+        )
+        assert backup_res.status_code == HTTPStatus.OK, backup_res.text
+        backup_path = backup_res.json()["archivePath"]
+
+        report = client.get("/api/workspace/integrity").json()
+        ops_mod = next(m for m in report["degradedModules"] if m["module"] == "operator_recovery")
+        suggestions = {a["targetId"]: a for a in ops_mod["suggestedActions"]}
+        assert {drift_id, tight_id} <= set(suggestions)
+
+        for target_id in (drift_id, tight_id):
+            action = suggestions[target_id]
+            rem = client.post(
+                "/api/workspace/integrity/remediate",
+                json={
+                    "actionId": action["actionId"],
+                    "targetId": action["targetId"],
+                    "expectedTargetRevision": action["expectedTargetRevision"],
+                    "expectedFindingDigest": action["findingDigest"],
+                    "approvalReason": "Quarantine historical invalid payload / drifted timestamps",
+                    "preRemediationBackupRef": backup_path,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert rem.status_code == HTTPStatus.OK, rem.text
+            assert rem.json()["result"]["status"] == "quarantined"
+
+        assert "operator_recovery" not in runtime.degraded_modules
+        validate_latest_schema(ws.paths.database)
+
+    snap = _snapshot_db(ws.paths.database, tmp_path, "tightened-clean.sqlite")
+    checks = {c.name: c.status for c in workspace_audit.audit(snap)}
+    assert checks["operator_recovery"] == "passed"
+
+
+def test_slice6_coverage_review_quarantine_clears_operator_coverage(tmp_path: Path) -> None:
+    config, ws = _create_workspace(tmp_path)
+    app = create_app(config)
+    with TestClient(
+        app,
+        base_url="http://127.0.0.1:8000",
+        headers={"Origin": "http://127.0.0.1:8000"},
+    ) as client:
+        prop = client.post(
+            "/api/properties",
+            json={**_PROPERTY_PAYLOAD, "idempotencyKey": str(uuid4())},
+        )
+        assert prop.status_code == HTTPStatus.CREATED, prop.text
+        prop_id = prop.json()["id"]
+
+        cov_facts = client.get(f"/api/operator/coverage/property/{prop_id}/maintenance")
+        assert cov_facts.status_code == HTTPStatus.OK, cov_facts.text
+        evidence_rev = cov_facts.json()["evidenceRevision"]
+
+        cov_record_id = str(uuid4())
+        app.state.operator_service.save_recovery(
+            cov_record_id,
+            form_key="coverage.review",
+            schema_version=1,
+            payload={
+                "subjectKind": "property",
+                "subjectId": prop_id,
+                "area": "maintenance",
+                "expectedEvidenceRevision": evidence_rev,
+                "basis": "acknowledged",
+                "reason": "Checked maintenance records",
+            },
+            expected_revision=0,
+            idempotency_key=str(uuid4()),
+        )
+        cov_attempt_key = str(uuid4())
+        app.state.operator_service.prepare_attempt(
+            cov_record_id,
+            attempt_key=cov_attempt_key,
+            expected_revision=1,
+            idempotency_key=str(uuid4()),
+        )
+
+        # Corrupt coverage.review fingerprint -> degrades both operator_recovery and coverage!
+        with closing(sqlite3.connect(ws.paths.database)) as db:
+            db.execute(
+                "UPDATE operator_recovery_records SET request_fingerprint = ? WHERE id = ?",
+                ("e" * 64, cov_record_id),
+            )
+            db.commit()
+
+        runtime = app.state.workspace_runtime
+        runtime.recheck_degraded_modules()
+        assert "operator_recovery" in runtime.degraded_modules
+        assert "operator_coverage" in runtime.degraded_modules
+
+        cov_report = runtime.degraded_modules["operator_coverage"]
+        assert len(cov_report.suggested_actions) == 1
+        suggestion = cov_report.suggested_actions[0]
+        assert suggestion.action_id == OPERATOR_RECOVERY_ACTION
+
+        outcome = execute_remediation(
+            RemediationCommand(
+                action_id=suggestion.action_id,
+                target_id=suggestion.target_id,
+                expected_target_revision=suggestion.expected_target_revision,
+                expected_finding_digest=suggestion.finding_digest,
+                approval_reason="Quarantine corrupt coverage review recovery",
+                idempotency_key=str(uuid4()),
+                pre_remediation_backup_ref="point-cov-1",
+                consent_reference="ticket-702",
+                support_actor=SupportActor("admin-hosted-1", str(uuid4())),
+            ),
+            runtime=runtime,
+            prepaid_checks=app.state.prepaid_check_service,
+            operator_service=app.state.operator_service,
+        )
+        assert outcome["recheckCleared"] is True
+        assert "operator_recovery" not in runtime.degraded_modules
+        assert "operator_coverage" not in runtime.degraded_modules
+        validate_latest_schema(ws.paths.database)
+
+    snap = _snapshot_db(ws.paths.database, tmp_path, "cov-clean.sqlite")
+    checks = {c.name: c.status for c in workspace_audit.audit(snap)}
+    assert checks["operator_recovery"] == "passed"
+    assert checks["operator_coverage"] == "passed"

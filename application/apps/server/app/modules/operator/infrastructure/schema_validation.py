@@ -115,7 +115,7 @@ def validate_operator_preferences_data(connection):
         raise MigrationSchemaError("Retained Operator preferences are invalid.") from error
 
 
-def _validate_recovery_row(row):
+def validate_recovery_row_invariants(row):
     identifier(row["id"])
     if row["status"] == "quarantined":
         if not isinstance(json.loads(row["payload_json"]), dict):
@@ -141,7 +141,7 @@ def validate_operator_recovery_data(connection):
         }
         active = 0
         for row in recovery.values():
-            _validate_recovery_row(row)
+            validate_recovery_row_invariants(row)
             active += row["status"] in {"active", "outcome_unknown"}
         if active > MAX_ACTIVE_RECOVERY:
             raise ValueError("Recovery capacity exceeded.")
@@ -165,6 +165,33 @@ def portable_json(value):
     return parsed
 
 
+def validate_command_recovery_row(connection, row, bindings: Mapping[str, RecoveryBinding]):
+    if row["status"] == "quarantined":
+        return
+    binding = bindings.get(row["form_key"])
+    if binding is None:
+        return
+    payload = portable_json(row["payload_json"])
+    _validate_command_identity(row, binding)
+    if row["attempt_key"] is not None:
+        if binding.fingerprint_payload is not None:
+            payload = binding.fingerprint_payload(connection, row["source_id"], payload)
+        calculated = binding.fingerprint(row["source_id"], payload, row["attempt_key"])
+        if calculated != row["request_fingerprint"]:
+            raise ValueError("Recovery attempt no longer matches its saved command.")
+    if row["receipt_json"] is not None:
+        receipt = portable_json(row["receipt_json"])
+        outcome = binding.reader.outcome(connection, row["attempt_key"], family=binding.family)
+        if (
+            outcome is None
+            or receipt != receipt_projection(outcome, binding.result_kind, row["attempt_key"])
+            or outcome.action != binding.receipt_action
+            or outcome.request_fingerprint != row["request_fingerprint"]
+            or (binding.source_kind is not None and outcome.source_id != row["source_id"])
+        ):
+            raise ValueError("Reconciled recovery lost its original owning receipt.")
+
+
 def validate_command_recovery(connection, bindings: Mapping[str, RecoveryBinding]):
     """Historical evidence: never apply today's lifecycle/revision to an old attempt."""
     if set(bindings) != set(COMMAND_SCHEMAS):
@@ -176,31 +203,7 @@ def validate_command_recovery(connection, bindings: Mapping[str, RecoveryBinding
             )
         ).mappings()
         for row in rows:
-            if row["status"] == "quarantined":
-                continue
-            binding = bindings[row["form_key"]]
-            payload = portable_json(row["payload_json"])
-            _validate_command_identity(row, binding)
-            if row["attempt_key"] is not None:
-                if binding.fingerprint_payload is not None:
-                    payload = binding.fingerprint_payload(connection, row["source_id"], payload)
-                calculated = binding.fingerprint(row["source_id"], payload, row["attempt_key"])
-                if calculated != row["request_fingerprint"]:
-                    raise ValueError("Recovery attempt no longer matches its saved command.")
-            if row["receipt_json"] is not None:
-                receipt = portable_json(row["receipt_json"])
-                outcome = binding.reader.outcome(
-                    connection, row["attempt_key"], family=binding.family
-                )
-                if (
-                    outcome is None
-                    or receipt
-                    != receipt_projection(outcome, binding.result_kind, row["attempt_key"])
-                    or outcome.action != binding.receipt_action
-                    or outcome.request_fingerprint != row["request_fingerprint"]
-                    or (binding.source_kind is not None and outcome.source_id != row["source_id"])
-                ):
-                    raise ValueError("Reconciled recovery lost its original owning receipt.")
+            validate_command_recovery_row(connection, row, bindings)
     except (ValueError, TypeError, KeyError) as error:
         raise MigrationSchemaError("Retained command recovery evidence is invalid.") from error
 
@@ -241,7 +244,7 @@ def validate_operator_data(connection):
         _validate_preferences(preferences)
         active = 0
         for row in recovery.values():
-            _validate_recovery_row(row)
+            validate_recovery_row_invariants(row)
             active += row["status"] in {"active", "outcome_unknown"}
         if active > MAX_ACTIVE_RECOVERY:
             raise ValueError("Recovery capacity exceeded.")
@@ -390,7 +393,11 @@ def _validate_single_operation(row, state_bundle, audit_bundle, trackers):
         identifier(row[key])
     utc(row["created_at"])
     request, result = portable_json(row["request_json"]), portable_json(row["result_json"])
-    _validate_request_result(row, request, result)
+    current_row = (
+        recovery.get(row["entity_id"]) if row["entity_type"] == "operator_recovery" else None
+    )
+    is_quarantined = current_row is not None and current_row["status"] == "quarantined"
+    _validate_request_result(row, request, result, is_quarantined=is_quarantined)
     _consume_operation_fence(row, request, result, closures)
     _validate_operation_result(row, request, result, recovery, preferences)
     entity = (row["entity_type"], row["entity_id"])
@@ -459,7 +466,7 @@ def _validate_terminal_recovery_result(row, request, result):
         raise ValueError("Invalid quarantined recovery command metadata.")
 
 
-def _validate_request_result(row, request, result):
+def _validate_request_result(row, request, result, *, is_quarantined=False):
     kinds = {
         "preferences": "updated",
         "recovery_save": "saved",
@@ -478,7 +485,7 @@ def _validate_request_result(row, request, result):
     if request["id"] != row["entity_id"] or result["asOf"] != row["created_at"]:
         raise ValueError("Recovery result differs from its operation identity or instant.")
     if request["kind"] == "recovery_save":
-        _validate_recovery_save(row, request, result)
+        _validate_recovery_save(row, request, result, is_quarantined=is_quarantined)
     elif request["kind"] == "recovery_attempt":
         _validate_recovery_attempt_result(request, result)
     elif request["kind"] == "recovery_returned":
@@ -784,8 +791,12 @@ def _validate_recovery_attempt(row):
             raise ValueError("Receipt does not match attempt.")
 
 
-def _validate_recovery_save(row, request, result):
-    payload = validate_payload(request["formKey"], request["schemaVersion"], request["payload"])
+def _validate_recovery_save(row, request, result, *, is_quarantined=False):
+    payload = (
+        request["payload"]
+        if is_quarantined
+        else validate_payload(request["formKey"], request["schemaVersion"], request["payload"])
+    )
     for key in ("formKey", "schemaVersion", "sourceKind", "sourceId", "baseSourceRevision"):
         if request[key] != result[key]:
             raise ValueError("Recovery result differs from its source command.")
