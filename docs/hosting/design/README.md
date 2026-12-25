@@ -17,3 +17,4 @@ This folder holds the **accepted HOSTED-001 specification** governing both live 
 
 - [H07 automated Add Operator](mvp/automated-provisioning.md) — Admin workflow, provisioning, invitation delivery and automatic activation.
 - [STORAGE-001 R2 evidence storage & quota retirement](mvp/r2-evidence-storage.md) — Proposed design for moving hosted operator evidence blobs to Cloudflare R2 behind `epm-blob-proxy` with container-side KMS CSE, reference-only backups, true erasure, and retiring user-facing storage quotas.
+- [SEC-002 Multi-user role-based workspace access](../../active/SEC-002_DESIGN.md) — Proposed design for hosted portfolio team roles (`Primary`, `Administrator`, `Editor`, `Reader`), Primary transfer, private-relay login routing, `max_members` policy caps, and restore-safe membership isolation (post-Pilot 0, after `H07`/`SUB-001`–`SUB-004`/`STORAGE-001`).

@@ -22,6 +22,7 @@ The [agent triage design](agent-triage-design.md) is the accepted direction for 
 - [Full Codebase Unused-Code Review & Cleanup Plan](UNUSED_CODE_CLEANUP_PLAN.md) — **Complete (approved scope)** (2026-12-14): Phase A (Waves 0–6) and Phase B (Slices 1–5 for Tier 1, L1–L4, T1–T4) complete; see [Phase B response](../pending_code_review_comments/UNUSED_CODE_2026-12-14_MASTER_SUMMARY_REVIEW_RESPONSE.txt) and [Retained & Held Findings](../pending_code_review_comments/UNUSED_CODE_2026-12-14_RETAINED_FINDINGS.txt).
 - [PORTAL-001/002 plan](PORTALS_IMPLEMENTATION_PLAN.md): tenant/owner workflows using the delivered Finance late-fee source contract.
 - [PAY-001](PAY-001_DESIGN.md): qualified payment engine reused by the tenant portal; operator subscriptions are owned by HOSTED-001.
+- [SEC-002 Multi-User Role-Based Workspace Access](SEC-002_DESIGN.md): proposed design (2026-12-24) for hosted multi-user portfolio teams (`Primary`, `Administrator`, `Editor`, `Reader`), two-step Primary transfer, immediate revocation, `max_members` policy caps, per-member audit/state, and UI/acceptance — scheduled after `H07`, `SUB-001`–`SUB-004`, and `STORAGE-001` (independent of portals).
 
 ## Active operator & reporting proposals
 
