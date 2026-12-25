@@ -1,6 +1,6 @@
 # `epm-ctl` — Declarative Host Release & Configuration Reconciler Design
 
-- **Status:** PR 1 complete & locally verified (2026-12-25); PR 2–PR 4 planned
+- **Status:** PR 1 complete & review-verified (`13/13` resolved); PR 2 complete & locally verified (2026-12-25); PR 3–PR 4 planned
 - **Scope:** Hosted GCE + Docker + systemd operations (`epm-h07-candidate` / `epmdemo.xyz`, Pilot 0 `epm-h02-host` / `stedana.com`, and future multi-host VMs). Standalone local/demo mode is unaffected.
 - **Owning & Related Documents:**
   - [Hosted Live Architecture](../hosting/ARCHITECTURE.md)
@@ -285,11 +285,12 @@ Each PR is independently valuable, reversible, and tested before moving to the n
 - **Zero-downtime live host cutover for PR 1:** Run a one-shot helper (`python -m app.modules.host_agent.infrastructure.release_manifest seed-from-live`) on `epm-h07-candidate` and `epm-h02-host` that inspects the currently running Admin & Operator containers and writes `/etc/epm/current-release.json` without restarting any container.
 - **PR 1 Checkpoint (2026-12-25):** Implemented `application/deploy/hosts/{candidate,pilot0}.json`, `app.modules.host_agent.infrastructure.release_manifest`, fail-closed `run_identity.py` release resolution, `pilot0_release_cleanup.py` multi-source digest & H07 `/opt/epm` protections, P0/P1 fixes across `epm-pilot0-rollout.sh`, `epm-pilot0-release-cleanup.sh`, `epm-hosted-redeploy.sh`, and `epm-hosted-add-operator.sh`, and retirement of obsolete `epm-pilot0-add-operator.sh`. Verified: `93/93` focused tests passed (`test_release_manifest.py`, `test_pilot0_release_cleanup_wizard.py`, `test_pilot0_rollout_wizard.py`, `test_operator_backup_runner.py`), `ruff check` & `ruff format --check` clean, `check_module_complexity.py` `{}` (0 findings), and `bash -n` clean on all 4 shell wizards. Zero SQLite schema changes (`app.workspace_audit` unaffected).
 
-### PR 2 — Artifact Registry & Pre-Merged Host Bundle Pipeline *(~1.5 days)*
+### PR 2 — Artifact Registry & Pre-Merged Host Bundle Pipeline *(**Done — 2026-12-25**)*
 
-- Add a single build entrypoint (`application/scripts/build_hosted_release.py`) that builds `epm-admin`, `epm-operator`, and pre-merged `epm-host-bundle-<tag>.tar.gz` (combining `app/`, all 6 store schemas, `gcp/`, and `demo/`) and emits `release-<tag>.json`.
-- Add GitHub Actions / Cloud Build workflow pushing immutable digests to GCP Artifact Registry (`us-west1-docker.pkg.dev/.../epm-hosted`); grant VM service accounts `roles/artifactregistry.reader`.
-- Keep `--local-archive` offline mode supported for break-glass/air-gapped qualification.
+- Added [`host_bundle.py`](../../application/apps/server/app/modules/host_agent/infrastructure/host_bundle.py) (`BundleManifest`, `build_host_bundle()`, `verify_host_bundle_archive()`): deterministic reproducible `.tar.gz` packaging of `app/`, all 6 store migration trees + `alembic.ini` + `hosted_ddl.py`, allowlisted `gcp/` scripts, `demo/{dataset.json,seed.py}`, `dependencies.lock`, and `bundle-manifest.json`, with fail-closed checksum, symlink, private-key, and inventory verification.
+- Added [`build_hosted_release.py`](../../application/scripts/build_hosted_release.py) supporting both Artifact Registry push (`--push` for Docker images + Generic repo host bundle upload) and offline break-glass archive (`--local-archive` + `--host-bundle-only`), emitting validated `release-<tag>.json`.
+- Added [`.github/workflows/build-hosted-release.yml`](../../.github/workflows/build-hosted-release.yml) using Workload Identity Federation (zero static JSON keys) on Linux AMD64.
+- **PR 2 Checkpoint (2026-12-25):** Verified `21/21` focused tests (`test_host_bundle.py`, `test_release_manifest.py`, `test_build_hosted_release.py`), `ruff check` & `ruff format --check` clean, `check_module_complexity.py` `{}` (0 findings), and YAML workflow parse clean. Zero SQLite schema changes (`app.workspace_audit` unaffected).
 
 ### PR 3 — Versioned `/opt/epm/releases/<tag>` + Atomic `current` Symlink *(~1 day)*
 

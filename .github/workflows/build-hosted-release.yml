@@ -1,0 +1,135 @@
+name: Build Hosted Release Artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Immutable release tag (e.g. pilot0-20261225-r1 or h07-20261225-r1)"
+        required: true
+        type: string
+      target:
+        description: "Target host inventory (candidate or pilot0)"
+        required: true
+        default: candidate
+        type: choice
+        options:
+          - candidate
+          - pilot0
+      push:
+        description: "Push images and host bundle to GCP Artifact Registry"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-hosted-release:
+    runs-on: ubuntu-latest
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate release tag format
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^[a-z0-9][a-z0-9._-]{0,127}$ ]]; then
+            echo "Invalid release_tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: application/package-lock.json
+
+      - name: Install uv and Python dependencies
+        working-directory: application
+        run: |
+          python -m pip install --upgrade pip uv
+          uv venv .venv --python 3.14
+          uv pip install --python .venv/bin/python -e ".[dev]"
+
+      - name: Install frontend dependencies and build bundles
+        working-directory: application
+        run: |
+          npm ci
+          npm run build
+          npm run build:admin
+          npm run build:central
+
+      - name: Build deterministic dependency lock and wheelhouse
+        working-directory: application
+        run: |
+          mkdir -p /tmp/epm-ci-deps/wheelhouse
+          uv pip compile pyproject.toml --python-version 3.14 --python-platform x86_64-unknown-linux-gnu -o /tmp/epm-ci-deps/dependencies.lock
+          .venv/bin/python -m pip download \
+            --dest /tmp/epm-ci-deps/wheelhouse \
+            --only-binary=:all: \
+            --python-version 3.14 \
+            --platform manylinux_2_28_x86_64 \
+            --platform manylinux2014_x86_64 \
+            --platform linux_x86_64 \
+            -r /tmp/epm-ci-deps/dependencies.lock
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        if: ${{ inputs.push }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_RELEASE_BUILDER_SA }}
+
+      - name: Set up Cloud SDK and Docker auth
+        if: ${{ inputs.push }}
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Artifact Registry Docker authentication
+        if: ${{ inputs.push }}
+        run: gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
+
+      - name: Build release artifacts and manifest
+        working-directory: application
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          TARGET: ${{ inputs.target }}
+          PUSH_MODE: ${{ inputs.push }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          MODE_FLAG="--local-archive"
+          if [[ "$PUSH_MODE" == "true" ]]; then
+            MODE_FLAG="--push"
+          fi
+          mkdir -p /tmp/epm-release-out
+          PYTHONPATH="apps/server:." .venv/bin/python -B scripts/build_hosted_release.py \
+            --release-tag "$RELEASE_TAG" \
+            --target "$TARGET" \
+            --architecture amd64 \
+            --lock /tmp/epm-ci-deps/dependencies.lock \
+            --wheelhouse /tmp/epm-ci-deps/wheelhouse \
+            --output-dir /tmp/epm-release-out \
+            --git-commit "$GIT_SHA" \
+            "$MODE_FLAG"
+
+      - name: Upload release manifest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ inputs.release_tag }}
+          path: |
+            /tmp/epm-release-out/release-${{ inputs.release_tag }}.json
+            /tmp/epm-release-out/epm-host-bundle-${{ inputs.release_tag }}.tar.gz
+          if-no-files-found: error
