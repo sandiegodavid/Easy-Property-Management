@@ -1,70 +1,25 @@
-Code Review & Re-Review — Commit ca768b54 -> e9d6ad54 (Slice 6: operator_recovery Quarantine Remediation & Design Completeness)
+Code Review & Re-Review — Commit ca768b54 -> e9d6ad54 -> 13f04627 (Slice 6: operator_recovery Quarantine Remediation & Design Completeness)
 Branch: ai_reset_random_add
 Reviewed against:
   - docs/active/MODULE_SCOPED_INTEGRITY_AND_SUPPORT_REMEDIATION_DESIGN.md
   - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID, greenfield schema & docs/database parity, workspace audit & shared validator registry, security/auth/trust boundaries, idempotency, rollback, attempt fences, audit attribution, lint/complexity, docs/manual)
 Initial review date: 2026-12-25 (commit ca768b54)
-Re-review date: 2026-12-25 (commit e9d6ad54)
+Re-review Round 1 date: 2026-12-25 (commit e9d6ad54)
+Re-review Round 2 date: 2026-12-25 (commit 13f04627)
 
-Re-review summary:
-  - 12 of 13 findings: resolved (moved to end with review date 2026-12-25)
-  - 1 of 13 findings: still open (P0 — real relay ProviderUnavailable/ProviderDenied handling in hosted_admin)
+Re-review Round 2 summary:
+  - 13 of 13 findings: resolved (all moved to end with review date 2026-12-25)
+  - 0 still open findings
   - 0 regressed findings
-  - Static & focused test checks on e9d6ad54: ruff check PASSED, check_module_complexity.py PASSED (0 findings),
-    focused pytest (test_operator_recovery_remediation.py, test_hosted_integrity_relay.py,
-    test_remediation_engine.py, test_workspace_audit.py, test_hosted_schema.py,
-    test_coverage_recovery.py): 168 passed.
+  - Static & focused test checks on 13f04627: ruff check PASSED, ruff format --check PASSED,
+    check_module_complexity.py PASSED (0 findings), focused pytest
+    (test_hosted_integrity_relay.py, test_admin_control.py): 19 passed.
 
 ================================================================================
 OPEN / REGRESSED FINDINGS
 ================================================================================
 
---------------------------------------------------------------------------------
-Hosted Admin API & Control-Plane Idempotency (hosted_admin)
---------------------------------------------------------------------------------
-
-[P0] [still open — 2026-12-25] Hosted Admin remediation relay timeout/disconnect does not catch ProviderUnavailable / ProviderDenied (leaves operations stuck in 'pending' and returns HTTP 500)
-Files:
-  - application/apps/server/app/modules/hosted_admin/api/router.py:19, 846-905
-  - application/apps/server/app/modules/hosted_access/infrastructure/handoff_channel.py:191-197, 279-290
-  - application/apps/server/app/modules/hosted_access/application/managed_provider.py:8-18
-  - application/apps/server/app/modules/hosted_admin/infrastructure/admin_control.py:645-685
-  - application/apps/server/app/platform/tests/test_hosted_integrity_relay.py:315-330
-Details:
-  Commit e9d6ad54 correctly added greenfield admin.sqlite `operations` persistence
-  (`begin_integrity_remediation` / `complete_integrity_remediation`) so retries reuse the original
-  `admin_op_id` rather than regenerating a UUID. However, unknown-outcome handling on real hosted
-  relay failures remains broken:
-  1. In production (`shared_identity_entry.py:388`), `integrity_relay` is `SourceBrowserDirectory`.
-     Its `execute_integrity_remediation` -> `_private_call` (`handoff_channel.py:191-197`) catches
-     `HostAgentUnavailable` (socket timeout, disconnect, unreachable Operator container, deadline
-     expiry) and raises `ProviderUnavailable` (`RuntimeError`), and catches `HostAgentDenied` /
-     binding mismatch and raises `ProviderDenied` (`ValueError`).
-  2. `hosted_admin/api/router.py:862` only catches `except AdminControlError, TimeoutError, OSError:`
-     and line 904 only catches `(AdminControlError, SemanticConflict, ValidationError)`. Neither
-     catches `ProviderUnavailable` or `ProviderDenied` (the test `_FakeRelay` only raised raw
-     `TimeoutError`). Consequently, on a real hosted relay timeout/disconnect,
-     `complete_integrity_remediation(..., outcome_state="unknown")` is never called, the
-     `operations` row remains stuck in `state = 'pending'` with no `integrity_remediation_unknown`
-     audit event, and the endpoint returns an unhandled HTTP 500 instead of
-     `503 integrity_remediation_outcome_unknown`. (Likewise, `inspect_operator_integrity` and
-     `recheck_operator_integrity` at lines 684-750 do not catch `ProviderUnavailable` /
-     `ProviderDenied`.)
-  3. In `AdminControlService.complete_integrity_remediation` (`admin_control.py:648-685`), if the
-     guarded `UPDATE main.operations ... WHERE revision = :expected_rev AND state IN ('pending',
-     'running', 'unknown')` matches 0 rows (e.g., concurrent retry race), `record_audit(...)` still
-     unconditionally inserts a duplicate completion event into `admin_audit`.
-Action:
-  - Catch `ProviderUnavailable` (alongside `AdminControlError`, `TimeoutError`, `OSError`) in
-    `remediate_operator_integrity` to transition the operation to `state = 'unknown'` and return
-    `503 integrity_remediation_outcome_unknown`; map `ProviderDenied` to a clean failed/403 or 409
-    response (and handle `ProviderUnavailable` / `ProviderDenied` cleanly in
-    `inspect_operator_integrity` and `recheck_operator_integrity`).
-  - In `complete_integrity_remediation`, check `updated.rowcount == 0` before calling `record_audit`
-    and `record_integrity_observation` so raced/stale completions do not write duplicate audit rows.
-  - Extend `test_hosted_integrity_relay.py` so the simulated relay raises `ProviderUnavailable` (the
-    real exception raised by `SourceBrowserDirectory._private_call`) and verifies the `unknown`
-    operation transition, `503` response, and subsequent retry reconciliation.
+None. Zero actionable findings remain.
 
 ================================================================================
 RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
@@ -138,3 +93,16 @@ RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
       with SQLAlchemy table metadata; `local_integrity_router.py` split local HTTP routes/DTOs with
       typed `PrepaidCheckMutationResponse | RecoveryRemediationResult`; `remediation_registry.py`
       refactored to Open/Closed `REMEDIATION_SPECS` dispatch.
+
+13. [P0] [resolved — 2026-12-25] Hosted Admin remediation relay timeout/disconnect did not catch ProviderUnavailable / ProviderDenied + stale completion audit guard
+    - Resolved in e9d6ad54 + 13f04627: `hosted_admin/api/router.py:19-22, 671-698, 794-958` scopes
+      `ProviderUnavailable` (`503`) and `ProviderDenied` (`409`) around `inspect_integrity`,
+      `recheck_integrity`, and `execute_integrity_remediation` (leaving `_authenticate` errors
+      untouched), transitions relay timeouts/`ProviderUnavailable` to `operations.state = 'unknown'`
+      and `ProviderDenied` to terminal `'failed'` with replayable reply, and always short-circuits
+      terminal `succeeded`/`failed` retries without re-dispatch.
+      `admin_control.py:626-683` (`complete_integrity_remediation`) checks `updated.rowcount == 0`
+      and returns `False` before calling `record_audit` or `record_integrity_observation`.
+      Verified by `test_admin_api_integrity_endpoints_persist_operations_retry_and_list_projection`
+      and `test_admin_api_integrity_relay_faults_and_stale_completion_guard` in
+      `test_hosted_integrity_relay.py`.
