@@ -6,7 +6,7 @@ The [agent triage design](agent-triage-design.md) is the accepted direction for 
 
 ## Immediate hosted and portal delivery
 
-[Subscription design](../hosting/design/mvp/workspace-subscriptions.md) · Implemented & locally verified foundation (hosted qualification pending) — [SUB-001 policy](SUB-001_DESIGN.md), [SUB-002 usage](SUB-002_DESIGN.md), [SUB-003 enforcement](SUB-003_DESIGN.md).
+[Subscription design](../hosting/design/mvp/workspace-subscriptions.md) · `SUB-001`–`SUB-003` foundation implemented & locally verified ([hosted qualification pending](h07-8-qualification.md)); `SUB-004`–`SUB-011` planned.
 
 - [H07 remaining production rollout gates](h07-8-qualification.md) — `H07` is deployed on both `epm-h07-candidate` (`epmdemo.xyz`) and Pilot 0 (`epm-h02-host`, `stedana.com`, zero-op redeployed & `demo-a` provisioned/claimed 2026-12-24); live `SMOKE-01`–`SMOKE-05` canary verification, live transactional email qualification, 4-week repeat-use decision, and off-host restore/rollback drill remain open (see [H07 Qualification & Candidate Status](../hosting/design/mvp/h07-8-checkpoint.md)).
 - [STORAGE-001 R2 evidence storage](../hosting/design/mvp/r2-evidence-storage.md) ([checkpoint](../hosting/design/mvp/storage-001-checkpoint.md)) — `STORAGE-001.1`–`STORAGE-001.5` implemented and locally verified; live Cloudflare Create-Only Evidence Worker + GCP disposable-bucket & `r2-sqlite-v1` rollout pending.

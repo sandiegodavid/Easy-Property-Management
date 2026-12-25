@@ -1,6 +1,6 @@
 # Workspace subscriptions and unit pricing
 
-**Accepted design · implementation in progress.** [SUB-001](../../../active/SUB-001_DESIGN.md), [SUB-002](../../../active/SUB-002_DESIGN.md), and [SUB-003](../../../active/SUB-003_DESIGN.md) are implemented and locally verified (policy authority, unit counting/observations/UI, transactional capacity enforcement, and restore overage measurement). Hosted rollout and commercial enablement (`SUB-004`–`SUB-011`) remain gated. This is the product and technical authority for SUB-001–011 under HOSTED-001. Prices are experiments. Nothing here authorizes charging, changing a live assignment or retiring data. See the [backlog](../../../FEATURE_BACKLOG.md#workspace-subscriptions), [delivery gates](delivery-plan.md#implementation-slices), [physical sizing](subscriptions-storage-and-runtime.md), [recovery](recovery.md) and [commercial plan](../../../../biz/gtm/stedana-marketing-pricing-plan.md).
+**Accepted design · implementation in progress.** `SUB-001`, `SUB-002`, and `SUB-003` are implemented and locally verified (policy authority, unit counting/observations/UI, transactional capacity enforcement, and restore overage measurement; hosted qualification tracked in [h07-8-qualification.md](../../../active/h07-8-qualification.md)). Hosted rollout and commercial enablement (`SUB-004`–`SUB-011`) remain gated. This is the product and technical authority for SUB-001–011 under HOSTED-001. Prices are experiments. Nothing here authorizes charging, changing a live assignment or retiring data. See the [backlog](../../../FEATURE_BACKLOG.md#workspace-subscriptions), [delivery gates](delivery-plan.md#implementation-slices), [physical sizing](subscriptions-storage-and-runtime.md), [recovery](recovery.md) and [commercial plan](../../../../biz/gtm/stedana-marketing-pricing-plan.md).
 
 ## What the customer buys
 
@@ -23,7 +23,7 @@ Local uses the shared business core with an explicit unlimited policy. It does n
 
 ## Count the resulting portfolio
 
-[Slice 1](../../../active/SUB-002_DESIGN.md#slice-1-checkpoint) delivers Operator Settings and [Slice 2](../../../active/SUB-002_DESIGN.md#slice-2-checkpoint) delivers the Admin unit projection. [Slice 3](../../../active/SUB-002_DESIGN.md#slice-3-checkpoint) delivers account views and the unfiltered Properties breakdown. Portfolio owns one unfiltered workspace count of active rentable Spaces with an active parent property. Reuse the directory definition without pagination, search or owner filters. Each home or whole-office rental counts once. Four active suites count four. Count every rentable Space once even in a mixed portfolio. This decision adds no new property types or large-commercial accounting.
+`SUB-002` delivered Operator Settings, the Admin unit projection, account views, and the unfiltered Properties breakdown. Portfolio owns one unfiltered workspace count of active rentable Spaces with an active parent property. Reuse the directory definition without pagination, search or owner filters. Each home or whole-office rental counts once. Four active suites count four. Count every rentable Space once even in a mixed portfolio. This decision adds no new property types or large-commercial accounting.
 
 | Event | Effect |
 | --- | --- |
@@ -35,7 +35,7 @@ Local uses the shared business core with an explicit unlimited policy. It does n
 | Archive then create in separate commands | Each command stands alone. No capacity guarantee between commits |
 | Restore backup | Always allow overage. Normal safety and integrity checks still apply |
 
-[SUB-003 Slice 1](../../../active/SUB-003_DESIGN.md#slice-1-checkpoint) implements the evaluation and advisory preview. [Slice 2](../../../active/SUB-003_DESIGN.md#slice-2-checkpoint) enforces staged inventory changes and checks finite policy assignments against live usage under the shared guard. [Slice 3](../../../active/SUB-003_DESIGN.md#slice-3-checkpoint) preserves blocked drafts and measures the switched inventory under the restore fence. Live usage determines growth eligibility and the source reports the overage start for Admin review. [Slice 4](../../../active/SUB-003_DESIGN.md#slice-4-checkpoint) qualified competing inventory and policy writers, tier boundaries and recovery on isolated fixtures. Pilot retains unlimited units.
+`SUB-003` implemented the typed capacity evaluation and advisory preview, transactional enforcement of staged inventory changes and finite policy assignments against live usage under the shared guard, blocked-draft preservation and restore-fence overage measurement (where live usage determines growth eligibility and the source reports overage start for Admin review), and competing-writer / tier-boundary / recovery qualification on isolated fixtures. Pilot retains unlimited units.
 
 For an authorized, finite active subscription, permit a resulting count no greater than the larger of the current count and the limit. At 23/25 adding four suites rejects the whole operation. At 32/25 a correction or net-neutral replacement is allowed, even though adding one is blocked. Preserve existing-unit leasing, money, maintenance, evidence and inspections. Historical corrections follow domain rules. Archive churn can be audited without cooldowns or unique-unit billing.
 
@@ -130,4 +130,4 @@ Use the [ordered SUB backlog](../../../FEATURE_BACKLOG.md#workspace-subscription
 | Performance | Indexed unfiltered count, bounded directory queries without N+1, representative backup and restore contention, cold restart and failed canary |
 | UI | [Interaction scenarios](../../../ui/interaction-test-plan.md#subscription-qualification) on qualified fixtures, both themes, narrow screens, keyboard navigation and retained form state |
 
-Detailed first milestone designs cover [policy delivery](../../../active/SUB-001_DESIGN.md), [usage](../../../active/SUB-002_DESIGN.md) and [enforcement](../../../active/SUB-003_DESIGN.md). Later functional designs follow when scheduled.
+Milestone A (`SUB-001` policy delivery, `SUB-002` usage, and `SUB-003` enforcement) is implemented and locally verified (Git history `03a8bce1`); hosted qualification is tracked in [h07-8-qualification.md](../../../active/h07-8-qualification.md). Later functional designs (`SUB-004`–`SUB-011`) follow when scheduled.

@@ -118,7 +118,7 @@ Cross-store effects get independent source receipts, not fictitious central atom
 
 ### `operator_source_observations` — H04
 
-Admin caches effective access, operational storage and [unit measurements](../active/SUB-002_DESIGN.md#slice-2-checkpoint).
+Admin caches effective access, operational storage and [unit measurements](../hosting/design/mvp/workspace-subscriptions.md#count-the-resulting-portfolio).
 Explicit refreshes and bounded background inspections use the same projection writer.
 Provisioning and claim receipts initialize or update access independently. Directory,
 aggregate and detail reads use the Admin snapshot alone.
