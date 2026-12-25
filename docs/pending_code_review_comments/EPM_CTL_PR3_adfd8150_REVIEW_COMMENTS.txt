@@ -1,284 +1,109 @@
-Code Review — Commit adfd8150 (epm-ctl PR 3: versioned host release staging, atomic symlink activation, systemd units, and cleanup protections)
+Code Review & Re-Review — Commit adfd8150 -> f89091e3 (epm-ctl PR 3: versioned host release staging, atomic symlink activation, systemd units, and cleanup protections)
 Branch: ai_reset_random_add
 Reviewed against:
   - docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md (§3.4, §4 PR 3, §5 Validation Test Matrix)
-  - AGENTS.md (Clean Code & SOLID, fail-closed security/isolation/symlink invariants, zero lint suppressions, pure-stdlib requirement for pilot0_release_cleanup.py)
-Review date: 2026-12-25
+  - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID, fail-closed security/isolation/symlink invariants, zero lint suppressions, pure-stdlib requirement for pilot0_release_cleanup.py)
+Initial review date: 2026-12-25 (commit adfd8150)
+Re-review Round 1 date: 2026-12-25 (commit f89091e3)
 
-Verification checks run on adfd8150:
-  - Focused pytest (test_release_staging.py, test_pilot0_release_cleanup_wizard.py): 25 passed
-  - ruff check & ruff format --check on all 6 changed Python files: PASSED
-  - scripts/check_module_complexity.py: PASSED ({} / 0 findings)
-  - python3 -I pure-stdlib import of pilot0_release_cleanup.py: PASSED
-  - Live repros run against adfd8150:
-    * PYTHONPATH=<releases>/current -> app.platform.config.application_root() returned .../opt/epm (has_database=False)
-    * stage_host_bundle() under umask 0o077 -> releases_root mode 0o700, parent mode 0o700
-
-Summary: 12 actionable findings (2 P0, 6 P1, 4 P2)
-
-================================================================================
-MODULE / BOUNDARY 1: Versioned Release Runtime & Systemd Units
-(config.py, host_services.py, epm-h03-identity.service, epm-h03-identity.service.d)
-================================================================================
-
-1. [P0] application_root() resolves to /opt/epm instead of /opt/epm/releases/<tag> when imported via PYTHONPATH=/opt/epm/releases/current
-   Files:
-     - application/apps/server/app/platform/config.py:15-17
-     - application/apps/server/app/modules/host_agent/infrastructure/host_services.py:638-639, 675-676
-     - application/deploy/hosted-mvp/gcp/epm-h03-identity.service:12-13
-     - Affected runtime callers: application/deploy/hosted-mvp/gcp/candidate_onboarding.py:303,
-       application/apps/server/app/platform/schema_resources.py:84-87,
-       application/apps/server/app/modules/host_agent/infrastructure/{backup_proxy.py:807,blob_proxy.py:966,r2_cred_issuer.py:777},
-       application/deploy/hosted-mvp/gcp/install_services.py:259
-   Details:
-     `application_root()` returns `Path(__file__).resolve().parents[4]`. That matches the
-     repository layout (`application/apps/server/app/platform/config.py` -> `application/`)
-     and legacy venv site-packages (`venv/lib/python3.14/site-packages/app/platform/config.py`
-     -> `venv/lib/`), but in a PR 3 staged release (`/opt/epm/releases/<tag>/app/platform/config.py`),
-     `parents[2]` is `/opt/epm/releases/<tag>` whereas `parents[4]` is `/opt/epm` (which has
-     no `database/` or `alembic.ini`). Verified live under `PYTHONPATH=<releases>/current`:
-     `application_root()` returned `.../opt/epm` with `has_database=False`.
-     Furthermore, setting `application_dir` directly to `/opt/epm/releases/current` fails
-     `schema_resources.py:84-87` because `application_directory.resolve() != application_directory`
-     for a symlink. As a result, any host daemon or bootstrap step running from
-     `/opt/epm/releases/current` that calls `application_root()` either silently skips
-     `_verify_schema_tree_alignment()` or fails closed with `SchemaResourcesUnavailable`.
-   Action:
-     Update `application_root()` to return `resolved.parents[2]` when
-     `(resolved.parents[2] / "database").is_dir()` and `(resolved.parents[2] / "alembic.ini").is_file()`
-     (which is already canonical/resolved because `Path(__file__).resolve()` resolves `current`),
-     falling back to `resolved.parents[4]` for repo and site-packages layouts.
-
-2. [P0] Systemd unit drift vs live hosts: identity_service_unit() and epm-h03-identity.service hardcode stale /etc/epm/h0312 auth_dir, and checked-in drop-in 95-source-inspector.conf overrides ExecStart back to /opt/epm/h0312/run_identity.py
-   Files:
-     - application/apps/server/app/modules/host_agent/infrastructure/host_services.py:617-647
-     - application/deploy/hosted-mvp/gcp/epm-h03-identity.service:12-13
-     - application/deploy/hosted-mvp/gcp/epm-h03-identity.service.d/95-source-inspector.conf:1-3
-     - Live host specs: application/deploy/hosts/candidate.json:20, application/deploy/hosts/pilot0.json:20
-   Details:
-     Both `candidate.json` and `pilot0.json` (and both live hosts per
-     `docs/hosting/operations/hosted-redeploy.md:26,32`) use `/etc/epm/auth` for
-     `{setup,provider,qualification}.json` and `sender-public`. Both `identity_service_unit()`
-     (default `auth_dir="/etc/epm/h0312"`) and the checked-in `epm-h03-identity.service` pass
-     `/etc/epm/h0312` to `run_identity.py`, which fails outright on `epm-h07-candidate` (no
-     `/etc/epm/h0312`) and reverts Pilot 0 to stale pre-H07 auth state lacking
-     `qualification.json` and `sender-public`.
-     Additionally, `application/deploy/hosted-mvp/gcp/epm-h03-identity.service.d/95-source-inspector.conf`
-     still declares `ExecStart=` followed by
-     `/opt/epm/host-agent-source-inspector-20261125/bin/python -B /opt/epm/h0312/run_identity.py /etc/epm/h0312`,
-     which completely overrides the updated base unit on any host carrying that drop-in.
-   Action:
-     Align the default `auth_dir` in `identity_service_unit()` and the checked-in
-     `epm-h03-identity.service` to `/etc/epm/auth` (matching `candidate.json` and `pilot0.json`),
-     and retire/remove the stale `95-source-inspector.conf` drop-in (and ensure PR 4 unit
-     reconciliation removes stale `ExecStart` drop-ins).
+Re-review Round 1 summary:
+  - 12 of 12 findings: resolved (all moved to end with review date 2026-12-25)
+  - 0 still open findings
+  - 0 regressed findings
+  - Static & focused test checks on f89091e3:
+    * Focused pytest (test_release_staging.py, test_host_services.py, test_host_bundle.py,
+      test_pilot0_release_cleanup_wizard.py): 46 passed
+    * ruff check & ruff format --check (all changed Python files): PASSED
+    * scripts/check_module_complexity.py: PASSED ({} / 0 findings)
+    * python3 -I pure-stdlib import of pilot0_release_cleanup.py: PASSED
+    * Zero lint/type suppressions added in f89091e3: VERIFIED
 
 ================================================================================
-MODULE / BOUNDARY 2: Atomic Release Staging & Activation
-(release_staging.py, host_bundle.py)
+OPEN / REGRESSED FINDINGS
 ================================================================================
 
-3. [P1] stage_host_bundle() creates releases_root subject to umask, producing mode 0700 under umask 077 and breaking non-root subprocesses
-   Files:
-     - application/apps/server/app/modules/host_agent/infrastructure/release_staging.py:241-242
-   Details:
-     `releases_root.mkdir(parents=True, mode=0o755, exist_ok=True)` does not apply `os.chmod(..., 0o755)`.
-     Verified live under `umask 0o077` (enforced by `run_identity.py`, `epm-hosted-redeploy.sh`,
-     `epm-pilot0-release-cleanup.sh`, and `UMask=0077` systemd units): `/opt/epm/releases` and
-     newly created parent directories receive mode `0700 root:root`. Non-root processes spawned
-     with inherited `PYTHONPATH=/opt/epm/releases/current` (`epm-h03-proxy`, `epm-caddy`,
-     UID 65532 relay in `run_identity.py`) cannot traverse `0700` `/opt/epm/releases` and fail
-     with `PermissionError` / `ModuleNotFoundError`.
-   Action:
-     Create missing parent directories explicitly with `chmod(0o755)` on newly created paths,
-     enforce `0o755` on `releases_root` when created, and verify existing `releases_root` is a
-     non-symlinked directory without group/world write bits (`0o022`) and with traverse bits.
-
-4. [P1] Reserved symlink names ("current", "previous") are accepted as release tags and symlink targets
-   Files:
-     - application/apps/server/app/modules/host_agent/infrastructure/release_staging.py:75-97, 243-247
-     - application/apps/server/app/modules/host_agent/infrastructure/host_bundle.py:163, 375
-     - application/scripts/pilot0_release_cleanup.py:334-342
-   Details:
-     `TAG_RE` (`^[a-z0-9][a-z0-9._-]{0,127}$`) matches `"current"` and `"previous"`.
-     1. On a fresh host, staging a bundle with `release_tag="current"` or `"previous"` creates
-        a real directory at `/opt/epm/releases/current` (or `previous`), permanently breaking
-        symlink activation.
-     2. `_read_single_segment_link()` and `pilot0_release_cleanup._read_release_link_target()`
-        accept self-/cross-referential targets (`current -> current`, `current -> previous`),
-        producing symlink loops (`ELOOP`) that silently bypass venv protection in
-        `pilot0_release_cleanup._protect_release_link_venvs()`.
-     3. `pilot0_release_cleanup._read_release_link_target()` (line 340) does not validate the
-        symlink target against `OPT_NAME_RE` / `TAG_RE`, allowing `.staging-*` or arbitrary
-        characters without slashes.
-   Action:
-     Define `RESERVED_RELEASE_NAMES = frozenset({"current", "previous"})` and reject them in
-     `BundleManifest`, `build_host_bundle()`, `_validate_tag()`, `_read_single_segment_link()`,
-     and `pilot0_release_cleanup._read_release_link_target()` (also enforcing tag regex in the
-     cleanup helper).
-
-5. [P1] verify_staged_release_dir() ignores directory permissions and rogue empty directories, and stage_host_bundle() skips full tree & manifest-mode checks before rename
-   Files:
-     - application/apps/server/app/modules/host_agent/infrastructure/release_staging.py:145-199, 266-278
-   Details:
-     1. `_verify_staged_tree_entries()` (lines 168-169) unconditionally `continue`s on
-        `stat.S_ISDIR(info.st_mode)`: it never checks directory permissions (`0755`, no `0o022`
-        write bits, no special bits) on `release_dir` or subdirectories, and never rejects
-        unexpected empty directories inside a staged release.
-     2. `stage_host_bundle()` (lines 268-276) duplicates verification instead of calling a shared
-        helper, omitting the `0644` mode check on `bundle-manifest.json` and omitting
-        `_verify_staged_tree_entries()` on `staging_dir` before `os.rename()`.
-     3. `_verify_file_on_disk()` (lines 148-159) calls `lstat()` and then re-opens the path in
-        `read_regular_bytes()` (separate-lookup TOCTOU). Reading `fstat(fd)` mode/type/size and
-        bytes from a single `O_NOFOLLOW` descriptor removes the race.
-   Action:
-     Factor a single `_verify_release_dir_contents(release_dir, *, expected_tag)` helper used by
-     both `stage_host_bundle()` and `verify_staged_release_dir()`; enforce `0o755` on
-     `release_dir` and the exact expected directory set (rejecting extra/empty dirs and unsafe
-     modes); verify file mode, size, and SHA-256 on one `O_NOFOLLOW` file descriptor.
-
-6. [P1] prune_staged_releases() has a process-delimiter bug that can prune live releases and lacks mountpoint / safe-rmtree / fsync guards
-   Files:
-     - application/apps/server/app/modules/host_agent/infrastructure/release_staging.py:343-412
-   Details:
-     1. `_referenced_tags_in_processes()` (line 356) stops scanning only on bytes
-        `(0, 32, 47, 58, 10, 13)`. Any quoted or delimited path such as
-        `PYTHONPATH="/opt/epm/releases/pilot0-r1"`, `'/opt/epm/releases/pilot0-r1'`, `\t`, `,`,
-        or `;` produces `pilot0-r1"` instead of `pilot0-r1`, failing `entry.name in protected`
-        and allowing a live release to be deleted. It also adds `"current"` / `"previous"` to
-        `ReleasePruneResult.protected_tags` when processes run via `/opt/epm/releases/current/...`.
-     2. `prune_staged_releases()` (line 407) calls bare `shutil.rmtree(entry)` without checking
-        `shutil.rmtree.avoids_symlink_attacks`, without verifying no mountpoint exists under
-        `entry` (unlike `pilot0_release_cleanup._safe_remove_subdirs()`), without verifying
-        safe permissions (no `0o022`), and without calling `fsync_directory(releases_root)`
-        after deletions.
-   Action:
-     Extract referenced entries using a strict regex matching
-     `(?:\.staging-)?[A-Za-z0-9][A-Za-z0-9._-]*` (excluding `"current"`/`"previous"` from
-     `protected_tags`), and add `avoids_symlink_attacks`, mountpoint, directory-mode, and
-     post-delete `fsync_directory(releases_root)` checks.
-
-7. [P2] activate_staged_release() overwrites previous before current with no error recovery, and rollback_staged_release() silently no-ops when previous == current
-   Files:
-     - application/apps/server/app/modules/host_agent/infrastructure/release_staging.py:315-340
-   Details:
-     1. `activate_staged_release()` replaces `previous -> prior_tag` (line 316) before replacing
-        `current -> release_tag` (line 317). If line 317 fails (`ENOSPC`, `EIO`, `OSError`),
-        `previous` remains overwritten with `prior_tag` (losing `existing_previous` even though
-        `current` never flipped) with no best-effort restoration.
-     2. If `releases/previous` points to the same tag as `releases/current` (e.g. after an
-        interrupted activation between lines 316 and 317), `rollback_staged_release()` invokes
-        `activate_staged_release(resolved)` and silently returns `changed=False` (CLI exit `0`)
-        instead of failing closed.
-   Action:
-     Wrap line 317 so any exception attempts best-effort restoration of `previous` to
-     `existing_previous` (or unlink if `None`), and make `rollback_staged_release()` raise
-     `ReleaseStagingError` when `target_tag is None` and `resolved == current_tag`.
+None. Zero actionable findings remain.
 
 ================================================================================
-MODULE / BOUNDARY 3: Host Release Cleanup Helper
-(application/scripts/pilot0_release_cleanup.py)
+RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
 ================================================================================
 
-8. [P1] references_in() cannot match .staging-* directories, allowing remove-releases --all-unreferenced to delete an active in-flight staging directory
-   Files:
-     - application/scripts/pilot0_release_cleanup.py:62, 246-248, 363-375, 397-433
-   Details:
-     `references_in()` matches `rb"/([A-Za-z0-9][A-Za-z0-9._-]*)"`, which requires the first
-     character to be alphanumeric. Because active staging directories match `STAGING_DIR_RE`
-     (`^\.staging-[A-Za-z0-9][A-Za-z0-9._-]*$`, leading dot `.`), `_collect_dir_references()`
-     never detects a running process referencing `/opt/epm/releases/.staging-<tag>-...`. Running
-     `pilot0_release_cleanup.py remove-releases --all-unreferenced` concurrently with
-     `stage_host_bundle()` classifies the active `.staging-*` directory as REMOVABLE and deletes
-     it mid-unpack.
-   Action:
-     Update `references_in()` to match `rb"/((?:\.staging-)?[A-Za-z0-9][A-Za-z0-9._-]*)"` so
-     in-flight `.staging-*` directories referenced by running processes are protected.
+1. [P0] [resolved — 2026-12-25] application_root() resolved to /opt/epm instead of /opt/epm/releases/<tag> under PYTHONPATH=/opt/epm/releases/current
+   - Resolved in f89091e3: `application/apps/server/app/platform/config.py:15-21` checks
+     `resolved.parents[2]` for both `database/` and `alembic.ini` and returns that canonical
+     resolved staged-release root, falling back to `resolved.parents[4]` for repo and
+     site-packages layouts. Verified via live subprocess execution in
+     `test_stage_under_umask_077_and_live_pythonpath_application_root` across all 5
+     `HostedStore` `resource_config()` checks.
 
-9. [P1] Fail-open and uncaught-crash paths in release/venv protection (_protect_release_link_venvs, _read_release_pointer_metadata, classify_staged_releases, classify_venvs, host_state)
-   Files:
-     - application/scripts/pilot0_release_cleanup.py:345-360, 405-407, 436-467, 763-787
-   Details:
-     1. `_protect_release_link_venvs()` (line 439) gates on
-        `if releases_root.is_dir() and not releases_root.is_symlink():` — if `releases_root` is
-        a symlink (or has a symlinked ancestor), it silently skips protecting `current`/`previous`
-        venvs instead of failing closed via `_assert_not_symlinked(releases_root)`.
-     2. `_protect_release_link_venvs()` (lines 445-449) silently skips venv protection if an
-        active `releases/current` or `releases/previous` target lacks `bundle-manifest.json` or
-        has a malformed `python_lock_sha256`, and crashes with an uncaught `AttributeError`
-        (not caught by `main()`'s `(ValueError, OSError, subprocess.SubprocessError)` handler)
-        if `bundle-manifest.json` is valid non-dict JSON (e.g., `[]`).
-     3. `_read_release_pointer_metadata()` (lines 346-360) skips `_assert_not_symlinked(path)`
-        when the file does not exist (allowing a symlinked `/etc/epm` ancestor to pass silently),
-        and silently returns `None` instead of failing closed when an existing pointer file has a
-        malformed/missing `release_tag` or a non-null `host_bundle` with an invalid
-        `python_lock_sha256` (inconsistent with `_digests_in_release_json()`, which fails closed).
-     4. `host_state()` (lines 772, 785) checks `if RELEASES_ROOT.is_dir()` / `if VENVS_ROOT.is_dir()`,
-        silently bypassing `_assert_not_symlinked()` if either root is a dangling symlink or
-        regular file; `classify_staged_releases()` (line 406) and `classify_venvs()` (line 466)
-        similarly return `[]` if the root exists as a non-directory file.
-   Action:
-     Call `_assert_not_symlinked()` unconditionally before existence checks; fail closed on
-     non-directory existing roots, missing/non-dict/malformed `bundle-manifest.json` for active
-     `current`/`previous` links, and malformed `release_tag` or `host_bundle.python_lock_sha256`
-     in existing pointer files.
+2. [P0] [resolved — 2026-12-25] Systemd unit drift vs live hosts (/etc/epm/h0312 auth_dir & stale 95-source-inspector.conf drop-in)
+   - Resolved in f89091e3: `host_services.py:621` and
+     `application/deploy/hosted-mvp/gcp/epm-h03-identity.service:13` now use `/etc/epm/auth`
+     (matching `candidate.json` and `pilot0.json`), and stale drop-in
+     `application/deploy/hosted-mvp/gcp/epm-h03-identity.service.d/95-source-inspector.conf`
+     has been deleted. Verified in `test_systemd_unit_templates_reference_releases_current`.
 
-10. [P2] process_references() omits /proc/<pid>/environ, missing PYTHONPATH=/opt/epm/releases/<tag> references for -m module services
-    Files:
-      - application/scripts/pilot0_release_cleanup.py:698-711
-    Details:
-      `process_references()` reads only `("cmdline", "maps", "cwd", "exe")`. Host services
-      launched via `python -B -m app.modules.host_agent.infrastructure.<mod>` with
-      `Environment="PYTHONPATH=/opt/epm/releases/<tag>"` do not mention `/opt/epm/releases/<tag>`
-      in `cmdline`, `maps` (pure-Python `.py` files are not mmap'd), `cwd`, or `exe` — the
-      reference appears only in `/proc/<pid>/environ`. Since `pilot0_release_cleanup.py` runs as
-      root and `references_in()` extracts only matched directory names (never printing env
-      values), scanning `"environ"` protects `PYTHONPATH`-pinned live processes without exposing
-      secrets.
-    Action:
-      Include `"environ"` in the `process_references()` leaf tuple.
+3. [P1] [resolved — 2026-12-25] stage_host_bundle() created releases_root subject to umask (0700 under umask 077)
+   - Resolved in f89091e3: `release_staging.py:118-144` adds `_ensure_traversable_root()`,
+     creating missing parent directories with explicit `mkdir(0o755)` + `chmod(0o755)` +
+     parent `fsync_directory()` and verifying existing `releases_root` is a non-symlinked
+     directory with traversable, non-group/world-writable permissions (`mode & 0o022 == 0`
+     and `(mode & 0o555) == 0o555`). Verified under `umask 0o077`.
 
-11. [P2] New # type: ignore[...] suppressions violate AGENTS.md zero-suppression policy
-    Files:
-      - application/scripts/pilot0_release_cleanup.py:734, 858, 863, 868, 873, 906, 911
-      - application/apps/server/app/modules/host_agent/tests/test_release_staging.py:214, 220
-    Details:
-      `AGENTS.md` prohibits adding lint/type suppressions to pass checks. Commit `adfd8150`
-      introduces 6 new `# type: ignore[union-attr]` / `# type: ignore[arg-type]` comments in
-      `pilot0_release_cleanup.py` because `host_state()` returns an untyped `dict[str, object]`,
-      plus 2 `# type: ignore[assignment]` comments in `test_release_staging.py` from manually
-      assigning `release_staging._verify_file_on_disk = _boom` instead of using pytest's
-      `monkeypatch`.
-    Action:
-      Return a pure-stdlib `@dataclass(frozen=True) class HostState` from `host_state()` (removing
-      all new `# type: ignore` comments in `print_inspect()`), and use `monkeypatch.setattr(...)`
-      in `test_release_staging.py`.
+4. [P1] [resolved — 2026-12-25] Reserved symlink names ("current", "previous") were accepted as release tags and symlink targets
+   - Resolved in f89091e3: `RESERVED_RELEASE_NAMES = frozenset({"current", "previous"})` is
+     rejected in `release_manifest.py:34, 181-186` (`ReleaseManifest`),
+     `host_bundle.py:23, 187-192, 383` (`BundleManifest`, `build_host_bundle()`),
+     `release_staging.py:76-99, 297` (`_validate_tag()`, `_read_single_segment_link()`), and
+     `pilot0_release_cleanup.py:63-64, 338-354, 364-369` (`_read_release_link_target()` with
+     `RELEASE_TAG_RE`, `_read_release_pointer_metadata()`).
 
-================================================================================
-MODULE / BOUNDARY 4: Focused Test Coverage Gaps
-(test_release_staging.py, test_pilot0_release_cleanup_wizard.py)
-================================================================================
+5. [P1] [resolved — 2026-12-25] verify_staged_release_dir() ignored directory modes/rogue empty dirs and stage_host_bundle() duplicated partial checks
+   - Resolved in f89091e3: `release_staging.py:168-270, 323-325` factors shared
+     `_verify_release_dir_contents(release_dir, *, expected_tag)` used by both
+     `verify_staged_release_dir()` and `stage_host_bundle()`, reads files via single-FD
+     `O_NOFOLLOW` + `os.fstat()` in `_read_regular_file_with_mode()`, and enforces `0o755` on
+     `release_dir` and the exact expected subdirectory set via `_verify_dir_mode_0755()` and
+     `_expected_dir_relpaths()`.
 
-12. [P2] Missing focused tests for critical PR 3 safety and runtime paths
-    Files:
-      - application/apps/server/app/modules/host_agent/tests/test_release_staging.py
-      - application/scripts/tests/test_pilot0_release_cleanup_wizard.py
-    Details:
-      No focused tests currently cover:
-      1. `pilot0_release_cleanup.action_remove_releases()` and `action_remove_venvs()`
-         (`--all-unreferenced`, `--dir`, refusing protected releases/venvs, rejecting invalid or
-         reserved names) and `print_inspect(..., as_json=True)` output for releases/venvs.
-      2. Process protection of active `.staging-*` dirs and `/proc/<pid>/environ` `PYTHONPATH`
-         refs in `classify_staged_releases()`, plus fail-closed rejection of symlinked
-         `releases_root` / missing or malformed `bundle-manifest.json` in `classify_venvs()` and
-         malformed `release_tag` / `python_lock_sha256` in pointer files.
-      3. `stage_host_bundle()` under `umask 0o077`, reserved `"current"`/`"previous"` tag
-         rejection, tampered directory modes / rogue empty dirs in `verify_staged_release_dir()`,
-         quoted process paths in `prune_staged_releases()`, `activate_staged_release()` rollback
-         when `current` swap fails, `rollback_staged_release()` refusing no-op when
-         `previous == current`, and live subprocess execution with
-         `PYTHONPATH=<releases_root>/current` verifying `application_root()` resolves to the
-         staged release directory and passes `schema_resources.resource_config()`.
-    Action:
-      Add focused tests covering each of the above cases in `test_release_staging.py` and
-      `test_pilot0_release_cleanup_wizard.py`.
+6. [P1] [resolved — 2026-12-25] prune_staged_releases() process-delimiter bug and missing mountpoint / safe-rmtree / fsync guards
+   - Resolved in f89091e3: `release_staging.py:421-525` extracts process references with strict
+     regex `(?:\.staging-)?[A-Za-z0-9][A-Za-z0-9._-]*` (excluding `"current"`/`"previous"` from
+     `protected_tags`), and enforces `shutil.rmtree.avoids_symlink_attacks`,
+     `_assert_no_mount_under()`, `_assert_safe_prune_dir()`, and post-deletion
+     `fsync_directory(releases_root)`.
+
+7. [P2] [resolved — 2026-12-25] activate_staged_release() clobbered previous without recovery and rollback_staged_release() silently no-op'd when previous == current
+   - Resolved in f89091e3: `release_staging.py:345-418` wraps the `current` symlink swap with
+     best-effort `_restore_previous_link()` on failure and raises `ReleaseStagingError` in
+     `rollback_staged_release()` when `target_tag is None` and `previous == current`.
+
+8. [P1] [resolved — 2026-12-25] pilot0_release_cleanup.references_in() failed to match active .staging-* directories
+   - Resolved in f89091e3: `pilot0_release_cleanup.py:248-253` updates `references_in()` to
+     match `rb"/((?:\.staging-)?[A-Za-z0-9][A-Za-z0-9._-]*)"`. Verified in
+     `test_cleanup_staging_process_protection_and_fail_closed_checks`.
+
+9. [P1] [resolved — 2026-12-25] Fail-open and uncaught-crash paths in pilot0_release_cleanup.py release/venv protection
+   - Resolved in f89091e3: `pilot0_release_cleanup.py:357-382, 405-413, 456-494, 795-828`
+     calls `_assert_not_symlinked()` unconditionally before existence checks, removes
+     `is_dir()` short-circuiting in `host_state()`, and fails closed on non-directory roots,
+     missing/non-dict/malformed `bundle-manifest.json` for active `current`/`previous` links,
+     and malformed `release_tag` or `host_bundle.python_lock_sha256` in pointer files.
+
+10. [P2] [resolved — 2026-12-25] process_references() omitted /proc/<pid>/environ for PYTHONPATH-pinned -m services
+    - Resolved in f89091e3: `pilot0_release_cleanup.py:745` includes `"environ"` in
+      `process_references()`.
+
+11. [P2] [resolved — 2026-12-25] New # type: ignore[...] suppressions violated AGENTS.md zero-suppression policy
+    - Resolved in f89091e3: `pilot0_release_cleanup.py:397-403, 756-967` introduces pure-stdlib
+      `@dataclass(frozen=True) class HostState` and removes all `# type: ignore` annotations;
+      `test_release_staging.py:249` uses pytest `monkeypatch.setattr()` with zero suppressions.
+
+12. [P2] [resolved — 2026-12-25] Missing focused tests for critical PR 3 safety and runtime paths
+    - Resolved in f89091e3: `test_release_staging.py` and
+      `test_pilot0_release_cleanup_wizard.py` now cover reserved tags, `umask 0o077`, live
+      `PYTHONPATH=<releases>/current` `application_root()` + 5-store `resource_config()`,
+      directory mode/rogue empty dir rejection, quoted process refs, `activate` recovery &
+      `rollback` no-op refusal, `.staging-*` & `environ` process refs, fail-closed
+      symlink/manifest/pointer checks in `classify_venvs()`, `print_inspect(..., as_json=True)`,
+      and `action_remove_releases()`/`action_remove_venvs()`.
