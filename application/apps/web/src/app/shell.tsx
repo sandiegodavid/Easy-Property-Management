@@ -656,12 +656,7 @@ function Layout() {
             <HomeReturn />
           </header>
         )}
-        {formFactor === "mobile" && (
-          <div className="mobile-home-return">
-            <HomeReturn />
-          </div>
-        )}
-        {formFactor === "mobile" && backupAttention && (
+        {formFactor !== "desktop" && backupAttention && (
           <p role="status" className="mobile-backup-alert">
             {backup.isError ? "Backup status unavailable." : "Backup needs attention."}{" "}
             <Link to="/settings">Open Settings</Link>
@@ -699,6 +694,11 @@ function Layout() {
         )}
         <section id="workspace-content" tabIndex={-1} ref={content}>
           <PageAsOfProvider key={location.pathname}>
+            {formFactor === "mobile" && (
+              <div className="mobile-home-return">
+                <HomeReturn />
+              </div>
+            )}
             <DirectoryParentReturn />
             {location.pathname.startsWith("/settings/") &&
               !new URLSearchParams(location.search).has("workflow") && (

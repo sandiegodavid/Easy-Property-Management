@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
-import { BottomSheet, useMobileFormChrome } from "@epm/ui";
+import { BottomSheet, trapSheetTabKey, useMobileFormChrome } from "@epm/ui";
 import { destinations, selectMobileNavigationDestinations } from "./destinations";
 import { useHostedSessionActions } from "./hosted-session-actions";
 import { hostedMode } from "./hosted-session-state";
@@ -279,7 +279,7 @@ export function MobileBottomBar({
             </p>
             {sessionActions.expiresAtIso && (
               <p className="ui-muted">
-                Session expires{" "}
+                {sessionActions.mode === "demo" ? "Demo expires" : "Session expires"}{" "}
                 <time dateTime={sessionActions.expiresAtIso}>
                   {new Date(sessionActions.expiresAtIso).toLocaleString()}
                 </time>
@@ -380,6 +380,10 @@ export function TabletRail({
   const [expanded, setExpanded] = useState(readTabletRailExpanded);
   const location = useLocation();
   const [lastPath, setLastPath] = useState(location.pathname);
+  const railRef = useRef<HTMLElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const moreSummaryRef = useRef<HTMLElement>(null);
+  const pendingFocusRef = useRef<"more" | "toggle" | null>(null);
 
   if (lastPath !== location.pathname) {
     setLastPath(location.pathname);
@@ -389,15 +393,29 @@ export function TabletRail({
   }
 
   const isOverlayOpen = !docked && expanded;
+  const backupAttention = !hostedMode() && (backup.isError || Boolean(backup.data?.needsAttention));
+
+  useEffect(() => {
+    if (expanded && pendingFocusRef.current === "more") {
+      pendingFocusRef.current = null;
+      moreSummaryRef.current?.focus();
+    } else if (!expanded && pendingFocusRef.current === "toggle") {
+      pendingFocusRef.current = null;
+      toggleRef.current?.focus();
+    }
+  }, [expanded]);
 
   useEffect(() => {
     if (!isOverlayOpen) return undefined;
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
+        pendingFocusRef.current = "toggle";
         setExpanded(false);
         writeTabletRailExpanded(false);
+        return;
       }
+      trapSheetTabKey(event, railRef.current);
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
@@ -409,6 +427,12 @@ export function TabletRail({
       writeTabletRailExpanded(next);
       return next;
     });
+  }
+
+  function expandForMore() {
+    pendingFocusRef.current = "more";
+    setExpanded(true);
+    writeTabletRailExpanded(true);
   }
 
   function handleNavClick() {
@@ -429,27 +453,39 @@ export function TabletRail({
           aria-hidden="true"
           tabIndex={-1}
           onClick={() => {
+            pendingFocusRef.current = "toggle";
             setExpanded(false);
             writeTabletRailExpanded(false);
           }}
         />
       )}
       <aside
+        ref={railRef}
         className="tablet-rail"
         data-expanded={expanded ? "true" : "false"}
         data-overlay={!docked ? "true" : undefined}
         aria-label="Workspace navigation"
       >
         <button
+          ref={toggleRef}
           type="button"
           className="tablet-rail-toggle"
           aria-expanded={expanded}
-          aria-label={expanded ? "Collapse navigation" : "Expand navigation"}
+          aria-label={
+            expanded
+              ? "Collapse navigation"
+              : backupAttention
+                ? "Expand navigation (backup needs attention)"
+                : "Expand navigation"
+          }
           title={expanded ? "Collapse navigation" : "Expand navigation"}
           onClick={toggleExpanded}
         >
           <NavigationIcon kind={expanded ? "collapse" : "menu"} />
           <span className="tablet-rail-label">{expanded ? "Collapse" : "Menu"}</span>
+          {!expanded && backupAttention && (
+            <span className="mobile-attention-dot" aria-hidden="true" />
+          )}
         </button>
 
         <nav className="tablet-rail-nav" aria-label="Primary navigation">
@@ -469,8 +505,8 @@ export function TabletRail({
 
         {hidden.length > 0 &&
           (expanded ? (
-            <details className="more-destinations">
-              <summary>More</summary>
+            <details className="more-destinations" open>
+              <summary ref={moreSummaryRef}>More</summary>
               <nav aria-label="Hidden destinations">
                 {hidden.map((item) => (
                   <NavLink key={item.id} to={item.route} onClick={handleNavClick}>
@@ -486,9 +522,10 @@ export function TabletRail({
               className="tablet-rail-more-trigger"
               title="More destinations"
               aria-label="More destinations"
-              onClick={toggleExpanded}
+              onClick={expandForMore}
             >
               <NavigationIcon kind="more" />
+              <span className="tablet-rail-label">More</span>
             </button>
           ))}
 

@@ -54,7 +54,25 @@ test("hosted sidebar shows external Google Form links for feedback and invite re
   await expect(feedbackLink).toHaveAttribute("target", "_blank");
   await expect(inviteLink).toHaveAttribute("href", inviteRequestUrl);
   await expect(inviteLink).toHaveAttribute("target", "_blank");
-  await moreDialog.getByRole("button", { name: "Sign out this device", exact: true }).click();
+
+  // Opening "Security & devices" focuses Close security and dismisses cleanly on mobile.
+  await moreDialog.getByRole("button", { name: "Security & devices", exact: true }).click();
+  const securitySection = page.getByRole("region", { name: "Security", exact: true });
+  await expect(securitySection).toBeVisible();
+  const closeSecurity = securitySection.getByRole("button", {
+    name: "Close security",
+    exact: true,
+  });
+  await expect(closeSecurity).toBeFocused();
+  await closeSecurity.click();
+  await expect(securitySection).toHaveCount(0);
+  await expect(page.locator(".hosted-session-banner")).toBeHidden();
+
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "More" })
+    .getByRole("button", { name: "Sign out this device", exact: true })
+    .click();
   await expect(page.getByRole("dialog", { name: "Confirm sign-out" })).toContainText(
     "This ends workspace access in this browser.",
   );
@@ -418,12 +436,17 @@ test("tablet collapsible rail opens as overlay at 768x1024 and docked at 1024x76
   await page.reload();
   await expect(rail).toHaveAttribute("data-expanded", "true");
 
-  // Switching to portrait tablet (768x1024) uses overlay mode with Escape dismiss.
+  // Switching to portrait tablet (768x1024) uses overlay mode without crushing workspace-body.
   await page.setViewportSize({ width: 768, height: 1024 });
   await expect(rail).toHaveAttribute("data-overlay", "true");
   await expect(rail).toHaveAttribute("data-expanded", "true");
+  const bodyExpanded = await page.locator(".workspace-body").boundingBox();
   await page.keyboard.press("Escape");
   await expect(rail).toHaveAttribute("data-expanded", "false");
+  await expect(rail.getByRole("button", { name: "Expand navigation" })).toBeFocused();
+  const bodyCollapsed = await page.locator(".workspace-body").boundingBox();
+  expect(Math.abs((bodyExpanded?.width ?? 0) - (bodyCollapsed?.width ?? 0))).toBeLessThanOrEqual(1);
+  expect(bodyExpanded?.width ?? 0).toBeGreaterThan(600);
 });
 
 test("mobile bottom bar reflects saved navigation order and keeps hidden destinations in More", async ({
@@ -466,4 +489,26 @@ test("mobile bottom bar reflects saved navigation order and keeps hidden destina
     "Money",
     "Maintenance",
   ]);
+
+  // Under 200% root font-size zoom at 320x568, mobile top/bottom bars never overflow or overlap.
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "200%";
+  });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  const tabBoxes = await bottomNav.locator(".mobile-bottom-tab").evaluateAll((elements) =>
+    elements.map((el) => {
+      const rect = el.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, width: rect.width, height: rect.height };
+    }),
+  );
+  expect(tabBoxes).toHaveLength(5);
+  for (let i = 0; i < tabBoxes.length; i += 1) {
+    expect(tabBoxes[i].left).toBeGreaterThanOrEqual(0);
+    expect(tabBoxes[i].right).toBeLessThanOrEqual(320.5);
+    expect(tabBoxes[i].height).toBeGreaterThanOrEqual(44);
+    if (i > 0) expect(tabBoxes[i].left).toBeGreaterThanOrEqual(tabBoxes[i - 1].right - 0.5);
+  }
 });

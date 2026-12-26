@@ -79,8 +79,12 @@ export function selectMobileNavigationDestinations(
   destinationOrder: readonly string[],
 ) {
   const home = ordered.find((item) => item.id === "home") ?? destination("home")!;
-  const visible = ordered.filter((item) => item.id !== "home" && !hiddenIds.includes(item.id));
-  const hidden = ordered.filter((item) => item.id !== "home" && hiddenIds.includes(item.id));
+  const visible = ordered.filter(
+    (item) => item.id !== "home" && item.id !== "settings" && !hiddenIds.includes(item.id),
+  );
+  const hidden = ordered.filter(
+    (item) => item.id !== "home" && item.id !== "settings" && hiddenIds.includes(item.id),
+  );
 
   const isDefaultOrder =
     destinationOrder.length === defaultOrder.length &&

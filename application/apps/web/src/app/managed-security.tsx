@@ -183,6 +183,9 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [devicesError, setDevicesError] = useState("");
   const [open, setOpen] = useState(false);
+  const securitySectionRef = useRef<HTMLElement>(null);
+  const securityCloseRef = useRef<HTMLButtonElement>(null);
+  const securityOpenedFromMenu = useRef(false);
   const [confirmation, setConfirmation] = useState<{
     selection: SignOut["selection"];
     device?: Device;
@@ -576,6 +579,15 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
     session?.supportContact ??
     document.querySelector('meta[name="epm-administrator-contact"]')?.getAttribute("content");
   const hasBannerNotice = Boolean(open || (active && (fallback || renewal || message || pending)));
+  useEffect(() => {
+    if (!open || !securityOpenedFromMenu.current) return undefined;
+    securityOpenedFromMenu.current = false;
+    const frame = window.requestAnimationFrame(() => {
+      securitySectionRef.current?.scrollIntoView({ block: "start" });
+      securityCloseRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open]);
   return (
     <>
       {session && (
@@ -594,14 +606,24 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
               </button>
             </div>
             {open && (
-              <section aria-label="Security">
-                <p>
-                  Sign-in expires{" "}
-                  <time dateTime={new Date(session.expiresAt).toISOString()}>
-                    {new Date(session.expiresAt).toLocaleString()}
-                  </time>
-                  .
-                </p>
+              <section ref={securitySectionRef} aria-label="Security" tabIndex={-1}>
+                <div className="hosted-security-header">
+                  <p>
+                    Sign-in expires{" "}
+                    <time dateTime={new Date(session.expiresAt).toISOString()}>
+                      {new Date(session.expiresAt).toLocaleString()}
+                    </time>
+                    .
+                  </p>
+                  <button
+                    ref={securityCloseRef}
+                    type="button"
+                    className="hosted-security-close"
+                    onClick={() => setOpen(false)}
+                  >
+                    Close security
+                  </button>
+                </div>
                 <h2>Signed-in devices</h2>
                 {devicesError ? (
                   <p role="alert">
@@ -705,7 +727,10 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
                 busy,
                 pendingSignOut: pending !== null,
                 requestSignOut: (scope) => setConfirmation({ selection: scope }),
-                openSecurityPanel: () => setOpen(true),
+                openSecurityPanel: () => {
+                  securityOpenedFromMenu.current = true;
+                  setOpen(true);
+                },
                 renewSignIn: () => renew(),
                 renewalActive: renewal,
               }}
