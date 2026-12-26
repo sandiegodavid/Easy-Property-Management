@@ -1,0 +1,108 @@
+Code Review — UI-MOBILE-001 Slice 5 (Commit dd5d51a9)
+Branch: ai_reset_random_add
+Reviewed against:
+  - docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md (Slice 5 specification; Design Decisions D4.1–D4.4, D5; Section 4 Validation & Test Matrix)
+  - AGENTS.md (Code review rules, Clean Code & SOLID principles, WCAG 2.2 AA, zero lint suppressions, regression safety)
+Review date: 2026-12-26
+
+Summary:
+  - Verdict: CHANGES_REQUESTED (7 actionable findings: 2 P1, 5 P2)
+  - What passed cleanly:
+    * Shared `<EvidenceFilePicker>` (`application/apps/web/src/shared/evidence-file-picker.tsx`) provides rear-camera capture (`accept="image/*" capture="environment"`) alongside file selection and `CAMERA_DRAFT_HINT`, wired across Inspections, `file.upload`, `inspection.evidence.attach`, and `intake.source.import`.
+    * `InspectionPhoto` HEIC / non-previewable image fallback (`application/apps/web/src/workflows/inspection-evidence.tsx:14-16, 145-162`) cleanly handles `image/heic`, `image/heif`, `image/heic-sequence`, `image/heif-sequence`, and other non-previewable `image/*` types with an accessible `<FileDownload>` link in screen mode and text-only fallback in print mode, while preserving previewable images, audio, video, and non-image `null` behavior.
+    * `file.upload` / `inspection.evidence.attach` strict SHA-256 verification on `outcome_unknown` replay (`command.tsx:1061-1071`, `1996-2006`, `2516`) is preserved both in-session and after reload, and `Clear saved file and choose another` is never offered during `outcome_unknown` or `locked` states.
+    * `QuoteComparison` `<ResponsiveTable stickyFirstColumn>` (`application/apps/web/src/workflows/quote-context.tsx:256-373`) cleanly replaces the old scroll wrapper.
+    * Desktop/tablet `display: contents` rules and full-width `.maintenance-more-filters` / `.maintenance-date-hint` / `.task-scope-filter` CSS rules (`application/apps/web/src/style.css:2094-2114, 3392-3395`) and removable `<FilterChip>` accessible names across all 6 Slice 5 filter bars are clean (no redundant `"filter filter"` labels).
+  - Independent static validation on dd5d51a9:
+    * `npm run lint`: PASSED (0 errors, 0 warnings)
+    * `npm run format:check`: PASSED
+    * `npm run typecheck`: PASSED (290 source files)
+    * Zero lint/type suppressions in commit diff: VERIFIED
+
+================================================================================
+ACTIONABLE FINDINGS
+================================================================================
+
+--------------------------------------------------------------------------------
+Boundary 1: OPS-001 Recovery & Shared `<EvidenceFilePicker>` (`command.tsx`, `evidence-file-picker.tsx`)
+--------------------------------------------------------------------------------
+
+1. [P1] `intake.source.import`: `"Clear saved files and choose others"` breaks immediate submit against stale `state.record.payload.attachments`, and empty-attachment resumed drafts dead-end selection
+   - Files & lines:
+     * `application/apps/web/src/workflows/command.tsx:1843-1864` (`onSubmit` manifest validation)
+     * `application/apps/web/src/workflows/command.tsx:2114-2124` (`requiresOriginalManifest` / `canClearDraftIntake`)
+     * `application/apps/web/src/workflows/command.tsx:2144-2164` (`handleIntakeFiles`)
+     * `application/apps/web/src/workflows/command.tsx:2199-2211` (`Clear saved files and choose others`)
+   - Issues:
+     (a) When an operator resumes an `intake.source.import` draft, clicks `"Clear saved files and choose others"`, selects replacement file(s), and clicks Submit before the 500ms debounced autosave (`recovery.ts:390`) flushes `state.record`, `onSubmit` (`command.tsx:1846-1864`) runs BEFORE `syncPayloadBeforeSubmit()` + `controller.submit(dispatch)` (`command.tsx:1958-1963`) and unconditionally prefers `state.record?.payload.attachments` (the stale pre-clear recovered manifest). Submit immediately fails with `"Selected evidence does not match the saved attachment manifest."` (or `"Reselect every original attachment in order."` if file count changed). The same stale-manifest failure also occurs on a non-recovered draft if the operator changes files after an autosave and submits within 500ms.
+     (b) Unlike `evidence` (`command.tsx:1996-1999`, which gates `requiresOriginalMatch` on `recovered?.payload.contentSha256`), `intake.source.import` sets `requiresOriginalManifest = Boolean(recovered && (!clearedRecoveredIntake || state.command === "outcome_unknown"))` (`command.tsx:2114-2116`) without checking whether `recovered.payload.attachments` is non-empty, while `canClearDraftIntake` requires `values.attachments.length > 0` (`command.tsx:2122-2123`). If an operator saves an intake draft before picking any files — or clicks `"Clear saved files and choose others"`, clicks `"Save and close"`, and later resumes that draft — `requiresOriginalManifest` is `true`, `canClearDraftIntake` is `false`, and `previous` is `[]`, so picking any file throws `"Selected evidence does not match the saved attachment manifest."` with no recovery button.
+   - Fix:
+     * Gate `requiresOriginalManifest` (and `canClearDraftIntake`) on `Array.isArray(recovered?.payload.attachments) && recovered.payload.attachments.length > 0`.
+     * In `onSubmit` (`command.tsx:1846-1864`), only enforce the recovered `state.record?.payload.attachments` manifest when `recovered && !clearedRecoveredIntake && Array.isArray(recovered.payload.attachments) && recovered.payload.attachments.length > 0`; otherwise validate `intakeFiles` against `currentValues.attachments` (which `controller.submit(dispatch)` will flush before `dispatch(saved)` performs its own strict SHA-256 check on both submit and `outcome_unknown` replay at `command.tsx:1037-1047`).
+
+2. [P2] Dual-input `<EvidenceFilePicker>` in `command.tsx` leaves stale filename in sibling `<input type="file">` and on validation rejection
+   - Files & lines:
+     * `application/apps/web/src/shared/evidence-file-picker.tsx:31-53`
+     * `application/apps/web/src/workflows/command.tsx:2007-2034` (`handleEvidenceFiles`)
+     * `application/apps/web/src/workflows/command.tsx:2125-2185` (`handleIntakeFiles`)
+   - Issue: Unlike `InlineInspectionEvidence` (`application/apps/web/src/workflows/inspection-evidence.tsx:359-360`), `command.tsx` never clears the sibling `<input type="file">` ref when the operator selects via the other input, nor clears the active input ref when validation fails (mismatched draft file, blocked extension, size/count limit). Switching from `Evidence file (required)` / `Source attachment files` to `Take a photo` leaves both inputs displaying different filenames simultaneously, and subsequently reselecting the first input's previously displayed file silently fails to fire `onChange`.
+   - Fix: Clear the sibling input ref whenever files are selected from one picker (e.g., pass `source: "file" | "camera"` from `<EvidenceFilePicker>` to `onFiles` or clear inside a small shared helper), and clear both refs on validation rejection so the displayed input state always matches React state and allows immediate reselection.
+
+--------------------------------------------------------------------------------
+Boundary 2: Operational Filters & `<FilterBarSheet>` (`work.tsx`, `maintenance-context.tsx`, `concern-filters.tsx`, `leasing.tsx`)
+--------------------------------------------------------------------------------
+
+3. [P1] Tasks `Clear filters` omits `entityType`/`entityId`/`reminderPage`, and `hasTaskFilters` omits `entityId`
+   - Files & lines:
+     * `application/apps/web/src/workflows/work.tsx:566-581` (`removeWorkFilter`)
+     * `application/apps/web/src/workflows/work.tsx:585-621` (`clearTaskFilters`, `hasTaskFilters`, `taskChips`)
+     * `application/apps/web/src/workflows/work.tsx:875-877, 967-974` (`showClear={hasTaskFilters}` and inline Clear button)
+   - Issues:
+     (a) `taskChips` (`work.tsx:620`) counts `entityId` (`"Related record"`), so `Task filters (1)` and the `Related record` chip appear when filtering by related record. However, `hasTaskFilters` (`work.tsx:603-605`) omits `entityId`, hiding `Clear filters` in both the mobile sheet and desktop bar when only a related-record filter is active.
+     (b) `clearTaskFilters` (`work.tsx:586-602`) deletes only `["priority", "due", "state", "status", "cursor", "previousCursor"]`, leaving `"entityType"`, `"entityId"`, and `"reminderPage"` untouched. Clicking `Clear filters` while both `Due` and `Related record` are active leaves the related-record filter and chip applied, violating D4.1 atomic Clear semantics.
+     (c) `removeWorkFilter("entityId")` (`work.tsx:570`) deletes `entityId` and `entityType` but leaves `reminderPage` in the URL (unlike `TaskRelatedRecord.onChange` at `work.tsx:947`).
+   - Fix: Include `entityId` in `hasTaskFilters`, delete `"entityType"`, `"entityId"`, and `"reminderPage"` in `clearTaskFilters`, and delete `"reminderPage"` when `key === "entityId"` in `removeWorkFilter`.
+
+4. [P2] Open-sheet focus loss from value-keyed controls inside `<FilterBarSheet>` (Maintenance, Owner Concerns, Conversations)
+   - Files & lines:
+     * `application/apps/web/src/workflows/maintenance-context.tsx:292` (`<select key={`${selectedReporterPartyId}:${reporterOptions.length}`} name="reporterPartyId">`)
+     * `application/apps/web/src/workflows/concern-filters.tsx:450` (`<NameFilter key={`owner:${ownerId}`} ... />`), `:464` (`<select name="spaceId" key={`${propertyId}:${spaceId}`}>`), `:491` (`<select name="leaseId" key={`${propertyId}:${spaceId}:${leaseId}`}>`), `:582` (`<NameFilter key={`tenant:${params.get("tenantPartyId") ?? ""}`} ... />`)
+     * `application/apps/web/src/workflows/work.tsx:785` (`<ConversationParticipantFilter key={params.get("partyId") ?? ""} ... />`)
+   - Issue: Slice 5 removed value-key remounting from `MaintenancePropertyFilter` and Owner Concerns `Status`, but the controls above still key themselves on their own selected URL value. Inside an open mobile `<FilterBarSheet>` modal dialog, selecting a value in any of these controls submits immediately via `DynamicFilterForm`, updates the URL param, remounts the active control, and drops keyboard focus to `document.body`.
+   - Fix:
+     * In `maintenance-context.tsx:292`: remove `key={`${selectedReporterPartyId}:${reporterOptions.length}`}` and synchronize `selectRef.current.value = selectedReporterPartyId` in `useLayoutEffect` (matching `MaintenancePropertyFilter` at `maintenance-context.tsx:427-436`).
+     * In `concern-filters.tsx:464, 491`: key dependent selects only on their parent scope (`key={propertyId}` for `spaceId`, `key={`${propertyId}:${spaceId}`}` for `leaseId`) rather than their own value, syncing selection via `useLayoutEffect` if async options arrive late.
+     * In `concern-filters.tsx:450, 582` and `work.tsx:785`: remove the value-key on `NameFilter` and `ConversationParticipantFilter` (Clear and chip removal already remount them via the enclosing `.ui-filter-reset-group` `key={resetCount}` / `key={filterReset}`) and keep selection state synced from the `selected` prop without remounting on user selection.
+
+5. [P2] `ConcernFilters.removeConcernFilter` preserves stale pagination `cursor`/`previousCursor` (and `LeaseDirectory.clearLeaseFilters` omits functional updater + `flushSync`)
+   - Files & lines:
+     * `application/apps/web/src/workflows/concern-filters.tsx:282-302` (`removeConcernFilter`)
+     * `application/apps/web/src/workflows/leasing.tsx:162-175` (`clearLeaseFilters`)
+   - Issues:
+     (a) `removeConcernFilter` clones `params` and deletes the chip's filter key (and dependent keys), but does not delete `"cursor"` or `"previousCursor"`. Removing a `<FilterChip>` on page 2+ of Owner concerns sends a stale continuation cursor from the previous query to `/api/owner-concerns` (whereas `onSubmit` and `resetFilters` clear pagination).
+     (b) `clearLeaseFilters` in `leasing.tsx:162-175` uses `new URLSearchParams(params)` without a functional updater or `flushSync: true`, inconsistent with `setFilter` (`leasing.tsx:98-109`) and the other Slice 5 clear handlers (`work.tsx:557`, `concern-filters.tsx:274`, `intake.tsx:158`).
+   - Fix: Delete `"cursor"` and `"previousCursor"` inside `removeConcernFilter`, and update `clearLeaseFilters` to use functional `setParams((current) => ..., { replace: true, preventScrollReset: true, flushSync: true })`.
+
+--------------------------------------------------------------------------------
+Boundary 3: `<ResponsiveTable>` Wrappers (`inspection-summary.tsx`)
+--------------------------------------------------------------------------------
+
+6. [P2] Redundant double-wrapped `.receipt-allocation-scroll` around `<ResponsiveTable>` in `InspectionComparisonPanel`
+   - Files & lines:
+     * `application/apps/web/src/workflows/inspection-summary.tsx:279-287` (`table()` wraps in `<ResponsiveTable className="receipt-allocation-scroll">`)
+     * `application/apps/web/src/workflows/inspection-summary.tsx:325` (`<div className="receipt-allocation-scroll">{table(item.comparisons)}</div>`)
+   - Issue: Line 325 still wraps `table(item.comparisons)` in `<div className="receipt-allocation-scroll">`, producing two nested `overflow-x: auto` containers (`div.receipt-allocation-scroll > div.ui-table-scroll.receipt-allocation-scroll`) that are redundant and can interfere with touch horizontal scroll chaining on mobile browsers.
+   - Fix: Render `{table(item.comparisons)}` directly on line 325 without the outer `<div className="receipt-allocation-scroll">` (matching `quote-context.tsx:256`).
+
+--------------------------------------------------------------------------------
+Boundary 4: Playwright Test Coverage (`leasing-inspections.spec.ts`, `work.spec.ts`)
+--------------------------------------------------------------------------------
+
+7. [P2] Add Slice 5 regression coverage for `intake.source.import` draft clear + immediate submit, Tasks related-record Clear, and open-sheet focus retention
+   - Files & lines:
+     * `application/apps/web/tests/leasing-inspections.spec.ts:2800-2864`
+     * `application/apps/web/tests/work.spec.ts:4500-4578`
+   - Gaps:
+     * `leasing-inspections.spec.ts` exercises `"Clear saved file and choose another"` only for `file.upload` without verifying preservation of another entered field (e.g., `purpose`) across clear/submit, and does not cover `intake.source.import` (`"Clear saved files and choose others"` -> immediate replacement submit, or resuming an intake draft saved with 0 attachments).
+     * `work.spec.ts` does not cover Tasks `Clear filters` when a `Related record` filter is active, nor open-sheet focus retention on Maintenance `Reporter contact` / Concerns `Suite` or `Lease period`, nor desktop full-width `.task-scope-filter`.
+   - Fix: Add focused assertions for these flows alongside the fixes for Findings 1, 3, and 4 so regressions are locked out permanently.
