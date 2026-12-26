@@ -1,0 +1,97 @@
+Code Review — UI-MOBILE-001 Slice 3 (Commit 0e2e243f)
+Branch: ai_reset_random_add
+Reviewed against:
+  - docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md (Slice 3 specification; Design Decisions D1, D3, D4.1, D4.3, D5; Validation Matrix)
+  - AGENTS.md (Clean Code & SOLID principles, WCAG 2.2 AA, edge cases, zero lint suppressions, regression safety)
+Review date: 2026-12-25
+
+Static checks verified on 0e2e243f:
+  - `npm run lint`: PASSED (0 errors, 0 warnings)
+  - `npm run format:check`: PASSED
+  - `npm run typecheck`: PASSED (289 source files)
+  - Zero lint/type suppressions in commit diff: VERIFIED
+
+Summary:
+  - Verdict: CHANGES_REQUESTED
+  - Total actionable findings: 6 (2 [P1], 4 [P2])
+
+================================================================================
+MODULE 1: Shared UI Primitives (application/packages/ui)
+================================================================================
+
+1. [P1] `FilterBarSheet` inline children wrapper renders as `display: block`, breaking desktop & tablet flex/grid layouts across all four directories
+   - Files:
+     * `application/packages/ui/src/filter-bar-sheet.tsx:194-196`
+     * `application/packages/ui/src/components.css:327-330`
+     * `application/apps/web/src/style.css:2080-2082, 5070-5073`
+   - Issue:
+     Commit `0e2e243f` adds `:is(.tenant-directory-filters, .provider-directory-filters, .read-filters) > .ui-filter-bar--inline { display: contents; }` to preserve inline desktop/tablet form layouts, and `components.css:327-330` applies `display: contents` to `.ui-filter-bar--inline > .ui-filter-primary`, `.ui-filter-inline-fields`, and `.ui-filter-sheet-inline`. However, `filter-bar-sheet.tsx:194` wraps `{children}` inside `<div className={sheetOpen ? "ui-bottom-sheet-body ui-filter-sheet-body" : undefined}>`. Whenever `sheetOpen` is `false` (all desktop `>= 1200px` and tablet `768px–1199px` viewports), that inner `<div>` has no class and computes to `display: block`, breaking the `display: contents` chain:
+       - Properties & Owners (`.read-filters`, `display: flex`): all secondary `<Select>` controls (`Status`, `Ownership`, `Occupancy`, `Availability`, `Needs review`) and `Clear filters` are trapped in a single block `<div>` and stack vertically instead of flowing horizontally in the flex row.
+       - Providers (`.provider-directory-filters`, CSS Grid): `Preference`, `Category`, `<details className="provider-more-filters">`, and `Clear filters` collapse into one grid cell beside `Search providers`, and `.provider-more-filters { grid-column: 1 / -1; }` (`style.css:5070`) no longer spans the form grid width.
+       - Tenants (`.tenant-directory-filters`, CSS Grid): `.tenant-directory-archived` and `Clear filters` are grouped into one block `<div>` in the `auto` column without grid spacing.
+   - Recommended fix:
+     Assign an explicit inline class (e.g. `ui-filter-sheet-inline-body`) when `!sheetOpen` at `filter-bar-sheet.tsx:194` and add it to the `display: contents` rule in `components.css:327-330`.
+
+2. [P2] `FilterBarSheet.handleDone()` validates the entire parent `<form>`, trapping mobile users in the sheet when a primary-slot input outside the sheet fails constraint validation
+   - Files:
+     * `application/packages/ui/src/filter-bar-sheet.tsx:83-88`
+     * `application/apps/web/src/workflows/tenant-directory.tsx:90-100`
+   - Issue:
+     `TenantDirectory` renders `<input id="tenant-search" minLength={2} ... />` inside `primarySlot` (outside the modal sheet). If a mobile operator types 1 character in `Search tenants`, opens `Filters`, toggles `Include archived tenants`, and taps `Done`, `handleDone()` calls `form.checkValidity()` on the entire parent `<form>`. That fails on `#tenant-search` (which is obscured behind the modal backdrop and uneditable while the dialog is open), focuses `"Fix invalid filter values before closing."` inside a sheet containing only the checkbox, and blocks `Done` from closing. Because `hasActiveFilters` is still `false` before submission, `Clear filters` is also hidden in the sheet footer.
+   - Recommended fix:
+     In `FilterBarSheet.handleDone()`, scope HTML5 constraint validation (`checkValidity()` / `reportValidity()`) to controls inside `panelRef.current` so only invalid secondary sheet controls block closing, while keeping `onBeforeClose(form)` for cross-field/ID/date-range checks. If a primary-slot control outside the sheet is invalid, close the sheet without calling `form.requestSubmit()` so the operator can immediately see and correct the visible primary input.
+
+================================================================================
+MODULE 2: Directory Workflows (application/apps/web/src/workflows & src/shared)
+================================================================================
+
+3. [P1] `Clear filters` in mobile `FilterBarSheet` remounts `<DynamicFilterForm>` in `TenantDirectory` and `ProviderDirectory`, losing focus to `document.body`
+   - Files:
+     * `application/apps/web/src/workflows/tenant-directory.tsx:62-63, 81-85, 111-115`
+     * `application/apps/web/src/workflows/providers.tsx:1197-1203, 1220-1223`
+     * `application/packages/ui/src/bottom-sheet.tsx:86-93`
+   - Issue:
+     Both `TenantDirectory` (`key={\`tenant-filters:${resetCount}\`}`) and `ProviderDirectory` (`key={\`${lastPop}:${reset}\`}`) increment the `<DynamicFilterForm>` `key` inside `FilterBarSheet`'s `onClear` callback. Activating `Clear filters` from inside the open mobile sheet unmounts `<FilterBarSheet>` while `open === true` instead of transitioning `open: true -> false`. As a result, `useSheetDialog`'s focus-restoration branch (`bottom-sheet.tsx:86-93`) never runs and the prior `triggerRef` is detached, dropping keyboard and screen-reader focus to `document.body` instead of returning it to the `Filters` trigger button (WCAG 2.2 SC 2.4.3 / D4.1). In addition, `TenantDirectory` duplicates the inline clear handler verbatim at lines `81-85` and `111-115`, and `ProviderDirectory` duplicates `onReset` at lines `1200-1203` and `1220-1223`.
+   - Recommended fix:
+     Keep `<DynamicFilterForm>` and `<FilterBarSheet>` mounted across clear actions (for example, reset uncontrolled inputs via `form.reset()` / key only the inner input wrappers or controlled values instead of remounting `<DynamicFilterForm>`), extract a single clear helper per directory, and verify focus returns to the `Filters` button after clearing from the mobile sheet.
+
+4. [P2] Missing removable active-filter chips (`activeChips`, Design Decision D4.1) across all four directories and hidden mobile `propertyId` notice in `ProviderDirectory`
+   - Files:
+     * `application/apps/web/src/shared/context-reads.tsx:804-810`
+     * `application/apps/web/src/workflows/tenant-directory.tsx:76-86`
+     * `application/apps/web/src/workflows/providers.tsx:1215-1225, 1370-1375`
+     * `application/packages/ui/src/filter-bar-sheet.tsx:222`
+   - Issue:
+     1) Design Decision D4.1 specifies that on mobile (`< 768px`), `<FilterBarSheet>` renders the primary quick-search input, **`Filters (N)`** toggle button, **and removable active-filter chips** so operators can inspect and dismiss individual active secondary filters without reopening the sheet. None of the four directories (`context-reads.tsx`, `tenant-directory.tsx`, `providers.tsx`) pass `activeChips`. Note also that `filter-bar-sheet.tsx:222` currently renders `{activeChips}` unconditionally; it should render only when `isMobile` is true so chips do not duplicate visible inline controls or insert an extra flex/grid item on desktop/tablet.
+     2) In `ProviderDirectory` (`providers.tsx:1370-1375`), the active `params.has("propertyId")` notice (*"Limited to providers with manually recorded other work for the selected property. Clear filters to see other providers."*) was placed inside `<FilterBarSheet>` children. On mobile (`< 768px`), `.ui-filter-sheet-host--closed { display: none; }` (`components.css:357-359`) hides that explanation whenever the sheet is closed, unlike `/properties?q=...` (`context-reads.tsx:891-909`), which remains visible outside the sheet.
+   - Recommended fix:
+     Gate `{isMobile && activeChips && ...}` inside `FilterBarSheet`, wire removable secondary active-filter chips across Properties, Owners, Tenants, and Providers, and move the `params.has("propertyId")` notice in `ProviderDirectory` outside `<FilterBarSheet>` so it stays visible on mobile.
+
+================================================================================
+MODULE 3: Responsive Styles & Touch Ergonomics (application/apps/web/src/style.css)
+================================================================================
+
+5. [P2] Unconstrained `.read-filters` / `.maintenance-property-filter` `<select>` width risks `320px–390px` horizontal overflow on `/properties`, and coarse-pointer tablet Home filter `<select>` stays `14px`
+   - Files:
+     * `application/apps/web/src/style.css:2084-2093, 3317-3322, 5741-5751, 5765-5784`
+     * `application/apps/web/src/shared/context-reads.tsx:605-610`
+   - Issue:
+     1) Unlike `.maintenance-directory-filters` (`style.css:3340-3346`) and `.provider-directory-filters` (`style.css:5059-5064`), neither `.read-filters` (`style.css:2084-2093`) nor `.maintenance-property-filter` (`style.css:3317-3322`) sets `grid-template-columns: minmax(0, 1fr)` or `width: 100%; max-width: 100%; box-sizing: border-box;` on `<input>` / `<select>`. Because `PropertyDirectoryFilter`'s `<select name="propertyId">` renders `"displayName · addressLine1, city · Archived"` option labels (`context-reads.tsx:605-610`), a property with a long name/address can widen `<select>` past `320px`/`390px` and trigger horizontal page overflow on `/properties`.
+     2) At `style.css:5741-5751`, `form[aria-label="Home filters"] select { font-size: var(--type-body); }` (specificity `0,1,2`) is overridden only inside `@media (max-width: 767px)`. On coarse-pointer tablets (`768px–1199px`, e.g., iPad), it outranks `@media (pointer: coarse) { select { font-size: max(1rem, var(--type-body)); } }` (specificity `0,0,1` at `style.css:5781`), leaving Home filter `<select>` controls at `14px` instead of `>= 16px` (D4.3).
+   - Recommended fix:
+     Add `grid-template-columns: minmax(0, 1fr)` to `.maintenance-property-filter`, constrain `.read-filters :is(input, select)` and `.ui-filter-sheet-body :is(input, select)` with `max-width: 100%; box-sizing: border-box;` (and `width: 100%` on mobile / inside the sheet), and expand `style.css:5746` to `@media (max-width: 767px), (pointer: coarse)`.
+
+================================================================================
+MODULE 4: Automated Browser Tests (application/apps/web/tests)
+================================================================================
+
+6. [P2] Slice 3 Playwright test does not verify desktop inline directory layouts, filter apply/chip-remove/clear focus restoration, `320×568` overflow, or Property/Owner `.page-tabs` and `ConcernContext`
+   - Files:
+     * `application/apps/web/tests/home-layout.spec.ts:530-565`
+   - Issue:
+     The new Slice 3 test only verifies `.home-work` `maxHeight === "none"` at `768×1024`, `scrollWidth <= innerWidth` on `/home`, and opening/closing an unmodified `Filters` dialog at `390×844`. As a result, it did not catch the desktop/tablet inline layout regression (Finding 1), mobile `Clear filters` focus loss (Finding 3), or missing active-filter chips (Finding 4), and leaves tablet 2-column Home geometry, `320×568` overflow (including long property names), Property/Owner `.page-tabs` mobile scroll/tap height, and `ConcernContext` stacked-table rendering unverified.
+   - Recommended fix:
+     Expand Slice 3 tests to assert:
+       1) Desktop (`1440×900`) and tablet (`768×1024`) directory filter controls remain inline siblings (and `.provider-more-filters` spans the full form width);
+       2) Applying a secondary filter in the mobile sheet updates `Filters (N)` and renders a removable active-filter chip, and `Clear filters` resets URL + inputs and restores focus to the `Filters` button (including on `/tenants` and `/providers`);
+       3) Tablet Home renders `.home-side` cards side-by-side in 2 columns without clipping, and `320×568` stays overflow-free (with a long-named property) while Property/Owner `.page-tabs` maintain `>= 44px` tap targets.
