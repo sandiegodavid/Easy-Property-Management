@@ -85,7 +85,7 @@ Use a finalized observation or reviewed comparison to open the deposit workflow 
 
 Attach files from the Lease, termination case or Inspection observation so the association is correct. Unavailable content remains visible as metadata/history without an enabled download. Archive an evidence link only with the required confirmation/reason; this removes the active association, not necessarily the underlying retained file. Archiving draft observation evidence resets the report acknowledgments. Review the revised report and record the decisions again before finalizing.
 
-If a file response was interrupted, check the original result and reselect the same file when prompted. If an inline observation save was interrupted, reopen that item from the same browser tab to recover your edits.
+If a file response was interrupted, check the original result and reselect the same file when prompted; on an unfinished draft (before submission), you can use **Clear saved file and choose another** if a mobile camera photo is no longer available locally. Non-previewable HEIC/HEIF inspection photos remain accessible through a labeled fallback card and download link. If an inline observation save was interrupted, reopen that item from the same browser tab to recover your edits.
 
 ## Signed clauses and operating notes
 

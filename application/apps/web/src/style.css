@@ -1630,13 +1630,13 @@ li {
   padding: 0.35rem 0;
 }
 .skip-link {
-  position: absolute;
+  position: fixed;
   top: 0;
   left: 1rem;
   transform: translateY(-200%);
   background: var(--surface);
   padding: 1rem;
-  z-index: 2;
+  z-index: calc(var(--z-sheet) + 1);
 }
 .skip-link:focus {
   transform: none;
@@ -1846,7 +1846,10 @@ li {
   :root {
     --workspace-header-height: calc(var(--mobile-topbar-height) + var(--safe-top));
     --scroll-pad-top: calc(var(--mobile-topbar-height) + var(--safe-top) + 0.75rem);
-    --scroll-pad-bottom: calc(var(--mobile-tabbar-height) + var(--safe-bottom) + 0.75rem);
+    --scroll-pad-bottom: max(
+      calc(var(--mobile-tabbar-height) + var(--safe-bottom) + 0.75rem),
+      calc(var(--active-sticky-bar-height, 0px) + var(--safe-bottom) + 0.75rem)
+    );
   }
   #main-content:has(.shell) > .ui-brand {
     display: none;

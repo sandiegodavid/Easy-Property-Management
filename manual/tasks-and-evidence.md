@@ -63,9 +63,9 @@ Retaining evidence does not automatically create a Maintenance issue or recorded
 ## Attach, inspect and archive files
 
 1. Start from the actual Lease, issue, expense, deposit, owner report or Inspection observation.
-2. Choose its Attach action, select the file and review purpose/context.
+2. Choose its Attach action, select an existing file or use **Take a photo** on mobile/tablet devices (which opens the rear camera), and review purpose/context.
 3. Wait for the file result. If the business record saved but upload failed, retry only evidence.
-4. Open metadata/history and download only when content is available. Hosted R2 audio and video attachments support in-place seeking (`Range` streaming).
+4. Open metadata/history and download only when content is available. Hosted R2 audio and video attachments support in-place seeking (`Range` streaming). When a browser cannot preview an iPhone HEIC/HEIF photo inline, Stedana displays a labeled fallback card with a direct download link.
 5. Archive the association with required reason/confirmation when incorrect or no longer active. This is not a general permanent-delete action.
 
 **Upload limits and allowed file types:**

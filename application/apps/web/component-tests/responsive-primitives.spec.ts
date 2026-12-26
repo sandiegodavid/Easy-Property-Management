@@ -103,6 +103,7 @@ test("FilterBarSheet preserves primarySlot input across rotation, clears stale e
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "Filters" });
   await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
 
   // Verify Done button hover preserves high-contrast --accent-hover background (not --accent-soft).
   const doneButton = dialog.getByRole("button", { name: "Done" });
@@ -160,9 +161,18 @@ test("StickyActionBar ref-counts full-page forms and degrades cleanly without de
   const status = page.getByTestId("chrome-status");
   const pageBar = page.getByRole("group", { name: "Page form actions" });
 
-  // Active page-scoped bar registers full-page form ownership (inline bar does not).
+  // Active page-scoped bar registers full-page form ownership (inline bar does not) and publishes live height for SC 2.4.11 scroll-padding-bottom.
   await expect(status).toHaveText("full-page-active:1");
   await expect(pageBar).not.toHaveAttribute("data-sticky-static", "true");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        getComputedStyle(document.documentElement)
+          .getPropertyValue("--active-sticky-bar-height")
+          .trim(),
+      ),
+    )
+    .toMatch(/^\d+px$/);
 
   // Short viewport (<= 520px height) degrades sticky bar to static flow.
   await page.setViewportSize({ width: 844, height: 390 });

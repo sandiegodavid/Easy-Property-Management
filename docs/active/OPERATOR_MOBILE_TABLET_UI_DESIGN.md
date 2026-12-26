@@ -1,6 +1,6 @@
 # Operator Mobile & Tablet UI Design (`UI-MOBILE-001`)
 
-- **Status:** In progress — Slices 1–4 complete; Slice 5 implemented (pending review); see [Checkpoint](OPERATOR_MOBILE_TABLET_UI_CHECKPOINT.md)
+- **Status:** In progress — Slices 1–5 complete; Slice 6 implemented (pending review); see [Checkpoint](OPERATOR_MOBILE_TABLET_UI_CHECKPOINT.md)
 - **Date:** 2026-12-25
 - **Owning docs:** [Operator experience](../ui/operator-experience.md) · [Frontend architecture](../ui/frontend-architecture.md) · [Product brief](../PRODUCT_BRIEF.md) · [Feature backlog](../FEATURE_BACKLOG.md) · [Active index](README.md) · [Checkpoint](OPERATOR_MOBILE_TABLET_UI_CHECKPOINT.md)
 

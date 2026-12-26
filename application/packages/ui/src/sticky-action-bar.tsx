@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -52,6 +53,21 @@ export function useMobileFormChrome() {
   return useContext(MobileFormChromeContext);
 }
 
+const activeStickyBarHeights = new Map<string, number>();
+
+function syncActiveStickyBarHeightVar() {
+  if (typeof document === "undefined") return;
+  let maxHeight = 0;
+  for (const height of activeStickyBarHeights.values()) {
+    if (height > maxHeight) maxHeight = height;
+  }
+  if (maxHeight > 0) {
+    document.documentElement.style.setProperty("--active-sticky-bar-height", `${maxHeight}px`);
+  } else {
+    document.documentElement.style.removeProperty("--active-sticky-bar-height");
+  }
+}
+
 /**
  * Sticky bottom form action bar for mobile (< 768px).
  * - Only scope="page" registers with MobileFormChromeContext so the mobile bottom tab bar
@@ -73,9 +89,12 @@ export function StickyActionBar({
   children: ReactNode;
 }) {
   const { registerFullPageForm } = useMobileFormChrome();
+  const isMobile = useMediaQuery(FORM_FACTOR_QUERIES.mobile);
   const shortViewport = useMediaQuery(FORM_FACTOR_QUERIES.shortViewport);
   const barRef = useRef<HTMLDivElement>(null);
+  const barId = useId();
   const [tooTall, setTooTall] = useState(false);
+  const [measuredHeight, setMeasuredHeight] = useState(0);
 
   useEffect(() => {
     if (scope !== "page" || disabled) return undefined;
@@ -92,6 +111,7 @@ export function StickyActionBar({
       if (viewportHeight <= 0) return;
       const barHeight = element.getBoundingClientRect().height;
       setTooTall(barHeight > viewportHeight * 0.25);
+      setMeasuredHeight(Math.ceil(barHeight));
     }
 
     measure();
@@ -105,6 +125,20 @@ export function StickyActionBar({
   }, [disabled, shortViewport]);
 
   const isStatic = disabled || shortViewport || tooTall;
+
+  useEffect(() => {
+    if (!isMobile || isStatic || measuredHeight <= 0) {
+      activeStickyBarHeights.delete(barId);
+    } else {
+      activeStickyBarHeights.set(barId, measuredHeight);
+    }
+    syncActiveStickyBarHeightVar();
+    return () => {
+      activeStickyBarHeights.delete(barId);
+      syncActiveStickyBarHeightVar();
+    };
+  }, [barId, isMobile, isStatic, measuredHeight]);
+
   const classes = ["ui-sticky-action-bar", className].filter(Boolean).join(" ");
 
   return (

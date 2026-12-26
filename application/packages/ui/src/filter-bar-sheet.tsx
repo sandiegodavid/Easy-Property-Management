@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useSheetDialog } from "./bottom-sheet";
 import { useFormFactor } from "./form-factor";
 
@@ -81,13 +89,13 @@ export function FilterBarSheet({
     setOpen(false);
   }, []);
 
-  useSheetDialog({ open: sheetOpen, onClose: handleClose, panelRef, triggerRef });
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     host.inert = isMobile && !sheetOpen;
   }, [isMobile, sheetOpen]);
+
+  useSheetDialog({ open: sheetOpen, onClose: handleClose, panelRef, triggerRef });
 
   useEffect(() => {
     if (sheetOpen && visibleError && alertRef.current) {

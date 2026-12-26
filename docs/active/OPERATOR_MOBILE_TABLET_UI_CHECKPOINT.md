@@ -1,7 +1,7 @@
 # Operator Mobile & Tablet UI (`UI-MOBILE-001`) Checkpoint
 
 - **Owning design:** [OPERATOR_MOBILE_TABLET_UI_DESIGN.md](OPERATOR_MOBILE_TABLET_UI_DESIGN.md)
-- **Last updated:** 2026-12-25
+- **Last updated:** 2026-12-26
 
 ## Slice Status
 
@@ -11,8 +11,8 @@
 | Slice 2 | Responsive App Shell, Hosted Chrome Bridge & Mobile Search | Complete | Approved (`60930b2b` / `fbec1edb`) |
 | Slice 3 | Home, Directories & Contextual Workspaces | Complete | Approved (`d425ba5d` / `d1f56a5a`) |
 | Slice 4 | Money, Late Fees & Reports Adaptive Views | Complete | Approved (`805983be` / `354efbdd`) |
-| Slice 5 | Leasing, Inspections, Maintenance, Tasks & Shared Field Evidence Picker | Implemented (pending review) | Pending |
-| Slice 6 | Automated Device-Matrix Acceptance, WCAG 2.2 AA Audit & Docs | Pending | — |
+| Slice 5 | Leasing, Inspections, Maintenance, Tasks & Shared Field Evidence Picker | Complete | Approved (`c1bc19ce` / `8f9b0c26`) |
+| Slice 6 | Automated Device-Matrix Acceptance, WCAG 2.2 AA Audit & Docs | Implemented (pending review) | Pending |
 
 ## Slice 1 Summary (2026-12-25)
 
@@ -117,3 +117,32 @@
 - `npm run lint`, `npm run format:check`, `npm run typecheck` (290 source files), `npm run package:web`: all passed.
 - `npx playwright test apps/web/tests/dynamic-filters.spec.ts apps/web/tests/intake.spec.ts apps/web/tests/leasing-inspections.spec.ts` + targeted Slice 5 tests: passed.
 - `npx playwright test apps/web/tests/work.spec.ts` (73 existing + updated/new Slice 5 tests): passed.
+- Re-review (`c1bc19ce` -> `8f9b0c26`): 7/7 findings resolved, 0 regressions.
+
+## Slice 6 Summary (2026-12-26)
+
+- Added the full Section 4 device-matrix & WCAG 2.2 AA acceptance suite in `application/apps/web/tests/responsive-mobile-tablet.spec.ts` covering:
+  - Zero horizontal overflow (`scrollWidth <= innerWidth`) and single visible brand (`img.workspace-brand:visible` count === 1) across 18 routes × 6 viewports (`320×568`, `360×800`, `390×844`, `768×1024`, `1024×768`, `1440×900`).
+  - WCAG 2.2 AA (`wcag2a`, `wcag2aa`, `wcag21aa`, `wcag22aa`) via `axe-core`, SC 2.4.11 Focus Not Obscured bounding-box + paint-order verification across route navigation and keyboard Tab traversal, and 200% root font-size zoom in Light & Dark themes across `320×568`, `390×844`, `768×1024`, `1440×900`.
+  - SC 2.5.8 coarse-pointer (`hasTouch: true`) touch-target sizing (`>= 44×44px`) at `390×844` and `768×1024`.
+  - Mobile bottom bar defaults, Settings reordering + hidden destination reachability in `More`, single context-aware `← Back to …` link with filter return and in-app `Unfinished form` draft guard, and tablet rail `64px` collapsed / `220px` overlay (`768×1024`) / `220px` docked (`1024×768`) reload persistence.
+  - Hosted mobile chrome collapse, `More` sheet feedback/invite/sign-out confirmation dialog, and clean stacking of `HostedMaintenanceBanner`, `CapacityDraftReturn`, and `workspace-degraded-banner` at `390×844` and `768×1024`.
+  - Single-form `<FilterBarSheet>` `FormData` preservation, invalid date-range blocking with `role="alert"` focus, Clear reset, Escape focus restoration, unsaved form & `DisclosureRow` state persistence across rotations, `<StickyActionBar>` short-viewport static degradation, and shared `<EvidenceFilePicker>` rear-camera markup.
+- Fixed three real accessibility defects surfaced by the Slice 6 audit:
+  1. `application/packages/ui/src/sticky-action-bar.tsx` & `application/apps/web/src/style.css`: published live `--active-sticky-bar-height` on `:root` (synced cleanly via `useEffect([barId, isMobile, isStatic, measuredHeight])`) and expanded mobile `--scroll-pad-bottom` with `max(...)` so Tab-focused controls above wrapped 2-row sticky bars at `320×568` never violate SC 2.4.11.
+  2. `application/apps/web/src/style.css`: raised `.skip-link` to `position: fixed; z-index: calc(var(--z-sheet) + 1)` so `Skip to content` floats visibly above `.mobile-top-bar` (`z-index: 30`) when focused.
+  3. `application/packages/ui/src/filter-bar-sheet.tsx`: moved `host.inert = isMobile && !sheetOpen` into `useLayoutEffect` declared before `useSheetDialog` so opening a mobile filter sheet moves initial focus into the dialog rather than leaving focus on the trigger button.
+- Expanded `application/apps/web/component-tests/responsive-primitives.spec.ts` with regression assertions for `FilterBarSheet` initial dialog focus and `StickyActionBar` `--active-sticky-bar-height` publishing.
+- Verified `application/apps/web/tests-hosted/operator-smoke.spec.ts` selector compatibility (requires external live hosted server at `EPM_SMOKE_BASE_URL`; not runnable standalone without a hosted container).
+- Updated documentation and operator manual:
+  - `docs/ui/operator-experience.md`
+  - `docs/ui/frontend-architecture.md`
+  - `manual/daily-operation.md`, `manual/settings-and-ai.md`, `manual/tasks-and-evidence.md`, `manual/leases-and-inspections.md`
+
+### Slice 6 Validation
+- `npm run lint` (`eslint . --max-warnings 0`): passed (0 errors, 0 warnings)
+- `npm run format:check`: passed
+- `npm run typecheck`: passed (291 source files)
+- `npm run package:web`: passed
+- `npx playwright test --config playwright.config.ts apps/web/tests/responsive-mobile-tablet.spec.ts apps/web/tests/shell.spec.ts apps/web/tests/acceptance.spec.ts`: **28 passed** (1.1m)
+- `npx playwright test --config playwright.components.config.ts apps/web/component-tests/responsive-primitives.spec.ts apps/web/component-tests/managed-security.spec.ts apps/web/component-tests/hosted-session.spec.ts`: **18 passed** (5.7s)
