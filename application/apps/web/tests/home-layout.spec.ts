@@ -643,3 +643,184 @@ test("Home stacks cleanly on mobile, balances two columns on tablet without clip
   await expect(page).toHaveURL(/\/providers$/);
   await expect(page.getByRole("button", { name: "Filters", exact: true })).toBeFocused();
 });
+
+test("UI-MOBILE-002 Slice 1: mobile Home bounds preview to 6 items, adds quick-jump strip, deduplicates Urgent & Tasks, and uses 3-column Rent KPIs", async ({
+  page,
+  request,
+}) => {
+  const seedTask = await createTask(request, `Slice1 mobile home seed ${crypto.randomUUID()}`);
+  const data = await fixtures(request);
+  if (data.live.needsAction.status !== "available") throw new Error("Live fixture unavailable");
+  const baseItem = data.live.needsAction.items.find((entry) => entry.source.id === seedTask.id);
+  if (!baseItem) throw new Error("Seed task missing from live fixture");
+
+  const capture = data.live.needsAction.capture;
+  const urgentSource = {
+    kind: "maintenance_issue" as const,
+    id: "00000000-0000-4000-8000-000000000101",
+  };
+  const urgentItem: Schema["HomeItem"] = {
+    ...structuredClone(baseItem),
+    key: "urgent-heat-1",
+    collection: "needs_action",
+    title: "Urgent loss of heating",
+    propertyId: "00000000-0000-4000-8000-000000000001",
+    propertyName: "Spruce House",
+    spaceName: "Whole Home",
+    propertyArchived: false,
+    source: urgentSource,
+    reasons: [{ code: "urgent", priority: "urgent", on: null, source: urgentSource }],
+    childCount: 0,
+    children: [],
+  };
+  const rentSource = {
+    kind: "rent_expectation" as const,
+    id: "00000000-0000-4000-8000-000000000102",
+  };
+  const rentItem: Schema["HomeItem"] = {
+    ...structuredClone(baseItem),
+    key: "rent-overdue-1",
+    collection: "needs_action",
+    title: "Rent 2026-11-01 – 2026-11-30",
+    propertyId: "00000000-0000-4000-8000-000000000001",
+    propertyName: "Spruce House",
+    spaceName: "Whole Home",
+    propertyArchived: false,
+    source: rentSource,
+    reasons: [{ code: "overdue", priority: "overdue", on: "2026-11-01", source: rentSource }],
+    outstandingMinor: 220000,
+    lateFees: {
+      remainingMinor: 2500,
+      matchingTotal: 1,
+      preview: [
+        {
+          id: "00000000-0000-4000-8000-000000000103",
+          assessedOn: "2026-11-10",
+        },
+      ],
+    },
+    childCount: 0,
+    children: [],
+  };
+  const fillerItems: Schema["HomeItem"][] = Array.from({ length: 10 }, (_, idx) => {
+    const taskSource = {
+      kind: "task" as const,
+      id: `00000000-0000-4000-8000-0000000002${String(idx).padStart(2, "0")}`,
+    };
+    return {
+      ...structuredClone(baseItem),
+      key: `filler-task-${idx + 1}`,
+      collection: "needs_action",
+      title: `Inspection item ${idx + 1}`,
+      propertyId: "00000000-0000-4000-8000-000000000001",
+      propertyName: "Spruce House",
+      spaceName: "Whole Home",
+      propertyArchived: false,
+      source: taskSource,
+      reasons: [{ code: "due_today", priority: "today", on: "2026-12-26", source: taskSource }],
+      childCount: 0,
+      children: [],
+    };
+  });
+
+  const mockLive = structuredClone(data.live);
+  if (mockLive.needsAction.status !== "available") throw new Error("Live fixture unavailable");
+  mockLive.needsAction.items = [urgentItem, rentItem, ...fillerItems];
+  mockLive.needsAction.matchingTotal = 12;
+  mockLive.needsAction.nextCursor = "cursor-page-2";
+  mockLive.needsAction.capture = capture;
+  mockLive.priorityTotals = { urgent: 1, overdue: 1, today: 10, review: 0 };
+
+  let extraCollectionFetches = 0;
+  await page.route("**/api/operator/home/collections/*", async (route) => {
+    extraCollectionFetches += 1;
+    await route.fulfill({ json: mockLive.needsAction });
+  });
+  await page.route("**/api/operator/home/attention*", (route) => route.fulfill({ json: mockLive }));
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/home?${period}`, { waitUntil: "networkidle" });
+
+  // 1. Bounded 6-item preview + prominent View all CTA + zero eager extra-page fetch on mobile.
+  const actionRegion = page.getByRole("region", { name: "Needs action", exact: true });
+  await expect(actionRegion.locator(".home-item-list > li")).toHaveCount(6);
+  const viewAllCta = actionRegion.getByRole("link", { name: "View all Needs action (12 items)" });
+  await expect(viewAllCta).toHaveCount(1);
+  await expect(viewAllCta).toHaveClass(/home-view-all-cta/);
+  expect(extraCollectionFetches).toBe(0);
+
+  // 2. Quick-jump strip is visible on mobile with >= 44px height links and clean anchor scroll.
+  const jumpStrip = page.getByRole("navigation", { name: "Jump to Home section", exact: true });
+  await expect(jumpStrip).toBeVisible();
+  await expect(jumpStrip.getByRole("link")).toHaveText([
+    "Work queue",
+    "Money",
+    "Calendar",
+    "Review",
+    "Inventory",
+  ]);
+  expect((await jumpStrip.getByRole("link").first().boundingBox())!.height).toBeGreaterThanOrEqual(
+    44,
+  );
+
+  // 3. Duplicate Tasks shortcut inside queue header hidden on mobile; Conversations left-aligned.
+  const queueLinks = page.locator(".home-queue-links");
+  await expect(queueLinks.getByRole("link", { name: "Tasks", exact: true })).toBeHidden();
+  const convBox = (await queueLinks
+    .getByRole("link", { name: "Conversations", exact: true })
+    .boundingBox())!;
+  expect(convBox.x).toBeLessThan(80);
+
+  // 4. Urgent card renders exactly ONE Urgent indicator (no duplicate badge).
+  const urgentCard = actionRegion.locator(".home-item-card", { hasText: "Urgent loss of heating" });
+  await expect(urgentCard.getByText("Urgent", { exact: true })).toHaveCount(1);
+
+  // 5. Rent card renders 3 KPI columns on one horizontal row at 390px and zero overflow at 320px.
+  const rentCard = actionRegion.locator(".home-rent-balances").first();
+  const kpiBoxes = await rentCard
+    .locator("dl > div")
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+  expect(kpiBoxes).toHaveLength(3);
+  expect(Math.abs(kpiBoxes[0].top - kpiBoxes[1].top)).toBeLessThanOrEqual(2);
+  expect(Math.abs(kpiBoxes[1].top - kpiBoxes[2].top)).toBeLessThanOrEqual(2);
+
+  // 6. Quick-jump Money anchor scrolls Money snapshot cleanly below .mobile-top-bar (SC 2.4.11).
+  await jumpStrip.getByRole("link", { name: "Money", exact: true }).click();
+  await expect(page).toHaveURL(/#home-section-money$/);
+  const topBarBox = (await page.locator(".mobile-top-bar").boundingBox())!;
+  const moneyHeadingBox = (await page
+    .getByRole("region", { name: "Money snapshot", exact: true })
+    .getByRole("heading", { name: "Money snapshot", exact: true })
+    .boundingBox())!;
+  expect(moneyHeadingBox.y).toBeGreaterThanOrEqual(topBarBox.y + topBarBox.height - 1);
+
+  // 7. WCAG 2.2 AA contrast in both Light and Dark themes (including .home-urgent-callout) & 320px zero overflow.
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate(async (value) => {
+      document.documentElement.dataset.theme = value;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      await Promise.allSettled(
+        document
+          .getAnimations()
+          .filter((animation) => animation instanceof CSSTransition)
+          .map((transition) => transition.finished),
+      );
+    }, theme);
+    await page.evaluate(axe.source);
+    const violations = await page.evaluate(async () =>
+      (
+        await window.axe.run(
+          document.querySelector('section[aria-label="Home"]') ?? document.body,
+          {
+            runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] },
+          },
+        )
+      ).violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target) })),
+    );
+    expect(violations, `Home WCAG 2.2 AA (${theme})`).toEqual([]);
+  }
+  await page.setViewportSize({ width: 320, height: 568 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+});

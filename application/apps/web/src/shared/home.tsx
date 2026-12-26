@@ -1,7 +1,7 @@
 import { DynamicFilterForm } from "./dynamic-filter-form";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { AsyncRegion } from "@epm/ui";
+import { AsyncRegion, useFormFactor } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
 import { homeFilters, homeParams, useHomeReads } from "./home-transport";
 import {
@@ -60,8 +60,11 @@ function DayHeading({
   );
 }
 
+const MOBILE_PREVIEW_LIMIT = 6;
+
 function HomeTransport() {
   const { bootstrap } = useWorkspace();
+  const isMobile = useFormFactor() === "mobile";
   const [params, setParams] = useSearchParams();
   const defaults = homeFilters(new URLSearchParams(), bootstrap.serverTimeUtc);
   const filters = homeFilters(params, bootstrap.serverTimeUtc);
@@ -193,8 +196,17 @@ function HomeTransport() {
           </p>
         </DynamicFilterForm>
       </div>
+      {isMobile && (
+        <nav className="home-jump-strip" aria-label="Jump to Home section">
+          <a href="#home-section-work">Work queue</a>
+          <a href="#home-section-money">Money</a>
+          <a href="#home-section-calendar">Calendar</a>
+          <a href="#home-section-review">Review</a>
+          <a href="#home-section-inventory">Inventory</a>
+        </nav>
+      )}
       <div className="home-grid">
-        <div className="home-work">
+        <div id="home-section-work" className="home-work">
           <div className="home-queue-header">
             <div role="tablist" aria-label="Work queue" className="page-tabs home-tabs">
               {tabs.map((title, index) => (
@@ -233,7 +245,7 @@ function HomeTransport() {
               <Link className="home-tasks-link" to="/conversations">
                 Conversations
               </Link>
-              <Link className="home-tasks-link" to="/tasks">
+              <Link className="home-tasks-link home-tasks-desktop-only" to="/tasks">
                 Tasks
               </Link>
             </div>
@@ -246,7 +258,8 @@ function HomeTransport() {
           >
             <section aria-label="Home action list" className="home-live">
               <LiveAttention
-                allItems={tab === "Needs action" && reads.full.kind !== "loading"}
+                allItems={!isMobile && tab === "Needs action" && reads.full.kind !== "loading"}
+                maxPreviewItems={isMobile ? MOBILE_PREVIEW_LIMIT : undefined}
                 key={filters.propertyId ?? "portfolio"}
                 read={reads.live}
                 fallback={reads.full.value?.needsAction}
@@ -262,7 +275,8 @@ function HomeTransport() {
             hidden={tab !== "Waiting"}
           >
             <HomeCollection
-              allItems={tab === "Waiting"}
+              allItems={!isMobile && tab === "Waiting"}
+              maxPreviewItems={isMobile ? MOBILE_PREVIEW_LIMIT : undefined}
               title="Waiting"
               showHeading={false}
               filters={filters}
@@ -277,7 +291,8 @@ function HomeTransport() {
             hidden={tab !== "Upcoming"}
           >
             <HomeCollection
-              allItems={tab === "Upcoming"}
+              allItems={!isMobile && tab === "Upcoming"}
+              maxPreviewItems={isMobile ? MOBILE_PREVIEW_LIMIT : undefined}
               title="Upcoming"
               showHeading={false}
               filters={filters}
@@ -288,6 +303,7 @@ function HomeTransport() {
         </div>
         <div className="home-side">
           <HomeCollection
+            id="home-section-calendar"
             allItems
             title="Calendar and appointments"
             directCollection="appointments"
@@ -296,6 +312,7 @@ function HomeTransport() {
             read={reads.full}
           />
           <HomeCollection
+            id="home-section-review"
             allItems
             title="Information review"
             directCollection="information_review"

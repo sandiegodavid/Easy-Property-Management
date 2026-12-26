@@ -25,6 +25,7 @@ const isUrgentItem = (item: Schema["HomeItem"]) =>
   item.reasons.some((reason) => reason.priority === "urgent");
 
 function HomeRegion({
+  id,
   title,
   capture,
   unavailable,
@@ -34,6 +35,7 @@ function HomeRegion({
   showHeading = true,
   children,
 }: {
+  id?: string;
   title: string;
   capture?: Capture;
   unavailable?: string;
@@ -82,7 +84,7 @@ function HomeRegion({
     };
   else state = { kind: "success", asOf: capture.asOf };
   return (
-    <div className="home-section">
+    <div id={id} className="home-section">
       <AsyncRegion
         title={title}
         showHeading={showHeading}
@@ -161,6 +163,7 @@ function HomeRow({ item, calendar = false }: { item: Schema["HomeItem"]; calenda
           .filter(
             (reason) =>
               reason.code !== "unpaid_late_fee" &&
+              !(urgent && reason.code === "urgent") &&
               (reason.code !== "deposit_work" ||
                 reason.priority === "today" ||
                 reason.priority === "overdue"),
@@ -269,6 +272,7 @@ function HomeRow({ item, calendar = false }: { item: Schema["HomeItem"]; calenda
 }
 
 export function HomeCollection({
+  id,
   title,
   collection,
   read,
@@ -277,9 +281,11 @@ export function HomeCollection({
   stale = false,
   filters,
   allItems = false,
+  maxPreviewItems,
   showHeading = true,
   directCollection,
 }: {
+  id?: string;
   title: string;
   collection?: Collection;
   read: Read;
@@ -288,6 +294,7 @@ export function HomeCollection({
   stale?: boolean;
   filters?: HomeFilters;
   allItems?: boolean;
+  maxPreviewItems?: number;
   showHeading?: boolean;
   directCollection?: Schema["Collection"];
 }) {
@@ -306,12 +313,23 @@ export function HomeCollection({
     ...rawItems.filter(isUrgentItem),
     ...rawItems.filter((item) => !isUrgentItem(item)),
   ];
-  const undated = items.filter(isUndatedTaskForReview);
-  const mainItems = undated.length ? items.filter((item) => !isUndatedTaskForReview(item)) : items;
-  const urgentCount = Math.max(urgent ?? 0, rawItems.filter(isUrgentItem).length);
   const available = collection?.status === "available" ? collection : undefined;
-  const link = (kind: Schema["Collection"], selected: HomeFilters) => (
+  const previewCapped =
+    maxPreviewItems != null &&
+    available != null &&
+    (items.length > maxPreviewItems || available.matchingTotal > maxPreviewItems);
+  const visibleItems =
+    maxPreviewItems != null && items.length > maxPreviewItems
+      ? items.slice(0, maxPreviewItems)
+      : items;
+  const undated = visibleItems.filter(isUndatedTaskForReview);
+  const mainItems = undated.length
+    ? visibleItems.filter((item) => !isUndatedTaskForReview(item))
+    : visibleItems;
+  const urgentCount = Math.max(urgent ?? 0, rawItems.filter(isUrgentItem).length);
+  const link = (kind: Schema["Collection"], selected: HomeFilters, className?: string) => (
     <HomeSourceLink
+      className={className}
       to={collectionUrl(kind, selected)}
       collectionCursor={
         available?.viewAllTarget.horizonDays === selected.horizonDays &&
@@ -327,6 +345,7 @@ export function HomeCollection({
   );
   return (
     <HomeRegion
+      id={id}
       title={title}
       showHeading={showHeading}
       capture={collection?.capture}
@@ -341,7 +360,7 @@ export function HomeCollection({
     >
       {collection?.status === "available" && (
         <>
-          {filters && !directCollection && link(collection.collection, filters)}
+          {filters && !directCollection && !previewCapped && link(collection.collection, filters)}
           {!filters && (
             <p>
               {collection.matchingTotal} {collection.matchingTotal === 1 ? "item" : "items"}
@@ -363,7 +382,7 @@ export function HomeCollection({
               needing review — <a href="#needs-review">Jump to Needs review</a>
             </p>
           )}
-          {items.length === 0 ? (
+          {visibleItems.length === 0 ? (
             <p>
               {assurance
                 ? "No immediate actions in recorded information."
@@ -397,14 +416,16 @@ export function HomeCollection({
               )}
             </>
           )}
-          {extra.index > 0 && <button onClick={extra.previous}>Previous items</button>}
-          {extra.more && (
+          {!previewCapped && extra.index > 0 && (
+            <button onClick={extra.previous}>Previous items</button>
+          )}
+          {!previewCapped && extra.more && (
             <button ref={extra.boundary} disabled={extra.loading} onClick={extra.advance}>
               More items
             </button>
           )}
-          {extra.loading && <p role="status">Loading remaining {title} items…</p>}
-          {extra.failed && (
+          {!previewCapped && extra.loading && <p role="status">Loading remaining {title} items…</p>}
+          {!previewCapped && extra.failed && (
             <div role={extra.captureChanged ? "status" : "alert"}>
               <p>
                 {extra.captureChanged
@@ -416,11 +437,15 @@ export function HomeCollection({
               </button>
             </div>
           )}
-          {collection.matchingTotal > items.length && (
-            <p>
-              Showing {items.length} of {collection.matchingTotal} items.
+          {collection.matchingTotal > visibleItems.length && (
+            <p className="ui-muted home-preview-count">
+              Showing {visibleItems.length} of {collection.matchingTotal} items.
             </p>
           )}
+          {filters &&
+            !directCollection &&
+            previewCapped &&
+            link(collection.collection, filters, "home-view-all-cta")}
         </>
       )}
     </HomeRegion>
@@ -485,12 +510,14 @@ export function LiveAttention({
   fallback,
   filters,
   allItems = false,
+  maxPreviewItems,
   hold: externalHold,
 }: {
   read: HomeRead<Attention>;
   fallback?: Collection;
   filters?: HomeFilters;
   allItems?: boolean;
+  maxPreviewItems?: number;
   hold?: LiveAttentionHold;
 }) {
   const internalHold = useLiveAttentionHold(externalHold ? undefined : read.value);
@@ -525,6 +552,7 @@ export function LiveAttention({
       <HomeCollection
         showHeading={false}
         allItems={allItems}
+        maxPreviewItems={maxPreviewItems}
         title="Needs action"
         filters={filters}
         read={read}
@@ -563,6 +591,7 @@ export function HomeSummaries({
   return (
     <>
       <HomeRegion
+        id="home-section-money"
         title="Money snapshot"
         read={read}
         capture={money?.capture}
@@ -626,6 +655,7 @@ export function HomeSummaries({
         )}
       </HomeRegion>
       <HomeRegion
+        id="home-section-inventory"
         title="Inventory"
         read={read}
         capture={inventory?.capture}

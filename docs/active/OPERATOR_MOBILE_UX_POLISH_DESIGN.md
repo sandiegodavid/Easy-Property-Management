@@ -1,6 +1,6 @@
 # Operator Mobile UX Ergonomics & Information Density Polish (`UI-MOBILE-002`)
 
-- **Status:** In progress — approved with recommended decisions (6-item mobile preview cap, mobile quick-jump strip, fixed Maintenance section order); implementing Slice 1
+- **Status:** In progress — Slice 1 complete; implementing Slice 2; see [Checkpoint](OPERATOR_MOBILE_UX_POLISH_CHECKPOINT.md)
 - **Date:** 2026-12-26
 - **Follows:** [Operator Mobile & Tablet UI Design (`UI-MOBILE-001`)](OPERATOR_MOBILE_TABLET_UI_DESIGN.md) (Slices 1–6 complete)
 - **Owning docs:** [Operator experience](../ui/operator-experience.md) · [Frontend architecture](../ui/frontend-architecture.md) · [Product brief](../PRODUCT_BRIEF.md) · [Feature backlog](../FEATURE_BACKLOG.md) · [Active index](README.md)
