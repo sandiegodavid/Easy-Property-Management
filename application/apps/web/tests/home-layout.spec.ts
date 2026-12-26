@@ -571,6 +571,7 @@ test("Home stacks cleanly on mobile, balances two columns on tablet without clip
   // Desktop (1440x900): Directory filter controls remain inline siblings (not stacked in a block wrapper).
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/properties");
+  await expect(page.locator(".read-filters select").first()).toBeVisible();
   const propSelectBoxes = await page
     .locator(".read-filters select")
     .evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));

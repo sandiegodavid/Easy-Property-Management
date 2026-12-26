@@ -35,6 +35,9 @@ import { EvidenceItem, evidenceStates } from "./evidence-item";
 import { workUrl, type WorkKind } from "./work-links";
 function RecordDisclosure({ count, children }: { count: number; children: ReactNode }) {
   const [open, setOpen] = useState(count > 0);
+  if (count === 0) {
+    return <p className="record-detail-note">None recorded.</p>;
+  }
   return (
     <div className="record-disclosure">
       <button
@@ -43,7 +46,7 @@ function RecordDisclosure({ count, children }: { count: number; children: ReactN
         aria-expanded={open}
         onClick={() => setOpen((current) => !current)}
       >
-        {count ? `${count} recorded` : "None recorded"}
+        {`${count} recorded`}
       </button>
       {open && children}
     </div>
@@ -739,23 +742,22 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                   <h3 ref={conversationsHeading} tabIndex={-1}>
                     Conversations
                   </h3>
-                  <div className="lease-detail-actions">
-                    {scope.canWrite && (
-                      <Link
-                        className="button-link"
-                        to={`${workflowUrl("communication.create")}&entityType=${kind === "issue" ? "maintenance_issue" : "owner_concern"}&entityId=${id}`}
-                      >
-                        {kind === "concern" ? "Log conversation" : "Record linked conversation"}
-                      </Link>
-                    )}
+                  {scope.canWrite && (
                     <Link
                       className="button-link"
-                      to={`/conversations?entityType=${kind === "issue" ? "maintenance_issue" : "owner_concern"}&entityId=${id}`}
+                      to={`${workflowUrl("communication.create")}&entityType=${kind === "issue" ? "maintenance_issue" : "owner_concern"}&entityId=${id}`}
                     >
-                      All linked conversations
+                      {kind === "concern" ? "Log conversation" : "Record linked conversation"}
                     </Link>
-                  </div>
+                  )}
                 </div>
+                <p className="issue-section-footer-link">
+                  <Link
+                    to={`/conversations?entityType=${kind === "issue" ? "maintenance_issue" : "owner_concern"}&entityId=${id}`}
+                  >
+                    All linked conversations
+                  </Link>
+                </p>
                 {kind === "concern" && <LinkConcernConversation id={id} />}
                 {unlinkedConcern === id && <p role="status">Conversation unlinked.</p>}
                 {kind === "concern" && offset > 0 && laterConversations.isPending && (
@@ -956,18 +958,18 @@ function IssueDetails({
             </dd>
           </div>
           <div>
-            <dt>Recorded</dt>
-            <dd>
-              {formatScheduledTime(scalar(value.reportedAtUtc), scalar(value.reportedTimezone, ""))}
-            </dd>
-          </div>
-          <div>
             <dt>Reported by</dt>
             <dd>
               {reporter.subjectKind === "local_operator"
                 ? "You"
                 : scalar(reporter.displayName, "Name unavailable")}
               {reporter.role ? ` · ${humanWorkLabel(reporter.role)}` : ""}
+            </dd>
+          </div>
+          <div className="issue-fact-wide">
+            <dt>Recorded</dt>
+            <dd>
+              {formatScheduledTime(scalar(value.reportedAtUtc), scalar(value.reportedTimezone, ""))}
             </dd>
           </div>
         </dl>
@@ -1029,6 +1031,7 @@ function IssueDetails({
         {active && (
           <button
             type="button"
+            className={value.status === "open" ? "issue-primary-action" : undefined}
             disabled={transition.isPending}
             onClick={() => transition.mutate(value.status === "open" ? "start" : "return_to_open")}
           >
@@ -1348,18 +1351,19 @@ function IssueDetails({
         <WorkJournal id={id} addUrl={workflowUrl("maintenance.journal.record", id)} />
       </section>
       <section className="issue-detail-section" aria-label="Issue evidence">
-        <h3>Photos and documents</h3>
-        <p>
+        <div className="record-detail-heading">
+          <h3>Photos and documents</h3>
           <Link
+            className="button-link"
             state={{ returnTo: workUrl("issue", id) }}
             to={`${workflowUrl("file.upload")}&entityType=maintenance_issue&entityId=${id}`}
           >
             Attach issue evidence
           </Link>
-        </p>
+        </div>
         <EvidenceLinks items={workChildren(value, "files")} issueId={id} />
         {!workChildren(value, "files").some((item) => !item.archivedAt) && (
-          <p>No issue evidence attached.</p>
+          <p className="record-detail-note">No issue evidence attached.</p>
         )}
       </section>
     </>

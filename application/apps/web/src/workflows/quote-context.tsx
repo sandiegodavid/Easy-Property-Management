@@ -253,124 +253,138 @@ export function QuoteComparison({
       {result.error && <p role="alert">Comparison unavailable: {result.error.message}</p>}
       {result.data?.quotes.length === 0 && <p>No quotes recorded yet.</p>}
       {!!result.data?.quotes.length && (
-        <ResponsiveTable
-          label="Provider quote comparison table"
-          stickyFirstColumn
-          className="maintenance-quote-scroll"
-        >
-          <table className="maintenance-quote-table">
-            <caption>Received quotes — compare each offer before assigning work</caption>
-            <thead>
-              <tr>
-                {[
-                  "Provider / quote",
-                  "Work included",
-                  "Quoted total",
-                  "Work dates and terms",
-                  "Status and actions",
-                ].map((heading) => (
-                  <th scope="col" key={heading}>
-                    {heading}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {result.data.quotes.map((quote) => (
-                <tr key={quote.id}>
-                  <th scope="row">
-                    <Link to={`/providers/${quote.providerPartyId}/details`}>
-                      {quote.providerDisplayNameSnapshot}
-                    </Link>
-                    <span className="quote-secondary">{quote.label}</span>
-                    {(quote.currentPartyState === "archived" ||
-                      quote.currentProviderProfileState === "archived") && (
-                      <span className="quote-secondary">Provider archived</span>
-                    )}
-                  </th>
-                  <td>{quote.scopeSummary}</td>
-                  <td className="quote-total">{formatUsd(cents(quote.amountMinor))}</td>
-                  <td>
-                    {quote.earliestWorkStartOn && quote.estimatedWorkFinishOn ? (
-                      <p>
-                        <strong>Estimated work:</strong> {quote.earliestWorkStartOn} –{" "}
-                        {quote.estimatedWorkFinishOn}
-                      </p>
-                    ) : (
-                      <p>No work dates supplied.</p>
-                    )}
-                    <p>
-                      <strong>Received:</strong> {quote.receivedOn}
-                    </p>
-                    {quote.validThrough && (
-                      <p>
-                        <strong>Valid through:</strong> {quote.validThrough}
-                      </p>
-                    )}
-                    {quote.termsNotes && <p>{quote.termsNotes}</p>}
-                    <details>
-                      <summary>Documents and history ({quote.documentCount})</summary>
-                      {quote.replacesQuoteId && (
-                        <p>Replaces an earlier quote; the original remains in this comparison.</p>
-                      )}
-                      {quote.withdrawnAt && (
-                        <p>
-                          Withdrawn {formatHomeTime(quote.withdrawnAt)}
-                          {quote.withdrawalReason ? ` · ${quote.withdrawalReason}` : ""}
-                        </p>
-                      )}
-                      {documents(quote.id)}
-                      <Link
-                        state={{ returnTo: `/maintenance?record=issue&id=${id}` }}
-                        to={`${workflowUrl("file.upload")}&entityType=maintenance_quote&entityId=${quote.id}&purpose=supporting_document`}
-                      >
-                        Attach supporting document
+        <>
+          <p className="ui-muted quote-comparison-caption">
+            Received quotes — compare each offer before assigning work
+          </p>
+          <ResponsiveTable
+            label="Provider quote comparison table"
+            stickyFirstColumn
+            stackOnMobile
+            className="maintenance-quote-scroll"
+          >
+            <table className="maintenance-quote-table">
+              <caption className="ui-sr-only">
+                Received quotes — compare each offer before assigning work
+              </caption>
+              <thead>
+                <tr>
+                  {[
+                    "Provider / quote",
+                    "Work included",
+                    "Quoted total",
+                    "Work dates and terms",
+                    "Status and actions",
+                  ].map((heading) => (
+                    <th scope="col" key={heading}>
+                      {heading}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {result.data.quotes.map((quote) => (
+                  <tr key={quote.id}>
+                    <th scope="row" className="quote-provider-cell">
+                      <Link to={`/providers/${quote.providerPartyId}/details`}>
+                        {quote.providerDisplayNameSnapshot}
                       </Link>
-                    </details>
-                  </td>
-                  <td>
-                    <span className="maintenance-record-status">
-                      {quote.withdrawnAt ? "Withdrawn" : quote.declinedAt ? "Declined" : "Received"}
-                    </span>
-                    {quote.isCurrentAssignment && <p>Currently assigned</p>}
-                    {quote.isHistoricalAssignment && <p>Previously assigned</p>}
-                    {active &&
-                      (quote.withdrawnAt || quote.declinedAt ? (
+                      <span className="quote-secondary">{quote.label}</span>
+                      {(quote.currentPartyState === "archived" ||
+                        quote.currentProviderProfileState === "archived") && (
+                        <span className="quote-secondary">Provider archived</span>
+                      )}
+                    </th>
+                    <td data-label="Work included">{quote.scopeSummary}</td>
+                    <td data-label="Quoted total" className="quote-total">
+                      {formatUsd(cents(quote.amountMinor))}
+                    </td>
+                    <td data-label="Work dates and terms">
+                      {quote.earliestWorkStartOn && quote.estimatedWorkFinishOn ? (
                         <p>
-                          <Link
-                            to={`${workflowUrl("maintenance.quote.create", id)}&replacesQuoteId=${quote.id}`}
-                          >
-                            {quote.declinedAt
-                              ? "Replace declined quote"
-                              : "Replace withdrawn quote"}
-                          </Link>
+                          <strong>Estimated work:</strong> {quote.earliestWorkStartOn} –{" "}
+                          {quote.estimatedWorkFinishOn}
                         </p>
-                      ) : !quote.isCurrentAssignment ? (
-                        <>
+                      ) : (
+                        <p>No work dates supplied.</p>
+                      )}
+                      <p>
+                        <strong>Received:</strong> {quote.receivedOn}
+                      </p>
+                      {quote.validThrough && (
+                        <p>
+                          <strong>Valid through:</strong> {quote.validThrough}
+                        </p>
+                      )}
+                      {quote.termsNotes && <p>{quote.termsNotes}</p>}
+                      <details>
+                        <summary>Documents and history ({quote.documentCount})</summary>
+                        {quote.replacesQuoteId && (
+                          <p>Replaces an earlier quote; the original remains in this comparison.</p>
+                        )}
+                        {quote.withdrawnAt && (
+                          <p>
+                            Withdrawn {formatHomeTime(quote.withdrawnAt)}
+                            {quote.withdrawalReason ? ` · ${quote.withdrawalReason}` : ""}
+                          </p>
+                        )}
+                        {documents(quote.id)}
+                        <Link
+                          state={{ returnTo: `/maintenance?record=issue&id=${id}` }}
+                          to={`${workflowUrl("file.upload")}&entityType=maintenance_quote&entityId=${quote.id}&purpose=supporting_document`}
+                        >
+                          Attach supporting document
+                        </Link>
+                      </details>
+                    </td>
+                    <td data-label="Status and actions" className="quote-status-cell">
+                      <span className="maintenance-record-status">
+                        {quote.withdrawnAt
+                          ? "Withdrawn"
+                          : quote.declinedAt
+                            ? "Declined"
+                            : "Received"}
+                      </span>
+                      {quote.isCurrentAssignment && <p>Currently assigned</p>}
+                      {quote.isHistoricalAssignment && <p>Previously assigned</p>}
+                      {active &&
+                        (quote.withdrawnAt || quote.declinedAt ? (
                           <p>
                             <Link
-                              className="button-link"
-                              to={`${workflowUrl("maintenance.assignment.create", id)}&quoteId=${quote.id}&providerPartyId=${quote.providerPartyId}`}
+                              to={`${workflowUrl("maintenance.quote.create", id)}&replacesQuoteId=${quote.id}`}
                             >
-                              Assign this quote
+                              {quote.declinedAt
+                                ? "Replace declined quote"
+                                : "Replace withdrawn quote"}
                             </Link>
                           </p>
-                          <CommandLinks
-                            target={id}
-                            child={quote.id}
-                            keys={["maintenance.quote.decline", "maintenance.quote.withdraw"]}
-                            title={`Actions for ${quote.label}`}
-                            asButtons
-                            collapsible={false}
-                          />
-                        </>
-                      ) : null)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </ResponsiveTable>
+                        ) : !quote.isCurrentAssignment ? (
+                          <>
+                            <p>
+                              <Link
+                                className="button-link"
+                                to={`${workflowUrl("maintenance.assignment.create", id)}&quoteId=${quote.id}&providerPartyId=${quote.providerPartyId}`}
+                              >
+                                Assign this quote
+                              </Link>
+                            </p>
+                            <CommandLinks
+                              target={id}
+                              child={quote.id}
+                              keys={["maintenance.quote.decline", "maintenance.quote.withdraw"]}
+                              title={`Actions for ${quote.label}`}
+                              asButtons
+                              collapsible={false}
+                            />
+                          </>
+                        ) : null)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </ResponsiveTable>
+        </>
       )}
     </section>
   );

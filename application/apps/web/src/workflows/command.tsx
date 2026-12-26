@@ -434,6 +434,7 @@ export function CommandLinks({
             <button
               key={key}
               type="button"
+              data-workflow={key}
               id={restoreContactFocus ? `action-${key}-${child ?? target}` : undefined}
               data-restore-record-focus={restoreContactFocus ? true : undefined}
               onClick={(event) => {

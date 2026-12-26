@@ -4580,6 +4580,7 @@ a.directory-coverage-card:focus-visible {
 .lease-participants .workflow-actions-inline > a {
   display: inline-flex;
   align-items: center;
+  box-sizing: border-box;
   margin: 0;
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--control-border);
@@ -5921,6 +5922,7 @@ form[aria-label="Home filters"] select {
 }
 @media (pointer: coarse) {
   button,
+  .button-link,
   summary,
   aside a,
   .page-tabs > :is(a, button),
@@ -5943,6 +5945,7 @@ form[aria-label="Home filters"] select {
 }
 @media (max-width: 767px) {
   button,
+  .button-link,
   summary,
   .page-tabs > :is(a, button),
   .property-status-tabs > a {
@@ -6493,6 +6496,20 @@ form[aria-label="Home filters"] select {
   gap: 0.5rem;
   margin-block: 1rem;
 }
+.issue-detail-actions button {
+  margin: 0;
+}
+.issue-detail-actions .issue-primary-action {
+  background: var(--accent);
+  color: var(--canvas);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.issue-detail-actions .issue-primary-action:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--canvas);
+}
 .issue-detail-actions .workflow-actions-inline {
   display: flex;
   flex-wrap: wrap;
@@ -6500,11 +6517,31 @@ form[aria-label="Home filters"] select {
   gap: 0.5rem;
   margin: 0;
 }
+.issue-detail-actions .workflow-actions-inline > button[data-workflow="maintenance.issue.cancel"] {
+  color: var(--danger);
+  border-color: var(--danger);
+}
 .issue-detail-actions .workflow-actions-inline > a {
   padding: 0.55rem 0.8rem;
   border: 1px solid var(--border);
   border-radius: 0.4rem;
   text-decoration: none;
+}
+.issue-section-footer-link {
+  margin: 0.35rem 0 0.75rem;
+  font-size: var(--type-small);
+}
+@media (min-width: 360px) and (max-width: 767px) {
+  .issue-detail-summary {
+    padding: 0.9rem 1rem;
+  }
+  .issue-detail-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem 0.9rem;
+  }
+  .issue-detail-facts > .issue-fact-wide {
+    grid-column: 1 / -1;
+  }
 }
 .issue-detail-section {
   border-top: 1px solid var(--border);
@@ -6691,6 +6728,10 @@ details.issue-detail-section > summary {
   margin: 0.35rem 0 0;
   font-weight: 600;
 }
+.quote-comparison-caption {
+  margin: 0.25rem 0 0.65rem;
+  font-size: var(--type-small);
+}
 .maintenance-quote-scroll {
   max-width: 100%;
   overflow-x: auto;
@@ -6738,6 +6779,68 @@ details.issue-detail-section > summary {
   white-space: nowrap;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
+}
+@media (max-width: 767px) {
+  .maintenance-quote-scroll {
+    border: 0;
+    border-radius: 0;
+    overflow-x: visible;
+  }
+  .maintenance-quote-table {
+    min-width: 0;
+  }
+  .maintenance-quote-scroll[data-stack-mobile="true"] tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.5rem 0.75rem;
+    padding: 0.9rem;
+    margin-bottom: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .maintenance-quote-scroll[data-stack-mobile="true"] tbody th.quote-provider-cell {
+    grid-column: 1;
+    grid-row: 1;
+    width: auto;
+    padding: 0;
+    border: 0;
+  }
+  .maintenance-quote-scroll[data-stack-mobile="true"] tbody td.quote-total {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    align-self: start;
+    width: auto;
+    padding: 0;
+    border: 0;
+    color: var(--accent);
+    font-size: 1.05rem;
+  }
+  .maintenance-quote-scroll[data-stack-mobile="true"] tbody td.quote-total::before,
+  .maintenance-quote-scroll[data-stack-mobile="true"] tbody td.quote-status-cell::before {
+    content: none;
+  }
+  .maintenance-quote-scroll[data-stack-mobile="true"] tbody td:not(.quote-total) {
+    grid-column: 1 / -1;
+    width: auto;
+    padding: 0.5rem 0 0;
+    border-top: 1px solid var(--border);
+  }
+  .maintenance-quote-scroll[data-stack-mobile="true"] tbody td[data-label]::before {
+    display: block;
+    margin-bottom: 0.2rem;
+    font-size: var(--type-small);
+  }
+  .maintenance-quote-scroll[data-stack-mobile="true"] .quote-status-cell {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .maintenance-quote-scroll[data-stack-mobile="true"] .quote-status-cell > p {
+    margin: 0;
+  }
 }
 .receipt-notes {
   white-space: pre-wrap;

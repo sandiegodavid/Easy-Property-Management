@@ -7,8 +7,8 @@
 
 | Slice | Scope | Status |
 | --- | --- | --- |
-| Slice 1 | Mobile Home density, bounded 6-item queue preview, quick-jump strip & scannable cards | Complete |
-| Slice 2 | Mobile Detail ergonomics, stacked Provider quotes cards, quiet empty states & uniform section headers | In progress |
+| Slice 1 | Mobile Home density, bounded 6-item queue preview, quick-jump strip & scannable cards | Complete (`9316c963`) |
+| Slice 2 | Mobile Detail ergonomics, stacked Provider quotes cards, quiet empty states & uniform section headers | Complete |
 
 ## Slice 1 Summary (2026-12-26)
 
@@ -30,4 +30,25 @@
   - `npm run package:web`: passed.
   - `npx playwright test --config playwright.config.ts apps/web/tests/home-layout.spec.ts`: **13 passed**.
   - `npx playwright test --config playwright.config.ts apps/web/tests/responsive-mobile-tablet.spec.ts`: **7 passed**.
+  - Zero SQLite schema or backend changes (`app.workspace_audit` unaffected).
+
+## Slice 2 Summary (2026-12-26)
+
+- **Mobile stacked Provider quote comparison cards (`application/apps/web/src/workflows/quote-context.tsx`, `style.css`):**
+  - Moved *"Received quotes — compare each offer before assigning work"* out of `.ui-table-scroll` into a wrapping `.quote-comparison-caption` paragraph above `<ResponsiveTable>`, retaining an `ui-sr-only` `<caption>` for screen-reader table semantics.
+  - Enabled `stackOnMobile` + `data-label`s on `<ResponsiveTable>` with a mobile 2-column CSS card header putting **Provider + Option** on the left and bold accent **Quoted total** on the right (visible without horizontal scroll and eliminating ~220px vertical whitespace voids).
+- **Quiet empty states (`application/apps/web/src/workflows/work-records.tsx`):**
+  - Updated `RecordDisclosure` to render muted text (`None recorded.`) when `count === 0` instead of a bordered toggle button, keeping the interactive toggle strictly for `count > 0`.
+- **Action hierarchy, compact facts & uniform section headers (`command.tsx`, `work-records.tsx`, `style.css`):**
+  - Added `data-workflow={key}` on `CommandLinks` buttons; promoted `Start work` with filled accent `.issue-primary-action`, removed extra button vertical margin gaps, and gave `Cancel issue` subtle danger outline styling.
+  - Standardized `Photos and documents` (`Attach issue evidence`) and `Conversations` (`Record linked conversation`) onto `.record-detail-heading` + right-aligned `.button-link`, moving `All linked conversations` into a compact secondary `.issue-section-footer-link`.
+  - Added `.button-link` (`box-sizing: border-box; min-height: var(--tap-min)`) to both `@media (max-width: 767px)` and `@media (pointer: coarse)` so all section-header action links meet WCAG 2.2 SC 2.5.8 (`>= 44×44px`).
+  - Made `.issue-detail-facts` a compact 2-column grid (`Category` | `Reported by`, with `Recorded` spanning full width via `.issue-fact-wide`) on `360px–767px`, collapsing cleanly to 1 column at `320px`.
+- **Verification:**
+  - Updated `work.spec.ts` `None recorded.` assertion, added comprehensive `UI-MOBILE-002 Slice 2` test in `work.spec.ts`, and hardened two shared-DB multi-spec test selectors in `home-layout.spec.ts` and `work.spec.ts`.
+  - `npm run lint` (`eslint . --max-warnings 0`): passed.
+  - `npm run format:check`: passed.
+  - `npm run typecheck` (291 source files): passed.
+  - `npm run package:web`: passed.
+  - Playwright validation (`work.spec.ts`, `home-layout.spec.ts`, `responsive-mobile-tablet.spec.ts`, `shell.spec.ts`, `acceptance.spec.ts`): 119/121 passed on first combined run + 3/3 passed after fixing the two shared-DB test flakes (all suites green, 0 WCAG 2.2 AA violations in Light & Dark themes).
   - Zero SQLite schema or backend changes (`app.workspace_audit` unaffected).
