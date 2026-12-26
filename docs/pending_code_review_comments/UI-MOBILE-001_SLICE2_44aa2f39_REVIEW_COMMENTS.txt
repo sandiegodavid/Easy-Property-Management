@@ -1,0 +1,100 @@
+Code Review — UI-MOBILE-001 Slice 2 (Commit 44aa2f39)
+Branch: ai_reset_random_add
+Reviewed against:
+  - docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md (Slice 2 specification; Design Decisions D2.1–D2.6, D5; Validation Matrix)
+  - AGENTS.md (Clean Code & SOLID principles, WCAG 2.2 AA, edge cases, zero lint suppressions, regression safety)
+Review date: 2026-12-25
+
+Static checks verified on 44aa2f39:
+  - `npm run lint`: PASSED (0 errors, 0 warnings)
+  - `npm run format:check`: PASSED
+  - `npm run typecheck`: PASSED (289 source files)
+  - Zero lint/type suppressions in commit diff: VERIFIED
+
+Summary:
+  - 6 actionable findings (3 [P1], 3 [P2]) grouped by module/boundary.
+  - Core architecture (stable `<Outlet />` mount position across form factors, `HostedSessionActionsContext` delegation without duplicating security logic, deterministic mobile bottom-bar selection, and `/tenants` + `/parties` degraded-route fix) is solid; fix the P1/P2 defects below before advancing to Slice 3.
+
+================================================================================
+MODULE 1: Hosted Chrome Bridge (`managed-security.tsx`, `hosted-session.tsx`, `mobile-navigation.tsx`, `style.css`)
+================================================================================
+
+1. [P1] Mobile "Security & devices" panel cannot be dismissed once opened and mounts off-screen without focus transfer
+   - Files & lines:
+     * `application/apps/web/src/app/managed-security.tsx:578-654, 708`
+     * `application/apps/web/src/app/mobile-navigation.tsx:287-297`
+     * `application/apps/web/src/style.css:1742-1744`
+   - Problem:
+     On `< 768px`, tapping "Security & devices" in the `More` sheet closes the sheet and calls `sessionActions.openSecurityPanel()`, which executes `setOpen(true)` (`managed-security.tsx:708`). That sets `data-has-notice="true"` and renders `<section aria-label="Security">` (`managed-security.tsx:596-654`) inside `<header className="hosted-session-banner">`. However:
+     (a) The ONLY button that calls `setOpen(!open)` (`Security`) lives inside `.hosted-session-routine` (`managed-security.tsx:588-590`), which is hidden with `display: none` on `< 768px` (`style.css:1742-1744`). `<section aria-label="Security">` itself has no Close button, and `openSecurityPanel` only sets `true` (never toggles). Once opened on mobile, the Security panel is permanently stuck open until page reload or sign-out.
+     (b) `<header className="hosted-session-banner">` sits at the very top of the document above `<main>`, while closing `<BottomSheet>` returns focus to the bottom-bar `More` trigger. If the operator is scrolled down a page, tapping "Security & devices" opens the panel off-screen with no visible feedback and leaves keyboard/screen-reader focus at the bottom bar.
+   - Action:
+     Add an explicit Close button inside `<section aria-label="Security">` (calling `setOpen(false)`) and, when opened via `openSecurityPanel()`, scroll the Security section into view and move focus to its heading or close control (or present the Security & devices controls in a dismissible modal/sheet owned by `ManagedSecurity`). Add a mobile test case in `shell.spec.ts` verifying open -> visible/focused -> close for "Security & devices".
+
+================================================================================
+MODULE 2: Tablet Collapsible Rail (`mobile-navigation.tsx`, `shell.tsx`, `style.css`)
+================================================================================
+
+2. [P1] Portrait tablet (`768px–1023px`) expanded overlay rail crushes `.workspace-body` into a `64px` grid track and offsets the drawer by `109px`
+   - Files & lines:
+     * `application/apps/web/src/style.css:1607-1629`
+     * `application/apps/web/src/app/shell.tsx:683-704`
+     * `application/apps/web/src/app/mobile-navigation.tsx:426-443`
+   - Problem:
+     `.shell--tablet` defines `grid-template-columns: var(--tablet-rail-collapsed) minmax(0, 1fr)` (`style.css:1607-1609`), and `.workspace-body` has no `grid-column` assignment anywhere in `style.css`. When the portrait tablet rail expands (`data-overlay="true" data-expanded="true"`), both `.tablet-rail-scrim` and `.tablet-rail` become `position: fixed` (removed from CSS Grid flow) alongside the `position: absolute` `.skip-link`. `.workspace-body` becomes the sole in-flow grid item and auto-places into Column 1 (`var(--tablet-rail-collapsed)` = `4rem` / `64px` wide), crushing the entire page into a `64px` column behind the overlay—violating D2.6 ("expanding opens a `220px` overlay rail with backdrop dismiss so page content is not crushed").
+     Additionally, `.tablet-rail[data-overlay="true"][data-expanded="true"]` sets `top: var(--workspace-header-height)` (`6.8125rem` / `109px`) while `.tablet-rail-scrim` spans `inset: 0` (`style.css:1621-1632`). Because `.ui-brand` is non-sticky and scrolls off-screen (and sits below `.hosted-session-banner` in hosted mode), the expanded overlay drawer jumps down `109px` with an empty gap above it when scrolled or cuts across `.ui-brand` in hosted mode.
+   - Action:
+     Explicitly assign `.shell--tablet > .workspace-body { grid-column: 2; }` (and `.tablet-rail { grid-column: 1; }`) under `@media (min-width: 768px) and (max-width: 1199px)` so `.workspace-body` never shifts tracks when the overlay opens. Anchor `.tablet-rail[data-overlay="true"][data-expanded="true"]` at `top: 0` (matching the full-viewport scrim) and assert `.workspace-body` bounding width stays unchanged when opening the `768×1024` overlay in `shell.spec.ts`.
+
+3. [P2] `TabletRail` keyboard/focus accessibility gaps (D2.6 focus tooltips, overlay focus containment, collapsed `More` focus drop) and concealed backup-attention state
+   - Files & lines:
+     * `application/apps/web/src/app/mobile-navigation.tsx:376-400, 444-531`
+     * `application/apps/web/src/app/shell.tsx:731`
+   - Problem:
+     (a) Collapsed icon-only items (`mobile-navigation.tsx:456-467, 485-492, 496-528`) rely solely on the native HTML `title` attribute, which does not appear on keyboard focus (nor touch), falling short of D2.6 ("accessible `aria-label` + focus/hover tooltip").
+     (b) When `hidden.length > 0` and collapsed, clicking `.tablet-rail-more-trigger` (`mobile-navigation.tsx:483-493`) expands the rail and unmounts that button in favor of a closed `<details className="more-destinations">`, dropping focus to `document.body` instead of moving focus to `<details> > summary` (or opening it). Likewise, pressing Escape (`mobile-navigation.tsx:378-389`) while focus is inside `<details>` unmounts `<details>` without returning focus to `.tablet-rail-toggle`.
+     (c) While the portrait overlay (`isOverlayOpen`) is open, keyboard Tab/Shift+Tab is not contained within the overlay rail (unlike `BottomSheet` via `trapSheetTabKey`), allowing focus to move behind `.tablet-rail-scrim` onto obscured page controls (WCAG 2.2 SC 2.4.11).
+     (d) `<WorkspaceStatusBlock backup={backup} />` is only rendered when `expanded` is true (`mobile-navigation.tsx:530`), and `.mobile-backup-alert` is mobile-only (`shell.tsx:731`). Since the tablet rail defaults to collapsed, local `backup.data.needsAttention` / `backup.isError` is completely invisible on tablet until expanded.
+   - Action:
+     Add a CSS hover/focus-visible tooltip for collapsed rail items (or style `.tablet-rail-label` as a positioned tooltip on `:hover`/`:focus-visible`), manage focus cleanly on `More` expand and Escape close (restoring focus to the toggle ref), trap Tab within `.tablet-rail` when `isOverlayOpen` is true (reusing `trapSheetTabKey` from `@epm/ui`), and surface a non-concealed attention indicator on tablet when local backup needs attention (e.g., attention dot on the rail toggle or showing `.mobile-backup-alert` whenever the sidebar status is collapsed).
+
+================================================================================
+MODULE 3: Mobile Top Bar, Bottom Bar & 200% Text-Zoom Reflow (`style.css`, `mobile-navigation.tsx`, `destinations.ts`)
+================================================================================
+
+4. [P1] `.mobile-bottom-bar` and `.mobile-top-bar` overflow and clip/overlap controls under 200% root font-size zoom on `320px–390px` viewports
+   - Files & lines:
+     * `application/apps/web/src/style.css:1750-1827`
+     * `application/packages/ui/src/tokens.css:32`
+   - Problem:
+     `--tap-min` is defined in `rem` (`2.75rem`), which scales to `88px` under 200% root font-size zoom (`html { font-size: 200% }`, per D1's 200% text-zoom contract and the Validation Matrix down to `320px`).
+     (a) In `.mobile-bottom-bar` (`grid-template-columns: repeat(5, minmax(0, 1fr))`), `.mobile-bottom-tab` sets `min-width: var(--tap-min)` (`style.css:1819`). At 200% zoom, each tab enforces an `88px` minimum width inside a `~58px–72px` grid track (`5 × 88px = 440px+`), causing tabs to overlap each other and pushing the 5th tab (`More`) off the right edge of `320px` and `390px` viewports.
+     (b) In `.mobile-top-bar`, `.mobile-top-bar-action` sets `min-width: var(--tap-min); min-height: var(--tap-min)` (`style.css:1788-1789`) inside a `flex-shrink: 0` container, and `.mobile-top-bar-brand img.workspace-brand` sets `height: 1.75rem; width: auto` (`style.css:1773-1776`). At 200% zoom, three actions (`unfinishedCount > 0`) plus bar padding (`3 × 88px + 48px + 16px = 328px`) exceed `320px` on their own (causing horizontal page overflow because `.mobile-top-bar` is in-flow `position: sticky`), and the `1.75rem` (`56px`) fixed logo height either overflows or distorts against `max-width: 100%`.
+   - Action:
+     Replace `min-width: var(--tap-min)` on `.mobile-bottom-tab` with `min-width: 0` (5 equal columns on `>= 320px` already exceed `44px`), and bound fixed/sticky icon-button minimum dimensions on `.mobile-top-bar-action` and `.mobile-bottom-tab` using CSS `px` (`44px`) or `min(var(--tap-min), 52px)` so WCAG 2.2 SC 2.5.8 (`44×44 CSS px`) is preserved without blowing out `320px–390px` chrome at 200% zoom. Use `max-height: 1.75rem; height: auto; width: auto; max-width: 100%; object-fit: contain;` (or bounded `px` max-height) on `.mobile-top-bar-brand img.workspace-brand` so the wordmark scales without distortion or horizontal overflow.
+
+5. [P2] Mobile bottom-bar grid column count, `selectMobileNavigationDestinations` `"settings"` guard, and demo expiry wording
+   - Files & lines:
+     * `application/apps/web/src/style.css:1803-1804`
+     * `application/apps/web/src/app/destinations.ts:76-84`
+     * `application/apps/web/src/app/mobile-navigation.tsx:274-282`
+     * `application/apps/web/src/style.css:1580`
+   - Problem:
+     (a) `.mobile-bottom-bar` hardcodes `grid-template-columns: repeat(5, minmax(0, 1fr))` (`style.css:1804`). When fewer than 3 secondary destinations are visible/enabled (e.g. restricted capabilities or 5+ hidden destinations), tabs cluster on the left leaving empty trailing columns.
+     (b) `selectMobileNavigationDestinations` (`destinations.ts:82-83`) excludes `"home"` but does not exclude `"settings"`, relying implicitly on callers (`shell.tsx:666`) to pre-strip `"settings"` before enforcing D2.3's non-`home`/non-`settings` rule.
+     (c) In `More` sheet's `.mobile-more-session` (`mobile-navigation.tsx:276`), `sessionActions.expiresAtIso` is always labeled `"Session expires …"` even in demo mode where `hosted-session.tsx:176` supplies `session.demoExpiresAt` (labeled `"Demo expires …"` on desktop).
+     (d) Orphaned `.narrow-nav { display: none; }` (`style.css:1580`) remains after removing `<details className="narrow-nav">` from `shell.tsx`.
+   - Action:
+     Use `grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);` on `.mobile-bottom-bar`; exclude `item.id !== "settings"` inside `selectMobileNavigationDestinations`; label demo expiry `"Demo expires "` when `sessionActions.mode === "demo"`; and remove the unused `.narrow-nav` rule.
+
+================================================================================
+MODULE 4: App Shell Back-Link Placement (`shell.tsx`)
+================================================================================
+
+6. [P2] Mobile `<HomeReturn />` renders outside `#workspace-content` above alert banners and behind route-change focus
+   - Files & lines:
+     * `application/apps/web/src/app/shell.tsx:625-632, 688-690, 726-730, 761-764`
+   - Problem:
+     On mobile, `<div className="mobile-home-return"><HomeReturn /></div>` (`shell.tsx:726-730`) renders inside `.workspace-body` above `mobile-backup-alert`, `HostedMaintenanceBanner`, `CapacityDraftReturn`, `.workspace-degraded-banner`, and before `<section id="workspace-content" tabIndex={-1} ref={content}>` (`shell.tsx:761`). Because `Layout` focuses `#workspace-content` on every route change (`shell.tsx:632`) and the skip link jumps to `#workspace-content` (`shell.tsx:688`), a mobile operator navigating from Home (where `ParentBackLink` defers to `HomeReturn`) lands *past* the `← Back to Home` / `← Back to Needs action` link in forward Tab order, and banners push the back link away from the page heading. This also diverges from D2.2 ("Keep the single context-aware `← Back to …` link (`ParentBackLink`, `DirectoryParentReturn`, `ContextNavigator`, `HomeReturn`) inside `#workspace-content` right above the page heading on all form factors").
+   - Action:
+     Render mobile `<HomeReturn />` inside `#workspace-content` (within `<PageAsOfProvider>`, immediately before `<DirectoryParentReturn />`) so it stays directly above the page heading and in forward Tab order after route focus.
