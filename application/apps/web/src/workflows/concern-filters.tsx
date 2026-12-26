@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
@@ -25,9 +25,18 @@ function NameFilter({
   const { scope } = useWorkspace();
   const inputId = useId();
   const [choice, setChoice] = useState({ id: selected, label: "" });
+  const [prevSelected, setPrevSelected] = useState(selected);
   const [text, setText] = useState("");
   const [search, setSearch] = useState("");
   const [looking, setLooking] = useState(false);
+  if (prevSelected !== selected) {
+    setPrevSelected(selected);
+    if (choice.id !== selected) {
+      setChoice({ id: selected, label: "" });
+      setText("");
+      setLooking(false);
+    }
+  }
   useEffect(() => {
     const timer = setTimeout(() => setSearch(text.trim()), 250);
     return () => clearTimeout(timer);
@@ -142,6 +151,8 @@ export function ConcernFilters() {
   const location = useLocation();
   const [resetCount, setResetCount] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const suiteSelectRef = useRef<HTMLSelectElement>(null);
+  const leaseSelectRef = useRef<HTMLSelectElement>(null);
   const propertyId = params.get("propertyId") ?? "";
   const ownerId = params.get("ownerId") ?? "";
   const spaceId = params.get("spaceId") ?? "";
@@ -206,6 +217,13 @@ export function ConcernFilters() {
           ["executed", "ended", "terminated"].includes(item.status),
         )
       : [];
+  const spaceCount = property.data?.spaces.length ?? 0;
+  useLayoutEffect(() => {
+    if (suiteSelectRef.current) suiteSelectRef.current.value = spaceId;
+  }, [spaceId, propertyId, spaceCount]);
+  useLayoutEffect(() => {
+    if (leaseSelectRef.current) leaseSelectRef.current.value = leaseId;
+  }, [leaseId, propertyId, spaceId, periods.length]);
   const selectedLease = useQuery({
     queryKey: scope.key("concern-filter-selected-lease", leaseId),
     enabled: showLease && !!leaseId,
@@ -292,6 +310,8 @@ export function ConcernFilters() {
       next.delete("tenantPartyId");
     }
     if (key === "leaseId") next.delete("tenantPartyId");
+    next.delete("cursor");
+    next.delete("previousCursor");
     setParams(next, {
       replace: true,
       preventScrollReset: true,
@@ -428,19 +448,13 @@ export function ConcernFilters() {
               <option value="all">All concerns</option>
             </select>
           </label>
-          <NameFilter
-            key={`owner:${ownerId}`}
-            name="ownerId"
-            label="Owner"
-            group="owners"
-            selected={ownerId}
-          />
+          <NameFilter name="ownerId" label="Owner" group="owners" selected={ownerId} />
           <div className="concern-filter-group">
             <MaintenancePropertyFilter />
             {showSuite && (
               <label>
                 Suite
-                <select name="spaceId" key={`${propertyId}:${spaceId}`} defaultValue={spaceId}>
+                <select ref={suiteSelectRef} name="spaceId" key={propertyId} defaultValue={spaceId}>
                   <option value="">All suites</option>
                   {property.data?.spaces.map((item) => (
                     <option key={item.id} value={item.id}>
@@ -475,8 +489,9 @@ export function ConcernFilters() {
                 <label>
                   Lease period
                   <select
+                    ref={leaseSelectRef}
                     name="leaseId"
-                    key={`${propertyId}:${spaceId}:${leaseId}`}
+                    key={`${propertyId}:${spaceId}`}
                     defaultValue={leaseId}
                     disabled={!propertyId}
                   >
@@ -587,7 +602,6 @@ export function ConcernFilters() {
                 </div>
               ) : (
                 <NameFilter
-                  key={`tenant:${params.get("tenantPartyId") ?? ""}`}
                   name="tenantPartyId"
                   label="Tenant"
                   group="tenants"

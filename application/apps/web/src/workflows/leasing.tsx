@@ -167,18 +167,23 @@ function LeaseDirectory() {
       </header>
       {(() => {
         const clearLeaseFilters = () => {
-          const next = new URLSearchParams(params);
-          for (const key of [
-            "status",
-            "propertyId",
-            "spaceId",
-            "tenantPartyId",
-            "cursor",
-            "previousCursor",
-            "due",
-          ])
-            next.delete(key);
-          setParams(next, { replace: true, preventScrollReset: true });
+          setParams(
+            (current) => {
+              const next = new URLSearchParams(current);
+              for (const key of [
+                "status",
+                "propertyId",
+                "spaceId",
+                "tenantPartyId",
+                "cursor",
+                "previousCursor",
+                "due",
+              ])
+                next.delete(key);
+              return next;
+            },
+            { replace: true, preventScrollReset: true, flushSync: true },
+          );
         };
         const leaseChips: { key: string; label: string }[] = [];
         if (propertyId) {

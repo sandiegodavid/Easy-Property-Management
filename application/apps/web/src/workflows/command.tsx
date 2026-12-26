@@ -1844,11 +1844,17 @@ function CommandEditor({
             if (definition.formKey === "intake.source.import") {
               if (intakeFiles.length === 0)
                 throw new Error("Select at least one file before importing.");
+              const hasRecoveredAttachments =
+                Array.isArray(recovered?.payload.attachments) &&
+                recovered.payload.attachments.length > 0;
               const savedManifest = (
-                Array.isArray(state.record?.payload.attachments)
-                  ? state.record.payload.attachments
-                  : Array.isArray(values.attachments)
-                    ? values.attachments
+                hasRecoveredAttachments && !clearedRecoveredIntake
+                  ? Array.isArray(state.record?.payload.attachments) &&
+                    state.record.payload.attachments.length > 0
+                    ? state.record.payload.attachments
+                    : recovered.payload.attachments
+                  : Array.isArray(currentValues.attachments)
+                    ? currentValues.attachments
                     : []
               ) as { role: string; contentSha256: string }[];
               if (savedManifest.length > 0) {
@@ -2004,7 +2010,12 @@ function CommandEditor({
                       !clearedRecoveredFile &&
                       values.contentSha256,
                     );
-                    const handleEvidenceFiles = (selected: File[]) => {
+                    const handleEvidenceFiles = (selected: File[], source: "file" | "camera") => {
+                      const sibling =
+                        source === "file"
+                          ? evidenceCameraInputRef.current
+                          : evidenceFileInputRef.current;
+                      if (sibling) sibling.value = "";
                       const file = selected[0];
                       setAttachment(undefined);
                       if (!file) return;
@@ -2024,11 +2035,14 @@ function CommandEditor({
                           setAttachment(file);
                           setError(undefined);
                         })
-                        .catch((cause: unknown) =>
+                        .catch((cause: unknown) => {
+                          if (evidenceFileInputRef.current) evidenceFileInputRef.current.value = "";
+                          if (evidenceCameraInputRef.current)
+                            evidenceCameraInputRef.current.value = "";
                           setError(
                             cause instanceof Error ? cause.message : "Could not read evidence.",
-                          ),
-                        )
+                          );
+                        })
                         .finally(() => setSelecting(false));
                     };
                     return (
@@ -2111,18 +2125,31 @@ function CommandEditor({
               {definition.formKey === "intake.source.import" && (
                 <>
                   {(() => {
+                    const hasRecoveredIntakeAttachments =
+                      Array.isArray(recovered?.payload.attachments) &&
+                      recovered.payload.attachments.length > 0;
                     const requiresOriginalManifest = Boolean(
-                      recovered && (!clearedRecoveredIntake || state.command === "outcome_unknown"),
+                      hasRecoveredIntakeAttachments &&
+                      (!clearedRecoveredIntake || state.command === "outcome_unknown"),
                     );
                     const canClearDraftIntake = Boolean(
-                      recovered &&
+                      hasRecoveredIntakeAttachments &&
                       state.command !== "outcome_unknown" &&
                       !locked &&
                       !clearedRecoveredIntake &&
                       Array.isArray(values.attachments) &&
                       values.attachments.length > 0,
                     );
-                    const handleIntakeFiles = (selected: File[]) => {
+                    const clearIntakeRefs = () => {
+                      if (intakeFileInputRef.current) intakeFileInputRef.current.value = "";
+                      if (intakeCameraInputRef.current) intakeCameraInputRef.current.value = "";
+                    };
+                    const handleIntakeFiles = (selected: File[], source: "file" | "camera") => {
+                      const sibling =
+                        source === "file"
+                          ? intakeCameraInputRef.current
+                          : intakeFileInputRef.current;
+                      if (sibling) sibling.value = "";
                       setIntakeFiles([]);
                       if (!selected.length) return;
                       if (
@@ -2130,6 +2157,7 @@ function CommandEditor({
                         selected.some((file) => file.size > 50 * 1024 * 1024) ||
                         selected.reduce((sum, file) => sum + file.size, 0) > 100 * 1024 * 1024
                       ) {
+                        clearIntakeRefs();
                         setError(
                           "Select at most 20 files, each at most 50 MiB, totaling at most 100 MiB.",
                         );
@@ -2144,7 +2172,7 @@ function CommandEditor({
                           )
                             throw new Error("Select at most 20 files totaling at most 100 MiB.");
                           const previous = (
-                            !clearedRecoveredIntake &&
+                            requiresOriginalManifest &&
                             Array.isArray(state.record?.payload.attachments) &&
                             state.record.payload.attachments.length > 0
                               ? state.record.payload.attachments
@@ -2174,13 +2202,14 @@ function CommandEditor({
                           setIntakeFiles(selected);
                           setError(undefined);
                         })
-                        .catch((cause: unknown) =>
+                        .catch((cause: unknown) => {
+                          clearIntakeRefs();
                           setError(
                             cause instanceof Error
                               ? cause.message
                               : "Could not read source attachments.",
-                          ),
-                        )
+                          );
+                        })
                         .finally(() => setSelecting(false));
                     };
                     return (

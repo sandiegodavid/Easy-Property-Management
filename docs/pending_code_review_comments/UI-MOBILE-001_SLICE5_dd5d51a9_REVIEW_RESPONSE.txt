@@ -1,0 +1,60 @@
+Review Response — UI-MOBILE-001 Slice 5 (Commit dd5d51a9)
+Date: 2026-12-26
+Responding to: docs/pending_code_review_comments/UI-MOBILE-001_SLICE5_dd5d51a9_REVIEW_COMMENTS.txt
+
+All 7 actionable findings (2 P1, 5 P2) have been addressed:
+
+1. [P1] `intake.source.import` draft clear immediate submit & empty-attachment resumed draft dead-end
+   - File: `application/apps/web/src/workflows/command.tsx:1843-1870, 2118-2210`
+   - Change:
+     * Gated `requiresOriginalManifest` and `canClearDraftIntake` on `hasRecoveredIntakeAttachments` (`Array.isArray(recovered?.payload.attachments) && recovered.payload.attachments.length > 0`), eliminating the dead-end when resuming a draft saved with 0 attachments.
+     * Updated `onSubmit` (`command.tsx:1846-1870`) to enforce `state.record?.payload.attachments` / `recovered.payload.attachments` only when `hasRecoveredAttachments && !clearedRecoveredIntake`; otherwise it validates `intakeFiles` against `currentValues.attachments` before `controller.submit(dispatch)` flushes the new manifest and `dispatch(saved)` runs strict SHA-256 verification. `outcome_unknown` replay remains untouched and strictly verifies against the immutable dispatched `saved.payload.attachments`.
+
+2. [P2] Dual-input `<EvidenceFilePicker>` stale sibling filename & rejection input clearing
+   - Files:
+     * `application/apps/web/src/shared/evidence-file-picker.tsx:24-53`
+     * `application/apps/web/src/workflows/command.tsx:2010-2046, 2135-2205`
+   - Change: Passed `source: "file" | "camera"` from `<EvidenceFilePicker>` to `onFiles`. In `command.tsx` (`handleEvidenceFiles` and `handleIntakeFiles`), cleared the sibling `<input type="file">` ref whenever files are selected from the other input, and cleared both refs on validation rejection so displayed filenames always match React state and immediate reselection fires `onChange`.
+
+3. [P1] Tasks `Clear filters` omitting `entityType`/`entityId`/`reminderPage` and `hasTaskFilters` omitting `entityId`
+   - File: `application/apps/web/src/workflows/work.tsx:566-625`
+   - Change: Included `entityId` in `hasTaskFilters`, deleted `"entityType"`, `"entityId"`, and `"reminderPage"` inside `clearTaskFilters`, and deleted `"reminderPage"` when `removeWorkFilter("entityId")` removes the `Related record` chip.
+
+4. [P2] Open-sheet focus loss from value-keyed controls inside `<FilterBarSheet>`
+   - Files:
+     * `application/apps/web/src/workflows/maintenance-context.tsx:58, 76-80, 297`
+     * `application/apps/web/src/workflows/concern-filters.tsx:25-39, 152-155, 224-230, 458-515, 595`
+     * `application/apps/web/src/workflows/work.tsx:793`
+   - Change:
+     * Removed `key={`${selectedReporterPartyId}:${reporterOptions.length}`}` on Maintenance `Reporter contact` and synced `reporterSelectRef.current.value` in `useLayoutEffect`.
+     * Removed value-based keys from Owner Concerns `Suite` (`key={propertyId}`) and `Lease period` (`key={`${propertyId}:${spaceId}`}`) with `useLayoutEffect` ref synchronization, and removed value-keys from `NameFilter` (`ownerId`, `tenantPartyId`) while keeping prop synchronization in render state adjustment.
+     * Removed `key={params.get("partyId") ?? ""}` from `ConversationParticipantFilter` (which already uses a controlled `<select value={selected}>`).
+
+5. [P2] `ConcernFilters.removeConcernFilter` stale pagination cursors & `LeaseDirectory.clearLeaseFilters` updater parity
+   - Files:
+     * `application/apps/web/src/workflows/concern-filters.tsx:311-314`
+     * `application/apps/web/src/workflows/leasing.tsx:169-185`
+   - Change: Deleted `"cursor"` and `"previousCursor"` in `removeConcernFilter`, and updated `clearLeaseFilters` to use a functional `setParams((current) => ..., { replace: true, preventScrollReset: true, flushSync: true })` updater matching `setFilter`.
+
+6. [P2] Double-wrapped `.receipt-allocation-scroll` in `InspectionComparisonPanel`
+   - File: `application/apps/web/src/workflows/inspection-summary.tsx:329`
+   - Change: Removed the redundant outer `<div className="receipt-allocation-scroll">` wrapper so `<ResponsiveTable className="receipt-allocation-scroll">` is the sole horizontal scroll container.
+
+7. [P2] Expanded Slice 5 Playwright regression coverage
+   - Files:
+     * `application/apps/web/tests/leasing-inspections.spec.ts:2800-2855`
+     * `application/apps/web/tests/intake.spec.ts:476-530`
+     * `application/apps/web/tests/work.spec.ts:4515-4625`
+   - Change:
+     * Added `Purpose (required)` field preservation across `"Clear saved file and choose another"`, rejected-file input clear, and sibling picker clear assertions in `leasing-inspections.spec.ts`.
+     * Added `intake.spec.ts` test verifying empty-attachment draft resume without dead-end and `"Clear saved files and choose others"` -> immediate replacement submit.
+     * Added `work.spec.ts` assertions for Tasks `Related record` `Clear filters` (`entityType`/`entityId`/`reminderPage`), open-sheet focus retention on Concerns `Suite` and Maintenance `Reporter contact`, and desktop full-width `.task-scope-filter`.
+
+Validation:
+- `npm run format:check`: PASSED
+- `npm run lint`: PASSED (0 errors, 0 warnings)
+- `npm run typecheck`: PASSED (290 source files)
+- `npm run package:web`: PASSED
+- `npx playwright test apps/web/tests/intake.spec.ts`: 9 passed
+- `npx playwright test apps/web/tests/leasing-inspections.spec.ts -g "lease draft opened from a whole office|Leasing filters, shared camera evidence picker"`: 2 passed
+- `npx playwright test apps/web/tests/work.spec.ts -g "maintenance directory organizes issues|concern filter order|concern filters use names|Saved owner concern accepts a direct file attachment|Maintenance, Conversations, Tasks, Concerns, and Intake adapt cleanly"`: 5 passed

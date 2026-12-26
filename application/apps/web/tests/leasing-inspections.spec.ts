@@ -2797,10 +2797,17 @@ test("Leasing filters, shared camera evidence picker, HEIC fallback, and OPS-001
     page.getByRole("link", { name: "Open or download counter-photo.heic", exact: true }),
   ).toHaveAttribute("href", /\/api\/files\/.+\/content$/);
 
-  // 3. OPS-001 resumable draft file clear preserves other fields; outcome_unknown retains strict SHA-256
+  // 3. OPS-001 resumable draft file clear preserves other fields; sibling picker clears cleanly; outcome_unknown retains strict SHA-256
   await page.goto(
     `/money?workflow=file.upload&leaseId=${f.lease.id}&entityType=lease&entityId=${f.lease.id}`,
   );
+  const purposeSelect = page.getByRole("combobox", { name: "Purpose (required)", exact: true });
+  await expect(purposeSelect).toBeVisible();
+  const purposeValues = await purposeSelect
+    .locator("option")
+    .evaluateAll((opts) => opts.map((opt) => (opt as HTMLOptionElement).value).filter(Boolean));
+  const chosenPurpose = purposeValues[purposeValues.length - 1];
+  await purposeSelect.selectOption(chosenPurpose);
   await expect(page.getByLabel("Take a photo", { exact: true })).toHaveAttribute(
     "capture",
     "environment",
@@ -2821,7 +2828,7 @@ test("Leasing filters, shared camera evidence picker, HEIC fallback, and OPS-001
   )!;
   expect(savedDraft).toBeDefined();
 
-  // Resume draft: wrong file is rejected before clearing, then clearing lets operator pick replacement
+  // Resume draft: wrong file is rejected & input cleared; clearing lets operator pick replacement via Take a photo while preserving Purpose
   await page.goto(
     `/money?workflow=file.upload&leaseId=${f.lease.id}&entityType=lease&entityId=${f.lease.id}&resume=${savedDraft.id}`,
   );
@@ -2836,14 +2843,17 @@ test("Leasing filters, shared camera evidence picker, HEIC fallback, and OPS-001
     buffer: Buffer.from("different-photo-bytes"),
   });
   await expect(page.getByText("Selected evidence does not match the saved file.")).toBeVisible();
+  await expect(page.getByLabel("Evidence file (required)", { exact: true })).toHaveValue("");
   await clearFileButton.click();
   await expect(clearFileButton).toHaveCount(0);
-  await page.getByLabel("Evidence file (required)", { exact: true }).setInputFiles({
+  await expect(purposeSelect).toHaveValue(chosenPurpose);
+  await page.getByLabel("Take a photo", { exact: true }).setInputFiles({
     name: "retake.jpg",
     mimeType: "image/jpeg",
     buffer: Buffer.from("retake-photo-bytes"),
   });
   await expect(page.getByText("retake.jpg", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Evidence file (required)", { exact: true })).toHaveValue("");
 
   // Outcome unknown: drop upload response and verify Clear saved file is NOT offered and guidance is shown
   let dropped = false;

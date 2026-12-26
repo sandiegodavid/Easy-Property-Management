@@ -568,7 +568,10 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
             const next = new URLSearchParams(params);
             next.delete(key);
             if (key === "propertyId") next.delete("spaceId");
-            if (key === "entityId") next.delete("entityType");
+            if (key === "entityId") {
+              next.delete("entityType");
+              next.delete("reminderPage");
+            }
             next.delete("cursor");
             next.delete("previousCursor");
             setParams(next, {
@@ -604,7 +607,17 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
           const taskChips: { key: string; label: string }[] = [];
           const clearTaskFilters = () => {
             const next = new URLSearchParams(params);
-            for (const key of ["priority", "due", "state", "status", "cursor", "previousCursor"])
+            for (const key of [
+              "priority",
+              "due",
+              "state",
+              "status",
+              "entityType",
+              "entityId",
+              "reminderPage",
+              "cursor",
+              "previousCursor",
+            ])
               next.delete(key);
             setParams(next, {
               state: navigationState,
@@ -615,7 +628,7 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
             setFilterReset((value) => value + 1);
           };
           const hasTaskFilters = Boolean(
-            priority || due || params.get("state") || params.get("status"),
+            priority || due || params.get("state") || params.get("status") || entityId,
           );
           if (kind === "task") {
             if (!follow && due) {
@@ -778,7 +791,6 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                     <div className="ui-filter-reset-group" key={`comm-secondary:${filterReset}`}>
                       {!linkedConversationScope && <MaintenancePropertyFilter />}
                       <ConversationParticipantFilter
-                        key={params.get("partyId") ?? ""}
                         selected={params.get("partyId") ?? ""}
                         onSelect={(partyId) => {
                           const next = new URLSearchParams(params);

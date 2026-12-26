@@ -328,7 +328,7 @@ export function InspectionComparisonPanel({
           )}
           {item.comparisons.length > 0 && (
             <>
-              <div className="receipt-allocation-scroll">{table(item.comparisons)}</div>
+              {table(item.comparisons)}
               <details>
                 <summary>Printable comparison</summary>
                 <label>

@@ -64,6 +64,7 @@ export function MaintenanceFilters({
   const [params] = useSearchParams();
   const [moreOpened, setMoreOpened] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const reporterSelectRef = useRef<HTMLSelectElement>(null);
   const propertyId = params.get("propertyId") ?? "";
   const selectedReporterPartyId = params.get("reporterPartyId") ?? "";
   const reporterParties = useInfiniteQuery({
@@ -81,6 +82,10 @@ export function MaintenanceFilters({
     getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
   const reporterOptions = reporterParties.data?.pages.flatMap((page) => page.items) ?? [];
+  const hasSelectedReporter = reporterOptions.some((item) => item.id === selectedReporterPartyId);
+  useLayoutEffect(() => {
+    if (reporterSelectRef.current) reporterSelectRef.current.value = selectedReporterPartyId;
+  }, [selectedReporterPartyId, hasSelectedReporter, reporterOptions.length]);
   const selectedProperty = useQuery({
     queryKey: scope.key("maintenance-filter-property-spaces", propertyId),
     enabled: !!propertyId,
@@ -301,7 +306,7 @@ export function MaintenanceFilters({
                 <label>
                   Reporter contact
                   <select
-                    key={`${selectedReporterPartyId}:${reporterOptions.length}`}
+                    ref={reporterSelectRef}
                     name="reporterPartyId"
                     aria-busy={reporterParties.isFetching}
                     defaultValue={selectedReporterPartyId}

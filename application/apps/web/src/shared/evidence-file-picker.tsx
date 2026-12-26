@@ -22,7 +22,7 @@ export function EvidenceFilePicker({
   fileInputRef?: RefObject<HTMLInputElement | null>;
   cameraInputRef?: RefObject<HTMLInputElement | null>;
   cameraHint?: string;
-  onFiles: (files: File[]) => void;
+  onFiles: (files: File[], source: "file" | "camera") => void;
 }) {
   return (
     <div className="evidence-file-picker">
@@ -35,7 +35,7 @@ export function EvidenceFilePicker({
           accept={accept}
           disabled={disabled}
           onChange={(event) => {
-            onFiles(Array.from(event.target.files ?? []));
+            onFiles(Array.from(event.target.files ?? []), "file");
           }}
         />
       </label>
@@ -49,7 +49,7 @@ export function EvidenceFilePicker({
           disabled={disabled}
           onChange={(event) => {
             const file = event.target.files?.[0];
-            onFiles(file ? [file] : []);
+            onFiles(file ? [file] : [], "camera");
           }}
         />
       </label>

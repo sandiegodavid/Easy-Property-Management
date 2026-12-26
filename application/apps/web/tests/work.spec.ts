@@ -4518,6 +4518,13 @@ test("Maintenance, Conversations, Tasks, Concerns, and Intake adapt cleanly on m
   await maintDialog
     .getByRole("combobox", { name: "Issue priority", exact: true })
     .selectOption("high");
+  await maintDialog.getByText("More filters", { exact: true }).click();
+  const reporterSelect = maintDialog.getByRole("combobox", {
+    name: "Reporter contact",
+    exact: true,
+  });
+  await reporterSelect.focus();
+  await expect(reporterSelect).toBeFocused();
   await maintDialog.getByRole("button", { name: "Done", exact: true }).click();
   await expect(maintDialog).toBeHidden();
   await expect(page.getByRole("button", { name: "Remove Property filter" })).toBeVisible();
@@ -4527,6 +4534,45 @@ test("Maintenance, Conversations, Tasks, Concerns, and Intake adapt cleanly on m
   await expect(maintDialog).toBeHidden();
   await expect(page).not.toHaveURL(/propertyId=|priority=/);
   await expect(maintTrigger).toBeFocused();
+
+  // 1b. Tasks Related record filter: Clear filters removes entityType, entityId, and reminderPage
+  await page.goto(`/tasks?entityType=maintenance_issue&entityId=${f.issue.id}&reminderPage=2`);
+  const taskTrigger = page.getByRole("button", { name: "Task filters (1)", exact: true });
+  await expect(taskTrigger).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove Related record filter" })).toBeVisible();
+  await taskTrigger.click();
+  const taskDialog = page.getByRole("dialog", { name: "Task filters" });
+  const taskClear = taskDialog.getByRole("button", { name: "Clear filters", exact: true });
+  await expect(taskClear).toBeVisible();
+  await taskClear.click();
+  await expect(taskDialog).toBeHidden();
+  await expect(page).not.toHaveURL(/entityType=|entityId=|reminderPage=/);
+  await expect(page.getByRole("button", { name: "Task filters", exact: true })).toBeFocused();
+
+  // 1c. Concerns open-sheet focus retention on Suite select
+  const office = await post<Schemas["PropertyMutationResponse"]>(request, "/api/properties", {
+    displayName: `Mobile Concern Office ${crypto.randomUUID()}`,
+    addressLine1: "50 Suite Way",
+    city: "Portland",
+    region: "OR",
+    postalCode: "97201",
+    countryCode: "US",
+    propertyType: "office",
+    inventoryLayout: "office_suites",
+    spaces: [{ displayName: "Suite 101" }, { displayName: "Suite 102" }],
+    ownerships: [{ ownerKind: "local_operator" }],
+    expectedPropertyRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  await page.goto(`/maintenance?tab=concerns&propertyId=${office.id}`);
+  await page.getByRole("button", { name: /^Concern filters/ }).click();
+  const concernDialog = page.getByRole("dialog", { name: "Concern filters" });
+  const suiteSelect = concernDialog.getByRole("combobox", { name: "Suite", exact: true });
+  await suiteSelect.focus();
+  await suiteSelect.selectOption(office.spaces[1].id);
+  await expect(page).toHaveURL(new RegExp(`spaceId=${office.spaces[1].id}`));
+  await expect(suiteSelect).toBeFocused();
+  await concernDialog.getByRole("button", { name: "Done", exact: true }).click();
 
   // 2. Conversations, Tasks, Concerns, and Intake at 320x568 with 0px overflow + mobile filter triggers
   await page.setViewportSize({ width: 320, height: 568 });
@@ -4560,19 +4606,20 @@ test("Maintenance, Conversations, Tasks, Concerns, and Intake adapt cleanly on m
     "environment",
   );
 
-  // 4. Desktop (1440x900): More filters spans full width of .maintenance-directory-filters
+  // 4. Desktop (1440x900): More filters & task-scope-filter span full width of .maintenance-directory-filters
   await page.setViewportSize({ width: 1440, height: 900 });
-  for (const url of [
-    "/maintenance",
-    "/conversations",
-    "/maintenance?tab=concerns",
-    "/conversations?intake=true",
-  ]) {
+  for (const [url, selector] of [
+    ["/maintenance", ".maintenance-more-filters"],
+    ["/conversations", ".maintenance-more-filters"],
+    ["/maintenance?tab=concerns", ".maintenance-more-filters"],
+    ["/conversations?intake=true", ".maintenance-more-filters"],
+    ["/tasks", ".task-scope-filter"],
+  ] as const) {
     await page.goto(url);
     const filtersBox = (await page.locator(".maintenance-directory-filters").boundingBox())!;
-    const moreBox = (await page
-      .locator(".maintenance-directory-filters .maintenance-more-filters")
+    const disclosureBox = (await page
+      .locator(`.maintenance-directory-filters ${selector}`)
       .boundingBox())!;
-    expect(moreBox.width).toBeGreaterThan(filtersBox.width - 64);
+    expect(disclosureBox.width).toBeGreaterThan(filtersBox.width - 64);
   }
 });
