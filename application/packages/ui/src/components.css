@@ -170,6 +170,9 @@
 }
 
 /* Mobile card upgrades for DisclosureRow */
+.ui-summary-content {
+  display: contents;
+}
 .ui-summary-main {
   flex: 1 1 auto;
   min-width: 0;
@@ -182,33 +185,33 @@
 }
 @media (max-width: 767px) {
   .ui-summary {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
-    gap: 0.375rem 0.75rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
     min-height: var(--tap-min);
     padding: 0.875rem 1rem;
   }
+  .ui-summary-content {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.375rem;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
   .ui-summary-main {
-    grid-column: 1;
+    width: 100%;
   }
   .ui-summary-status {
-    grid-column: 1;
-    justify-self: start;
     padding: 0.15rem 0.5rem;
     border-radius: 999px;
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text);
   }
-  .ui-summary-action {
-    grid-column: 1;
-    justify-self: start;
-  }
   .ui-chevron {
-    grid-column: 2;
-    grid-row: 1 / span 3;
-    align-self: center;
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -242,6 +245,9 @@
   border-radius: 0;
   background: transparent;
 }
+button.ui-bottom-sheet-scrim:hover:not(:disabled) {
+  background: transparent;
+}
 .ui-bottom-sheet {
   position: relative;
   z-index: 1;
@@ -250,6 +256,7 @@
   flex-direction: column;
   width: 100%;
   max-width: 40rem;
+  max-height: 85vh;
   max-height: 85dvh;
   margin-inline: auto;
   background: var(--raised);
@@ -317,18 +324,19 @@
   align-items: flex-end;
   gap: 0.75rem;
 }
+.ui-filter-bar--inline > .ui-filter-primary,
 .ui-filter-inline-fields,
 .ui-filter-sheet-inline {
   display: contents;
 }
-.ui-filter-strip {
+.ui-filter-bar--mobile {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   width: 100%;
 }
-.ui-filter-strip-primary {
+.ui-filter-bar--mobile > .ui-filter-primary {
   flex: 1 1 12rem;
   min-width: 0;
 }
@@ -366,8 +374,13 @@
   color: var(--canvas);
   border-color: var(--accent);
 }
+button.ui-filter-done:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--canvas);
+}
 
-/* StickyActionBar */
+/* StickyActionBar — vertical padding & border stay invariant across sticky/static states so ResizeObserver never oscillates */
 .ui-sticky-action-bar {
   display: flex;
   flex-wrap: wrap;
@@ -375,26 +388,23 @@
   gap: 0.5rem 0.75rem;
 }
 @media (max-width: 767px) {
-  .ui-sticky-action-bar:not([data-sticky-static="true"]) {
-    position: sticky;
-    bottom: 0;
-    z-index: var(--z-sticky);
+  .ui-sticky-action-bar {
     margin-top: 1rem;
-    margin-inline: -1rem;
-    padding: 0.75rem 1rem max(0.75rem, var(--safe-bottom));
-    background: var(--surface);
+    padding: 0.75rem var(--sticky-bar-pad-x, 0) max(0.75rem, var(--safe-bottom));
     border-top: 1px solid var(--border);
-    box-shadow: 0 -0.25rem 0.75rem #20332e14;
   }
   .ui-sticky-action-bar > button {
     min-height: var(--tap-min);
   }
 }
-@media (max-height: 520px) {
-  .ui-sticky-action-bar {
-    position: static;
-    margin-inline: 0;
-    box-shadow: none;
+@media (max-width: 767px) and (min-height: 521px) {
+  .ui-sticky-action-bar:not([data-sticky-static="true"]) {
+    position: sticky;
+    bottom: 0;
+    z-index: var(--z-sticky);
+    margin-inline: var(--sticky-bar-bleed, 0);
+    background: var(--surface);
+    box-shadow: 0 -0.25rem 0.75rem #20332e14;
   }
 }
 
@@ -439,6 +449,11 @@
 @media (max-width: 767px) {
   .ui-col-secondary {
     display: none;
+  }
+  .ui-table-scroll[data-stack-mobile="true"][data-sticky-col="true"] :is(th, td):first-child {
+    position: static;
+    background: transparent;
+    box-shadow: none;
   }
   .ui-table-scroll[data-stack-mobile="true"] table,
   .ui-table-scroll[data-stack-mobile="true"] tbody,

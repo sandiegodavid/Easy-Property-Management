@@ -40,17 +40,30 @@ test("BottomSheet traps focus, supports Escape and backdrop dismiss, and restore
   const dialog = page.getByRole("dialog", { name: "More navigation" });
   await expect(dialog).toBeVisible();
 
-  // Focus starts inside dialog; Tab cycles within dialog without escaping to background.
+  // Focus starts inside dialog; Tab cycles through summary & buttons (skipping disabled fieldset) without escaping.
   const insideInitially = await dialog.evaluate((el) => el.contains(document.activeElement));
   expect(insideInitially).toBe(true);
 
+  const visitedTags: string[] = [];
   for (let i = 0; i < 6; i += 1) {
     await page.keyboard.press("Tab");
-    const stillInside = await dialog.evaluate((el) => el.contains(document.activeElement));
-    expect(stillInside).toBe(true);
+    const info = await dialog.evaluate((el) => ({
+      inside: el.contains(document.activeElement),
+      tag: document.activeElement?.tagName.toLowerCase() ?? "",
+      text: document.activeElement?.textContent?.trim() ?? "",
+    }));
+    expect(info.inside).toBe(true);
+    expect(info.text).not.toBe("Disabled inside fieldset");
+    visitedTags.push(info.tag);
   }
+  expect(visitedTags).toContain("summary");
   await page.keyboard.press("Shift+Tab");
   expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+
+  // Hovering backdrop scrim keeps transparent background (not opaque --accent-soft).
+  const scrim = page.locator(".ui-bottom-sheet-scrim");
+  await scrim.hover({ position: { x: 10, y: 10 } });
+  await expect(scrim).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 
   // Escape closes and restores focus to trigger.
   await page.keyboard.press("Escape");
@@ -60,30 +73,54 @@ test("BottomSheet traps focus, supports Escape and backdrop dismiss, and restore
   // Backdrop click also dismisses and restores focus.
   await trigger.click();
   await expect(dialog).toBeVisible();
-  await page.locator(".ui-bottom-sheet-backdrop").click({ position: { x: 10, y: 10 } });
+  await scrim.click({ position: { x: 10, y: 10 } });
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
 });
 
-test("FilterBarSheet preserves single-form FormData while closed, blocks Done on error, and clears cleanly", async ({
+test("FilterBarSheet preserves primarySlot input across rotation, clears stale error on valid Done, and does not reopen after rotation", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const submitted = page.getByTestId("submitted-filter");
+  const primaryInput = page.getByTestId("primary-search-input");
+
+  // Type into uncontrolled primarySlot input and rotate mobile <-> tablet <-> mobile.
+  await primaryInput.fill("maple-custom");
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(primaryInput).toHaveValue("maple-custom");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(primaryInput).toHaveValue("maple-custom");
 
   // Submitting while sheet is closed still includes secondary filters inside the same <form>.
   await page.getByTestId("submit-filter-form").click();
-  await expect(submitted).toHaveText("fromOn=2026-01-01&q=oak&status=open&throughOn=2026-01-31");
+  await expect(submitted).toHaveText(
+    "fromOn=2026-01-01&q=maple-custom&status=open&throughOn=2026-01-31",
+  );
 
-  // Open filter sheet and enter invalid date range.
+  // Open filter sheet and enter invalid date range (also sets stale error prop).
   const trigger = page.getByRole("button", { name: "Filters (1)" });
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "Filters" });
   await expect(dialog).toBeVisible();
 
+  // Verify Done button hover preserves high-contrast --accent-hover background (not --accent-soft).
+  const doneButton = dialog.getByRole("button", { name: "Done" });
+  await doneButton.hover();
+  const doneBg = await doneButton.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const accentHover = await page.evaluate(() => {
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = "var(--accent-hover)";
+    document.body.appendChild(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  });
+  expect(doneBg).toBe(accentHover);
+
   await dialog.getByLabel("From date").fill("2026-03-10");
   await dialog.getByLabel("Through date").fill("2026-02-01");
-  await dialog.getByRole("button", { name: "Done" }).click();
+  await doneButton.click();
 
   // Sheet stays open and focuses role="alert" on validation failure.
   await expect(dialog).toBeVisible();
@@ -91,13 +128,23 @@ test("FilterBarSheet preserves single-form FormData while closed, blocks Done on
   await expect(alert).toHaveText("The start date must be on or before the end date.");
   await expect(alert).toBeFocused();
 
-  // Fix dates and change status, then Done submits all fields together and restores focus.
+  // Fix dates while stale error prop is still populated; synchronous onBeforeClose succeeds and closes cleanly.
   await dialog.getByLabel("Through date").fill("2026-03-31");
   await dialog.getByLabel("Status").selectOption("closed");
-  await dialog.getByRole("button", { name: "Done" }).click();
+  await doneButton.click();
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
-  await expect(submitted).toHaveText("fromOn=2026-03-10&q=oak&status=closed&throughOn=2026-03-31");
+  await expect(submitted).toHaveText(
+    "fromOn=2026-03-10&q=maple-custom&status=closed&throughOn=2026-03-31",
+  );
+
+  // Opening sheet in portrait, rotating to landscape (tablet), then back to portrait does NOT reopen sheet.
+  await trigger.click();
+  await expect(dialog).toBeVisible();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(dialog).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(dialog).toHaveCount(0);
 
   // Clear filters resets state and closes sheet.
   await trigger.click();
@@ -106,7 +153,7 @@ test("FilterBarSheet preserves single-form FormData while closed, blocks Done on
   await expect(page.getByRole("button", { name: "Filters", exact: true })).toBeVisible();
 });
 
-test("StickyActionBar ref-counts full-page forms and degrades to static on short viewports, disabled, and tall bars", async ({
+test("StickyActionBar ref-counts full-page forms and degrades cleanly without deadband oscillation", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -120,6 +167,31 @@ test("StickyActionBar ref-counts full-page forms and degrades to static on short
   // Short viewport (<= 520px height) degrades sticky bar to static flow.
   await page.setViewportSize({ width: 844, height: 390 });
   await expect(pageBar).toHaveAttribute("data-sticky-static", "true");
+  await expect(pageBar).toHaveCSS("position", "static");
+
+  // Deadband test on 320x568 (25% = 142px; deadband bar ~155px > 142px): settles stably to static with 0px overflow.
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.getByTestId("toggle-deadband").click();
+  await expect(pageBar).toHaveAttribute("data-sticky-static", "true");
+  const mutations = await pageBar.evaluate(
+    (el) =>
+      new Promise<number>((resolve) => {
+        let count = 0;
+        const obs = new MutationObserver(() => {
+          count += 1;
+        });
+        obs.observe(el, { attributes: true, attributeFilter: ["data-sticky-static"] });
+        setTimeout(() => {
+          obs.disconnect();
+          resolve(count);
+        }, 250);
+      }),
+  );
+  expect(mutations).toBe(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.getByTestId("toggle-deadband").click();
 
   // Restoring tall viewport re-enables sticky.
   await page.setViewportSize({ width: 390, height: 844 });
@@ -168,7 +240,7 @@ test("DisclosureRow preserves form edits across form-factor resizes and meets 44
   }
 });
 
-test("ResponsiveTable keeps 0px page horizontal overflow at 320px with labeled scroll region", async ({
+test("ResponsiveTable keeps 0px page horizontal overflow at 320px and observes delayed table children", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 568 });
@@ -176,6 +248,13 @@ test("ResponsiveTable keeps 0px page horizontal overflow at 320px with labeled s
   await expect(region).toBeVisible();
   await expect(region).toHaveAttribute("tabindex", "0");
   await expect(region).toHaveAttribute("data-sticky-col", "true");
+
+  const delayed = page.getByRole("region", { name: "Delayed wide table" });
+  await expect(delayed).not.toHaveAttribute("tabindex", "0");
+  await page.getByTestId("mount-delayed-table").click();
+  await expect(delayed).toHaveAttribute("tabindex", "0");
+  await expect(delayed).toHaveAttribute("data-scroll-right", "true");
+
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );

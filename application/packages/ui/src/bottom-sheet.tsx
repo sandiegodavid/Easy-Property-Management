@@ -2,10 +2,11 @@ import { useEffect, useId, useRef, type ReactNode, type RefObject } from "react"
 
 const FOCUSABLE_SELECTOR = [
   'a[href]:not([tabindex="-1"])',
-  'button:not([disabled]):not([tabindex="-1"])',
-  'input:not([disabled]):not([type="hidden"]):not([tabindex="-1"])',
-  'select:not([disabled]):not([tabindex="-1"])',
-  'textarea:not([disabled]):not([tabindex="-1"])',
+  'button:not(:disabled):not([tabindex="-1"])',
+  'input:not(:disabled):not([type="hidden"]):not([tabindex="-1"])',
+  'select:not(:disabled):not([tabindex="-1"])',
+  'textarea:not(:disabled):not([tabindex="-1"])',
+  'summary:not([tabindex="-1"])',
   '[tabindex]:not([tabindex="-1"])',
 ].join(", ");
 
@@ -40,36 +41,26 @@ export function trapSheetTabKey(event: KeyboardEvent, container: HTMLElement | n
   }
 }
 
-export function BottomSheet({
+/**
+ * Shared accessible modal sheet lifecycle hook used by BottomSheet and FilterBarSheet:
+ * locks body scroll, moves initial focus into the dialog, traps Tab/Shift+Tab,
+ * handles Escape dismissal, and restores focus to triggerRef or previous activeElement.
+ */
+export function useSheetDialog({
   open,
   onClose,
-  title,
-  ariaLabel,
-  description,
-  children,
-  footer,
+  panelRef,
   triggerRef,
-  className,
-  id,
 }: {
   open: boolean;
   onClose: () => void;
-  title?: string;
-  ariaLabel?: string;
-  description?: string;
-  children: ReactNode;
-  footer?: ReactNode;
+  panelRef: RefObject<HTMLElement | null>;
   triggerRef?: RefObject<HTMLElement | null>;
-  className?: string;
-  id?: string;
 }) {
-  const generatedId = useId();
-  const titleId = `${generatedId}-title`;
-  const descriptionId = `${generatedId}-description`;
-  const panelRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const onCloseRef = useRef(onClose);
+
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
@@ -110,7 +101,41 @@ export function BottomSheet({
       previousFocusRef.current = null;
     }
     return undefined;
-  }, [open, triggerRef]);
+  }, [open, panelRef, triggerRef]);
+}
+
+type BottomSheetLabelProps =
+  { title: string; ariaLabel?: string } | { title?: undefined; ariaLabel: string };
+
+export type BottomSheetProps = BottomSheetLabelProps & {
+  open: boolean;
+  onClose: () => void;
+  description?: string;
+  children: ReactNode;
+  footer?: ReactNode;
+  triggerRef?: RefObject<HTMLElement | null>;
+  className?: string;
+  id?: string;
+};
+
+export function BottomSheet({
+  open,
+  onClose,
+  title,
+  ariaLabel,
+  description,
+  children,
+  footer,
+  triggerRef,
+  className,
+  id,
+}: BottomSheetProps) {
+  const generatedId = useId();
+  const titleId = `${generatedId}-title`;
+  const descriptionId = `${generatedId}-description`;
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  useSheetDialog({ open, onClose, panelRef, triggerRef });
 
   if (!open) return null;
 
@@ -146,7 +171,7 @@ export function BottomSheet({
             type="button"
             className="ui-bottom-sheet-close"
             onClick={onClose}
-            aria-label={title ? `Close ${title}` : "Close sheet"}
+            aria-label={title ? `Close ${title}` : `Close ${ariaLabel}`}
           >
             Close
           </button>

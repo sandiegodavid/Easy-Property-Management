@@ -44,15 +44,34 @@ export function ResponsiveTable({
       );
     }
 
-    updateEdges();
+    let observedChild: Element | null = null;
+    const resizeObserver =
+      typeof ResizeObserver === "function" ? new ResizeObserver(updateEdges) : null;
+
+    function syncChildObservation() {
+      if (!element || !resizeObserver) return;
+      const nextChild = element.firstElementChild;
+      if (observedChild !== nextChild) {
+        if (observedChild) resizeObserver.unobserve(observedChild);
+        if (nextChild) resizeObserver.observe(nextChild);
+        observedChild = nextChild;
+      }
+      updateEdges();
+    }
+
+    resizeObserver?.observe(element);
+    syncChildObservation();
+
+    const mutationObserver =
+      typeof MutationObserver === "function" ? new MutationObserver(syncChildObservation) : null;
+    mutationObserver?.observe(element, { childList: true });
+
     element.addEventListener("scroll", updateEdges, { passive: true });
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(updateEdges) : null;
-    observer?.observe(element);
-    if (element.firstElementChild) observer?.observe(element.firstElementChild);
     window.addEventListener("resize", updateEdges);
     return () => {
       element.removeEventListener("scroll", updateEdges);
-      observer?.disconnect();
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
       window.removeEventListener("resize", updateEdges);
     };
   }, []);

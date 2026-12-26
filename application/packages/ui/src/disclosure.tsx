@@ -76,26 +76,28 @@ export function DisclosureRow({
           }}
           onClick={() => onOpenChange(!open)}
         >
-          <span className="ui-summary-main">
-            {urgent && <span className="ui-urgent-badge">Urgent</span>}
-            <strong>{title}</strong>
-            {summary && <span className="ui-summary-text">{summary}</span>}
-            {badges && badges.length > 0 && (
-              <span className="ui-summary-badges">
-                {badges.map((badge, index) => (
-                  <span
-                    key={`${badge.label}:${index}`}
-                    className="record-pill"
-                    data-attention={badge.attention ? "true" : undefined}
-                  >
-                    {badge.label}
-                  </span>
-                ))}
-              </span>
-            )}
+          <span className="ui-summary-content">
+            <span className="ui-summary-main">
+              {urgent && <span className="ui-urgent-badge">Urgent</span>}
+              <strong>{title}</strong>
+              {summary && <span className="ui-summary-text">{summary}</span>}
+              {badges && badges.length > 0 && (
+                <span className="ui-summary-badges">
+                  {badges.map((badge, index) => (
+                    <span
+                      key={`${badge.label}:${index}`}
+                      className="record-pill"
+                      data-attention={badge.attention ? "true" : undefined}
+                    >
+                      {badge.label}
+                    </span>
+                  ))}
+                </span>
+              )}
+            </span>
+            {status && <span className="ui-summary-status">{status}</span>}
+            {actionLabel && <span className="ui-summary-action">{actionLabel}</span>}
           </span>
-          {status && <span className="ui-summary-status">{status}</span>}
-          {actionLabel && <span className="ui-summary-action">{actionLabel}</span>}
           <span className="ui-chevron" aria-hidden="true">
             ⌄
           </span>

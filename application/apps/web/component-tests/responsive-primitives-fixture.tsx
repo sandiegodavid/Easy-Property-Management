@@ -30,12 +30,14 @@ function Fixture() {
   const [submittedData, setSubmittedData] = useState("");
   const [filterResetKey, setFilterResetKey] = useState(0);
   const [activeSecondary, setActiveSecondary] = useState(1);
+  const [staleFilterError, setStaleFilterError] = useState("");
 
   const [showPageForm, setShowPageForm] = useState(true);
   const [pageFormDisabled, setPageFormDisabled] = useState(false);
-  const [tallBar, setTallBar] = useState(false);
+  const [barMode, setBarMode] = useState<"normal" | "deadband" | "tall">("normal");
 
   const [disclosureOpen, setDisclosureOpen] = useState(false);
+  const [showDelayedTable, setShowDelayedTable] = useState(false);
 
   return (
     <MobileFormChromeProvider>
@@ -65,6 +67,13 @@ function Fixture() {
             }
           >
             <a href="#settings">Settings link</a>
+            <details>
+              <summary>Hidden destinations</summary>
+              <a href="#providers">Providers</a>
+            </details>
+            <fieldset disabled>
+              <button type="button">Disabled inside fieldset</button>
+            </fieldset>
             <button type="button">Second action</button>
           </BottomSheet>
         </section>
@@ -90,10 +99,11 @@ function Fixture() {
             <FilterBarSheet
               title="Filters"
               activeCount={activeSecondary}
+              error={staleFilterError}
               primarySlot={
                 <label>
                   Search
-                  <input name="q" defaultValue="oak" />
+                  <input name="q" defaultValue="oak" data-testid="primary-search-input" />
                 </label>
               }
               onBeforeClose={(form) => {
@@ -103,12 +113,14 @@ function Fixture() {
                 const from = typeof rawFrom === "string" ? rawFrom : "";
                 const through = typeof rawThrough === "string" ? rawThrough : "";
                 if (from && through && from > through) {
+                  setStaleFilterError("The start date must be on or before the end date.");
                   return "The start date must be on or before the end date.";
                 }
                 return "";
               }}
               onClear={() => {
                 setSubmittedData("cleared");
+                setStaleFilterError("");
                 setActiveSecondary(0);
                 setFilterResetKey((k) => k + 1);
               }}
@@ -196,6 +208,41 @@ function Fixture() {
               </tbody>
             </table>
           </ResponsiveTable>
+          <button
+            type="button"
+            data-testid="mount-delayed-table"
+            onClick={() => setShowDelayedTable(true)}
+          >
+            Mount delayed table
+          </button>
+          <ResponsiveTable label="Delayed wide table" stickyFirstColumn>
+            {showDelayedTable ? (
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Property</th>
+                    <th scope="col">Col 1</th>
+                    <th scope="col">Col 2</th>
+                    <th scope="col">Col 3</th>
+                    <th scope="col">Col 4</th>
+                    <th scope="col">Col 5</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">240 Maple Ave</th>
+                    <td>$1,000.00</td>
+                    <td>$1,000.00</td>
+                    <td>$1,000.00</td>
+                    <td>$1,000.00</td>
+                    <td>$1,000.00</td>
+                  </tr>
+                </tbody>
+              </table>
+            ) : (
+              <p>Loading table…</p>
+            )}
+          </ResponsiveTable>
         </section>
 
         <section aria-label="Sticky action bar demo">
@@ -214,7 +261,18 @@ function Fixture() {
             >
               Toggle disabled
             </button>
-            <button type="button" data-testid="toggle-tall" onClick={() => setTallBar((v) => !v)}>
+            <button
+              type="button"
+              data-testid="toggle-deadband"
+              onClick={() => setBarMode((m) => (m === "deadband" ? "normal" : "deadband"))}
+            >
+              Toggle deadband bar
+            </button>
+            <button
+              type="button"
+              data-testid="toggle-tall"
+              onClick={() => setBarMode((m) => (m === "tall" ? "normal" : "tall"))}
+            >
               Toggle tall bar
             </button>
           </div>
@@ -225,7 +283,16 @@ function Fixture() {
 
           {showPageForm && (
             <StickyActionBar scope="page" disabled={pageFormDisabled} ariaLabel="Page form actions">
-              <button type="button" style={tallBar ? { height: "260px" } : undefined}>
+              <button
+                type="button"
+                style={
+                  barMode === "tall"
+                    ? { height: "260px" }
+                    : barMode === "deadband"
+                      ? { height: "130px" }
+                      : undefined
+                }
+              >
                 Save changes
               </button>
               <button type="button">Save and close</button>

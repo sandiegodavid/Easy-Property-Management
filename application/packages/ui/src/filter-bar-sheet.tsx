@@ -1,14 +1,16 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { getFocusableElements, trapSheetTabKey } from "./bottom-sheet";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useSheetDialog } from "./bottom-sheet";
 import { useFormFactor } from "./form-factor";
 
 /**
  * Single-form responsive filter container.
- * - On tablet/desktop (>= 768px), renders primarySlot and children inline.
- * - On mobile (< 768px), renders a compact strip (primarySlot + Filters trigger + activeChips)
- *   while keeping secondary filter controls mounted inside the SAME parent <form> subtree
- *   (no portal outside <form>, no unmounting when closed) so DynamicFilterForm's FormData(form),
- *   InstantFilter selectors, and key-based resets work identically across form factors.
+ * - Keeps primarySlot, secondary filter children, and activeChips at stable React tree
+ *   positions across mobile <-> tablet <-> desktop transitions so uncontrolled inputs
+ *   and focus are never reset on resize/rotation.
+ * - On mobile (< 768px), renders a compact strip while keeping secondary filter controls
+ *   mounted inside the SAME parent <form> subtree (no external portal, no unmounting when
+ *   closed) so DynamicFilterForm's FormData(form), InstantFilter selectors, and key resets
+ *   remain intact.
  */
 export function FilterBarSheet({
   title = "Filters",
@@ -18,6 +20,7 @@ export function FilterBarSheet({
   error,
   onBeforeClose,
   onClear,
+  showClear,
   clearLabel = "Clear filters",
   doneLabel = "Done",
   className,
@@ -30,6 +33,7 @@ export function FilterBarSheet({
   error?: string;
   onBeforeClose?: (form: HTMLFormElement) => string | boolean | void;
   onClear?: () => void;
+  showClear?: boolean;
   clearLabel?: string;
   doneLabel?: string;
   className?: string;
@@ -39,50 +43,31 @@ export function FilterBarSheet({
   const isMobile = formFactor === "mobile";
   const [open, setOpen] = useState(false);
   const [localError, setLocalError] = useState("");
+  const [wasMobile, setWasMobile] = useState(isMobile);
   const headingId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const alertRef = useRef<HTMLParagraphElement>(null);
-  const wasOpenRef = useRef(false);
+
+  if (wasMobile !== isMobile) {
+    setWasMobile(isMobile);
+    if (!isMobile && (open || localError)) {
+      setOpen(false);
+      setLocalError("");
+    }
+  }
 
   const sheetOpen = isMobile && open;
-  const visibleError = error || localError;
+  const visibleError = localError || error;
+  const clearVisible = showClear ?? Boolean(onClear);
 
-  useEffect(() => {
-    if (!sheetOpen) {
-      if (wasOpenRef.current) {
-        wasOpenRef.current = false;
-        if (triggerRef.current && triggerRef.current.isConnected) {
-          triggerRef.current.focus();
-        }
-      }
-      return undefined;
-    }
-    wasOpenRef.current = true;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const panel = panelRef.current;
-    if (panel) {
-      const focusable = getFocusableElements(panel);
-      (focusable[0] ?? panel).focus();
-    }
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setLocalError("");
-        setOpen(false);
-        return;
-      }
-      trapSheetTabKey(event, panelRef.current);
-    }
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [sheetOpen]);
+  const handleClose = useCallback(() => {
+    setLocalError("");
+    setOpen(false);
+  }, []);
+
+  useSheetDialog({ open: sheetOpen, onClose: handleClose, panelRef, triggerRef });
 
   useEffect(() => {
     const host = hostRef.current;
@@ -95,11 +80,6 @@ export function FilterBarSheet({
       alertRef.current.focus();
     }
   }, [sheetOpen, visibleError]);
-
-  function handleClose() {
-    setLocalError("");
-    setOpen(false);
-  }
 
   function handleDone() {
     const form = hostRef.current?.closest("form") ?? null;
@@ -120,8 +100,8 @@ export function FilterBarSheet({
         alertRef.current?.focus();
         return;
       }
-    }
-    if (error) {
+    } else if (error) {
+      // When no synchronous onBeforeClose validator is provided, fall back to the error prop.
       alertRef.current?.focus();
       return;
     }
@@ -153,26 +133,22 @@ export function FilterBarSheet({
 
   return (
     <div className={rootClasses}>
-      {isMobile ? (
-        <div className="ui-filter-strip">
-          {primarySlot && <div className="ui-filter-strip-primary">{primarySlot}</div>}
-          <button
-            ref={triggerRef}
-            type="button"
-            className="ui-filter-trigger"
-            aria-expanded={sheetOpen}
-            aria-haspopup="dialog"
-            onClick={() => {
-              setLocalError("");
-              setOpen(true);
-            }}
-          >
-            {activeCount > 0 ? `${title} (${activeCount})` : title}
-          </button>
-          {activeChips && <div className="ui-filter-chips">{activeChips}</div>}
-        </div>
-      ) : (
-        primarySlot
+      {primarySlot && <div className="ui-filter-primary">{primarySlot}</div>}
+
+      {isMobile && (
+        <button
+          ref={triggerRef}
+          type="button"
+          className="ui-filter-trigger"
+          aria-expanded={sheetOpen}
+          aria-haspopup="dialog"
+          onClick={() => {
+            setLocalError("");
+            setOpen(true);
+          }}
+        >
+          {activeCount > 0 ? `${title} (${activeCount})` : title}
+        </button>
       )}
 
       <div
@@ -233,7 +209,7 @@ export function FilterBarSheet({
               <button type="button" className="ui-filter-done" onClick={handleDone}>
                 {doneLabel}
               </button>
-              {onClear && (
+              {clearVisible && (
                 <button type="button" className="ui-filter-clear" onClick={handleClear}>
                   {clearLabel}
                 </button>
@@ -243,7 +219,7 @@ export function FilterBarSheet({
         </div>
       </div>
 
-      {!isMobile && activeChips && <div className="ui-filter-chips">{activeChips}</div>}
+      {activeChips && <div className="ui-filter-chips">{activeChips}</div>}
     </div>
   );
 }
