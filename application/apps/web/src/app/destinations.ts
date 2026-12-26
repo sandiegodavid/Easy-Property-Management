@@ -67,8 +67,46 @@ export const destinations = [
 ] as const;
 
 export const defaultOrder = destinations.map((destination) => destination.id);
+export const MOBILE_DEFAULT_PINNED_IDS = ["properties", "money", "maintenance"] as const;
+
 export function destination(id: string) {
   return destinations.find((item) => item.id === id);
+}
+
+export function selectMobileNavigationDestinations(
+  ordered: readonly (typeof destinations)[number][],
+  hiddenIds: readonly string[],
+  destinationOrder: readonly string[],
+) {
+  const home = ordered.find((item) => item.id === "home") ?? destination("home")!;
+  const visible = ordered.filter((item) => item.id !== "home" && !hiddenIds.includes(item.id));
+  const hidden = ordered.filter((item) => item.id !== "home" && hiddenIds.includes(item.id));
+
+  const isDefaultOrder =
+    destinationOrder.length === defaultOrder.length &&
+    destinationOrder.every((id, index) => id === defaultOrder[index]);
+
+  const pinnedSecondary: (typeof destinations)[number][] = [];
+  if (isDefaultOrder) {
+    for (const preferredId of MOBILE_DEFAULT_PINNED_IDS) {
+      const match = visible.find((item) => item.id === preferredId);
+      if (match && pinnedSecondary.length < 3) pinnedSecondary.push(match);
+    }
+    for (const item of visible) {
+      if (pinnedSecondary.length >= 3) break;
+      if (!pinnedSecondary.some((entry) => entry.id === item.id)) pinnedSecondary.push(item);
+    }
+  } else {
+    pinnedSecondary.push(...visible.slice(0, 3));
+  }
+
+  const pinnedIds = new Set([home.id, ...pinnedSecondary.map((item) => item.id)]);
+  const overflowVisible = visible.filter((item) => !pinnedIds.has(item.id));
+  return {
+    pinned: [home, ...pinnedSecondary],
+    overflowVisible,
+    hidden,
+  };
 }
 
 export const propertySections = [

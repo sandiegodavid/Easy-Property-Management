@@ -33,14 +33,31 @@ test("hosted sidebar shows external Google Form links for feedback and invite re
   await page.route("**/api/operator/feedback", async (route) => {
     await route.fulfill({ json: { feedbackFormUrl, inviteRequestUrl } });
   });
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/money?tab=expenses");
-  const feedbackLink = page.getByRole("link", { name: "Send feedback", exact: true });
-  const inviteLink = page.getByRole("link", { name: "Request invite", exact: true });
+  const desktopFeedback = page.getByRole("link", { name: "Send feedback", exact: true });
+  const desktopInvite = page.getByRole("link", { name: "Request invite", exact: true });
+  await expect(desktopFeedback).toHaveAttribute("href", feedbackFormUrl);
+  await expect(desktopFeedback).toHaveAttribute("target", "_blank");
+  await expect(desktopInvite).toHaveAttribute("href", inviteRequestUrl);
+  await expect(desktopInvite).toHaveAttribute("target", "_blank");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  // Routine outer hosted-session-banner collapses on mobile; links & sign-out live in More sheet.
+  await expect(page.locator(".hosted-session-banner")).toBeHidden();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  const moreDialog = page.getByRole("dialog", { name: "More" });
+  await expect(moreDialog).toBeVisible();
+  const feedbackLink = moreDialog.getByRole("link", { name: "Send feedback", exact: true });
+  const inviteLink = moreDialog.getByRole("link", { name: "Request invite", exact: true });
   await expect(feedbackLink).toHaveAttribute("href", feedbackFormUrl);
   await expect(feedbackLink).toHaveAttribute("target", "_blank");
   await expect(inviteLink).toHaveAttribute("href", inviteRequestUrl);
   await expect(inviteLink).toHaveAttribute("target", "_blank");
+  await moreDialog.getByRole("button", { name: "Sign out this device", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Confirm sign-out" })).toContainText(
+    "This ends workspace access in this browser.",
+  );
 });
 
 test("Home defers the packaged Money workspace until navigation", async ({ page }) => {
@@ -148,7 +165,11 @@ test("Settings and live workspace/backup status sit at the sidebar bottom", asyn
   await footer.getByRole("link", { name: "Settings", exact: true }).click();
   await expect(page).toHaveURL(/\/settings$/);
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(footer.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  const moreSheet = page.getByRole("dialog", { name: "More" });
+  await expect(moreSheet.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
+  await expect(moreSheet).toContainText("Local workspace connected.");
+  await expect(moreSheet).toContainText("Last backup");
 });
 
 test("More appears only for overflow and reveals a scrollable remaining menu", async ({ page }) => {
@@ -338,12 +359,27 @@ test("narrow navigation, keyboard operation, nested history and unsupported sect
   const property = (await created.json()) as components["schemas"]["PropertyMutationResponse"];
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/home");
-  const navigation = page.locator(".narrow-nav > summary");
-  await navigation.focus();
+  const bottomNav = page.getByRole("navigation", { name: "Primary navigation" });
+  await expect(bottomNav.getByRole("link")).toHaveText([
+    "Home",
+    "Properties",
+    "Money",
+    "Maintenance",
+  ]);
+  const propertiesTab = bottomNav.getByRole("link", { name: "Properties", exact: true });
+  await propertiesTab.focus();
   await page.keyboard.press("Enter");
-  await page.getByRole("link", { name: "Properties", exact: true }).click();
   await expect(page).toHaveURL(/\/properties$/);
-  await expect(page.locator(".narrow-nav")).not.toHaveAttribute("open", "");
+
+  // More sheet provides remaining destinations and closes automatically on navigation.
+  const moreButton = bottomNav.getByRole("button", { name: "More", exact: true });
+  await moreButton.click();
+  const moreDialog = page.getByRole("dialog", { name: "More" });
+  await expect(moreDialog).toBeVisible();
+  await moreDialog.getByRole("link", { name: "Owners", exact: true }).click();
+  await expect(page).toHaveURL(/\/owners$/);
+  await expect(moreDialog).toHaveCount(0);
+
   await page.goto(`/properties/${property.id}/units`);
   const sections = page.getByRole("navigation", { name: "property sections", exact: true });
   await sections.getByRole("link", { name: "Overview", exact: true }).click();
@@ -365,4 +401,69 @@ test("narrow navigation, keyboard operation, nested history and unsupported sect
   expect(unsupported?.status()).toBe(404);
   await page.goto("/settings/ai");
   await expect(page.getByRole("heading", { name: "Built-in AI assistance" })).toBeVisible();
+});
+
+test("tablet collapsible rail opens as overlay at 768x1024 and docked at 1024x768 with reload persistence", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto("/home");
+  const rail = page.locator("aside.tablet-rail");
+  await expect(rail).toBeVisible();
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+  await expect(rail).not.toHaveAttribute("data-overlay", "true");
+
+  await rail.getByRole("button", { name: "Expand navigation" }).click();
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+  await page.reload();
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+
+  // Switching to portrait tablet (768x1024) uses overlay mode with Escape dismiss.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(rail).toHaveAttribute("data-overlay", "true");
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+});
+
+test("mobile bottom bar reflects saved navigation order and keeps hidden destinations in More", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/settings/navigation");
+  const bottomNav = page.getByRole("navigation", { name: "Primary navigation" });
+  await expect(bottomNav.getByRole("link")).toHaveText([
+    "Home",
+    "Properties",
+    "Money",
+    "Maintenance",
+  ]);
+  // Reordering moves Owners to top of non-fixed order -> bottom bar follows saved custom order.
+  await page.getByRole("button", { name: "Move Owners up", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Tenants", exact: true }).uncheck();
+  await page.getByRole("button", { name: "Save preferences", exact: true }).click();
+  await expect(page.getByText("Preferences saved.")).toBeVisible();
+  await expect(bottomNav.getByRole("link")).toHaveText(["Home", "Owners", "Properties", "Leasing"]);
+
+  // Hidden destination (Tenants) stays reachable inside More -> Hidden destinations.
+  await bottomNav.getByRole("button", { name: "More", exact: true }).click();
+  const moreDialog = page.getByRole("dialog", { name: "More" });
+  await moreDialog.locator("summary", { hasText: "Hidden destinations" }).click();
+  await expect(
+    moreDialog
+      .getByRole("navigation", { name: "Hidden destinations" })
+      .getByRole("link", { name: "Tenants", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // Restore defaults so subsequent tests see clean navigation order.
+  await page.getByRole("button", { name: "Restore defaults" }).click();
+  await page.getByRole("button", { name: "Save preferences", exact: true }).click();
+  await expect(page.getByText("Preferences saved.")).toBeVisible();
+  await expect(bottomNav.getByRole("link")).toHaveText([
+    "Home",
+    "Properties",
+    "Money",
+    "Maintenance",
+  ]);
 });

@@ -7,8 +7,8 @@
 
 | Slice | Scope | Status | Review |
 | --- | --- | --- | --- |
-| Slice 1 | Unified breakpoint tokens, safe-area foundations & `packages/ui` primitives | Implemented (pending review) | Pending |
-| Slice 2 | Responsive App Shell, Hosted Chrome Bridge & Mobile Search | Pending | — |
+| Slice 1 | Unified breakpoint tokens, safe-area foundations & `packages/ui` primitives | Complete | Approved (`79cfab02` / `b865b767`) |
+| Slice 2 | Responsive App Shell, Hosted Chrome Bridge & Mobile Search | Implemented (pending review) | Pending |
 | Slice 3 | Home, Directories & Contextual Workspaces | Pending | — |
 | Slice 4 | Money, Late Fees & Reports Adaptive Views | Pending | — |
 | Slice 5 | Leasing, Inspections, Maintenance, Tasks & Shared Field Evidence Picker | Pending | — |
@@ -32,4 +32,19 @@
 - `npm run lint`: passed (0 errors, 0 warnings)
 - `npm run format:check`: passed
 - `npm run typecheck`: passed (287 source files)
-- `npx playwright test --config playwright.components.config.ts apps/web/component-tests/responsive-primitives.spec.ts apps/web/component-tests/components.spec.ts`: **11 passed** (29.3s)
+- `npx playwright test --config playwright.components.config.ts apps/web/component-tests/responsive-primitives.spec.ts apps/web/component-tests/components.spec.ts`: **11 passed** (3.8s)
+- Re-review (`79cfab02` -> `b865b767`): 8/8 findings resolved, 0 regressions.
+
+## Slice 2 Summary (2026-12-25)
+
+- Added `HostedSessionActionsContext` (`application/apps/web/src/app/hosted-session-actions.tsx`) provided by `ManagedSecurity` (`managed-security.tsx`) and `SessionGate` (`hosted-session.tsx`), collapsing routine `.hosted-session-banner` chrome on `< 768px` only when the operator `.shell` is mounted while preserving urgent notices and keeping confirmation/revocation ownership in `ManagedSecurity`/`SessionGate`.
+- Added `MOBILE_DEFAULT_PINNED_IDS` and `selectMobileNavigationDestinations()` in `application/apps/web/src/app/destinations.ts` implementing the deterministic mobile bottom-bar ordering rule (`Home, Properties, Money, Maintenance` by default; saved top-3 visible non-Home/non-Settings order once customized).
+- Implemented `MobileTopBar`, `MobileBottomBar` (+ `More` `<BottomSheet>` with overflow/hidden destinations, Settings, Unfinished forms, feedback/invite links, workspace/backup status, and hosted sign-out actions), and `TabletRail` (`64px` collapsed, `220px` overlay at `768–1023px`, `220px` docked at `1024–1199px`, persisted in `localStorage`) in `application/apps/web/src/app/mobile-navigation.tsx`.
+- Refactored `application/apps/web/src/app/shell.tsx` to wrap in `MobileFormChromeProvider`, render form-factor chrome while keeping `#workspace-content` and `<Outlet />` at one stable React tree position, keep context-aware `← Back to …` single-owned inside `#workspace-content`, fix `/renters` -> `/tenants` + `/parties` in `ROUTE_DEGRADED_MODULES`, and show non-sticky local backup-attention alerts on mobile.
+- Updated navigation help copy in `application/apps/web/src/app/preferences.tsx` and mobile-optimized search controls in `application/apps/web/src/shared/search.tsx`.
+- Updated `application/apps/web/tests/shell.spec.ts` covering mobile bottom bar, `More` sheet feedback/invite/sign-out/backup status, saved preference reordering, and tablet overlay/docked rail persistence.
+
+### Slice 2 Validation
+- `npm run lint`, `npm run format:check`, `npm run typecheck` (289 source files), `npm run package:web`: all passed.
+- `npx playwright test --config playwright.config.ts apps/web/tests/shell.spec.ts apps/web/tests/acceptance.spec.ts`: **22 passed** (22.7s).
+- `npx playwright test --config playwright.components.config.ts apps/web/component-tests/managed-security.spec.ts apps/web/component-tests/hosted-session.spec.ts`: **12 passed** (5.6s).

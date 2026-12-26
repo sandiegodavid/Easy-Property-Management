@@ -16,7 +16,21 @@ import {
   useParams,
   useSearchParams,
 } from "react-router-dom";
+import {
+  FORM_FACTOR_QUERIES,
+  MobileFormChromeProvider,
+  useFormFactor,
+  useMediaQuery,
+  useMobileFormChrome,
+} from "@epm/ui";
 import { useWorkspace } from "./workspace-gate";
+import {
+  MobileBottomBar,
+  MobileTopBar,
+  NavigationIcon,
+  TabletRail,
+  WorkspaceStatusBlock,
+} from "./mobile-navigation";
 import { PageAsOfProvider } from "../shared/page-as-of";
 import {
   destinations,
@@ -79,43 +93,6 @@ const AiDraftReview = lazy(() =>
 const AiGovernanceSettings = lazy(() =>
   import("../workflows/ai-governance").then((view) => ({ default: view.AiGovernanceSettings })),
 );
-
-function NavigationIcon({
-  kind,
-}: {
-  kind: (typeof destinations)[number]["icon"] | "feedback" | "invite";
-}) {
-  const paths = {
-    home: "m3 10 9-7 9 7v10H3Zm6 10v-8h6v8",
-    building: "M4 21V3h12v18M16 9h4v12M8 7h4M8 11h4M8 15h4M8 21v-3h4v3",
-    people:
-      "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.87M16 3a4 4 0 0 1 0 8M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
-    key: "M15 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M11 11v10M11 17h4M11 21h3",
-    wallet: "M20 8V4H4v16h16v-5M4 8h18v8h-7V8",
-    tools: "m14 6 4 4M4 20l8-8M14 3l-3 3 7 7 3-3M3 15l6 6",
-    settings:
-      "M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
-    feedback: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 9h8M8 13h5",
-    invite:
-      "M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M12.5 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M20 8v6M17 11h6",
-  };
-  return (
-    <svg
-      className="navigation-icon"
-      viewBox="0 0 24 24"
-      width="17"
-      height="17"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d={paths[kind]} />
-    </svg>
-  );
-}
 
 function SidebarNavigation({
   items,
@@ -504,7 +481,8 @@ const ROUTE_DEGRADED_MODULES: ReadonlyArray<{ prefix: string; modules: readonly 
   { prefix: "/money", modules: ["finance", "owner_accounting"] },
   { prefix: "/properties", modules: ["portfolio"] },
   { prefix: "/owners", modules: ["owner_management", "parties"] },
-  { prefix: "/renters", modules: ["tenants", "parties"] },
+  { prefix: "/tenants", modules: ["tenants", "parties"] },
+  { prefix: "/parties", modules: ["tenants", "parties"] },
   { prefix: "/leasing", modules: ["leases"] },
   { prefix: "/maintenance", modules: ["maintenance"] },
   { prefix: "/providers", modules: ["vendors"] },
@@ -529,6 +507,9 @@ function degradedForRoute(
 }
 
 function Layout() {
+  const formFactor = useFormFactor();
+  const tabletDocked = useMediaQuery(FORM_FACTOR_QUERIES.tabletDocked);
+  const { hasFullPageForm } = useMobileFormChrome();
   const feedback = useFeedbackAvailability();
   useParentScroll();
   const { bootstrap, scope } = useWorkspace();
@@ -547,10 +528,8 @@ function Layout() {
   });
   const { draft } = usePreferences();
   const location = useLocation();
-  const drawer = useRef<HTMLDetailsElement>(null);
   const content = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (drawer.current) drawer.current.open = false;
     const searchInput =
       location.pathname === "/search"
         ? content.current?.querySelector<HTMLInputElement>("[data-workspace-search]")
@@ -606,87 +585,88 @@ function Layout() {
   const unfinishedCount = recoverySummary.data ?? 0;
   const contact = hostedMode() ? supportContact() : null;
   const routeDegraded = degradedForRoute(location.pathname, bootstrap.degradedModules ?? []);
+  const backupAttention = !hostedMode() && (backup.isError || Boolean(backup.data?.needsAttention));
+  const showMobileBottomBar = formFactor === "mobile" && !hasFullPageForm;
+
   return (
-    <div className="shell">
+    <div
+      className={`shell shell--${formFactor}`}
+      data-has-bottom-bar={showMobileBottomBar ? "true" : undefined}
+    >
       <a className="skip-link" href="#workspace-content">
         Skip to content
       </a>
-      <aside>
-        <div className="wide-nav">
-          <SidebarNavigation items={ordered} hiddenIds={draft.hiddenDestinationIds} bounded />
-        </div>
-        <details className="narrow-nav" ref={drawer}>
-          <summary>Navigation</summary>
-          <SidebarNavigation items={ordered} hiddenIds={draft.hiddenDestinationIds} />
-        </details>
-        <div className="sidebar-footer">
-          <NavLink to="/settings">
-            <NavigationIcon kind="settings" />
-            Settings
-          </NavLink>
-          {feedback.data?.feedbackFormUrl && (
-            <a href={feedback.data.feedbackFormUrl} target="_blank" rel="noopener noreferrer">
-              <NavigationIcon kind="feedback" />
-              Send feedback
-            </a>
-          )}
-          {feedback.data?.inviteRequestUrl && (
-            <a href={feedback.data.inviteRequestUrl} target="_blank" rel="noopener noreferrer">
-              <NavigationIcon kind="invite" />
-              Request invite
-            </a>
-          )}
-          <div className="sidebar-status" aria-label="Workspace and backup status">
-            <p role="status">
-              {hostedMode() ? "Demo workspace connected." : "Local workspace connected."}
-            </p>
-            {hostedMode() ? (
-              <p>Backups are managed by the administrator.</p>
-            ) : (
-              <p role="status">
-                {backup.isError
-                  ? "Backup status unavailable"
-                  : !backup.data
-                    ? "Checking backup status…"
-                    : backup.data.needsAttention
-                      ? "Backup needs attention"
-                      : !backup.data.lastSuccessAt
-                        ? "No successful backup yet"
-                        : "Last backup"}
-                {backup.data?.lastSuccessAt && !backup.isError && (
-                  <>
-                    {" · "}
-                    <time dateTime={backup.data.lastSuccessAt}>
-                      {new Date(backup.data.lastSuccessAt).toLocaleString(undefined, {
-                        dateStyle: "short",
-                        timeStyle: "short",
-                      })}
-                    </time>
-                  </>
-                )}
-              </p>
-            )}
+
+      {formFactor === "desktop" && (
+        <aside>
+          <div className="wide-nav">
+            <SidebarNavigation items={ordered} hiddenIds={draft.hiddenDestinationIds} bounded />
           </div>
-        </div>
-      </aside>
-      <section className="workspace-body">
-        <header className="workspace-toolbar">
-          <Link id="search-entry" to="/search">
-            Search (Ctrl/⌘ K)
-          </Link>
-          <Link to="/settings/recovery">
-            Unfinished forms
-            {unfinishedCount > 0 && (
-              <span
-                className="record-pill"
-                aria-label={`${unfinishedCount} unfinished ${unfinishedCount === 1 ? "form" : "forms"}`}
-              >
-                {unfinishedCount}
-              </span>
+          <div className="sidebar-footer">
+            <NavLink to="/settings">
+              <NavigationIcon kind="settings" />
+              Settings
+            </NavLink>
+            {feedback.data?.feedbackFormUrl && (
+              <a href={feedback.data.feedbackFormUrl} target="_blank" rel="noopener noreferrer">
+                <NavigationIcon kind="feedback" />
+                Send feedback
+              </a>
             )}
-          </Link>
-          <HomeReturn />
-        </header>
+            {feedback.data?.inviteRequestUrl && (
+              <a href={feedback.data.inviteRequestUrl} target="_blank" rel="noopener noreferrer">
+                <NavigationIcon kind="invite" />
+                Request invite
+              </a>
+            )}
+            <WorkspaceStatusBlock backup={backup} />
+          </div>
+        </aside>
+      )}
+
+      {formFactor === "tablet" && (
+        <TabletRail
+          ordered={ordered}
+          hiddenIds={draft.hiddenDestinationIds}
+          docked={tabletDocked}
+          feedback={feedback.data}
+          backup={backup}
+        />
+      )}
+
+      {formFactor === "mobile" && <MobileTopBar unfinishedCount={unfinishedCount} />}
+
+      <section className="workspace-body">
+        {formFactor !== "mobile" && (
+          <header className="workspace-toolbar">
+            <Link id="search-entry" to="/search">
+              Search (Ctrl/⌘ K)
+            </Link>
+            <Link to="/settings/recovery">
+              Unfinished forms
+              {unfinishedCount > 0 && (
+                <span
+                  className="record-pill"
+                  aria-label={`${unfinishedCount} unfinished ${unfinishedCount === 1 ? "form" : "forms"}`}
+                >
+                  {unfinishedCount}
+                </span>
+              )}
+            </Link>
+            <HomeReturn />
+          </header>
+        )}
+        {formFactor === "mobile" && (
+          <div className="mobile-home-return">
+            <HomeReturn />
+          </div>
+        )}
+        {formFactor === "mobile" && backupAttention && (
+          <p role="status" className="mobile-backup-alert">
+            {backup.isError ? "Backup status unavailable." : "Backup needs attention."}{" "}
+            <Link to="/settings">Open Settings</Link>
+          </p>
+        )}
         <HostedMaintenanceBanner />
         <CapacityDraftReturn />
         {(bootstrap.degradedModules?.length ?? 0) > 0 && (
@@ -766,6 +746,17 @@ function Layout() {
           </PageAsOfProvider>
         </section>
       </section>
+
+      {formFactor === "mobile" && (
+        <MobileBottomBar
+          ordered={ordered}
+          hiddenIds={draft.hiddenDestinationIds}
+          destinationOrder={draft.destinationOrder}
+          unfinishedCount={unfinishedCount}
+          feedback={feedback.data}
+          backup={backup}
+        />
+      )}
     </div>
   );
 }
@@ -919,7 +910,9 @@ export function ApplicationShell() {
   );
   return (
     <PreferencesProvider>
-      <RouterProvider router={router} />
+      <MobileFormChromeProvider>
+        <RouterProvider router={router} />
+      </MobileFormChromeProvider>
     </PreferencesProvider>
   );
 }

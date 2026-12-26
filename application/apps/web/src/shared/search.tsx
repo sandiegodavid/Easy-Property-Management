@@ -193,29 +193,32 @@ export function MetadataSearch() {
   return (
     <>
       <h2>Search</h2>
-      <label htmlFor={searchId}>
-        Search records
-        <input
-          id={searchId}
-          data-workspace-search
-          value={input}
-          maxLength={240}
-          onChange={(event) => setEntry({ query: q, value: event.target.value })}
-        />
-      </label>
-      <label>
-        <input
-          type="checkbox"
-          checked={archived}
-          onChange={(event) =>
-            setParams(
-              { q: input, includeArchived: String(event.target.checked) },
-              { replace: true, preventScrollReset: true },
-            )
-          }
-        />
-        Include archived records
-      </label>
+      <div className="search-controls">
+        <label className="search-query-field" htmlFor={searchId}>
+          Search records
+          <input
+            id={searchId}
+            type="search"
+            data-workspace-search
+            value={input}
+            maxLength={240}
+            onChange={(event) => setEntry({ query: q, value: event.target.value })}
+          />
+        </label>
+        <label className="search-archived-toggle">
+          <input
+            type="checkbox"
+            checked={archived}
+            onChange={(event) =>
+              setParams(
+                { q: input, includeArchived: String(event.target.checked) },
+                { replace: true, preventScrollReset: true },
+              )
+            }
+          />
+          Include archived records
+        </label>
+      </div>
       <p>Searches names and record details. Message text and file contents are not searched.</p>
       <SourceDetail />
       {q.trim().length < 2 ? (

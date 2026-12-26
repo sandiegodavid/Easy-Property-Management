@@ -304,7 +304,9 @@ export function PreferenceSettings() {
         <legend>Navigation</legend>
         <p className="ui-muted">
           Home and Settings stay accessible. Hidden destinations remain in More and contextual
-          links; hiding them does not hide obligations.
+          links; hiding them does not hide obligations. On phones, the bottom bar pins Home plus
+          Properties, Money, and Maintenance by default, or your first three visible destinations
+          once reordered.
         </p>
         <ol className="settings-nav-list">
           {middle.map((id, index) => (
