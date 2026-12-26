@@ -1,7 +1,7 @@
 import { DynamicFilterForm, filterError } from "../shared/dynamic-filter-form";
-import { FilterBarSheet } from "@epm/ui";
+import { FilterBarSheet, FilterChip } from "@epm/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useLocation, useNavigationType, useParams, useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
@@ -1187,21 +1187,74 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
     getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
   const propertyOptions = properties.data?.pages.flatMap((page) => page.items) ?? [];
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const advancedCount =
     Number(!!archive && archive !== "active") +
     ["categoryState", "service", "serviceArea", "hasReference", "propertyId"].filter(
       (key) => !!params.get(key),
     ).length;
+  const clearProviderFilters = () => {
+    if (searchInputRef.current) searchInputRef.current.value = "";
+    setParams({}, { replace: true, preventScrollReset: true, flushSync: true });
+    setReset((value) => value + 1);
+  };
+  const removeProviderFilter = (key: string) => {
+    const next = new URLSearchParams(params);
+    next.delete(key);
+    next.delete("cursor");
+    next.delete("previousCursor");
+    setParams(next, { replace: true, preventScrollReset: true });
+    setReset((value) => value + 1);
+  };
+  const providerChips: { key: string; label: string }[] = [];
+  if (selection) {
+    providerChips.push({
+      key: "selectionStatus",
+      label: `Preference: ${selection === "neutral" ? "No preference" : selection[0].toUpperCase() + selection.slice(1)}`,
+    });
+  }
+  const categoryId = params.get("categoryId");
+  if (categoryId) {
+    const catName =
+      categories.find((item) => item.id === categoryId)?.displayName ?? "Selected category";
+    providerChips.push({ key: "categoryId", label: `Category: ${catName}` });
+  }
+  if (archive && archive !== "active") {
+    providerChips.push({
+      key: "archiveState",
+      label: `Show: ${archive === "all" ? "Active and archived" : "Archived"}`,
+    });
+  }
+  if (categoryState) {
+    providerChips.push({
+      key: "categoryState",
+      label: categoryState === "categorized" ? "Has categories" : "No categories",
+    });
+  }
+  if (params.get("service")) {
+    providerChips.push({ key: "service", label: `Service: ${params.get("service")}` });
+  }
+  if (params.get("serviceArea")) {
+    providerChips.push({ key: "serviceArea", label: `Area: ${params.get("serviceArea")}` });
+  }
+  if (params.get("hasReference")) {
+    providerChips.push({ key: "hasReference", label: "Has references" });
+  }
+  if (selectedPropertyId) {
+    const propName =
+      propertyOptions.find((item) => item.id === selectedPropertyId)?.displayName ??
+      "Selected property";
+    providerChips.push({ key: "propertyId", label: `Property: ${propName}` });
+  }
   return (
     <section aria-label="Provider directory">
       <DynamicFilterForm
-        key={`${lastPop}:${reset}`}
+        key={lastPop}
         className="provider-directory-filters"
         aria-label="Provider filters"
         onReset={(event) => {
           event.preventDefault();
-          setParams({}, { replace: true, preventScrollReset: true, flushSync: true });
-          setReset((value) => value + 1);
+          clearProviderFilters();
         }}
         onSubmit={(event) => {
           event.preventDefault();
@@ -1217,14 +1270,25 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
           activeCount={(selection ? 1 : 0) + (params.get("categoryId") ? 1 : 0) + advancedCount}
           onBeforeClose={filterError}
           showClear={hasActiveFilters}
-          onClear={() => {
-            setParams({}, { replace: true, preventScrollReset: true, flushSync: true });
-            setReset((value) => value + 1);
-          }}
+          onClear={clearProviderFilters}
+          activeChips={
+            providerChips.length > 0 ? (
+              <>
+                {providerChips.map((chip) => (
+                  <FilterChip
+                    key={chip.key}
+                    label={chip.label}
+                    onRemove={() => removeProviderFilter(chip.key)}
+                  />
+                ))}
+              </>
+            ) : undefined
+          }
           primarySlot={
             <label>
               Search providers
               <input
+                ref={searchInputRef}
                 type="search"
                 name="q"
                 placeholder="Search by name"
@@ -1234,153 +1298,159 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
             </label>
           }
         >
-          <label>
-            Preference
-            <select name="selectionStatus" defaultValue={selection ?? ""}>
-              <option value="">Any</option>
-              <option value="preferred">Preferred</option>
-              <option value="neutral">No preference</option>
-              <option value="avoid">Avoid</option>
-            </select>
-          </label>
-          <label>
-            Category
-            <select
-              key={categories.length}
-              name="categoryId"
-              defaultValue={params.get("categoryId") ?? ""}
+          <div className="ui-filter-reset-group" key={reset}>
+            <label>
+              Preference
+              <select name="selectionStatus" defaultValue={selection ?? ""}>
+                <option value="">Any</option>
+                <option value="preferred">Preferred</option>
+                <option value="neutral">No preference</option>
+                <option value="avoid">Avoid</option>
+              </select>
+            </label>
+            <label>
+              Category
+              <select
+                key={categories.length}
+                name="categoryId"
+                defaultValue={params.get("categoryId") ?? ""}
+              >
+                <option value="">Any category</option>
+                {params.get("categoryId") &&
+                  !categories.some(
+                    (item) => item.id === params.get("categoryId") && !item.archivedAt,
+                  ) && (
+                    <option value={params.get("categoryId")!}>
+                      {categories.find((item) => item.id === params.get("categoryId"))
+                        ?.displayName ?? "Unavailable category"}{" "}
+                      (inactive)
+                    </option>
+                  )}
+                {categories
+                  .filter((category) => !category.archivedAt)
+                  .map((category) => (
+                    <option key={category.id} value={category.id}>
+                      {category.displayName}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <details
+              className="provider-more-filters"
+              onToggle={(event) => {
+                if (event.currentTarget.open) setMoreOpened(true);
+              }}
             >
-              <option value="">Any category</option>
-              {params.get("categoryId") &&
-                !categories.some(
-                  (item) => item.id === params.get("categoryId") && !item.archivedAt,
-                ) && (
-                  <option value={params.get("categoryId")!}>
-                    {categories.find((item) => item.id === params.get("categoryId"))?.displayName ??
-                      "Unavailable category"}{" "}
-                    (inactive)
-                  </option>
-                )}
-              {categories
-                .filter((category) => !category.archivedAt)
-                .map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.displayName}
-                  </option>
-                ))}
-            </select>
-          </label>
-          <details
-            className="provider-more-filters"
-            onToggle={(event) => {
-              if (event.currentTarget.open) setMoreOpened(true);
-            }}
-          >
-            <summary>More filters{advancedCount ? ` (${advancedCount})` : ""}</summary>
-            <div className="provider-filter-details">
-              <div>
-                <label>
-                  Property
-                  <select
-                    key={`${selectedPropertyId}:${propertyOptions.length}`}
-                    name="propertyId"
-                    aria-busy={properties.isFetching}
-                    defaultValue={selectedPropertyId}
-                  >
-                    <option value="">All properties</option>
-                    {selectedPropertyId &&
-                      !propertyOptions.some((item) => item.id === selectedPropertyId) && (
-                        <option value={selectedPropertyId}>Selected property</option>
-                      )}
-                    {propertyOptions.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.displayName}
-                        {item.status === "archived" ? " · Archived" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {properties.hasNextPage && (
-                  <button
-                    type="button"
-                    disabled={properties.isFetchingNextPage}
-                    onClick={() => void properties.fetchNextPage()}
-                  >
-                    Load more properties
-                  </button>
-                )}
-                {properties.isError && (
-                  <p role="alert">
-                    {properties.isFetchNextPageError
-                      ? "Some property choices could not be loaded."
-                      : "Property choices are unavailable."}{" "}
+              <summary>More filters{advancedCount ? ` (${advancedCount})` : ""}</summary>
+              <div className="provider-filter-details">
+                <div>
+                  <label>
+                    Property
+                    <select
+                      key={`${selectedPropertyId}:${propertyOptions.length}`}
+                      name="propertyId"
+                      aria-busy={properties.isFetching}
+                      defaultValue={selectedPropertyId}
+                    >
+                      <option value="">All properties</option>
+                      {selectedPropertyId &&
+                        !propertyOptions.some((item) => item.id === selectedPropertyId) && (
+                          <option value={selectedPropertyId}>Selected property</option>
+                        )}
+                      {propertyOptions.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.displayName}
+                          {item.status === "archived" ? " · Archived" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {properties.hasNextPage && (
                     <button
                       type="button"
-                      onClick={() =>
-                        void (properties.isFetchNextPageError
-                          ? properties.fetchNextPage()
-                          : properties.refetch())
-                      }
+                      disabled={properties.isFetchingNextPage}
+                      onClick={() => void properties.fetchNextPage()}
                     >
-                      Retry loading properties
+                      Load more properties
                     </button>
-                  </p>
-                )}
+                  )}
+                  {properties.isError && (
+                    <p role="alert">
+                      {properties.isFetchNextPageError
+                        ? "Some property choices could not be loaded."
+                        : "Property choices are unavailable."}{" "}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void (properties.isFetchNextPageError
+                            ? properties.fetchNextPage()
+                            : properties.refetch())
+                        }
+                      >
+                        Retry loading properties
+                      </button>
+                    </p>
+                  )}
+                </div>
+                <label>
+                  Show providers
+                  <select name="archiveState" defaultValue={archive ?? "active"}>
+                    <option value="active">Active</option>
+                    <option value="archived">Archived</option>
+                    <option value="all">Active and archived</option>
+                  </select>
+                </label>
+                <label>
+                  Category assignment
+                  <select name="categoryState" defaultValue={categoryState ?? ""}>
+                    <option value="">Any</option>
+                    <option value="categorized">Has categories</option>
+                    <option value="uncategorized">No categories</option>
+                  </select>
+                </label>
+                <label>
+                  Service
+                  <input
+                    name="service"
+                    defaultValue={params.get("service") ?? ""}
+                    maxLength={160}
+                  />
+                </label>
+                <label>
+                  Service area
+                  <input
+                    name="serviceArea"
+                    defaultValue={params.get("serviceArea") ?? ""}
+                    maxLength={160}
+                  />
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    name="hasReference"
+                    value="true"
+                    defaultChecked={params.get("hasReference") === "true"}
+                  />
+                  Has references
+                </label>
+                <p className="provider-filter-hint">
+                  Service and service area must match a complete recorded label.
+                </p>
               </div>
-              <label>
-                Show providers
-                <select name="archiveState" defaultValue={archive ?? "active"}>
-                  <option value="active">Active</option>
-                  <option value="archived">Archived</option>
-                  <option value="all">Active and archived</option>
-                </select>
-              </label>
-              <label>
-                Category assignment
-                <select name="categoryState" defaultValue={categoryState ?? ""}>
-                  <option value="">Any</option>
-                  <option value="categorized">Has categories</option>
-                  <option value="uncategorized">No categories</option>
-                </select>
-              </label>
-              <label>
-                Service
-                <input name="service" defaultValue={params.get("service") ?? ""} maxLength={160} />
-              </label>
-              <label>
-                Service area
-                <input
-                  name="serviceArea"
-                  defaultValue={params.get("serviceArea") ?? ""}
-                  maxLength={160}
-                />
-              </label>
-              <label>
-                <input
-                  type="checkbox"
-                  name="hasReference"
-                  value="true"
-                  defaultChecked={params.get("hasReference") === "true"}
-                />
-                Has references
-              </label>
-              <p className="provider-filter-hint">
-                Service and service area must match a complete recorded label.
-              </p>
-            </div>
-          </details>
-          {params.has("propertyId") && (
-            <p className="provider-filter-hint">
-              Limited to providers with manually recorded other work for the selected property.
-              Clear filters to see other providers.
-            </p>
-          )}
-          {hasActiveFilters && (
-            <button type="reset" className="provider-clear-filters ui-filter-inline-clear">
-              Clear filters
-            </button>
-          )}
+            </details>
+            {hasActiveFilters && (
+              <button type="reset" className="provider-clear-filters ui-filter-inline-clear">
+                Clear filters
+              </button>
+            )}
+          </div>
         </FilterBarSheet>
+        {params.has("propertyId") && (
+          <p className="provider-filter-hint">
+            Limited to providers with manually recorded other work for the selected property. Clear
+            filters to see other providers.
+          </p>
+        )}
       </DynamicFilterForm>
       {result.isPending && <p role="status">Loading providers…</p>}
       {result.error && (

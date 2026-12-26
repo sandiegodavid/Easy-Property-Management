@@ -10,7 +10,7 @@ import { ParentBackLink, SourceWorkflowLink as Link } from "./home-navigation";
 import { api } from "@epm/contracts";
 import { record } from "@epm/contracts/workflows";
 import type { components } from "@epm/contracts/generated";
-import { AsyncRegion, FilterBarSheet } from "@epm/ui";
+import { AsyncRegion, FilterBarSheet, FilterChip } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
 import { normalizeApiError } from "./mutations";
 import { SourceDetail } from "./source-detail";
@@ -780,6 +780,49 @@ export function Directory({
     setSearchDraft({ key: "", value: "" });
     setParams({}, { replace: true, preventScrollReset: true });
   };
+  const removeDirectoryFilter = (key: string) => {
+    const next = new URLSearchParams(params);
+    next.delete(key);
+    next.delete("cursor");
+    setParams(next, {
+      replace: true,
+      preventScrollReset: true,
+      state: { ...record(location.state), directoryPages: [] },
+    });
+  };
+  const secondaryChips: { key: string; label: string }[] = [];
+  if (state !== "active") {
+    secondaryChips.push({ key: "state", label: `Status: ${filterOptionLabel("state", state)}` });
+  }
+  if (kind === "owner") {
+    if (relationship !== "current") {
+      secondaryChips.push({
+        key: "relationshipScope",
+        label: `Ownership status: ${filterOptionLabel("relationshipScope", relationship)}`,
+      });
+    }
+    if (propertyState !== "active") {
+      secondaryChips.push({
+        key: "propertyState",
+        label: `Property status: ${filterOptionLabel("propertyState", propertyState)}`,
+      });
+    }
+  } else {
+    for (const field of [
+      "ownershipContext",
+      "occupancy",
+      "availability",
+      "needsAttention",
+    ] as const) {
+      const value = params.get(field);
+      if (value) {
+        secondaryChips.push({
+          key: field,
+          label: `${filterLabels[field] ?? label(field)}: ${filterOptionLabel(field, value)}`,
+        });
+      }
+    }
+  }
   return (
     <>
       <div className="directory-heading">
@@ -807,6 +850,19 @@ export function Directory({
           onBeforeClose={filterError}
           showClear={hasActiveFilters}
           onClear={clearDirectoryFilters}
+          activeChips={
+            secondaryChips.length > 0 ? (
+              <>
+                {secondaryChips.map((chip) => (
+                  <FilterChip
+                    key={chip.key}
+                    label={chip.label}
+                    onRemove={() => removeDirectoryFilter(chip.key)}
+                  />
+                ))}
+              </>
+            ) : undefined
+          }
           primarySlot={
             kind === "property" ? (
               <>

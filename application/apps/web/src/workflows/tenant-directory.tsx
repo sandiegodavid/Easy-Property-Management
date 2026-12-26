@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
-import { FilterBarSheet } from "@epm/ui";
+import { FilterBarSheet, FilterChip } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
 import { DynamicFilterForm, filterError } from "../shared/dynamic-filter-form";
 import { CommandLinks } from "./command";
@@ -18,7 +18,6 @@ export function TenantDirectory() {
   const archived = params.get("archived") === "true";
   const filterKey = params.toString();
   const [entry, setEntry] = useState({ key: filterKey, value: search });
-  const [resetCount, setResetCount] = useState(0);
   const input = entry.key === filterKey ? entry.value : search;
   const hasActiveFilters = Boolean(search || archived);
   const hasSearch = input.trim().length >= 2;
@@ -48,6 +47,10 @@ export function TenantDirectory() {
       setParams(next, { preventScrollReset: true });
     } else void results.refetch();
   }
+  const clearTenantFilters = () => {
+    setEntry({ key: "", value: "" });
+    setParams({}, { replace: true, preventScrollReset: true, flushSync: true });
+  };
   return (
     <section className="tenant-directory" aria-label="Tenant directory">
       <header className="tenant-directory-heading">
@@ -60,7 +63,6 @@ export function TenantDirectory() {
         />
       </header>
       <DynamicFilterForm
-        key={`tenant-filters:${resetCount}`}
         className="tenant-directory-filters"
         aria-label="Tenant filters"
         onSubmit={(event) => {
@@ -78,11 +80,20 @@ export function TenantDirectory() {
           activeCount={archived ? 1 : 0}
           onBeforeClose={filterError}
           showClear={hasActiveFilters}
-          onClear={() => {
-            setEntry({ key: "", value: "" });
-            setParams({}, { replace: true, preventScrollReset: true, flushSync: true });
-            setResetCount((count) => count + 1);
-          }}
+          onClear={clearTenantFilters}
+          activeChips={
+            archived ? (
+              <FilterChip
+                label="Include archived tenants"
+                onRemove={() => {
+                  const next = new URLSearchParams(params);
+                  next.delete("archived");
+                  next.delete("cursor");
+                  setParams(next, { replace: true, preventScrollReset: true });
+                }}
+              />
+            ) : undefined
+          }
           primarySlot={
             <div className="tenant-directory-search">
               <label htmlFor="tenant-search">Search tenants</label>
@@ -102,18 +113,19 @@ export function TenantDirectory() {
           }
         >
           <label className="tenant-directory-archived">
-            <input type="checkbox" name="archived" defaultChecked={archived} />
+            <input
+              key={archived ? "archived-on" : "archived-off"}
+              type="checkbox"
+              name="archived"
+              defaultChecked={archived}
+            />
             Include archived tenants
           </label>
           {hasActiveFilters && (
             <button
               type="button"
               className="secondary-button ui-filter-inline-clear"
-              onClick={() => {
-                setEntry({ key: "", value: "" });
-                setParams({}, { replace: true, preventScrollReset: true, flushSync: true });
-                setResetCount((count) => count + 1);
-              }}
+              onClick={clearTenantFilters}
             >
               Clear filters
             </button>

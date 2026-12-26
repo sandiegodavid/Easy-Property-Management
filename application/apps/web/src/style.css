@@ -2090,6 +2090,16 @@ summary {
 .read-filters label {
   display: grid;
   gap: 0.3rem;
+  min-width: 0;
+}
+.read-filters :is(input, select) {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+@media (max-width: 767px) {
+  .read-filters :is(input, select) {
+    width: 100%;
+  }
 }
 .money-period-filter {
   padding: 1rem;
@@ -3316,6 +3326,7 @@ a.directory-coverage-card:focus-visible {
 .maintenance-directory-filters label,
 .maintenance-property-filter {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 0.5rem;
   min-width: 0;
@@ -5743,7 +5754,7 @@ form[aria-label="Home filters"] select {
   width: 100%;
   font-size: var(--type-body);
 }
-@media (max-width: 767px) {
+@media (max-width: 767px), (pointer: coarse) {
   form[aria-label="Home filters"] input,
   form[aria-label="Home filters"] select {
     font-size: max(1rem, var(--type-body));

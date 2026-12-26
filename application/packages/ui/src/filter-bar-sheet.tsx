@@ -2,6 +2,20 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { useSheetDialog } from "./bottom-sheet";
 import { useFormFactor } from "./form-factor";
 
+export function FilterChip({ label, onRemove }: { label: string; onRemove: () => void }) {
+  return (
+    <button
+      type="button"
+      className="ui-filter-chip"
+      aria-label={`Remove ${label} filter`}
+      onClick={onRemove}
+    >
+      <span>{label}</span>
+      <span aria-hidden="true">×</span>
+    </button>
+  );
+}
+
 /**
  * Single-form responsive filter container.
  * - Keeps primarySlot, secondary filter children, and activeChips at stable React tree
@@ -83,8 +97,16 @@ export function FilterBarSheet({
 
   function handleDone() {
     const form = hostRef.current?.closest("form") ?? null;
-    if (form && !form.checkValidity()) {
-      form.reportValidity();
+    const panelControls = panelRef.current
+      ? Array.from(
+          panelRef.current.querySelectorAll<
+            HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+          >("input, select, textarea"),
+        )
+      : [];
+    const invalidSheetControl = panelControls.find((control) => !control.checkValidity());
+    if (invalidSheetControl) {
+      invalidSheetControl.reportValidity();
       setLocalError("Fix invalid filter values before closing.");
       alertRef.current?.focus();
       return;
@@ -106,10 +128,10 @@ export function FilterBarSheet({
       return;
     }
     setLocalError("");
-    if (form && form.isConnected) {
+    setOpen(false);
+    if (form && form.isConnected && form.checkValidity()) {
       form.requestSubmit();
     }
-    setOpen(false);
   }
 
   function handleClear() {
@@ -194,7 +216,13 @@ export function FilterBarSheet({
             </div>
           )}
 
-          <div className={sheetOpen ? "ui-bottom-sheet-body ui-filter-sheet-body" : undefined}>
+          <div
+            className={
+              sheetOpen
+                ? "ui-bottom-sheet-body ui-filter-sheet-body"
+                : "ui-filter-sheet-inline-body"
+            }
+          >
             {children}
           </div>
 
@@ -219,7 +247,7 @@ export function FilterBarSheet({
         </div>
       </div>
 
-      {activeChips && <div className="ui-filter-chips">{activeChips}</div>}
+      {isMobile && activeChips && <div className="ui-filter-chips">{activeChips}</div>}
     </div>
   );
 }

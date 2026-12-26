@@ -529,8 +529,28 @@ test("invalid stored Home refresh intervals fall back to five minutes", async ({
 
 test("Home stacks cleanly on mobile, balances two columns on tablet without clipping, and directories use FilterBarSheet on mobile", async ({
   page,
+  request,
 }) => {
-  // Tablet (768x1024): Home work queue spans full width with no fixed max-height clipping.
+  // Create a property with a very long display name to prove 320px/390px select width never overflows.
+  const longPropResp = await request.post("/api/properties", {
+    headers: { Origin: "http://127.0.0.1:18744" },
+    data: {
+      displayName: "Grandview Metropolitan Mixed-Use Residential & Commercial Plaza Building",
+      addressLine1: "4500 North Industrial Parkway Suite 200",
+      city: "Portland",
+      region: "OR",
+      postalCode: "97201",
+      countryCode: "US",
+      propertyType: "single_family_home",
+      ownerships: [{ ownerKind: "local_operator" }],
+      expectedPropertyRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(longPropResp.ok(), await longPropResp.text()).toBe(true);
+  const longProp = (await longPropResp.json()) as { id: string };
+
+  // Tablet (768x1024): Home work queue spans full width, side sections sit side-by-side in 2 columns without clipping.
   await page.setViewportSize({ width: 768, height: 1024 });
   await page.goto("/home");
   await expect(page.getByRole("heading", { name: "Your day, in view", exact: true })).toBeVisible();
@@ -538,28 +558,88 @@ test("Home stacks cleanly on mobile, balances two columns on tablet without clip
     .locator(".home-work")
     .evaluate((el) => getComputedStyle(el).maxHeight);
   expect(homeWorkMaxHeight).toBe("none");
+  const sideBoxes = await page
+    .locator(".home-side > .home-section")
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+  expect(sideBoxes).toHaveLength(2);
+  expect(Math.abs(sideBoxes[0].top - sideBoxes[1].top)).toBeLessThanOrEqual(4);
+  expect(sideBoxes[1].left).toBeGreaterThan(sideBoxes[0].left + 100);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
 
-  // Mobile (390x844): Home stacks in a single column and directories present slide-up FilterBarSheet.
+  // Desktop (1440x900): Directory filter controls remain inline siblings (not stacked in a block wrapper).
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/properties");
+  const propSelectBoxes = await page
+    .locator(".read-filters select")
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+  expect(propSelectBoxes.length).toBeGreaterThanOrEqual(3);
+  expect(Math.abs(propSelectBoxes[0].top - propSelectBoxes[1].top)).toBeLessThanOrEqual(8);
+
+  await page.goto("/providers");
+  const providerFormWidth = (await page.locator(".provider-directory-filters").boundingBox())!
+    .width;
+  const moreFiltersWidth = (await page.locator(".provider-more-filters").boundingBox())!.width;
+  expect(moreFiltersWidth).toBeGreaterThan(providerFormWidth * 0.8);
+
+  // Mobile (320x568): Long property name causes 0px overflow on /properties and Property .page-tabs meet >= 44px height.
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("/properties");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.goto(`/properties/${longProp.id}/overview`);
+  const tabHeight = (await page.locator(".page-tabs a").first().boundingBox())!.height;
+  expect(tabHeight).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  // Mobile (390x844): FilterBarSheet applies secondary filters, renders removable chips, and restores focus on Clear.
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.locator(".home-grid")).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
-    true,
-  );
+  await page.goto("/tenants");
+  // Typing 1 invalid char in Search tenants must not trap the user inside the Filters sheet.
+  await page.getByLabel("Search tenants").fill("a");
+  const tenantTrigger = page.getByRole("button", { name: "Filters", exact: true });
+  await tenantTrigger.click();
+  const tenantDialog = page.getByRole("dialog", { name: "Filters" });
+  await tenantDialog.getByLabel("Include archived tenants").check();
+  await tenantDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(tenantDialog).toHaveCount(0);
+  await expect(tenantTrigger).toBeFocused();
+  await page.getByLabel("Search tenants").fill("");
 
-  for (const path of ["/properties", "/owners", "/tenants", "/providers"] as const) {
-    await page.goto(path);
-    const filterTrigger = page.getByRole("button", { name: /^Filters/ });
-    await expect(filterTrigger).toBeVisible();
-    await filterTrigger.click();
-    const dialog = page.getByRole("dialog", { name: "Filters" });
-    await expect(dialog).toBeVisible();
-    await dialog.getByRole("button", { name: "Done", exact: true }).click();
-    await expect(dialog).toHaveCount(0);
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-    ).toBe(true);
-  }
+  await page.goto("/tenants?archived=true");
+  await expect(page.getByRole("button", { name: "Filters (1)", exact: true })).toBeVisible();
+  const archivedChip = page.getByRole("button", {
+    name: "Remove Include archived tenants filter",
+    exact: true,
+  });
+  await expect(archivedChip).toBeVisible();
+  await page.getByRole("button", { name: "Filters (1)", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Filters" })
+    .getByRole("button", { name: "Clear filters", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/tenants$/);
+  await expect(page.getByRole("button", { name: "Filters", exact: true })).toBeFocused();
+
+  await page.goto("/providers");
+  const providerTrigger = page.getByRole("button", { name: "Filters", exact: true });
+  await providerTrigger.click();
+  const providerDialog = page.getByRole("dialog", { name: "Filters" });
+  await providerDialog.getByLabel("Preference").selectOption("preferred");
+  await providerDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page).toHaveURL(/selectionStatus=preferred/);
+  await expect(
+    page.getByRole("button", { name: "Remove Preference: Preferred filter", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Filters (1)", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Filters" })
+    .getByRole("button", { name: "Clear filters", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/providers$/);
+  await expect(page.getByRole("button", { name: "Filters", exact: true })).toBeFocused();
 });

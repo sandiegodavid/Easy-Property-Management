@@ -77,13 +77,17 @@ test("tenant directory focuses on names, archived records and tenant creation", 
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
       ).toBe(true);
-      const cards = await directory.locator(".tenant-directory-card").all();
-      const first = await cards[0].boundingBox();
-      const second = await cards[1].boundingBox();
-      expect(first).not.toBeNull();
-      expect(second).not.toBeNull();
-      if (first && second)
-        expect(second.y >= first.y + first.height || second.x >= first.x + first.width).toBe(true);
+      await expect
+        .poll(async () => {
+          const [first, second] = await directory
+            .locator(".tenant-directory-card")
+            .evaluateAll((els) => els.slice(0, 2).map((el) => el.getBoundingClientRect()));
+          if (!first || !second) return false;
+          return (
+            second.y >= first.y + first.height - 0.5 || second.x >= first.x + first.width - 0.5
+          );
+        })
+        .toBe(true);
       await directory.screenshot({ path: testInfo.outputPath(`tenants-${theme}-${width}.png`) });
     }
     await page.evaluate(axe.source);
