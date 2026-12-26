@@ -36,7 +36,7 @@ Live mobile inspection of `https://demo-a.epmdemo.xyz` (`h07-20261226-r1`, dark 
   - Disable eager `useHomeCardItems` extra-page fetching when `formFactor === "mobile"` (reduces mobile network/DOM work and keeps Home fast).
   - Render a prominent, full-width **"View all Needs action (36 items) →"** button-link immediately below the 6 preview cards (preserving all active Home filters and scroll/return context into `/home/collections/needs_action`).
   - Keep **desktop (`>= 1200px`)** and **tablet (`768px–1199px`)** behavior unchanged.
-- **Mobile Home section jump strip (`< 768px`):** Add a single compact horizontally scrollable anchor strip (`Needs action` · `Money` · `Calendar` · `Review` · `Inventory`, using semantic `href="#home-..."` anchors with `scroll-margin-top: var(--scroll-pad-top)`) so an operator can jump straight to any Home section in one tap.
+- **Mobile Home section jump strip (`< 768px`):** Add a single compact horizontally scrollable anchor strip (`Work queue` · `Money` · `Calendar` · `Review` · `Inventory`, using semantic `href="#home-..."` anchors with `scroll-margin-top: var(--scroll-pad-top)`) so an operator can jump straight to any Home section in one tap.
 
 ### P2. Streamlined Mobile Home Header Chrome
 - On `< 768px`:
@@ -67,7 +67,7 @@ Live mobile inspection of `https://demo-a.epmdemo.xyz` (`h07-20261226-r1`, dark 
 
 ### P6. Primary/Secondary Action Hierarchy & Uniform Section Headers on Detail Pages
 - **Unified Issue action bar (`work-records.tsx:1032-1057`, `style.css`):**
-  - Give the primary next workflow transition (`Start work` when open) a filled primary accent button class (`.primary-button`: `--accent` background, `--canvas` text, high contrast in both Light and Dark themes) and integrate it cleanly into the same horizontal flex/grid action group as `<CommandLinks>` (no orphan row gap).
+  - Give the primary next workflow transition (`Start work` when open) a filled primary accent button class (`.issue-primary-action`: `--accent` background, `--canvas` text, high contrast in both Light and Dark themes) and integrate it cleanly into the same horizontal flex/grid action group as `<CommandLinks>` (no orphan row gap).
   - Style secondary actions (`Edit issue`, `Resolve issue`) consistently as secondary outline buttons and give `Cancel issue` subtle danger/muted outline styling so accidental taps are avoided.
 - **Consistent section headers (`work-records.tsx:1352-1363`, `work.tsx`):**
   - Update **Photos and documents** (`Issue evidence`) to use `.record-detail-heading` with `<h3>Photos and documents</h3>` on the left and `<Link className="button-link">Attach issue evidence</Link>` on the right (`>= 44px` touch target).
@@ -86,10 +86,10 @@ Live mobile inspection of `https://demo-a.epmdemo.xyz` (`h07-20261226-r1`, dark 
 ## 3. Implementation Plan (2 Cohesive Slices)
 
 ### Slice 1 — Mobile Home Density, Bounded Queue Preview & Scannable Cards
-- **Files:** `application/apps/web/src/shared/home.tsx`, `application/apps/web/src/shared/home-sections.tsx`, `application/apps/web/src/style.css`, `application/apps/web/tests/home-layout.spec.ts`, `application/apps/web/tests/responsive-mobile-tablet.spec.ts`.
+- **Files:** `application/apps/web/src/shared/home.tsx`, `application/apps/web/src/shared/home-sections.tsx`, `application/apps/web/src/shared/home-card-items.ts`, `application/apps/web/src/style.css`, `application/apps/web/tests/home-layout.spec.ts`.
 - **Deliverables:**
-  1. Mobile (`< 768px`) bounded preview of top 6 items per Home work-queue tab (disabling eager `allItems` multi-page fetch on mobile) + prominent full-width `View all <Tab> (N items)` link immediately below.
-  2. Compact mobile section quick-jump strip (`Needs action`, `Money`, `Calendar`, `Review`, `Inventory`) with `scroll-margin-top` clearance below `.mobile-top-bar`.
+  1. Mobile (`< 768px`) bounded preview of top 6 items per Home work-queue tab (disabling eager `allItems` multi-page fetch on mobile and gating `useHomeCardItems` `index` on `visible` so rotation from tablet/desktop page `> 1` cleanly shows page 1's top 6 items) + prominent full-width `View all <Tab> (N items)` link immediately below.
+  2. Compact mobile section quick-jump strip (`Work queue`, `Money`, `Calendar`, `Review`, `Inventory`) with `scroll-margin-top` clearance below `.mobile-top-bar`.
   3. Streamlined mobile Home header (hiding redundant `Tasks` link inside `.home-queue-links` on `< 768px`, left-aligning/integrating `Conversations`, tightening `Refresh` + `Filters`).
   4. 3-column horizontal KPI row for `.home-rent-balances dl` (`>= 360px`, graceful wrap at `320px`).
   5. Deduplicated `Urgent` badge in `HomeRow` (no double `Urgent` pill).
@@ -101,7 +101,7 @@ Live mobile inspection of `https://demo-a.epmdemo.xyz` (`h07-20261226-r1`, dark 
   - Desktop (`1440×900`) and tablet (`768×1024`, `1024×768`) Home layouts and tests remain completely green.
 
 ### Slice 2 — Mobile Detail Ergonomics, Stacked Quote Comparison & Uniform Section Actions
-- **Files:** `application/apps/web/src/workflows/quote-context.tsx`, `application/apps/web/src/workflows/work-records.tsx`, `application/apps/web/src/workflows/work.tsx`, `application/apps/web/src/style.css`, `application/apps/web/tests/work.spec.ts`, `application/apps/web/tests/responsive-mobile-tablet.spec.ts`, plus `docs/ui/operator-experience.md` / `manual/` check.
+- **Files:** `application/apps/web/src/workflows/command.tsx`, `application/apps/web/src/workflows/quote-context.tsx`, `application/apps/web/src/workflows/work-records.tsx`, `application/apps/web/src/style.css`, `application/apps/web/tests/work.spec.ts`, plus `docs/ui/operator-experience.md`.
 - **Deliverables:**
   1. `QuoteComparison` (`quote-context.tsx`): move descriptive subtitle outside horizontal scroll container (retaining accessible `sr-only` `<caption>`) and render clean stacked mobile comparison cards on `< 768px` with `Provider` + bold `Quoted total` in the card header, status badge, concise scope/terms, and zero 220px whitespace voids.
   2. `RecordDisclosure` (`work-records.tsx`): render quiet muted `None recorded.` text when `count === 0` (button only when `count > 0`) and audit sibling detail pages for identical empty-state button noise.
@@ -122,7 +122,7 @@ Live mobile inspection of `https://demo-a.epmdemo.xyz` (`h07-20261226-r1`, dark 
 | --- | --- |
 | **Happy paths** | Mobile (`320×568`, `390×844`), tablet (`768×1024`, `1024×768`), and desktop (`1440×900`) Home preview cap + `View all` drill-down + section jump anchors; Rent 3-column KPI row; deduplicated `Urgent` badge; Maintenance Issue Detail primary action bar, quiet `None recorded.` empty states, uniform section headers, and stacked `Provider quotes` cards showing `Quoted total` without horizontal scroll. |
 | **Invalid combinations / edge states** | `0` items in `Needs action` (no redundant `View all` truncation), `1–6` items (all shown), `> 6` items (capped to 6 on mobile with `View all (N items)`), `320×568` ultra-narrow wrap for Rent KPIs & `.issue-detail-facts`, `count === 0` vs `count > 0` in `RecordDisclosure`, archived provider / replaced quote badges inside mobile quote cards, and 200% font-size zoom reflow. |
-| **WCAG 2.2 AA, SC 2.4.11 & SC 2.5.8** | `axe-core` (`wcag2a`, `wcag2aa`, `wcag21aa`, `wcag22aa`) returns `0` violations in both Light and Dark themes (specifically validating `.home-urgent-callout`, `.primary-button`, and stacked quote cards); quick-jump anchor scroll lands cleanly below `.mobile-top-bar` (SC 2.4.11); coarse-pointer (`hasTouch: true`) buttons/links meet `>= 44×44px` (SC 2.5.8). |
+| **WCAG 2.2 AA, SC 2.4.11 & SC 2.5.8** | `axe-core` (`wcag2a`, `wcag2aa`, `wcag21aa`, `wcag22aa`) returns `0` violations in both Light and Dark themes (specifically validating `.home-urgent-callout`, `.issue-primary-action`, and stacked quote cards); quick-jump anchor scroll lands cleanly below `.mobile-top-bar` (SC 2.4.11); coarse-pointer (`hasTouch: true`) buttons/links meet `>= 44×44px` (SC 2.5.8). |
 | **Rotation & mounted-state continuity** | Rotating `390×844` ↔ `768×1024` ↔ `1024×768` preserves active Home tab, open Home filters, open `RecordDisclosure` panels (`count > 0`), and quote `Documents and history` disclosures without remounting. |
 | **Idempotency / retry / rollback** | N/A for new mutations (zero write-contract changes); existing `Start work` transition and `Refresh` retry paths verified unaffected. |
 | **Persistence / schema / backup & restore** | N/A — zero SQLite DDL, migration, or backup-format changes (`app.workspace_audit` unaffected). |
@@ -134,5 +134,5 @@ Live mobile inspection of `https://demo-a.epmdemo.xyz` (`h07-20261226-r1`, dark 
 ## 5. Confirmed Decisions (2026-12-26)
 
 1. **Mobile Home preview cap:** **6 items** per work-queue tab on `< 768px` (urgent items pinned first, disabling eager multi-page prefetch on mobile, with a prominent full-width **View all \<Tab\> (N items)** CTA right below).
-2. **Mobile Home quick-jump strip:** **Enabled** — compact horizontal section jump strip (`Needs action` · `Money` · `Calendar` · `Review` · `Inventory`) at the top of mobile Home with `scroll-margin-top` clearance below `.mobile-top-bar`.
+2. **Mobile Home quick-jump strip:** **Enabled** — compact horizontal section jump strip (`Work queue` · `Money` · `Calendar` · `Review` · `Inventory`) at the top of mobile Home with `scroll-margin-top` clearance below `.mobile-top-bar`.
 3. **Maintenance Detail empty section order:** **Keep fixed predictable order** with quiet muted 1-line `None recorded.` text when `count === 0`.

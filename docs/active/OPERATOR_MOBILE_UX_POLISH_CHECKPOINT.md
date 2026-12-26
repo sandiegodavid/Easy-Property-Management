@@ -8,7 +8,7 @@
 | Slice | Scope | Status |
 | --- | --- | --- |
 | Slice 1 | Mobile Home density, bounded 6-item queue preview, quick-jump strip & scannable cards | Complete (`9316c963`) |
-| Slice 2 | Mobile Detail ergonomics, stacked Provider quotes cards, quiet empty states & uniform section headers | Complete |
+| Slice 2 | Mobile Detail ergonomics, stacked Provider quotes cards, quiet empty states & uniform section headers | Complete (`793374a1`) |
 
 ## Slice 1 Summary (2026-12-26)
 
@@ -52,3 +52,14 @@
   - `npm run package:web`: passed.
   - Playwright validation (`work.spec.ts`, `home-layout.spec.ts`, `responsive-mobile-tablet.spec.ts`, `shell.spec.ts`, `acceptance.spec.ts`): 119/121 passed on first combined run + 3/3 passed after fixing the two shared-DB test flakes (all suites green, 0 WCAG 2.2 AA violations in Light & Dark themes).
   - Zero SQLite schema or backend changes (`app.workspace_audit` unaffected).
+
+## Code Review Remediation (2026-12-26)
+
+- Addressed all 7 findings from [UI-MOBILE-002_793374a1_REVIEW_COMMENTS.txt](../pending_code_review_comments/UI-MOBILE-002_793374a1_REVIEW_COMMENTS.txt) (response recorded in [UI-MOBILE-002_793374a1_REVIEW_RESPONSE.txt](../pending_code_review_comments/UI-MOBILE-002_793374a1_REVIEW_RESPONSE.txt)):
+  - Updated `test_release_manifest.py` assertions for keeping `/opt/epm/h07-onboarding/run_identity.py` (`chown`/`chmod`, no `rm -f`).
+  - Gated `useHomeCardItems` `index` on `visible` and guarded `HomeCollection` `extra.index` with `allItems` so rotating from tablet/desktop page > 1 to mobile cleanly shows top 6 preview items.
+  - Updated `.home-sublist-heading` (`#needs-review`) `scroll-margin-top` to `var(--scroll-pad-top)`.
+  - Hardened `.home-grid .home-rent-balances dl`, `.issue-detail-facts`, and `.maintenance-quote-scroll[data-stack-mobile="true"] tbody :is(th, td)` for `200%` font-size zoom reflow and long unbroken tokens.
+  - Fixed `home-layout.spec.ts` to intercept real `**/api/operator/home/items*` continuations and added full Section 4 rotation, boundary-count (`0`/`4`), archived-provider/replaced-quote, and `200%` zoom coverage across `home-layout.spec.ts` and `work.spec.ts`.
+  - Aligned `OPERATOR_MOBILE_UX_POLISH_DESIGN.md` and this checkpoint with shipped labels, classes, and file lists.
+- Re-verified with `ruff check`, `ruff format --check`, `check_module_complexity.py`, `pytest test_release_manifest.py` (12 passed), `npm run lint`, `npm run format:check`, `npm run typecheck` (291 files), `npm run package:web`, and Playwright (`home-layout.spec.ts` + `responsive-mobile-tablet.spec.ts`: 20 passed; targeted `work.spec.ts`: 8 passed).

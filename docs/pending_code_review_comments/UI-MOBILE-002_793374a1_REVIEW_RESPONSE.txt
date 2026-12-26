@@ -1,0 +1,84 @@
+Code Review Response — UI-MOBILE-002 & Hosted Onboarding Sync (d1bbab6b)
+Original review: docs/pending_code_review_comments/UI-MOBILE-002_793374a1_REVIEW_COMMENTS.txt
+Date: 2026-12-26
+
+All 7 actionable findings (2 P1, 3 P2, 2 P3) have been addressed and validated:
+
+================================================================================
+MODULE / BOUNDARY 1: Hosted Onboarding Sync & Tests (282ace8a)
+================================================================================
+
+1. [P1] Updated `test_wizards_host_specs_traversal_guard_and_redeploy_inventory_reset`
+   - File: application/apps/server/app/modules/host_agent/tests/test_release_manifest.py:426-431
+   - Change: Replaced the outdated `rm -f /opt/epm/h07-onboarding/run_identity.py` assertion with checks verifying `chown root:root /opt/epm/h07-onboarding/run_identity.py`, `chmod 0644 /opt/epm/h07-onboarding/run_identity.py`, and `"rm -f /opt/epm/h07-onboarding/run_identity.py" not in add_op`.
+
+================================================================================
+MODULE / BOUNDARY 2: Mobile Home Queue & Rotation State (9316c963)
+================================================================================
+
+2. [P1] Gated `useHomeCardItems` `index` on `visible` and guarded `HomeCollection` `extra.index`
+   - Files:
+     * application/apps/web/src/shared/home-card-items.ts:129 (`index: visible ? index : 0`)
+     * application/apps/web/src/shared/home-sections.tsx:310 (`allItems && extra.index ? [] : collection.items`)
+   - Change: Rotating/resizing from a multi-page tablet/desktop state (`index > 0`) to mobile (`< 768px`, `allItems === false`) now cleanly shows page 1's top 6 preview items instead of `"Showing 0 of N items."`, while preserving `position` if the operator rotates back to tablet/desktop.
+
+3. [P3] Aligned `#needs-review` `scroll-margin-top` with `var(--scroll-pad-top)`
+   - File: application/apps/web/src/style.css:897
+   - Change: Replaced hardcoded `scroll-margin-top: 1.5rem;` on `.home-sublist-heading` with `scroll-margin-top: var(--scroll-pad-top);` so `"Jump to Needs review"` clears `.mobile-top-bar` on mobile (SC 2.4.11).
+
+================================================================================
+MODULE / BOUNDARY 3: Mobile Reflow, 200% Zoom & Stacked Quote Cards CSS (9316c963, 793374a1)
+================================================================================
+
+4. [P2] Fixed 200% font-size zoom reflow and long-token overflow on mobile grids and stacked quote cards
+   - File: application/apps/web/src/style.css:5897-5915, 6462-6473, 6543-6545, 6807-6810
+   - Changes:
+     * `.home-grid .home-rent-balances dl`: switched to `grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.25rem), 1fr))` (removing rigid `repeat(3, ...)` and `@media (max-width: 359px)`), added `min-width: 0` on `dl > div`, and `overflow-wrap: anywhere` on `dt` and `dd`. Renders 3 KPI columns at 390px/100%, wraps cleanly at 320px, and reflows without horizontal overflow or column overlap at 200% zoom.
+     * `.issue-detail-facts`: added `min-width: 0` on `> div` and `overflow-wrap: anywhere` on `dd`; switched `@media (min-width: 360px) and (max-width: 767px)` grid to `repeat(auto-fit, minmax(min(100%, 8rem), 1fr))`.
+     * `.maintenance-quote-scroll[data-stack-mobile="true"] tbody :is(th, td)`: added `min-width: 0; overflow-wrap: anywhere;` so long unbroken tokens/URLs inside stacked mobile quote cards wrap cleanly without horizontal page overflow.
+
+================================================================================
+MODULE / BOUNDARY 4: Playwright Test Coverage & Assertions (9316c963, 793374a1)
+================================================================================
+
+5. [P2] Fixed eager-prefetch interception in `home-layout.spec.ts` to target the real endpoint
+   - File: application/apps/web/tests/home-layout.spec.ts:756-782
+   - Change: Replaced the non-existent `**/api/operator/home/collections/*` intercept with `**/api/operator/home/items*`, filtering for `useHomeCardItems` continuation requests (`Boolean(cursor) || reportStale === "true"`) on `needs_action`, `waiting`, and `upcoming` (so `HomePropertyFilter` initial choices and `appointments`/`information_review` are not conflated), and asserted `mobileWorkQueueItemFetches === 0` both on initial mobile load and after rotating back from tablet page 2.
+
+6. [P2] Added missing Section 4 test-matrix coverage across `home-layout.spec.ts` and `work.spec.ts`
+   - Files:
+     * application/apps/web/tests/home-layout.spec.ts:872-938
+     * application/apps/web/tests/work.spec.ts:4652-4835
+   - Changes:
+     * `home-layout.spec.ts`: added `html { font-size: 200% }` zero-overflow reflow checks at `390×844` and `320×568`; added `390×844 <-> 768×1024` rotation continuity verifying open filters, restored `Tasks` link, hidden jump strip, uncapped items + advancing to tablet page 2 (`Previous items` visible) and rotating back to mobile (`6` items shown, never `"Showing 0 of"`); added mobile boundary count checks for `0` and `4` items verifying zero `.home-view-all-cta` truncation.
+     * `work.spec.ts`: added a scheduled appointment (`RecordDisclosure` with `count === 1` / `"1 recorded"` toggle), archived provider (`"Provider archived"`), withdrawn + replacement quote (`"Replaces an earlier quote"`), long unbroken tokens/URLs in `scopeSummary`/`termsNotes`, `390×844 <-> 768×1024` rotation continuity keeping `RecordDisclosure` and quote `<details>` open, and `200%` root font-size zoom zero-overflow checks at `390×844` and `320×568`.
+
+================================================================================
+MODULE / BOUNDARY 5: Design & Checkpoint Documentation Accuracy (282ace8a, 9316c963, 793374a1)
+================================================================================
+
+7. [P3] Aligned design and checkpoint docs with shipped labels, classes, files, and commit hashes
+   - Files:
+     * docs/active/OPERATOR_MOBILE_UX_POLISH_DESIGN.md:37, 69, 98, 108, 125, 137
+     * docs/active/OPERATOR_MOBILE_UX_POLISH_CHECKPOINT.md:11, 56-68
+   - Change: Updated jump-strip label (`Work queue`), primary action class (`.issue-primary-action`), Slice 1/2 file lists (`home-card-items.ts`, `command.tsx`), responsive CSS description, and Slice 2 commit hash (`793374a1`) plus review-remediation verification notes.
+
+================================================================================
+VALIDATION RESULTS
+================================================================================
+
+- Python checks (`application/`):
+  * `.venv/bin/ruff check apps/server/app/modules/host_agent/tests/test_release_manifest.py`: PASSED (All checks passed!)
+  * `.venv/bin/ruff format --check apps/server/app/modules/host_agent/tests/test_release_manifest.py`: PASSED (1 file already formatted)
+  * `.venv/bin/python scripts/check_module_complexity.py`: PASSED (Module findings `{}`)
+  * `.venv/bin/pytest apps/server/app/modules/host_agent/tests/test_release_manifest.py -q`: PASSED (12 passed in 0.97s)
+- Frontend static checks & build (`application/`):
+  * `npm run lint` (`eslint . --max-warnings 0`): PASSED
+  * `npm run format:check`: PASSED (All matched files use Prettier code style!)
+  * `npm run typecheck`: PASSED (291 source files)
+  * `npm run package:web`: PASSED
+- Playwright verification (`application/`):
+  * `npx playwright test --config playwright.config.ts apps/web/tests/home-layout.spec.ts apps/web/tests/responsive-mobile-tablet.spec.ts`: PASSED (20 passed — 13 `home-layout` + 7 `responsive-mobile-tablet`)
+  * `npx playwright test --config playwright.config.ts apps/web/tests/work.spec.ts -g "UI-MOBILE-002 Slice 2|issue detail|quote|planning|Maintenance, Conversations"`: PASSED (8 passed)
+- Operator workspace data audit:
+  * No SQLite schema or server validation rules changed; `app.workspace_audit` unaffected.

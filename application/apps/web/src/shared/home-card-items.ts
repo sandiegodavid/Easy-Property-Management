@@ -126,7 +126,7 @@ export function useHomeCardItems(
   const seen = new Set(index === 0 ? section?.items.map((i) => i.key) : []);
   return {
     boundary,
-    index,
+    index: visible ? index : 0,
     more: canLoad && more && !query.isError,
     advance: () => {
       if (!page) {

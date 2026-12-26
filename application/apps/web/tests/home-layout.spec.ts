@@ -727,28 +727,72 @@ test("UI-MOBILE-002 Slice 1: mobile Home bounds preview to 6 items, adds quick-j
   const mockLive = structuredClone(data.live);
   if (mockLive.needsAction.status !== "available") throw new Error("Live fixture unavailable");
   mockLive.needsAction.items = [urgentItem, rentItem, ...fillerItems];
-  mockLive.needsAction.matchingTotal = 12;
+  mockLive.needsAction.matchingTotal = 14;
   mockLive.needsAction.nextCursor = "cursor-page-2";
   mockLive.needsAction.capture = capture;
-  mockLive.priorityTotals = { urgent: 1, overdue: 1, today: 10, review: 0 };
+  mockLive.priorityTotals = { urgent: 1, overdue: 1, today: 12, review: 0 };
 
-  let extraCollectionFetches = 0;
-  await page.route("**/api/operator/home/collections/*", async (route) => {
-    extraCollectionFetches += 1;
-    await route.fulfill({ json: mockLive.needsAction });
+  const page2Items: Schema["HomeItem"][] = [11, 12].map((num) => {
+    const taskSource = {
+      kind: "task" as const,
+      id: `00000000-0000-4000-8000-0000000003${String(num).padStart(2, "0")}`,
+    };
+    return {
+      ...structuredClone(baseItem),
+      key: `page2-task-${num}`,
+      collection: "needs_action",
+      title: `Page 2 inspection item ${num}`,
+      propertyId: "00000000-0000-4000-8000-000000000001",
+      propertyName: "Spruce House",
+      spaceName: "Whole Home",
+      propertyArchived: false,
+      source: taskSource,
+      reasons: [{ code: "due_today", priority: "today", on: "2026-12-26", source: taskSource }],
+      childCount: 0,
+      children: [],
+    };
+  });
+
+  let mobileWorkQueueItemFetches = 0;
+  await page.route("**/api/operator/home/items*", async (route) => {
+    const url = new URL(route.request().url());
+    const col = url.searchParams.get("collection");
+    const cursor = url.searchParams.get("cursor");
+    const isContinuation = Boolean(cursor) || url.searchParams.get("reportStale") === "true";
+    if (isContinuation && (col === "needs_action" || col === "waiting" || col === "upcoming")) {
+      if ((page.viewportSize()?.width ?? 1280) < 768) {
+        mobileWorkQueueItemFetches += 1;
+      }
+      if (col === "needs_action") {
+        await route.fulfill({
+          json: {
+            workspaceId: mockLive.workspaceId,
+            runtimeEpoch: mockLive.runtimeEpoch,
+            scope: mockLive.scope,
+            result: {
+              ...mockLive.needsAction,
+              items: cursor === "cursor-page-2" ? page2Items : [page2Items[1]],
+              nextCursor: cursor === "cursor-page-2" ? "cursor-page-3" : null,
+            },
+          },
+        });
+        return;
+      }
+    }
+    await route.continue();
   });
   await page.route("**/api/operator/home/attention*", (route) => route.fulfill({ json: mockLive }));
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/home?${period}`, { waitUntil: "networkidle" });
 
-  // 1. Bounded 6-item preview + prominent View all CTA + zero eager extra-page fetch on mobile.
+  // 1. Bounded 6-item preview + prominent View all CTA + zero eager /api/operator/home/items prefetch on mobile.
   const actionRegion = page.getByRole("region", { name: "Needs action", exact: true });
   await expect(actionRegion.locator(".home-item-list > li")).toHaveCount(6);
-  const viewAllCta = actionRegion.getByRole("link", { name: "View all Needs action (12 items)" });
+  const viewAllCta = actionRegion.getByRole("link", { name: "View all Needs action (14 items)" });
   await expect(viewAllCta).toHaveCount(1);
   await expect(viewAllCta).toHaveClass(/home-view-all-cta/);
-  expect(extraCollectionFetches).toBe(0);
+  expect(mobileWorkQueueItemFetches).toBe(0);
 
   // 2. Quick-jump strip is visible on mobile with >= 44px height links and clean anchor scroll.
   const jumpStrip = page.getByRole("navigation", { name: "Jump to Home section", exact: true });
@@ -776,7 +820,7 @@ test("UI-MOBILE-002 Slice 1: mobile Home bounds preview to 6 items, adds quick-j
   const urgentCard = actionRegion.locator(".home-item-card", { hasText: "Urgent loss of heating" });
   await expect(urgentCard.getByText("Urgent", { exact: true })).toHaveCount(1);
 
-  // 5. Rent card renders 3 KPI columns on one horizontal row at 390px and zero overflow at 320px.
+  // 5. Rent card renders 3 KPI columns on one horizontal row at 390px.
   const rentCard = actionRegion.locator(".home-rent-balances").first();
   const kpiBoxes = await rentCard
     .locator("dl > div")
@@ -795,7 +839,7 @@ test("UI-MOBILE-002 Slice 1: mobile Home bounds preview to 6 items, adds quick-j
     .boundingBox())!;
   expect(moneyHeadingBox.y).toBeGreaterThanOrEqual(topBarBox.y + topBarBox.height - 1);
 
-  // 7. WCAG 2.2 AA contrast in both Light and Dark themes (including .home-urgent-callout) & 320px zero overflow.
+  // 7. WCAG 2.2 AA contrast in both Light and Dark themes (including .home-urgent-callout).
   for (const theme of ["light", "dark"] as const) {
     await page.evaluate(async (value) => {
       document.documentElement.dataset.theme = value;
@@ -820,8 +864,73 @@ test("UI-MOBILE-002 Slice 1: mobile Home bounds preview to 6 items, adds quick-j
     );
     expect(violations, `Home WCAG 2.2 AA (${theme})`).toEqual([]);
   }
-  await page.setViewportSize({ width: 320, height: 568 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
-    true,
-  );
+
+  // 8. 200% root font-size zoom reflow + zero overflow at 390x844 and 320x568.
+  try {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "200%";
+    });
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 320, height: 568 },
+    ]) {
+      await page.setViewportSize(vp);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        `Home 200% zoom overflow @ ${vp.width}x${vp.height}`,
+      ).toBe(true);
+    }
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "";
+    });
+  }
+
+  // 9. Rotation continuity (390x844 <-> 768x1024): tablet shows uncapped items, restores Tasks, hides jump strip,
+  //    preserves open filters, and rotating back from tablet page > 1 to mobile cleanly shows top 6 items (never 0).
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await expect(page.locator("#home-filters")).toBeVisible();
+
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(page.locator(".shell.shell--tablet")).toBeVisible();
+  await expect(jumpStrip).toHaveCount(0);
+  await expect(queueLinks.getByRole("link", { name: "Tasks", exact: true })).toBeVisible();
+  await expect(page.locator("#home-filters")).toBeVisible();
+  await expect(actionRegion.locator(".home-item-list > li")).toHaveCount(12);
+  const moreItemsBtn = actionRegion.getByRole("button", { name: "More items", exact: true });
+  await expect(moreItemsBtn).toBeVisible();
+  await moreItemsBtn.scrollIntoViewIfNeeded();
+  await expect(actionRegion.locator(".home-item-list > li")).toHaveCount(14);
+  await moreItemsBtn.click();
+  await expect(
+    actionRegion.getByRole("button", { name: "Previous items", exact: true }),
+  ).toBeVisible();
+
+  // Rotate from tablet page 2 back to mobile: must show 6 preview items, never 0!
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator(".shell.shell--mobile")).toBeVisible();
+  await expect(page.locator("#home-filters")).toBeVisible();
+  await expect(actionRegion.locator(".home-item-list > li")).toHaveCount(6);
+  await expect(actionRegion).not.toContainText("Showing 0 of");
+  expect(mobileWorkQueueItemFetches).toBe(0);
+
+  // 10. Boundary counts on mobile (0 items and 4 items <= 6): no .home-view-all-cta truncation.
+  await page.unroute("**/api/operator/home/attention*");
+  for (const count of [0, 4] as const) {
+    const boundaryLive = structuredClone(mockLive);
+    if (boundaryLive.needsAction.status !== "available")
+      throw new Error("Live fixture unavailable");
+    boundaryLive.needsAction.items = fillerItems.slice(0, count);
+    boundaryLive.needsAction.matchingTotal = count;
+    boundaryLive.needsAction.nextCursor = null;
+    boundaryLive.priorityTotals = { urgent: 0, overdue: 0, today: count, review: 0 };
+    await page.route("**/api/operator/home/attention*", (route) =>
+      route.fulfill({ json: boundaryLive }),
+    );
+    await page.goto(`/home?${period}`, { waitUntil: "networkidle" });
+    await expect(actionRegion.locator(".home-item-list > li")).toHaveCount(count);
+    await expect(actionRegion.locator(".home-view-all-cta")).toHaveCount(0);
+    await page.unroute("**/api/operator/home/attention*");
+  }
 });

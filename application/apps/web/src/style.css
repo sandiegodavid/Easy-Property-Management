@@ -894,7 +894,7 @@ a.home-item-card:hover {
   font-size: var(--type-small);
 }
 .home-sublist-heading {
-  scroll-margin-top: 1.5rem;
+  scroll-margin-top: var(--scroll-pad-top);
   margin-bottom: 0.2rem;
 }
 .home-sublist-note {
@@ -5896,21 +5896,21 @@ form[aria-label="Home filters"] select {
 }
 .home-grid .home-rent-balances dl {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.25rem), 1fr));
   gap: 0.35rem 0.65rem;
   margin: 0;
 }
+.home-grid .home-rent-balances dl > div {
+  min-width: 0;
+}
 .home-grid .home-rent-balances dt {
   font-size: var(--type-small);
+  overflow-wrap: anywhere;
 }
 .home-grid .home-rent-balances dd {
   font-size: 0.875rem;
   font-variant-numeric: tabular-nums;
-}
-@media (max-width: 359px) {
-  .home-grid .home-rent-balances dl {
-    grid-template-columns: repeat(auto-fit, minmax(6.25rem, 1fr));
-  }
+  overflow-wrap: anywhere;
 }
 .home-grid dt {
   color: var(--muted);
@@ -6458,6 +6458,9 @@ form[aria-label="Home filters"] select {
   gap: 1rem;
   margin: 0;
 }
+.issue-detail-facts > div {
+  min-width: 0;
+}
 .issue-detail-facts dt {
   color: var(--muted);
   font-size: 0.85rem;
@@ -6466,6 +6469,7 @@ form[aria-label="Home filters"] select {
   margin: 0.3rem 0 0;
   font-weight: 600;
   text-transform: capitalize;
+  overflow-wrap: anywhere;
 }
 .issue-detail-description {
   white-space: pre-wrap;
@@ -6536,7 +6540,7 @@ form[aria-label="Home filters"] select {
     padding: 0.9rem 1rem;
   }
   .issue-detail-facts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
     gap: 0.65rem 0.9rem;
   }
   .issue-detail-facts > .issue-fact-wide {
@@ -6798,6 +6802,10 @@ details.issue-detail-section > summary {
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--surface);
+  }
+  .maintenance-quote-scroll[data-stack-mobile="true"] tbody :is(th, td) {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .maintenance-quote-scroll[data-stack-mobile="true"] tbody th.quote-provider-cell {
     grid-column: 1;

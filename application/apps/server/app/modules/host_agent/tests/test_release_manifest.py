@@ -425,7 +425,9 @@ def test_wizards_host_specs_traversal_guard_and_redeploy_inventory_reset() -> No
 
     assert "deploy/hosts/${TARGET}.json" in add_op
     assert "/opt/epm/h0312/run_identity.py" in add_op
-    assert "rm -f /opt/epm/h07-onboarding/run_identity.py" in add_op
+    assert "chown root:root /opt/epm/h07-onboarding/run_identity.py" in add_op
+    assert "chmod 0644 /opt/epm/h07-onboarding/run_identity.py" in add_op
+    assert "rm -f /opt/epm/h07-onboarding/run_identity.py" not in add_op
 
     # Path traversal via --target must be rejected immediately
     bad_target = subprocess.run(

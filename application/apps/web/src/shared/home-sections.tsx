@@ -307,7 +307,7 @@ export function HomeCollection({
   const extra = useHomeCardItems(collection, allItems, captureCurrent);
   const rawItems =
     collection?.status === "available"
-      ? [...(extra.index ? [] : collection.items), ...extra.items]
+      ? [...(allItems && extra.index ? [] : collection.items), ...extra.items]
       : [];
   const items = [
     ...rawItems.filter(isUrgentItem),

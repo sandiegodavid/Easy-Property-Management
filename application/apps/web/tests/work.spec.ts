@@ -4640,43 +4640,102 @@ test("UI-MOBILE-002 Slice 2: mobile Issue Detail renders stacked quote cards wit
 }) => {
   const f = await issue(request);
   let revision = f.issue.revision;
-  for (const [index, name] of ["Cascade Climate", "Evergreen Heating"].entries()) {
-    const provider = await post<Schemas["ProviderMutationResponse"]>(request, "/api/providers", {
-      party: {
-        partyKind: "organization",
-        displayName: `${name} ${crypto.randomUUID().slice(0, 6)}`,
-      },
-      expectedRevision: 0,
+
+  // Create 1 appointment so Appointments exercises RecordDisclosure(count > 0) while Assignments/Cost/Expenses stay count === 0.
+  const appt = await post<Schemas["AppointmentCommandResponse"]>(
+    request,
+    `/api/maintenance-issues/${f.issue.id}/appointments`,
+    {
+      startsAtUtc: new Date(Date.now() + 3_600_000).toISOString(),
+      endsAtUtc: new Date(Date.now() + 7_200_000).toISOString(),
+      purpose: "Inspect furnace igniter",
+      expectedRevision: revision,
       idempotencyKey: crypto.randomUUID(),
-    });
-    const quote = await post<Schemas["QuoteCommandResponse"]>(
-      request,
-      `/api/maintenance-issues/${f.issue.id}/quotes`,
-      {
-        providerPartyId: provider.party.id,
-        label: `Option ${index + 1}`,
-        scopeSummary: "Inspect furnace igniter and restore heat.",
-        amount: index ? "485.00" : "320.00",
-        receivedOn: f.property.effectiveLocalDate,
-        termsNotes: "Includes diagnostic fee",
-        expectedRevision: revision,
-        idempotencyKey: crypto.randomUUID(),
-      },
-    );
-    revision = quote.revision;
-  }
+    },
+  );
+  revision = appt.revision;
+
+  // Create two providers: archive the first after quoting & replacing so mobile quote cards exercise
+  // Provider archived, Replaces an earlier quote, and long unbroken token wrapping.
+  const provider1 = await post<Schemas["ProviderMutationResponse"]>(request, "/api/providers", {
+    party: {
+      partyKind: "organization",
+      displayName: `Cascade Climate ${crypto.randomUUID().slice(0, 6)}`,
+    },
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  const quote1 = await post<Schemas["QuoteCommandResponse"]>(
+    request,
+    `/api/maintenance-issues/${f.issue.id}/quotes`,
+    {
+      providerPartyId: provider1.party.id,
+      label: "Option 1",
+      scopeSummary: "Inspect furnace igniter and restore heat.",
+      amount: "320.00",
+      receivedOn: f.property.effectiveLocalDate,
+      termsNotes: "Includes diagnostic fee",
+      expectedRevision: revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  );
+  revision = quote1.revision;
+
+  const withdrawn = await post<Schemas["QuoteCommandResponse"]>(
+    request,
+    `/api/maintenance-quotes/${quote1.id}/withdraw`,
+    {
+      reason: "Updated parts pricing",
+      expectedRevision: revision,
+      idempotencyKey: crypto.randomUUID(),
+      confirmed: true,
+    },
+  );
+  revision = withdrawn.revision;
+
+  const quote2 = await post<Schemas["QuoteCommandResponse"]>(
+    request,
+    `/api/maintenance-issues/${f.issue.id}/quotes`,
+    {
+      providerPartyId: provider1.party.id,
+      label: "Option 2",
+      scopeSummary:
+        "Replace igniter reference-token-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      amount: "485.00",
+      receivedOn: f.property.effectiveLocalDate,
+      termsNotes:
+        "Warranty certificate: https://example.invalid/very-long-unbroken-warranty-reference-path-0001",
+      replacesQuoteId: quote1.id,
+      expectedRevision: revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  );
+  revision = quote2.revision;
+
+  const archivedProvider = await request.post(`/api/providers/${provider1.party.id}/archive`, {
+    data: {
+      confirmed: true,
+      expectedRevision: provider1.profile.revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(archivedProvider.ok(), await archivedProvider.text()).toBe(true);
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`, { waitUntil: "networkidle" });
   const detail = page.getByRole("region", { name: "Work record", exact: true });
 
-  // 1. Quiet empty states: zero bordered "None recorded" buttons when count === 0.
+  // 1. Quiet empty states: zero bordered "None recorded" buttons when count === 0; interactive toggle preserved when count > 0.
   await expect(detail.getByRole("button", { name: /^None recorded/ })).toHaveCount(0);
   await expect(
     detail
-      .getByRole("region", { name: "Appointments", exact: true })
+      .getByRole("region", { name: "Provider assignments", exact: true })
       .getByText("None recorded.", { exact: true }),
   ).toBeVisible();
+  const apptToggle = detail
+    .getByRole("region", { name: "Appointments", exact: true })
+    .getByRole("button", { name: "1 recorded", exact: true });
+  await expect(apptToggle).toHaveAttribute("aria-expanded", "true");
 
   // 2. Primary action styling on Start work & destructive styling on Cancel issue.
   const startWork = detail.getByRole("button", { name: "Start work", exact: true });
@@ -4692,7 +4751,8 @@ test("UI-MOBILE-002 Slice 2: mobile Issue Detail renders stacked quote cards wit
   expect(Math.abs(factBoxes[0].top - factBoxes[1].top)).toBeLessThanOrEqual(2);
   expect(factBoxes[2].top).toBeGreaterThan(factBoxes[0].bottom - 1);
 
-  // 4. Stacked mobile Provider quote comparison cards: unclipped subtitle + Quoted total visible in viewport without horizontal scroll.
+  // 4. Stacked mobile Provider quote comparison cards: unclipped subtitle, Quoted total visible without horizontal scroll,
+  //    archived provider & replaced quote metadata visible, and long unbroken tokens never overflow.
   const comparison = detail.getByRole("region", { name: "Quote comparison", exact: true });
   const subtitle = comparison.locator(".quote-comparison-caption");
   await expect(subtitle).toBeVisible();
@@ -4709,6 +4769,12 @@ test("UI-MOBILE-002 Slice 2: mobile Issue Detail renders stacked quote cards wit
     .locator("th.quote-provider-cell")
     .evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
   expect(Math.abs(providerBoxes[0].top - totalBoxes[0].top)).toBeLessThanOrEqual(4);
+  await expect(comparison).toContainText("Provider archived");
+
+  const option2Details = comparison.locator("tr", { hasText: "Option 2" }).locator("details");
+  await option2Details.locator("summary").click();
+  await expect(option2Details).toHaveAttribute("open", "");
+  await expect(option2Details).toContainText("Replaces an earlier quote");
 
   // 5. Uniform section headers: Photos and documents & Conversations use right-aligned .button-link with >= 44px height.
   const attachLink = detail
@@ -4722,7 +4788,17 @@ test("UI-MOBILE-002 Slice 2: mobile Issue Detail renders stacked quote cards wit
   await expect(recordConvLink).toHaveClass(/button-link/);
   expect((await recordConvLink.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 
-  // 6. WCAG 2.2 AA in Light and Dark themes + zero horizontal overflow at 390px and 320px.
+  // 6. Rotation continuity (390x844 <-> 768x1024): open RecordDisclosure and quote <details> stay mounted and open.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(page.locator(".shell.shell--tablet")).toBeVisible();
+  await expect(apptToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(option2Details).toHaveAttribute("open", "");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator(".shell.shell--mobile")).toBeVisible();
+  await expect(apptToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(option2Details).toHaveAttribute("open", "");
+
+  // 7. WCAG 2.2 AA in Light and Dark themes + 200% font-size zoom & 320px zero horizontal overflow.
   for (const theme of ["light", "dark"] as const) {
     await page.evaluate((value) => {
       document.documentElement.dataset.theme = value;
@@ -4737,8 +4813,23 @@ test("UI-MOBILE-002 Slice 2: mobile Issue Detail renders stacked quote cards wit
     );
     expect(violations, `Issue Detail WCAG 2.2 AA (${theme})`).toEqual([]);
   }
-  await page.setViewportSize({ width: 320, height: 568 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
-    true,
-  );
+  try {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "200%";
+    });
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 320, height: 568 },
+    ]) {
+      await page.setViewportSize(vp);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        `Issue Detail 200% zoom overflow @ ${vp.width}x${vp.height}`,
+      ).toBe(true);
+    }
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "";
+    });
+  }
 });
