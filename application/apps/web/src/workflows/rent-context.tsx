@@ -1,6 +1,7 @@
 import { prorationLabels } from "./lease-fields";
 import { useState } from "react";
 import { api } from "@epm/contracts";
+import { ResponsiveTable } from "@epm/ui";
 import type { components } from "@epm/contracts/generated";
 import { record, scalar, fieldSchema, type RequestSchema } from "@epm/contracts/workflows";
 import { readResult } from "./reads";
@@ -110,7 +111,7 @@ export function rentScheduleSuggestedAnchor(term: Record<string, unknown>) {
 
 function ScheduleChargeTable({ items, caption }: { items: Preview["items"]; caption: string }) {
   return (
-    <div className="receipt-allocation-scroll">
+    <ResponsiveTable label={caption} stickyFirstColumn className="receipt-allocation-scroll">
       <table className="receipt-allocation-table rent-schedule-preview-table">
         <caption>{caption}</caption>
         <thead>
@@ -153,7 +154,7 @@ function ScheduleChargeTable({ items, caption }: { items: Preview["items"]; capt
           ))}
         </tbody>
       </table>
-    </div>
+    </ResponsiveTable>
   );
 }
 export function RentScheduleContext({

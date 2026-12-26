@@ -24,6 +24,7 @@ import {
   useSourceNavigationState,
 } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
+import { ResponsiveTable, StickyActionBar } from "@epm/ui";
 import { formatUploadResponseError, validateUploadFile } from "../shared/upload-validation";
 import {
   workflows,
@@ -2377,7 +2378,12 @@ function CommandEditor({
         })()}
         {renderContext?.(values, locked, (next) => form.setValue("data", next), openRelatedSetup)}
         {!locked && (
-          <div className="command-form-actions" role="group" aria-label="Form actions">
+          <StickyActionBar
+            scope={embedded ? "inline" : "page"}
+            disabled={locked || state.draft === "conflicted" || Boolean(review)}
+            ariaLabel="Form actions"
+            className="command-form-actions"
+          >
             {saveActions}
             <DraftSaveStatus
               draft={state.draft}
@@ -2385,7 +2391,7 @@ function CommandEditor({
               savedAt={state.record?.savedAt}
               pristine={controller.isPristine}
             />
-          </div>
+          </StickyActionBar>
         )}
         {locked && state.command !== "outcome_unknown" && (
           <DraftSaveStatus
@@ -2420,7 +2426,11 @@ function CommandEditor({
           </h3>
           {review.approvalChanges &&
             (review.approvalChanges.length ? (
-              <div className="deposit-approval-comparison">
+              <ResponsiveTable
+                label="Settlement changes comparison"
+                stackOnMobile
+                className="deposit-approval-comparison"
+              >
                 <table>
                   <thead>
                     <tr>
@@ -2433,13 +2443,13 @@ function CommandEditor({
                     {review.approvalChanges.map(({ field, before, after }, index) => (
                       <tr key={index}>
                         <th scope="row">{field}</th>
-                        <td>{before}</td>
-                        <td>{after}</td>
+                        <td data-label="When opened or last reviewed">{before}</td>
+                        <td data-label="Latest">{after}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </ResponsiveTable>
             ) : (
               <p>The latest review found no changes to the displayed settlement details.</p>
             ))}

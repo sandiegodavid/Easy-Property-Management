@@ -1,6 +1,7 @@
 import { LeaseRentCredit, RentScheduleCheck } from "./rent-readiness";
 import { useState } from "react";
-import { DynamicFilterForm } from "../shared/dynamic-filter-form";
+import { DynamicFilterForm, filterError } from "../shared/dynamic-filter-form";
+import { FilterBarSheet, FilterChip } from "@epm/ui";
 import { FileDownload } from "../shared/file-download";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Navigate, useLocation, useSearchParams } from "react-router-dom";
@@ -965,142 +966,219 @@ function MoneyDirectory({
       )}
       {tab === "checks" && <CheckFilters />}
       {tab === "reports" && <OwnerReportFilters />}
-      {tab === "rent" && (
-        <DynamicFilterForm
-          key={`rent-filters:${propertyId ?? ""}:${dueBand ?? ""}:${filterReset}`}
-          className="money-directory-filters"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            const next = new URLSearchParams(params);
-            if (!leaseId) {
-              const nextProperty = data.get("propertyId");
-              const nextPropertyId = typeof nextProperty === "string" ? nextProperty : "";
-              if (nextPropertyId !== (propertyId ?? "")) next.delete("leaseId");
-            }
-            for (const key of [
-              ...(!leaseId ? ["propertyId"] : []),
-              "status",
-              "timeliness",
-              "dueBand",
-              "spaceId",
-              "dueFrom",
-              "dueTo",
-            ]) {
-              const value = data.get(key);
-              if (typeof value === "string" && value) next.set(key, value);
-              else next.delete(key);
-            }
-            if (next.get("propertyId") !== params.get("propertyId")) next.delete("spaceId");
-            if (["voided", "paid"].includes(next.get("status") ?? "")) next.delete("dueBand");
-            if (data.get("status") === "voided") next.delete("timeliness");
-            if (next.has("timeliness")) next.delete("dueBand");
-            next.delete("rentPage");
-            next.delete("cursor");
-            setParams(next, { replace: true, preventScrollReset: true });
-          }}
-        >
-          {!leaseId && <MoneyPropertySelect value={propertyId ?? ""} />}
-          {!leaseId && <MoneySpaceFilter enabled={Boolean(propertyId)} />}
-          <label>
-            Due status
-            <select
-              name="dueBand"
-              value={dueBand ?? ""}
-              onChange={(event) => {
-                event.stopPropagation();
-                const next = new URLSearchParams(params);
-                if (event.target.value) {
-                  next.set("dueBand", event.target.value);
-                  next.delete("timeliness");
-                  if (rentPaymentStatus === "paid" || showingVoidedRent) next.delete("status");
-                } else next.delete("dueBand");
-                next.delete("cursor");
-                next.delete("rentPage");
-                setParams(next, { replace: true, preventScrollReset: true });
-              }}
-            >
-              <option value="">All rent periods</option>
-              <option value="overdue">Overdue</option>
-              <option value="today">Due today</option>
-            </select>
-          </label>
-          <label>
-            Payment status
-            <select name="status" defaultValue={params.get("status") ?? ""}>
-              <option value="">Any</option>
-              {rentPaymentStatuses.map(({ value, label }) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <MoneyMoreFilters
-            fields={["timeliness", "dueFrom", "dueTo"]}
-            open={rentMoreFiltersOpen}
-            onOpenChange={setRentMoreFiltersOpen}
-          >
-            <label>
-              Payment timing
-              <select
-                key={String(showingVoidedRent)}
-                name="timeliness"
-                defaultValue={showingVoidedRent ? "" : (params.get("timeliness") ?? "")}
-                disabled={showingVoidedRent}
-              >
-                <option value="">Any</option>
-                {rentPaymentTimings.map((status) => (
-                  <option key={status} value={status}>
-                    {label(status.replaceAll("_", " "))}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Due from
-              <input type="date" name="dueFrom" defaultValue={params.get("dueFrom") ?? ""} />
-            </label>
-            <label>
-              Due to
-              <input type="date" name="dueTo" defaultValue={params.get("dueTo") ?? ""} />
-            </label>
-          </MoneyMoreFilters>
-          {(dueBand ||
+      {tab === "rent" &&
+        (() => {
+          const rentHasFilters = Boolean(
+            dueBand ||
             rentSpaceId ||
             (!leaseId && propertyId) ||
             params.get("status") ||
             params.get("timeliness") ||
             params.get("dueFrom") ||
-            params.get("dueTo")) && (
-            <div className="money-filter-actions">
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() => {
+            params.get("dueTo"),
+          );
+          const clearRentFilters = () => {
+            const next = new URLSearchParams(params);
+            for (const key of [
+              ...(!leaseId ? ["propertyId"] : []),
+              "status",
+              "timeliness",
+              "dueFrom",
+              "dueTo",
+              "spaceId",
+              "dueBand",
+              "rentPage",
+              "cursor",
+            ])
+              next.delete(key);
+            setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
+            setFilterReset((count) => count + 1);
+          };
+          const removeRentFilter = (key: string) => {
+            const next = new URLSearchParams(params);
+            next.delete(key);
+            next.delete("rentPage");
+            next.delete("cursor");
+            setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
+            setFilterReset((count) => count + 1);
+          };
+          const dueStatusControl = (
+            <label>
+              Due status
+              <select
+                name="dueBand"
+                value={dueBand ?? ""}
+                onChange={(event) => {
+                  event.stopPropagation();
                   const next = new URLSearchParams(params);
-                  for (const key of [
-                    ...(!leaseId ? ["propertyId"] : []),
-                    "status",
-                    "timeliness",
-                    "dueFrom",
-                    "dueTo",
-                    "spaceId",
-                    "dueBand",
-                    "rentPage",
-                    "cursor",
-                  ])
-                    next.delete(key);
-                  setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
-                  setFilterReset((count) => count + 1);
+                  if (event.target.value) {
+                    next.set("dueBand", event.target.value);
+                    next.delete("timeliness");
+                    if (rentPaymentStatus === "paid" || showingVoidedRent) next.delete("status");
+                  } else next.delete("dueBand");
+                  next.delete("cursor");
+                  next.delete("rentPage");
+                  setParams(next, { replace: true, preventScrollReset: true });
                 }}
               >
-                Clear filters
-              </button>
-            </div>
-          )}
-        </DynamicFilterForm>
-      )}
+                <option value="">All rent periods</option>
+                <option value="overdue">Overdue</option>
+                <option value="today">Due today</option>
+              </select>
+            </label>
+          );
+          const rentChips: { key: string; label: string }[] = [];
+          if (!leaseId && rentSpaceId) rentChips.push({ key: "spaceId", label: "Unit filter" });
+          if (!leaseId && dueBand)
+            rentChips.push({
+              key: "dueBand",
+              label: dueBand === "overdue" ? "Due: Overdue" : "Due: Today",
+            });
+          const statusParam = params.get("status");
+          if (statusParam)
+            rentChips.push({
+              key: "status",
+              label: `Status: ${rentPaymentStatuses.find((s) => s.value === statusParam)?.label ?? statusParam}`,
+            });
+          const timingParam = params.get("timeliness");
+          if (timingParam)
+            rentChips.push({
+              key: "timeliness",
+              label: `Timing: ${label(timingParam.replaceAll("_", " "))}`,
+            });
+          const dueFromParam = params.get("dueFrom");
+          if (dueFromParam) rentChips.push({ key: "dueFrom", label: `Due from: ${dueFromParam}` });
+          const dueToParam = params.get("dueTo");
+          if (dueToParam) rentChips.push({ key: "dueTo", label: `Due to: ${dueToParam}` });
+          return (
+            <DynamicFilterForm
+              className="money-directory-filters"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const data = new FormData(event.currentTarget);
+                const next = new URLSearchParams(params);
+                if (!leaseId) {
+                  const nextProperty = data.get("propertyId");
+                  const nextPropertyId = typeof nextProperty === "string" ? nextProperty : "";
+                  if (nextPropertyId !== (propertyId ?? "")) next.delete("leaseId");
+                }
+                for (const key of [
+                  ...(!leaseId ? ["propertyId"] : []),
+                  "status",
+                  "timeliness",
+                  "dueBand",
+                  "spaceId",
+                  "dueFrom",
+                  "dueTo",
+                ]) {
+                  const value = data.get(key);
+                  if (typeof value === "string" && value) next.set(key, value);
+                  else next.delete(key);
+                }
+                if (next.get("propertyId") !== params.get("propertyId")) next.delete("spaceId");
+                if (["voided", "paid"].includes(next.get("status") ?? "")) next.delete("dueBand");
+                if (data.get("status") === "voided") next.delete("timeliness");
+                if (next.has("timeliness")) next.delete("dueBand");
+                next.delete("rentPage");
+                next.delete("cursor");
+                setParams(next, { replace: true, preventScrollReset: true });
+              }}
+            >
+              <FilterBarSheet
+                title="Rent filters"
+                activeCount={rentChips.length}
+                onBeforeClose={filterError}
+                onClear={clearRentFilters}
+                showClear={rentHasFilters}
+                primarySlot={
+                  !leaseId ? (
+                    <div
+                      className="ui-filter-reset-group"
+                      key={`rent-prop:${propertyId ?? ""}:${filterReset}`}
+                    >
+                      <MoneyPropertySelect value={propertyId ?? ""} />
+                    </div>
+                  ) : (
+                    dueStatusControl
+                  )
+                }
+                activeChips={
+                  rentChips.length > 0 ? (
+                    <>
+                      {rentChips.map((chip) => (
+                        <FilterChip
+                          key={chip.key}
+                          label={chip.label}
+                          onRemove={() => removeRentFilter(chip.key)}
+                        />
+                      ))}
+                    </>
+                  ) : undefined
+                }
+              >
+                <div
+                  className="ui-filter-reset-group"
+                  key={`rent-filters:${propertyId ?? ""}:${dueBand ?? ""}:${filterReset}`}
+                >
+                  {!leaseId && <MoneySpaceFilter enabled={Boolean(propertyId)} />}
+                  {!leaseId && dueStatusControl}
+                  <label>
+                    Payment status
+                    <select name="status" defaultValue={params.get("status") ?? ""}>
+                      <option value="">Any</option>
+                      {rentPaymentStatuses.map(({ value, label }) => (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <MoneyMoreFilters
+                    fields={["timeliness", "dueFrom", "dueTo"]}
+                    open={rentMoreFiltersOpen}
+                    onOpenChange={setRentMoreFiltersOpen}
+                  >
+                    <label>
+                      Payment timing
+                      <select
+                        key={String(showingVoidedRent)}
+                        name="timeliness"
+                        defaultValue={showingVoidedRent ? "" : (params.get("timeliness") ?? "")}
+                        disabled={showingVoidedRent}
+                      >
+                        <option value="">Any</option>
+                        {rentPaymentTimings.map((status) => (
+                          <option key={status} value={status}>
+                            {label(status.replaceAll("_", " "))}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Due from
+                      <input
+                        type="date"
+                        name="dueFrom"
+                        defaultValue={params.get("dueFrom") ?? ""}
+                      />
+                    </label>
+                    <label>
+                      Due to
+                      <input type="date" name="dueTo" defaultValue={params.get("dueTo") ?? ""} />
+                    </label>
+                  </MoneyMoreFilters>
+                </div>
+              </FilterBarSheet>
+              {rentHasFilters && (
+                <div className="money-filter-actions ui-filter-inline-clear">
+                  <button type="button" className="secondary-button" onClick={clearRentFilters}>
+                    Clear filters
+                  </button>
+                </div>
+              )}
+            </DynamicFilterForm>
+          );
+        })()}
       {tab === "rent" && (
         <RentPaymentLookup
           key={`${propertyId ?? ""}:${leaseId ?? ""}`}

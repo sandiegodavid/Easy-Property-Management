@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
+import { FilterBarSheet, FilterChip, StickyActionBar } from "@epm/ui";
 import type { components } from "@epm/contracts/generated";
 import { scalar } from "@epm/contracts/workflows";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
@@ -123,6 +124,7 @@ function ExtraFeeAllocations({
               {fee ? assessmentOption(fee) : "Assessment no longer available"} · allocation USD
               <input
                 type="number"
+                inputMode="decimal"
                 min="0.01"
                 step="0.01"
                 max={fee ? fee.remainingBalanceMinor / 100 : undefined}
@@ -3489,7 +3491,17 @@ export function CombinedReceiptForm({
         />
         I confirm the split between rent and late fees (required)
       </label>
-      <div className="form-actions">
+      <StickyActionBar
+        scope="page"
+        disabled={
+          inputsLocked ||
+          recovery.status === "outcome_unknown" ||
+          recovery.recoveryCheckFailed ||
+          needsDuplicateConfirm
+        }
+        ariaLabel="Combined payment actions"
+        className="form-actions"
+      >
         <button
           type="submit"
           aria-describedby={showSplitHint ? splitHintId : undefined}
@@ -3523,7 +3535,7 @@ export function CombinedReceiptForm({
         <button type="button" onClick={onCancel}>
           Cancel
         </button>
-      </div>
+      </StickyActionBar>
     </form>
   );
 }
@@ -3978,68 +3990,122 @@ export function MoneyLateFeesQueue() {
           </button>
         </div>
       )}
-      <div className="money-directory-filters">
-        <MoneyPropertySelect
-          value={propertyId ?? ""}
-          onSelect={(id) => updateFilter("propertyId", id || null)}
-        />
-        <div>
-          <label>
-            Lease
-            <select
-              value={leaseId ?? ""}
-              onChange={(event) => updateFilter("leaseId", event.target.value || null)}
+      {(() => {
+        const feeChips: { key: string; label: string }[] = [];
+        if (leaseId) {
+          const matchedLease = leaseChoices.find((lease) => lease.id === leaseId);
+          feeChips.push({
+            key: "leaseId",
+            label: matchedLease?.rentalName ? `Lease: ${matchedLease.rentalName}` : "Lease filter",
+          });
+        }
+        if (settlementStatus)
+          feeChips.push({
+            key: "settlementStatus",
+            label: `Status: ${PAYMENT_STATUS_LABELS[settlementStatus] ?? settlementStatus}`,
+          });
+        const hasAnyFeeFilter = Boolean(propertyId || leaseId || settlementStatus);
+        const clearFeeFilters = () => {
+          setSavedAssessment(null);
+          const next = new URLSearchParams(params);
+          for (const key of [
+            "propertyId",
+            "leaseId",
+            "settlementStatus",
+            "policyVersionId",
+            "cursor",
+            "feeReview",
+          ])
+            next.delete(key);
+          setParams(next, { replace: true, preventScrollReset: true });
+        };
+        return (
+          <div className="money-directory-filters">
+            <FilterBarSheet
+              title="Late fee filters"
+              activeCount={feeChips.length}
+              onClear={clearFeeFilters}
+              showClear={hasAnyFeeFilter}
+              primarySlot={
+                <MoneyPropertySelect
+                  value={propertyId ?? ""}
+                  onSelect={(id) => updateFilter("propertyId", id || null)}
+                />
+              }
+              activeChips={
+                feeChips.length > 0 ? (
+                  <>
+                    {feeChips.map((chip) => (
+                      <FilterChip
+                        key={chip.key}
+                        label={chip.label}
+                        onRemove={() => updateFilter(chip.key, null)}
+                      />
+                    ))}
+                  </>
+                ) : undefined
+              }
             >
-              <option value="">All leases</option>
-              {leaseId && !leaseChoices.some((lease) => lease.id === leaseId) && (
-                <option value={leaseId}>Selected lease</option>
-              )}
-              {leaseChoices.map((lease) => (
-                <option key={lease.id} value={lease.id}>
-                  {[
-                    lease.propertyName,
-                    lease.rentalName,
-                    `from ${formatDate(lease.contractStartsOn)}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </option>
-              ))}
-            </select>
-          </label>
-          {leases.isError && (
-            <p role="alert">
-              Lease choices are unavailable.{" "}
-              <button type="button" onClick={() => void leases.refetch()}>
-                Retry loading leases
-              </button>
-            </p>
-          )}
-          {leases.hasNextPage && (
-            <button
-              type="button"
-              disabled={leases.isFetching}
-              onClick={() => void leases.fetchNextPage()}
-            >
-              Load more leases
-            </button>
-          )}
-        </div>
-        <label>
-          Payment status
-          <select
-            value={settlementStatus ?? ""}
-            onChange={(e) => updateFilter("settlementStatus", e.target.value || null)}
-          >
-            <option value="">Any</option>
-            {Object.entries(PAYMENT_STATUS_LABELS).map(([status, label]) => (
-              <option key={status} value={status}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+              <div>
+                <label>
+                  Lease
+                  <select
+                    value={leaseId ?? ""}
+                    onChange={(event) => updateFilter("leaseId", event.target.value || null)}
+                  >
+                    <option value="">All leases</option>
+                    {leaseId && !leaseChoices.some((lease) => lease.id === leaseId) && (
+                      <option value={leaseId}>Selected lease</option>
+                    )}
+                    {leaseChoices.map((lease) => (
+                      <option key={lease.id} value={lease.id}>
+                        {[
+                          lease.propertyName,
+                          lease.rentalName,
+                          `from ${formatDate(lease.contractStartsOn)}`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {leases.isError && (
+                  <p role="alert">
+                    Lease choices are unavailable.{" "}
+                    <button type="button" onClick={() => void leases.refetch()}>
+                      Retry loading leases
+                    </button>
+                  </p>
+                )}
+                {leases.hasNextPage && (
+                  <button
+                    type="button"
+                    disabled={leases.isFetching}
+                    onClick={() => void leases.fetchNextPage()}
+                  >
+                    Load more leases
+                  </button>
+                )}
+              </div>
+              <label>
+                Payment status
+                <select
+                  value={settlementStatus ?? ""}
+                  onChange={(e) => updateFilter("settlementStatus", e.target.value || null)}
+                >
+                  <option value="">Any</option>
+                  {Object.entries(PAYMENT_STATUS_LABELS).map(([status, label]) => (
+                    <option key={status} value={status}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </FilterBarSheet>
+          </div>
+        );
+      })()}
       {!needsScope && queue.isPending && <p role="status">Loading assessed late fees…</p>}
       {!needsScope && queue.error && (
         <div role="alert">

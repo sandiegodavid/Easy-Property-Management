@@ -1,5 +1,6 @@
 import { MoneyMoreFilters } from "./money-more-filters";
 import { MoneyPropertySelect, MoneySpaceFilter } from "./money-named-filters";
+import { FilterBarSheet, FilterChip } from "@epm/ui";
 import { useEffect, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
@@ -1295,86 +1296,132 @@ export function DepositFilters() {
     else next.delete(key);
     apply(next);
   }
+  const clearFilters = () => {
+    const next = new URLSearchParams({ tab: "deposits" });
+    for (const key of ["leaseId", "propertyId", "ownerId"]) {
+      const value = params.get(key);
+      if (value) next.set(key, value);
+    }
+    apply(next);
+  };
+  const deadlineChoice =
+    params.get("dueWithinDays") === "7" ? "soon" : (params.get("deadlineState") ?? "");
+  const deadlineLabels: Record<string, string> = {
+    overdue: "Overdue",
+    due_today: "Due today",
+    soon: "Due in 7 days or overdue",
+    due: "Future deadlines",
+    complete: "Completed",
+  };
+  const chips: { key: string; label: string }[] = [];
+  if (!leaseId && propertyId) chips.push({ key: "propertyId", label: "Property filter" });
+  if (deadlineChoice)
+    chips.push({
+      key: "deadlineState",
+      label: `Deadline: ${deadlineLabels[deadlineChoice] ?? deadlineChoice}`,
+    });
+  const settlementStatus = params.get("settlementStatus");
+  if (settlementStatus)
+    chips.push({ key: "settlementStatus", label: `Settlement: ${labelText(settlementStatus)}` });
+  const unresolvedBalance = params.get("unresolvedBalance");
+  if (unresolvedBalance)
+    chips.push({
+      key: "unresolvedBalance",
+      label: unresolvedBalance === "true" ? "Balance: Unresolved" : "Balance: Resolved",
+    });
+  if (params.get("spaceId")) chips.push({ key: "spaceId", label: "Unit filter" });
   return (
     <div className="money-directory-filters">
-      {!leaseId && (
-        <MoneyPropertySelect
-          searchable
-          value={propertyId}
-          onSelect={(id) => update("propertyId", id)}
-        />
-      )}
-      <label>
-        Next step
-        <select
-          name="queueStage"
-          value={params.get("queueStage") ?? ""}
-          onChange={(event) => update("queueStage", event.target.value)}
-        >
-          <option value="">All deposits</option>
-          {depositQueueStages.map(({ value, label }) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Settlement deadline
-        <select
-          name="deadlineChoice"
-          onChange={(event) => update("deadlineState", event.target.value)}
-          value={params.get("dueWithinDays") === "7" ? "soon" : (params.get("deadlineState") ?? "")}
-        >
-          <option value="">Any deadline</option>
-          <option value="overdue">Overdue</option>
-          <option value="due_today">Due today</option>
-          <option value="soon">Due in the next 7 days or overdue</option>
-          <option value="due">Future deadlines</option>
-          <option value="complete">Completed</option>
-        </select>
-      </label>
-      <MoneyMoreFilters
-        fields={["spaceId", "settlementStatus", "unresolvedBalance"]}
-        onOpen={() => setMoreOpened(true)}
-      >
-        {[
-          ["settlementStatus", "Settlement status", ["draft", "approved", "completed"]],
-          ["unresolvedBalance", "Unresolved deposit balance", ["true", "false"]],
-        ].map(([key, label, options]) => (
-          <label key={key as string}>
-            {label as string}
+      <FilterBarSheet
+        title="Deposit filters"
+        activeCount={chips.length}
+        onClear={clearFilters}
+        showClear
+        primarySlot={
+          <label>
+            Next step
             <select
-              name={key as string}
-              value={params.get(key as string) ?? ""}
-              onChange={(event) => update(key as string, event.target.value)}
+              name="queueStage"
+              value={params.get("queueStage") ?? ""}
+              onChange={(event) => update("queueStage", event.target.value)}
             >
-              <option value="">Any</option>
-              {(options as string[]).map((option) => (
-                <option key={option} value={option}>
-                  {option === "true"
-                    ? "Unresolved"
-                    : option === "false"
-                      ? "Resolved"
-                      : labelText(option)}
+              <option value="">All deposits</option>
+              {depositQueueStages.map(({ value, label }) => (
+                <option key={value} value={value}>
+                  {label}
                 </option>
               ))}
             </select>
           </label>
-        ))}
-        <MoneySpaceFilter enabled={moreOpened} onSelect={(id) => update("spaceId", id)} />
-      </MoneyMoreFilters>
-      <button
-        type="button"
-        onClick={() => {
-          const next = new URLSearchParams({ tab: "deposits" });
-          for (const key of ["leaseId", "propertyId", "ownerId"]) {
-            const value = params.get(key);
-            if (value) next.set(key, value);
-          }
-          apply(next);
-        }}
+        }
+        activeChips={
+          chips.length > 0 ? (
+            <>
+              {chips.map((chip) => (
+                <FilterChip
+                  key={chip.key}
+                  label={chip.label}
+                  onRemove={() => update(chip.key, "")}
+                />
+              ))}
+            </>
+          ) : undefined
+        }
       >
+        {!leaseId && (
+          <MoneyPropertySelect
+            searchable
+            value={propertyId}
+            onSelect={(id) => update("propertyId", id)}
+          />
+        )}
+        <label>
+          Settlement deadline
+          <select
+            name="deadlineChoice"
+            onChange={(event) => update("deadlineState", event.target.value)}
+            value={deadlineChoice}
+          >
+            <option value="">Any deadline</option>
+            <option value="overdue">Overdue</option>
+            <option value="due_today">Due today</option>
+            <option value="soon">Due in the next 7 days or overdue</option>
+            <option value="due">Future deadlines</option>
+            <option value="complete">Completed</option>
+          </select>
+        </label>
+        <MoneyMoreFilters
+          fields={["spaceId", "settlementStatus", "unresolvedBalance"]}
+          onOpen={() => setMoreOpened(true)}
+        >
+          {[
+            ["settlementStatus", "Settlement status", ["draft", "approved", "completed"]],
+            ["unresolvedBalance", "Unresolved deposit balance", ["true", "false"]],
+          ].map(([key, label, options]) => (
+            <label key={key as string}>
+              {label as string}
+              <select
+                name={key as string}
+                value={params.get(key as string) ?? ""}
+                onChange={(event) => update(key as string, event.target.value)}
+              >
+                <option value="">Any</option>
+                {(options as string[]).map((option) => (
+                  <option key={option} value={option}>
+                    {option === "true"
+                      ? "Unresolved"
+                      : option === "false"
+                        ? "Resolved"
+                        : labelText(option)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+          <MoneySpaceFilter enabled={moreOpened} onSelect={(id) => update("spaceId", id)} />
+        </MoneyMoreFilters>
+      </FilterBarSheet>
+      <button type="button" className="ui-filter-inline-clear" onClick={clearFilters}>
         Clear filters
       </button>
     </div>

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
+import { ResponsiveTable } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { formatHomeTime } from "../shared/home-time";
@@ -190,7 +191,11 @@ export function OutstandingBalances({ propertyId }: { propertyId?: string }) {
                 {rows.length === 0 ? (
                   <p>No {name.toLowerCase()} found.</p>
                 ) : (
-                  <div className="reporting-table-scroll" role="region" aria-labelledby={key}>
+                  <ResponsiveTable
+                    label={name}
+                    stickyFirstColumn
+                    className="reporting-table-scroll"
+                  >
                     <table className="reporting-table">
                       <thead>
                         <tr>
@@ -223,7 +228,7 @@ export function OutstandingBalances({ propertyId }: { propertyId?: string }) {
                         ))}
                       </tbody>
                     </table>
-                  </div>
+                  </ResponsiveTable>
                 )}
                 {params.has(key) && (
                   <button type="button" onClick={() => changePage(key)}>

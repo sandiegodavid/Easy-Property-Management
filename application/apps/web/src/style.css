@@ -1242,6 +1242,20 @@ button:disabled,
   grid-template-columns: 11.25rem minmax(0, 1fr);
   min-height: calc(100vh - var(--workspace-header-height));
 }
+@media (min-width: 768px) {
+  .shell > .mobile-top-bar,
+  .shell > .mobile-bottom-bar {
+    display: none;
+  }
+  .shell > .workspace-body {
+    grid-column: 2;
+  }
+}
+@media (min-width: 1200px) {
+  .shell > aside {
+    grid-column: 1;
+  }
+}
 .workspace-body {
   min-width: 0;
   padding: 1.625rem;
@@ -2077,9 +2091,18 @@ button,
 summary {
   overflow-wrap: anywhere;
 }
-:is(.tenant-directory-filters, .provider-directory-filters, .read-filters)
+:is(.tenant-directory-filters, .provider-directory-filters, .read-filters, .money-directory-filters)
   > .ui-filter-bar--inline {
   display: contents;
+}
+:is(
+    .tenant-directory-filters,
+    .provider-directory-filters,
+    .read-filters,
+    .money-directory-filters
+  ):has(> .ui-filter-bar--mobile)
+  > .ui-filter-inline-clear {
+  display: none;
 }
 .read-filters {
   display: flex;
@@ -6158,6 +6181,9 @@ form[aria-label="Home filters"] select {
 .report-property-table .reporting-table thead {
   background: var(--row);
 }
+.report-property-table .reporting-table thead th:first-child {
+  background: var(--row);
+}
 .report-property-table .reporting-table :is(th, td) {
   border-block-end: 1px solid var(--border);
 }
@@ -6955,6 +6981,17 @@ details.issue-detail-section > summary {
     background: white;
     break-inside: avoid;
   }
+
+  .ui-table-scroll {
+    overflow: visible;
+    box-shadow: none;
+  }
+
+  .ui-table-scroll[data-sticky-col="true"] :is(th, td):first-child {
+    position: static;
+    background: transparent;
+    box-shadow: none;
+  }
 }
 
 .task-summary-bar .relationship-filter,
@@ -6992,6 +7029,52 @@ details.issue-detail-section > summary {
 @media (pointer: coarse) {
   .task-summary-bar .relationship-filter > label {
     min-block-size: 44px;
+  }
+}
+
+@media (max-width: 767px) {
+  .money-directory-filters {
+    padding: 0.75rem 0.875rem;
+  }
+
+  .money-subtabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+    padding-block-end: 0.25rem;
+  }
+
+  .money-subtabs a {
+    flex: 0 0 auto;
+    min-height: var(--tap-min);
+    padding: 0.5rem 0.875rem;
+    white-space: nowrap;
+    scroll-snap-align: start;
+  }
+
+  .money-record-card {
+    padding: 1rem;
+  }
+
+  .child-record-heading {
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
+  }
+
+  .late-fee-action-check,
+  .late-fee-policy-check,
+  .combined-receipt-confirmation,
+  .receipt-late-fee-toggle label,
+  .receipt-period label {
+    min-height: var(--tap-min);
+    align-items: center;
+  }
+
+  .ui-sticky-action-bar.command-form-actions,
+  .ui-sticky-action-bar.form-actions {
+    --sticky-bar-pad-x: 0.75rem;
+    --sticky-bar-bleed: 0;
   }
 }
 

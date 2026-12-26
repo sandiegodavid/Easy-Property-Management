@@ -1,7 +1,8 @@
 import { leaseLastCoveredOn } from "../shared/lease-dates";
 import { choicePages } from "./choice-pages";
 import { useEffect, useId, useState } from "react";
-import { DynamicFilterForm } from "../shared/dynamic-filter-form";
+import { DynamicFilterForm, filterError } from "../shared/dynamic-filter-form";
+import { FilterBarSheet, FilterChip } from "@epm/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
@@ -238,9 +239,44 @@ export function OwnerReportFilters() {
     "receiptLifecycle",
   ];
   const hasActiveFilters = filterKeys.some((key) => Boolean(params.get(key)));
+  const clearFilters = () => {
+    const next = new URLSearchParams(params);
+    for (const key of [...filterKeys, "cursor"]) next.delete(key);
+    setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
+    setResetCount((count) => count + 1);
+  };
+  const removeFilter = (key: string) => {
+    const next = new URLSearchParams(params);
+    next.delete(key);
+    next.delete("cursor");
+    setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
+    setResetCount((count) => count + 1);
+  };
+  const chips: { key: string; label: string }[] = [];
+  if (selectedOwnerId) {
+    const matched = ownerOptions.find((item) => item.partyId === selectedOwnerId);
+    chips.push({ key: "ownerId", label: `Owner: ${matched?.displayName ?? "Selected"}` });
+  }
+  const statusParam = params.get("status");
+  if (statusParam) chips.push({ key: "status", label: `Status: ${label(statusParam)}` });
+  const receivedFrom = params.get("receivedFrom");
+  if (receivedFrom) chips.push({ key: "receivedFrom", label: `Received from: ${receivedFrom}` });
+  const receivedTo = params.get("receivedTo");
+  if (receivedTo) chips.push({ key: "receivedTo", label: `Received to: ${receivedTo}` });
+  const hasEvidence = params.get("hasEvidence");
+  if (hasEvidence)
+    chips.push({
+      key: "hasEvidence",
+      label: hasEvidence === "true" ? "Has evidence" : "No evidence",
+    });
+  const receiptLifecycle = params.get("receiptLifecycle");
+  if (receiptLifecycle)
+    chips.push({
+      key: "receiptLifecycle",
+      label: receiptLifecycle === "active" ? "Active receipt" : "Voided receipt",
+    });
   return (
     <DynamicFilterForm
-      key={`owner-report-filters:${propertyId}:${selectedOwnerId}:${resetCount}`}
       className="money-directory-filters"
       onSubmit={(event) => {
         event.preventDefault();
@@ -255,119 +291,151 @@ export function OwnerReportFilters() {
         setParams(next, { replace: true, preventScrollReset: true });
       }}
     >
-      <MoneyPropertySelect
-        value={propertyId}
-        loadAll
-        onSelect={(value) => {
-          const next = new URLSearchParams(params);
-          next.delete("cursor");
-          if (value) next.set("propertyId", value);
-          else next.delete("propertyId");
-          setParams(next, { replace: true, preventScrollReset: true });
-        }}
-      />
-      <div>
-        <label htmlFor={ownerFieldId}>
-          Owner
-          <select
-            id={ownerFieldId}
-            key={`${selectedOwnerId}:${ownerOptions.length}`}
-            name="ownerId"
-            aria-busy={owners.isFetching}
-            defaultValue={selectedOwnerId}
-          >
-            <option value="">All owners</option>
-            {selectedOwnerId && !ownerOptions.some((item) => item.partyId === selectedOwnerId) && (
-              <option value={selectedOwnerId}>Selected owner</option>
+      <FilterBarSheet
+        title="Owner report filters"
+        activeCount={chips.length}
+        onBeforeClose={filterError}
+        onClear={clearFilters}
+        showClear={hasActiveFilters}
+        primarySlot={
+          <MoneyPropertySelect
+            value={propertyId}
+            loadAll
+            onSelect={(value) => {
+              const next = new URLSearchParams(params);
+              next.delete("cursor");
+              if (value) next.set("propertyId", value);
+              else next.delete("propertyId");
+              setParams(next, { replace: true, preventScrollReset: true });
+            }}
+          />
+        }
+        activeChips={
+          chips.length > 0 ? (
+            <>
+              {chips.map((chip) => (
+                <FilterChip
+                  key={chip.key}
+                  label={chip.label}
+                  onRemove={() => removeFilter(chip.key)}
+                />
+              ))}
+            </>
+          ) : undefined
+        }
+      >
+        <div
+          className="ui-filter-reset-group"
+          key={`owner-report-filters:${propertyId}:${selectedOwnerId}:${resetCount}`}
+        >
+          <div>
+            <label htmlFor={ownerFieldId}>
+              Owner
+              <select
+                id={ownerFieldId}
+                key={`${selectedOwnerId}:${ownerOptions.length}`}
+                name="ownerId"
+                aria-busy={owners.isFetching}
+                defaultValue={selectedOwnerId}
+              >
+                <option value="">All owners</option>
+                {selectedOwnerId &&
+                  !ownerOptions.some((item) => item.partyId === selectedOwnerId) && (
+                    <option value={selectedOwnerId}>Selected owner</option>
+                  )}
+                {ownerOptions.map((item) => (
+                  <option key={item.partyId} value={item.partyId}>
+                    {item.displayName}
+                    {item.archived ? " · Archived" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {owners.hasNextPage && (
+              <button
+                type="button"
+                disabled={owners.isFetchingNextPage}
+                onClick={() => void owners.fetchNextPage()}
+              >
+                Load more owners
+              </button>
             )}
-            {ownerOptions.map((item) => (
-              <option key={item.partyId} value={item.partyId}>
-                {item.displayName}
-                {item.archived ? " · Archived" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-        {owners.hasNextPage && (
-          <button
-            type="button"
-            disabled={owners.isFetchingNextPage}
-            onClick={() => void owners.fetchNextPage()}
-          >
-            Load more owners
-          </button>
-        )}
-        {owners.isError && (
-          <p role="alert">
-            {owners.isFetchNextPageError
-              ? "Some owner choices could not be loaded."
-              : "Owner choices are unavailable."}{" "}
-            <button
-              type="button"
-              onClick={() =>
-                void (owners.isFetchNextPageError ? owners.fetchNextPage() : owners.refetch())
-              }
-            >
-              Retry loading owners
-            </button>
-          </p>
-        )}
-      </div>
-      <label>
-        Report status
-        <select name="status" defaultValue={params.get("status") ?? ""}>
-          <option value="">Any</option>
-          {[
-            { value: "pending", label: "Pending" },
-            { value: "verified", label: "Verified" },
-            { value: "rejected", label: "Rejected" },
-          ].map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Received from
-        <input type="date" name="receivedFrom" defaultValue={params.get("receivedFrom") ?? ""} />
-      </label>
-      <label>
-        Received to
-        <input type="date" name="receivedTo" defaultValue={params.get("receivedTo") ?? ""} />
-      </label>
-      <MoneyMoreFilters fields={["hasEvidence", "receiptLifecycle"]}>
-        <div>
-          <label htmlFor={evidenceId}>Supporting evidence</label>
-          <select id={evidenceId} name="hasEvidence" defaultValue={params.get("hasEvidence") ?? ""}>
-            <option value="">Any</option>
-            <option value="true">Has evidence</option>
-            <option value="false">No evidence</option>
-          </select>
+            {owners.isError && (
+              <p role="alert">
+                {owners.isFetchNextPageError
+                  ? "Some owner choices could not be loaded."
+                  : "Owner choices are unavailable."}{" "}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void (owners.isFetchNextPageError ? owners.fetchNextPage() : owners.refetch())
+                  }
+                >
+                  Retry loading owners
+                </button>
+              </p>
+            )}
+          </div>
+          <label>
+            Report status
+            <select name="status" defaultValue={params.get("status") ?? ""}>
+              <option value="">Any</option>
+              {[
+                { value: "pending", label: "Pending" },
+                { value: "verified", label: "Verified" },
+                { value: "rejected", label: "Rejected" },
+              ].map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Received from
+            <input
+              type="date"
+              name="receivedFrom"
+              defaultValue={params.get("receivedFrom") ?? ""}
+            />
+          </label>
+          <label>
+            Received to
+            <input type="date" name="receivedTo" defaultValue={params.get("receivedTo") ?? ""} />
+          </label>
+          <MoneyMoreFilters fields={["hasEvidence", "receiptLifecycle"]}>
+            <div>
+              <label htmlFor={evidenceId}>Supporting evidence</label>
+              <select
+                id={evidenceId}
+                name="hasEvidence"
+                defaultValue={params.get("hasEvidence") ?? ""}
+              >
+                <option value="">Any</option>
+                <option value="true">Has evidence</option>
+                <option value="false">No evidence</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor={receiptId}>Linked receipt</label>
+              <select
+                id={receiptId}
+                name="receiptLifecycle"
+                defaultValue={params.get("receiptLifecycle") ?? ""}
+              >
+                <option value="">Any</option>
+                <option value="active">Active receipt</option>
+                <option value="voided">Voided receipt</option>
+              </select>
+            </div>
+          </MoneyMoreFilters>
         </div>
-        <div>
-          <label htmlFor={receiptId}>Linked receipt</label>
-          <select
-            id={receiptId}
-            name="receiptLifecycle"
-            defaultValue={params.get("receiptLifecycle") ?? ""}
-          >
-            <option value="">Any</option>
-            <option value="active">Active receipt</option>
-            <option value="voided">Voided receipt</option>
-          </select>
-        </div>
-      </MoneyMoreFilters>
+      </FilterBarSheet>
       {hasActiveFilters && (
         <button
           type="button"
-          className="secondary-button"
-          onClick={() => {
-            const next = new URLSearchParams(params);
-            for (const key of [...filterKeys, "cursor"]) next.delete(key);
-            setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
-            setResetCount((count) => count + 1);
-          }}
+          className="secondary-button ui-filter-inline-clear"
+          onClick={clearFilters}
         >
           Clear filters
         </button>

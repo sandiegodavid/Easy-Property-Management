@@ -1,5 +1,6 @@
 import { MoneyMoreFilters } from "./money-more-filters";
 import { MoneyPartyFilter, MoneyPropertySelect, MoneySpaceFilter } from "./money-named-filters";
+import { FilterBarSheet, FilterChip } from "@epm/ui";
 import { useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -650,64 +651,106 @@ export function CheckFilters() {
     apply(next);
   }
 
+  const hasActiveFilters = filterKeys.some((key) => params.has(key));
+  const clearFilters = () => {
+    const next = new URLSearchParams(params);
+    for (const key of filterKeys) next.delete(key);
+    apply(next);
+  };
+  const eligibilityLabels: Record<string, string> = {
+    eligible: "Printed date reached",
+    not_yet_eligible: "Printed date in the future",
+    not_applicable: "Not applicable",
+  };
+  const chips: { key: string; label: string }[] = [];
+  if (!leaseId && propertyId) chips.push({ key: "propertyId", label: "Property filter" });
+  const eligibilityParam = params.get("eligibility");
+  if (eligibilityParam)
+    chips.push({
+      key: "eligibility",
+      label: eligibilityLabels[eligibilityParam] ?? label(eligibilityParam),
+    });
+  if (params.get("spaceId")) chips.push({ key: "spaceId", label: "Unit filter" });
+  if (params.get("payerPartyId")) chips.push({ key: "payerPartyId", label: "Payer filter" });
+  if (params.get("expectationId"))
+    chips.push({ key: "expectationId", label: "Rent period filter" });
+
   return (
     <div className="money-directory-filters" role="group" aria-label="Prepaid check filters">
-      {!leaseId && (
-        <MoneyPropertySelect
-          searchable
-          value={propertyId}
-          onSelect={(id) => update("propertyId", id)}
-        />
-      )}
-      <label>
-        Check lifecycle
-        <select
-          name="status"
-          value={params.get("status") ?? ""}
-          onChange={(event) => update("status", event.target.value)}
-        >
-          <option value="">Any</option>
-          {["scheduled", "deposited", "returned", "voided", "replaced"].map((value) => (
-            <option key={value} value={value}>
-              {label(value)}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Deposit eligibility
-        <select
-          name="eligibility"
-          value={params.get("eligibility") ?? ""}
-          onChange={(event) => update("eligibility", event.target.value)}
-        >
-          <option value="">Any check date</option>
-          <option value="eligible">Printed date reached</option>
-          <option value="not_yet_eligible">Printed date in the future</option>
-          <option value="not_applicable">Not applicable</option>
-        </select>
-      </label>
-      <MoneyMoreFilters fields={advancedCheckFilters} onOpen={() => setMoreOpened(true)}>
-        <MoneySpaceFilter enabled={moreOpened} onSelect={(id) => update("spaceId", id)} />
-        <MoneyPartyFilter
-          name="payerPartyId"
-          enabled={moreOpened}
-          onSelect={(id) => update("payerPartyId", id)}
-        />
-        <CheckRentPeriodFilter
-          enabled={moreOpened}
-          onSelect={(id) => update("expectationId", id)}
-        />
-      </MoneyMoreFilters>
-      {filterKeys.some((key) => params.has(key)) && (
+      <FilterBarSheet
+        title="Prepaid check filters"
+        activeCount={chips.length}
+        onClear={clearFilters}
+        showClear={hasActiveFilters}
+        primarySlot={
+          <label>
+            Check lifecycle
+            <select
+              name="status"
+              value={params.get("status") ?? ""}
+              onChange={(event) => update("status", event.target.value)}
+            >
+              <option value="">Any</option>
+              {["scheduled", "deposited", "returned", "voided", "replaced"].map((value) => (
+                <option key={value} value={value}>
+                  {label(value)}
+                </option>
+              ))}
+            </select>
+          </label>
+        }
+        activeChips={
+          chips.length > 0 ? (
+            <>
+              {chips.map((chip) => (
+                <FilterChip
+                  key={chip.key}
+                  label={chip.label}
+                  onRemove={() => update(chip.key, "")}
+                />
+              ))}
+            </>
+          ) : undefined
+        }
+      >
+        {!leaseId && (
+          <MoneyPropertySelect
+            searchable
+            value={propertyId}
+            onSelect={(id) => update("propertyId", id)}
+          />
+        )}
+        <label>
+          Deposit eligibility
+          <select
+            name="eligibility"
+            value={params.get("eligibility") ?? ""}
+            onChange={(event) => update("eligibility", event.target.value)}
+          >
+            <option value="">Any check date</option>
+            <option value="eligible">Printed date reached</option>
+            <option value="not_yet_eligible">Printed date in the future</option>
+            <option value="not_applicable">Not applicable</option>
+          </select>
+        </label>
+        <MoneyMoreFilters fields={advancedCheckFilters} onOpen={() => setMoreOpened(true)}>
+          <MoneySpaceFilter enabled={moreOpened} onSelect={(id) => update("spaceId", id)} />
+          <MoneyPartyFilter
+            name="payerPartyId"
+            enabled={moreOpened}
+            onSelect={(id) => update("payerPartyId", id)}
+          />
+          <CheckRentPeriodFilter
+            enabled={moreOpened}
+            onSelect={(id) => update("expectationId", id)}
+          />
+        </MoneyMoreFilters>
+      </FilterBarSheet>
+      {hasActiveFilters && (
         <button
           type="button"
-          className="secondary-button"
-          onClick={() => {
-            const next = new URLSearchParams(params);
-            for (const key of filterKeys) next.delete(key);
-            apply(next);
-          }}
+          className="secondary-button ui-filter-inline-clear"
+          onClick={clearFilters}
         >
           Clear filters
         </button>

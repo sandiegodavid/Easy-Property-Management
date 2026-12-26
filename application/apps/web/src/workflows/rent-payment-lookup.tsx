@@ -85,6 +85,7 @@ export function RentPaymentLookup({
           <input
             name="amount"
             type="number"
+            inputMode="decimal"
             min="0.01"
             max="999999999.99"
             step="0.01"

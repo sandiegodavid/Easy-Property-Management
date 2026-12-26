@@ -9,8 +9,8 @@
 | --- | --- | --- | --- |
 | Slice 1 | Unified breakpoint tokens, safe-area foundations & `packages/ui` primitives | Complete | Approved (`79cfab02` / `b865b767`) |
 | Slice 2 | Responsive App Shell, Hosted Chrome Bridge & Mobile Search | Complete | Approved (`60930b2b` / `fbec1edb`) |
-| Slice 3 | Home, Directories & Contextual Workspaces | Implemented (pending review) | Pending |
-| Slice 4 | Money, Late Fees & Reports Adaptive Views | Pending | — |
+| Slice 3 | Home, Directories & Contextual Workspaces | Complete | Approved (`d425ba5d` / `d1f56a5a`) |
+| Slice 4 | Money, Late Fees & Reports Adaptive Views | Implemented (pending review) | Pending |
 | Slice 5 | Leasing, Inspections, Maintenance, Tasks & Shared Field Evidence Picker | Pending | — |
 | Slice 6 | Automated Device-Matrix Acceptance, WCAG 2.2 AA Audit & Docs | Pending | — |
 
@@ -62,3 +62,32 @@
 - `npm run lint`, `npm run format:check`, `npm run typecheck` (289 source files), `npm run package:web`: all passed.
 - `npx playwright test --config playwright.config.ts apps/web/tests/home-layout.spec.ts`: **12 passed** (24.5s).
 - `npx playwright test --config playwright.config.ts apps/web/tests/context-reads.spec.ts apps/web/tests/tenant-directory.spec.ts apps/web/tests/page-tabs.spec.ts apps/web/tests/provider-categories.spec.ts`: **36 passed** (47.1s).
+- Re-review (`d425ba5d` -> `d1f56a5a`): 6/6 findings resolved, 0 regressions.
+
+## Slice 4 Summary (2026-12-25)
+
+- Wrapped all Money queue and reporting filter bars in `<FilterBarSheet>` with removable `<FilterChip>`s, single-`<DynamicFilterForm>` submission (`onBeforeClose={filterError}`), non-unmounting Clear resets (`.ui-filter-reset-group`), and `display: contents` desktop/tablet grid preservation:
+  - Rent (`application/apps/web/src/workflows/money.tsx`)
+  - Expenses (`application/apps/web/src/workflows/expense-context.tsx`)
+  - Prepaid checks (`application/apps/web/src/workflows/check-context.tsx`)
+  - Owner reports (`application/apps/web/src/workflows/owner-report-context.tsx`)
+  - Deposits (`application/apps/web/src/workflows/deposit-context.tsx`)
+  - Late fees (`application/apps/web/src/workflows/late-fees.tsx`)
+  - Reports (`application/apps/web/src/workflows/money-reporting.tsx`)
+- Wrapped all 8 Money/Command `<table>` surfaces in `<ResponsiveTable>` with sticky first columns or mobile stacking and distinct accessible scroll region labels:
+  - `money-reporting.tsx` ("By property operating report", `stickyFirstColumn`)
+  - `money-outstanding-balances.tsx` ("Rent due" / "Unpaid late fees", `stickyFirstColumn`)
+  - `expense-detail.tsx` ("Recorded refunds for this expense" & "Expense correction chain", `stickyFirstColumn`)
+  - `rent-receipt-detail.tsx` ("Rent allocations" / "Original rent allocations", `stickyFirstColumn`)
+  - `rent-context.tsx` (`ScheduleChargeTable`, `stickyFirstColumn`)
+  - `rent-print.tsx` ("Statement periods", `stickyFirstColumn`, plus `@media print` overflow/sticky reset)
+  - `command.tsx` ("Settlement changes comparison", `stackOnMobile` with `data-label` cells)
+- Wired `<StickyActionBar scope={embedded ? "inline" : "page"} disabled={locked || state.draft === "conflicted" || Boolean(review)}>` in `command.tsx` and `<StickyActionBar scope="page" disabled={...}>` in `CombinedReceiptForm` (`late-fees.tsx`), preserving normal document flow on inline late-fee disclosure forms.
+- Added `inputMode="decimal"` to `rent-payment-lookup.tsx` (`Amount (USD)`) and `late-fees.tsx` (`ExtraFeeAllocations`).
+- Polished mobile Money subtabs (`>= 44px` tap height, horizontal scroll-snap), checkbox label hit areas, cards, and pinned `.shell > .workspace-body` to `grid-column: 2` at `>= 768px` in `style.css` to eliminate 1-frame column-1 reflow during mobile-to-desktop viewport transitions.
+- Updated `application/apps/web/tests/money.spec.ts` for mobile `Expense filters` sheet interaction and added dedicated Slice 4 mobile/tablet coverage.
+
+### Slice 4 Validation
+- `npm run lint`, `npm run format:check`, `npm run typecheck` (289 source files), `npm run package:web`: all passed.
+- `npx playwright test --config playwright.config.ts apps/web/tests/dynamic-filters.spec.ts apps/web/tests/late-fees.spec.ts`: **16 passed**.
+- `npx playwright test --config playwright.config.ts apps/web/tests/money.spec.ts`: **92 passed**.

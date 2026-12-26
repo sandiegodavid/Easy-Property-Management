@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
+import { ResponsiveTable } from "@epm/ui";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
@@ -262,7 +263,11 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
             : "This payment was applied to the following rent periods."}
         </p>
         {allocations.length ? (
-          <div className="receipt-allocation-scroll">
+          <ResponsiveTable
+            label={item.voidedAt ? "Original rent allocations" : "Rent allocations"}
+            stickyFirstColumn
+            className="receipt-allocation-scroll"
+          >
             <table className="receipt-allocation-table">
               <caption>{item.voidedAt ? "Original rent allocations" : "Rent allocations"}</caption>
               <thead>
@@ -293,7 +298,7 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ResponsiveTable>
         ) : (
           <p>No rent allocations recorded.</p>
         )}

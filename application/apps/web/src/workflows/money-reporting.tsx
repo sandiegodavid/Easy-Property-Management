@@ -1,5 +1,6 @@
 import { leaseLastCoveredOn } from "../shared/lease-dates";
-import { DynamicFilterForm } from "../shared/dynamic-filter-form";
+import { DynamicFilterForm, filterError } from "../shared/dynamic-filter-form";
+import { FilterBarSheet, FilterChip, ResponsiveTable } from "@epm/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { formatHomeTime } from "../shared/home-time";
@@ -358,140 +359,233 @@ export function MoneyReporting() {
           </Link>
         </p>
       )}
-      <DynamicFilterForm
-        className="money-directory-filters report-filters"
-        aria-label="Report filters"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const data = new FormData(event.currentTarget);
+      {(() => {
+        const hasSecondaryControls = !currentOnly || (!ownerId && !leaseId) || !outstanding;
+        const periodLabels: Record<string, string> = {
+          month: "This month to date",
+          last: "Last month",
+          year: "Year to date",
+          custom: `Custom (${fromOn} to ${throughOn})`,
+        };
+        const reportChips: { key: string; label: string }[] = [];
+        if (!currentOnly && period !== "month")
+          reportChips.push({ key: "period", label: `Period: ${periodLabels[period] ?? period}` });
+        if (!ownerId && !leaseId && propertyId)
+          reportChips.push({ key: "propertyId", label: "Property filter" });
+        if (!outstanding && propertyState !== "all")
+          reportChips.push({
+            key: "propertyState",
+            label: `Properties: ${propertyState === "active" ? "Active" : "Archived"}`,
+          });
+        const removeReportFilter = (key: string) => {
           const next = new URLSearchParams(params);
-          for (const key of ["fromOn", "throughOn", "propertyState", "propertyId"]) {
-            if (!data.has(key)) continue;
-            const value = scalar(data.get(key));
-            if (value) next.set(key, value);
-            else next.delete(key);
+          if (key === "period") {
+            const dates = moneyPeriod(today, "month");
+            next.set("fromOn", dates.fromOn);
+            next.set("throughOn", dates.throughOn);
+            next.set("periodPreset", "month");
+            setPresetVersion((version) => version + 1);
+          } else if (key === "propertyId") {
+            next.delete("propertyId");
+          } else if (key === "propertyState") {
+            next.delete("propertyState");
           }
-          if (
-            (data.has("fromOn") && data.get("fromOn") !== fromOn) ||
-            (data.has("throughOn") && data.get("throughOn") !== throughOn)
-          )
-            next.set("periodPreset", "custom");
           resetPage(next);
-          setParams(next, { state: navigationState, replace: true, preventScrollReset: true });
-        }}
-      >
-        <div className="report-control">
-          <label htmlFor={reportSelectId}>Report</label>
-          <select
-            id={reportSelectId}
-            value={snapshot && metric ? metric : report}
-            onChange={(event) => {
-              changeReport(event.target.value);
-              event.stopPropagation();
-            }}
-          >
-            <optgroup label="Reports">
-              <option value="income">Income &amp; expenses</option>
-              <option value="deposits">Security deposits</option>
-              <option value="outstanding">Outstanding balances</option>
-            </optgroup>
-            <optgroup label="Money snapshot shortcuts">
-              {Object.entries(snapshotReports).map(([value, option]) => (
-                <option key={value} value={value}>
-                  {option.label}
-                </option>
-              ))}
-            </optgroup>
-          </select>
-        </div>
-        {!currentOnly && (
-          <label>
-            Period
+          setParams(next, {
+            state: navigationState,
+            replace: true,
+            preventScrollReset: true,
+            flushSync: true,
+          });
+        };
+        const clearReportFilters = () => {
+          const next = new URLSearchParams(params);
+          if (!currentOnly) {
+            const dates = moneyPeriod(today, "month");
+            next.set("fromOn", dates.fromOn);
+            next.set("throughOn", dates.throughOn);
+            next.set("periodPreset", "month");
+            setPresetVersion((version) => version + 1);
+          }
+          if (!ownerId && !leaseId) next.delete("propertyId");
+          if (!outstanding) next.delete("propertyState");
+          resetPage(next);
+          setParams(next, {
+            state: navigationState,
+            replace: true,
+            preventScrollReset: true,
+            flushSync: true,
+          });
+        };
+        const reportSelect = (
+          <div className="report-control">
+            <label htmlFor={reportSelectId}>Report</label>
             <select
-              key={`${period}:${fromOn}:${throughOn}`}
-              defaultValue={period}
+              id={reportSelectId}
+              value={snapshot && metric ? metric : report}
               onChange={(event) => {
+                changeReport(event.target.value);
                 event.stopPropagation();
-                if (event.target.value === "custom") {
-                  if (moreFilters.current) moreFilters.current.open = true;
-                  fromInput.current?.focus();
-                  return;
-                }
-                const dates = moneyPeriod(today, event.target.value);
-                const next = new URLSearchParams(params);
-                next.set("fromOn", dates.fromOn);
-                next.set("throughOn", dates.throughOn);
-                next.set("periodPreset", event.target.value);
-                resetPage(next);
-                setPresetVersion((version) => version + 1);
-                setParams(next, { state: navigationState, flushSync: true });
               }}
             >
-              <option value="month">This month to date</option>
-              <option value="last">Last month</option>
-              <option value="year">Year to date</option>
-              <option value="custom">Custom</option>
+              <optgroup label="Reports">
+                <option value="income">Income &amp; expenses</option>
+                <option value="deposits">Security deposits</option>
+                <option value="outstanding">Outstanding balances</option>
+              </optgroup>
+              <optgroup label="Money snapshot shortcuts">
+                {Object.entries(snapshotReports).map(([value, option]) => (
+                  <option key={value} value={value}>
+                    {option.label}
+                  </option>
+                ))}
+              </optgroup>
             </select>
-          </label>
-        )}
-        {!ownerId && !leaseId && (
-          <MoneyPropertySelect
-            key={propertyId ?? "all"}
-            value={propertyId ?? ""}
-            onSelect={(value) => {
+          </div>
+        );
+        return (
+          <DynamicFilterForm
+            className="money-directory-filters report-filters"
+            aria-label="Report filters"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const data = new FormData(event.currentTarget);
               const next = new URLSearchParams(params);
-              if (value) next.set("propertyId", value);
-              else next.delete("propertyId");
+              for (const key of ["fromOn", "throughOn", "propertyState", "propertyId"]) {
+                if (!data.has(key)) continue;
+                const value = scalar(data.get(key));
+                if (value) next.set(key, value);
+                else next.delete(key);
+              }
+              if (
+                (data.has("fromOn") && data.get("fromOn") !== fromOn) ||
+                (data.has("throughOn") && data.get("throughOn") !== throughOn)
+              )
+                next.set("periodPreset", "custom");
               resetPage(next);
-              setParams(next, { state: navigationState, preventScrollReset: true });
+              setParams(next, { state: navigationState, replace: true, preventScrollReset: true });
             }}
-          />
-        )}
-        {!outstanding && (
-          <details
-            ref={moreFilters}
-            className="money-more-filters"
-            open={period === "custom" || undefined}
           >
-            <summary>More filters</summary>
-            <div className="report-filter-details">
-              {!currentOnly && (
-                <>
+            {hasSecondaryControls ? (
+              <FilterBarSheet
+                title="Report filters"
+                activeCount={reportChips.length}
+                onBeforeClose={filterError}
+                onClear={clearReportFilters}
+                showClear={reportChips.length > 0}
+                primarySlot={reportSelect}
+                activeChips={
+                  reportChips.length > 0 ? (
+                    <>
+                      {reportChips.map((chip) => (
+                        <FilterChip
+                          key={chip.key}
+                          label={chip.label}
+                          onRemove={() => removeReportFilter(chip.key)}
+                        />
+                      ))}
+                    </>
+                  ) : undefined
+                }
+              >
+                {!currentOnly && (
                   <label>
-                    Reporting from (required)
-                    <input
-                      key={`${presetVersion}:${fromOn}`}
-                      ref={fromInput}
-                      name="fromOn"
-                      type="date"
-                      required
-                      defaultValue={fromOn}
-                    />
+                    Period
+                    <select
+                      key={`${period}:${fromOn}:${throughOn}`}
+                      defaultValue={period}
+                      onChange={(event) => {
+                        event.stopPropagation();
+                        if (event.target.value === "custom") {
+                          if (moreFilters.current) moreFilters.current.open = true;
+                          fromInput.current?.focus();
+                          return;
+                        }
+                        const dates = moneyPeriod(today, event.target.value);
+                        const next = new URLSearchParams(params);
+                        next.set("fromOn", dates.fromOn);
+                        next.set("throughOn", dates.throughOn);
+                        next.set("periodPreset", event.target.value);
+                        resetPage(next);
+                        setPresetVersion((version) => version + 1);
+                        setParams(next, { state: navigationState, flushSync: true });
+                      }}
+                    >
+                      <option value="month">This month to date</option>
+                      <option value="last">Last month</option>
+                      <option value="year">Year to date</option>
+                      <option value="custom">Custom</option>
+                    </select>
                   </label>
-                  <label>
-                    Reporting through (required)
-                    <input
-                      key={`${presetVersion}:${throughOn}`}
-                      name="throughOn"
-                      type="date"
-                      required
-                      defaultValue={throughOn}
-                    />
-                  </label>
-                </>
-              )}
-              <label>
-                Reporting property state
-                <select key={propertyState} name="propertyState" defaultValue={propertyState}>
-                  <option value="all">All retained properties</option>
-                  <option value="active">Active</option>
-                  <option value="archived">Archived</option>
-                </select>
-              </label>
-            </div>
-          </details>
-        )}
-      </DynamicFilterForm>
+                )}
+                {!ownerId && !leaseId && (
+                  <MoneyPropertySelect
+                    key={propertyId ?? "all"}
+                    value={propertyId ?? ""}
+                    onSelect={(value) => {
+                      const next = new URLSearchParams(params);
+                      if (value) next.set("propertyId", value);
+                      else next.delete("propertyId");
+                      resetPage(next);
+                      setParams(next, { state: navigationState, preventScrollReset: true });
+                    }}
+                  />
+                )}
+                {!outstanding && (
+                  <details
+                    ref={moreFilters}
+                    className="money-more-filters"
+                    open={period === "custom" || undefined}
+                  >
+                    <summary>More filters</summary>
+                    <div className="report-filter-details">
+                      {!currentOnly && (
+                        <>
+                          <label>
+                            Reporting from (required)
+                            <input
+                              key={`${presetVersion}:${fromOn}`}
+                              ref={fromInput}
+                              name="fromOn"
+                              type="date"
+                              required
+                              defaultValue={fromOn}
+                            />
+                          </label>
+                          <label>
+                            Reporting through (required)
+                            <input
+                              key={`${presetVersion}:${throughOn}`}
+                              name="throughOn"
+                              type="date"
+                              required
+                              defaultValue={throughOn}
+                            />
+                          </label>
+                        </>
+                      )}
+                      <label>
+                        Reporting property state
+                        <select
+                          key={propertyState}
+                          name="propertyState"
+                          defaultValue={propertyState}
+                        >
+                          <option value="all">All retained properties</option>
+                          <option value="active">Active</option>
+                          <option value="archived">Archived</option>
+                        </select>
+                      </label>
+                    </div>
+                  </details>
+                )}
+              </FilterBarSheet>
+            ) : (
+              reportSelect
+            )}
+          </DynamicFilterForm>
+        );
+      })()}
       {!currentOnly && (
         <p>
           Applied period: {formatDate(fromOn)} through {formatDate(throughOn)}. Presets use your
@@ -622,10 +716,10 @@ export function MoneyReporting() {
                   <h4 id="report-by-property" className="report-section-heading">
                     By property
                   </h4>
-                  <div
+                  <ResponsiveTable
+                    label="By property operating report"
+                    stickyFirstColumn
                     className="reporting-table-scroll report-property-table"
-                    role="region"
-                    aria-labelledby="report-by-property"
                   >
                     <table className="reporting-table">
                       <thead>
@@ -673,7 +767,7 @@ export function MoneyReporting() {
                         })}
                       </tbody>
                     </table>
-                  </div>
+                  </ResponsiveTable>
                 </>
               ) : (
                 <div className="money-reporting-totals">

@@ -1,4 +1,5 @@
 import { record, scalar } from "@epm/contracts/workflows";
+import { ResponsiveTable } from "@epm/ui";
 import { useEffect } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
@@ -152,7 +153,11 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
       {refunds.length > 0 && (
         <section className="record-detail-section" aria-label="Refunds">
           <h3>Refunds</h3>
-          <div className="receipt-allocation-scroll">
+          <ResponsiveTable
+            label="Recorded refunds for this expense"
+            stickyFirstColumn
+            className="receipt-allocation-scroll"
+          >
             <table className="receipt-allocation-table">
               <caption>Recorded refunds for this expense</caption>
               <thead>
@@ -238,14 +243,18 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
                 })}
               </tbody>
             </table>
-          </div>
+          </ResponsiveTable>
         </section>
       )}
       {showCorrectionHistory && (
         <section className="record-detail-section" aria-label="Correction history">
           <h3>Correction history</h3>
           {correctionChain.length > 1 ? (
-            <div className="receipt-allocation-scroll">
+            <ResponsiveTable
+              label="Expense correction chain"
+              stickyFirstColumn
+              className="receipt-allocation-scroll"
+            >
               <table className="receipt-allocation-table">
                 <caption>Expense correction chain</caption>
                 <thead>
@@ -283,7 +292,7 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
                   })}
                 </tbody>
               </table>
-            </div>
+            </ResponsiveTable>
           ) : (
             <p className="record-detail-note">
               Replaces{" "}

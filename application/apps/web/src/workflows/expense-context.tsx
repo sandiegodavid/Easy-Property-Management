@@ -1,7 +1,8 @@
 import { MoneyMoreFilters } from "./money-more-filters";
 import { MoneyPartyFilter, MoneyPropertySelect, MoneySpaceFilter } from "./money-named-filters";
-import { DynamicFilterForm } from "../shared/dynamic-filter-form";
-import { useState } from "react";
+import { DynamicFilterForm, filterError } from "../shared/dynamic-filter-form";
+import { FilterBarSheet, FilterChip } from "@epm/ui";
+import { useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import { workflows } from "@epm/contracts/workflows";
@@ -135,6 +136,7 @@ export function ExpenseFilters() {
   const [params, setParams] = useSearchParams();
   const [moreOpened, setMoreOpened] = useState(false);
   const [resetCount, setResetCount] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const selectedCategory = params.get("categoryId") ?? "";
   const selectedProvider = params.get("providerPartyId") ?? "";
   const localOperatorOnly = params.get("paidByKind") === "local_operator";
@@ -208,9 +210,56 @@ export function ExpenseFilters() {
     ...moreKeys,
   ];
   const hasActiveFilters = allFilterKeys.some((key) => Boolean(params.get(key)));
+  const clearFilters = () => {
+    const next = new URLSearchParams(params);
+    for (const key of [...allFilterKeys, "cursor"]) next.delete(key);
+    setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
+    if (searchInputRef.current) searchInputRef.current.value = "";
+    setResetCount((count) => count + 1);
+  };
+  const removeFilter = (key: string) => {
+    const next = new URLSearchParams(params);
+    next.delete(key);
+    if (key === "propertyId") {
+      next.delete("spaceId");
+      next.delete("leaseId");
+    }
+    if (key === "paidByKind") next.delete("paidByPartyId");
+    next.delete("cursor");
+    setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
+    setResetCount((count) => count + 1);
+  };
+  const chips: { key: string; label: string }[] = [];
+  if (propertyId) chips.push({ key: "propertyId", label: "Property filter" });
+  if (selectedCategory) {
+    const matched = categoryOptions.find((c) => c.id === selectedCategory);
+    chips.push({ key: "categoryId", label: `Category: ${matched?.name ?? "Selected"}` });
+  }
+  if (params.get("status") === "voided") chips.push({ key: "status", label: "Status: Voided" });
+  const paidByKind = params.get("paidByKind");
+  if (paidByKind)
+    chips.push({
+      key: "paidByKind",
+      label: `Paid by: ${paidByKind === "local_operator" ? "You" : "Person or business"}`,
+    });
+  const paidFrom = params.get("paidFrom");
+  if (paidFrom) chips.push({ key: "paidFrom", label: `Paid from: ${paidFrom}` });
+  const paidTo = params.get("paidTo");
+  if (paidTo) chips.push({ key: "paidTo", label: `Paid to: ${paidTo}` });
+  if (selectedProvider) {
+    const matched = providerOptions.find((p) => p.id === selectedProvider);
+    chips.push({ key: "providerPartyId", label: `Provider: ${matched?.name ?? "Selected"}` });
+  }
+  if (params.get("spaceId")) chips.push({ key: "spaceId", label: "Unit filter" });
+  if (params.get("paidByPartyId")) chips.push({ key: "paidByPartyId", label: "Payer filter" });
+  const hasEvidence = params.get("hasEvidence");
+  if (hasEvidence)
+    chips.push({
+      key: "hasEvidence",
+      label: hasEvidence === "true" ? "Has evidence" : "No evidence",
+    });
   return (
     <DynamicFilterForm
-      key={`expense-filters:${propertyId}:${resetCount}`}
       className="money-directory-filters"
       onSubmit={(event) => {
         event.preventDefault();
@@ -234,84 +283,58 @@ export function ExpenseFilters() {
         setParams(next, { replace: true, preventScrollReset: true });
       }}
     >
-      <label>
-        Search
-        <input
-          type="search"
-          name="search"
-          placeholder="Merchant, description, invoice #…"
-          defaultValue={params.get("search") ?? ""}
-        />
-      </label>
-      <MoneyPropertySelect
-        value={propertyId}
-        loadAll
-        onSelect={(value) => {
-          const next = new URLSearchParams(params);
-          for (const key of ["propertyId", "spaceId", "leaseId", "cursor"]) next.delete(key);
-          if (value) next.set("propertyId", value);
-          setParams(next, { replace: true, preventScrollReset: true });
-        }}
-      />
-      <label>
-        Category
-        <select name="categoryId" defaultValue={selectedCategory} aria-busy={categories.isFetching}>
-          <option value="">All categories</option>
-          {categoryOptions.map(({ id, name, archived }) => (
-            <option key={id} value={id}>
-              {name}
-              {archived ? " · Archived" : ""}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Record status
-        <select name="status" defaultValue={params.get("status") === "voided" ? "voided" : ""}>
-          <option value="">Active</option>
-          <option value="voided">Voided</option>
-        </select>
-      </label>
-      {categories.isError && (
-        <p role="alert">
-          Category choices are unavailable.{" "}
-          <button type="button" onClick={() => void categories.refetch()}>
-            Retry loading categories
-          </button>
-        </p>
-      )}
-      <label>
-        Paid by
-        <select name="paidByKind" defaultValue={params.get("paidByKind") ?? ""}>
-          <option value="">Any</option>
-          <option value="local_operator">You</option>
-          <option value="party">Person or business</option>
-        </select>
-      </label>
-      <label>
-        Date paid from
-        <input type="date" name="paidFrom" defaultValue={params.get("paidFrom") ?? ""} />
-      </label>
-      <label>
-        Date paid to
-        <input type="date" name="paidTo" defaultValue={params.get("paidTo") ?? ""} />
-      </label>
-      <MoneyMoreFilters fields={moreKeys} onOpen={() => setMoreOpened(true)}>
-        {categories.isError && (
-          <button type="button" onClick={() => void categories.refetch()}>
-            Retry loading categories
-          </button>
-        )}
-        <div>
+      <FilterBarSheet
+        title="Expense filters"
+        activeCount={chips.length}
+        onBeforeClose={filterError}
+        onClear={clearFilters}
+        showClear={hasActiveFilters}
+        primarySlot={
           <label>
-            Provider
+            Search
+            <input
+              ref={searchInputRef}
+              type="search"
+              name="search"
+              placeholder="Merchant, description, invoice #…"
+              defaultValue={params.get("search") ?? ""}
+            />
+          </label>
+        }
+        activeChips={
+          chips.length > 0 ? (
+            <>
+              {chips.map((chip) => (
+                <FilterChip
+                  key={chip.key}
+                  label={chip.label}
+                  onRemove={() => removeFilter(chip.key)}
+                />
+              ))}
+            </>
+          ) : undefined
+        }
+      >
+        <div className="ui-filter-reset-group" key={`expense-filters:${propertyId}:${resetCount}`}>
+          <MoneyPropertySelect
+            value={propertyId}
+            loadAll
+            onSelect={(value) => {
+              const next = new URLSearchParams(params);
+              for (const key of ["propertyId", "spaceId", "leaseId", "cursor"]) next.delete(key);
+              if (value) next.set("propertyId", value);
+              setParams(next, { replace: true, preventScrollReset: true });
+            }}
+          />
+          <label>
+            Category
             <select
-              name="providerPartyId"
-              defaultValue={selectedProvider}
-              aria-busy={providers.isFetching}
+              name="categoryId"
+              defaultValue={selectedCategory}
+              aria-busy={categories.isFetching}
             >
-              <option value="">All providers</option>
-              {providerOptions.map(({ id, name, archived }) => (
+              <option value="">All categories</option>
+              {categoryOptions.map(({ id, name, archived }) => (
                 <option key={id} value={id}>
                   {name}
                   {archived ? " · Archived" : ""}
@@ -319,42 +342,97 @@ export function ExpenseFilters() {
               ))}
             </select>
           </label>
-          {providers.hasNextPage && (
-            <button
-              type="button"
-              disabled={providers.isFetching}
-              onClick={() => void providers.fetchNextPage()}
-            >
-              Load more providers
-            </button>
+          <label>
+            Record status
+            <select name="status" defaultValue={params.get("status") === "voided" ? "voided" : ""}>
+              <option value="">Active</option>
+              <option value="voided">Voided</option>
+            </select>
+          </label>
+          {categories.isError && (
+            <p role="alert">
+              Category choices are unavailable.{" "}
+              <button type="button" onClick={() => void categories.refetch()}>
+                Retry loading categories
+              </button>
+            </p>
           )}
-          {providers.isError && !providers.data && (
-            <button type="button" onClick={() => void providers.refetch()}>
-              Retry loading providers
-            </button>
-          )}
+          <label>
+            Paid by
+            <select name="paidByKind" defaultValue={params.get("paidByKind") ?? ""}>
+              <option value="">Any</option>
+              <option value="local_operator">You</option>
+              <option value="party">Person or business</option>
+            </select>
+          </label>
+          <label>
+            Date paid from
+            <input type="date" name="paidFrom" defaultValue={params.get("paidFrom") ?? ""} />
+          </label>
+          <label>
+            Date paid to
+            <input type="date" name="paidTo" defaultValue={params.get("paidTo") ?? ""} />
+          </label>
+          <MoneyMoreFilters fields={moreKeys} onOpen={() => setMoreOpened(true)}>
+            {categories.isError && (
+              <button type="button" onClick={() => void categories.refetch()}>
+                Retry loading categories
+              </button>
+            )}
+            <div>
+              <label>
+                Provider
+                <select
+                  name="providerPartyId"
+                  defaultValue={selectedProvider}
+                  aria-busy={providers.isFetching}
+                >
+                  <option value="">All providers</option>
+                  {providerOptions.map(({ id, name, archived }) => (
+                    <option key={id} value={id}>
+                      {name}
+                      {archived ? " · Archived" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {providers.hasNextPage && (
+                <button
+                  type="button"
+                  disabled={providers.isFetching}
+                  onClick={() => void providers.fetchNextPage()}
+                >
+                  Load more providers
+                </button>
+              )}
+              {providers.isError && !providers.data && (
+                <button type="button" onClick={() => void providers.refetch()}>
+                  Retry loading providers
+                </button>
+              )}
+            </div>
+            <MoneySpaceFilter enabled={moreOpened} includeSingle />
+            <MoneyPartyFilter
+              name="paidByPartyId"
+              enabled={moreOpened}
+              disabled={localOperatorOnly}
+            />
+            <label>
+              Evidence
+              <select name="hasEvidence" defaultValue={params.get("hasEvidence") ?? ""}>
+                <option value="">Any</option>
+                <option value="true">Has active evidence</option>
+                <option value="false">No active evidence</option>
+              </select>
+            </label>
+          </MoneyMoreFilters>
         </div>
-        <MoneySpaceFilter enabled={moreOpened} includeSingle />
-        <MoneyPartyFilter name="paidByPartyId" enabled={moreOpened} disabled={localOperatorOnly} />
-        <label>
-          Evidence
-          <select name="hasEvidence" defaultValue={params.get("hasEvidence") ?? ""}>
-            <option value="">Any</option>
-            <option value="true">Has active evidence</option>
-            <option value="false">No active evidence</option>
-          </select>
-        </label>
-      </MoneyMoreFilters>
+      </FilterBarSheet>
       {hasActiveFilters && (
         <button
           type="button"
-          className="secondary-button"
-          onClick={() => {
-            const next = new URLSearchParams(params);
-            for (const key of [...allFilterKeys, "cursor"]) next.delete(key);
-            setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
-            setResetCount((count) => count + 1);
-          }}
+          className="secondary-button ui-filter-inline-clear"
+          onClick={clearFilters}
         >
           Clear filters
         </button>
