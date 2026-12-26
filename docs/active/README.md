@@ -25,7 +25,7 @@ Each functional backlog includes its own UI and browser acceptance. The former U
 
 - [Operator product feedback](OPERATOR_FEEDBACK_DESIGN.md): in-app product feedback form, private Google Sheets intake, and email alerts (code implemented; awaiting live hosted deployment/sheet configuration).
 - [Money snapshot, Reports, and OWNER-005](OWNER-005_AND_MONEY_REPORTS_DESIGN.md): delivered Home/Reports foundation plus the planned `OWNER-005` management fee collection workflows.
-- [Operator mobile & tablet UI (`UI-MOBILE-001`)](OPERATOR_MOBILE_TABLET_UI_DESIGN.md): proposed 6-slice design (2026-12-25) for full-parity mobile (`< 768px`) and tablet (`768px–1199px`) Operator layouts, shared `packages/ui` responsive primitives for future Tenant/Owner portals, preference-driven bottom tab bar, collapsible tablet rail, adaptive cards, slide-up filter sheets, sticky form action bars, field camera upload ergonomics, and Playwright device-matrix verification.
+- [Operator mobile & tablet UI (`UI-MOBILE-001`)](OPERATOR_MOBILE_TABLET_UI_DESIGN.md): proposed 6-slice design (revised 2026-12-25) for full-parity mobile (`< 768px`) and tablet (`768px–1199px`) Operator layouts, shared `packages/ui` primitives (`useFormFactor`, `BottomSheet`, `StickyActionBar`, `FilterBarSheet`, `ResponsiveTable`, upgraded `DisclosureRow`) for future Tenant/Owner portals, hosted chrome context bridge, single-form filter sheets, shared field camera upload + HEIC/recovery rules, and WCAG 2.2 AA Playwright device-matrix verification.
 
 ## Proposed domain and integration changes
 
