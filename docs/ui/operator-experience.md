@@ -75,7 +75,7 @@ Target **WCAG 2.2 AA** for supported workflows. Semantic landmarks, heading orde
 
 Layout adapts primarily with CSS grid/flex and canonical `px` breakpoints (preventing rem-based breakpoint drift under 200% font-size zoom), paired with a narrow `useFormFactor()` hook strictly for swapping top-level shell navigation chrome and bottom-sheet filter triggers while keeping `<Outlet />`, forms, and disclosures mounted at one stable React tree position across resize and orientation changes:
 
-- **≥ 1200px (`desktop`):** slim full sidebar (`240px`) and full multi-column evidence/table layouts.
+- **≥ 1200px (`desktop`):** slim full sidebar (`11.25rem` / `180px`) and full multi-column evidence/table layouts.
 - **768px–1199px (`tablet`):** collapsible icon rail (`64px` collapsed; `220px` overlay at `768–1023px`, `220px` docked at `1024–1199px`, persisted in `localStorage`), balanced 2-column Home layout without fixed-height clipping, and compact inline filter grids.
 - **< 768px (`mobile`):** single content column, sticky `52px` top bar + fixed bottom tab bar (`Home`, Slots 2–4, `More` sheet), `<FilterBarSheet>` strips with removable chips, `<StickyActionBar>` on full-page forms (hiding the bottom tab bar and degrading to static flow on `max-height: 520px`, zoom > 25% viewport height, locked, `outcome_unknown`, or `conflicted` states), `<ResponsiveTable>` horizontal scroll regions with sticky first columns or stacked mobile cards, `>= 16px` form inputs, and `>= 44×44px` coarse-pointer tap targets (SC 2.5.8).
 

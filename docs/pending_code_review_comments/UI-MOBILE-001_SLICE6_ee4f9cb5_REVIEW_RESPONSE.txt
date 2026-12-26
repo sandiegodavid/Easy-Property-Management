@@ -1,0 +1,46 @@
+Review Response — UI-MOBILE-001 Slice 6 (Commit ee4f9cb5 / Review 54e35090)
+Date: 2026-12-26
+
+All 6 findings from `docs/pending_code_review_comments/UI-MOBILE-001_SLICE6_ee4f9cb5_REVIEW_COMMENTS.txt` have been addressed:
+
+1. [P1] False-positive `Escape` dismiss assertion & missing backdrop-dismiss focus restore
+   - Updated `application/apps/web/tests/responsive-mobile-tablet.spec.ts:793-815`:
+     * Immediately after `Clear filters`, asserted `expect(sheet).toHaveCount(0)`, `expect(filterTrigger).toBeFocused()`, and that `search=`, `status=`, `paidFrom=`, and `paidTo=` are all cleared from the URL.
+     * Reopened `Expense filters`, asserted focus moved inside the open sheet, pressed `Escape`, and asserted `expect(sheet).toHaveCount(0)` + `expect(filterTrigger).toBeFocused()`.
+     * Reopened `Expense filters` again, clicked `.ui-bottom-sheet-scrim` at `{ position: { x: 10, y: 10 } }`, and asserted `expect(sheet).toHaveCount(0)` + `expect(filterTrigger).toBeFocused()`.
+
+2. [P2] Wrong `localStorage` key in tablet-rail reset
+   - Updated `application/apps/web/tests/responsive-mobile-tablet.spec.ts:573-600`:
+     * Corrected `localStorage.removeItem("epm.tablet.rail.expanded")` to match `TABLET_RAIL_KEY` in `mobile-navigation.tsx:349`.
+     * Added explicit assertions verifying `localStorage.getItem("epm.tablet.rail.expanded")` transitions to `"true"` on expand and `"false"` on collapse.
+
+3. [P2] Incomplete 200% zoom WCAG/SC 2.4.11 check, unreset `320×568` Tab traversal, and dead selector
+   - Updated `application/apps/web/tests/responsive-mobile-tablet.spec.ts:225, 367-402`:
+     * Replaced dead `.ui-sticky-action-bar:not(.ui-sticky-action-bar--static)` with `.ui-sticky-action-bar:not([data-sticky-static="true"])`.
+     * Reset route and `#workspace-content` focus freshly at the start of both `390×844` and `320×568` iterations so both systematically Tab from the top past `<StickyActionBar>`.
+     * Wrapped 200% font-size zoom in `try / finally` and added both `runWcag22Audit` and Tab-based `assertFocusNotObscured` under 200% zoom at both viewports.
+
+4. [P2] Section 4 matrix gaps (hosted top bar + both sign-out flows, sticky locked/conflicted/outcome_unknown states, field photo recovery/HEIC)
+   - Updated `application/apps/web/tests/responsive-mobile-tablet.spec.ts:704-760, 818-984`:
+     * Added `.mobile-top-bar` clearance check (`topBarBox.y + topBarBox.height <= mBox.y + 1`) to `assertCleanBannerStack` on mobile (`390×844`), and verified BOTH `Sign out this device` and `Sign out all devices` open `ManagedSecurity`'s `Confirm sign-out` dialog from the `More` sheet.
+     * Added `<StickyActionBar>` release and `.mobile-bottom-bar` restoration assertions for `committed` (locked) state, 409 stale-revision `conflicted` (`Review current task`) state, and `outcome_unknown` (`Submission needs checking`) state.
+     * Added dedicated Test 7 verifying shared `<EvidenceFilePicker>` rear-camera capture (`accept="image/*" capture="environment"`), OPS-001 resumable draft `"Clear saved file and choose another"` (preserving sibling `Purpose` field and accepting replacement photo via `Take a photo`), `outcome_unknown` strict SHA-256 enforcement (no clear button + `.mobile-bottom-bar` restored), and inspection HEIC photo labeled fallback (`"HEIC photo — browser preview unavailable"`) + accessible download link at `390×844`.
+
+5. [P3] Mobile `--scroll-pad-bottom` double-counting `var(--safe-bottom)` & component-test cleanup verification
+   - Updated `application/apps/web/src/style.css:1849-1852` to `calc(var(--active-sticky-bar-height, 0px) + 0.75rem)` since `.ui-sticky-action-bar` already includes `max(0.75rem, var(--safe-bottom))` in its measured height (`components.css:418`).
+   - Updated `application/apps/web/component-tests/responsive-primitives.spec.ts:178-246` to assert `--active-sticky-bar-height` clears to `""` on `844×390` (short/non-mobile viewport), updates cleanly when the page bar disables, and clears to `""` when exiting mobile width after page bar unmount.
+
+6. [P2] Documentation & manual factual mismatches
+   - `docs/ui/frontend-architecture.md:15`: corrected `epm.tablet-rail.expanded` -> `epm.tablet.rail.expanded`.
+   - `docs/ui/operator-experience.md:78`: corrected desktop sidebar width `240px` -> `11.25rem` (`180px`).
+   - `manual/daily-operation.md:35`: qualified mobile top-bar **Unfinished forms** count badge as shown when `> 0`, with **Unfinished forms** always reachable under **More**.
+   - `manual/settings-and-ai.md:7`: aligned mobile bottom-bar ordering description with `destinations.ts:70-108` (reordering switches Slots 2–4 to first 3 visible after Home; hiding a default without reordering backfills that slot).
+   - `manual/tasks-and-evidence.md:68`: scoped the labeled HEIC/HEIF inline-preview fallback card specifically to inspection photos, noting other attachment lists render metadata rows with direct download links.
+
+Validation results:
+- `npm run lint` (`eslint . --max-warnings 0`): PASSED (0 errors, 0 warnings)
+- `npm run format:check`: PASSED
+- `npm run typecheck`: PASSED (291 source files)
+- `npm run package:web`: PASSED
+- `npx playwright test --config playwright.config.ts apps/web/tests/responsive-mobile-tablet.spec.ts apps/web/tests/shell.spec.ts apps/web/tests/acceptance.spec.ts`: 29 passed (1.2m)
+- `npx playwright test --config playwright.components.config.ts apps/web/component-tests/responsive-primitives.spec.ts apps/web/component-tests/managed-security.spec.ts apps/web/component-tests/hosted-session.spec.ts`: 18 passed (5.7s)

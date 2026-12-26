@@ -222,7 +222,7 @@ async function assertFocusNotObscured(page: Page, contextLabel: string) {
     const chromeSelectors = [
       ".mobile-top-bar",
       ".mobile-bottom-bar",
-      ".ui-sticky-action-bar:not(.ui-sticky-action-bar--static)",
+      '.ui-sticky-action-bar:not([data-sticky-static="true"])',
     ];
     for (const selector of chromeSelectors) {
       const chrome = document.querySelector<HTMLElement>(selector);
@@ -364,13 +364,15 @@ test("WCAG 2.2 AA, SC 2.4.11 focus-not-obscured, and 200% zoom across themes and
     await assertFocusNotObscured(page, `Money Tab #${step + 1} @ 390x844`);
   }
 
-  // Verify SC 2.4.11 on a full-page form with <StickyActionBar> + 200% text zoom at 320px & 390px.
-  await page.goto("/tasks?workflow=task.create", { waitUntil: "networkidle" });
+  // Verify SC 2.4.11 on a full-page form with <StickyActionBar> + 200% text zoom at 390px & 320px.
   for (const vp of [
     { width: 390, height: 844 },
     { width: 320, height: 568 },
   ]) {
-    await setViewportAndWaitForShell(page, vp.width, vp.height);
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await page.goto("/tasks?workflow=task.create", { waitUntil: "networkidle" });
+    await expect(page.locator(`.shell.${expectedShellClass(vp.width)}`)).toBeVisible();
+    await expect(page.locator("#workspace-content")).toBeFocused();
     for (let step = 0; step < 10; step++) {
       await page.keyboard.press("Tab");
       await assertFocusNotObscured(
@@ -378,13 +380,28 @@ test("WCAG 2.2 AA, SC 2.4.11 focus-not-obscured, and 200% zoom across themes and
         `Task Create Form Tab #${step + 1} @ ${vp.width}x${vp.height}`,
       );
     }
-    await page.evaluate(() => {
-      document.documentElement.style.fontSize = "200%";
-    });
-    await assertNoHorizontalOverflow(page, `Task Create Form 200% zoom @ ${vp.width}x${vp.height}`);
-    await page.evaluate(() => {
-      document.documentElement.style.fontSize = "";
-    });
+    try {
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = "200%";
+      });
+      await assertNoHorizontalOverflow(
+        page,
+        `Task Create Form 200% zoom @ ${vp.width}x${vp.height}`,
+      );
+      await runWcag22Audit(page, `Task Create Form 200% zoom @ ${vp.width}x${vp.height}`);
+      await page.locator("#workspace-content").focus();
+      for (let step = 0; step < 6; step++) {
+        await page.keyboard.press("Tab");
+        await assertFocusNotObscured(
+          page,
+          `Task Create Form 200% zoom Tab #${step + 1} @ ${vp.width}x${vp.height}`,
+        );
+      }
+    } finally {
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = "";
+      });
+    }
   }
 });
 
@@ -552,7 +569,7 @@ test("navigation preferences, single context-aware back link with draft guard, a
 
   // 4. Tablet rail persistence: 64px collapsed by default, 220px overlay at 768x1024, 220px docked at 1024x768.
   await page.goto("/properties", { waitUntil: "networkidle" });
-  await page.evaluate(() => localStorage.removeItem("epm.tablet-rail.expanded"));
+  await page.evaluate(() => localStorage.removeItem("epm.tablet.rail.expanded"));
   await page.reload({ waitUntil: "networkidle" });
   await setViewportAndWaitForShell(page, 768, 1024);
 
@@ -564,6 +581,7 @@ test("navigation preferences, single context-aware back link with draft guard, a
   await expect(rail).toHaveAttribute("data-overlay", "true");
   expect(Math.round((await rail.boundingBox())!.width)).toBe(220);
   expect(await rail.evaluate((el) => getComputedStyle(el).position)).toBe("fixed");
+  expect(await page.evaluate(() => localStorage.getItem("epm.tablet.rail.expanded"))).toBe("true");
 
   await page.reload({ waitUntil: "networkidle" });
   await expect(rail).toHaveAttribute("data-expanded", "true");
@@ -580,6 +598,7 @@ test("navigation preferences, single context-aware back link with draft guard, a
   await rail.getByRole("button", { name: "Collapse navigation", exact: true }).click();
   await expect(rail).not.toHaveAttribute("data-expanded", "true");
   expect(Math.round((await rail.boundingBox())!.width)).toBe(64);
+  expect(await page.evaluate(() => localStorage.getItem("epm.tablet.rail.expanded"))).toBe("false");
 });
 
 test("hosted chrome collapses routine banner on mobile and stacks urgent/maintenance/capacity/degraded banners cleanly", async ({
@@ -693,12 +712,19 @@ test("hosted chrome collapses routine banner on mobile and stacks urgent/mainten
   await expect(degradedBanner).toBeVisible();
   await expect(mainHeading).toBeVisible();
 
-  const assertCleanBannerStack = async (label: string) => {
+  const assertCleanBannerStack = async (label: string, checkMobileTopBar: boolean) => {
     await assertNoHorizontalOverflow(page, label);
     const mBox = (await maintenanceBanner.boundingBox())!;
     const cBox = (await capacityLink.boundingBox())!;
     const dBox = (await degradedBanner.boundingBox())!;
     const hBox = (await mainHeading.boundingBox())!;
+    if (checkMobileTopBar) {
+      const topBarBox = (await page.locator(".mobile-top-bar").boundingBox())!;
+      expect(
+        topBarBox.y + topBarBox.height,
+        `${label}: .mobile-top-bar overlaps maintenance banner`,
+      ).toBeLessThanOrEqual(mBox.y + 1);
+    }
     expect(mBox.y + mBox.height, `${label}: maintenance overlaps capacity`).toBeLessThanOrEqual(
       cBox.y + 1,
     );
@@ -710,7 +736,7 @@ test("hosted chrome collapses routine banner on mobile and stacks urgent/mainten
     );
   };
 
-  await assertCleanBannerStack("Hosted banners @ 390x844");
+  await assertCleanBannerStack("Hosted banners @ 390x844", true);
 
   // Sign out this/all devices + Send feedback + Request invite are reachable from More sheet.
   await page.getByRole("button", { name: "More", exact: true }).click();
@@ -721,15 +747,22 @@ test("hosted chrome collapses routine banner on mobile and stacks urgent/mainten
   await expect(
     moreDialog.getByRole("link", { name: "Request invite", exact: true }),
   ).toHaveAttribute("href", inviteRequestUrl);
-  await moreDialog.getByRole("button", { name: "Sign out all devices", exact: true }).click();
-  const confirmDialog = page.getByRole("dialog", { name: "Confirm sign-out" });
-  await expect(confirmDialog).toBeVisible();
-  await confirmDialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(confirmDialog).toHaveCount(0);
+
+  for (const signOutLabel of ["Sign out this device", "Sign out all devices"] as const) {
+    if (!(await moreDialog.isVisible())) {
+      await page.getByRole("button", { name: "More", exact: true }).click();
+      await expect(moreDialog).toBeVisible();
+    }
+    await moreDialog.getByRole("button", { name: signOutLabel, exact: true }).click();
+    const confirmDialog = page.getByRole("dialog", { name: "Confirm sign-out" });
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(confirmDialog).toHaveCount(0);
+  }
 
   // Verify tablet 768x1024 stacking as well.
   await setViewportAndWaitForShell(page, 768, 1024);
-  await assertCleanBannerStack("Hosted banners @ 768x1024");
+  await assertCleanBannerStack("Hosted banners @ 768x1024", false);
 });
 
 test("mobile filter sheet single-form FormData, validation, clear, focus restore, rotation persistence, sticky degradation, and EvidenceFilePicker", async ({
@@ -765,19 +798,33 @@ test("mobile filter sheet single-form FormData, validation, clear, focus restore
   await expect(alert).toBeVisible();
   await expect(alert).toBeFocused();
 
-  // Clear filters resets strip, sheet, and URL.
+  // Clear filters resets strip, sheet, and URL (including status=), closing sheet and restoring trigger focus.
   await sheet.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(filterTrigger).toBeFocused();
   await expect(page).not.toHaveURL(/search=/);
+  await expect(page).not.toHaveURL(/status=/);
   await expect(page).not.toHaveURL(/paidFrom=/);
   await expect(page).not.toHaveURL(/paidTo=/);
   await expect(searchInput).toHaveValue("");
 
-  // Escape closes sheet and restores focus to filter trigger.
+  // Reopen sheet: Escape dismisses open sheet and restores focus to filterTrigger.
+  await filterTrigger.click();
+  await expect(sheet).toBeVisible();
+  expect(await sheet.evaluate((el) => el.contains(document.activeElement))).toBe(true);
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   await expect(filterTrigger).toBeFocused();
 
-  // 2. Unsaved form state & open DisclosureRow survive rotation; StickyActionBar hides bottom nav on full-page forms and degrades at max-height: 520px.
+  // Reopen sheet: clicking backdrop scrim dismisses open sheet and restores focus to filterTrigger.
+  await filterTrigger.click();
+  await expect(sheet).toBeVisible();
+  await page.locator(".ui-bottom-sheet-scrim").click({ position: { x: 10, y: 10 } });
+  await expect(sheet).toHaveCount(0);
+  await expect(filterTrigger).toBeFocused();
+
+  // 2. Unsaved form state & open DisclosureRow survive rotation; StickyActionBar hides bottom nav on full-page forms
+  //    and degrades on short viewports (max-height: 520px), committed (locked), conflicted, and outcome_unknown states.
   await page.goto("/tasks?workflow=task.create", { waitUntil: "networkidle" });
   await setViewportAndWaitForShell(page, 390, 844);
   const titleInput = page.getByLabel("Title", { exact: true });
@@ -806,10 +853,36 @@ test("mobile filter sheet single-form FormData, validation, clear, focus restore
     await assertNoHorizontalOverflow(page, `Task Create rotation @ ${vp.width}x${vp.height}`);
   }
 
+  // Submitting into committed (locked) state releases StickyActionBar and restores .mobile-bottom-bar.
+  await setViewportAndWaitForShell(page, 390, 844);
+  await stickyBar.getByRole("button", { name: "Create task", exact: true }).click();
+  await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
+  await expect(page.locator(".mobile-bottom-bar")).toBeVisible();
+
+  // Conflicted state on edit degrades StickyActionBar to static and restores .mobile-bottom-bar.
+  await page.goto(`/tasks?workflow=task.edit&target=${f.task.id}`, { waitUntil: "networkidle" });
+  await expect(page.locator(".mobile-bottom-bar")).toHaveCount(0);
+  const editTitle = page.getByLabel("Title", { exact: true });
+  await editTitle.fill("Stale mobile edit");
+  const patchConflict = await request.patch(`/api/tasks/${f.task.id}`, {
+    data: {
+      title: "Server updated title",
+      expectedRevision: f.task.revision + 1,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(patchConflict.ok(), await patchConflict.text()).toBe(true);
+  await page.getByRole("button", { name: "Save task changes", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Review current task", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".ui-sticky-action-bar")).toHaveCount(0);
+  await expect(page.locator(".mobile-bottom-bar")).toBeVisible();
+
   // Inline DisclosureRow expansion stays mounted across rotation and never hides .mobile-bottom-bar.
   await page.goto("/tasks?followUps=true", { waitUntil: "networkidle" });
   await setViewportAndWaitForShell(page, 390, 844);
-  const summary = page.locator(".ui-summary").filter({ hasText: f.task.title }).first();
+  const summary = page.locator(".ui-summary").filter({ hasText: "Server updated title" }).first();
   await summary.click();
   await expect(summary).toHaveAttribute("aria-expanded", "true");
   await expect(page.locator(".mobile-bottom-bar")).toBeVisible();
@@ -817,15 +890,121 @@ test("mobile filter sheet single-form FormData, validation, clear, focus restore
   await expect(summary).toHaveAttribute("aria-expanded", "true");
   await setViewportAndWaitForShell(page, 1024, 768);
   await expect(summary).toHaveAttribute("aria-expanded", "true");
+});
 
-  // 3. Shared <EvidenceFilePicker> on mobile exposes rear-camera capture + draft-clear recovery.
-  await setViewportAndWaitForShell(page, 390, 844);
+test("field photo capture, OPS-001 draft-clear recovery, outcome_unknown SHA-256 + sticky release, and HEIC fallback on mobile", async ({
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "evidence");
+
+  // 1. Create draft inspection and verify shared <EvidenceFilePicker> + HEIC fallback card & download link at 390x844.
+  const draftResponse = await request.post(`/api/leases/${f.lease.id}/condition-reports`, {
+    data: {
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+      reportKind: "pre_move_in",
+      walkthroughOn: f.today,
+      conductedBy: "Operator",
+      areas: [
+        {
+          displayName: "Kitchen",
+          observations: [{ itemName: "Counter", conditionState: "good", isCompleted: true }],
+        },
+      ],
+    },
+  });
+  expect(draftResponse.status(), await draftResponse.text()).toBe(201);
+  const draft = (await draftResponse.json()) as Schemas["ReportCommandResponse"];
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/inspections/${draft.id}`, { waitUntil: "networkidle" });
+  await expect(page.locator(".shell.shell--mobile")).toBeVisible();
+  const obsUpload = page.locator(".inspection-upload").first();
+  await obsUpload.locator("summary").click();
+  await expect(obsUpload.getByLabel("Take a photo", { exact: true })).toHaveAttribute(
+    "capture",
+    "environment",
+  );
+  await obsUpload.getByLabel("Evidence files", { exact: true }).setInputFiles({
+    name: "counter-photo.heic",
+    mimeType: "image/heic",
+    buffer: Buffer.from("fake-heic-bytes-for-matrix-check"),
+  });
+  await expect(page.getByText("HEIC photo — browser preview unavailable")).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Open or download counter-photo.heic", exact: true }),
+  ).toHaveAttribute("href", /\/api\/files\/.+\/content$/);
+  await assertNoHorizontalOverflow(page, "Inspection HEIC fallback @ 390x844");
+
+  // 2. Shared <EvidenceFilePicker> on file.upload: draft-clear preserves sibling fields; outcome_unknown retains strict SHA-256 & releases sticky bar.
   await page.goto(
-    `/money?workflow=file.upload&target=${f.expense.id}&entityType=expense&purpose=receipt`,
+    `/money?workflow=file.upload&leaseId=${f.lease.id}&entityType=lease&entityId=${f.lease.id}`,
     { waitUntil: "networkidle" },
   );
-  const cameraInput = page.locator('input[type="file"][capture="environment"]');
-  await expect(cameraInput).toHaveCount(1);
+  await expect(page.locator(".mobile-bottom-bar")).toHaveCount(0);
+  const purposeSelect = page.getByRole("combobox", { name: "Purpose (required)", exact: true });
+  await expect(purposeSelect).toBeVisible();
+  const purposeValues = await purposeSelect
+    .locator("option")
+    .evaluateAll((opts) => opts.map((opt) => (opt as HTMLOptionElement).value).filter(Boolean));
+  const chosenPurpose = purposeValues[purposeValues.length - 1];
+  await purposeSelect.selectOption(chosenPurpose);
+
+  const cameraInput = page.getByLabel("Take a photo", { exact: true });
+  await expect(cameraInput).toHaveAttribute("capture", "environment");
   await expect(cameraInput).toHaveAttribute("accept", "image/*");
-  await expect(page.locator('input[type="file"]:not([capture])')).toHaveCount(1);
+  await page.getByLabel("Evidence file (required)", { exact: true }).setInputFiles({
+    name: "ephemeral-camera.jpg",
+    mimeType: "image/jpeg",
+    buffer: Buffer.from("original-ephemeral-camera-bytes"),
+  });
+  await page.getByRole("button", { name: "Save and close", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/recovery/);
+
+  const recoveryResponse = await request.get("/api/operator/recovery?limit=50");
+  expect(recoveryResponse.ok()).toBe(true);
+  const recoveries = (await recoveryResponse.json()) as Schemas["RecoveryPage"];
+  const savedDraft = recoveries.items.find(
+    (item) => item.formKey === "file.upload" && item.status === "active",
+  );
+  expect(savedDraft).toBeDefined();
+
+  // Resume draft: Clear saved file preserves Purpose and allows choosing a replacement via Take a photo.
+  await page.goto(
+    `/money?workflow=file.upload&leaseId=${f.lease.id}&entityType=lease&entityId=${f.lease.id}&resume=${savedDraft!.id}`,
+    { waitUntil: "networkidle" },
+  );
+  const clearFileButton = page.getByRole("button", {
+    name: "Clear saved file and choose another",
+    exact: true,
+  });
+  await expect(clearFileButton).toBeVisible();
+  await clearFileButton.click();
+  await expect(clearFileButton).toHaveCount(0);
+  await expect(purposeSelect).toHaveValue(chosenPurpose);
+  await cameraInput.setInputFiles({
+    name: "retake.jpg",
+    mimeType: "image/jpeg",
+    buffer: Buffer.from("retake-photo-bytes"),
+  });
+  await expect(page.getByText("retake.jpg", { exact: true })).toBeVisible();
+
+  // Outcome unknown: drop upload response -> strict SHA-256 check retained (no Clear saved file), and StickyActionBar releases .mobile-bottom-bar.
+  let dropped = false;
+  await page.route("**/api/files", async (route) => {
+    if (route.request().method() === "POST" && !dropped) {
+      dropped = true;
+      await route.abort("failed");
+      return;
+    }
+    await route.continue();
+  });
+  await page.getByRole("group", { name: "Form actions" }).locator('button[type="submit"]').click();
+  await expect(page.getByRole("region", { name: "Submission needs checking" })).toBeVisible();
+  await expect(
+    page.getByText(/If the original photo came from your camera and cannot be reselected/),
+  ).toBeVisible();
+  await expect(clearFileButton).toHaveCount(0);
+  await expect(page.locator(".mobile-bottom-bar")).toBeVisible();
 });

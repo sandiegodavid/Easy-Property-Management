@@ -144,5 +144,5 @@
 - `npm run format:check`: passed
 - `npm run typecheck`: passed (291 source files)
 - `npm run package:web`: passed
-- `npx playwright test --config playwright.config.ts apps/web/tests/responsive-mobile-tablet.spec.ts apps/web/tests/shell.spec.ts apps/web/tests/acceptance.spec.ts`: **28 passed** (1.1m)
+- `npx playwright test --config playwright.config.ts apps/web/tests/responsive-mobile-tablet.spec.ts apps/web/tests/shell.spec.ts apps/web/tests/acceptance.spec.ts`: **29 passed** (1.2m)
 - `npx playwright test --config playwright.components.config.ts apps/web/component-tests/responsive-primitives.spec.ts apps/web/component-tests/managed-security.spec.ts apps/web/component-tests/hosted-session.spec.ts`: **18 passed** (5.7s)

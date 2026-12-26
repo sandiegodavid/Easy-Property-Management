@@ -174,10 +174,17 @@ test("StickyActionBar ref-counts full-page forms and degrades cleanly without de
     )
     .toMatch(/^\d+px$/);
 
-  // Short viewport (<= 520px height) degrades sticky bar to static flow.
+  // Short viewport (<= 520px height) degrades sticky bar to static flow and clears --active-sticky-bar-height.
   await page.setViewportSize({ width: 844, height: 390 });
   await expect(pageBar).toHaveAttribute("data-sticky-static", "true");
   await expect(pageBar).toHaveCSS("position", "static");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style.getPropertyValue("--active-sticky-bar-height").trim(),
+      ),
+    )
+    .toBe("");
 
   // Deadband test on 320x568 (25% = 142px; deadband bar ~155px > 142px): settles stably to static with 0px overflow.
   await page.setViewportSize({ width: 320, height: 568 });
@@ -213,16 +220,39 @@ test("StickyActionBar ref-counts full-page forms and degrades cleanly without de
   await page.getByTestId("toggle-tall").click();
   await expect(pageBar).not.toHaveAttribute("data-sticky-static", "true");
 
-  // Disabled state (locked/outcome_unknown/conflict) unregisters full-page form and degrades to static.
+  // Disabled state (locked/outcome_unknown/conflict) unregisters full-page form, degrades to static, and drops page bar height cleanly.
+  const activeBarHeightBeforeDisable = await page.evaluate(() =>
+    Number.parseInt(
+      document.documentElement.style.getPropertyValue("--active-sticky-bar-height"),
+      10,
+    ),
+  );
+  expect(activeBarHeightBeforeDisable).toBeGreaterThan(0);
   await page.getByTestId("toggle-disabled").click();
   await expect(status).toHaveText("bottom-bar-visible");
   await expect(pageBar).toHaveAttribute("data-sticky-static", "true");
+  // Remaining inline bar stays active on mobile, or height clears when no active sticky bar remains.
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style.getPropertyValue("--active-sticky-bar-height").trim(),
+      ),
+    )
+    .toMatch(/^\d+px$/);
   await page.getByTestId("toggle-disabled").click();
   await expect(status).toHaveText("full-page-active:1");
 
-  // Unmounting page form releases full-page count while inline bar stays mounted.
+  // Unmounting page form releases full-page count while inline bar stays mounted; resizing to desktop clears --active-sticky-bar-height.
   await page.getByTestId("toggle-page-form").click();
   await expect(status).toHaveText("bottom-bar-visible");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style.getPropertyValue("--active-sticky-bar-height").trim(),
+      ),
+    )
+    .toBe("");
 });
 
 test("DisclosureRow preserves form edits across form-factor resizes and meets 44px mobile tap height", async ({
