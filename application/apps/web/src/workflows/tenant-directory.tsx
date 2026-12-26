@@ -3,8 +3,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
+import { FilterBarSheet } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
-import { DynamicFilterForm } from "../shared/dynamic-filter-form";
+import { DynamicFilterForm, filterError } from "../shared/dynamic-filter-form";
 import { CommandLinks } from "./command";
 import { readResult } from "./reads";
 
@@ -72,38 +73,52 @@ export function TenantDirectory() {
           setParams(next, { replace: true, preventScrollReset: true });
         }}
       >
-        <div className="tenant-directory-search">
-          <label htmlFor="tenant-search">Search tenants</label>
-          <input
-            id="tenant-search"
-            type="search"
-            name="q"
-            value={input}
-            onChange={(event) => setEntry({ key: filterKey, value: event.target.value })}
-            placeholder="Search by name"
-            minLength={2}
-            maxLength={240}
-            aria-describedby="tenant-search-hint"
-          />
-          <span id="tenant-search-hint">Type at least 2 characters to filter by name.</span>
-        </div>
-        <label className="tenant-directory-archived">
-          <input type="checkbox" name="archived" defaultChecked={archived} />
-          Include archived tenants
-        </label>
-        {hasActiveFilters && (
-          <button
-            type="button"
-            className="secondary-button"
-            onClick={() => {
-              setEntry({ key: "", value: "" });
-              setParams({}, { replace: true, preventScrollReset: true, flushSync: true });
-              setResetCount((count) => count + 1);
-            }}
-          >
-            Clear filters
-          </button>
-        )}
+        <FilterBarSheet
+          title="Filters"
+          activeCount={archived ? 1 : 0}
+          onBeforeClose={filterError}
+          showClear={hasActiveFilters}
+          onClear={() => {
+            setEntry({ key: "", value: "" });
+            setParams({}, { replace: true, preventScrollReset: true, flushSync: true });
+            setResetCount((count) => count + 1);
+          }}
+          primarySlot={
+            <div className="tenant-directory-search">
+              <label htmlFor="tenant-search">Search tenants</label>
+              <input
+                id="tenant-search"
+                type="search"
+                name="q"
+                value={input}
+                onChange={(event) => setEntry({ key: filterKey, value: event.target.value })}
+                placeholder="Search by name"
+                minLength={2}
+                maxLength={240}
+                aria-describedby="tenant-search-hint"
+              />
+              <span id="tenant-search-hint">Type at least 2 characters to filter by name.</span>
+            </div>
+          }
+        >
+          <label className="tenant-directory-archived">
+            <input type="checkbox" name="archived" defaultChecked={archived} />
+            Include archived tenants
+          </label>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="secondary-button ui-filter-inline-clear"
+              onClick={() => {
+                setEntry({ key: "", value: "" });
+                setParams({}, { replace: true, preventScrollReset: true, flushSync: true });
+                setResetCount((count) => count + 1);
+              }}
+            >
+              Clear filters
+            </button>
+          )}
+        </FilterBarSheet>
       </DynamicFilterForm>
       {!hasSearch && input.trim() !== "" ? (
         <div className="tenant-directory-empty">

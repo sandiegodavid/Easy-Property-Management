@@ -961,7 +961,29 @@ a.home-item-card:hover {
   display: block;
 }
 
-@media (min-width: 768px) {
+@media (min-width: 768px) and (max-width: 1199px) {
+  .home-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto;
+    align-items: start;
+  }
+  .home-work {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    max-height: none;
+  }
+  .home-side {
+    display: contents;
+  }
+  .home-grid .home-section {
+    height: auto;
+    min-height: 12rem;
+    max-height: none;
+    margin-bottom: 0;
+  }
+}
+@media (min-width: 1200px) {
   .home-grid {
     grid-template-rows: auto auto;
     align-items: stretch;
@@ -1032,6 +1054,18 @@ a.home-item-card:hover {
   .home-grid {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: none;
+  }
+  .home-tasks-link {
+    min-height: var(--tap-min);
+  }
+  .page-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+  }
+  .page-tabs > :is(a, button) {
+    scroll-snap-align: start;
   }
 }
 .home-heading .home-eyebrow {
@@ -2042,6 +2076,10 @@ h3,
 button,
 summary {
   overflow-wrap: anywhere;
+}
+:is(.tenant-directory-filters, .provider-directory-filters, .read-filters)
+  > .ui-filter-bar--inline {
+  display: contents;
 }
 .read-filters {
   display: flex;
@@ -5704,6 +5742,12 @@ form[aria-label="Home filters"] input,
 form[aria-label="Home filters"] select {
   width: 100%;
   font-size: var(--type-body);
+}
+@media (max-width: 767px) {
+  form[aria-label="Home filters"] input,
+  form[aria-label="Home filters"] select {
+    font-size: max(1rem, var(--type-body));
+  }
 }
 .home-grid dl {
   display: grid;

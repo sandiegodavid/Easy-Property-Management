@@ -1,7 +1,7 @@
 import { Fragment, useEffect } from "react";
 import { InspectionWork } from "../workflows/inspection-work";
 import { ConcernNextStep } from "../workflows/concern-next-step";
-import { DynamicFilterForm } from "./dynamic-filter-form";
+import { DynamicFilterForm, filterError } from "./dynamic-filter-form";
 import { useId, useState } from "react";
 import type { ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -10,7 +10,7 @@ import { ParentBackLink, SourceWorkflowLink as Link } from "./home-navigation";
 import { api } from "@epm/contracts";
 import { record } from "@epm/contracts/workflows";
 import type { components } from "@epm/contracts/generated";
-import { AsyncRegion } from "@epm/ui";
+import { AsyncRegion, FilterBarSheet } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
 import { normalizeApiError } from "./mutations";
 import { SourceDetail } from "./source-detail";
@@ -766,6 +766,20 @@ export function Directory({
           params.get("needsAttention"),
         )
       : relationship !== "current" || propertyState !== "active");
+  const secondaryActiveCount =
+    (state !== "active" ? 1 : 0) +
+    (kind === "property"
+      ? [
+          params.get("ownershipContext"),
+          params.get("occupancy"),
+          params.get("availability"),
+          params.get("needsAttention"),
+        ].filter(Boolean).length
+      : (relationship !== "current" ? 1 : 0) + (propertyState !== "active" ? 1 : 0));
+  const clearDirectoryFilters = () => {
+    setSearchDraft({ key: "", value: "" });
+    setParams({}, { replace: true, preventScrollReset: true });
+  };
   return (
     <>
       <div className="directory-heading">
@@ -787,80 +801,92 @@ export function Directory({
           applyFilters(event.currentTarget);
         }}
       >
-        {kind === "property" ? (
-          <>
-            <PropertyDirectoryFilter
-              key={hasActiveFilters ? "filtered" : "all"}
-              value={propertyId}
-              state={state}
-              applyFilters={applyFilters}
-            />
-            {query.q && <input type="hidden" name="q" value={query.q} />}
-          </>
-        ) : (
-          <label>
-            Search owners
-            <input
-              type="search"
-              name="q"
-              value={search}
-              placeholder="Search by name"
-              onChange={(event) => setSearchDraft({ key: filterKey, value: event.target.value })}
-              maxLength={240}
-            />
-          </label>
-        )}
-        <Select name="state" value={state} options={["active", "archived", "all"]} />
-        {kind === "owner" ? (
-          <>
-            <Select
-              name="relationshipScope"
-              value={relationship}
-              options={["current", "former", "scheduled", "all"]}
-            />
-            <Select
-              name="propertyState"
-              value={propertyState}
-              options={["active", "archived", "all"]}
-            />
-          </>
-        ) : (
-          <>
-            <Select
-              name="ownershipContext"
-              value={params.get("ownershipContext") ?? ""}
-              options={["", "self_owned", "managed_for_owner", "mixed"]}
-            />
-            <Select
-              name="occupancy"
-              value={params.get("occupancy") ?? ""}
-              options={["", "occupied", "vacant", "unknown"]}
-            />
-            <Select
-              name="availability"
-              value={params.get("availability") ?? ""}
-              options={["", "available_now", "available_on", "not_available", "unknown"]}
-            />
-            <Select
-              name="needsAttention"
-              value={params.get("needsAttention") ?? ""}
-              options={["", "true", "false"]}
-            />
-          </>
-        )}
+        <FilterBarSheet
+          title="Filters"
+          activeCount={secondaryActiveCount}
+          onBeforeClose={filterError}
+          showClear={hasActiveFilters}
+          onClear={clearDirectoryFilters}
+          primarySlot={
+            kind === "property" ? (
+              <>
+                <PropertyDirectoryFilter
+                  key={hasActiveFilters ? "filtered" : "all"}
+                  value={propertyId}
+                  state={state}
+                  applyFilters={applyFilters}
+                />
+                {query.q && <input type="hidden" name="q" value={query.q} />}
+              </>
+            ) : (
+              <label>
+                Search owners
+                <input
+                  type="search"
+                  name="q"
+                  value={search}
+                  placeholder="Search by name"
+                  onChange={(event) =>
+                    setSearchDraft({ key: filterKey, value: event.target.value })
+                  }
+                  maxLength={240}
+                />
+              </label>
+            )
+          }
+        >
+          <Select name="state" value={state} options={["active", "archived", "all"]} />
+          {kind === "owner" ? (
+            <>
+              <Select
+                name="relationshipScope"
+                value={relationship}
+                options={["current", "former", "scheduled", "all"]}
+              />
+              <Select
+                name="propertyState"
+                value={propertyState}
+                options={["active", "archived", "all"]}
+              />
+            </>
+          ) : (
+            <>
+              <Select
+                name="ownershipContext"
+                value={params.get("ownershipContext") ?? ""}
+                options={["", "self_owned", "managed_for_owner", "mixed"]}
+              />
+              <Select
+                name="occupancy"
+                value={params.get("occupancy") ?? ""}
+                options={["", "occupied", "vacant", "unknown"]}
+              />
+              <Select
+                name="availability"
+                value={params.get("availability") ?? ""}
+                options={["", "available_now", "available_on", "not_available", "unknown"]}
+              />
+              <Select
+                name="needsAttention"
+                value={params.get("needsAttention") ?? ""}
+                options={["", "true", "false"]}
+              />
+            </>
+          )}
 
-        {hasActiveFilters && (
-          <button
-            type="button"
-            onClick={(event) => {
-              event.currentTarget.form?.reset();
-              setSearchDraft({ key: "", value: "" });
-              setParams({}, { replace: true, preventScrollReset: true });
-            }}
-          >
-            Clear filters
-          </button>
-        )}
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="ui-filter-inline-clear"
+              onClick={(event) => {
+                event.currentTarget.form?.reset();
+                clearDirectoryFilters();
+              }}
+            >
+              Clear filters
+            </button>
+          )}
+        </FilterBarSheet>
       </DynamicFilterForm>
       {kind === "property" && query.q && (
         <p>

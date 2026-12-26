@@ -8,8 +8,8 @@
 | Slice | Scope | Status | Review |
 | --- | --- | --- | --- |
 | Slice 1 | Unified breakpoint tokens, safe-area foundations & `packages/ui` primitives | Complete | Approved (`79cfab02` / `b865b767`) |
-| Slice 2 | Responsive App Shell, Hosted Chrome Bridge & Mobile Search | Implemented (pending review) | Pending |
-| Slice 3 | Home, Directories & Contextual Workspaces | Pending | — |
+| Slice 2 | Responsive App Shell, Hosted Chrome Bridge & Mobile Search | Complete | Approved (`60930b2b` / `fbec1edb`) |
+| Slice 3 | Home, Directories & Contextual Workspaces | Implemented (pending review) | Pending |
 | Slice 4 | Money, Late Fees & Reports Adaptive Views | Pending | — |
 | Slice 5 | Leasing, Inspections, Maintenance, Tasks & Shared Field Evidence Picker | Pending | — |
 | Slice 6 | Automated Device-Matrix Acceptance, WCAG 2.2 AA Audit & Docs | Pending | — |
@@ -46,5 +46,19 @@
 
 ### Slice 2 Validation
 - `npm run lint`, `npm run format:check`, `npm run typecheck` (289 source files), `npm run package:web`: all passed.
-- `npx playwright test --config playwright.config.ts apps/web/tests/shell.spec.ts apps/web/tests/acceptance.spec.ts`: **22 passed** (22.7s).
-- `npx playwright test --config playwright.components.config.ts apps/web/component-tests/managed-security.spec.ts apps/web/component-tests/hosted-session.spec.ts`: **12 passed** (5.6s).
+- `npx playwright test --config playwright.config.ts apps/web/tests/shell.spec.ts apps/web/tests/acceptance.spec.ts`: **22 passed** (22.6s).
+- `npx playwright test --config playwright.components.config.ts apps/web/component-tests/managed-security.spec.ts apps/web/component-tests/hosted-session.spec.ts`: **12 passed** (5.5s).
+- Re-review (`60930b2b` -> `fbec1edb`): 6/6 findings resolved, 0 regressions.
+
+## Slice 3 Summary (2026-12-25)
+
+- Exported `filterError()` from `application/apps/web/src/shared/dynamic-filter-form.tsx` so `<FilterBarSheet onBeforeClose={filterError}>` validates synchronously without debounce races.
+- Wrapped Properties & Owners directory filters (`application/apps/web/src/shared/context-reads.tsx`), Tenant directory filters (`application/apps/web/src/workflows/tenant-directory.tsx`), and Provider directory filters (`application/apps/web/src/workflows/providers.tsx`) in `<FilterBarSheet>` preserving single-`<DynamicFilterForm>` ownership and inline desktop/tablet grid layouts.
+- Wrapped the owner concern replacement comparison table in `<ResponsiveTable label="Owner concern context comparison" stackOnMobile>` with `data-label` cells in `application/apps/web/src/workflows/concern-context.tsx`.
+- Upgraded Home responsive layout (`application/apps/web/src/style.css`): balanced 2-column tablet (`768px–1199px`) layout with full-width work queue and no fixed `max-height` clipping, clean single-column mobile stacking, horizontal scroll-snapping `.page-tabs` with `>= 44px` tap height, and `>= 16px` Home filter inputs on mobile.
+- Updated `application/apps/web/tests/context-reads.spec.ts` (visible brand check) and added Slice 3 mobile/tablet Home & directory `<FilterBarSheet>` verification in `application/apps/web/tests/home-layout.spec.ts`.
+
+### Slice 3 Validation
+- `npm run lint`, `npm run format:check`, `npm run typecheck` (289 source files), `npm run package:web`: all passed.
+- `npx playwright test --config playwright.config.ts apps/web/tests/home-layout.spec.ts`: **12 passed** (24.5s).
+- `npx playwright test --config playwright.config.ts apps/web/tests/context-reads.spec.ts apps/web/tests/tenant-directory.spec.ts apps/web/tests/page-tabs.spec.ts apps/web/tests/provider-categories.spec.ts`: **36 passed** (47.1s).

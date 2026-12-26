@@ -526,3 +526,40 @@ test("invalid stored Home refresh intervals fall back to five minutes", async ({
     "5",
   );
 });
+
+test("Home stacks cleanly on mobile, balances two columns on tablet without clipping, and directories use FilterBarSheet on mobile", async ({
+  page,
+}) => {
+  // Tablet (768x1024): Home work queue spans full width with no fixed max-height clipping.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto("/home");
+  await expect(page.getByRole("heading", { name: "Your day, in view", exact: true })).toBeVisible();
+  const homeWorkMaxHeight = await page
+    .locator(".home-work")
+    .evaluate((el) => getComputedStyle(el).maxHeight);
+  expect(homeWorkMaxHeight).toBe("none");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  // Mobile (390x844): Home stacks in a single column and directories present slide-up FilterBarSheet.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator(".home-grid")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  for (const path of ["/properties", "/owners", "/tenants", "/providers"] as const) {
+    await page.goto(path);
+    const filterTrigger = page.getByRole("button", { name: /^Filters/ });
+    await expect(filterTrigger).toBeVisible();
+    await filterTrigger.click();
+    const dialog = page.getByRole("dialog", { name: "Filters" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Done", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+  }
+});

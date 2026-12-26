@@ -3,7 +3,7 @@ import { NavigationType, useLocation, useNavigationType } from "react-router-dom
 
 type Props = ComponentPropsWithoutRef<"form">;
 
-function filterError(form: HTMLFormElement) {
+export function filterError(form: HTMLFormElement) {
   const data = new FormData(form);
   for (const [name, value] of data) {
     if (typeof value !== "string" || !value) continue;

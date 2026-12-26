@@ -330,6 +330,7 @@ button.ui-bottom-sheet-scrim:hover:not(:disabled) {
   display: contents;
 }
 .ui-filter-bar--mobile {
+  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -354,6 +355,9 @@ button.ui-bottom-sheet-scrim:hover:not(:disabled) {
   flex-basis: 100%;
 }
 .ui-filter-sheet-host--closed {
+  display: none;
+}
+.ui-filter-bar--mobile .ui-filter-inline-clear {
   display: none;
 }
 .ui-filter-sheet-body {

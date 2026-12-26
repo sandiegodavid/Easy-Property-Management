@@ -1393,7 +1393,7 @@ test("independent task continuations and explicit whole-property money use compo
     await lastFact.scrollIntoViewIfNeeded();
     await expect(lastFact).toBeInViewport();
     await page.evaluate(() => window.scrollTo(0, 0));
-    await expect(page.locator(".ui-brand")).toBeInViewport();
+    await expect(page.locator("img.workspace-brand:visible")).toBeInViewport();
 
     await closingLink.click();
     await taskLink.scrollIntoViewIfNeeded();
