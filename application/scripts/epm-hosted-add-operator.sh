@@ -319,7 +319,8 @@ mkdir -p /opt/epm/h07-onboarding /opt/epm/h07-onboarding/schema-lib/demo /opt/ep
 tar -xf - -C /opt/epm/h07-onboarding
 if [ -f /opt/epm/h07-onboarding/run_identity.py ]; then
   install -o root -g root -m 0644 /opt/epm/h07-onboarding/run_identity.py /opt/epm/h0312/run_identity.py
-  rm -f /opt/epm/h07-onboarding/run_identity.py
+  chown root:root /opt/epm/h07-onboarding/run_identity.py
+  chmod 0644 /opt/epm/h07-onboarding/run_identity.py
 fi
 for f in launch_operator.py operator_backup_runner.py; do
   if [ -f \"/opt/epm/h07-onboarding/\$f\" ]; then
