@@ -279,7 +279,7 @@
   gap: 0.25rem 0.75rem;
   font-size: var(--type-small);
 }
-@media (max-width: 48rem) {
+@media (max-width: 767px) {
   .property-directory-opening {
     flex-basis: 100%;
   }
@@ -353,7 +353,7 @@
 .workspace-admitted[hidden] {
   display: none;
 }
-@media (min-width: 768px) and (min-height: 650px) {
+@media (min-width: 768px) and (min-height: 521px) {
   .property-workspace-header {
     flex-shrink: 0;
     display: flow-root;
@@ -909,7 +909,7 @@ a.home-item-card:hover {
   white-space: nowrap;
   margin: 0;
 }
-@media (max-width: 40rem) {
+@media (max-width: 767px) {
   .home-filter-fields > :is(label, .home-property-filter) {
     flex-basis: 100%;
   }
@@ -962,38 +962,6 @@ a.home-item-card:hover {
 }
 
 @media (min-width: 768px) {
-  .home-grid .home-section {
-    height: 19rem;
-  }
-  .home-work .home-section {
-    height: 38rem;
-    margin-bottom: 0;
-  }
-  .home-grid > .home-section {
-    height: 26rem;
-    margin-bottom: 0;
-  }
-  .home-grid .home-section {
-    display: flex;
-    flex-direction: column;
-  }
-  .home-grid .home-section > .ui-region {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  .home-grid .ui-region > div[aria-busy] {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    scrollbar-gutter: stable;
-  }
-  .home-grid .ui-region > div[aria-busy] > a {
-    display: inline-block;
-  }
-}
-@media (min-width: 801px) {
   .home-grid {
     grid-template-rows: auto auto;
     align-items: stretch;
@@ -1021,6 +989,8 @@ a.home-item-card:hover {
     min-height: 0;
   }
   .home-grid .home-section {
+    display: flex;
+    flex-direction: column;
     flex: 1;
     height: auto;
     min-height: 22rem;
@@ -1034,6 +1004,21 @@ a.home-item-card:hover {
     min-height: 42rem;
     max-height: none;
   }
+  .home-grid .home-section > .ui-region {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .home-grid .ui-region > div[aria-busy] {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+  .home-grid .ui-region > div[aria-busy] > a {
+    display: inline-block;
+  }
 }
 @media (max-width: 767px) {
   .home-heading-bar {
@@ -1043,6 +1028,10 @@ a.home-item-card:hover {
   .home-heading-actions {
     flex-direction: row;
     flex-wrap: wrap;
+  }
+  .home-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
   }
 }
 .home-heading .home-eyebrow {
@@ -1074,13 +1063,6 @@ a.home-item-card:hover {
   background: var(--surface);
   border: 1px solid var(--border);
 }
-@media (max-width: 800px) {
-  .home-grid {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: none;
-  }
-}
-
 :root {
   --workspace-header-height: 6.8125rem;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -1091,6 +1073,8 @@ a.home-item-card:hover {
 
 html {
   scrollbar-gutter: stable;
+  scroll-padding-top: var(--scroll-pad-top);
+  scroll-padding-bottom: var(--scroll-pad-bottom);
 }
 
 body {
@@ -1258,6 +1242,8 @@ button:disabled,
   display: flow-root;
   min-width: 0;
   outline: none;
+  scroll-padding-top: var(--scroll-pad-top);
+  scroll-padding-bottom: var(--scroll-pad-bottom);
 }
 .page-as-of {
   float: right;
@@ -1572,7 +1558,7 @@ fieldset {
 .settings-notice {
   margin: 0;
 }
-@media (max-width: 640px) {
+@media (max-width: 767px) {
   .settings-card dl {
     grid-template-columns: 1fr;
     gap: 0.25rem 0;
@@ -2139,7 +2125,7 @@ summary {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.5rem;
 }
-@media (max-width: 1024px) {
+@media (max-width: 1199px) {
   .directory-coverage-list {
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
   }
@@ -5161,7 +5147,7 @@ details.rent-period-group[open] > summary {
   gap: 0.875rem 1rem;
   align-items: end;
 }
-@media (max-width: 639px) {
+@media (max-width: 767px) {
   .property-address-street-row,
   .property-address-city-row {
     grid-template-columns: minmax(0, 1fr);
@@ -5368,8 +5354,42 @@ form[aria-label="Home filters"] select {
 @media (pointer: coarse) {
   button,
   summary,
-  aside a {
-    min-height: 2.75rem;
+  aside a,
+  .page-tabs > :is(a, button),
+  .property-status-tabs > a {
+    min-height: var(--tap-min);
+  }
+  label:has(> input[type="checkbox"]),
+  label:has(> input[type="radio"]) {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-height: var(--tap-min);
+  }
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: max(1rem, var(--type-body));
+  }
+}
+@media (max-width: 767px) {
+  button,
+  summary,
+  .page-tabs > :is(a, button),
+  .property-status-tabs > a {
+    min-height: var(--tap-min);
+  }
+  label:has(> input[type="checkbox"]),
+  label:has(> input[type="radio"]) {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-height: var(--tap-min);
+  }
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: max(1rem, var(--type-body));
   }
 }
 .issue-detail {
@@ -5451,7 +5471,7 @@ form[aria-label="Home filters"] select {
 .tidy-form-grid--two-col {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
-@media (max-width: 639px) {
+@media (max-width: 767px) {
   .tidy-form-grid--two-col {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -5841,7 +5861,7 @@ form[aria-label="Home filters"] select {
 .issue-detail-grid .issue-detail-section {
   min-width: 0;
 }
-@media (max-width: 720px) {
+@media (max-width: 767px) {
   .maintenance-create-grid,
   .issue-detail-grid,
   .provider-detail-sections {

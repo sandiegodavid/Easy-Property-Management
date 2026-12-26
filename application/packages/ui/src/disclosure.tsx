@@ -76,7 +76,7 @@ export function DisclosureRow({
           }}
           onClick={() => onOpenChange(!open)}
         >
-          <span>
+          <span className="ui-summary-main">
             {urgent && <span className="ui-urgent-badge">Urgent</span>}
             <strong>{title}</strong>
             {summary && <span className="ui-summary-text">{summary}</span>}
@@ -94,7 +94,7 @@ export function DisclosureRow({
               </span>
             )}
           </span>
-          {status && <span>{status}</span>}
+          {status && <span className="ui-summary-status">{status}</span>}
           {actionLabel && <span className="ui-summary-action">{actionLabel}</span>}
           <span className="ui-chevron" aria-hidden="true">
             ⌄
