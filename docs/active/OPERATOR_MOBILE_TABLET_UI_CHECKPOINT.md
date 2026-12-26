@@ -12,7 +12,7 @@
 | Slice 3 | Home, Directories & Contextual Workspaces | Complete | Approved (`d425ba5d` / `d1f56a5a`) |
 | Slice 4 | Money, Late Fees & Reports Adaptive Views | Complete | Approved (`805983be` / `354efbdd`) |
 | Slice 5 | Leasing, Inspections, Maintenance, Tasks & Shared Field Evidence Picker | Complete | Approved (`c1bc19ce` / `8f9b0c26`) |
-| Slice 6 | Automated Device-Matrix Acceptance, WCAG 2.2 AA Audit & Docs | Implemented (pending review) | Pending |
+| Slice 6 | Automated Device-Matrix Acceptance, WCAG 2.2 AA Audit & Docs | Complete | Approved (`60c463c8` / `45ba6361`) |
 
 ## Slice 1 Summary (2026-12-25)
 
@@ -146,3 +146,4 @@
 - `npm run package:web`: passed
 - `npx playwright test --config playwright.config.ts apps/web/tests/responsive-mobile-tablet.spec.ts apps/web/tests/shell.spec.ts apps/web/tests/acceptance.spec.ts`: **29 passed** (1.2m)
 - `npx playwright test --config playwright.components.config.ts apps/web/component-tests/responsive-primitives.spec.ts apps/web/component-tests/managed-security.spec.ts apps/web/component-tests/hosted-session.spec.ts`: **18 passed** (5.7s)
+- Re-review (`60c463c8` -> `45ba6361`): 6/6 findings resolved, 0 regressions (`ALL_RESOLVED_NO_REGRESSION`).
