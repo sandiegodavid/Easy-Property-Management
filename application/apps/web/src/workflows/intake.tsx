@@ -1,5 +1,6 @@
-import { DynamicFilterForm } from "../shared/dynamic-filter-form";
+import { DynamicFilterForm, filterError } from "../shared/dynamic-filter-form";
 import { filterFormData, InstantFilter } from "../shared/instant-filter";
+import { FilterBarSheet, FilterChip } from "@epm/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -153,19 +154,51 @@ function SourceDirectory() {
   );
   const formatOption = (value: string) => label(value.replaceAll("_", " "));
 
+  const clearIntakeFilters = () => {
+    setParams({ intake: "true" }, { replace: true, preventScrollReset: true, flushSync: true });
+    setFilterReset((value) => value + 1);
+  };
+  const removeIntakeFilter = (key: string) => {
+    const next = new URLSearchParams(params);
+    next.delete(key);
+    next.delete("cursor");
+    setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
+    setFilterReset((value) => value + 1);
+  };
+  const intakeChips: { key: string; label: string }[] = [];
+  for (const { key, title } of primaryChoices.slice(1)) {
+    const value = params.get(key);
+    if (value)
+      intakeChips.push({
+        key,
+        label: `${title}: ${key === "attentionStatus" ? formatAttentionStatus(value) : formatOption(value)}`,
+      });
+  }
+  const identityState = params.get("accountIdentityState");
+  if (identityState)
+    intakeChips.push({
+      key: "accountIdentityState",
+      label: `Identity: ${formatOption(identityState)}`,
+    });
+  const dup = params.get("hasDuplicate");
+  if (dup)
+    intakeChips.push({
+      key: "hasDuplicate",
+      label: dup === "true" ? "Has duplicate" : "No duplicate",
+    });
+  const originSys = params.get("originSystem");
+  if (originSys) intakeChips.push({ key: "originSystem", label: `Origin: ${originSys}` });
+  if (params.get("receivedFrom")) intakeChips.push({ key: "receivedFrom", label: "Received from" });
+  if (params.get("receivedTo")) intakeChips.push({ key: "receivedTo", label: "Received to" });
+
   return (
     <>
       <DynamicFilterForm
-        key={filterReset}
         className="maintenance-directory-filters"
         aria-label="Retained source filters"
         onReset={(event) => {
           event.preventDefault();
-          setParams(
-            { intake: "true" },
-            { replace: true, preventScrollReset: true, flushSync: true },
-          );
-          setFilterReset((value) => value + 1);
+          clearIntakeFilters();
         }}
         onSubmit={(event) => {
           event.preventDefault();
@@ -176,67 +209,110 @@ function SourceDirectory() {
           setParams(next, { replace: true, preventScrollReset: true });
         }}
       >
-        {primaryChoices.map(({ key, title, values }) => (
-          <label key={key}>
-            {title}
-            <select name={key} defaultValue={params.get(key) ?? ""}>
-              <option value="">All</option>
-              {values.map((value) => (
-                <option key={value} value={value}>
-                  {key === "attentionStatus" ? formatAttentionStatus(value) : formatOption(value)}
-                </option>
-              ))}
-            </select>
-          </label>
-        ))}
-        <details className="maintenance-more-filters" open={extraFilterCount > 0}>
-          <summary>
-            {extraFilterCount > 0 ? `More filters (${extraFilterCount})` : "More filters"}
-          </summary>
-          <div className="conversation-more-filters-grid">
-            <label>
-              Identity verification
-              <select
-                name="accountIdentityState"
-                defaultValue={params.get("accountIdentityState") ?? ""}
-              >
-                <option value="">Any</option>
-                {[
-                  "transport_verified",
-                  "operator_confirmed",
-                  "unverified_claim",
-                  "not_applicable",
-                ].map((value) => (
-                  <option key={value} value={value}>
-                    {formatOption(value)}
-                  </option>
+        <FilterBarSheet
+          title="Source filters"
+          activeCount={intakeChips.length}
+          onBeforeClose={filterError}
+          onClear={clearIntakeFilters}
+          showClear={hasFilters}
+          primarySlot={
+            <div className="ui-filter-reset-group" key={`intake-primary:${filterReset}`}>
+              <label>
+                {primaryChoices[0].title}
+                <select
+                  name={primaryChoices[0].key}
+                  defaultValue={params.get(primaryChoices[0].key) ?? ""}
+                >
+                  <option value="">All</option>
+                  {primaryChoices[0].values.map((value) => (
+                    <option key={value} value={value}>
+                      {formatOption(value)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          }
+          activeChips={
+            intakeChips.length > 0 ? (
+              <>
+                {intakeChips.map((chip) => (
+                  <FilterChip
+                    key={chip.key}
+                    label={chip.label}
+                    onRemove={() => removeIntakeFilter(chip.key)}
+                  />
                 ))}
-              </select>
-            </label>
-            <label>
-              Duplicate status
-              <select name="hasDuplicate" defaultValue={params.get("hasDuplicate") ?? ""}>
-                <option value="">Any</option>
-                <option value="true">Has duplicate</option>
-                <option value="false">No duplicate</option>
-              </select>
-            </label>
-            <label>
-              Origin system
-              <input name="originSystem" defaultValue={params.get("originSystem") ?? ""} />
-            </label>
-            {["receivedFrom", "receivedTo"].map((key) => (
-              <InstantFilter
-                key={key}
-                name={key}
-                label={label(key)}
-                value={params.get(key) ?? ""}
-              />
+              </>
+            ) : undefined
+          }
+        >
+          <div className="ui-filter-reset-group" key={`intake-secondary:${filterReset}`}>
+            {primaryChoices.slice(1).map(({ key, title, values }) => (
+              <label key={key}>
+                {title}
+                <select name={key} defaultValue={params.get(key) ?? ""}>
+                  <option value="">All</option>
+                  {values.map((value) => (
+                    <option key={value} value={value}>
+                      {key === "attentionStatus"
+                        ? formatAttentionStatus(value)
+                        : formatOption(value)}
+                    </option>
+                  ))}
+                </select>
+              </label>
             ))}
+            <details className="maintenance-more-filters" open={extraFilterCount > 0}>
+              <summary>
+                {extraFilterCount > 0 ? `More filters (${extraFilterCount})` : "More filters"}
+              </summary>
+              <div className="conversation-more-filters-grid">
+                <label>
+                  Identity verification
+                  <select
+                    name="accountIdentityState"
+                    defaultValue={params.get("accountIdentityState") ?? ""}
+                  >
+                    <option value="">Any</option>
+                    {[
+                      "transport_verified",
+                      "operator_confirmed",
+                      "unverified_claim",
+                      "not_applicable",
+                    ].map((value) => (
+                      <option key={value} value={value}>
+                        {formatOption(value)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Duplicate status
+                  <select name="hasDuplicate" defaultValue={params.get("hasDuplicate") ?? ""}>
+                    <option value="">Any</option>
+                    <option value="true">Has duplicate</option>
+                    <option value="false">No duplicate</option>
+                  </select>
+                </label>
+                <label>
+                  Origin system
+                  <input name="originSystem" defaultValue={params.get("originSystem") ?? ""} />
+                </label>
+                {["receivedFrom", "receivedTo"].map((key) => (
+                  <InstantFilter
+                    key={key}
+                    name={key}
+                    label={label(key)}
+                    value={params.get(key) ?? ""}
+                  />
+                ))}
+              </div>
+            </details>
           </div>
-        </details>
+        </FilterBarSheet>
         {hasFilters && (
-          <button type="reset" className="maintenance-clear-filters">
+          <button type="reset" className="maintenance-clear-filters ui-filter-inline-clear">
             Clear filters
           </button>
         )}

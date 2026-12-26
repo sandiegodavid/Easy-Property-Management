@@ -1,9 +1,11 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "@epm/contracts";
+import { FilterBarSheet, FilterChip } from "@epm/ui";
 import { scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
+import { filterError } from "../shared/dynamic-filter-form";
 import { readResult } from "./reads";
 import { InstantFilter } from "../shared/instant-filter";
 
@@ -47,10 +49,21 @@ export function MaintenanceContext({
   return property.data ? <p className="record-detail-note">{property.data.displayName}</p> : null;
 }
 
-export function MaintenanceFilters() {
+export function MaintenanceFilters({
+  resetKey = 0,
+  onClear,
+  onRemoveFilter,
+  propertyControl,
+}: {
+  resetKey?: number;
+  onClear?: () => void;
+  onRemoveFilter?: (key: string) => void;
+  propertyControl?: ReactNode;
+}) {
   const { scope } = useWorkspace();
   const [params] = useSearchParams();
   const [moreOpened, setMoreOpened] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const propertyId = params.get("propertyId") ?? "";
   const selectedReporterPartyId = params.get("reporterPartyId") ?? "";
   const reporterParties = useInfiniteQuery({
@@ -99,187 +112,268 @@ export function MaintenanceFilters() {
     "appointmentFrom",
     "appointmentTo",
   ].some((key) => Boolean(params.get(key)));
+  const handleClear = () => {
+    if (searchInputRef.current) searchInputRef.current.value = "";
+    onClear?.();
+  };
+  const issueChips: { key: string; label: string }[] = [];
+  if (propertyId) issueChips.push({ key: "propertyId", label: "Property" });
+  const sortBy = params.get("sortBy");
+  if (sortBy && sortBy !== "priority")
+    issueChips.push({ key: "sortBy", label: `Sort: ${filterLabel(sortBy)}` });
+  const spaceIdParam = params.get("spaceId");
+  if (spaceIdParam) {
+    const matchedSpace = spaces.find((item) => item.id === spaceIdParam)?.displayName;
+    issueChips.push({
+      key: "spaceId",
+      label: matchedSpace ? `Rental: ${matchedSpace}` : "Rental",
+    });
+  }
+  const category = params.get("category");
+  if (category) issueChips.push({ key: "category", label: `Category: ${filterLabel(category)}` });
+  const priority = params.get("priority");
+  if (priority) issueChips.push({ key: "priority", label: `Priority: ${filterLabel(priority)}` });
+  const reporterRole = params.get("reporterRole");
+  if (reporterRole)
+    issueChips.push({ key: "reporterRole", label: `Reporter: ${filterLabel(reporterRole)}` });
+  const reporterSubjectKind = params.get("reporterSubjectKind");
+  if (reporterSubjectKind)
+    issueChips.push({
+      key: "reporterSubjectKind",
+      label: reporterSubjectKind === "local_operator" ? "Reported by: You" : "Reported by: Contact",
+    });
+  if (selectedReporterPartyId)
+    issueChips.push({ key: "reporterPartyId", label: "Reporter contact" });
+  if (params.get("hasEvidence"))
+    issueChips.push({
+      key: "hasEvidence",
+      label: params.get("hasEvidence") === "true" ? "Has evidence" : "No evidence",
+    });
+  if (params.get("hasLinkedExpense"))
+    issueChips.push({
+      key: "hasLinkedExpense",
+      label: params.get("hasLinkedExpense") === "true" ? "Has expense" : "No expense",
+    });
+  if (params.get("hasActiveTask"))
+    issueChips.push({
+      key: "hasActiveTask",
+      label: params.get("hasActiveTask") === "true" ? "Has task" : "No task",
+    });
+  if (params.get("reportedFrom")) issueChips.push({ key: "reportedFrom", label: "Recorded from" });
+  if (params.get("reportedTo")) issueChips.push({ key: "reportedTo", label: "Recorded through" });
+  if (params.get("appointmentFrom"))
+    issueChips.push({ key: "appointmentFrom", label: "Appointment from" });
+  if (params.get("appointmentTo"))
+    issueChips.push({ key: "appointmentTo", label: "Appointment through" });
+
   return (
     <>
-      <label>
-        Search
-        <input
-          type="search"
-          name="search"
-          maxLength={200}
-          placeholder="Summary, description, reporter…"
-          defaultValue={params.get("search") ?? ""}
-        />
-      </label>
-      <label>
-        Sort by
-        <select name="sortBy" defaultValue={params.get("sortBy") ?? "priority"}>
-          <option value="priority">Priority (default)</option>
-          <option value="reported_newest">Newest reported</option>
-          <option value="reported_oldest">Oldest reported</option>
-          <option value="updated_newest">Recently updated</option>
-        </select>
-      </label>
-      {propertyId && spaces.length > 0 && (
-        <label>
-          Rental
-          <select name="spaceId" defaultValue={params.get("spaceId") ?? ""}>
-            <option value="">All rentals</option>
-            {spaces.map((space) => (
-              <option key={space.id} value={space.id}>
-                {space.displayName}
-                {space.status === "archived" ? " · Archived" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      <label>
-        Issue category
-        <select name="category" defaultValue={params.get("category") ?? ""}>
-          <option value="">Any</option>
-          {[
-            "plumbing",
-            "electrical",
-            "heating_cooling",
-            "appliance",
-            "structural",
-            "safety_security",
-            "pest",
-            "exterior_grounds",
-            "cleaning",
-            "other",
-          ].map((value) => (
-            <option key={value} value={value}>
-              {filterLabel(value)}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Issue priority
-        <select name="priority" defaultValue={params.get("priority") ?? ""}>
-          <option value="">Any</option>
-          {["low", "normal", "high", "urgent"].map((value) => (
-            <option key={value} value={value}>
-              {filterLabel(value)}
-            </option>
-          ))}
-        </select>
-      </label>
-      {(!propertyId || spaces.length === 0) && (
-        <input type="hidden" name="spaceId" value={params.get("spaceId") ?? ""} />
-      )}
-      {!propertyId && params.has("spaceId") && (
-        <p className="maintenance-date-hint">
-          Limited to the selected home, unit or suite. Use Clear filters to see other issues.
-        </p>
-      )}
-      <details
-        className="maintenance-more-filters"
-        onToggle={(event) => {
-          if (event.currentTarget.open) setMoreOpened(true);
-        }}
-      >
-        <summary>More filters</summary>
-        <div className="maintenance-filter-details">
+      <FilterBarSheet
+        title="Maintenance filters"
+        activeCount={issueChips.length}
+        onBeforeClose={filterError}
+        onClear={handleClear}
+        showClear={hasActiveFilters}
+        primarySlot={
           <label>
-            Reporter role
-            <select name="reporterRole" defaultValue={params.get("reporterRole") ?? ""}>
+            Search
+            <input
+              ref={searchInputRef}
+              type="search"
+              name="search"
+              maxLength={200}
+              placeholder="Summary, description, reporter…"
+              defaultValue={params.get("search") ?? ""}
+            />
+          </label>
+        }
+        activeChips={
+          issueChips.length > 0 && onRemoveFilter ? (
+            <>
+              {issueChips.map((chip) => (
+                <FilterChip
+                  key={chip.key}
+                  label={chip.label}
+                  onRemove={() => onRemoveFilter(chip.key)}
+                />
+              ))}
+            </>
+          ) : undefined
+        }
+      >
+        <div className="ui-filter-reset-group" key={resetKey}>
+          {propertyControl}
+          <label>
+            Sort by
+            <select name="sortBy" defaultValue={params.get("sortBy") ?? "priority"}>
+              <option value="priority">Priority (default)</option>
+              <option value="reported_newest">Newest reported</option>
+              <option value="reported_oldest">Oldest reported</option>
+              <option value="updated_newest">Recently updated</option>
+            </select>
+          </label>
+          {propertyId && spaces.length > 0 && (
+            <label>
+              Rental
+              <select key={propertyId} name="spaceId" defaultValue={params.get("spaceId") ?? ""}>
+                <option value="">All rentals</option>
+                {spaces.map((space) => (
+                  <option key={space.id} value={space.id}>
+                    {space.displayName}
+                    {space.status === "archived" ? " · Archived" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label>
+            Issue category
+            <select name="category" defaultValue={params.get("category") ?? ""}>
               <option value="">Any</option>
-              {["owner", "tenant", "manager", "staff"].map((role) => (
-                <option key={role} value={role}>
-                  {filterLabel(role)}
+              {[
+                "plumbing",
+                "electrical",
+                "heating_cooling",
+                "appliance",
+                "structural",
+                "safety_security",
+                "pest",
+                "exterior_grounds",
+                "cleaning",
+                "other",
+              ].map((value) => (
+                <option key={value} value={value}>
+                  {filterLabel(value)}
                 </option>
               ))}
             </select>
           </label>
           <label>
-            Reported by
-            <select
-              name="reporterSubjectKind"
-              defaultValue={params.get("reporterSubjectKind") ?? ""}
-            >
+            Issue priority
+            <select name="priority" defaultValue={params.get("priority") ?? ""}>
               <option value="">Any</option>
-              <option value="party">Named contact</option>
-              <option value="local_operator">You</option>
+              {["low", "normal", "high", "urgent"].map((value) => (
+                <option key={value} value={value}>
+                  {filterLabel(value)}
+                </option>
+              ))}
             </select>
           </label>
-          <div>
-            <label>
-              Reporter contact
-              <select
-                key={`${selectedReporterPartyId}:${reporterOptions.length}`}
-                name="reporterPartyId"
-                aria-busy={reporterParties.isFetching}
-                defaultValue={selectedReporterPartyId}
-              >
-                <option value="">Any contact</option>
-                {selectedReporterPartyId &&
-                  !reporterOptions.some((item) => item.id === selectedReporterPartyId) && (
-                    <option value={selectedReporterPartyId}>Selected contact</option>
-                  )}
-                {reporterOptions.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.displayName}
-                    {item.archivedAt ? " · Archived" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {reporterParties.hasNextPage && (
-              <button
-                type="button"
-                disabled={reporterParties.isFetchingNextPage}
-                onClick={() => void reporterParties.fetchNextPage()}
-              >
-                Load more contacts
-              </button>
-            )}
-            {reporterParties.isError && (
-              <p role="alert">
-                {reporterParties.isFetchNextPageError
-                  ? "Some reporter contacts could not be loaded."
-                  : "Reporter contacts are unavailable."}{" "}
-                <button
-                  type="button"
-                  onClick={() =>
-                    void (reporterParties.isFetchNextPageError
-                      ? reporterParties.fetchNextPage()
-                      : reporterParties.refetch())
-                  }
+          {(!propertyId || spaces.length === 0) && (
+            <input type="hidden" name="spaceId" value={params.get("spaceId") ?? ""} />
+          )}
+          {!propertyId && params.has("spaceId") && (
+            <p className="maintenance-date-hint">
+              Limited to the selected home, unit or suite. Use Clear filters to see other issues.
+            </p>
+          )}
+          <details
+            className="maintenance-more-filters"
+            onToggle={(event) => {
+              if (event.currentTarget.open) setMoreOpened(true);
+            }}
+          >
+            <summary>More filters</summary>
+            <div className="maintenance-filter-details">
+              <label>
+                Reporter role
+                <select name="reporterRole" defaultValue={params.get("reporterRole") ?? ""}>
+                  <option value="">Any</option>
+                  {["owner", "tenant", "manager", "staff"].map((role) => (
+                    <option key={role} value={role}>
+                      {filterLabel(role)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Reported by
+                <select
+                  name="reporterSubjectKind"
+                  defaultValue={params.get("reporterSubjectKind") ?? ""}
                 >
-                  Retry loading contacts
-                </button>
-              </p>
-            )}
-          </div>
-          {[
-            ["hasEvidence", "Has photos or documents"],
-            ["hasLinkedExpense", "Has linked expense"],
-            ["hasActiveTask", "Has active task"],
-          ].map(([key, title]) => (
-            <label key={key}>
-              {title}
-              <select name={key} defaultValue={params.get(key) ?? ""}>
-                <option value="">Any</option>
-                <option value="true">Yes</option>
-                <option value="false">No</option>
-              </select>
-            </label>
-          ))}
-          {[
-            ["reportedFrom", "Recorded from"],
-            ["reportedTo", "Recorded through"],
-            ["appointmentFrom", "Appointment from"],
-            ["appointmentTo", "Appointment through"],
-          ].map(([key, title]) => (
-            <InstantFilter key={key} name={key} label={title} value={params.get(key) ?? ""} />
-          ))}
+                  <option value="">Any</option>
+                  <option value="party">Named contact</option>
+                  <option value="local_operator">You</option>
+                </select>
+              </label>
+              <div>
+                <label>
+                  Reporter contact
+                  <select
+                    key={`${selectedReporterPartyId}:${reporterOptions.length}`}
+                    name="reporterPartyId"
+                    aria-busy={reporterParties.isFetching}
+                    defaultValue={selectedReporterPartyId}
+                  >
+                    <option value="">Any contact</option>
+                    {selectedReporterPartyId &&
+                      !reporterOptions.some((item) => item.id === selectedReporterPartyId) && (
+                        <option value={selectedReporterPartyId}>Selected contact</option>
+                      )}
+                    {reporterOptions.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.displayName}
+                        {item.archivedAt ? " · Archived" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {reporterParties.hasNextPage && (
+                  <button
+                    type="button"
+                    disabled={reporterParties.isFetchingNextPage}
+                    onClick={() => void reporterParties.fetchNextPage()}
+                  >
+                    Load more contacts
+                  </button>
+                )}
+                {reporterParties.isError && (
+                  <p role="alert">
+                    {reporterParties.isFetchNextPageError
+                      ? "Some reporter contacts could not be loaded."
+                      : "Reporter contacts are unavailable."}{" "}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void (reporterParties.isFetchNextPageError
+                          ? reporterParties.fetchNextPage()
+                          : reporterParties.refetch())
+                      }
+                    >
+                      Retry loading contacts
+                    </button>
+                  </p>
+                )}
+              </div>
+              {[
+                ["hasEvidence", "Has photos or documents"],
+                ["hasLinkedExpense", "Has linked expense"],
+                ["hasActiveTask", "Has active task"],
+              ].map(([key, title]) => (
+                <label key={key}>
+                  {title}
+                  <select name={key} defaultValue={params.get(key) ?? ""}>
+                    <option value="">Any</option>
+                    <option value="true">Yes</option>
+                    <option value="false">No</option>
+                  </select>
+                </label>
+              ))}
+              {[
+                ["reportedFrom", "Recorded from"],
+                ["reportedTo", "Recorded through"],
+                ["appointmentFrom", "Appointment from"],
+                ["appointmentTo", "Appointment through"],
+              ].map(([key, title]) => (
+                <InstantFilter key={key} name={key} label={title} value={params.get(key) ?? ""} />
+              ))}
+            </div>
+          </details>
         </div>
-      </details>
+      </FilterBarSheet>
       {hasActiveFilters && (
-        <button className="maintenance-clear-filters" type="reset">
+        <button className="maintenance-clear-filters ui-filter-inline-clear" type="reset">
           Clear filters
         </button>
       )}

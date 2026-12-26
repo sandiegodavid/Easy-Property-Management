@@ -1259,6 +1259,7 @@ test("lease draft opened from a whole office defaults to Commercial and permits 
   await expect(remove).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
+    await expect(page.locator(width === 1280 ? ".shell--desktop" : ".shell--mobile")).toBeVisible();
     const tenant = await first
       .getByRole("searchbox", { name: "Find tenant by name" })
       .boundingBox();
@@ -2745,3 +2746,119 @@ for (const inline of [false, true])
     await email.fill("different@example.com");
     await expect(confirmation).not.toBeChecked();
   });
+
+test("Leasing filters, shared camera evidence picker, HEIC fallback, and OPS-001 draft recovery adapt cleanly on mobile", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  const draft = await report(request, f);
+
+  // 1. Mobile Leasing filter sheet + removable chips + Clear focus restore + 0px overflow
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/leasing");
+  const leaseTrigger = page.getByRole("button", { name: "Lease filters", exact: true });
+  await expect(leaseTrigger).toBeVisible();
+  await leaseTrigger.click();
+  const leaseDialog = page.getByRole("dialog", { name: "Lease filters" });
+  await leaseDialog.getByLabel("Property", { exact: true }).selectOption(f.property.id);
+  await leaseDialog.getByLabel("Lease reviews due", { exact: true }).check();
+  await leaseDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(leaseDialog).toBeHidden();
+  await expect(page).toHaveURL(new RegExp(`propertyId=${f.property.id}`));
+  await expect(page).toHaveURL(/due=yes/);
+  await expect(page.getByRole("button", { name: "Remove Lease reviews due filter" })).toBeVisible();
+  await page.getByRole("button", { name: "Remove Lease reviews due filter" }).click();
+  await expect(page).not.toHaveURL(/due=yes/);
+  await page.getByRole("button", { name: "Lease filters (1)", exact: true }).click();
+  await leaseDialog.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expect(leaseDialog).toBeHidden();
+  await expect(page).not.toHaveURL(/propertyId=/);
+  await expect(leaseTrigger).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  // 2. Inspection HEIC photo renders labeled fallback + accessible download link + shared EvidenceFilePicker
+  await page.goto(`/inspections/${draft.id}`);
+  const obsUpload = page.locator(".inspection-upload").first();
+  await obsUpload.locator("summary").click();
+  await expect(obsUpload.getByLabel("Take a photo", { exact: true })).toHaveAttribute(
+    "capture",
+    "environment",
+  );
+  await obsUpload.getByLabel("Evidence files", { exact: true }).setInputFiles({
+    name: "counter-photo.heic",
+    mimeType: "image/heic",
+    buffer: Buffer.from("fake-heic-bytes-for-fallback-check"),
+  });
+  await expect(page.getByText("HEIC photo — browser preview unavailable")).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Open or download counter-photo.heic", exact: true }),
+  ).toHaveAttribute("href", /\/api\/files\/.+\/content$/);
+
+  // 3. OPS-001 resumable draft file clear preserves other fields; outcome_unknown retains strict SHA-256
+  await page.goto(
+    `/money?workflow=file.upload&leaseId=${f.lease.id}&entityType=lease&entityId=${f.lease.id}`,
+  );
+  await expect(page.getByLabel("Take a photo", { exact: true })).toHaveAttribute(
+    "capture",
+    "environment",
+  );
+  await expect(page.getByText(/Camera photos are not saved in unfinished drafts/)).toBeVisible();
+  await page.getByLabel("Evidence file (required)", { exact: true }).setInputFiles({
+    name: "ephemeral-camera.jpg",
+    mimeType: "image/jpeg",
+    buffer: Buffer.from("original-ephemeral-camera-bytes"),
+  });
+  await page.getByRole("button", { name: "Save and close", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/recovery/);
+  const recoveryResponse = await request.get("/api/operator/recovery?limit=50");
+  expect(recoveryResponse.ok()).toBe(true);
+  const recoveries = (await recoveryResponse.json()) as Schemas["RecoveryPage"];
+  const savedDraft = recoveries.items.find(
+    (item) => item.formKey === "file.upload" && item.status === "active",
+  )!;
+  expect(savedDraft).toBeDefined();
+
+  // Resume draft: wrong file is rejected before clearing, then clearing lets operator pick replacement
+  await page.goto(
+    `/money?workflow=file.upload&leaseId=${f.lease.id}&entityType=lease&entityId=${f.lease.id}&resume=${savedDraft.id}`,
+  );
+  const clearFileButton = page.getByRole("button", {
+    name: "Clear saved file and choose another",
+    exact: true,
+  });
+  await expect(clearFileButton).toBeVisible();
+  await page.getByLabel("Evidence file (required)", { exact: true }).setInputFiles({
+    name: "different.jpg",
+    mimeType: "image/jpeg",
+    buffer: Buffer.from("different-photo-bytes"),
+  });
+  await expect(page.getByText("Selected evidence does not match the saved file.")).toBeVisible();
+  await clearFileButton.click();
+  await expect(clearFileButton).toHaveCount(0);
+  await page.getByLabel("Evidence file (required)", { exact: true }).setInputFiles({
+    name: "retake.jpg",
+    mimeType: "image/jpeg",
+    buffer: Buffer.from("retake-photo-bytes"),
+  });
+  await expect(page.getByText("retake.jpg", { exact: true })).toBeVisible();
+
+  // Outcome unknown: drop upload response and verify Clear saved file is NOT offered and guidance is shown
+  let dropped = false;
+  await page.route("**/api/files", async (route) => {
+    if (route.request().method() === "POST" && !dropped) {
+      dropped = true;
+      await route.abort("failed");
+      return;
+    }
+    await route.continue();
+  });
+  await page.getByRole("group", { name: "Form actions" }).locator('button[type="submit"]').click();
+  await expect(page.getByRole("region", { name: "Submission needs checking" })).toBeVisible();
+  await expect(
+    page.getByText(/If the original photo came from your camera and cannot be reselected/),
+  ).toBeVisible();
+  await expect(clearFileButton).toHaveCount(0);
+});

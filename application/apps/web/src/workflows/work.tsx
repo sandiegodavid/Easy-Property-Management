@@ -1,7 +1,7 @@
 import { TaskRelatedRecord } from "./task-related-record";
 import { ConcernNextStep } from "./concern-next-step";
 import { formatDate } from "../shared/presentation";
-import { DynamicFilterForm } from "../shared/dynamic-filter-form";
+import { DynamicFilterForm, filterError } from "../shared/dynamic-filter-form";
 import { filterFormData } from "../shared/instant-filter";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -17,7 +17,7 @@ import { useState } from "react";
 import { useLocation, useParams, useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
-import { AttentionQueue } from "@epm/ui";
+import { AttentionQueue, FilterBarSheet, FilterChip } from "@epm/ui";
 import type { components } from "@epm/contracts/generated";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
@@ -549,240 +549,177 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
       {kind === "concern" ? (
         <ConcernFilters />
       ) : (
-        <DynamicFilterForm
-          key={filterReset}
-          onReset={
-            kind === "issue" || kind === "communication"
-              ? (event) => {
-                  event.preventDefault();
-                  const next = new URLSearchParams();
-                  if (kind === "communication" && entityType && entityId) {
-                    next.set("entityType", entityType);
-                    next.set("entityId", entityId);
-                  }
-                  setParams(next, {
-                    state: navigationState,
-                    replace: true,
-                    preventScrollReset: true,
-                    flushSync: true,
-                  });
-                  setFilterReset((value) => value + 1);
-                }
-              : undefined
-          }
-          className={
-            kind === "issue" || kind === "communication" || kind === "task"
-              ? "maintenance-directory-filters"
-              : undefined
-          }
-          aria-label={
-            kind === "issue"
-              ? "Maintenance filters"
-              : kind === "communication"
-                ? "Conversation filters"
-                : kind === "task"
-                  ? "Task filters"
-                  : undefined
-          }
-          onSubmit={(event) => {
-            event.preventDefault();
-            const data = filterFormData(event.currentTarget);
+        (() => {
+          const clearIssueOrCommFilters = () => {
+            const next = new URLSearchParams();
+            if (kind === "communication" && entityType && entityId) {
+              next.set("entityType", entityType);
+              next.set("entityId", entityId);
+            }
+            setParams(next, {
+              state: navigationState,
+              replace: true,
+              preventScrollReset: true,
+              flushSync: true,
+            });
+            setFilterReset((value) => value + 1);
+          };
+          const removeWorkFilter = (key: string) => {
             const next = new URLSearchParams(params);
+            next.delete(key);
+            if (key === "propertyId") next.delete("spaceId");
+            if (key === "entityId") next.delete("entityType");
             next.delete("cursor");
             next.delete("previousCursor");
-            for (const key of [
-              "status",
-              "propertyId",
-              "ownerId",
-              "entityType",
-              "entityId",
-              "state",
-              "followUps",
-              "priority",
-              "due",
-              "partyId",
-              "spaceId",
-              "leaseId",
-              "tenantPartyId",
-              "concernType",
-              "raisedLocalOnOrAfter",
-              "raisedLocalOnOrBefore",
-              "direction",
-              "channel",
-              "occurredOnOrAfter",
-              "occurredOnOrBefore",
-              "linkedTaskStatus",
-              "category",
-              "reporterRole",
-              "reporterSubjectKind",
-              "reporterPartyId",
-              "reportedFrom",
-              "reportedTo",
-              "appointmentFrom",
-              "appointmentTo",
-              "hasEvidence",
-              "hasLinkedExpense",
-              "hasActiveTask",
-              "search",
-              "sortBy",
-            ]) {
-              if (kind === "task" && ["followUps", "entityType", "entityId"].includes(key))
-                continue;
-              const raw = data.get(key);
-              const value = typeof raw === "string" ? raw : "";
-              if (value && !(key === "sortBy" && value === "priority")) next.set(key, value);
-              else next.delete(key);
+            setParams(next, {
+              state: navigationState,
+              replace: true,
+              preventScrollReset: true,
+              flushSync: true,
+            });
+            setFilterReset((value) => value + 1);
+          };
+          const commChips: { key: string; label: string }[] = [];
+          if (kind === "communication") {
+            if (!linkedConversationScope && propertyId)
+              commChips.push({ key: "propertyId", label: "Property" });
+            if (params.get("partyId")) commChips.push({ key: "partyId", label: "Participant" });
+            const linkedTask = params.get("linkedTaskStatus") as TaskStatus | null;
+            if (linkedTask)
+              commChips.push({
+                key: "linkedTaskStatus",
+                label: `Follow-up: ${TASK_STATUS_LABELS[linkedTask] ?? linkedTask}`,
+              });
+            const direction = params.get("direction");
+            if (direction)
+              commChips.push({ key: "direction", label: `Direction: ${workLabel(direction)}` });
+            const channel = params.get("channel");
+            if (channel)
+              commChips.push({ key: "channel", label: `Channel: ${workLabel(channel)}` });
+            const occAfter = params.get("occurredOnOrAfter");
+            if (occAfter) commChips.push({ key: "occurredOnOrAfter", label: `From: ${occAfter}` });
+            const occBefore = params.get("occurredOnOrBefore");
+            if (occBefore) commChips.push({ key: "occurredOnOrBefore", label: `To: ${occBefore}` });
+          }
+          const taskChips: { key: string; label: string }[] = [];
+          const clearTaskFilters = () => {
+            const next = new URLSearchParams(params);
+            for (const key of ["priority", "due", "state", "status", "cursor", "previousCursor"])
+              next.delete(key);
+            setParams(next, {
+              state: navigationState,
+              replace: true,
+              preventScrollReset: true,
+              flushSync: true,
+            });
+            setFilterReset((value) => value + 1);
+          };
+          const hasTaskFilters = Boolean(
+            priority || due || params.get("state") || params.get("status"),
+          );
+          if (kind === "task") {
+            if (!follow && due) {
+              const dueLabels: Record<string, string> = {
+                overdue: "Overdue",
+                today: "Today",
+                next7days: "Next 7 days",
+                nodate: "No due date",
+              };
+              taskChips.push({ key: "due", label: `Due: ${dueLabels[due] ?? due}` });
             }
-            setParams(next, { state: navigationState, replace: true, preventScrollReset: true });
-          }}
-        >
-          {kind === "issue" || kind === "task" ? (
-            <input type="hidden" name="status" value={status ?? ""} />
-          ) : kind === "communication" ? null : (
-            <label>
-              Status
-              <select name="status" defaultValue={status ?? ""}>
-                <option value="">All statuses</option>
-                {statuses.map((item) => (
-                  <option key={item} value={item}>
-                    {workLabel(item)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {(kind === "issue" || (kind === "communication" && !linkedConversationScope)) && (
-            <MaintenancePropertyFilter key={propertyId ?? "all"} />
-          )}
-          {kind === "issue" && <MaintenanceFilters />}
-          {kind === "communication" && (
-            <>
-              <input type="hidden" name="entityType" value={entityType ?? ""} />
-              <input type="hidden" name="entityId" value={entityId ?? ""} />
-              <ConversationParticipantFilter
-                key={params.get("partyId") ?? ""}
-                selected={params.get("partyId") ?? ""}
-                onSelect={(partyId) => {
-                  const next = new URLSearchParams(params);
-                  if (partyId) next.set("partyId", partyId);
-                  else next.delete("partyId");
-                  next.delete("cursor");
-                  next.delete("previousCursor");
-                  setParams(next, {
-                    replace: true,
-                    state: navigationState,
-                    preventScrollReset: true,
-                  });
-                }}
-              />
-              <input type="hidden" name="spaceId" value={params.get("spaceId") ?? ""} />
-              <input type="hidden" name="leaseId" value={params.get("leaseId") ?? ""} />
-              <label>
-                Follow-up status
-                <select name="linkedTaskStatus" defaultValue={params.get("linkedTaskStatus") ?? ""}>
-                  <option value="">Any follow-up status</option>
-                  {ALL_TASK_STATUSES.map((status) => (
-                    <option key={status} value={status}>
-                      {TASK_STATUS_LABELS[status]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Status
-                <select name="status" defaultValue={status ?? ""}>
-                  <option value="">Current conversations</option>
-                  <option value="draft">Drafts</option>
-                  <option value="superseded">Correction history</option>
-                  <option value="discarded">Discarded drafts</option>
-                  {status === "recorded" && <option value="recorded">Recorded</option>}
-                </select>
-              </label>
-              <label>
-                Direction
-                <select name="direction" defaultValue={params.get("direction") ?? ""}>
-                  <option value="">Any direction</option>
-                  {["inbound", "outbound", "internal"].map((option) => (
-                    <option key={option} value={option}>
-                      {workLabel(option)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Channel
-                <select name="channel" defaultValue={params.get("channel") ?? ""}>
-                  <option value="">Any channel</option>
-                  {["phone", "email", "sms", "in_person", "letter", "other"].map((option) => (
-                    <option key={option} value={option}>
-                      {workLabel(option)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <details className="maintenance-more-filters" open={hasCommExtraFilters}>
-                <summary>
-                  {commExtraFilterCount > 0
-                    ? `More filters (${commExtraFilterCount})`
-                    : "More filters"}
-                </summary>
-                <div className="conversation-more-filters-grid">
-                  <label>
-                    Recorded from
-                    <input
-                      type="date"
-                      name="occurredOnOrAfter"
-                      defaultValue={params.get("occurredOnOrAfter") ?? ""}
-                    />
-                  </label>
-                  <label>
-                    Recorded to
-                    <input
-                      type="date"
-                      name="occurredOnOrBefore"
-                      defaultValue={params.get("occurredOnOrBefore") ?? ""}
-                    />
-                  </label>
-                </div>
-              </details>
-              {hasCommFilters && (
-                <button type="reset" className="maintenance-clear-filters">
-                  Clear filters
-                </button>
-              )}
-            </>
-          )}
-          {kind === "task" && (
-            <>
-              <label>
-                Priority
-                <select name="priority" defaultValue={priority ?? ""}>
-                  <option value="">All priorities</option>
-                  {["low", "normal", "high", "urgent"].map((item) => (
-                    <option key={item} value={item}>
-                      {workLabel(item)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {!follow && (
+            const followState = params.get("state");
+            if (follow && followState)
+              taskChips.push({ key: "state", label: `Follow-up: ${workLabel(followState)}` });
+            if (entityId) taskChips.push({ key: "entityId", label: "Related record" });
+          }
+          return (
+            <DynamicFilterForm
+              onReset={
+                kind === "issue" || kind === "communication"
+                  ? (event) => {
+                      event.preventDefault();
+                      clearIssueOrCommFilters();
+                    }
+                  : undefined
+              }
+              className={
+                kind === "issue" || kind === "communication" || kind === "task"
+                  ? "maintenance-directory-filters"
+                  : undefined
+              }
+              aria-label={
+                kind === "issue"
+                  ? "Maintenance filters"
+                  : kind === "communication"
+                    ? "Conversation filters"
+                    : kind === "task"
+                      ? "Task filters"
+                      : undefined
+              }
+              onSubmit={(event) => {
+                event.preventDefault();
+                const data = filterFormData(event.currentTarget);
+                const next = new URLSearchParams(params);
+                next.delete("cursor");
+                next.delete("previousCursor");
+                for (const key of [
+                  "status",
+                  "propertyId",
+                  "ownerId",
+                  "entityType",
+                  "entityId",
+                  "state",
+                  "followUps",
+                  "priority",
+                  "due",
+                  "partyId",
+                  "spaceId",
+                  "leaseId",
+                  "tenantPartyId",
+                  "concernType",
+                  "raisedLocalOnOrAfter",
+                  "raisedLocalOnOrBefore",
+                  "direction",
+                  "channel",
+                  "occurredOnOrAfter",
+                  "occurredOnOrBefore",
+                  "linkedTaskStatus",
+                  "category",
+                  "reporterRole",
+                  "reporterSubjectKind",
+                  "reporterPartyId",
+                  "reportedFrom",
+                  "reportedTo",
+                  "appointmentFrom",
+                  "appointmentTo",
+                  "hasEvidence",
+                  "hasLinkedExpense",
+                  "hasActiveTask",
+                  "search",
+                  "sortBy",
+                ]) {
+                  if (kind === "task" && ["followUps", "entityType", "entityId"].includes(key))
+                    continue;
+                  const raw = data.get(key);
+                  const value = typeof raw === "string" ? raw : "";
+                  if (value && !(key === "sortBy" && value === "priority")) next.set(key, value);
+                  else next.delete(key);
+                }
+                setParams(next, {
+                  state: navigationState,
+                  replace: true,
+                  preventScrollReset: true,
+                });
+              }}
+            >
+              {kind === "issue" || kind === "task" ? (
+                <input type="hidden" name="status" value={status ?? ""} />
+              ) : kind === "communication" ? null : (
                 <label>
-                  Due period
-                  <select name="due" defaultValue={due ?? ""}>
-                    <option value="">All due dates</option>
-                    <option value="overdue">Overdue</option>
-                    <option value="today">Today</option>
-                    <option value="next7days">Next 7 days</option>
-                    <option value="nodate">No due date</option>
-                  </select>
-                </label>
-              )}
-              {follow && (
-                <label>
-                  Follow-up state
-                  <select name="state" defaultValue={params.get("state") ?? ""}>
-                    <option value="">All follow-ups</option>
-                    {["scheduled", "due", "overdue", "unscheduled"].map((item) => (
+                  Status
+                  <select name="status" defaultValue={status ?? ""}>
+                    <option value="">All statuses</option>
+                    {statuses.map((item) => (
                       <option key={item} value={item}>
                         {workLabel(item)}
                       </option>
@@ -790,67 +727,257 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                   </select>
                 </label>
               )}
-              <details
-                className="task-scope-filter"
-                open={!!entityId}
-                onChange={(event) => event.stopPropagation()}
-              >
-                <summary>
-                  {entityId ? "Related record filter applied" : "Filter by related record"}
-                </summary>
-                <TaskRelatedRecord
-                  value={{ relatedEntityType: entityType, relatedEntityId: entityId }}
-                  disabled={false}
-                  onChange={(value) => {
-                    const next = new URLSearchParams(params);
-                    next.delete("cursor");
-                    next.delete("previousCursor");
-                    next.delete("reminderPage");
-                    if (value.relatedEntityId && value.relatedEntityType) {
-                      next.set("entityType", scalar(value.relatedEntityType));
-                      next.set("entityId", scalar(value.relatedEntityId));
-                    } else {
-                      next.delete("entityType");
-                      next.delete("entityId");
-                    }
-                    setParams(next, {
-                      state: navigationState,
-                      replace: true,
-                      preventScrollReset: true,
-                    });
-                  }}
+              {kind === "issue" && (
+                <MaintenanceFilters
+                  resetKey={filterReset}
+                  onClear={clearIssueOrCommFilters}
+                  onRemoveFilter={removeWorkFilter}
+                  propertyControl={<MaintenancePropertyFilter />}
                 />
-              </details>
-              {(priority || due || params.get("state") || params.get("status")) && (
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={() => {
-                    const next = new URLSearchParams(params);
-                    for (const key of [
-                      "priority",
-                      "due",
-                      "state",
-                      "status",
-                      "cursor",
-                      "previousCursor",
-                    ])
-                      next.delete(key);
-                    setParams(next, {
-                      state: navigationState,
-                      replace: true,
-                      preventScrollReset: true,
-                      flushSync: true,
-                    });
-                    setFilterReset((value) => value + 1);
-                  }}
-                >
-                  Clear filters
-                </button>
               )}
-            </>
-          )}
-        </DynamicFilterForm>
+              {kind === "communication" && (
+                <>
+                  <input type="hidden" name="entityType" value={entityType ?? ""} />
+                  <input type="hidden" name="entityId" value={entityId ?? ""} />
+                  <input type="hidden" name="spaceId" value={params.get("spaceId") ?? ""} />
+                  <input type="hidden" name="leaseId" value={params.get("leaseId") ?? ""} />
+                  <FilterBarSheet
+                    title="Conversation filters"
+                    activeCount={commChips.length}
+                    onBeforeClose={filterError}
+                    onClear={clearIssueOrCommFilters}
+                    showClear={hasCommFilters}
+                    primarySlot={
+                      <div className="ui-filter-reset-group" key={`comm-primary:${filterReset}`}>
+                        <label>
+                          Status
+                          <select name="status" defaultValue={status ?? ""}>
+                            <option value="">Current conversations</option>
+                            <option value="draft">Drafts</option>
+                            <option value="superseded">Correction history</option>
+                            <option value="discarded">Discarded drafts</option>
+                            {status === "recorded" && <option value="recorded">Recorded</option>}
+                          </select>
+                        </label>
+                      </div>
+                    }
+                    activeChips={
+                      commChips.length > 0 ? (
+                        <>
+                          {commChips.map((chip) => (
+                            <FilterChip
+                              key={chip.key}
+                              label={chip.label}
+                              onRemove={() => removeWorkFilter(chip.key)}
+                            />
+                          ))}
+                        </>
+                      ) : undefined
+                    }
+                  >
+                    <div className="ui-filter-reset-group" key={`comm-secondary:${filterReset}`}>
+                      {!linkedConversationScope && <MaintenancePropertyFilter />}
+                      <ConversationParticipantFilter
+                        key={params.get("partyId") ?? ""}
+                        selected={params.get("partyId") ?? ""}
+                        onSelect={(partyId) => {
+                          const next = new URLSearchParams(params);
+                          if (partyId) next.set("partyId", partyId);
+                          else next.delete("partyId");
+                          next.delete("cursor");
+                          next.delete("previousCursor");
+                          setParams(next, {
+                            replace: true,
+                            state: navigationState,
+                            preventScrollReset: true,
+                          });
+                        }}
+                      />
+                      <label>
+                        Follow-up status
+                        <select
+                          name="linkedTaskStatus"
+                          defaultValue={params.get("linkedTaskStatus") ?? ""}
+                        >
+                          <option value="">Any follow-up status</option>
+                          {ALL_TASK_STATUSES.map((status) => (
+                            <option key={status} value={status}>
+                              {TASK_STATUS_LABELS[status]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Direction
+                        <select name="direction" defaultValue={params.get("direction") ?? ""}>
+                          <option value="">Any direction</option>
+                          {["inbound", "outbound", "internal"].map((option) => (
+                            <option key={option} value={option}>
+                              {workLabel(option)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Channel
+                        <select name="channel" defaultValue={params.get("channel") ?? ""}>
+                          <option value="">Any channel</option>
+                          {["phone", "email", "sms", "in_person", "letter", "other"].map(
+                            (option) => (
+                              <option key={option} value={option}>
+                                {workLabel(option)}
+                              </option>
+                            ),
+                          )}
+                        </select>
+                      </label>
+                      <details className="maintenance-more-filters" open={hasCommExtraFilters}>
+                        <summary>
+                          {commExtraFilterCount > 0
+                            ? `More filters (${commExtraFilterCount})`
+                            : "More filters"}
+                        </summary>
+                        <div className="conversation-more-filters-grid">
+                          <label>
+                            Recorded from
+                            <input
+                              type="date"
+                              name="occurredOnOrAfter"
+                              defaultValue={params.get("occurredOnOrAfter") ?? ""}
+                            />
+                          </label>
+                          <label>
+                            Recorded to
+                            <input
+                              type="date"
+                              name="occurredOnOrBefore"
+                              defaultValue={params.get("occurredOnOrBefore") ?? ""}
+                            />
+                          </label>
+                        </div>
+                      </details>
+                    </div>
+                  </FilterBarSheet>
+                  {hasCommFilters && (
+                    <button
+                      type="reset"
+                      className="maintenance-clear-filters ui-filter-inline-clear"
+                    >
+                      Clear filters
+                    </button>
+                  )}
+                </>
+              )}
+              {kind === "task" && (
+                <>
+                  <FilterBarSheet
+                    title="Task filters"
+                    activeCount={taskChips.length}
+                    onBeforeClose={filterError}
+                    onClear={clearTaskFilters}
+                    showClear={hasTaskFilters}
+                    primarySlot={
+                      <div className="ui-filter-reset-group" key={`task-primary:${filterReset}`}>
+                        <label>
+                          Priority
+                          <select name="priority" defaultValue={priority ?? ""}>
+                            <option value="">All priorities</option>
+                            {["low", "normal", "high", "urgent"].map((item) => (
+                              <option key={item} value={item}>
+                                {workLabel(item)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    }
+                    activeChips={
+                      taskChips.length > 0 ? (
+                        <>
+                          {taskChips.map((chip) => (
+                            <FilterChip
+                              key={chip.key}
+                              label={chip.label}
+                              onRemove={() => removeWorkFilter(chip.key)}
+                            />
+                          ))}
+                        </>
+                      ) : undefined
+                    }
+                  >
+                    <div className="ui-filter-reset-group" key={`task-secondary:${filterReset}`}>
+                      {!follow && (
+                        <label>
+                          Due period
+                          <select name="due" defaultValue={due ?? ""}>
+                            <option value="">All due dates</option>
+                            <option value="overdue">Overdue</option>
+                            <option value="today">Today</option>
+                            <option value="next7days">Next 7 days</option>
+                            <option value="nodate">No due date</option>
+                          </select>
+                        </label>
+                      )}
+                      {follow && (
+                        <label>
+                          Follow-up state
+                          <select name="state" defaultValue={params.get("state") ?? ""}>
+                            <option value="">All follow-ups</option>
+                            {["scheduled", "due", "overdue", "unscheduled"].map((item) => (
+                              <option key={item} value={item}>
+                                {workLabel(item)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      <details
+                        className="task-scope-filter"
+                        open={!!entityId}
+                        onChange={(event) => event.stopPropagation()}
+                      >
+                        <summary>
+                          {entityId ? "Related record filter applied" : "Filter by related record"}
+                        </summary>
+                        <TaskRelatedRecord
+                          value={{ relatedEntityType: entityType, relatedEntityId: entityId }}
+                          disabled={false}
+                          onChange={(value) => {
+                            const next = new URLSearchParams(params);
+                            next.delete("cursor");
+                            next.delete("previousCursor");
+                            next.delete("reminderPage");
+                            if (value.relatedEntityId && value.relatedEntityType) {
+                              next.set("entityType", scalar(value.relatedEntityType));
+                              next.set("entityId", scalar(value.relatedEntityId));
+                            } else {
+                              next.delete("entityType");
+                              next.delete("entityId");
+                            }
+                            setParams(next, {
+                              state: navigationState,
+                              replace: true,
+                              preventScrollReset: true,
+                            });
+                          }}
+                        />
+                      </details>
+                    </div>
+                  </FilterBarSheet>
+                  {hasTaskFilters && (
+                    <button
+                      type="button"
+                      className="secondary-button ui-filter-inline-clear"
+                      onClick={clearTaskFilters}
+                    >
+                      Clear filters
+                    </button>
+                  )}
+                </>
+              )}
+            </DynamicFilterForm>
+          );
+        })()
       )}
       {result.isPending && !invalidConcernDates && (
         <p role="status">

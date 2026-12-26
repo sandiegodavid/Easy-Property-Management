@@ -4,12 +4,16 @@ import { api } from "@epm/contracts";
 import { useOptionalWorkspace, useWorkspace } from "../app/workspace-gate";
 import { checkHostedResponse } from "../app/hosted-session-state";
 import { previewCache } from "../shared/preview-cache";
+import { EvidenceFilePicker } from "../shared/evidence-file-picker";
+import { FileDownload } from "../shared/file-download";
 import { formatUploadResponseError, validateUploadFile } from "../shared/upload-validation";
 import { readResult } from "./reads";
 import type { InspectionReport } from "./inspection-review";
 
 type FileRecord = InspectionReport["areas"][number]["observations"][number]["files"][number];
 const previewable = /^image\/(jpeg|png|gif|webp|avif)$/i;
+const heicImage = /^image\/(heic|heif)(-sequence)?$/i;
+const anyImage = /^image\//i;
 const playableAudio = /^audio\/(mpeg|mp4|aac|wav|ogg|webm)$/i;
 const playableVideo = /^video\/(mp4|quicktime|webm)$/i;
 
@@ -138,7 +142,24 @@ export function InspectionPhoto({ file, print = false }: { file: FileRecord; pri
       </div>
     );
   }
-  if (!isImage) return null;
+  if (!isImage) {
+    if (!anyImage.test(file.mediaType)) return null;
+    const isHeic = heicImage.test(file.mediaType);
+    return (
+      <div className="inspection-photo inspection-photo--fallback">
+        <p className="field-hint">
+          {isHeic
+            ? "HEIC photo — browser preview unavailable"
+            : "Image photo — browser preview unavailable"}
+        </p>
+        {!print && (
+          <FileDownload fileId={file.id} name={file.originalName}>
+            Open or download {file.originalName}
+          </FileDownload>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="inspection-photo">
       {!print && (
@@ -380,33 +401,17 @@ export function InlineInspectionEvidence({
   return (
     <details className="inspection-upload">
       <summary>Add photos or documents</summary>
-      <label>
-        Evidence files{" "}
-        <input
-          ref={picker}
-          type="file"
-          multiple
-          disabled={busy || Boolean(pending && !retryOriginal)}
-          onChange={(event) => {
-            const files = Array.from(event.target.files ?? []);
-            if (files.length) void upload(files, pending ? remainingFiles.current : []);
-          }}
-        />
-      </label>
-      <label>
-        Take a photo{" "}
-        <input
-          ref={camera}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          disabled={busy || Boolean(pending && !retryOriginal)}
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file) void upload([file], pending ? remainingFiles.current : []);
-          }}
-        />
-      </label>
+      <EvidenceFilePicker
+        fileLabel="Evidence files"
+        cameraLabel="Take a photo"
+        multiple
+        fileInputRef={picker}
+        cameraInputRef={camera}
+        disabled={busy || Boolean(pending && !retryOriginal)}
+        onFiles={(files) => {
+          if (files.length) void upload(files, pending ? remainingFiles.current : []);
+        }}
+      />
       {pending && (
         <button type="button" disabled={busy} onClick={() => void check()}>
           Check original attachment

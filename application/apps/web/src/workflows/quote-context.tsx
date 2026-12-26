@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
+import { ResponsiveTable } from "@epm/ui";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { cents, MoneyFacts } from "./money-presentation";
@@ -252,10 +253,10 @@ export function QuoteComparison({
       {result.error && <p role="alert">Comparison unavailable: {result.error.message}</p>}
       {result.data?.quotes.length === 0 && <p>No quotes recorded yet.</p>}
       {!!result.data?.quotes.length && (
-        <div
+        <ResponsiveTable
+          label="Provider quote comparison table"
+          stickyFirstColumn
           className="maintenance-quote-scroll"
-          role="region"
-          aria-label="Provider quote comparison table"
         >
           <table className="maintenance-quote-table">
             <caption>Received quotes — compare each offer before assigning work</caption>
@@ -369,7 +370,7 @@ export function QuoteComparison({
               ))}
             </tbody>
           </table>
-        </div>
+        </ResponsiveTable>
       )}
     </section>
   );

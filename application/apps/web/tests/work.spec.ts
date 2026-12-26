@@ -395,6 +395,8 @@ test("maintenance directory organizes issues, named property choices and seconda
     );
     expect(violations).toEqual([]);
   }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(page.locator(".shell--desktop")).toBeVisible();
   const statuses = workspace.getByRole("group", { name: "Issue status", exact: true });
   for (const label of ["Open", "In progress", "Cancelled"]) {
     const box = statuses.getByRole("checkbox", { name: label, exact: true });
@@ -2438,10 +2440,18 @@ test("concern filter order and conditional suite and lease controls follow the s
   await expect(page).toHaveURL(new RegExp(`spaceId=${office.spaces[1].id}`));
   const type = form.getByRole("combobox", { name: "Concern type", exact: true });
   for (const value of ["lease", "tenant"]) {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(page.locator(".shell--desktop")).toBeVisible();
     await type.selectOption(value);
     await expect(period).toBeVisible();
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
+      await expect(
+        page.locator(width === 1280 ? ".shell--desktop" : ".shell--mobile"),
+      ).toBeVisible();
+      if (width === 390) {
+        await form.getByRole("button", { name: /^Concern filters/ }).click();
+      }
       const propertyBox = await form.getByLabel("Property", { exact: true }).boundingBox();
       const suiteBox = await suite.boundingBox();
       const typeBox = await type.boundingBox();
@@ -2457,8 +2467,13 @@ test("concern filter order and conditional suite and lease controls follow the s
       if (value === "lease") {
         await form.screenshot({ path: testInfo.outputPath(`conditional-filters-${width}.png`) });
       }
+      if (width === 390) {
+        await form.getByRole("button", { name: "Close Concern filters", exact: true }).click();
+      }
     }
   }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(page.locator(".shell--desktop")).toBeVisible();
   for (const value of ["vacancy", "general_rental", ""]) {
     await type.selectOption(value);
     await expect(period).toHaveCount(0);
@@ -2567,6 +2582,8 @@ test("concern filters use names and bounded owner-property lease periods", async
       ).violations.map((item) => item.id),
     ),
   ).toEqual([]);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(page.locator(".shell--desktop")).toBeVisible();
   await expect(periods).not.toContainText("2027-02-01 – 2027-03-01");
   await filters.getByRole("button", { name: "More lease periods", exact: true }).click();
   await expect(periods.locator("option")).toHaveCount(2);
@@ -4479,3 +4496,83 @@ for (const status of ["active", "outcome_unknown"]) {
     expect(writes).toBe(0);
   });
 }
+
+test("Maintenance, Conversations, Tasks, Concerns, and Intake adapt cleanly on mobile, tablet, and desktop", async ({
+  page,
+  request,
+}) => {
+  const f = await issue(request);
+
+  // 1. Mobile Maintenance filter sheet + chips + Clear focus restore + 0px overflow
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/maintenance");
+  const maintTrigger = page.getByRole("button", { name: "Maintenance filters", exact: true });
+  await expect(maintTrigger).toBeVisible();
+  await maintTrigger.click();
+  const maintDialog = page.getByRole("dialog", { name: "Maintenance filters" });
+  const maintProperty = maintDialog.getByRole("combobox", { name: "Property", exact: true });
+  await maintProperty.focus();
+  await maintProperty.selectOption(f.property.id);
+  await expect(page).toHaveURL(new RegExp(`propertyId=${f.property.id}`));
+  await expect(maintProperty).toBeFocused();
+  await maintDialog
+    .getByRole("combobox", { name: "Issue priority", exact: true })
+    .selectOption("high");
+  await maintDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(maintDialog).toBeHidden();
+  await expect(page.getByRole("button", { name: "Remove Property filter" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove Priority: High filter" })).toBeVisible();
+  await page.getByRole("button", { name: "Maintenance filters (2)", exact: true }).click();
+  await maintDialog.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expect(maintDialog).toBeHidden();
+  await expect(page).not.toHaveURL(/propertyId=|priority=/);
+  await expect(maintTrigger).toBeFocused();
+
+  // 2. Conversations, Tasks, Concerns, and Intake at 320x568 with 0px overflow + mobile filter triggers
+  await page.setViewportSize({ width: 320, height: 568 });
+  for (const [url, triggerName] of [
+    ["/conversations", "Conversation filters"],
+    ["/tasks", "Task filters"],
+    ["/maintenance?tab=concerns", "Concern filters"],
+    ["/conversations?intake=true", "Source filters"],
+  ] as const) {
+    await page.goto(url);
+    await expect(page.getByRole("button", { name: triggerName, exact: true })).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+  }
+
+  // 3. Shared EvidenceFilePicker on Maintenance upload and Intake import
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(
+    `/money?workflow=file.upload&entityType=maintenance_issue&entityId=${f.issue.id}`,
+  );
+  await expect(page.getByLabel("Evidence file (required)", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Take a photo", { exact: true })).toHaveAttribute(
+    "capture",
+    "environment",
+  );
+  await page.goto("/conversations?workflow=intake.source.import");
+  await expect(page.getByLabel("Source attachment files", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Take a photo", { exact: true })).toHaveAttribute(
+    "capture",
+    "environment",
+  );
+
+  // 4. Desktop (1440x900): More filters spans full width of .maintenance-directory-filters
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const url of [
+    "/maintenance",
+    "/conversations",
+    "/maintenance?tab=concerns",
+    "/conversations?intake=true",
+  ]) {
+    await page.goto(url);
+    const filtersBox = (await page.locator(".maintenance-directory-filters").boundingBox())!;
+    const moreBox = (await page
+      .locator(".maintenance-directory-filters .maintenance-more-filters")
+      .boundingBox())!;
+    expect(moreBox.width).toBeGreaterThan(filtersBox.width - 64);
+  }
+});

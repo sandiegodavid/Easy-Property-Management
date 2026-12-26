@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
+import { ResponsiveTable } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { formatDate } from "../shared/presentation";
@@ -245,7 +246,7 @@ export function InspectionComparisonPanel({
     );
   }
   function table(rows: ComparisonRow[], print = false) {
-    return (
+    const content = (
       <table className="receipt-allocation-table">
         <thead>
           <tr>
@@ -273,6 +274,16 @@ export function InspectionComparisonPanel({
           ))}
         </tbody>
       </table>
+    );
+    if (print) return content;
+    return (
+      <ResponsiveTable
+        label="Condition comparison table"
+        stickyFirstColumn
+        className="receipt-allocation-scroll"
+      >
+        {content}
+      </ResponsiveTable>
     );
   }
 

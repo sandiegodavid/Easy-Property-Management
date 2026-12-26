@@ -10,8 +10,8 @@
 | Slice 1 | Unified breakpoint tokens, safe-area foundations & `packages/ui` primitives | Complete | Approved (`79cfab02` / `b865b767`) |
 | Slice 2 | Responsive App Shell, Hosted Chrome Bridge & Mobile Search | Complete | Approved (`60930b2b` / `fbec1edb`) |
 | Slice 3 | Home, Directories & Contextual Workspaces | Complete | Approved (`d425ba5d` / `d1f56a5a`) |
-| Slice 4 | Money, Late Fees & Reports Adaptive Views | Implemented (pending review) | Pending |
-| Slice 5 | Leasing, Inspections, Maintenance, Tasks & Shared Field Evidence Picker | Pending | — |
+| Slice 4 | Money, Late Fees & Reports Adaptive Views | Complete | Approved (`805983be` / `354efbdd`) |
+| Slice 5 | Leasing, Inspections, Maintenance, Tasks & Shared Field Evidence Picker | Implemented (pending review) | Pending |
 | Slice 6 | Automated Device-Matrix Acceptance, WCAG 2.2 AA Audit & Docs | Pending | — |
 
 ## Slice 1 Summary (2026-12-25)
@@ -91,3 +91,29 @@
 - `npm run lint`, `npm run format:check`, `npm run typecheck` (289 source files), `npm run package:web`: all passed.
 - `npx playwright test --config playwright.config.ts apps/web/tests/dynamic-filters.spec.ts apps/web/tests/late-fees.spec.ts`: **16 passed**.
 - `npx playwright test --config playwright.config.ts apps/web/tests/money.spec.ts`: **92 passed**.
+- Re-review (`805983be` -> `354efbdd`): 6/6 findings resolved, 0 regressions.
+
+## Slice 5 Summary (2026-12-26)
+
+- Extracted shared `<EvidenceFilePicker>` (`application/apps/web/src/shared/evidence-file-picker.tsx`) exposing file selection alongside rear-camera capture (`accept="image/*" capture="environment"`) and optional draft-recovery hint (`CAMERA_DRAFT_HINT`), wired across:
+  - `application/apps/web/src/workflows/inspection-evidence.tsx` (`InlineInspectionEvidence`)
+  - `application/apps/web/src/workflows/command.tsx` (`file.upload` covering Maintenance, Expenses, Receipts, Concerns, Leasing; `inspection.evidence.attach`; and `intake.source.import`)
+- Implemented OPS-001 ephemeral camera-photo recovery rules (D4.4) in `application/apps/web/src/workflows/command.tsx`:
+  - On resumable drafts (`recovered && state.command !== "outcome_unknown"`), added `"Clear saved file and choose another"` (and `"Clear saved files and choose others"` for `intake.source.import`) to clear saved file metadata while preserving all other entered fields.
+  - On `outcome_unknown` replay, strictly preserved byte-exact SHA-256 verification and added explicit guidance for ephemeral camera captures inside `Submission needs checking`.
+- Updated `InspectionPhoto` (`application/apps/web/src/workflows/inspection-evidence.tsx`) to render a labeled fallback (*"HEIC photo — browser preview unavailable"*) with an accessible `<FileDownload>` link for non-previewable image types (`image/heic`, `image/heif`, etc.) instead of returning `null`.
+- Wrapped the remaining 2 tables in `<ResponsiveTable stickyFirstColumn>`:
+  - `application/apps/web/src/workflows/inspection-summary.tsx` (`"Condition comparison table"`, preserving print view)
+  - `application/apps/web/src/workflows/quote-context.tsx` (`"Provider quote comparison table"`)
+- Wrapped operational filters in `<FilterBarSheet>` with removable `<FilterChip>`s, single-form `FormData` & `filterError` validation, non-unmounting Clear, and desktop/tablet `display: contents` grid preservation:
+  - Leasing (`application/apps/web/src/workflows/leasing.tsx`, plus functional `setParams` with `flushSync: true` to prevent back-to-back filter drops)
+  - Maintenance (`application/apps/web/src/workflows/maintenance-context.tsx`, `application/apps/web/src/workflows/work.tsx`)
+  - Conversations & Tasks (`application/apps/web/src/workflows/work.tsx`)
+  - Owner concerns (`application/apps/web/src/workflows/concern-filters.tsx`)
+  - Retained sources / Intake (`application/apps/web/src/workflows/intake.tsx`)
+- Added Slice 5 CSS rules in `application/apps/web/src/style.css` and Slice 5 Playwright coverage in `application/apps/web/tests/leasing-inspections.spec.ts` and `application/apps/web/tests/work.spec.ts`.
+
+### Slice 5 Validation
+- `npm run lint`, `npm run format:check`, `npm run typecheck` (290 source files), `npm run package:web`: all passed.
+- `npx playwright test apps/web/tests/dynamic-filters.spec.ts apps/web/tests/intake.spec.ts apps/web/tests/leasing-inspections.spec.ts` + targeted Slice 5 tests: passed.
+- `npx playwright test apps/web/tests/work.spec.ts` (73 existing + updated/new Slice 5 tests): passed.

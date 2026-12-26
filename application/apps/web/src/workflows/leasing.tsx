@@ -14,6 +14,7 @@ import { participantRoleLabel, sortLeaseParticipants } from "../shared/lease-par
 import { useLocation, useParams, useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
+import { FilterBarSheet, FilterChip } from "@epm/ui";
 import { workflows, record, scalar } from "@epm/contracts/workflows";
 import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "../app/workspace-gate";
@@ -96,13 +97,18 @@ function LeaseDirectory() {
     status || propertyId || spaceId || tenantPartyId || upcomingOnly,
   );
   function setFilter(key: string, value: string) {
-    const next = new URLSearchParams(params);
-    if (value) next.set(key, value);
-    else next.delete(key);
-    if (key === "propertyId") next.delete("spaceId");
-    next.delete("cursor");
-    next.delete("previousCursor");
-    setParams(next, { replace: true, preventScrollReset: true });
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        if (value) next.set(key, value);
+        else next.delete(key);
+        if (key === "propertyId") next.delete("spaceId");
+        next.delete("cursor");
+        next.delete("previousCursor");
+        return next;
+      },
+      { replace: true, preventScrollReset: true, flushSync: true },
+    );
   }
   const leases = useQuery({
     queryKey: scope.key(
@@ -159,127 +165,175 @@ function LeaseDirectory() {
           />
         </div>
       </header>
-      <div className="lease-directory-filters">
-        <div className="lease-directory-status-filter">
-          <label htmlFor="lease-status-filter">Lease status</label>
-          <select
-            id="lease-status-filter"
-            value={status ?? ""}
-            onChange={(event) => {
-              setFilter("status", event.target.value);
-            }}
-          >
-            <option value="">All statuses</option>
-            {["draft", "executed", "ended", "terminated", "void"].map((value) => (
-              <option key={value} value={value}>
-                {leaseStatusLabel(value)}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="lease-directory-status-filter">
-          <label htmlFor="lease-property-filter">Property</label>
-          <select
-            id="lease-property-filter"
-            value={propertyId ?? ""}
-            aria-busy={directoryProperties.isFetching}
-            onChange={(event) => setFilter("propertyId", event.target.value)}
-          >
-            <option value="">All properties</option>
-            {propertyId && !propertyChoices.some((item) => item.id === propertyId) && (
-              <option value={propertyId}>
-                {property.data?.displayName ?? "Selected property"}
-                {property.data?.status === "archived" ? " · Archived" : ""}
-              </option>
-            )}
-            {propertyChoices.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.displayName}
-                {item.status === "archived" ? " · Archived" : ""}
-              </option>
-            ))}
-          </select>
-          {directoryProperties.isError && (
-            <p role="alert">
-              Properties could not be loaded.{" "}
-              <button type="button" onClick={() => void directoryProperties.refetch()}>
-                Retry properties
-              </button>
-            </p>
-          )}
-          {directoryProperties.hasNextPage && (
-            <button
-              type="button"
-              disabled={directoryProperties.isFetchingNextPage}
-              onClick={() => void directoryProperties.fetchNextPage()}
+      {(() => {
+        const clearLeaseFilters = () => {
+          const next = new URLSearchParams(params);
+          for (const key of [
+            "status",
+            "propertyId",
+            "spaceId",
+            "tenantPartyId",
+            "cursor",
+            "previousCursor",
+            "due",
+          ])
+            next.delete(key);
+          setParams(next, { replace: true, preventScrollReset: true });
+        };
+        const leaseChips: { key: string; label: string }[] = [];
+        if (propertyId) {
+          const matchedProperty =
+            propertyChoices.find((item) => item.id === propertyId)?.displayName ??
+            property.data?.displayName;
+          leaseChips.push({
+            key: "propertyId",
+            label: matchedProperty ? `Property: ${matchedProperty}` : "Property",
+          });
+        }
+        if (spaceId) {
+          const matchedSpace = property.data?.spaces.find(
+            (rental) => rental.id === spaceId,
+          )?.displayName;
+          leaseChips.push({
+            key: "spaceId",
+            label: matchedSpace ? `Rental: ${matchedSpace}` : "Rental",
+          });
+        }
+        if (tenantPartyId) leaseChips.push({ key: "tenantPartyId", label: "Tenant" });
+        if (upcomingOnly) leaseChips.push({ key: "due", label: "Lease reviews due" });
+        return (
+          <div className="lease-directory-filters">
+            <FilterBarSheet
+              title="Lease filters"
+              activeCount={leaseChips.length}
+              onClear={clearLeaseFilters}
+              showClear={hasActiveFilters}
+              primarySlot={
+                <div className="lease-directory-status-filter">
+                  <label htmlFor="lease-status-filter">Lease status</label>
+                  <select
+                    id="lease-status-filter"
+                    value={status ?? ""}
+                    onChange={(event) => {
+                      setFilter("status", event.target.value);
+                    }}
+                  >
+                    <option value="">All statuses</option>
+                    {["draft", "executed", "ended", "terminated", "void"].map((value) => (
+                      <option key={value} value={value}>
+                        {leaseStatusLabel(value)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              }
+              activeChips={
+                leaseChips.length > 0 ? (
+                  <>
+                    {leaseChips.map((chip) => (
+                      <FilterChip
+                        key={chip.key}
+                        label={chip.label}
+                        onRemove={() => setFilter(chip.key, "")}
+                      />
+                    ))}
+                  </>
+                ) : undefined
+              }
             >
-              More properties
-            </button>
-          )}
-        </div>
-        {(spaceId || (propertyId && property.data && property.data.spaces.length > 1)) && (
-          <label>
-            Rental
-            <select
-              value={spaceId ?? ""}
-              onChange={(event) => setFilter("spaceId", event.target.value)}
-            >
-              <option value="">All rentals</option>
-              {spaceId && !property.data?.spaces.some((rental) => rental.id === spaceId) && (
-                <option value={spaceId}>Selected rental</option>
+              <div className="lease-directory-status-filter">
+                <label htmlFor="lease-property-filter">Property</label>
+                <select
+                  id="lease-property-filter"
+                  value={propertyId ?? ""}
+                  aria-busy={directoryProperties.isFetching}
+                  onChange={(event) => setFilter("propertyId", event.target.value)}
+                >
+                  <option value="">All properties</option>
+                  {propertyId && !propertyChoices.some((item) => item.id === propertyId) && (
+                    <option value={propertyId}>
+                      {property.data?.displayName ?? "Selected property"}
+                      {property.data?.status === "archived" ? " · Archived" : ""}
+                    </option>
+                  )}
+                  {propertyChoices.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.displayName}
+                      {item.status === "archived" ? " · Archived" : ""}
+                    </option>
+                  ))}
+                </select>
+                {directoryProperties.isError && (
+                  <p role="alert">
+                    Properties could not be loaded.{" "}
+                    <button type="button" onClick={() => void directoryProperties.refetch()}>
+                      Retry properties
+                    </button>
+                  </p>
+                )}
+                {directoryProperties.hasNextPage && (
+                  <button
+                    type="button"
+                    disabled={directoryProperties.isFetchingNextPage}
+                    onClick={() => void directoryProperties.fetchNextPage()}
+                  >
+                    More properties
+                  </button>
+                )}
+              </div>
+              {(spaceId || (propertyId && property.data && property.data.spaces.length > 1)) && (
+                <label>
+                  Rental
+                  <select
+                    value={spaceId ?? ""}
+                    onChange={(event) => setFilter("spaceId", event.target.value)}
+                  >
+                    <option value="">All rentals</option>
+                    {spaceId && !property.data?.spaces.some((rental) => rental.id === spaceId) && (
+                      <option value={spaceId}>Selected rental</option>
+                    )}
+                    {property.data?.spaces.map((rental) => (
+                      <option key={rental.id} value={rental.id}>
+                        {rental.displayName}
+                        {rental.archivedAt ? " · Archived" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               )}
-              {property.data?.spaces.map((rental) => (
-                <option key={rental.id} value={rental.id}>
-                  {rental.displayName}
-                  {rental.archivedAt ? " · Archived" : ""}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <LeaseNamePicker
-          group="tenants"
-          id={tenantPartyId ?? ""}
-          onSelect={(id) => setFilter("tenantPartyId", id)}
-          disabled={false}
-          includeArchived
-        />
-        {tenantPartyId && (
-          <button type="button" onClick={() => setFilter("tenantPartyId", "")}>
-            Remove tenant filter
-          </button>
-        )}
-        <label>
-          <input
-            type="checkbox"
-            checked={upcomingOnly}
-            onChange={(event) => setFilter("due", event.target.checked ? "yes" : "")}
-          />
-          Lease reviews due
-        </label>
-        {hasActiveFilters && (
-          <button
-            type="button"
-            className="secondary-button"
-            onClick={() => {
-              const next = new URLSearchParams(params);
-              for (const key of [
-                "status",
-                "propertyId",
-                "spaceId",
-                "tenantPartyId",
-                "cursor",
-                "previousCursor",
-                "due",
-              ])
-                next.delete(key);
-              setParams(next, { replace: true, preventScrollReset: true });
-            }}
-          >
-            Clear filters
-          </button>
-        )}
-      </div>
+              <LeaseNamePicker
+                group="tenants"
+                id={tenantPartyId ?? ""}
+                onSelect={(id) => setFilter("tenantPartyId", id)}
+                disabled={false}
+                includeArchived
+              />
+              {tenantPartyId && (
+                <button type="button" onClick={() => setFilter("tenantPartyId", "")}>
+                  Remove tenant filter
+                </button>
+              )}
+              <label>
+                <input
+                  type="checkbox"
+                  checked={upcomingOnly}
+                  onChange={(event) => setFilter("due", event.target.checked ? "yes" : "")}
+                />
+                Lease reviews due
+              </label>
+            </FilterBarSheet>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                className="secondary-button ui-filter-inline-clear"
+                onClick={clearLeaseFilters}
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+        );
+      })()}
       {leases.isPending && <p role="status">Loading leases…</p>}
       {leases.error && <p role="alert">{leases.error.message}</p>}
       {leases.error instanceof DirectoryContinuationConflict && (
