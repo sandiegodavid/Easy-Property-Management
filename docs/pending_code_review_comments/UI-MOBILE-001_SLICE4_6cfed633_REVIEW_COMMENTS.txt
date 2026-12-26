@@ -1,0 +1,103 @@
+Code Review — UI-MOBILE-001 Slice 4 (Commit 6cfed633)
+Branch: ai_reset_random_add
+Review date: 2026-12-26
+Reviewed against:
+  - docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md (Slice 4 specification; Design Decisions D1–D4.3, D5; Section 4 Validation & Test Matrix)
+  - AGENTS.md (Clean Code & SOLID principles, WCAG 2.2 AA, code review rules, zero lint suppressions, regression safety)
+
+Summary:
+  - Total actionable findings: 6 (3 P1, 3 P2)
+  - Static checks verified independently on 6cfed633:
+    * `npm run lint`: PASSED (0 errors, 0 warnings)
+    * `npm run format:check`: PASSED
+    * `npm run typecheck`: PASSED (289 source files)
+    * Zero lint/type suppressions introduced in 6cfed633: VERIFIED
+  - Verified clean (no findings):
+    * `<ResponsiveTable>` wrappers across all 8 Money/Command tables (sticky first column, distinct region labels, `stackOnMobile` + `data-label` on settlement approval comparison, `@media print` reset)
+    * `<StickyActionBar>` scope and `disabled` state handling in `command.tsx` and `CombinedReceiptForm` (`late-fees.tsx`), preserving normal document flow on inline late-fee disclosure forms
+    * `inputMode="decimal"` coverage across Money monetary inputs
+    * `.shell > .workspace-body` `grid-column: 2` desktop/tablet transition fix
+
+================================================================================
+MODULE / BOUNDARY 1: CSS Layout & Touch Targets (`application/apps/web/src/style.css`)
+================================================================================
+
+1. [P1] Desktop & tablet layout regression: `.money-directory-filters > :is(details, p)` no longer spans `<MoneyMoreFilters>` / `<details className="money-more-filters">` or inline `<p role="alert">` full-width inside `<FilterBarSheet>`
+   - Files & lines:
+     * `application/apps/web/src/style.css:2234-2236`
+     * Affected views:
+       - `application/apps/web/src/workflows/money.tsx:1132` (`MoneyMoreFilters`)
+       - `application/apps/web/src/workflows/expense-context.tsx:353, 376` (`categories.isError` `<p role="alert">`, `MoneyMoreFilters`)
+       - `application/apps/web/src/workflows/check-context.tsx:736` (`MoneyMoreFilters`)
+       - `application/apps/web/src/workflows/deposit-context.tsx:1393` (`MoneyMoreFilters`)
+       - `application/apps/web/src/workflows/owner-report-context.tsx:406` (`MoneyMoreFilters`)
+       - `application/apps/web/src/workflows/money-reporting.tsx:543` (`<details className="money-more-filters">`)
+   - Finding:
+     `style.css:2234` relies on a DOM direct-child combinator (`.money-directory-filters > :is(details, p)`) to apply `grid-column: 1 / -1` to `More filters` disclosures and inline filter alerts. Although `<FilterBarSheet>` uses `display: contents` on `.ui-filter-bar--inline`, `.ui-filter-inline-fields`, `.ui-filter-sheet-inline`, `.ui-filter-sheet-inline-body`, and `.ui-filter-reset-group` so their descendants participate in `.money-directory-filters`'s CSS Grid, CSS `>` matches the DOM parent/child tree rather than the flattened box tree. Consequently, on desktop (`>= 1200px`) and tablet (`768px–1199px`), `.money-more-filters` and inline alert `<p>` elements lose `grid-column: 1 / -1` and collapse into a single narrow 1-of-4 grid column, crushing their expanded `.money-filter-details` / `.report-filter-details` multi-control sub-grids into one narrow track.
+   - Action:
+     Extend the `grid-column: 1 / -1` rule in `style.css:2234` to match `.money-directory-filters .money-more-filters` and direct `<p>` alerts inside `.ui-filter-sheet-inline-body` / `.ui-filter-reset-group` (e.g., `.money-directory-filters > :is(details, p), .money-directory-filters .money-more-filters, .money-directory-filters :is(.ui-filter-sheet-inline-body, .ui-filter-reset-group) > p, .money-filter-actions`).
+
+2. [P2] Coarse-pointer tablet touch target gap on `.money-subtabs a` (D4.3 / WCAG 2.2 SC 2.5.8)
+   - Files & lines:
+     * `application/apps/web/src/style.css:5799-5806, 6007-6017, 7048-7054`
+   - Finding:
+     Design D4.3 and Section 4 require `>= 44×44px` tap targets on both `< 768px` and `@media (pointer: coarse)` (specifically tested at `768×1024 (coarse)`). Slice 4 adds `min-height: var(--tap-min)` to `.money-subtabs a` only inside `@media (max-width: 767px)` (`style.css:7048`), omitting `.money-subtabs a` from the `@media (pointer: coarse)` rule (`style.css:5799-5806`) that already sizes `.page-tabs > :is(a, button)` and `.property-status-tabs > a`. On coarse-pointer tablets (`>= 768px`), Money subtabs remain ~30–32px tall (`padding: 0.35rem 0.75rem`).
+   - Action:
+     Add `.money-subtabs a` to the `@media (pointer: coarse)` `min-height: var(--tap-min)` selector list at `style.css:5799-5806`.
+
+================================================================================
+MODULE / BOUNDARY 2: Money Filter Sheets & State Management (`money.tsx`, `expense-context.tsx`, `owner-report-context.tsx`, `deposit-context.tsx`, `check-context.tsx`, `late-fees.tsx`, `money-reporting.tsx`)
+================================================================================
+
+3. [P1] Focus escape and unintended subtree remounting inside open mobile `<FilterBarSheet>` dialogs when changing live controls
+   - Files & lines:
+     * `application/apps/web/src/workflows/money.tsx:1095-1098, 1116-1122`
+     * `application/apps/web/src/workflows/expense-context.tsx:318-328`
+     * `application/apps/web/src/workflows/owner-report-context.tsx:327-340`
+   - Finding:
+     Moving the legacy `<DynamicFilterForm>` key verbatim onto `.ui-filter-reset-group` inside `<FilterBarSheet>` causes React to unmount and remount the entire secondary control subtree while the operator is actively interacting with a control inside the open `aria-modal="true"` filter dialog:
+     1. Rent (`money.tsx:1118`): `key={`rent-filters:${propertyId ?? ""}:${dueBand ?? ""}:${filterReset}`}` wraps `dueStatusControl` (`<select name="dueBand">`). Changing `Due status` inside the open mobile `Rent filters` dialog updates `dueBand` immediately, remounting the entire `.ui-filter-reset-group` and unmounting the focused `<select>`, ejecting keyboard/AT focus out of the modal dialog to `document.body`. Similarly, `primarySlot` (`money.tsx:1096`) keys on `propertyId`, dropping focus whenever the operator changes `Property`.
+     2. Expenses (`expense-context.tsx:318`): `key={`expense-filters:${propertyId}:${resetCount}`}` wraps the controlled `<MoneyPropertySelect value={propertyId} onSelect={...}>` and `<MoneyMoreFilters>`. Selecting a property inside the open `Expense filters` dialog remounts the entire group, dropping focus from `Property` to `document.body` and collapsing an open `<MoneyMoreFilters>` panel whenever no `moreKeys` are active yet.
+     3. Owner reports (`owner-report-context.tsx:329, 336`): `key={`owner-report-filters:${propertyId}:${selectedOwnerId}:${resetCount}`}` (and `key={`${selectedOwnerId}:${ownerOptions.length}`}` on `<select name="ownerId">`) remounts the entire group and collapses `<MoneyMoreFilters>` when selecting an `Owner` inside the open `Owner report filters` dialog, dropping focus to `document.body`.
+   - Action:
+     Key `.ui-filter-reset-group` solely on the explicit clear/chip-removal reset counter (`filterReset` / `resetCount`). Scope value-dependent resync keys strictly to the specific uncontrolled dependent inputs that actually need defaultValue reset (for example, key only `status`/`timeliness` on their cleared URL values in `money.tsx` rather than remounting `dueStatusControl`; key only `<MoneySpaceFilter>` on `propertyId` in `expense-context.tsx`; and avoid remounting the focused `Owner` `<select>` or `.ui-filter-reset-group` on `selectedOwnerId` changes in `owner-report-context.tsx`, e.g. by making `Owner` controlled or keeping the select mounted).
+
+4. [P1] `DepositFilters` `Clear filters` vs `Property filter` chip & `activeCount` contradiction
+   - Files & lines:
+     * `application/apps/web/src/workflows/deposit-context.tsx:1299-1340`
+   - Finding:
+     In `DepositFilters`, `MoneyPropertySelect` lives inside `<FilterBarSheet>` when `!leaseId`, and `propertyId` is counted in `chips` (`if (!leaseId && propertyId) chips.push({ key: "propertyId", label: "Property filter" })`) and `activeCount={chips.length}`. However, `clearFilters` (`deposit-context.tsx:1299-1306`) unconditionally preserves `propertyId` (`for (const key of ["leaseId", "propertyId", "ownerId"])`). As a result, when an operator on mobile `/money?tab=deposits` (without an `ownerId` whole-property scope) selects a property inside `Deposit filters` and taps **`Clear filters`**, the sheet closes while **`Deposit filters (1)`** and the **`Property filter`** chip remain active and uncleared. In addition, `showClear` is unconditionally `true` (`deposit-context.tsx:1339`), displaying `Clear filters` inside the mobile sheet even when zero clearable filters are active (inconsistent with the other 6 Money filter sheets).
+   - Action:
+     Align `clearFilters`, `showClear`, `activeCount`, and `chips` with the actual scoping contract: preserve `propertyId` on Clear only when locked by an `ownerId` or `leaseId` scope (keeping `money.spec.ts:3755-3778` intact) while clearing `propertyId` on workspace-level `/money?tab=deposits`, and when `ownerId` locks whole-property scope, keep `showClear` gated on whether any clearable filter is active so `Clear filters` never leaves counted/clearable filters behind.
+
+5. [P2] Redundant `"Remove ... filter filter"` accessible names on mobile `<FilterChip>` buttons + `ExpenseFilters` `paidByKind` chip removal side effect
+   - Files & lines:
+     * `application/packages/ui/src/filter-bar-sheet.tsx:10` (`aria-label={`Remove ${label} filter`}`)
+     * `application/apps/web/src/workflows/check-context.tsx:666, 673, 674, 676`
+     * `application/apps/web/src/workflows/expense-context.tsx:227, 233, 253, 254`
+     * `application/apps/web/src/workflows/deposit-context.tsx:1317, 1332`
+     * `application/apps/web/src/workflows/money.tsx:1031`
+     * `application/apps/web/src/workflows/late-fees.tsx:3999`
+     * `application/apps/web/src/workflows/money-reporting.tsx:374`
+     * `application/apps/web/tests/money.spec.ts:947`
+   - Finding:
+     (a) `FilterChip` already appends `" filter"` in `aria-label={`Remove ${label} filter`}`. Passing labels ending in `" filter"` (`"Property filter"`, `"Unit filter"`, `"Payer filter"`, `"Rent period filter"`, `"Lease filter"`) across 6 Money views produces stuttered screen-reader accessible names such as `"Remove Property filter filter"` (verified in `money.spec.ts:947`) and `"Remove Unit filter filter"`.
+     (b) In `expense-context.tsx:227`, `removeFilter("paidByKind")` unconditionally executes `if (key === "paidByKind") next.delete("paidByPartyId")`. In contrast, `ExpenseFilters`'s `onSubmit` (`expense-context.tsx:279`) only deletes `paidByPartyId` when `paidByKind === "local_operator"` — clearing `Paid by` from `"party"` back to `""` (`Any`) in the dropdown preserves `paidByPartyId`. Removing the `Paid by: Person or business` chip therefore silently drops an active independent `Payer` filter.
+   - Action:
+     (a) Drop the redundant `" filter"` suffix from `<FilterChip>` labels (e.g., `"Property"`, `"Unit"`, `"Payer"`, `"Rent period"`, `"Lease"` — or resolved names like `"Property: <name>"` matching Slice 3's `providers.tsx:1244`) so accessible names read `"Remove Property filter"`, `"Remove Unit filter"`, etc., and update `money.spec.ts:947`.
+     (b) Remove `if (key === "paidByKind") next.delete("paidByPartyId");` from `expense-context.tsx:227` so chip removal matches `onSubmit` parity when clearing `paidByKind` to `Any`.
+
+================================================================================
+MODULE / BOUNDARY 3: Playwright Verification Coverage (`application/apps/web/tests/money.spec.ts`)
+================================================================================
+
+6. [P2] Missing Slice 4 Playwright assertions for desktop `More filters` full-width layout, mobile `Clear filters` & open-sheet focus retention, and `CombinedReceiptForm` / conflict `<StickyActionBar>` behavior
+   - Files & lines:
+     * `application/apps/web/tests/money.spec.ts:6039-6142`
+   - Finding:
+     The new Slice 4 responsive test validates mobile Rent/Reports filter sheets, 320px overflow across tabs, `ResponsiveTable` sticky attributes, and `finance.expense.create` `StickyActionBar`, but omits three critical checks from Design Section 4 that would have caught Findings 1–3 directly:
+     1. Desktop (`1440×900`) layout verification confirming `<details className="money-more-filters">` spans the full width of `.money-directory-filters` (not squeezed into 1 of 4 columns).
+     2. Mobile `Clear filters` focus restoration to the `Filters` trigger (including verifying workspace-level Deposit `Clear filters` clears `Property` and active count drops to 0) plus open-sheet focus retention when changing `Due status` (Rent) or `Property` (Expenses).
+     3. `<StickyActionBar>` coverage for `CombinedReceiptForm` (`late-fees.tsx`) and/or `command.tsx` `StickyActionBar` static degradation & mobile bottom-bar restoration on `conflicted` / `review` state.
+   - Action:
+     Expand `application/apps/web/tests/money.spec.ts` to cover these three assertions alongside the fixes for Findings 1–5.
