@@ -1,101 +1,53 @@
-Code Review — UI-MOBILE-001 Slice 1 (Commit dd7e19fe)
+Code Review & Re-Review — UI-MOBILE-001 Slice 1 (Commit dd7e19fe -> 79cfab02)
 Branch: ai_reset_random_add
-Date: 2026-12-25
 Reviewed against:
   - docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md (Slice 1 specification; Design Decisions D1, D3, D4.1, D4.2, D4.3, D5; Validation Matrix)
-  - AGENTS.md (Clean Code & SOLID principles, WCAG 2.2 AA, edge cases, zero lint suppressions, regression safety)
+  - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID principles, WCAG 2.2 AA, edge cases, zero lint suppressions, regression safety)
+Initial review date: 2026-12-25 (commit dd7e19fe)
+Re-review Round 1 date: 2026-12-25 (commit 79cfab02 — 8 of 8 resolved)
 
-Validation verified on dd7e19fe:
-  - `npm run lint`: PASSED (0 errors, 0 warnings)
-  - `npm run format:check`: PASSED
-  - `npm run typecheck`: PASSED (287 source files)
-  - Zero lint/type suppressions in commit diff: VERIFIED
-
-Summary: 8 actionable findings (4 [P1], 4 [P2]).
-
-================================================================================
-MODULE: @epm/ui — FilterBarSheet (application/packages/ui/src/filter-bar-sheet.tsx)
-================================================================================
-
-1. [P1] `primarySlot` and `activeChips` unmount/remount across the 767px <-> 768px boundary (violates D5 mounted-state invariant)
-   - Location: application/packages/ui/src/filter-bar-sheet.tsx:155-176, 246
-   - Finding: On `< 768px`, `primarySlot` renders inside `<div className="ui-filter-strip"><div className="ui-filter-strip-primary">{primarySlot}</div>...</div>`, whereas on `>= 768px` the ternary renders bare `primarySlot` directly under `.ui-filter-bar` (and `activeChips` moves from line 172 to line 246). Crossing `767px <-> 768px` (for example rotating a phone between `390x844` portrait and `844x390` landscape, required by Section 4) changes the React tree position and unmounts/remounts `primarySlot`. Any uncontrolled search text typed into `primarySlot` (e.g., `<input name="q" defaultValue="..." />` or `<InstantFilter>` inside `<DynamicFilterForm>`) resets to `defaultValue` and loses focus.
-   - Fix: Keep `primarySlot` (and `activeChips`) at a single stable React tree position across `isMobile` transitions (e.g., wrap `primarySlot` in a permanent container styled with `display: contents` at `>= 768px` and keep layout switching in CSS). Add a component test verifying edited text in `primarySlot` survives a `390x844 -> 844x390 -> 390x844` resize.
-
-2. [P1] Debounced `DynamicFilterForm` validation race in `handleDone()`, unreachable `form.reset()` fallback, and unintended sheet reopen after rotation
-   - Location: application/packages/ui/src/filter-bar-sheet.tsx:48-49, 104-143, 236-240
-   - Finding:
-     a) `handleDone()` (lines 104-131) checks `if (error)` before submitting (line 122), then calls `form.requestSubmit()` and immediately closes via `setOpen(false)` (lines 126-129). Because `DynamicFilterForm` (`application/apps/web/src/shared/dynamic-filter-form.tsx:52-68`) debounces text/date `onChange` by 300ms:
-        - Fixing an invalid field and tapping `Done` within 300ms is blocked by the stale `error` prop even though the current form values are valid.
-        - Entering an invalid value and tapping `Done` within 300ms without `onBeforeClose` sees `error === ""`, submits, and immediately closes the sheet before the new error can block closing.
-     b) `handleClear()` (lines 133-143) implements an `else { form?.reset(); }` fallback for `<DynamicFilterForm onReset={...}>`, but the Clear button at lines 236-240 is gated on `{onClear && (...)}`, making the fallback dead code.
-     c) `const sheetOpen = isMobile && open;` (line 48) never resets `open` when leaving mobile. Opening the filter sheet in portrait (`390x844`), rotating to landscape (`844x390`, `tablet`), and rotating back to portrait (`390x844`) unexpectedly reopens the modal dialog and steals focus.
-   - Fix:
-     a) Make `onBeforeClose` authoritative when supplied (if `onBeforeClose` succeeds with `""`/`true`, do not let a stale debounced `error` prop block `Done`; only fall back to `error` when `onBeforeClose` is omitted), and document/wire synchronous validation for `DynamicFilterForm` integration.
-     b) Expose an explicit `showClear?: boolean` (defaulting to `Boolean(onClear)`) so `<form onReset>` callers can trigger `form.reset()`, or remove the dead `else` branch.
-     c) Reset `open` to `false` (and clear `localError`) whenever `isMobile` transitions from `true` to `false`.
+Re-review Round 1 summary:
+  - Verdict: ALL_RESOLVED_NO_REGRESSION (Slice 1 approved to proceed)
+  - 8 of 8 findings: resolved (all moved to end with review date 2026-12-25)
+  - 0 still open findings
+  - 0 regressed findings
+  - Static & focused test checks verified on 79cfab02:
+    * `npm run lint`: PASSED (0 errors, 0 warnings)
+    * `npm run format:check`: PASSED
+    * `npm run typecheck`: PASSED (287 source files)
+    * `npx playwright test --config playwright.components.config.ts apps/web/component-tests/responsive-primitives.spec.ts apps/web/component-tests/components.spec.ts`: 11 passed (3.8s)
+    * Zero lint/type suppressions in commit diff: VERIFIED
 
 ================================================================================
-MODULE: @epm/ui — StickyActionBar (application/packages/ui/src/sticky-action-bar.tsx, components.css)
+OPEN / REGRESSED FINDINGS
 ================================================================================
 
-3. [P1] `tooTall` ResizeObserver infinite sticky/static oscillation loop, broken `@media (max-height: 520px)` specificity, and unconditional negative horizontal bleed
-   - Location: application/packages/ui/src/sticky-action-bar.tsx:78-102; application/packages/ui/src/components.css:377-399
-   - Finding:
-     a) In `components.css:378-388`, vertical padding (`0.75rem` top + `max(0.75rem, var(--safe-bottom))` bottom, i.e., 24px-58px) and `border-top: 1px` apply only to `.ui-sticky-action-bar:not([data-sticky-static="true"])`. When `measure()` (`sticky-action-bar.tsx:86-91`) sees `barHeight > viewportHeight * 0.25` and sets `tooTall = true`, `data-sticky-static="true"` removes that padding/border, shrinking `barHeight` by 25px-58px. `ResizeObserver` immediately fires with the reduced height `<= viewportHeight * 0.25`, setting `tooTall = false`, restoring padding, exceeding 25% again, and oscillating indefinitely (e.g., a wrapped two-row action bar on `320x568` where 25% is 142px, or under 200% text zoom).
-     b) In `components.css:393-399`, the pure-CSS fallback `@media (max-height: 520px) { .ui-sticky-action-bar { position: static; ... } }` has lower specificity `(0, 1, 0)` than `.ui-sticky-action-bar:not([data-sticky-static="true"])` `(0, 2, 0)` at line 378, so the CSS fallback loses the cascade unless JS sets `data-sticky-static="true"`.
-     c) Hardcoded `margin-inline: -1rem` (`components.css:383`) on a reusable `@epm/ui` primitive causes horizontal overflow (`scrollWidth > innerWidth`) in any container with `< 1rem` horizontal padding (and slightly misaligns with `.workspace-body`'s `1.125rem` mobile padding at `application/apps/web/src/style.css:1611`).
-   - Fix: Keep vertical padding/border height invariant across sticky vs. static states (or apply hysteresis/constant sticky-padding accounting so toggling `data-sticky-static` cannot reverse the threshold check), scope sticky to `@media (max-width: 767px) and (min-height: 521px)` (or match selector specificity in `@media (max-height: 520px)`), and replace `margin-inline: -1rem` with `margin-inline: var(--sticky-bar-bleed, 0)`. Add a deadband regression test in `responsive-primitives.spec.ts` (`viewportHeight * 0.25 + 10px`).
+None. Zero actionable findings remain.
 
 ================================================================================
-MODULE: Styling Boundary — @epm/ui components.css vs apps/web style.css
+RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
 ================================================================================
 
-4. [P1] Global `button:hover:not(:disabled)` in `style.css` overrides `.ui-bottom-sheet-scrim` and `.ui-filter-done` (breaks backdrop & fails WCAG 2.2 AA SC 1.4.3 contrast)
-   - Location: application/packages/ui/src/components.css:235-244, 364-368; application/apps/web/src/style.css:1-2, 1166-1168
-   - Finding: `style.css` imports `@epm/ui/components.css` at line 2 and defines `button:hover:not(:disabled) { background: var(--accent-soft); }` at line 1166 with higher specificity `(0, 2, 1)` than class rules `(0, 1, 0)` in `components.css`:
-     a) Hovering `<button className="ui-bottom-sheet-scrim">` turns the full-screen backdrop opaque `--accent-soft` (`#d1e5dc` light / `#30453b` dark), obscuring the translucent `--overlay` scrim.
-     b) Hovering `<button className="ui-filter-done">` ("Done") overrides its background to `--accent-soft` while leaving `color: var(--canvas)` (`#e5e8e1` on `#d1e5dc` ~1.05:1 in light mode; `#202421` on `#30453b` ~1.4:1 in dark mode), making the label illegible and violating WCAG 2.2 AA SC 1.4.3 (4.5:1 minimum contrast).
-   - Fix: Add explicit `button.ui-bottom-sheet-scrim:hover:not(:disabled)` (`background: transparent`) and `button.ui-filter-done:hover:not(:disabled)` (`background: var(--accent-hover); border-color: var(--accent-hover);`) rules in `components.css` (or exclude those classes in `style.css:1166`).
+1. [P1] [resolved — 2026-12-25] (Original Finding 1) `FilterBarSheet` `primarySlot` and `activeChips` stable React tree across `767px <-> 768px`
+   - Resolved in 79cfab02: `application/packages/ui/src/filter-bar-sheet.tsx:136-225` and `application/packages/ui/src/components.css:323-355` keep `.ui-filter-primary`, secondary filter children, and `.ui-filter-chips` at single stable React tree positions across mobile/tablet/desktop transitions (`display: contents` on inline mode). Verified by `390x844 -> 844x390 -> 390x844` uncontrolled input persistence test in `responsive-primitives.spec.ts:86-93`.
 
-================================================================================
-MODULE: @epm/ui — BottomSheet & Shared Sheet Dialog Helpers
-================================================================================
+2. [P1] [resolved — 2026-12-25] (Original Finding 2) `FilterBarSheet` debounced validation race, `form.reset()` fallback, and rotation sheet reset
+   - Resolved in 79cfab02: `filter-bar-sheet.tsx:53-59` resets `open` and `localError` when leaving mobile; `filter-bar-sheet.tsx:83-112` makes synchronous `onBeforeClose` authoritative over stale debounced `error` props (falling back to `error` only when `onBeforeClose` is omitted); `filter-bar-sheet.tsx:23, 35, 63, 212` exposes `showClear` (defaulting to `Boolean(onClear)`) so `<form onReset>` callers can trigger `form?.reset()`. Verified by stale-error Done and portrait->landscape->portrait tests in `responsive-primitives.spec.ts:132-147`.
 
-5. [P2] Focus trap omits `<summary>` and `<fieldset disabled>` controls, `BottomSheet` permits unnamed `role="dialog"`, missing `85vh` fallback, and duplicated sheet lifecycle logic
-   - Location: application/packages/ui/src/bottom-sheet.tsx:3-19, 54-56, 76-111, 128-130; application/packages/ui/src/filter-bar-sheet.tsx:51-85; application/packages/ui/src/components.css:253
-   - Finding:
-     a) `FOCUSABLE_SELECTOR` (`bottom-sheet.tsx:3-10`) omits `summary:not([tabindex="-1"])` (required for `<details><summary>` disclosures such as D2.3's `"Hidden destinations"` inside the Slice 2 `More` sheet) and checks `[disabled]` instead of `:disabled` (missing controls disabled via an ancestor `<fieldset disabled>`).
-     b) `BottomSheet` marks both `title` and `ariaLabel` as optional (`bottom-sheet.tsx:54-56`), allowing callers to render `<div role="dialog" aria-modal="true">` with no accessible name (WCAG 4.1.2 / axe `aria-dialog-name`).
-     c) `components.css:253` sets `max-height: 85dvh` without a preceding `max-height: 85vh` fallback (Section 5 Risk #1 specifies a `vh` fallback before `dvh`).
-     d) `bottom-sheet.tsx:76-111` and `filter-bar-sheet.tsx:51-85` duplicate body scroll locking, initial focus, `Escape` dismissal, `Tab` trapping, and focus restoration (DRY).
-   - Fix: Add `summary:not([tabindex="-1"])` and use `:not(:disabled)` in `FOCUSABLE_SELECTOR`; enforce `title` or `ariaLabel` via a discriminated union prop type on `BottomSheet`; add `max-height: 85vh;` before `max-height: 85dvh;`; and extract a shared `useSheetDialog` hook used by both `BottomSheet` and `FilterBarSheet`.
+3. [P1] [resolved — 2026-12-25] (Original Finding 3) `StickyActionBar` ResizeObserver deadband stability, CSS specificity, and bleed token
+   - Resolved in 79cfab02: `application/packages/ui/src/components.css:371-395` keeps mobile vertical padding and `border-top` invariant across sticky/static states so toggling `data-sticky-static` cannot reverse the 25% viewport threshold; scopes sticky positioning to `@media (max-width: 767px) and (min-height: 521px)`; replaces hardcoded `margin-inline: -1rem` with `--sticky-bar-bleed` / `--sticky-bar-pad-x` tokens defaulting to `0`. Verified by `320x568` deadband test confirming 0 attribute mutations over 250ms and 0px overflow (`responsive-primitives.spec.ts:171-193`).
 
-================================================================================
-MODULE: @epm/ui — DisclosureRow (application/packages/ui/src/components.css)
-================================================================================
+4. [P1] [resolved — 2026-12-25] (Original Finding 4) Hover specificity on `.ui-bottom-sheet-scrim` and `.ui-filter-done` (WCAG 2.2 AA SC 1.4.3)
+   - Resolved in 79cfab02: `application/packages/ui/src/components.css:235-237, 365-369` adds `button.ui-bottom-sheet-scrim:hover:not(:disabled)` (`background: transparent`) and `button.ui-filter-done:hover:not(:disabled)` (`background: var(--accent-hover); border-color: var(--accent-hover); color: var(--canvas)`), outranking `style.css:1166`. Verified by hover background assertions in `responsive-primitives.spec.ts:62-66, 108-119`.
 
-6. [P2] Mobile `.ui-chevron` `grid-row: 1 / span 3` introduces phantom bottom row gaps when `status` / `actionLabel` are omitted
-   - Location: application/packages/ui/src/components.css:183-217
-   - Finding: On `< 768px`, `.ui-summary` uses `display: grid; gap: 0.375rem 0.75rem;` with `.ui-chevron` spanning `grid-row: 1 / span 3`. In CSS Grid, spanning 3 rows always creates 3 row tracks and inserts two `0.375rem` gaps (`0.75rem` / 12px) even when `status` and `actionLabel` are absent, producing lopsided bottom padding and shifting the chevron below the vertical center of `.ui-summary-main`.
-   - Fix: Group left-side summary content (`.ui-summary-main`, `.ui-summary-status`, `.ui-summary-action`) inside a vertical flex/grid column paired beside `.ui-chevron` so rows without `status`/`actionLabel` have symmetric vertical padding and true center alignment.
+5. [P2] [resolved — 2026-12-25] (Original Finding 5) `BottomSheet` / `FilterBarSheet` shared `useSheetDialog`, `FOCUSABLE_SELECTOR`, accessible dialog name, and `85vh` fallback
+   - Resolved in 79cfab02: `application/packages/ui/src/bottom-sheet.tsx:3-11` adds `summary:not([tabindex="-1"])` and uses `:not(:disabled)` (excluding `<fieldset disabled>` descendants); `bottom-sheet.tsx:46-102` extracts shared `useSheetDialog` reused by `BottomSheet` and `FilterBarSheet`; `bottom-sheet.tsx:104-106` enforces `title` or `ariaLabel` via `BottomSheetLabelProps`; `components.css:248-249` adds `max-height: 85vh` before `85dvh`. Verified by `<summary>` and `<fieldset disabled>` tab-cycle assertions in `responsive-primitives.spec.ts:47-59`.
 
-================================================================================
-MODULE: @epm/ui — ResponsiveTable (application/packages/ui/src/responsive-table.tsx, components.css)
-================================================================================
+6. [P2] [resolved — 2026-12-25] (Original Finding 6) `DisclosureRow` mobile `.ui-chevron` phantom row gaps
+   - Resolved in 79cfab02: `application/packages/ui/src/disclosure.tsx:79-103` wraps `.ui-summary-main`, `.ui-summary-status`, and `.ui-summary-action` in `<span className="ui-summary-content">`; `components.css:172-212` uses `display: contents` on `>= 768px` and a flex column beside centered `.ui-chevron` on `< 768px`, removing `grid-row: 1 / span 3` phantom gaps while preserving desktop container-query behavior (`components.spec.ts` passing).
 
-7. [P2] Delayed child mount is not observed by `ResizeObserver`, and `stickyFirstColumn` conflicts visually with `stackOnMobile`
-   - Location: application/packages/ui/src/responsive-table.tsx:24-54; application/packages/ui/src/components.css:424-465
-   - Finding:
-     a) `useEffect(..., [])` (`responsive-table.tsx:45`) calls `observer?.observe(element.firstElementChild)` only once on initial mount. If `<ResponsiveTable>` mounts before an async `<table>` renders or its child element is replaced, `ResizeObserver` never observes the new child and `tabindex="0"` / scroll edge attributes can stay stale until a window resize or scroll.
-     b) Combining `stickyFirstColumn` and `stackOnMobile` leaves `.ui-table-scroll[data-sticky-col="true"] :is(th, td):first-child` (`position: sticky; background: var(--surface); box-shadow: 1px 0 0 var(--border)`) active inside stacked `< 768px` cards (`background: var(--row)`), causing a mismatched first-cell stripe.
-   - Fix: Re-observe `element.firstElementChild` when `children` changes (or via a `MutationObserver` on `childList`), and guard the sticky first-column rule on mobile with `:not([data-stack-mobile="true"])`.
+7. [P2] [resolved — 2026-12-25] (Original Finding 7) `ResponsiveTable` delayed child observation and `stickyFirstColumn` + `stackOnMobile` conflict
+   - Resolved in 79cfab02: `application/packages/ui/src/responsive-table.tsx:47-74` uses `MutationObserver({ childList: true })` to sync `ResizeObserver` on delayed/replaced table children (verified in `responsive-primitives.spec.ts:251-256`); `components.css:435-439` disables sticky first-column styling inside stacked mobile cards.
 
-================================================================================
-MODULE: Documentation — Active Index (docs/active/README.md)
-================================================================================
-
-8. [P2] `docs/active/README.md` status is not updated to reflect Slice 1 implementation or link the new checkpoint
-   - Location: docs/active/README.md:27
-   - Finding: `docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md` links `docs/active/README.md` in its header, and `AGENTS.md` requires updating linked index/owning docs when a slice is completed. `docs/active/README.md:27` still describes `UI-MOBILE-001` as `"proposed 6-slice design (revised 2026-12-25)"` without referencing Slice 1 status or `OPERATOR_MOBILE_TABLET_UI_CHECKPOINT.md`.
-   - Fix: Update `docs/active/README.md:27` to reflect Slice 1 status and link to `OPERATOR_MOBILE_TABLET_UI_CHECKPOINT.md`.
+8. [P2] [resolved — 2026-12-25] (Original Finding 8) Active index doc sync (`docs/active/README.md`)
+   - Resolved in 79cfab02: `docs/active/README.md:28` updated to reflect Slice 1 status and link `OPERATOR_MOBILE_TABLET_UI_CHECKPOINT.md`.
