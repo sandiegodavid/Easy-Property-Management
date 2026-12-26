@@ -1270,6 +1270,8 @@ export function DepositFilters() {
   const [moreOpened, setMoreOpened] = useState(false);
   const propertyId = params.get("propertyId") ?? "";
   const leaseId = params.get("leaseId") ?? "";
+  const ownerId = params.get("ownerId") ?? "";
+  const propertyLocked = Boolean(leaseId || ownerId);
   function apply(next: URLSearchParams) {
     setParams(next, {
       replace: true,
@@ -1298,7 +1300,9 @@ export function DepositFilters() {
   }
   const clearFilters = () => {
     const next = new URLSearchParams({ tab: "deposits" });
-    for (const key of ["leaseId", "propertyId", "ownerId"]) {
+    for (const key of propertyLocked
+      ? ["leaseId", "propertyId", "ownerId"]
+      : ["leaseId", "ownerId"]) {
       const value = params.get(key);
       if (value) next.set(key, value);
     }
@@ -1314,7 +1318,7 @@ export function DepositFilters() {
     complete: "Completed",
   };
   const chips: { key: string; label: string }[] = [];
-  if (!leaseId && propertyId) chips.push({ key: "propertyId", label: "Property filter" });
+  if (!propertyLocked && propertyId) chips.push({ key: "propertyId", label: "Property" });
   if (deadlineChoice)
     chips.push({
       key: "deadlineState",
@@ -1329,14 +1333,15 @@ export function DepositFilters() {
       key: "unresolvedBalance",
       label: unresolvedBalance === "true" ? "Balance: Unresolved" : "Balance: Resolved",
     });
-  if (params.get("spaceId")) chips.push({ key: "spaceId", label: "Unit filter" });
+  if (params.get("spaceId")) chips.push({ key: "spaceId", label: "Unit" });
+  const hasClearableFilters = Boolean(params.get("queueStage") || chips.length > 0);
   return (
     <div className="money-directory-filters">
       <FilterBarSheet
         title="Deposit filters"
         activeCount={chips.length}
         onClear={clearFilters}
-        showClear
+        showClear={hasClearableFilters}
         primarySlot={
           <label>
             Next step
@@ -1421,9 +1426,11 @@ export function DepositFilters() {
           <MoneySpaceFilter enabled={moreOpened} onSelect={(id) => update("spaceId", id)} />
         </MoneyMoreFilters>
       </FilterBarSheet>
-      <button type="button" className="ui-filter-inline-clear" onClick={clearFilters}>
-        Clear filters
-      </button>
+      {hasClearableFilters && (
+        <button type="button" className="ui-filter-inline-clear" onClick={clearFilters}>
+          Clear filters
+        </button>
+      )}
     </div>
   );
 }

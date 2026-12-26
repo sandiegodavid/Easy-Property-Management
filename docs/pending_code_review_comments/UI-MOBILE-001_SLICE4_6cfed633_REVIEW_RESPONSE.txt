@@ -1,0 +1,51 @@
+Review Response — UI-MOBILE-001 Slice 4 (Commit 6cfed633)
+Date: 2026-12-26
+Responding to: docs/pending_code_review_comments/UI-MOBILE-001_SLICE4_6cfed633_REVIEW_COMMENTS.txt
+
+All 6 actionable findings (3 P1, 3 P2) have been addressed:
+
+1. [P1] Desktop & tablet layout regression on `.money-more-filters` and inline filter alerts
+   - File: `application/apps/web/src/style.css:2234-2240`
+   - Change: Extended the full-width `grid-column: 1 / -1` rule to match `.money-directory-filters .money-more-filters` and `.money-directory-filters :is(.ui-filter-sheet-inline-body, .ui-filter-reset-group) > p`, restoring full-row width for `More filters` disclosures and inline alert banners on desktop (`>= 1200px`) and tablet (`768px–1199px`).
+
+2. [P2] Coarse-pointer tablet touch target gap on `.money-subtabs a`
+   - File: `application/apps/web/src/style.css:5799-5809`
+   - Change: Added `.money-subtabs a` to the `@media (pointer: coarse)` `min-height: var(--tap-min)` rule so Money subtabs meet WCAG 2.2 SC 2.5.8 (`>= 44px`) on coarse-pointer tablets (`768×1024`) as well as mobile.
+
+3. [P1] Focus escape and unintended subtree remounting inside open mobile `<FilterBarSheet>` dialogs
+   - Files:
+     * `application/apps/web/src/workflows/money.tsx:644-646, 1015-1025, 1105-1155`
+     * `application/apps/web/src/workflows/expense-context.tsx:317, 398`
+     * `application/apps/web/src/workflows/owner-report-context.tsx:328-347`
+   - Change:
+     * Keyed `.ui-filter-reset-group` solely on explicit reset counters (`filterReset` / `resetCount`) instead of live filter values.
+     * In Rent filters (`money.tsx`), removed `propertyId` from the `primarySlot` key and `dueBand`/`propertyId` from the secondary group key; scoped dependent resets strictly to `<MoneySpaceFilter key={propertyId ?? "all"} />`, `<select key={statusReset} name="status" ...>` (incremented only when `dueBand` clears `"paid"`/`"voided"`), and `<select key={`${String(showingVoidedRent)}:${timelinessReset}`} name="timeliness" ...>` (incremented only when `dueBand` clears `timeliness`).
+     * In Expense filters (`expense-context.tsx`), removed `propertyId` from `.ui-filter-reset-group` and scoped `key={propertyId || "all"}` exclusively to `<MoneySpaceFilter>`, preserving focus on `Property` and keeping `<MoneyMoreFilters>` expanded.
+     * In Owner report filters (`owner-report-context.tsx`), removed `propertyId`/`selectedOwnerId` from `.ui-filter-reset-group` and converted the `Owner` `<select>` to a controlled input syncing directly to URL params without remounting on selection or async option load.
+
+4. [P1] `DepositFilters` `Clear filters` vs `Property` chip & `activeCount` contradiction
+   - File: `application/apps/web/src/workflows/deposit-context.tsx:1272-1350, 1425-1431`
+   - Change: Introduced `propertyLocked = Boolean(leaseId || ownerId)`. Workspace-level `/money?tab=deposits` now clears `propertyId` on `Clear filters` and counts/displays it as a removable chip; whole-property owner-scoped queues preserve `propertyId` on Clear (keeping `money.spec.ts:3755-3778` intact) without counting the locked scope as a clearable chip. Gated both mobile sheet `showClear` and the inline Clear button on `hasClearableFilters`.
+
+5. [P2] Redundant `"Remove ... filter filter"` accessible names + `ExpenseFilters` `paidByKind` chip removal side effect
+   - Files:
+     * `application/apps/web/src/workflows/money.tsx:1039`
+     * `application/apps/web/src/workflows/expense-context.tsx:222-255`
+     * `application/apps/web/src/workflows/check-context.tsx:666-675`
+     * `application/apps/web/src/workflows/deposit-context.tsx:1318, 1333`
+     * `application/apps/web/src/workflows/late-fees.tsx:3997`
+     * `application/apps/web/src/workflows/money-reporting.tsx:373`
+     * `application/apps/web/tests/money.spec.ts:947`
+   - Change: Removed the redundant `" filter"` suffix from `<FilterChip>` labels across all 6 Money views so screen readers announce `"Remove Property filter"`, `"Remove Unit filter"`, `"Remove Payer filter"`, `"Remove Rent period filter"`, and `"Remove Lease filter"`. Removed `if (key === "paidByKind") next.delete("paidByPartyId");` from `expense-context.tsx` so chip removal matches `onSubmit` when switching `Paid by` back to `Any`.
+
+6. [P2] Expanded Slice 4 Playwright coverage
+   - File: `application/apps/web/tests/money.spec.ts:6039-6255`
+   - Change: Added `await schedule(request, f)` for self-contained execution; added desktop `1440×900` full-width `.money-more-filters` bounding-box assertions; added mobile open-sheet focus retention (Rent `Due status`, Expenses `Property` + `<MoneyMoreFilters>` staying open), mobile `Clear filters` focus restoration to trigger (Rent & workspace-level Deposits clearing `Property` and resetting count to 0), `CombinedReceiptForm` `<StickyActionBar scope="page">` + short-viewport static degradation, and `CommandEditor` `409` conflict / `Current source review` bottom-bar restoration checks against `nav.mobile-bottom-bar`.
+
+Validation:
+- `npm run format:check`: PASSED
+- `npm run lint`: PASSED (0 errors, 0 warnings)
+- `npm run typecheck`: PASSED (289 source files)
+- `npm run package:web`: PASSED
+- `npx playwright test apps/web/tests/dynamic-filters.spec.ts apps/web/tests/late-fees.spec.ts`: 16 passed
+- `npx playwright test apps/web/tests/money.spec.ts -g "property-scoped Money shows|paid Expense creation selects Property|deposit queue identifies whole-property scope|Money queues, reports, tables, and full-page forms adapt cleanly"`: 4 passed

@@ -640,6 +640,8 @@ function MoneyDirectory({
   const { scope } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const [filterReset, setFilterReset] = useState(0);
+  const [statusReset, setStatusReset] = useState(0);
+  const [timelinessReset, setTimelinessReset] = useState(0);
   const [rentMoreFiltersOpen, setRentMoreFiltersOpen] = useState(() =>
     ["timeliness", "dueFrom", "dueTo"].some((key) => Boolean(params.get(key))),
   );
@@ -1013,8 +1015,14 @@ function MoneyDirectory({
                   const next = new URLSearchParams(params);
                   if (event.target.value) {
                     next.set("dueBand", event.target.value);
-                    next.delete("timeliness");
-                    if (rentPaymentStatus === "paid" || showingVoidedRent) next.delete("status");
+                    if (next.has("timeliness")) {
+                      next.delete("timeliness");
+                      setTimelinessReset((count) => count + 1);
+                    }
+                    if (rentPaymentStatus === "paid" || showingVoidedRent) {
+                      next.delete("status");
+                      setStatusReset((count) => count + 1);
+                    }
                   } else next.delete("dueBand");
                   next.delete("cursor");
                   next.delete("rentPage");
@@ -1028,7 +1036,7 @@ function MoneyDirectory({
             </label>
           );
           const rentChips: { key: string; label: string }[] = [];
-          if (!leaseId && rentSpaceId) rentChips.push({ key: "spaceId", label: "Unit filter" });
+          if (!leaseId && rentSpaceId) rentChips.push({ key: "spaceId", label: "Unit" });
           if (!leaseId && dueBand)
             rentChips.push({
               key: "dueBand",
@@ -1092,10 +1100,7 @@ function MoneyDirectory({
                 showClear={rentHasFilters}
                 primarySlot={
                   !leaseId ? (
-                    <div
-                      className="ui-filter-reset-group"
-                      key={`rent-prop:${propertyId ?? ""}:${filterReset}`}
-                    >
+                    <div className="ui-filter-reset-group" key={`rent-prop:${filterReset}`}>
                       <MoneyPropertySelect value={propertyId ?? ""} />
                     </div>
                   ) : (
@@ -1116,15 +1121,18 @@ function MoneyDirectory({
                   ) : undefined
                 }
               >
-                <div
-                  className="ui-filter-reset-group"
-                  key={`rent-filters:${propertyId ?? ""}:${dueBand ?? ""}:${filterReset}`}
-                >
-                  {!leaseId && <MoneySpaceFilter enabled={Boolean(propertyId)} />}
+                <div className="ui-filter-reset-group" key={`rent-filters:${filterReset}`}>
+                  {!leaseId && (
+                    <MoneySpaceFilter key={propertyId ?? "all"} enabled={Boolean(propertyId)} />
+                  )}
                   {!leaseId && dueStatusControl}
                   <label>
                     Payment status
-                    <select name="status" defaultValue={params.get("status") ?? ""}>
+                    <select
+                      key={statusReset}
+                      name="status"
+                      defaultValue={params.get("status") ?? ""}
+                    >
                       <option value="">Any</option>
                       {rentPaymentStatuses.map(({ value, label }) => (
                         <option key={value} value={value}>
@@ -1141,7 +1149,7 @@ function MoneyDirectory({
                     <label>
                       Payment timing
                       <select
-                        key={String(showingVoidedRent)}
+                        key={`${String(showingVoidedRent)}:${timelinessReset}`}
                         name="timeliness"
                         defaultValue={showingVoidedRent ? "" : (params.get("timeliness") ?? "")}
                         disabled={showingVoidedRent}

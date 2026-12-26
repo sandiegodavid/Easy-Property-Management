@@ -224,13 +224,12 @@ export function ExpenseFilters() {
       next.delete("spaceId");
       next.delete("leaseId");
     }
-    if (key === "paidByKind") next.delete("paidByPartyId");
     next.delete("cursor");
     setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
     setResetCount((count) => count + 1);
   };
   const chips: { key: string; label: string }[] = [];
-  if (propertyId) chips.push({ key: "propertyId", label: "Property filter" });
+  if (propertyId) chips.push({ key: "propertyId", label: "Property" });
   if (selectedCategory) {
     const matched = categoryOptions.find((c) => c.id === selectedCategory);
     chips.push({ key: "categoryId", label: `Category: ${matched?.name ?? "Selected"}` });
@@ -250,8 +249,8 @@ export function ExpenseFilters() {
     const matched = providerOptions.find((p) => p.id === selectedProvider);
     chips.push({ key: "providerPartyId", label: `Provider: ${matched?.name ?? "Selected"}` });
   }
-  if (params.get("spaceId")) chips.push({ key: "spaceId", label: "Unit filter" });
-  if (params.get("paidByPartyId")) chips.push({ key: "paidByPartyId", label: "Payer filter" });
+  if (params.get("spaceId")) chips.push({ key: "spaceId", label: "Unit" });
+  if (params.get("paidByPartyId")) chips.push({ key: "paidByPartyId", label: "Payer" });
   const hasEvidence = params.get("hasEvidence");
   if (hasEvidence)
     chips.push({
@@ -315,7 +314,7 @@ export function ExpenseFilters() {
           ) : undefined
         }
       >
-        <div className="ui-filter-reset-group" key={`expense-filters:${propertyId}:${resetCount}`}>
+        <div className="ui-filter-reset-group" key={`expense-filters:${resetCount}`}>
           <MoneyPropertySelect
             value={propertyId}
             loadAll
@@ -411,7 +410,7 @@ export function ExpenseFilters() {
                 </button>
               )}
             </div>
-            <MoneySpaceFilter enabled={moreOpened} includeSingle />
+            <MoneySpaceFilter key={propertyId || "all"} enabled={moreOpened} includeSingle />
             <MoneyPartyFilter
               name="paidByPartyId"
               enabled={moreOpened}

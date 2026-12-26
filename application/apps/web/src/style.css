@@ -2232,6 +2232,8 @@ summary {
   margin: 0;
 }
 .money-directory-filters > :is(details, p),
+.money-directory-filters .money-more-filters,
+.money-directory-filters :is(.ui-filter-sheet-inline-body, .ui-filter-reset-group) > p,
 .money-filter-actions {
   grid-column: 1 / -1;
 }
@@ -5801,7 +5803,8 @@ form[aria-label="Home filters"] select {
   summary,
   aside a,
   .page-tabs > :is(a, button),
-  .property-status-tabs > a {
+  .property-status-tabs > a,
+  .money-subtabs a {
     min-height: var(--tap-min);
   }
   label:has(> input[type="checkbox"]),

@@ -3996,7 +3996,7 @@ export function MoneyLateFeesQueue() {
           const matchedLease = leaseChoices.find((lease) => lease.id === leaseId);
           feeChips.push({
             key: "leaseId",
-            label: matchedLease?.rentalName ? `Lease: ${matchedLease.rentalName}` : "Lease filter",
+            label: matchedLease?.rentalName ? `Lease: ${matchedLease.rentalName}` : "Lease",
           });
         }
         if (settlementStatus)

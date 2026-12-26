@@ -663,17 +663,16 @@ export function CheckFilters() {
     not_applicable: "Not applicable",
   };
   const chips: { key: string; label: string }[] = [];
-  if (!leaseId && propertyId) chips.push({ key: "propertyId", label: "Property filter" });
+  if (!leaseId && propertyId) chips.push({ key: "propertyId", label: "Property" });
   const eligibilityParam = params.get("eligibility");
   if (eligibilityParam)
     chips.push({
       key: "eligibility",
       label: eligibilityLabels[eligibilityParam] ?? label(eligibilityParam),
     });
-  if (params.get("spaceId")) chips.push({ key: "spaceId", label: "Unit filter" });
-  if (params.get("payerPartyId")) chips.push({ key: "payerPartyId", label: "Payer filter" });
-  if (params.get("expectationId"))
-    chips.push({ key: "expectationId", label: "Rent period filter" });
+  if (params.get("spaceId")) chips.push({ key: "spaceId", label: "Unit" });
+  if (params.get("payerPartyId")) chips.push({ key: "payerPartyId", label: "Payer" });
+  if (params.get("expectationId")) chips.push({ key: "expectationId", label: "Rent period" });
 
   return (
     <div className="money-directory-filters" role="group" aria-label="Prepaid check filters">

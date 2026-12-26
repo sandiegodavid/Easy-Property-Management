@@ -371,7 +371,7 @@ export function MoneyReporting() {
         if (!currentOnly && period !== "month")
           reportChips.push({ key: "period", label: `Period: ${periodLabels[period] ?? period}` });
         if (!ownerId && !leaseId && propertyId)
-          reportChips.push({ key: "propertyId", label: "Property filter" });
+          reportChips.push({ key: "propertyId", label: "Property" });
         if (!outstanding && propertyState !== "all")
           reportChips.push({
             key: "propertyState",

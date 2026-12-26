@@ -324,19 +324,23 @@ export function OwnerReportFilters() {
           ) : undefined
         }
       >
-        <div
-          className="ui-filter-reset-group"
-          key={`owner-report-filters:${propertyId}:${selectedOwnerId}:${resetCount}`}
-        >
+        <div className="ui-filter-reset-group" key={`owner-report-filters:${resetCount}`}>
           <div>
             <label htmlFor={ownerFieldId}>
               Owner
               <select
                 id={ownerFieldId}
-                key={`${selectedOwnerId}:${ownerOptions.length}`}
                 name="ownerId"
                 aria-busy={owners.isFetching}
-                defaultValue={selectedOwnerId}
+                value={selectedOwnerId}
+                onChange={(event) => {
+                  event.stopPropagation();
+                  const next = new URLSearchParams(params);
+                  next.delete("cursor");
+                  if (event.target.value) next.set("ownerId", event.target.value);
+                  else next.delete("ownerId");
+                  setParams(next, { replace: true, preventScrollReset: true });
+                }}
               >
                 <option value="">All owners</option>
                 {selectedOwnerId &&
