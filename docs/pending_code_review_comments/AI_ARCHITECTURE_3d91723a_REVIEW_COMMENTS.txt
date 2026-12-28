@@ -1,229 +1,118 @@
-Consolidated AI architecture | 3d91723a | 2026-12-22
-Reviewed all 15 files against the implementation and backlog at the same commit.
-AI paths start at docs/active/ai/. Server paths start at application/apps/server/app/.
-P1 means resolve before the affected capability is enabled. P2 means settle in
-the owning design before implementing that slice. The synthetic A0 experiment
-can proceed independently of the hosted decisions.
+Consolidated AI architecture | Re-review 2026-12-27
+Original 3d91723a | Revised 51747268 | Findings 01–18 only
+All 18 resolved in design. None still open or regressed.
+AI paths below are relative to docs/active/ai/. Backlog refers to docs/FEATURE_BACKLOG.md.
+Original findings and implementation references remain in commit 5e9fe8a6.
 
 STANDARDS AND IMPLEMENTATION BOUNDARIES
+Resolved 2026-12-27
 
 Hosted access and authority
 
-01  P1  Define the managed Operator routes before A1
-architecture.md:44-48,69-71 | model-gateway.md:5,31
-docs/FEATURE_BACKLOG.md:165-168 | docs/active/AI-DRAFT-001_DESIGN.md:89-92,110
-modules/hosted_access/api/middleware.py:84-91
-modules/hosted_access/api/managed_business.py:132-141
-application/apps/web/src/app/shell.tsx:810-820,890-898
-bootstrap/api.py:285-299 | modules/ai_governance/application/service.py:851-908
-The first pilot needs Settings and saved draft review. Both hosted routes
-currently show an unavailable state and hosted admission rejects /api/ai.
-The existing configuration path expects an enabled connection and can consult
-a local keyring. Registering a model alone leaves the workflow unreachable.
-Assign A1a/b explicit hosted capabilities, managed connection ownership and
-allowed API methods. Keep customer key, endpoint, model-selection and probe
-operations inaccessible. Test enrolled and unenrolled Settings, deep links,
-revocation and original-result lookup under both hosted admission paths.
+01  P1  resolved  Managed Operator routes
+architecture.md:54-67 | Backlog:165-168
+Both admission paths use an explicit method policy. Managed Settings and
+history are separated from credentials, probes and local configuration.
 
-02  P1  Give unattended jobs a commit guard independent of a browser session
-runtime-and-execution.md:5,42-46,69 | docs/FEATURE_BACKLOG.md:169,174
-modules/hosted_access/api/managed_business.py:195-206,226-252,286-317
-platform/sqlite_engine.py:120-148
-Current actor, reservation and commit checks are installed by an HTTP request.
-Without its context, immediate_transaction uses a null guard. A writer lock
-alone cannot enforce a grant change while a background result is being saved.
-Define a scoped service actor, capability-specific writes, resource accounting
-and an authoritative commit check for the current assignment, restore, grant
-and claim. Test logout with valid monitoring, revoke during work and a fenced
-worker completing after replacement. No job may acquire approval authority.
+02  P1  resolved  Unattended job commits
+runtime-and-execution.md:41-47 | Backlog:166,169
+A service actor, bounded reservations and commit-time authority checks
+replace dependence on a browser session. Jobs cannot approve proposals.
 
-03  P1  Fence the actual outbound request across restore and cancellation
-runtime-and-execution.md:31-33,44-45,67 | model-gateway.md:27-31
-modules/workspace/infrastructure/hosted_recovery.py:2982-2999
-docs/hosting/design/mvp/recovery.md:134-146
-The gateway contract carries authorization revision but omits the independent
-restore and claim generations. A request can wait at the host while the
-workspace switches generations. Rejecting its result cannot undo disclosure
-or spending. Bind the attempt to the current incarnation, restore and claim,
-specify the host authority for checking them at send time and include queued
-host work in restore draining. Test an unchanged grant across restore and
-cancellation between host acceptance and transport. Settle already-sent work.
+03  P1  resolved  Dispatch during restore or cancellation
+model-gateway.md:29-41 | runtime-and-execution.md:88
+The host checks the claim and restore generations at send initiation.
+Restore requires proof that old attempts can no longer start sending.
 
 Governance, persistence and release
 
-04  P1  Separate temporary results from retained runs and item drafts
-runtime-and-execution.md:33-35,45,54,65 | security-and-privacy.md:41,47-49
-maintenance-intake.md:52-58,64 | docs/active/INGEST-002_DESIGN.md:183
-modules/ai_governance/infrastructure/sqlalchemy_models.py:181-182,207-213
-modules/ai_governance/infrastructure/schema_validation.py:199-206,252-259
-modules/ai_governance/application/service.py:511-525,709-740
-Success currently requires a draft, run_id is unique on drafts and replay
-returns one draft. A result awaiting validation, a private answer with a
-30-day lifetime and one extraction yielding two decisions cannot all use
-that contract. Putting preliminary mail in governed_input_json also persists
-it in snapshots. Define result states, temporary payload ownership, durable
-metadata after purge, promotion of one run to zero or many item drafts and
-replay of the full set. Validate crash before admission, sibling decisions,
-expiry and backup/export without temporary text or duplicate charges.
+04  P1  resolved  Temporary results and multiple item drafts
+runtime-and-execution.md:57-63 | docs/active/INGEST-002_DESIGN.md:183-188
+Staging is outside durable snapshots. The original result manifest supports
+zero or many drafts, independent decisions and replay after purge.
 
-05  P1  Preserve historical validation when prompts or models change
-model-gateway.md:23,45,51 | evaluation-and-release.md:55-58
-modules/ai_governance/domain/models.py:251-266
-modules/ai_governance/infrastructure/schema_validation.py:199-226,403-426
-platform/product_migrations.py:351-361
-The registry permits one definition per action type. Retained validation
-compares every old run to that definition's current prompt, redaction and
-schema versions and requires its adapter. Replacing a qualified prompt under
-the same action can invalidate a workspace containing perfectly valid history.
-Separate active dispatch authority from immutable historical validators.
-Specify retirement and rollback behavior for records written by a newer
-release. Test opening, auditing and restoring mixed-version history with
-the old model disabled and no authority to dispatch it.
+05  P1  resolved  Validation of historical definitions
+model-gateway.md:23-25 | evaluation-and-release.md:60
+Retained definitions have read-only validators. Release, rollback and
+restore must prove compatibility without reauthorizing retired models.
 
-06  P1  Decide which receipt authorizes a retry after interruption
-runtime-and-execution.md:38,52-57 | model-gateway.md:31,45,49
-observability-and-economics.md:20-22 | docs/active/AI-DRAFT-001_DESIGN.md:66-68
-bootstrap/api.py:570-574 | modules/ai_governance/application/service.py:473-525
-Existing recovery fails both reserved and running runs. Reusing the key
-returns that terminal result. The runtime permits reclaim, whereas interactive
-drafts require a deliberate new request after interruption. Name the durable
-host attempt ledger and lookup protocol, distinguish never sent from unknown,
-and map interactive versus background retry to operation, run and attempt IDs.
-Define which layer reserves and settles each charge across restarts and
-restore. Test a crash before send, lost host receipt and retained result
-before validation. A missing local receipt alone cannot prove no spend.
+06  P1  resolved  Retry and charge authority
+model-gateway.md:35-41 | runtime-and-execution.md:67-82
+observability-and-economics.md:20-24 | docs/active/AI-DRAFT-001_DESIGN.md:68
+The host ledger distinguishes sealed unsent attempts from uncertain sends.
+Interactive restart, job reclaim and validation-only recovery are distinct.
 
-07  P2  Select a registrable identifier for the first qualification
-model-gateway.md:23 | docs/active/AI-DRAFT-001_DESIGN.md:15,110
-modules/ai_governance/domain/models.py:196-198
-The specified maintenance.follow_up_draft fails the action type pattern
-[a-z][a-z0-9_]{0,63}. Choose a compatible canonical ID such as
-maintenance_follow_up_draft or explicitly revise the shared grammar. Use
-the same identity for the registry, qualification, renderer and receipts.
+07  P2  resolved  First action identifier
+model-gateway.md:25 | docs/active/AI-DRAFT-001_DESIGN.md:15,110 | Backlog:168
+maintenance_follow_up_draft matches the existing action registry grammar.
 
 SPEC AND BACKLOG
+Resolved 2026-12-27
 
 Intake, consent and review
 
-08  P1  Identify the grant for manual triage without a mailbox
-security-and-privacy.md:7,27-33 | maintenance-intake.md:5,25,52
-maintenance-lifecycle.md:5,42,65 | docs/FEATURE_BACKLOG.md:171,187,190
-The enumerated grants cover drafting and mailbox inference but omit inference
-on manually retained sources, independent issue assessment and selected photos.
-A phase 2 operator may never grant mailbox access. Define the capability and
-source scope for each, whether existing records may be processed in bulk,
-and which work pauses on revocation. Test manual triage with no mailbox,
-capture-only consent, text-only assessment and denied image release.
+08  P1  resolved  Manual triage and assessment grants
+security-and-privacy.md:7-17 | Backlog:171,174,187,190
+Manual triage needs no mailbox grant. Capture, inference, assessment and
+photo release have separate scopes and withdrawal behavior.
 
-09  P1  Prevent source-level commands from closing undecided problems
-maintenance-intake.md:58-64 | docs/active/INGEST-002_DESIGN.md:185-206,233
-modules/intake/api/router.py:368-423 | modules/intake/domain/models.py:30-39
-modules/intake/infrastructure/attention_operations.py:64-92
-Generic Intake resolve/dismiss can close an in-review source independently
-of its siblings. Resolved has no outgoing transition. Even beginning review
-increments source_revision while the evidence revision stays unchanged.
-Specify which commands own attention once an item set exists, how to handle
-unchanged aggregate state and which revision invalidates evidence. Protect
-manual source-only workflows. Test a second tab resolving a two-item source,
-then approving one item and recovering the original receipt for the other.
+09  P1  resolved  Source-level commands and sibling attention
+docs/active/INGEST-002_DESIGN.md:190-212,239-247 | Backlog:170
+The coordinator owns aggregate attention after set creation. Generic
+bypasses are rejected and attention changes preserve evidence identity.
 
-10  P1  Give emergency warnings precedence over bulk disposal
-maintenance-intake.md:12-16,62-70 | security-and-privacy.md:47,54
-docs/FEATURE_BACKLOG.md:171-174,177
-A deterministic warning and a likely-unrelated classification can coexist.
-Bulk confirmation can then expire the only staged evidence. Exclude any
-message with an unresolved warning from bulk disposal. Require individual
-review and distinguish acknowledgement from disposition. Keep a sanitized
-outstanding exception when mandatory deletion removes evidence. Test a
-mixed message, model disagreement, an offline operator and forced expiry.
+10  P1  resolved  Warnings and bulk disposal
+maintenance-intake.md:75,90-92 | Backlog:173
+Warnings exclude the whole message from bulk disposal. Acknowledgement
+only stops repeats. A sanitized unresolved warning survives forced purge.
 
-11  P2  Replace obsolete intake prerequisites with a verifiable readiness list
-README.md:25 | docs/FEATURE_BACKLOG.md:48,128-129,170
-docs/active/INGEST-002_DESIGN.md:325-342,409-419
-modules/ai_governance/api/router.py:483-505
-modules/intake/infrastructure/source_reader.py:51-110
-modules/intake/infrastructure/attention_operations.py:97-129
-bootstrap/api.py:365-378 | modules/maintenance/application/service.py:140-147,229-237
-The linked plan still gates work on missing readers, attention operation and
-audit writes, integrity wiring, generic AI decision keys and Maintenance
-transaction/revision support. These interfaces already exist. Mark verified
-prerequisites individually and name remaining integration tests. Keep new
-multi-effect approval, domain dismissal, outcome receipts and the composed
-transaction as real INGEST-002 work. Remove the circular instruction to
-complete the same adapters both before and during implementation.
+11  P2  resolved  Intake prerequisites
+docs/active/INGEST-002_DESIGN.md:326-349 | Backlog:48,170
+The readiness list distinguishes existing interfaces from composition
+tests, decision handlers and new receipts still owned by INGEST-002.
 
-12  P2  Publish effective attachment limits for each intake channel
-maintenance-intake.md:25,48 | docs/FEATURE_BACKLOG.md:170-174
-modules/intake/api/router.py:203-224 | modules/hosted_access/api/managed_business.py:164-176
-modules/hosted_access/api/request_body.py:12-16
-The 100 MiB aggregate is an Intake bound. Hosted multipart import uses
-50 MiB + 64 KiB for the entire request. Two valid 30 MiB PDFs exceed that
-ceiling before Intake can create a visible exception. Decide whether to
-publish a lower manual limit or stage uploads individually. Define how
-metadata overhead, oversized mail and manual recovery preserve the manifest
-and show unexamined items. Exercise both paths at the actual transport limit.
+12  P2  resolved  Channel-specific limits
+maintenance-intake.md:47-57 | Backlog:171,174
+Hosted manual import accounts for the complete multipart body. Recovery
+preserves the manifest. Gmail and forwarding have distinct limits.
 
-13  P2  Define recovery for missed mail after temporary content is gone
-maintenance-intake.md:27,38-44,62-64 | security-and-privacy.md:47,54
-runtime-and-execution.md:65-67 | docs/FEATURE_BACKLOG.md:174-176
-Confirming unrelated mail expires its payload, while exact replay returns
-the old disposition. Forwarding has no mailbox to fetch again. Define how
-Missed maintenance request reopens a disposition using authorized refetch
-or operator resubmission, links the correction to its original receipt and
-avoids repeating an approved sibling. Preserve an unrecoverable exception
-if the source is gone. Test both channels after purge and restore.
+13  P2  resolved  Missed requests after purge
+maintenance-intake.md:79-86 | Backlog:173-176
+Corrections link the original disposition to authorized refetch or manual
+resubmission and protect approved siblings when evidence is recovered.
 
-Lifecycle and document workflows
+Lifecycle and documents
 
-14  P1  Define remaining liability across direct and replacement assignments
-maintenance-lifecycle.md:50-54,60-61 | docs/FEATURE_BACKLOG.md:186-189
-modules/maintenance/domain/models.py:379-412
-modules/maintenance/application/service.py:1166-1193
-A direct assignment has no required commitment amount. Replacing a provider
-ends the assignment without establishing whether the earlier liability was
-released. Define repair grouping, committed ceiling, changes, cancellation
-evidence and partial release. Under a $500 limit, test a $400 assignment
-replaced by $250 with and without documented release. Require approval when
-the remaining exposure is unknown. Preserve truthful historical recording.
+14  P1  resolved  Liability across replacement assignments
+maintenance-lifecycle.md:66-76 | Backlog:186
+Direct and quoted commitments share a repair ceiling. Replacement alone
+releases no liability. Documented reductions preserve incurred costs.
 
-15  P1  Define the commit boundary for Lease creation and evidence links
-document-intelligence.md:26,36-46 | delivery-plan.md:54
-docs/FEATURE_BACKLOG.md:180 | modules/leases/application/file_links.py:10-16,42-47
-modules/leases/application/service.py:385-447,3064-3071,3184-3188
-The normal Lease receipt can replay a created draft independently of the
-reviewed file set. A failed second link can leave an apparently complete
-draft with incomplete provenance. Use a shared transaction for lease, approved
-facts, exact link set and receipt, or define an incomplete state that blocks
-execution until the same operation finishes. Test second-link failure,
-changed document membership and lost response without a second draft.
+15  P1  resolved  Lease creation and evidence links
+document-intelligence.md:48-54 | Backlog:180
+One Lease transaction covers the draft, reviewed links, fact decisions,
+audit and receipt. The second-link failure must roll back every effect.
 
-16  P2  Complete the schedule for all valid issue priorities
-maintenance-lifecycle.md:26-38 | docs/FEATURE_BACKLOG.md:178-179
-modules/maintenance/domain/models.py:28,329-338,357-365
-High and low have no acknowledgement target. A quoted finish is a date while
-the scheduler expects an instant. Define targets or explicit exemptions,
-the property-local cutoff, missing finish behavior and whether priority
-changes reset the clock. Test a priority change after the original target
-and a holiday spanning a daylight-saving change.
+16  P2  resolved  Priority and finish targets
+maintenance-lifecycle.md:28-43 | Backlog:178
+All four priorities, local cutoffs, missing dates, calendar transitions
+and recalculation after priority changes have explicit rules.
 
-17  P2  Qualify follow-up recipients beyond the initial draft action
-maintenance-lifecycle.md:24,42-45 | docs/FEATURE_BACKLOG.md:178,188
-docs/active/AI-DRAFT-001_DESIGN.md:52,143 | evaluation-and-release.md:55-57
-MAINT-005 offers an HOA chase and ISSUE-AI-004 prepares inquiries before
-assignment. The first action permits tenants, owners and assigned providers.
-Give the later slices explicit recipient validation, separate context and
-qualification for HOA and prospective providers. Keep these manual until
-qualified. Verify one provider's quote never appears in a competing inquiry.
+17  P2  resolved  Additional draft recipients
+maintenance-lifecycle.md:53-62 | Backlog:178,188
+HOA and prospective-provider drafts require separate qualification and
+recipient-specific projections. Manual composition remains available.
 
 Conditional external access
 
-18  P2  Make propose-only grants usable without granting implicit reads
-external-agents.md:19-31 | security-and-privacy.md:33
-docs/FEATURE_BACKLOG.md:192-194 | docs/active/INGEST-002_DESIGN.md:62,183
-Every initial proposal targets existing context and must bind evidence and
-revisions. A propose-only client cannot read the target or obtain a fresh
-request-scoped reference. Define an operator-issued, expiring target handle
-bound to grant, effect and revision, or require a read grant for those tools.
-Specify how stale handles fail without disclosing records and how the
-submitting grant can recover its own receipt after the handle expires.
-Test with source discovery disabled, since ASST-INTAKE-001 is deferred.
+18  P2  resolved  Propose-only grants
+external-agents.md:29-39 | Backlog:192
+Operator-issued handles bind one effect and target without read access.
+Authenticated receipt recovery precedes handle freshness checks.
+
+Validation on 2026-12-27
+Compared revised contracts and backlog with the existing implementation.
+git diff --check passed for 3d91723a...51747268. Verified all 42 response
+reference ranges and the three action identifiers against the registry grammar.
+Only documentation changed. No runtime or browser tests were run. The failure
+exercises in delivery-plan.md:60-70 remain implementation acceptance criteria.
