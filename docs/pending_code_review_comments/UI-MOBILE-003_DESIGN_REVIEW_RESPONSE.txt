@@ -1,0 +1,88 @@
+UI-MOBILE-003 Design Review Response — Round 1 (2026-12-28)
+Original review: docs/pending_code_review_comments/UI-MOBILE-003_DESIGN_REVIEW_COMMENTS.txt
+Updated design: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md
+Updated index: docs/active/README.md
+
+All 12 findings (1 P0, 6 P1, 5 P2) have been addressed in the design document:
+
+1. [P0] Preserved ARIA table semantics on stacked <ResponsiveTable> surfaces
+   - Updated Section 1 (Finding 6), Section 2 (Invariants), Slice 2 Deliverable 1 & 2, and Section 4.
+   - Specified an explicit `STACKED_TABLE_ROLES` helper in `@epm/ui` (`role="table"`, `role="rowgroup"`,
+     `role="row"`, `role="columnheader"`, `role="rowheader"`, `role="cell"`) applied to all 9
+     `stackOnMobile` tables (the 3 existing ones + 6 newly stacked tables) while retaining `<caption>`
+     so `getByRole("table", { name })` / `row` / `cell` remain intact at 390px (preserving
+     `money.spec.ts:489` and screen-reader table navigation).
+
+2. [P1] Reset `min-width: 30rem` & `white-space: nowrap`, guard `@media print`, reconcile 11-table inventory & all-`<td>` inspection rows
+   - Scoped `[data-stack-mobile="true"]` CSS in `components.css` to `@media screen and (max-width: 767px)`
+     and added explicit `@media print` reset in `style.css`.
+   - Specified explicit resets `table { min-width: 0 }` and `:is(th, td) { white-space: normal; overflow-wrap: anywhere }`
+     inside stacked tables.
+   - Reconciled all 11 `<ResponsiveTable>` instances: 3 existing `stackOnMobile`, 6 newly converted
+     across 5 files (`money-outstanding-balances.tsx:194`, `rent-receipt-detail.tsx:266`,
+     `expense-detail.tsx:156`, `expense-detail.tsx:253`, `rent-context.tsx:114`,
+     `inspection-summary.tsx:280`), and 2 retained as capped horizontal-scroll matrices
+     (`money-reporting.tsx:719`, `rent-print.tsx:100`).
+   - Added `data-label="Move-in observation"` / `"Move-out observation"` / `"Result"` / `"Follow-up"`
+     for all-`<td>` rows in `inspection-summary.tsx:250-286`.
+
+3. [P1] Direct-element `ScrollStrip` DOM contract & full tab-bar coverage
+   - Specified `ScrollStrip` renders `<nav>` or `<div>` directly as the single scroll container
+     (no wrapper, no nested scroller) using `box-shadow: inset ...` edge cues (preserving
+     `page-tabs.spec.ts:89-111`).
+   - Wired `ScrollStrip` onto `money.tsx:178` (`Money views` `.page-tabs` where `Reports` lives),
+     `work.tsx:153,162`, and `intake.tsx:66` in addition to `shell.tsx:462`, `money.tsx:190,203`,
+     and `home.tsx:200`.
+
+4. [P1] Shared `useSheetDragDismiss` hook with gesture safety guards
+   - Specified a shared `useSheetDragDismiss` hook in `packages/ui/src/bottom-sheet.tsx` consumed by
+     both `BottomSheet` and `FilterBarSheet`, enforcing interactive-descendant exclusion, primary-pointer
+     check, `pointercancel` snap-back, `open`/form-factor inline `transform` reset, and dismissal
+     routing through `handleClose`.
+
+5. [P2] Disambiguated `NewTenantDialog` header close button accessible name
+   - Specified `aria-label="Close new tenant dialog"` on the header close button so it never collides
+     with the footer `"Close"` button in `unknown`/`committed` states.
+
+6. [P2] Corrected Central Sign-In file paths, line references, and CSS baseline notes
+   - Fixed `application/apps/web/src/central/style.css` path, `central/index.html:5` reference,
+     acknowledged `src/admin/style.css:118-127` control sizing and `style.css:1775` `100dvh` on
+     `.tablet-rail`.
+
+7. [P1] Combined top-chrome SC 2.4.11 height budget, `room` URL param, and `--scroll-pad-top` cleanup
+   - Bound room jump pills to the existing `room` URL parameter via `navigateRoom` (`inspections.tsx:460,491`).
+   - Enforced combined top sticky height budget (`mobileTopBarHeight + walkthroughBarHeight <= 25%`
+     of `visualViewport?.height ?? window.innerHeight`) plus automatic static degradation on
+     `@media (max-height: 520px)`, virtual-keyboard shrink, or active inline observation editing.
+   - Specified invariant sticky/static padding/border geometry and explicit cleanup of
+     `--inspection-walkthrough-bar-height` on unmount, static fallback, non-draft status, or resize `>= 768px`.
+
+8. [P1] ZIP+4 / third-party `autoComplete` / `MetadataSearch` Enter flush
+   - Removed `inputMode="numeric"` from `postalCode` (`property-edit-fields.tsx:151`) to preserve
+     US ZIP+4 hyphens and alphanumeric international postal codes.
+   - Removed personal `autoComplete` tokens from third-party Tenant/Owner/Property forms per WCAG SC 1.3.5,
+     retaining `type="tel"`/`type="email"` and `inputMode="decimal"`/`"numeric"` for virtual keyboards.
+   - Added `<search aria-label="Search workspace records"><form onSubmit={flushSearch}>` in `search.tsx`
+     so tapping the mobile keyboard's Search button flushes immediately without waiting 250ms.
+
+9. [P1] Home Collection `<FilterBarSheet>` UUID-safe chip, synced controls, `fromOn`/`throughOn` preservation, & inline CSS
+   - Specified exporting and reusing `useSelectedProperty` (`home-property-filter.tsx`, same query key,
+     fallback `"Property filter"`, zero raw UUID leakage for `home-collections.spec.ts:272`).
+   - Synchronized `horizonDays` and `limit` controls via value-based `key` (or controlled values).
+   - Preserved Home round-trip `fromOn`/`throughOn` parameters in `onClear` (`home-collections.spec.ts:192-194`).
+   - Added `.home-collection-filters` to the inline filter-bar CSS selector (`style.css:2188-2208`).
+
+10. [P2] Global Search compact empty groups preserve `<h3>` and gate on `matchingTotal === 0 && !cursor`
+    - Implemented mobile compaction purely via CSS on `.search-group--empty` keeping `<h3>` visible
+      (`search-coverage.spec.ts:78-80`), gated strictly on `group.matchingTotal === 0 && !group.items?.length && !cursor`.
+
+11. [P2] DRY capability-filtered Settings preview + universal `ContactList` Tap-to-Call
+    - Extracted shared `orderedNavigationDestinations(order, capabilities)` in `destinations.ts` for
+      both `shell.tsx` and `preferences.tsx`.
+    - Fixed `identity-detail.tsx:296` line citation and defaulted `linkContacts = true` on `ContactList`
+      (covering `identity-detail.tsx:296` and `identity.tsx:532`).
+
+12. [P2] Fixed validation test suite references in Section 3 & Section 4
+    - Replaced nonexistent `inspections.spec.ts` with `leasing-inspections.spec.ts` and added
+      `page-tabs.spec.ts`, `home-collections.spec.ts`, `context-reads.spec.ts`, and
+      `unfinished-forms.spec.ts`.
