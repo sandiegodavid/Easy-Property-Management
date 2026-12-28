@@ -69,7 +69,7 @@ export function ScrollStrip(props: ScrollStripProps) {
     const element: HTMLElement | null = isDiv ? divRef.current : navRef.current;
     if (!element || element.scrollWidth <= element.clientWidth + 1) return;
     const active = element.querySelector<HTMLElement>(
-      '[aria-current="page"], [aria-selected="true"]',
+      '[aria-current="page"], [aria-selected="true"], [aria-pressed="true"]',
     );
     if (!active) return;
     const containerRect = element.getBoundingClientRect();

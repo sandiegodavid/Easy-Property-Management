@@ -100,6 +100,7 @@ export function TenantDirectory() {
               <input
                 id="tenant-search"
                 type="search"
+                enterKeyHint="search"
                 name="q"
                 value={input}
                 onChange={(event) => setEntry({ key: filterKey, value: event.target.value })}

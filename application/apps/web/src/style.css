@@ -1949,7 +1949,10 @@ li {
 @media (max-width: 767px) {
   :root {
     --workspace-header-height: calc(var(--mobile-topbar-height) + var(--safe-top));
-    --scroll-pad-top: calc(var(--mobile-topbar-height) + var(--safe-top) + 0.75rem);
+    --scroll-pad-top: calc(
+      var(--mobile-topbar-height) + var(--safe-top) +
+        var(--inspection-walkthrough-bar-height, 0px) + 0.75rem
+    );
     --scroll-pad-bottom: max(
       calc(var(--mobile-tabbar-height) + var(--safe-bottom) + 0.75rem),
       calc(var(--active-sticky-bar-height, 0px) + 0.75rem)
@@ -3705,6 +3708,146 @@ a.directory-coverage-card:focus-visible {
 }
 .inspection-observation-grid > .child-record-card {
   margin: 0;
+  scroll-margin-top: var(--scroll-pad-top);
+}
+.record-detail-panel.inspection-walkthrough-bar {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.6rem 0.75rem;
+}
+.inspection-walkthrough-progress {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+.inspection-walkthrough-progress-label {
+  font-size: var(--type-small);
+  font-weight: 600;
+  color: var(--text);
+}
+.inspection-walkthrough-progress progress {
+  flex: 1 1 8rem;
+  min-width: 5rem;
+  height: 0.5rem;
+  accent-color: var(--accent);
+}
+.inspection-room-pills {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 0.4rem;
+  padding-block: 0.1rem;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.inspection-room-pills::-webkit-scrollbar {
+  display: none;
+}
+.inspection-room-pill {
+  flex: 0 0 auto;
+  min-height: var(--tap-min);
+  margin: 0;
+  padding: 0.35rem 0.75rem;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-size: var(--type-small);
+  font-weight: 500;
+  touch-action: manipulation;
+}
+button.inspection-room-pill[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--canvas);
+  font-weight: 600;
+}
+button.inspection-room-pill[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--canvas);
+}
+.form-actions.inspection-walkthrough-filters {
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+.form-actions > label.inspection-walkthrough-room-select {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  margin: 0;
+}
+.form-actions > label.inspection-walkthrough-room-select select {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+.form-actions > label.inspection-walkthrough-unfinished {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  min-height: var(--tap-min);
+}
+@media (max-width: 767px) {
+  .record-detail-panel.inspection-walkthrough-bar {
+    gap: 0.35rem;
+    padding: 0.5rem 0.65rem;
+    background: var(--surface);
+  }
+  .record-detail-panel.inspection-walkthrough-bar:not([data-sticky-static="true"]) {
+    position: sticky;
+    top: calc(var(--mobile-topbar-height) + var(--safe-top));
+    z-index: var(--z-sticky);
+    box-shadow: var(--shadow);
+  }
+  .record-detail-panel.inspection-walkthrough-bar[data-sticky-static="true"] {
+    position: static;
+  }
+  .form-actions.inspection-walkthrough-filters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .form-actions > label.inspection-walkthrough-room-select {
+    font-size: var(--type-small);
+  }
+  .form-actions > label.inspection-walkthrough-room-select select {
+    flex: 1 1 0;
+    width: 100%;
+  }
+  .form-actions > label.inspection-walkthrough-unfinished {
+    font-size: var(--type-small);
+    line-height: 1.2;
+    max-width: 9.5rem;
+  }
+}
+@media (max-height: 520px) {
+  .record-detail-panel.inspection-walkthrough-bar {
+    position: static !important;
+    box-shadow: none;
+  }
+}
+.observation-condition-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+.observation-condition-chip {
+  margin: 0;
+  padding: 0.35rem 0.65rem;
+  border-radius: 999px;
+  font-size: var(--type-small);
+  touch-action: manipulation;
+}
+button.observation-condition-chip[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
 }
 .observation-card-actions {
   display: flex;
@@ -3712,6 +3855,22 @@ a.directory-coverage-card:focus-visible {
   gap: 0.5rem;
   align-items: center;
   margin-block-start: 0.75rem;
+}
+@media (max-width: 767px) {
+  .observation-card-actions > :is(button, a.button-link) {
+    min-height: var(--tap-min);
+    margin: 0;
+  }
+  .inspection-checklist-actions {
+    gap: 0.5rem;
+  }
+  .inspection-checklist-actions > :is(button, a) {
+    min-height: var(--tap-min);
+    margin: 0;
+  }
+  .observation-edit-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+  }
 }
 .observation-edit-form {
   display: grid;
@@ -4630,6 +4789,29 @@ a.directory-coverage-card:focus-visible {
 .lease-detail-actions .workflow-actions-inline > a:hover,
 .lease-participants .workflow-actions-inline > a:hover {
   background: var(--accent-soft);
+}
+button.button-primary,
+a.button-link.button-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--canvas);
+  font-weight: 600;
+}
+button.button-primary:hover:not(:disabled),
+a.button-link.button-primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--canvas);
+}
+button.button-danger {
+  background: var(--surface);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+button.button-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
 }
 .lease-detail-grid {
   display: grid;

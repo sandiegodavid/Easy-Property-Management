@@ -565,6 +565,7 @@ function PropertyDirectoryFilter({
       <input
         id={`${id}-search`}
         type="search"
+        enterKeyHint="search"
         value={search}
         maxLength={240}
         onChange={(event) => {
@@ -879,6 +880,7 @@ export function Directory({
                 Search owners
                 <input
                   type="search"
+                  enterKeyHint="search"
                   name="q"
                   value={search}
                   placeholder="Search by name"

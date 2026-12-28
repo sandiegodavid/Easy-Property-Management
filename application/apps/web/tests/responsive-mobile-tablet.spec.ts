@@ -1139,3 +1139,182 @@ test("UI-MOBILE-003 Slice 2: stacked mobile tables preserve ARIA roles, cap matr
   expect(suiteFactsCols320).toBe(1);
   await assertNoHorizontalOverflow(page, "Multi-unit suite status @ 320x568");
 });
+
+test("UI-MOBILE-003 Slice 3: field inspection walkthrough bar enforces SC 2.4.11 budget, room pills, condition chips, and mobile keyboard precision", async ({
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "slice3-walkthrough");
+  const draft = await post<Schemas["ReportCommandResponse"]>(
+    request,
+    `/api/leases/${f.lease.id}/condition-reports`,
+    {
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+      reportKind: "pre_move_in",
+      walkthroughOn: f.today,
+      conductedBy: "Operator",
+      areas: [
+        {
+          displayName: "Kitchen",
+          observations: [
+            { itemName: "Sink faucet", conditionState: "not_tested", isCompleted: false },
+          ],
+        },
+        {
+          displayName: "Living Room",
+          observations: [
+            { itemName: "Window blinds", conditionState: "not_tested", isCompleted: false },
+          ],
+        },
+        {
+          displayName: "Bathroom",
+          observations: [
+            { itemName: "Exhaust fan", conditionState: "not_tested", isCompleted: false },
+          ],
+        },
+      ],
+    },
+  );
+
+  // 1. Mobile 390x844 walkthrough bar: live progress, sticky within 25% combined budget, room pills bound to `room` param.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/inspections/${draft.id}`, { waitUntil: "networkidle" });
+  const walkthrough = page.getByRole("region", { name: "Walkthrough controls", exact: true });
+  await expect(walkthrough).toBeVisible();
+  await expect(walkthrough).toContainText("0 of 3 observations complete");
+  await expect(walkthrough.locator("progress")).toHaveAttribute("value", "0");
+  await expect(walkthrough.locator("progress")).toHaveAttribute("max", "3");
+
+  // Combined top chrome (mobile-top-bar + walkthrough bar) stays within 25% of 844px and publishes --inspection-walkthrough-bar-height.
+  await expect(walkthrough).not.toHaveAttribute("data-sticky-static", "true");
+  await expect(walkthrough).toHaveCSS("position", "sticky");
+  const combinedChrome = await page.evaluate(() => {
+    const topBar = document.querySelector(".mobile-top-bar")?.getBoundingClientRect().height ?? 0;
+    const bar =
+      document.querySelector(".inspection-walkthrough-bar")?.getBoundingClientRect().height ?? 0;
+    return {
+      combined: topBar + bar,
+      cssVar: document.documentElement.style
+        .getPropertyValue("--inspection-walkthrough-bar-height")
+        .trim(),
+    };
+  });
+  expect(combinedChrome.combined).toBeLessThanOrEqual(844 * 0.25 + 1);
+  expect(combinedChrome.cssVar).toMatch(/^\d+px$/);
+  await assertNoHorizontalOverflow(page, "Inspection walkthrough @ 390x844");
+  await runWcag22Audit(page, "Inspection walkthrough @ 390x844");
+
+  // One-tap room pill updates URL `?room=` and keeps `Room` <select> synchronized.
+  const kitchenPill = walkthrough.getByRole("button", { name: "Kitchen (0/1)", exact: true });
+  await kitchenPill.click();
+  await expect(page).toHaveURL(/room=/);
+  await expect(kitchenPill).toHaveAttribute("aria-pressed", "true");
+  const roomSelectValue = await walkthrough
+    .getByRole("combobox", { name: "Room", exact: true })
+    .inputValue();
+  expect(roomSelectValue).toBeTruthy();
+
+  // Primary Mark completed button updates live progress.
+  const sinkCard = page.getByRole("region", { name: "Sink faucet", exact: true });
+  const markCompletedBtn = sinkCard.getByRole("button", { name: "Mark completed", exact: true });
+  await expect(markCompletedBtn).toHaveClass(/button-primary/);
+  const btnBox = await markCompletedBtn.boundingBox();
+  expect(btnBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await markCompletedBtn.click();
+  await expect(walkthrough).toContainText("1 of 3 observations complete");
+  await expect(walkthrough.locator("progress")).toHaveAttribute("value", "1");
+
+  // Opening inline Edit degrades walkthrough bar to static, clears --inspection-walkthrough-bar-height, and condition chips sync <select>.
+  await sinkCard.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(walkthrough).toHaveAttribute("data-sticky-static", "true");
+  await expect(walkthrough).toHaveCSS("position", "static");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style
+          .getPropertyValue("--inspection-walkthrough-bar-height")
+          .trim(),
+      ),
+    )
+    .toBe("");
+  await sinkCard
+    .getByRole("group", { name: "Quick condition", exact: true })
+    .getByRole("button", { name: "Good", exact: true })
+    .click();
+  await expect(sinkCard.getByRole("combobox", { name: "Condition", exact: true })).toHaveValue(
+    "good",
+  );
+  await sinkCard.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(walkthrough).not.toHaveAttribute("data-sticky-static", "true");
+
+  // Short viewport (844x390) and narrow short viewport (320x568) degrade cleanly to static with cleared CSS var & 0px overflow.
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(walkthrough).toHaveAttribute("data-sticky-static", "true");
+  await expect(walkthrough).toHaveCSS("position", "static");
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(walkthrough).toHaveAttribute("data-sticky-static", "true");
+  await expect(walkthrough).toHaveCSS("position", "static");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style
+          .getPropertyValue("--inspection-walkthrough-bar-height")
+          .trim(),
+      ),
+    )
+    .toBe("");
+  await assertNoHorizontalOverflow(page, "Inspection walkthrough @ 320x568");
+
+  // Resizing to desktop clears --inspection-walkthrough-bar-height.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style
+          .getPropertyValue("--inspection-walkthrough-bar-height")
+          .trim(),
+      ),
+    )
+    .toBe("");
+
+  // 2. Mobile keyboard precision: <search> + Enter flush, enterKeyHint, tel/email contact types, numeric Page size.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/search", { waitUntil: "networkidle" });
+  const searchLandmark = page.getByRole("search", {
+    name: "Search workspace records",
+    exact: true,
+  });
+  await expect(searchLandmark).toBeVisible();
+  const searchInput = searchLandmark.getByLabel("Search records", { exact: true });
+  await expect(searchInput).toHaveAttribute("enterkeyhint", "search");
+  await searchInput.fill(f.property.displayName);
+  await searchInput.press("Enter");
+  await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe(f.property.displayName);
+
+  // Home collection Page size has inputMode="numeric".
+  await page.goto("/home/collections/needs_action", { waitUntil: "networkidle" });
+  await expect(page.getByLabel("Page size", { exact: true })).toHaveAttribute(
+    "inputmode",
+    "numeric",
+  );
+
+  // Party contact workflow exposes type="email" for email and type="tel" for phone.
+  await page.goto(`/tenants?workflow=party.contact.add&target=${f.tenant.id}`, {
+    waitUntil: "networkidle",
+  });
+  const contactType = page.getByRole("combobox", {
+    name: "Contact type (required)",
+    exact: true,
+  });
+  await expect(page.getByLabel("Email (required)", { exact: true })).toHaveAttribute(
+    "type",
+    "email",
+  );
+  await contactType.selectOption("phone");
+  await expect(page.getByLabel("Phone number (required)", { exact: true })).toHaveAttribute(
+    "type",
+    "tel",
+  );
+});

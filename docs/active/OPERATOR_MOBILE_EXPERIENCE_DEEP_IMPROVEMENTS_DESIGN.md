@@ -155,7 +155,7 @@ Implementation is organized into **4 cohesive, independently reviewable and test
 
 ### Slice 2 — Stacked Mobile Data Tables (with Preserved ARIA Semantics & Print Isolation) & Multi-Column Grid Fixes
 
-- **Status:** Implemented (Pending Review) — see [Checkpoint](OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_CHECKPOINT.md#slice-2)
+- **Status:** Complete (Approved) — see [Checkpoint](OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_CHECKPOINT.md#slice-2)
 - **Target files:**
   - `application/packages/ui/src/responsive-table.tsx`
   - `application/packages/ui/src/components.css`
@@ -198,7 +198,7 @@ Implementation is organized into **4 cohesive, independently reviewable and test
 
 ### Slice 3 — Field Inspection Walkthrough Ergonomics & Mobile Keyboard Precision
 
-- **Status:** Planned
+- **Status:** Implemented (Pending Review) — see [Checkpoint](OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_CHECKPOINT.md#slice-3)
 - **Target files:**
   - `application/apps/web/src/workflows/inspections.tsx`
   - `application/apps/web/src/workflows/inspection-checklist.tsx`

@@ -1290,6 +1290,7 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
               <input
                 ref={searchInputRef}
                 type="search"
+                enterKeyHint="search"
                 name="q"
                 placeholder="Search by name"
                 defaultValue={params.get("q") ?? ""}
@@ -1666,6 +1667,7 @@ function ProviderPropertyPicker({
         Find a property by name (optional)
         <input
           type="search"
+          enterKeyHint="search"
           value={search}
           disabled={disabled}
           onChange={(event) => {

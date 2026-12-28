@@ -87,7 +87,15 @@ function CollectionPage({ collection }: { collection: (typeof collections)[numbe
           </label>
           <label className="home-collection-limit">
             Page size
-            <input type="number" name="limit" defaultValue={limit} min={1} max={100} required />
+            <input
+              type="number"
+              inputMode="numeric"
+              name="limit"
+              defaultValue={limit}
+              min={1}
+              max={100}
+              required
+            />
           </label>
         </DynamicFilterForm>
         <button disabled={read.updating} onClick={restart}>
