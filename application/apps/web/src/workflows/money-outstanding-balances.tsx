@@ -194,6 +194,7 @@ export function OutstandingBalances({ propertyId }: { propertyId?: string }) {
                   <ResponsiveTable
                     label={name}
                     stickyFirstColumn
+                    stackOnMobile
                     className="reporting-table-scroll"
                   >
                     <table className="reporting-table">
@@ -211,11 +212,11 @@ export function OutstandingBalances({ propertyId }: { propertyId?: string }) {
                             <th scope="row">
                               {[row.property, row.unit].filter(Boolean).join(" · ") || "See lease"}
                             </th>
-                            <td>
+                            <td data-label="Lease">
                               <Link to={`/leases/${row.leaseId}`}>View lease</Link>
                             </td>
-                            <td>{row.timing}</td>
-                            <td>
+                            <td data-label="Timing">{row.timing}</td>
+                            <td data-label="Balance" className="ui-stacked-amount">
                               <Link
                                 to={row.url}
                                 id={`report-balance-${key}-${row.id}`}

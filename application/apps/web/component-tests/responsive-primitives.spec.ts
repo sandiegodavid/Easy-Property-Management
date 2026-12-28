@@ -489,3 +489,38 @@ test("ScrollStrip renders direct <nav> container, displays edge cues, and auto-s
   await expect(nav).toHaveAttribute("data-scroll-left", "true");
   expect(await page.evaluate(() => window.scrollY)).toBe(scrollYBefore);
 });
+
+test("ResponsiveTable stacked cards preserve ARIA table roles at 390px, print as tables, and cap sticky first column width", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+
+  // Non-stacked matrix caps sticky first column to <= 42% of viewport width and shows scroll hint.
+  const matrix = page.getByRole("region", { name: "Monthly rent breakdown" });
+  await expect(matrix).toHaveAttribute("data-scrollable", "true");
+  await expect(page.locator(".ui-table-scroll-hint")).toBeVisible();
+  const stickyHeaderBox = await matrix.locator("tbody th").first().boundingBox();
+  expect(stickyHeaderBox?.width ?? 999).toBeLessThanOrEqual(360 * 0.42 + 2);
+
+  // Stacked table preserves ARIA table/row/rowheader/cell roles at 390px and has 0px horizontal overflow at 320px.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const stackedTable = page.getByRole("table", { name: "Stacked allocations demo", exact: true });
+  await expect(stackedTable).toBeVisible();
+  await expect(stackedTable.getByRole("row")).toHaveCount(2);
+  await expect(stackedTable.getByRole("rowheader")).toHaveCount(1);
+  await expect(stackedTable.getByRole("cell")).toHaveCount(2);
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  const stackedRegion = page.getByRole("region", { name: "Stacked allocations demo" });
+  expect(await stackedRegion.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  // Print media restores native table layout even at a narrow 390px viewport.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ media: "print" });
+  await expect(stackedTable).toHaveCSS("display", "table");
+  await expect(stackedTable.locator("tbody tr").first()).toHaveCSS("display", "table-row");
+  await page.emulateMedia({ media: "screen" });
+});

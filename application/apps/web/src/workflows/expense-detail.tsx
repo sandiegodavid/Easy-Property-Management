@@ -156,10 +156,11 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
           <ResponsiveTable
             label="Recorded refunds for this expense"
             stickyFirstColumn
+            stackOnMobile
             className="receipt-allocation-scroll"
           >
             <table className="receipt-allocation-table">
-              <caption>Recorded refunds for this expense</caption>
+              <caption className="ui-sr-only">Recorded refunds for this expense</caption>
               <thead>
                 <tr>
                   <th scope="col">Date received</th>
@@ -178,14 +179,16 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
                   return (
                     <tr key={refundId} id={`expense-refund-${refundId}`} tabIndex={-1}>
                       <th scope="row">{formatDate(scalar(refund.receivedOn))}</th>
-                      <td>{formatUsd(scalar(refund.amount, "0.00"))}</td>
-                      <td>
+                      <td data-label="Amount" className="ui-stacked-amount">
+                        {formatUsd(scalar(refund.amount, "0.00"))}
+                      </td>
+                      <td data-label="Status">
                         <span className="record-pill">{isVoided ? "Voided" : "Active"}</span>
                         {isVoided && !!refund.voidReason && (
                           <div className="field-hint">{scalar(refund.voidReason)}</div>
                         )}
                       </td>
-                      <td>
+                      <td data-label="Notes">
                         {scalar(refund.notes, "—")}
                         {original && (
                           <div>
@@ -219,7 +222,7 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
                         )}
                       </td>
                       {!item.voidedAt && (
-                        <td>
+                        <td data-label="Actions">
                           {!isVoided ? (
                             <CommandLinks
                               asButtons
@@ -253,10 +256,11 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
             <ResponsiveTable
               label="Expense correction chain"
               stickyFirstColumn
+              stackOnMobile
               className="receipt-allocation-scroll"
             >
               <table className="receipt-allocation-table">
-                <caption>Expense correction chain</caption>
+                <caption className="ui-sr-only">Expense correction chain</caption>
                 <thead>
                   <tr>
                     <th scope="col">Paid on</th>
@@ -273,14 +277,16 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
                     return (
                       <tr key={entryId}>
                         <th scope="row">{formatDate(scalar(entry.paidOn))}</th>
-                        <td>{formatUsd(scalar(entry.amount, "0.00"))}</td>
-                        <td>
+                        <td data-label="Amount" className="ui-stacked-amount">
+                          {formatUsd(scalar(entry.amount, "0.00"))}
+                        </td>
+                        <td data-label="Status">
                           <span className="record-pill">{isVoided ? "Voided" : "Active"}</span>
                           {isVoided && !!entry.voidReason && (
                             <div className="field-hint">{scalar(entry.voidReason)}</div>
                           )}
                         </td>
-                        <td>
+                        <td data-label="Record">
                           {isCurrent ? (
                             "Viewing"
                           ) : (

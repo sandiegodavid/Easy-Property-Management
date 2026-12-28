@@ -18,7 +18,7 @@
 ## Slice 1
 
 - **Scope:** Sheet/Dialog ergonomics (`overscroll-behavior: contain`, shared `useSheetDragDismiss` hook with multi-touch/final-delta/`lostpointercapture` guards, `.ui-bottom-sheet-handle`), dynamic viewport units (`dvh`/`dvw`/`%`) & `touch-action: manipulation`, mobile `<dialog>` polish (`NewTenantDialog` close button `aria-label="Close new tenant dialog"`, `.managed-security-dialog` mobile actions), direct-element horizontal-only `ScrollStrip` across all tab/jump bars (`shell.tsx`, `money.tsx`, `work.tsx`, `intake.tsx`, `home.tsx`), and mobile-ready Central Sign-In (`central/index.html` `viewport-fit=cover`, `src/central/style.css`) + Demo Sign-In (`hosted-session.tsx` with high-contrast hover state).
-- **Status:** Review fixes applied — pending re-review.
+- **Status:** Complete — Approved (`af6e4189` -> `49b92971`; 4/4 findings resolved, 0 open, 0 regressed).
 - **Review:** [UI-MOBILE-003_SLICE1_af6e4189_REVIEW_COMMENTS.txt](../pending_code_review_comments/UI-MOBILE-003_SLICE1_af6e4189_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/UI-MOBILE-003_SLICE1_af6e4189_REVIEW_RESPONSE.txt)
 - **Validation:**
   - `npm run format:check`: PASSED
@@ -28,3 +28,14 @@
   - `npm run package:web`: PASSED
   - `npm run test:components -- responsive-primitives.spec.ts central-identity.spec.ts hosted-session.spec.ts managed-security.spec.ts`: **30 passed**
   - `npm run test:web -- leasing-inspections.spec.ts page-tabs.spec.ts responsive-mobile-tablet.spec.ts shell.spec.ts`: **54 + 2 + 8 + 15 passed**
+
+---
+
+## Slice 2
+
+- **Scope:** Preserved ARIA table semantics on all stacked `<ResponsiveTable stackOnMobile>` tables via automatic `syncStackedTableRoles` (`responsive-table.tsx`), `@media screen` scoping + `@media print` restoration + `min-width: 0` / `white-space: normal` resets in `components.css` / `style.css`, capped mobile sticky first column (`max-width: min(11rem, 42vw)`) & `scrollHint` on matrix tables (`money-reporting.tsx`), converted 6 detail/list tables across 5 files (`money-outstanding-balances.tsx`, `rent-receipt-detail.tsx`, `expense-detail.tsx` ×2, `rent-context.tsx`, `inspection-summary.tsx`) to stacked mobile cards with unclipped captions and `data-label`s, and fixed `.property-overview-suite-status`, `.lease-directory-card dl`, `.money-period-filter`, `.page-as-of` left alignment, and `>= 44px` `.parent-back-link`.
+- **Status:** Implemented — pending code review.
+- **Validation:**
+  - `npm run format:check`, `npm run lint` (`--max-warnings 0`), `npm run typecheck` (292 source files), `npm run package:web`: PASSED
+  - `npm run test:components -- responsive-primitives.spec.ts`: **9 passed**
+  - `npm run test:web -- responsive-mobile-tablet.spec.ts money.spec.ts` (focused Slice 2 + allocations/refunds/corrections/outstanding/deposits): **19 passed**

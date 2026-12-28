@@ -493,19 +493,38 @@ button.ui-filter-done:hover:not(:disabled) {
 .ui-table-scroll[data-sticky-col="true"] thead th:first-child {
   z-index: 2;
 }
+.ui-table-scroll-hint {
+  display: none;
+}
 @media (max-width: 1199px) {
   .ui-col-desktop {
     display: none;
   }
 }
-@media (max-width: 767px) {
+@media screen and (max-width: 767px) {
+  .ui-table-scroll-hint {
+    display: block;
+    margin: 0 0 0.35rem;
+  }
   .ui-col-secondary {
     display: none;
+  }
+  .ui-table-scroll[data-sticky-col="true"]:not([data-stack-mobile="true"]) :is(th, td):first-child {
+    max-width: min(11rem, 42vw);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .ui-table-scroll[data-stack-mobile="true"] {
+    overflow-x: visible;
+    box-shadow: none;
   }
   .ui-table-scroll[data-stack-mobile="true"][data-sticky-col="true"] :is(th, td):first-child {
     position: static;
     background: transparent;
     box-shadow: none;
+  }
+  .ui-table-scroll[data-stack-mobile="true"] table {
+    min-width: 0;
   }
   .ui-table-scroll[data-stack-mobile="true"] table,
   .ui-table-scroll[data-stack-mobile="true"] tbody,
@@ -515,6 +534,8 @@ button.ui-filter-done:hover:not(:disabled) {
     display: block;
     width: 100%;
     box-sizing: border-box;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .ui-table-scroll[data-stack-mobile="true"] thead {
     position: absolute;
@@ -523,12 +544,65 @@ button.ui-filter-done:hover:not(:disabled) {
     overflow: hidden;
     clip-path: inset(50%);
   }
-  .ui-table-scroll[data-stack-mobile="true"] tr {
-    padding: 0.75rem;
-    margin-bottom: 0.5rem;
+  .ui-table-scroll[data-stack-mobile="true"] tbody tr {
+    padding: 0.85rem;
+    margin-bottom: 0.65rem;
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    background: var(--row);
+    background: var(--surface);
+  }
+  .ui-table-scroll[data-stack-mobile="true"] tbody th {
+    padding: 0 0 0.45rem;
+    margin-bottom: 0.35rem;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    font-weight: 600;
+  }
+  .ui-table-scroll[data-stack-mobile="true"] tbody td {
+    padding: 0.3rem 0;
+    border: 0;
+  }
+  .ui-table-scroll[data-stack-mobile="true"] tbody tr:not(:has(> th)) > td + td {
+    margin-top: 0.45rem;
+    padding-top: 0.45rem;
+    border-top: 1px solid var(--border);
+  }
+  .ui-table-scroll[data-stack-mobile="true"] tbody tr:has(> td.ui-stacked-amount) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.35rem 0.75rem;
+    align-items: start;
+  }
+  .ui-table-scroll[data-stack-mobile="true"] tbody tr:has(> td.ui-stacked-amount) > th {
+    grid-column: 1;
+    grid-row: 1;
+    width: auto;
+    margin-bottom: 0;
+    padding: 0;
+    border-bottom: 0;
+  }
+  .ui-table-scroll[data-stack-mobile="true"] tbody tr > td.ui-stacked-amount {
+    grid-column: 2;
+    grid-row: 1;
+    width: auto;
+    padding: 0;
+    justify-self: end;
+    text-align: end;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent);
+  }
+  .ui-table-scroll[data-stack-mobile="true"] tbody tr > td.ui-stacked-amount::before {
+    content: none;
+  }
+  .ui-table-scroll[data-stack-mobile="true"]
+    tbody
+    tr:has(> td.ui-stacked-amount)
+    > td:not(.ui-stacked-amount) {
+    grid-column: 1 / -1;
+    width: auto;
+    padding: 0.4rem 0 0;
+    border-top: 1px solid var(--border);
   }
   .ui-table-scroll[data-stack-mobile="true"] td[data-label]::before {
     content: attr(data-label) ": ";

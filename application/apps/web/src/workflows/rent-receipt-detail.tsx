@@ -266,10 +266,13 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
           <ResponsiveTable
             label={item.voidedAt ? "Original rent allocations" : "Rent allocations"}
             stickyFirstColumn
+            stackOnMobile
             className="receipt-allocation-scroll"
           >
             <table className="receipt-allocation-table">
-              <caption>{item.voidedAt ? "Original rent allocations" : "Rent allocations"}</caption>
+              <caption className="ui-sr-only">
+                {item.voidedAt ? "Original rent allocations" : "Rent allocations"}
+              </caption>
               <thead>
                 <tr>
                   <th scope="col">Rental period</th>
@@ -287,9 +290,14 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
                         {formatDate(scalar(allocation.expectationPeriodEndsOn))}
                       </Link>
                     </th>
-                    <td>{formatDate(scalar(allocation.expectationDueOn))}</td>
-                    <td>{formatDate(scalar(allocation.appliedOn ?? item.receivedOn))}</td>
-                    <td>
+                    <td data-label="Due date">{formatDate(scalar(allocation.expectationDueOn))}</td>
+                    <td data-label="Applied on">
+                      {formatDate(scalar(allocation.appliedOn ?? item.receivedOn))}
+                    </td>
+                    <td
+                      data-label={item.voidedAt ? "Originally applied" : "Amount applied"}
+                      className="ui-stacked-amount"
+                    >
                       {typeof allocation.amountMinor === "number"
                         ? formatUsd(cents(allocation.amountMinor))
                         : "Amount unavailable"}

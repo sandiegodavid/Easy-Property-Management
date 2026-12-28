@@ -1033,3 +1033,78 @@ test("UI-MOBILE-003 Slice 1: NewTenantDialog mobile ergonomics and WCAG 2.2 AA a
   await closeHeaderBtn.click();
   await expect(dialog).toHaveCount(0);
 });
+
+test("UI-MOBILE-003 Slice 2: stacked mobile tables preserve ARIA roles, cap matrix sticky column, and fix alignment", async ({
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "slice2-tables");
+
+  // Seed a partial rent receipt so both rent-receipt-detail allocations and outstanding balances exist.
+  const expectationsResp = await request.get(`/api/rent-expectations?leaseId=${f.lease.id}`);
+  expect(expectationsResp.ok()).toBe(true);
+  const expectationsBody = (await expectationsResp.json()) as {
+    items: Array<{ id: string; expectedAmountMinor: number }>;
+  };
+  const exp = expectationsBody.items[0];
+  expect(exp).toBeDefined();
+  const partialAmount = Math.floor(exp.expectedAmountMinor / 2);
+  const receipt = await post<{ id: string }>(request, "/api/rent-receipts", {
+    leaseId: f.lease.id,
+    expectedRevision: 1,
+    receivedOn: f.today,
+    amountMinor: partialAmount,
+    currencyCode: "USD",
+    paymentMethodKind: "bank_transfer",
+    allocations: [{ expectationId: exp.id, amountMinor: partialAmount }],
+    idempotencyKey: crypto.randomUUID(),
+  });
+
+  // 1. Rent receipt allocations table stacks on 390x844 while keeping ARIA table role + >=44px back link.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/money?record=receipt&id=${receipt.id}`, { waitUntil: "networkidle" });
+  const allocTable = page.getByRole("table", { name: "Rent allocations", exact: true });
+  await expect(allocTable).toBeVisible();
+  await expect(allocTable.getByRole("row")).toHaveCount(2);
+  const backLink = page.locator(".parent-back-link").first();
+  const backBox = await backLink.boundingBox();
+  expect(backBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await assertNoHorizontalOverflow(page, "Rent receipt stacked allocations @ 390x844");
+  await runWcag22Audit(page, "Rent receipt stacked allocations @ 390x844");
+
+  // 2. Outstanding balances stacks into mobile cards at 320x568 with 0px overflow & preserved ARIA table role.
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("/money?tab=reporting&report=outstanding", { waitUntil: "networkidle" });
+  const balancesRegion = page.getByRole("region", { name: "Rent due", exact: true }).last();
+  await expect(balancesRegion).toBeVisible();
+  await expect(balancesRegion.getByRole("table")).toBeVisible();
+  expect(await balancesRegion.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await assertNoHorizontalOverflow(page, "Outstanding balances stacked cards @ 320x568");
+
+  // 2. Money Reporting By-Property matrix caps sticky column <= 42% of 360px and left-aligns .page-as-of.
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/money?tab=reporting", { waitUntil: "networkidle" });
+  const byPropertyRegion = page.getByRole("region", {
+    name: "By property operating report",
+    exact: true,
+  });
+  await expect(byPropertyRegion).toBeVisible();
+  const firstColBox = await byPropertyRegion.locator("tbody th").first().boundingBox();
+  expect(firstColBox?.width ?? 999).toBeLessThanOrEqual(360 * 0.42 + 2);
+  await assertNoHorizontalOverflow(page, "Money reporting matrix @ 360x800");
+  await runWcag22Audit(page, "Money reporting matrix @ 360x800");
+
+  // 3. Property money tab .page-as-of left-aligns and .money-period-filter renders 2 columns at 390px.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/properties/${f.property.id}/money`, { waitUntil: "networkidle" });
+  const asOf = page.locator(".page-as-of").first();
+  if ((await asOf.count()) > 0 && (await asOf.isVisible())) {
+    await expect(asOf).toHaveCSS("text-align", "left");
+  }
+  const periodInputs = page.locator(".money-period-filter input[type='date']");
+  await expect(periodInputs).toHaveCount(2);
+  const fromBox = await periodInputs.nth(0).boundingBox();
+  const throughBox = await periodInputs.nth(1).boundingBox();
+  expect(Math.abs((fromBox?.y ?? 0) - (throughBox?.y ?? 999))).toBeLessThan(8);
+  await assertNoHorizontalOverflow(page, "Property money period filter @ 390x844");
+});

@@ -5,6 +5,14 @@
   display: inline-block;
   margin-bottom: 1rem;
 }
+@media (max-width: 767px), (pointer: coarse) {
+  .parent-back-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--tap-min);
+    padding-inline: 0.125rem;
+  }
+}
 
 .information-review-page {
   max-width: 76rem;
@@ -1399,6 +1407,7 @@ button:disabled,
   .page-as-of {
     float: none;
     margin-inline-start: 0;
+    text-align: left;
   }
 }
 header {
@@ -2244,6 +2253,17 @@ summary {
   flex-basis: 100%;
   margin: 0;
 }
+@media (min-width: 360px) and (max-width: 767px) {
+  .money-period-filter {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+    padding: 0.75rem;
+  }
+  .money-period-filter > [role="alert"] {
+    grid-column: 1 / -1;
+  }
+}
 .property-money-summary-heading {
   display: flex;
   flex-wrap: wrap;
@@ -2743,6 +2763,17 @@ summary {
 }
 .property-overview-suite-status .property-overview-status-facts {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 767px) {
+  .property-overview-suite-status {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+}
+@media (max-width: 359px) {
+  .property-overview-suite-status .property-overview-status-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .property-overview-suite-status ul {
   margin: 0;
@@ -4807,6 +4838,16 @@ a.directory-coverage-card:focus-visible {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
 }
+@media (max-width: 767px) {
+  .lease-directory-card dl {
+    gap: 0.65rem;
+  }
+}
+@media (max-width: 359px) {
+  .lease-directory-card dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .lease-directory-card dd {
   margin-top: 0.25rem;
 }
@@ -6804,7 +6845,7 @@ details.issue-detail-section > summary {
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
-@media (max-width: 767px) {
+@media screen and (max-width: 767px) {
   .maintenance-quote-scroll {
     border: 0;
     border-radius: 0;
@@ -7275,6 +7316,10 @@ details.issue-detail-section > summary {
     break-inside: avoid;
   }
 
+  .ui-table-scroll-hint {
+    display: none !important;
+  }
+
   .ui-table-scroll {
     overflow: visible;
     box-shadow: none;
@@ -7282,8 +7327,44 @@ details.issue-detail-section > summary {
 
   .ui-table-scroll[data-sticky-col="true"] :is(th, td):first-child {
     position: static;
+    max-width: none;
     background: transparent;
     box-shadow: none;
+  }
+
+  .ui-table-scroll[data-stack-mobile="true"] table {
+    display: table;
+    width: 100%;
+  }
+
+  .ui-table-scroll[data-stack-mobile="true"] thead {
+    position: static;
+    display: table-header-group;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+  }
+
+  .ui-table-scroll[data-stack-mobile="true"] tbody {
+    display: table-row-group;
+  }
+
+  .ui-table-scroll[data-stack-mobile="true"] tr {
+    display: table-row;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .ui-table-scroll[data-stack-mobile="true"] :is(th, td) {
+    display: table-cell;
+    width: auto;
+  }
+
+  .ui-table-scroll[data-stack-mobile="true"] td[data-label]::before {
+    content: none;
   }
 }
 
