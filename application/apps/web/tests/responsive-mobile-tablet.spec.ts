@@ -1205,6 +1205,18 @@ test("UI-MOBILE-003 Slice 3: field inspection walkthrough bar enforces SC 2.4.11
   await assertNoHorizontalOverflow(page, "Inspection walkthrough @ 390x844");
   await runWcag22Audit(page, "Inspection walkthrough @ 390x844");
 
+  // SC 2.4.11 focus-not-obscured: scrolling down then focusing an observation card lands at or below the sticky walkthrough bar.
+  const firstObservation = page.getByRole("region", { name: "Sink faucet", exact: true });
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await firstObservation.focus();
+  const [walkthroughBox, cardBox] = await Promise.all([
+    walkthrough.boundingBox(),
+    firstObservation.boundingBox(),
+  ]);
+  expect(walkthroughBox).not.toBeNull();
+  expect(cardBox).not.toBeNull();
+  expect(cardBox!.y).toBeGreaterThanOrEqual(walkthroughBox!.y + walkthroughBox!.height - 1);
+
   // One-tap room pill updates URL `?room=` and keeps `Room` <select> synchronized.
   const kitchenPill = walkthrough.getByRole("button", { name: "Kitchen (0/1)", exact: true });
   await kitchenPill.click();
@@ -1245,6 +1257,13 @@ test("UI-MOBILE-003 Slice 3: field inspection walkthrough bar enforces SC 2.4.11
   await expect(sinkCard.getByRole("combobox", { name: "Condition", exact: true })).toHaveValue(
     "good",
   );
+  const saveBtn = sinkCard.getByRole("button", { name: "Save", exact: true });
+  const saveAndNextBtn = sinkCard.getByRole("button", { name: "Save and next", exact: true });
+  await expect(saveBtn).toHaveClass(/button-secondary/);
+  await expect(saveAndNextBtn).toHaveClass(/button-primary/);
+  const saveBg = await saveBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const saveNextBg = await saveAndNextBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(saveBg).not.toBe(saveNextBg);
   await sinkCard.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(walkthrough).not.toHaveAttribute("data-sticky-static", "true");
 

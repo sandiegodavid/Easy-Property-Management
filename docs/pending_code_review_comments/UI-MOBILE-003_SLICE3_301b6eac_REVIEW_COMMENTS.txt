@@ -1,0 +1,20 @@
+Operator Mobile Experience Deep Improvements (UI-MOBILE-003) — Slice 3 Code Review
+Commit reviewed: 301b6eac (branch mobile_ui_improve)
+Reviewed December 28, 2026.
+Summary: 2 actionable findings (0 P0, 0 P1, 2 P2) across 2 boundaries.
+
+Inspection walkthrough CTA hierarchy & CSS layering (inspections.tsx, style.css)
+
+1. [P2] `Save` and `Save and next` in `InspectionObservationCard` both render as solid accent primary buttons because global `button[type="submit"]` overrides the unstyled fallback.
+   References: application/apps/web/src/workflows/inspections.tsx:1154-1171; application/apps/web/src/style.css:1296-1305, :3824-3829, :4793-4805
+   Issue:
+   - `inspections.tsx:1156` uses `className={onNext && !draft.key ? undefined : "button-primary"}` to demote `Save` when `Save and next` is the primary CTA. However, global `button[type="submit"]` (`style.css:1296-1305`) gives every submit button solid `background: var(--accent)` and `color: var(--surface)`, so both `Save` and `Save and next` render with identical solid accent fill.
+   - Separately, `style.css:3824-3829` uses `@media (max-height: 520px) { ... position: static !important; }` instead of scoping sticky to `@media (max-width: 767px) and (min-height: 521px)` (as `StickyActionBar` does in `components.css:445`).
+   Action: Add a `button.button-secondary` rule (resetting `background: var(--surface); border-color: var(--control-border); color: var(--text);` with standard `--accent-soft` hover) and use `className={onNext && !draft.key ? "button-secondary" : "button-primary"}` on the `Save` submit button; replace the `!important` override by gating sticky positioning on `@media (max-width: 767px) and (min-height: 521px)`.
+
+Slice 3 SC 2.4.11 focus-visibility test coverage (responsive-mobile-tablet.spec.ts)
+
+2. [P2] Slice 3 Playwright test does not assert SC 2.4.11 unobscured bounding-box position when focusing an observation card beneath the sticky walkthrough bar.
+   References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:233; application/apps/web/tests/responsive-mobile-tablet.spec.ts:1143-1260
+   Issue: Slice 3 Acceptance Criterion #1 explicitly requires verifying that focused observation cards (`#observation-*`) stay unobscured below `.mobile-top-bar` + sticky `.inspection-walkthrough-bar` (SC 2.4.11). The new test verifies `--inspection-walkthrough-bar-height` is published and cleared, but does not actually scroll down, focus an observation card, and assert `cardBox.y >= walkthroughBox.y + walkthroughBox.height - 1`.
+   Action: Add a bounding-box SC 2.4.11 assertion in `UI-MOBILE-003 Slice 3` confirming that focusing an observation card while scrolled down at `390x844` lands at or below the bottom edge of the sticky `.inspection-walkthrough-bar`.

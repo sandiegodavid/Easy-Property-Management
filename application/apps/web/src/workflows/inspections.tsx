@@ -1153,7 +1153,7 @@ function InspectionObservationCard({
           <div className="observation-card-actions">
             <button
               type="submit"
-              className={onNext && !draft.key ? undefined : "button-primary"}
+              className={onNext && !draft.key ? "button-secondary" : "button-primary"}
               disabled={
                 patch.isPending || Boolean(draft.key && !retryOriginal) || !!draft.conflicts?.length
               }

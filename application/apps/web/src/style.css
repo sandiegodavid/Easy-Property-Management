@@ -3797,12 +3797,6 @@ button.inspection-room-pill[aria-pressed="true"]:hover:not(:disabled) {
     padding: 0.5rem 0.65rem;
     background: var(--surface);
   }
-  .record-detail-panel.inspection-walkthrough-bar:not([data-sticky-static="true"]) {
-    position: sticky;
-    top: calc(var(--mobile-topbar-height) + var(--safe-top));
-    z-index: var(--z-sticky);
-    box-shadow: var(--shadow);
-  }
   .record-detail-panel.inspection-walkthrough-bar[data-sticky-static="true"] {
     position: static;
   }
@@ -3825,10 +3819,12 @@ button.inspection-room-pill[aria-pressed="true"]:hover:not(:disabled) {
     max-width: 9.5rem;
   }
 }
-@media (max-height: 520px) {
-  .record-detail-panel.inspection-walkthrough-bar {
-    position: static !important;
-    box-shadow: none;
+@media (max-width: 767px) and (min-height: 521px) {
+  .record-detail-panel.inspection-walkthrough-bar:not([data-sticky-static="true"]) {
+    position: sticky;
+    top: calc(var(--mobile-topbar-height) + var(--safe-top));
+    z-index: var(--z-sticky);
+    box-shadow: var(--shadow);
   }
 }
 .observation-condition-chips {
@@ -4802,6 +4798,18 @@ a.button-link.button-primary:hover {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
   color: var(--canvas);
+}
+button.button-secondary {
+  background: var(--surface);
+  border-color: var(--control-border);
+  color: var(--text);
+  font-weight: 400;
+}
+button.button-secondary:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--control-border);
+  color: var(--text);
+  box-shadow: none;
 }
 button.button-danger {
   background: var(--surface);

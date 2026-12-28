@@ -49,9 +49,10 @@
 ## Slice 3
 
 - **Scope:** Field inspection walkthrough bar (`InspectionWalkthroughBar` in `inspections.tsx`) with live completion progress + labeled `<progress>`, horizontal `<ScrollStrip>` room jump pills bound to `room` query param via `navigateRoom` + synchronized `Room` `<select>`, combined SC 2.4.11 height budget (`mobileTopBar + bar <= 25%` of `visualViewport?.height ?? window.innerHeight`) with automatic degradation to `position: static` on short viewports / virtual keyboard / active inline observation edit and guaranteed `--inspection-walkthrough-bar-height` cleanup; `InspectionObservationCard` primary accent CTAs (`.button-primary`) + quick-tap condition chips synced with `Condition` `<select>` + `>= 44px` mobile actions; `InspectionChecklist` mobile action rows with `.button-danger` on remove controls; `<search aria-label="Search workspace records">` immediate Enter submit flush (`search.tsx`); mobile `inputMode`/`type`/`enterKeyHint` precision (`deposit-fin013-panels.tsx`, `fields.tsx`, `home-collection-page.tsx`, `search.tsx`, `context-reads.tsx`, `tenant-directory.tsx`, `providers.tsx`, `expense-context.tsx`, `maintenance-context.tsx`, `concern-filters.tsx`); and `ScrollStrip` `[aria-pressed="true"]` auto-scroll support.
-- **Status:** Implemented — pending code review.
+- **Status:** Round 1 review findings addressed (2/2) — pending Round 2 re-review.
+- **Review:** [UI-MOBILE-003_SLICE3_301b6eac_REVIEW_COMMENTS.txt](../pending_code_review_comments/UI-MOBILE-003_SLICE3_301b6eac_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/UI-MOBILE-003_SLICE3_301b6eac_REVIEW_RESPONSE.txt)
 - **Validation:**
   - `npm run format:check`, `npm run lint` (`--max-warnings 0`), `npm run typecheck` (292 source files), `npm run package:web`: PASSED
-  - `npm run test:web -- responsive-mobile-tablet.spec.ts` (all 10 tests, including `UI-MOBILE-003 Slice 3` walkthrough + keyboard precision): **PASSED**
+  - `npm run test:web -- responsive-mobile-tablet.spec.ts` (all 10 tests, including `UI-MOBILE-003 Slice 3` SC 2.4.11 bounding-box focus check + `button-secondary` vs `button-primary` + keyboard precision): **10 passed**
   - `npm run test:web -- search-coverage.spec.ts`: **16 passed**
   - `npm run test:web -- leasing-inspections.spec.ts`: **54 passed** (53 + 2/2 focused `Tenant contact duplicate confirmation` verification)
