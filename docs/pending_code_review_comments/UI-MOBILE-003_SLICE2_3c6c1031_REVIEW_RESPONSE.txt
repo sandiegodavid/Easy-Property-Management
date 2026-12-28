@@ -1,0 +1,34 @@
+Operator Mobile Experience Deep Improvements (UI-MOBILE-003) — Slice 2 Review Response
+Addressing review file: docs/pending_code_review_comments/UI-MOBILE-003_SLICE2_3c6c1031_REVIEW_COMMENTS.txt
+Reviewed commit: 3c6c1031 (branch mobile_ui_improve)
+Date: December 28, 2026
+
+Summary of Changes
+------------------
+All 3 findings (2 P1, 1 P2) have been addressed:
+
+1. [P1] Stacked mobile table cell wrapping specificity (components.css)
+   - Updated `application/packages/ui/src/components.css:529-538` to replace `.ui-table-scroll[data-stack-mobile="true"] th, .ui-table-scroll[data-stack-mobile="true"] td` `(0, 2, 1)` with `.ui-table-scroll[data-stack-mobile="true"] table :is(th, td)` `(0, 2, 2)`, strictly outranking `.receipt-allocation-table td:last-child` `(0, 2, 1)` and `.reporting-table td` `(0, 1, 1)` so long multi-word last cells (such as voided expense refund `Notes` or inspection `Follow-up`) always wrap cleanly on narrow mobile viewports.
+   - Added fixture rows (`application/apps/web/component-tests/responsive-primitives-fixture.tsx:218-246`) and assertions (`application/apps/web/component-tests/responsive-primitives.spec.ts:512-533`) verifying `white-space: normal` and `0px` horizontal overflow at `320px` and `390px` for both a long-text last cell inside `.receipt-allocation-table` and an all-`<td>` stacked table.
+
+2. [P1] Multi-line `ScheduleChargeTable` prorated/partial cells (`rent-context.tsx`)
+   - Updated `application/apps/web/src/workflows/rent-context.tsx:139-144` so `className="ui-stacked-amount"` is applied only when `!item.isPartialPeriod && !item.isProrated`. Rows with partial-period explanatory `<p>` text or expandable `<details><summary>Prorated</summary>...</details>` omit `ui-stacked-amount` and stack across the full card width with `data-label="Rent expected"` instead of cramping `Rent period` in the 2-column header track.
+
+3. [P2] `syncStackedTableRoles` scoping & Slice 2 validation coverage (`responsive-table.tsx`, tests)
+   - Updated `application/packages/ui/src/responsive-table.tsx:66-107`:
+     - Scoped `useLayoutEffect` to `[stackOnMobile, children]` instead of running on every parent re-render.
+     - Removed `syncStackedTableRoles(element)` from `updateEdges` so scroll and resize events never traverse table DOM nodes.
+     - Kept `syncStackedTableRoles(element)` inside `syncChildObservation` (invoked on mount and `MutationObserver` `childList` updates when `stackOnMobile` is true).
+   - Added multi-unit `.property-overview-suite-status` assertions (`390x844` single-column outer grid and `320x568` single-column `.property-overview-status-facts` with `0px` overflow) to `application/apps/web/tests/responsive-mobile-tablet.spec.ts:1109-1139`.
+   - Added all-`<td>` stacked row assertions (`border-top-width: 1px`, ARIA `role="table"` / `row` / `cell`, `white-space: normal`, `0px` overflow at `320px`) to `application/apps/web/component-tests/responsive-primitives.spec.ts:515-533`.
+
+Validation Results
+------------------
+- `npm run format:check`: PASSED
+- `npm run lint` (`eslint . --max-warnings 0`): PASSED
+- `npm run typecheck`: PASSED (292 source files)
+- `npm run package:web`: PASSED
+- `npm run test:components -- apps/web/component-tests/responsive-primitives.spec.ts`: PASSED (9/9)
+- `npm run test:web -- apps/web/tests/responsive-mobile-tablet.spec.ts`: PASSED (9/9, including new Slice 2 multi-unit `.property-overview-suite-status` checks)
+- `npm run test:web -- apps/web/tests/context-reads.spec.ts`: PASSED (25/25)
+- `npm run test:web -- apps/web/tests/leasing-inspections.spec.ts`: PASSED (54/54)

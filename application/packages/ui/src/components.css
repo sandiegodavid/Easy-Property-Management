@@ -529,8 +529,7 @@ button.ui-filter-done:hover:not(:disabled) {
   .ui-table-scroll[data-stack-mobile="true"] table,
   .ui-table-scroll[data-stack-mobile="true"] tbody,
   .ui-table-scroll[data-stack-mobile="true"] tr,
-  .ui-table-scroll[data-stack-mobile="true"] th,
-  .ui-table-scroll[data-stack-mobile="true"] td {
+  .ui-table-scroll[data-stack-mobile="true"] table :is(th, td) {
     display: block;
     width: 100%;
     box-sizing: border-box;

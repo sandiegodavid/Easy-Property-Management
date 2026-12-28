@@ -237,6 +237,41 @@ function Fixture() {
                     $1,500.00
                   </td>
                 </tr>
+                <tr>
+                  <th scope="row">Feb 1, 2026 – Feb 28, 2026</th>
+                  <td data-label="Due date">Feb 1, 2026</td>
+                  <td data-label="Notes">
+                    Voided refund note with a very long multi-word explanation that must wrap
+                    cleanly inside the 320px mobile card without overflowing horizontally.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </ResponsiveTable>
+          <ResponsiveTable
+            label="Stacked all-td comparison demo"
+            stackOnMobile
+            className="receipt-allocation-scroll"
+          >
+            <table className="receipt-allocation-table">
+              <caption className="ui-sr-only">Stacked all-td comparison demo</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Move-in</th>
+                  <th scope="col">Move-out</th>
+                  <th scope="col">Result</th>
+                  <th scope="col">Follow-up</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td data-label="Move-in">Kitchen sink: clean</td>
+                  <td data-label="Move-out">Kitchen sink: minor scratch</td>
+                  <td data-label="Result">Wear and tear</td>
+                  <td data-label="Follow-up">
+                    Schedule cabinet touch-up before next tenant move-in inspection completes
+                  </td>
+                </tr>
               </tbody>
             </table>
           </ResponsiveTable>

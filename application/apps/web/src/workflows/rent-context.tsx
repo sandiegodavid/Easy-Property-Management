@@ -136,7 +136,12 @@ function ScheduleChargeTable({ items, caption }: { items: Preview["items"]; capt
                   {item.lifecycleStatus === "voided" && <span className="record-pill">Voided</span>}
                 </th>
                 <td data-label="Due date">{formatDate(item.dueOn)}</td>
-                <td data-label="Rent expected" className="ui-stacked-amount">
+                <td
+                  data-label="Rent expected"
+                  className={
+                    !item.isPartialPeriod && !item.isProrated ? "ui-stacked-amount" : undefined
+                  }
+                >
                   {formatUsd(cents(item.expectedAmountMinor))}
                   {item.isPartialPeriod && !item.isProrated && (
                     <p>Partial period charged in full</p>

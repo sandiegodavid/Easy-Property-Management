@@ -67,7 +67,7 @@ export function ResponsiveTable({
     const element = scrollRef.current;
     if (!element || !stackOnMobile) return;
     syncStackedTableRoles(element);
-  });
+  }, [stackOnMobile, children]);
 
   useEffect(() => {
     const element = scrollRef.current;
@@ -75,9 +75,6 @@ export function ResponsiveTable({
 
     function updateEdges() {
       if (!element) return;
-      if (stackOnMobile) {
-        syncStackedTableRoles(element);
-      }
       const maxScroll = element.scrollWidth - element.clientWidth;
       const scrollable = maxScroll > 1;
       if (scrollable) {
@@ -101,12 +98,17 @@ export function ResponsiveTable({
       typeof ResizeObserver === "function" ? new ResizeObserver(updateEdges) : null;
 
     function syncChildObservation() {
-      if (!element || !resizeObserver) return;
-      const nextChild = element.firstElementChild;
-      if (observedChild !== nextChild) {
-        if (observedChild) resizeObserver.unobserve(observedChild);
-        if (nextChild) resizeObserver.observe(nextChild);
-        observedChild = nextChild;
+      if (!element) return;
+      if (stackOnMobile) {
+        syncStackedTableRoles(element);
+      }
+      if (resizeObserver) {
+        const nextChild = element.firstElementChild;
+        if (observedChild !== nextChild) {
+          if (observedChild) resizeObserver.unobserve(observedChild);
+          if (nextChild) resizeObserver.observe(nextChild);
+          observedChild = nextChild;
+        }
       }
       updateEdges();
     }

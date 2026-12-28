@@ -1106,5 +1106,36 @@ test("UI-MOBILE-003 Slice 2: stacked mobile tables preserve ARIA roles, cap matr
   const fromBox = await periodInputs.nth(0).boundingBox();
   const throughBox = await periodInputs.nth(1).boundingBox();
   expect(Math.abs((fromBox?.y ?? 0) - (throughBox?.y ?? 999))).toBeLessThan(8);
-  await assertNoHorizontalOverflow(page, "Property money period filter @ 390x844");
+  // 4. Multi-unit .property-overview-suite-status stacks cleanly at 390x844 and collapses inner facts at 320x568.
+  const multiUnit = await post<Schemas["PropertyMutationResponse"]>(request, "/api/properties", {
+    displayName: `Suite Tower ${crypto.randomUUID().slice(0, 8)}`,
+    addressLine1: "500 Plaza Ave",
+    city: "Portland",
+    region: "OR",
+    postalCode: "97204",
+    countryCode: "US",
+    propertyType: "office",
+    inventoryLayout: "office_suites",
+    spaces: [{ displayName: "Suite 101" }, { displayName: "Suite 102" }],
+    ownerships: [{ ownerKind: "local_operator" }],
+    expectedPropertyRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/properties/${multiUnit.id}`, { waitUntil: "networkidle" });
+  const suiteStatus = page.locator(".property-overview-suite-status").first();
+  await expect(suiteStatus).toBeVisible();
+  const suiteCols390 = await suiteStatus.evaluate(
+    (el) => getComputedStyle(el).gridTemplateColumns.split(" ").length,
+  );
+  expect(suiteCols390).toBe(1);
+  await assertNoHorizontalOverflow(page, "Multi-unit suite status @ 390x844");
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  const suiteFactsCols320 = await suiteStatus
+    .locator(".property-overview-status-facts")
+    .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length);
+  expect(suiteFactsCols320).toBe(1);
+  await assertNoHorizontalOverflow(page, "Multi-unit suite status @ 320x568");
 });

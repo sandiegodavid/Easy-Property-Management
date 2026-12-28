@@ -502,17 +502,32 @@ test("ResponsiveTable stacked cards preserve ARIA table roles at 390px, print as
   const stickyHeaderBox = await matrix.locator("tbody th").first().boundingBox();
   expect(stickyHeaderBox?.width ?? 999).toBeLessThanOrEqual(360 * 0.42 + 2);
 
-  // Stacked table preserves ARIA table/row/rowheader/cell roles at 390px and has 0px horizontal overflow at 320px.
+  // Stacked table preserves ARIA table/row/rowheader/cell roles at 390px and wraps long last-child cells.
   await page.setViewportSize({ width: 390, height: 844 });
   const stackedTable = page.getByRole("table", { name: "Stacked allocations demo", exact: true });
   await expect(stackedTable).toBeVisible();
-  await expect(stackedTable.getByRole("row")).toHaveCount(2);
-  await expect(stackedTable.getByRole("rowheader")).toHaveCount(1);
-  await expect(stackedTable.getByRole("cell")).toHaveCount(2);
+  await expect(stackedTable.getByRole("row")).toHaveCount(3);
+  await expect(stackedTable.getByRole("rowheader")).toHaveCount(2);
+  await expect(stackedTable.getByRole("cell")).toHaveCount(4);
+  const longNotesCell = stackedTable.locator("tbody tr").nth(1).locator("td").last();
+  await expect(longNotesCell).toHaveCSS("white-space", "normal");
+
+  // All-<td> stacked table preserves ARIA roles, separates stacked cells with borders, and wraps long last-child text.
+  const allTdTable = page.getByRole("table", {
+    name: "Stacked all-td comparison demo",
+    exact: true,
+  });
+  await expect(allTdTable).toBeVisible();
+  await expect(allTdTable.getByRole("row")).toHaveCount(2);
+  await expect(allTdTable.getByRole("cell")).toHaveCount(4);
+  await expect(allTdTable.locator("tbody td").nth(1)).toHaveCSS("border-top-width", "1px");
+  await expect(allTdTable.locator("tbody td").last()).toHaveCSS("white-space", "normal");
 
   await page.setViewportSize({ width: 320, height: 568 });
   const stackedRegion = page.getByRole("region", { name: "Stacked allocations demo" });
+  const allTdRegion = page.getByRole("region", { name: "Stacked all-td comparison demo" });
   expect(await stackedRegion.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  expect(await allTdRegion.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );

@@ -1,0 +1,25 @@
+Operator Mobile Experience Deep Improvements (UI-MOBILE-003) — Slice 2 Code Review
+Commit reviewed: 3c6c1031 (branch mobile_ui_improve)
+Reviewed December 28, 2026.
+Summary: 3 actionable findings (2 P1, 1 P2) across 2 boundaries.
+
+Stacked mobile tables CSS & workflow markup (components.css, style.css, rent-context.tsx)
+
+1. [P1] CSS specificity tie lets `.receipt-allocation-table td:last-child { white-space: nowrap }` override stacked mobile wrapping and cause horizontal overflow.
+   References: application/packages/ui/src/components.css:529-539; application/apps/web/src/style.css:6938-6941; application/apps/web/src/workflows/expense-detail.tsx:189-240; application/apps/web/src/workflows/inspection-summary.tsx:279-287
+   Issue: `.ui-table-scroll[data-stack-mobile="true"] td` (`components.css:532`) and `.receipt-allocation-table td:last-child` (`style.css:6938`) both have specificity `(0, 2, 1)`. Because `style.css` rules appear after `@import "@epm/ui/components.css"`, `white-space: nowrap` wins on the last `<td>` of every stacked `.receipt-allocation-table`. Whenever the last cell holds multi-word notes or actions — such as voided expense refund `Notes` (`expense-detail.tsx:189`, where `!item.voidedAt` omits the `Actions` column) or `Result`/`Follow-up` (`inspection-summary.tsx:279-287`) — text refuses to wrap and overflows 320px/390px viewports.
+   Action: Apply `white-space: normal; overflow-wrap: anywhere;` on a higher-specificity selector such as `.ui-table-scroll[data-stack-mobile="true"] tbody :is(th, td)` (`(0, 2, 2)`, beating `(0, 2, 1)`) and verify wrapping with a long-text last cell in `responsive-primitives.spec.ts`.
+
+2. [P1] `ScheduleChargeTable` applies `ui-stacked-amount` to a multi-line cell containing `<p>` notes and expandable `<details>`, breaking the 2-column stacked header grid on phones.
+   References: application/apps/web/src/workflows/rent-context.tsx:130-156; application/packages/ui/src/components.css:570-594
+   Issue: `components.css:570-594` places `td.ui-stacked-amount` in `grid-column: 2; grid-row: 1` (`auto` track, right-aligned bold accent text) alongside `th` (`minmax(0, 1fr)`). In `rent-context.tsx:130-156`, when a period is partial or prorated (`item.isPartialPeriod || item.isProrated`), `td.ui-stacked-amount` renders full sentences (`"30-day cap reached. Full rent applies to this partial period."`) and/or an interactive `<details><summary>Prorated</summary>...</details>`. Placing that multi-line block inside the right-hand `auto` header column crushes `Rent period` on 320px/360px screens and styles explanatory text/details in right-aligned bold accent text.
+   Action: Apply `className="ui-stacked-amount"` in `rent-context.tsx:130` only when the cell is a pure single-line amount (`!item.isPartialPeriod && !item.isProrated`), or exclude `td.ui-stacked-amount:has(p, details)` from the right-hand `grid-column: 2` placement so prorated/partial charge details stack cleanly across the full card width.
+
+ResponsiveTable runtime efficiency & Slice 2 validation coverage (responsive-table.tsx, tests)
+
+3. [P2] `ResponsiveTable` runs `syncStackedTableRoles` on every render and every scroll event; Slice 2 tests omit `.property-overview-suite-status`, all-`<td>` stacked rows, and `leasing-inspections.spec.ts`/`context-reads.spec.ts`.
+   References: application/packages/ui/src/responsive-table.tsx:66-80; application/apps/web/tests/responsive-mobile-tablet.spec.ts:1037-1109; docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:190-192
+   Issue:
+   - `responsive-table.tsx:66-70` invokes `syncStackedTableRoles(element)` in a dependency-less `useLayoutEffect` (running on every parent re-render) and again inside `updateEdges` (`:78-80`) on every `scroll` event (including desktop/tablet horizontal scrolls).
+   - Slice 2 Acceptance Criteria (`:190-192`) require verifying multi-unit `.property-overview-suite-status` at `320x568` & `390x844` and validating `rent-context.tsx` / `inspection-summary.tsx`, yet neither `.property-overview-suite-status` nor the all-`<td>` stacked table layout (`tr:not(:has(> th)) > td + td`) is tested, and `leasing-inspections.spec.ts` and `context-reads.spec.ts` were not run on `3c6c1031`.
+   Action: Scope `syncStackedTableRoles` to `useLayoutEffect(..., [stackOnMobile, children])` and `MutationObserver` (removing it from the `scroll` handler), add multi-unit `.property-overview-suite-status` (`320x568`/`390x844`) and all-`<td>` stacked row assertions, and run `leasing-inspections.spec.ts` and `context-reads.spec.ts`.
