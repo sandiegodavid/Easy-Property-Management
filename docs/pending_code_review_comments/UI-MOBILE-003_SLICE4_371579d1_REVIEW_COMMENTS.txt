@@ -1,18 +1,16 @@
 Operator Mobile Experience Deep Improvements (UI-MOBILE-003) — Slice 4 Code Review
 Commit reviewed: 371579d1 (branch mobile_ui_improve)
 Reviewed December 28, 2026.
-Summary: 2 actionable findings (0 P0, 0 P1, 2 P2) across 2 boundaries.
+Re-reviewed December 28, 2026 on follow-up commit 4d425ff5. Both findings are resolved (0 open, 0 regressed).
 
 Home Collection filter sheet input focus stability (home-collection-page.tsx)
 
-1. [P2] Keying `Page size` `<input type="number">` directly on `limit` unmounts the input and drops keyboard focus on debounced typing or spinner edits.
-   References: application/apps/web/src/shared/home-collection-page.tsx:131-151; application/apps/web/src/shared/dynamic-filter-form.tsx:55-64
-   Issue: `home-collection-page.tsx:143` sets `key={`limit:${limit}`}` on the uncontrolled `<input type="number" name="limit">`. When an operator edits `Page size` via keyboard arrows/spinner or pauses > 300ms mid-edit, `DynamicFilterForm` submits, `limit` changes in URL params, and the new React `key` unmounts/remounts the input — dropping focus while the user is still editing it.
-   Action: Track a monotonic `filterResetVersion` counter incremented only inside `FilterChip` `onRemove` and `<FilterBarSheet onClear>` (using `key={`horizon:${filterResetVersion}`}` / `key={`limit:${filterResetVersion}`}`), preserving focus during direct input edits while still resetting the mounted sheet DOM on chip removal and Clear.
+1. [P2] [resolved 2026-12-28] Keying `Page size` `<input type="number">` directly on `limit` unmounts the input and drops keyboard focus on debounced typing or spinner edits.
+   References: application/apps/web/src/shared/home-collection-page.tsx:31-33, :134-156; application/apps/web/tests/responsive-mobile-tablet.spec.ts:1425-1430
+   Resolution verified (2026-12-28 on 4d425ff5): Replaced remounting `key` props with controlled `value={filters.horizonDays}` (`onChange` calling `updateFilterParams`) and render-synced controlled `limitEntry` state (`{ synced: limit, value: String(limit) }`), preserving keyboard focus across debounced URL updates while syncing chip removal, Clear, and Back/Forward immediately (verified in `responsive-mobile-tablet.spec.ts` 11/11 and `home-collections.spec.ts`).
 
 Settings mobile bottom-bar preview ARIA hygiene (preferences.tsx)
 
-2. [P2] Outer preview `<div>` sets `aria-label` on a generic element (prohibited under ARIA 1.2).
-   References: application/apps/web/src/app/preferences.tsx:322-336
-   Issue: `preferences.tsx:322` renders `<div className="settings-mobile-preview" aria-label="Mobile bottom bar preview">`. Under ARIA 1.2 / ARIA-in-HTML, `aria-label` is disallowed on elements with implicit `role="generic"` (and is redundant with `<p className="settings-mobile-preview-title">Phone bottom bar preview</p>` and `<div role="group" aria-label="Pinned phone tabs">`).
-   Action: Remove `aria-label` from the outer `<div>` (and optionally reference the `<p>` title via `aria-labelledby` on the inner `role="group"`).
+2. [P2] [resolved 2026-12-28] Outer preview `<div>` sets `aria-label` on a generic element (prohibited under ARIA 1.2).
+   References: application/apps/web/src/app/preferences.tsx:206, :324-331
+   Resolution verified (2026-12-28 on 4d425ff5): Removed `aria-label` from the outer generic `<div className="settings-mobile-preview">` and wired `aria-labelledby={previewTitleId}` on the inner `<div role="group">` referencing `<p id={previewTitleId}>Phone bottom bar preview</p>`.
