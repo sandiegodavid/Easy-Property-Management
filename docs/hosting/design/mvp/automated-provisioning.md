@@ -21,7 +21,7 @@ Use the same Admin build, API contracts, admission transaction, job runner, stag
 | Invitation | Transactional email | Private test inbox with simulated delivery outcomes and no external mail |
 | Claim | Managed Google identity | Local test issuer with stable distinct subjects. Same binding and activation checks |
 
-Local Docker is for development and demonstrations with synthetic data. A local pass cannot qualify hosted identity, networking, physical quota enforcement, mail delivery or disaster recovery. The standalone local desktop application remains outside this workflow.
+Local Docker is for development and demonstrations with synthetic data. A local pass cannot qualify hosted identity, networking, physical quota enforcement, mail delivery or disaster recovery. The future offline recovery reader is outside this workflow.
 
 ### Service topology and trust boundaries
 

@@ -2,7 +2,7 @@
 
 ## Status and authority
 
-This is the confirmed backend/API and UI-handoff design for `INGEST-002`. It is based on [FEATURE_BACKLOG.md](../FEATURE_BACKLOG.md), [ARCHITECTURE.md](../ARCHITECTURE.md), the [current Intake guide](../modules/intake.md) and [retained-source design](../archive/designs/INGEST-001_DESIGN.md), the [current AI Governance foundation](../modules/ai-governance.md) and [historical extension contract](../archive/designs/AI-GOV-001_DESIGN.md), the [Maintenance guide](../modules/maintenance.md), plus the current implementation.
+This is the confirmed backend/API and operator workflow design for `INGEST-002`. It is based on [FEATURE_BACKLOG.md](../FEATURE_BACKLOG.md), [ARCHITECTURE.md](../ARCHITECTURE.md), the [current Intake guide](../modules/intake.md) and [retained-source design](../archive/designs/INGEST-001_DESIGN.md), the [current AI Governance foundation](../modules/ai-governance.md) and [historical extension contract](../archive/designs/AI-GOV-001_DESIGN.md), the [Maintenance guide](../modules/maintenance.md), plus the current implementation.
 
 The decisions under **Resolved contradictions and decisions** are authoritative for this feature and reconcile the ambiguities found during design. The required AI-GOV-001 contract changes and the INGEST-001 readiness gate are reflected in the upstream documents. No application code is included.
 
@@ -30,11 +30,11 @@ INGEST-002 provides:
 - explicit operator resolution of all facts required by MAINT-001 and MAINT-004;
 - create, link-only, bounded update, no-issue dismissal, and rework dispositions;
 - optimistic review concurrency and command idempotency;
-- one durable issue-review outcome linking source, draft, decision, and resulting issue;
-- atomic coordination across Maintenance, AI Governance, Intake, and Audit;
+- one immutable outcome per terminal draft linking problem item, source, decision and applicable results;
+- atomic coordination across Maintenance, AI Governance, Intake, optional Communications and Audit;
 - bounded issue lookup for manual target selection when optional matching is unavailable;
 - retained-data, exact-schema, backup/restore, and audit validation; and
-- the feature-specific contract consumed later by INGEST-002, ASST-INTAKE-001, DASH-003, and separately scoped post-MVP source extensions.
+- the shared review contract for managed ISSUE-AI-001/002, DASH-003 and future qualified external producers.
 
 INGEST-002 does not provide:
 
@@ -43,8 +43,7 @@ INGEST-002 does not provide:
 - model inference, transcription, entity matching, duplicate scoring, diagnosis, or provider recommendations;
 - direct email/SMS sending or automatic COM-001 communication creation;
 - general issue editing, reporter correction, work-journal updates, assignments, appointments, or financial changes;
-- a replacement for direct operator entry through MAINT-001; or
-- React implementation before UI-001.
+- a replacement for direct operator entry through MAINT-001.
 
 An operator may still record an issue directly through Maintenance when no retained source or generated proposal is involved. INGEST-002 governs source-backed proposals admitted through AI Governance. Manual issue entry remains usable when AI and assistant connections are absent, paused, or unavailable.
 
@@ -58,6 +57,8 @@ An operator may still record an issue directly through Maintenance when no retai
 | MAINT-004 / Maintenance | Owns authoritative reporter attribution and its relationship validation. Extracted reporter text is only a proposal. |
 | AUDIT-001 | Records correlated review, outcome, Intake, AI, and Maintenance events according to each owner's policy. Audit is not the source-to-result link or idempotency store. |
 | FILE-001 | Owns source file metadata, hashes, availability, and bytes. INGEST-002 reads source attachment projections; it does not copy file metadata or create issue file links automatically. |
+| COM-001 | Owns optional separately confirmed communication content, participants, links and original receipt in the shared transaction. |
+| ISSUE-AI-001/002 | Supply managed proposals and local match candidates. MAIL-001 later promotes staged content before business effects. |
 | ASST-001 / ASST-INTAKE-001 | Later authenticate the connection and qualify source-backed external proposal admission through the same registered payload and review contract. The assistant may propose property, space, reporter, or existing-issue candidates; INGEST-002 retains manual selection and review authority. MCP and file exchange are alternative transports; neither approves its own proposal. ASST-INTAKE-001 adds atomic source/proposal admission and injects ASST-001's final-receipt port into the owning decision transaction. Keep admission and decision receipts distinct; this extension does not make independent INGEST-002 review depend on a transport. |
 | INGEST-002 UI | Includes the comparison and decision workflow in this feature’s delivery. |
 | DASH-003 | Later composes unprocessed sources, live reviews, stale proposals, and ingestion failures through bounded read contracts. |
@@ -84,9 +85,9 @@ The production payload uses a versioned, closed schema. Unknown fields fail vali
 | `priority` | Nullable `low`, `normal`, `high`, or `urgent` proposal. The operator must resolve it before create or selected update. |
 | `reportedAtUtc` | Nullable aware timestamp proposal. The operator must confirm the event time before create. |
 | `requestedAction` | Nullable bounded source-derived context. It remains review context and is not a MAINT-001 issue field. |
-| `reporterText` | Nullable bounded name/address text extracted from evidence. It is never a Party ID or authoritative identity. |
+| `reporterText` | Nullable bounded workspace-only reporter hint. External inference receives only a cleared placeholder. It is never a Party ID or authoritative identity. |
 | `reporterRole` | Nullable proposed `owner`, `tenant`, `manager`, or `staff`. The operator must select a valid MAINT-004 subject and role before create. |
-| `propertyText`, `spaceText` | Nullable bounded source-derived descriptors. They are not stable Portfolio IDs. |
+| `propertyText`, `spaceText` | Nullable bounded workspace-only descriptors resolved from safe references. They are not stable Portfolio IDs. |
 
 Optional assistant-supplied candidates remain a separate projection with candidate identity, reason, provenance, and confidence. They do not become fields in the retained source and do not silently replace operator selections.
 
@@ -94,7 +95,7 @@ Optional assistant-supplied candidates remain a separate projection with candida
 
 Approval carries a complete, explicit review request rather than trusting proposal fields implicitly:
 
-- current draft ID and expected draft version;
+- stable review item, expected set revision, current draft ID and expected draft version, plus explicit optional Communication selection and reviewed fields when applicable;
 - expected source revision and fingerprint shown to the operator;
 - decision mode;
 - operator note or required reason;
@@ -138,11 +139,11 @@ Update requires the target revision the operator compared. A changed target retu
 
 ### Dismiss as no issue
 
-This decision requires a bounded reason. It terminally dismisses the proposal, records a no-issue outcome, and changes the current ready source from `in_review` or `unprocessed` to `dismissed` in the same transaction. It does not delete evidence, create a communication, or suppress a different source.
+Require a bounded reason, terminally dismiss only this item and record a no-issue outcome. Recompute parent attention atomically. Preserve admitted evidence and all siblings.
 
 ### Discard for rework
 
-This decision requires a bounded reason. It terminally dismisses the current proposal but returns the current ready source to `unprocessed`, allowing a corrected source, a superseding proposal, or later manual review. It does not assert that the evidence contains no issue.
+Require a bounded reason. Retire this draft and return the same item to pending rework. Recompute parent attention. This never asserts that the evidence contains no issue.
 
 The product must not use one ambiguous **Dismiss** action for both meanings.
 
@@ -155,7 +156,8 @@ INGEST-002 adds one domain-specific table. It does not copy source evidence, AI 
 | Field | Rule |
 | --- | --- |
 | `id` | Stable UUID primary key. |
-| `draft_id` | Required unique AI Governance draft reference. One draft has at most one terminal issue-review outcome. |
+| `review_item_id`, `set_revision` | Stable reviewed problem and confirmed set revision. |
+| `draft_id` | Unique draft with at most one terminal outcome. |
 | `source_id` | Required Intake source reference copied from the run relationship for indexed provenance lookup. |
 | `source_revision_id`, `source_fingerprint` | Exact evidence revision and SHA-256 reviewed. They must match the run. |
 | `draft_version`, `draft_payload_fingerprint` | Exact edited proposal version and canonical payload fingerprint reviewed. |
@@ -170,7 +172,7 @@ INGEST-002 adds one domain-specific table. It does not copy source evidence, AI 
 | `correlation_id` | Required correlation shared with AI, Intake, Maintenance, and Audit writes. |
 | `decided_at` | UTC timestamp. |
 
-Indexes support `(source_id, decided_at)`, `(result_issue_id, decided_at)`, and review-history reads. A partial uniqueness rule permits at most one approved issue consequence (`create`, `link`, or `update`) per source, preventing one retained message from creating or adopting multiple official issues as required by the Product Brief. Database checks enforce decision/result/revision/applied-field combinations. Retained-data validation confirms referenced run/draft/source/revision/result identities and correlated decision/audit evidence.
+Index source, item and resulting issue histories with decision time. Enforce unique live draft and unique approved consequence (create, link or update) per stable review item, plus a unique outcome per draft. Validate item/source lineage, evidence, draft, run, command, applied fields, result revisions, decisions and audit together.
 
 The table is justified even though AI Governance has generic review decisions: it records the issue-specific effect, provides a durable source-to-issue provenance link, supports byte-equivalent retry, and lets Intake and Maintenance expose bounded history without treating Audit as operational storage.
 
@@ -178,12 +180,12 @@ The table is justified even though AI Governance has generic review decisions: i
 
 ### Queue and review lifecycle
 
-1. A provider generation or authenticated external proposal creates a validated AI Governance draft for the issue-intake action. INGEST-002 creates no second copy of its payload.
-2. The queue composes each live issue draft with its source summary. A source with a live draft appears as one review item rather than one source item plus one draft item.
+1. For each problem, bind one validated AI Governance draft to the corresponding item. A single qualified extraction can yield several items. Preserve the one original run and its immutable item references, using a separate decision per draft. Validate external submissions independently. INGEST-002 creates no second copy of its payload.
+2. Compose one card per open problem with a shared source header and counts. Avoid a duplicate source card. Show remaining work after each decision.
 3. Opening or explicitly starting review moves a current ready source from `unprocessed` to `in_review` through Intake's reasoned transaction operation. Reopening the same review is idempotent and does not lock out a second browser tab.
 4. Editing replaces the complete proposal payload through AI Governance's versioned edit operation. Source, governed input, and provenance do not change.
 5. A terminal command reloads the draft, run, source, exact evidence revision, optional target issue, and any prior outcome in one immediate transaction. It rejects stale or invalid state before writes.
-6. The selected domain consequence, issue-review outcome, generic AI decision, Intake attention transition, and audit set commit together.
+6. The selected domain consequence, issue-review outcome, generic AI decision, optional selected Communication effect, aggregate Intake attention transition and audit set commit together.
 
 ### Staleness rules
 
@@ -192,16 +194,22 @@ Approval, link, update, and no-issue dismissal require:
 - a `proposed` or `edited` issue-intake draft at the expected version;
 - a `ready`, non-superseded Intake source;
 - the run's source revision/fingerprint to remain current;
-- no prior terminal issue-review outcome for the draft; and
+- current item membership and set revision, no prior approved consequence for the item and no prior terminal outcome for the draft; and
 - for link/update, the current issue revision to equal the reviewed target revision.
 
 A source correction, source supersession, evidence-integrity failure, draft edit in another tab, or target issue change returns a typed conflict and writes no terminal decision. There is no silent rebase. Previously displayed evidence may remain visible with a stale label so the operator can understand the conflict, but a new or superseding proposal must bind to the current source revision before approval.
 
 ### Multiple proposals for one source
 
-MVP rule: one live issue-intake draft per source. A rerun or replacement proposal must explicitly supersede the prior live draft. Historical terminal drafts remain visible. At most one approved create/link/update consequence may exist for the source. This keeps Intake's single attention state truthful and enforces the Product Brief's requirement that deduplication prevent one message from creating multiple issues.
+Persist a source-owned review set with monotonic set version and stable item IDs, source spans, disposition, predecessor links and draft versions. The ordinary single problem uses one item. Reruns explicitly supersede a live draft for the same item. Never regenerate identities on replay. Split/combine only pending items with operator confirmation, retained lineage and atomic replacement. Never reuse a decided span to recreate an approved effect. Reject stale sets and concurrent splits. Preserve terminal outcomes across source correction and require fresh evidence for pending work.
 
-If one message describes several distinct problems, the MVP does not split it into several source-backed issue outcomes. Supporting that case later requires an explicit split-source or per-source review-item design rather than weakening duplicate protection silently.
+In the same transaction as each decision recompute parent attention. Pending review keeps the source in review, rework without a live draft returns it to unprocessed. When all current items are terminal, resolve if any was approved and dismiss only if all were dismissed. A decision on one sibling never completes another. Validate these invariants in both workspace audits. Test mixed dispositions, two devices, split versus approval, stale evidence and rollback after each individual write.
+
+### Staging and optional communication
+
+[MAIL-001](ai/maintenance-intake.md) holds unadmitted previews outside the retained-source queue. Show exact content, source digest, proposed item set and promotion consequence together. Prepare authorized File leases outside the transaction. Recheck staged fingerprint, scope, expiry and source key, admit the reviewed source exactly once and bind the whole review set before applying any selected command. If promotion and decision require separate transactions, retain an explicit pending receipt and resume on the same key. Never claim business success on admission alone. Verify retained evidence before approval. No terminal effect on expired or missing content.
+
+Offer **Record this email in Communications** separately, off by default, with an explicit remembered preference. Show participants and both effects. Include selection, source, item/set version and Communication payload in the canonical request. Enable only when a transaction-aware COM-001 operation can commit with the primary effect and receipt. Reuse one Communication per admitted message across siblings, validate additional links and record its ID. No implicit sending. Abort both effects on failure. Test duplicate sibling requests, conflicting participant data, rollback and lost acknowledgement.
 
 ## Atomic transaction design
 
@@ -214,13 +222,13 @@ The registered issue approval handler is Maintenance-owned because Maintenance o
 - INGEST-002 outcome operations; and
 - existing Maintenance context readers and Audit recorder.
 
-The handler validates the complete request, performs the create/link/update consequence, inserts the immutable outcome, completes the AI approval with `result_entity_type = maintenance_issue`, changes Intake attention to `resolved`, and writes correlated audits before commit. Link-only still inserts a review outcome and approval decision even though the issue row does not change.
+The handler validates the complete request, performs the create/link/update consequence, inserts the immutable outcome, completes the AI approval with `result_entity_type = maintenance_issue`, recomputes aggregate Intake attention, and writes correlated audits before commit. Link-only still inserts a review outcome and approval decision even though the issue row does not change.
 
 No network call, model call, keyring access, file-byte read, or assistant transport occurs inside this transaction.
 
 ### Dismissal and rework
 
-An INGEST-002 review-decision service opens one immediate transaction using AI Governance, Intake, outcome, and Audit transaction operations. It inserts the issue-review outcome, terminally dismisses the AI draft, and changes Intake attention to `dismissed` or `unprocessed` according to the explicit mode.
+A registered issue-review service records the item outcome, AI dismissal and aggregate Intake attention with all audits in one immediate transaction. Discard keeps the problem pending.
 
 The generic `/api/ai/drafts/{id}/dismiss` route must not bypass this source-state consequence for the registered issue-intake action. AI Governance must dispatch a registered domain dismissal handler or reject the generic route and direct callers to the INGEST-002 endpoint.
 
@@ -244,13 +252,14 @@ All models reject unknown fields. Pages use stable ordering, opaque cursors, and
 | `GET` | `/api/intake/issue-reviews/{draftId}` | Return the exact source comparison, current-source state, governed input, proposal/edit history, confidence/provenance, optional candidates, current outcome, and available actions. |
 | `POST` | `/api/intake/issue-reviews/{draftId}/begin` | Idempotently mark a current source in review. |
 | `PATCH` | `/api/intake/issue-reviews/{draftId}` | Validate and record a complete proposal edit through AI Governance using expected draft version. |
-| `POST` | `/api/intake/issue-reviews/{draftId}/approve` | Commit create/link/update using the explicit decision request and idempotency key. |
+| `POST` | `/api/intake/issue-reviews/{draftId}/approve` | Confirm the selected item, expected set revision, create/link/update, optional explicit Communication effect and idempotency key. |
+| `POST` | `/api/intake/issue-reviews/{draftId}/regroup` | Previewed split/combine of pending items under the same source. Check expected set revision, source spans, affected draft revisions and key. Return successor IDs and provenance. |
 | `POST` | `/api/intake/issue-reviews/{draftId}/dismiss` | Commit `dismiss_no_issue` or `discard_for_rework` with reason and idempotency key. |
 | `GET` | `/api/maintenance-issues/{issueId}/intake-sources` | Return bounded approved source/review provenance through an Intake-owned neutral reader. |
 
 The review detail separates:
 
-1. exact retained source evidence and provenance;
+1. stable item ID, current set revision, sibling counts, exact retained source evidence and provenance;
 2. exact governed input supplied to the model or admitted from an assistant;
 3. original proposal and confidence;
 4. operator edits;
@@ -262,18 +271,19 @@ The API never labels assistant-reported model identity as verified, never render
 Typed conflicts include:
 
 - `issue_intake_draft_stale`;
+- `issue_intake_item_set_stale`;
 - `issue_intake_source_stale`;
 - `issue_intake_source_unavailable`;
 - `issue_intake_target_stale`;
 - `issue_intake_target_terminal`;
-- `issue_intake_live_sibling`;
+- `issue_intake_live_sibling` (competing draft for the same item only);
 - `issue_intake_terminal`;
 - `issue_intake_idempotency_conflict`; and
 - the existing Maintenance validation, reporter-eligibility, and context errors.
 
 ## Included review interface
 
-INGEST-002 renders INGEST-002 as a substantial review page, not a compact inline commit form. The page should:
+The Home summary expands in place for straightforward decisions. Use the same review component and server readiness checks in the dedicated comparison route for detailed or ambiguous cases. Both must:
 
 - show source evidence beside the editable proposal, with attachments and supported message content clearly identified;
 - show provider/model or assistant-connection provenance accurately;
@@ -286,7 +296,7 @@ INGEST-002 renders INGEST-002 as a substantial review page, not a compact inline
 - preserve edits and explain stale evidence/target conflicts without discarding input; and
 - show the committed issue link and retained source history after success.
 
-The full-summary-bar disclosure behavior from UI-001 may be used for queue items, but the comparison and terminal decision occur on the dedicated review route. No UI is built in INGEST-002.
+INGEST-002 delivers the comparison, regrouping, optional Communication preview, remaining-sibling count and terminal workflows. DASH-003 exposes the Home entry and grouped attention. The full non-editable summary toggles details. Keep controls inside the panel. Test simple inline and detailed reviews with concurrent tabs and mobile layouts.
 
 ## Audit, privacy, retention, and portability
 
@@ -329,22 +339,22 @@ Implementation starts only after the INGEST-001 readiness gate above is complete
 
 1. Implement AI-GOV-001's selected approval-mode and domain-dismissal contracts for the create/link/update design.
 2. Complete the INGEST-001 transaction-aware attention adapter, exact-revision/bounded/batch readers, FILE metadata boundary, and integrity propagation.
-3. Define the versioned issue proposal validator, redaction binding, source validator/projection, action registration, and one-live-draft rule.
+3. Define the versioned issue proposal validator, redaction binding, source validator/projection, action registration, and one-live-draft-per-item rule, reviewed split/combine and aggregate source attention.
 4. Add `intake_issue_review_outcomes`, constraints, indexes, audit policy, exact-schema/data validation, archive validation, and backup/restore coverage.
 5. Add transaction-aware outcome operations and the composed review read model without cross-module ORM imports or per-row queries.
 6. Refactor Maintenance policy behind an internal transaction-aware issue-review approval handler; keep the existing public Maintenance API behavior unchanged.
-7. Add domain-specific begin/edit/approve/dismiss endpoints, typed errors, idempotent response replay, and safe target lookup.
+7. Add domain-specific begin/edit/regroup/approve/dismiss endpoints and atomic opt-in Communication recording, typed errors, idempotent response replay, and safe target lookup.
 8. Test create, link, selected update, no-issue dismissal, rework, stale source, integrity failure, stale target, two-tab edits, sibling drafts, lost responses, rollback at each write boundary, audit correlation, exact-schema tampering, and backup/restore.
-9. Run the full backend suite. Deliver and validate this feature’s React workflow using the UI-001 shell.
+9. Deliver the React workflow using the UI-001 shell and run the affected API, integration, recovery and browser tests.
 
 ## Validation test matrix
 
 | Area | Required coverage |
 | --- | --- |
 | Happy paths | Edit and approve a valid proposal through create, link-only, and selected-field update; dismiss as no issue; discard for rework; reopen a saved review; read source provenance from the resulting issue. |
-| Invalid combinations | Reject unknown payload fields, incomplete category pairing, unresolved/invalid reporter attribution, incompatible property/space, forbidden update fields, update of a terminal issue, result fields on dismissal, applied fields on link, and a second approved issue consequence for one source. |
+| Invalid combinations | Reject unknown payload fields, incomplete category pairing, unresolved/invalid reporter attribution, incompatible property/space, forbidden update fields, update of a terminal issue, result fields on dismissal, applied fields on link, and a second approved issue consequence for the same problem item. |
 | Idempotency and retry | Replay each terminal mode with the same key/request after later issue changes; reject changed-payload key reuse; reconcile a lost response without a duplicate issue, decision, outcome, attention transition, or audit event. |
-| Concurrency and staleness | Reject changed source revision/fingerprint, failed evidence integrity, changed draft version, changed target revision, a live sibling proposal, source supersession, and simultaneous terminal decisions from two tabs. |
+| Concurrency and staleness | Reject changed source revision/fingerprint, failed evidence integrity, changed draft version, changed target revision, competing live drafts for one item, source supersession, and simultaneous terminal decisions from two tabs. |
 | Transaction rollback | Inject failure after each Maintenance, outcome, AI decision, Intake transition, and audit write; verify the whole consequence rolls back and a safe retry remains possible. |
 | Persistence and schema validation | Tamper with decision/result pairings, fingerprints, canonical payloads, applied-field lists, response snapshots, references, unique approved outcomes, idempotency records, and correlated audit evidence; workspace validation must fail closed. |
 | Backup and restore | Preserve stable source/draft/outcome/issue IDs, exact revisions, response replay, decision history, provenance, and audit correlation; exclude credentials and runtime-only state. |
@@ -363,12 +373,12 @@ INGEST-002 backend/API scope is complete when:
 6. Stale source evidence, failed evidence integrity, changed draft version, changed target issue, terminal target, or conflicting live proposal cannot commit.
 7. The selected consequence, issue-review outcome, AI decision, Intake attention state, and audit set either all commit or all roll back.
 8. Lost-response retries return the original result and cannot create a second issue or apply an update twice.
-9. Dismiss as no issue and discard for rework produce different durable source states and both retain evidence/history.
+9. Dismiss and discard have distinct durable item outcomes. Both preserve evidence and recompute parent attention across all siblings.
 10. Source attachments remain FILE-001 records and are not copied or auto-linked into Maintenance.
 11. Review queues and issue provenance use bounded, set-based reads with fixed query budgets.
 12. Exact-schema/data validation and encrypted backup/restore preserve complete review and source-to-issue history with stable IDs.
 
-The overall operator workflow remains pending until INGEST-002 delivers the comparison and decision page. ASST-INTAKE-001 may then submit compatible proposals without changing approval semantics.
+The comparison and decision UI is part of INGEST-002. Managed activation needs a qualified ISSUE-AI-001 producer. Later external admission reuses the same review semantics.
 
 ## Resolved contradictions and decisions
 
@@ -380,9 +390,9 @@ One issue proposal cannot currently be registered honestly as create, update, an
 
 ### 2. “Submitted draft” has no producer in INGEST-002's hard dependency set
 
-AI-GOV-001 intentionally registers no production issue-intake action. ISSUE-AI-001/002 are superseded, and ASST-INTAKE-001 follows INGEST-002. Therefore INGEST-002 can register and review the schema but cannot receive a production proposal until a later producer is enabled. The independent AI-DRAFT-001 follow-up action on an existing issue does not produce an INGEST-002 issue-intake proposal.
+INGEST-002 supplies the contract before a qualified producer exists. ISSUE-AI-001/002 provide managed production proposals for retained manual sources. External discovery is optional.
 
-**Decision:** keep direct MAINT-001 operator entry as the no-AI path; a manually authored source-backed draft is not part of INGEST-002 and must not be represented as an AI run. Implement INGEST-002 with deterministic contract tests and enable its queue only when a registered producer exists. INGEST-002 must show a truthful unavailable or empty state rather than implying extraction is active; UI-001 does not expose this review workflow. If a neutral source-backed manual-draft workflow is needed later, it requires its own domain owner and design.
+**Decision.** Use deterministic fixtures for independent acceptance. Show truthful unavailable or empty state until qualification. Direct Maintenance entry remains available and is never recorded as a model run.
 
 ### 3. Link and update semantics are undefined
 
@@ -416,11 +426,10 @@ The existing generic dismiss endpoint terminally dismisses a draft but cannot de
 
 ### 8. Multiple live proposals conflict with Intake's single attention state
 
-AI Governance permits multiple drafts while Intake has one attention state. Without an issue-specific rule, simultaneous drafts could race and create duplicate issues from the same retained message. The Product Brief already requires deduplication to prevent one message from creating multiple issues.
+AI Governance permits several drafts while Intake maintains aggregate source attention. Item-level uniqueness prevents repeated effects without losing a second distinct problem.
 
-**Decision for MVP:** enforce one live issue-intake proposal and at most one approved issue consequence per source; require explicit supersession for reruns. Multi-issue splitting remains unsupported until a separate source-splitting or review-item contract is designed.
+**Decision.** Enforce the [per-problem rules](#multiple-proposals-for-one-source). Deduplicate transport independently of issue consequences.
 
-This follows the current Product Brief. A change to support several issues from one source would require an explicit product and data-model revision.
 
 ### 9. Reporter extraction cannot satisfy MAINT-004 identity requirements
 
@@ -469,4 +478,4 @@ backup/restore and bounded evidence/outcome reads. Evidence disclosure retains
 Intake's fail-closed read audit. Include keyboard/focus and UI-001 regression
 checks before enabling the workflow; backend receipts alone do not deliver its UI.
 
-Own `/ai/review/:draftId` issue-proposal presentation, retained evidence comparison, proposed versus edited fields, all five explicit decisions, original-result reconciliation and correlated Intake/Maintenance outcomes. Preserve edits on stale evidence/target conflicts and extend OPS recovery registration here. No assistant is required for synthetic end-to-end testing; real producer availability is separately qualified by ASST-INTAKE-001. No raw evidence enters metadata-only recovery reads.
+Own `/ai/review/:draftId` issue-proposal presentation, retained evidence comparison, proposed versus edited fields, all five explicit decisions, original-result reconciliation and correlated Intake/Maintenance outcomes. Preserve edits on stale evidence/target conflicts and extend OPS recovery registration here. No assistant is required for synthetic end-to-end testing; managed activation requires ISSUE-AI-001 and independent external admission requires ASST-INTAKE-001. No raw evidence enters metadata-only recovery reads.

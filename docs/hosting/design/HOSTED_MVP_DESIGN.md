@@ -1,5 +1,7 @@
 # Hosted MVP Design (`HOSTED-001`)
 
+Planned extensions · [Managed AI boundaries](../../active/ai/architecture.md) · [Release gates](../../active/ai/delivery-plan.md) · [Independent recovery](../../active/SUB-011_DESIGN.md). These do not change current hosted rollout status.
+
 **Status:** Pilot 0 (`H01–H06`) **LIVE / GO**. **H07** is implemented and deployed on both `epm-h07-candidate` and Pilot 0 (`epm-h02-host`; live `SMOKE-01`–`SMOKE-05` verification and live transactional email remain open gates). **`STORAGE-001`** (`STORAGE-001.1`–`STORAGE-001.5`) and **`H08` (`SUB-001`–`SUB-003`)** are implemented and locally verified, pending live Worker/GCP rollout and hosted qualification. Remaining `H08` (`SUB-004`–`SUB-008`) and `H09–H12` slices remain gated on the 4-week Pilot 0 repeat-use evaluation. See [H07 qualification status](mvp/h07-8-checkpoint.md) and [STORAGE-001 checkpoint](mvp/storage-001-checkpoint.md).
 
 This is the master navigation index for the accepted `HOSTED-001` specification under [`mvp/`](mvp/delivery-plan.md). Together these focused guides define the long-term product and architecture requirements for `H01–H12`.

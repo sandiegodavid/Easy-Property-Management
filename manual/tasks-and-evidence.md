@@ -70,7 +70,7 @@ Retaining evidence does not automatically create a Maintenance issue or recorded
 
 **Upload limits and allowed file types:**
 - **Hosted workspaces (fair-use limits):** **25 MB** for email (`.eml`, `.msg`), **50 MB** for images (JPEG, PNG, WebP, HEIC/HEIF, TIFF), documents (PDF, TXT, CSV, Office documents), and audio, and **100 MB** for video (MP4, MOV, WebM). Raw archives (`.zip`, `.tar`, `.7z`), executables, `.svg`, and `.html` are rejected, and file bytes are verified against the declared type.
-- **Local standalone edition:** 50 MiB upload ceiling under `files/managed/`.
+- **Local development and demo environments:** 50 MiB upload ceiling under `files/managed/`.
 
 After a hosted restore, files still awaiting full integrity verification appear under **Settings → Protection and recovery → Restored evidence status**, where you can run **Verify pending evidence**. Contact support before replacing any file reported `missing` or `quarantined`.
 

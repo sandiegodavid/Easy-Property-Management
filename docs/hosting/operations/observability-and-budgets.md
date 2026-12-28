@@ -1,5 +1,7 @@
 # Observability, Redacted Logging, Alerts & `$250/mo` Budget
 
+> [Planned AI operations](../../active/ai/observability-and-economics.md) reuse HOSTED-001 logging and alerts. Track inference, evaluation and incremental capacity separately. The proposed additional envelope is not spending authority or a change to the current $250 budget.
+
 This guide documents the live GCP Cloud Logging, Cloud Monitoring, Ops Agent, alerting, and `$250/month` before-credit budget configuration for `project-47b72bb7-ba90-42c9-910` (`epm-h02-host`).
 
 See [README.md](README.md) for environment variables (`$PROJECT_ID`, `$PROJECT_NUMBER`, `$BILLING_ACCOUNT`, `$SUPPORT_EMAIL`).

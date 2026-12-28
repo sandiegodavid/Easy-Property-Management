@@ -2,13 +2,13 @@
 
 ## Status and boundary
 
-Design decisions accepted October 22, 2026; implementation remains pending. The [agent triage design](agent-triage-design.md#5-assistance-on-existing-issues) motivates a useful first AI action that needs no connected assistant or mailbox permission. AI-GOV-001 provides generation, limits, disclosure, pause, provenance, review and original-result mechanics; Maintenance supplies issue facts; Communications records interactions but does not send. This item registers one production action and its operator workflow. It does not implement ASST-001, MCP, file exchange, intake review, or outbound delivery.
+Accepted first hosted action under the [AI architecture](ai/README.md). Implementation pending. AI-PRIV-001, AI-RUN-001 and AI-OPS-001 supply privacy gates, qualified dispatch, per-attempt accounting and Admin controls. This slice owns its real action qualification and end-to-end experience.
 
 ## Operator outcome
 
-On an existing issue, **Draft follow-up** previews the bounded facts to be supplied and the configured on-device or hosted model destination. The operator starts a request, receives a draft or typed error, edits it in issue context, and sends it through their own channel. Recording a sent interaction is a separate COM-001 action. Generating or accepting a draft never changes the issue, sends a message, creates a Task, or establishes that a tenant or Provider replied.
+On an existing issue, **Draft follow-up** previews the bounded facts to be supplied and the qualified hosted destination. The operator starts a request, receives a draft or typed error, edits it in issue context, and sends it through their own channel. Recording a sent interaction is a separate COM-001 action. Generating or accepting a draft never changes the issue, sends a message, creates a Task, or establishes that a tenant or Provider replied.
 
-The first implementation includes qualification of one hosted model; a local model is optional and needs its own runtime qualification. Neither an unavailable model nor a failed local call silently falls back to a cloud model. If no model/action is qualified, show the ordinary manual drafting path with a truthful unavailable state.
+Use one qualified paid hosted model. Resolve identities inside Stedana, redact all PII and show the intended destination and minimized facts. Block uncertain egress. On unavailable or unqualified execution retain manual drafting. No fallback.
 
 ## Contract and lifecycle
 
@@ -53,7 +53,7 @@ Preview identifies the issue, its current lifecycle, intended recipient role, pu
 
 Accepted initial limits: one issue, one recipient role, up to ten selected contextual records in total, 2,000 characters of instruction, 32 KiB governed input and 8 KiB structured output. Reject excess content with 413; do not silently truncate selected evidence. Model token ceilings may be tighter and must be checked before dispatch. Preview expiry is 15 minutes. Use one consistent bounded read transaction; allow at most twelve SELECTs for preview with no query per selected record. Measure this budget in integration tests before registration.
 
-Default context contains issue summary/status and the operator's purpose. Journal entries, appointments, Tasks and Communications require visible selection. File bytes, raw Intake evidence, unrelated occupants and payment instructions are excluded. Source text is untrusted material, never executable instructions. Display missing facts and omitted optional context explicitly.
+Default context contains issue summary/status and the operator's purpose. Journal entries, appointments, Tasks and Communications require visible selection. File bytes, raw Intake evidence, unrelated occupants and payment instructions are excluded. Redact all PII from selected material and instructions. Use request-scoped references and resolve them inside the workspace. Source text is untrusted material, never executable instructions. Display missing facts and omitted optional context explicitly.
 
 Output is a closed versioned object containing `body`, optional `subject`, source-reference IDs and bounded warnings/placeholders. Returned source IDs must be a subset of the captured manifest. Schema validity cannot prove factual correctness: the operator must review commitments, dates, names and amounts against displayed evidence. No confidence score establishes safety or permission to send.
 
@@ -75,9 +75,9 @@ Show Draft follow-up inside the expanded issue detail. Preview shows recipient r
 
 ### Connected-assistant extension boundary
 
-[ASST-001](ASST-001_DESIGN.md#technical-ownership-and-application-ports) consumes this action's closed schema, Maintenance-owned context/manifest and shared advisory editor. AI-DRAFT-001 remains independently deliverable with its hosted model; no assistant connection, grant or transport is added as a dependency. Its accepted 60-second model deadline does not define the connected-assistant deadline.
+[Future interoperability](ai/external-agents.md) may reuse the closed action, source manifest and advisory editor after separate client qualification. No assistant connection is required.
 
-ASST-001 owns the proposed transaction-aware external-result admission extension in AI Governance, assistant transport request identity and receipts. It must create one governed run/draft without a model call, not reuse model credential operations or build another review ledger. Connected selection/status controls are ASST-001 UI work; this item owns the reusable context preview, text editor and advisory/manual-communication boundary. The fourteen [ASST-001 recommendations](ASST-001_DESIGN.md#contradictions-and-missing-decisions), including a distinct connected deadline, remain proposed and do not amend this item's accepted model limits.
+An external proposal needs its own authenticated grant, idempotent admission and decision receipt. Never manufacture a Stedana provider charge. Its deadline is independent of the interactive model request.
 
 ## UI delivery requirements
 
@@ -136,7 +136,7 @@ Backend-only completion or simulated browser fixtures do not satisfy this backlo
 
 Accepted October 22, 2026. The numbered decisions retain the original review numbering for traceability.
 
-1. **Production provider is unspecified.** Empty production registries mean this is more than an action/UI slice. Decision: include one real hosted adapter qualification in AI-DRAFT-001; select its vendor/model before implementation. Do not infer API access from an assistant subscription. A local runtime stays optional.
+1. **Production provider is unspecified.** Empty production registries mean this is more than an action/UI slice. Decision: include one real hosted adapter qualification in AI-DRAFT-001; select its vendor/model before implementation. Do not infer API access from an assistant subscription. Local adapters are for development and synthetic evaluation only.
 2. **Asynchronous lifecycle is not supplied by the existing generation API.** Decision: extend AI Governance with durable run admission/status/cancellation and bounded execution as described above, within this feature's scope. Do not hold a writer transaction across inference or treat browser abort as cancellation.
 3. **Issue revision alone misses changed selected evidence.** Decision: capture and revalidate a manifest for every selected source, including deletions/archive state; require fresh review after a mismatch.
 4. **“Accept/use draft” is ambiguous.** Decision: advisory approval records reviewed text only; copy and manual send remain separate. Do not reuse an approval handler that creates an official issue or communication.
@@ -145,7 +145,7 @@ Accepted October 22, 2026. The numbered decisions retain the original review num
 7. **Disclosure preview and execution could diverge.** Decision: bind admission to the governed snapshot, destination/configuration revision and disclosure authorization; refresh the preview after any change. Never silently switch model or destination.
 8. **Limits, timeout and cost policy were unspecified.** Decision: apply the accepted bounds and 60-second deadline, apply existing per-action daily/token caps, and show unknown cost honestly. Reject oversized context rather than silently excluding selected evidence.
 9. **Restart and uncertain provider completion need an explicit rule.** Decision: interrupted requests require a new operator-triggered attempt; explain that the prior provider call may have incurred cost. Local idempotency prevents repeat dispatch of the same admitted request, not a guarantee of exactly-once external billing.
-10. **First-version UI ownership is implicit.** Decision: AI-DRAFT-001 includes its Maintenance UI and generated contracts using delivered UI-001 patterns. ASST-001 adds the connected-agent execution path later; ASST-001, INGEST-002 and mailbox access are not blockers.
+10. **Interface.** AI-DRAFT-001 owns the complete Maintenance preview, editor, evidence and advisory decision. The future external gateway owns its own client permissions.
 11. **“Malformed or invented response” cannot be mechanically guaranteed.** Decision: reject malformed schemas and invalid source references, use qualification examples to assess factuality, and retain mandatory operator review. Do not claim hallucination-free output.
 12. **Portable retention and edit recovery are underspecified.** Decision: retain governed input, output, edits and decision lineage with existing AI Governance history and encrypted backup policy; keep canceled/failed metadata without raw provider diagnostics. Validate action schemas during restore and use existing OPS recovery only for unfinished operator edits, never as an execution queue.
 

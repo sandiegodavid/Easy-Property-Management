@@ -104,3 +104,7 @@ follows from Pilot 0 alone.
 
 - [Operator sign-in and renewal](operator-sign-in.md) describes the shipped workflow. Use the [live verification gate](../../operations/pilot0-release-rollout.md#3-canary-and-cohort-rollout) for releases that change identity.
 - [Nightly late-fee assessment](recovery.md#late-fee-assessment-before-nightly-backup) is implemented and synthetically qualified. Complete [host runner and timer qualification](../../operations/backup-restore-and-maintenance.md#qualify-the-nightly-assessment-runner) before counting this capability as live.
+
+## Separate AI and recovery gates
+
+[Managed AI delivery](../../../active/ai/delivery-plan.md) does not gate core HOSTED-001 or portals. Require current host identity, entitlements, scoped secrets, recovery fences, redacted operations and all five deployment smoke checks before separate capability activation. Require warm capacity before continuous monitoring. Reassess migration safety before durable customer admission. [SUB-011](../../../active/SUB-011_DESIGN.md) targets read-only independent continuity outside commercial rollout.

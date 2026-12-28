@@ -2,7 +2,7 @@
 
 This index lists active designs, open rollout gates, and remaining planned work. The [backlog](../FEATURE_BACKLOG.md) is authoritative for status and dependencies. Shipped operator workflows are documented directly in the [module guides](../modules/finance.md), [UI guides](../ui/operator-experience.md), and [operator manual](../../manual/README.md).
 
-The [agent triage design](agent-triage-design.md) is the accepted direction for remaining assistant-related backlog. Its feature designs below own implementation details; the document does not describe shipped behavior.
+Start with the [accepted AI architecture](ai/README.md), [phased delivery gates](ai/delivery-plan.md) and [decision log](ai/decisions.md). These are designs, not deployed capabilities. The separate [SUB-011 continuity reader](SUB-011_DESIGN.md) is future work.
 
 ## Immediate hosted and portal delivery
 
@@ -30,7 +30,7 @@ Each functional backlog includes its own UI and browser acceptance. The former U
 
 ## Proposed domain and integration changes
 
-These retain their domain contracts. Stedana is **hosted-first** (December 11, 2026; see [agent triage addendum](agent-triage-design.md#15-hosted-first-addendum-2026-12-11)): HOSTED-001 and the portals above have immediate priority; other statuses/dependencies remain in the backlog. Local-first transport, file-bridge, and local-installation assumptions in October 2026 designs are superseded for production; any feature requires explicit hosted actor, secret/storage, source-fence, and recovery qualification before availability there. Imports remain all-tier when delivered. Older baseline observations are design-time context.
+These retain their domain contracts. Stedana is **hosted-first** (December 11, 2026; see [system boundaries](ai/architecture.md)): HOSTED-001 and the portals above have immediate priority; other statuses/dependencies remain in the backlog. Local-first transport, file-bridge, and local-installation assumptions in October 2026 designs are superseded for production; any feature requires explicit hosted actor, secret/storage, source-fence, and recovery qualification before availability there. Imports remain all-tier when delivered. Older baseline observations are design-time context.
 
 - [Shared notification service and delivery plan](NOTIFY-001_DESIGN.md) and [automated rent notices](RENT_NOTICES_DESIGN.md) cover planned paid hosted delivery and lease workflows.
 - [DATA-002](DATA-002_DESIGN.md).
@@ -40,10 +40,7 @@ These retain their domain contracts. Stedana is **hosted-first** (December 11, 2
 - [INGEST-002](INGEST-002_DESIGN.md).
 - [LEGAL-001](LEGAL-001_DESIGN.md).
 - [AI-DRAFT-001](AI-DRAFT-001_DESIGN.md): contextual draft from an EPM-invoked model, without assistant pairing.
-- [ASST-001](ASST-001_DESIGN.md): shared connected-assistant technical design and included UI (external-agent interoperability contract; hosted-first note added).
-- [MCP-001](MCP-001_DESIGN.md): local MCP transport (demoted to dev/showcase under hosted-first; product MCP would be a remote Streamable HTTP gateway).
-- [ASST-FILE-001](ASST-FILE-001_DESIGN.md): proposed file transport (demoted to local/demo intake channel under hosted-first).
-- [ASST-INTAKE-001](ASST-INTAKE-001_DESIGN.md): scheduled source discovery and proposal admission (superseded in part by hosted-first native intake; proposal/ack semantics remain).
+- [Managed intake and lifecycle](ai/maintenance-intake.md), [lease intelligence](ai/document-intelligence.md), [owner updates](ai/owner-narratives.md) and [future external interoperability](ai/external-agents.md).
 - [OBS-001](OBS-001_DESIGN.md): local diagnostics and opt-in usage aggregation (hosted operational observability is owned by HOSTED-001).
 
 Universal Reader has a [UR-001 baseline technical design](UR-001_DESIGN.md), with seven implementation slices and twelve proposed decisions, supported by [research](../research/universal-reader/UNIVERSAL_READER_RESEARCH.md); its parallel work does not replace DATA scopes/dependencies. See [backlog](../FEATURE_BACKLOG.md) for all undesigned/planned features and hard dependencies.

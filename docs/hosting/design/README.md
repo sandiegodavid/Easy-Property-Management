@@ -1,5 +1,7 @@
 # Hosted MVP Design (`HOSTED-001`)
 
+Planned extensions · [Managed AI boundaries](../../active/ai/architecture.md) · [Release gates](../../active/ai/delivery-plan.md) · [Independent recovery](../../active/SUB-011_DESIGN.md). These do not change current hosted rollout status.
+
 For the live Pilot 0 (`H01–H06`) architecture and accepted decisions, see [../ARCHITECTURE.md](../ARCHITECTURE.md). For operational procedures, see [../operations/README.md](../operations/README.md).
 
 This folder holds the **accepted HOSTED-001 specification** governing both live platform invariants and future `H07–H12` slices:

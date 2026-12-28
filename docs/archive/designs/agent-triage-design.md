@@ -1,4 +1,6 @@
 # Agent Triage for Property-Maintenance Intake — Design
+
+> **Archived design.** The [hosted AI architecture](../../active/ai/README.md) supersedes this proposal. Retained for historical rationale and prior contracts only.
 *Designed 2026-10-19 with David. Status: design only, not yet filed to Linear.*
 
 Status update 2026-12-11: superseded in part by the hosted-first decision. The proposal schema, review queue, idempotency, ack, and audit semantics in this design remain the contract. The local-first deployment assumptions do not: see the hosted-first addendum (section 15) at the end of this document before building from sections 1-3, 8, 10, 11, or 14.
@@ -1229,7 +1231,7 @@ David decided on 2026-12-11 that Stedana is hosted-first: local-first has too ma
 frictions (installation, updates and migrations across uncontrolled versions,
 backups depending on the customer's disk, an agent bridge needing the customer's
 computer awake, no tenant or owner portals or payment webhooks without exposing a
-home network, and version-and-logs support) and is mostly not worthwhile. The later [subscription contract](../hosting/design/mvp/workspace-subscriptions.md) retains a free standalone local edition. Hosted stays the default for managed services.
+home network, and version-and-logs support) and is mostly not worthwhile. The later [subscription contract](../../hosting/design/mvp/workspace-subscriptions.md) retains a free standalone local edition. Hosted stays the default for managed services.
 
 What this supersedes in the October design:
 

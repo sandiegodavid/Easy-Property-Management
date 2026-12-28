@@ -65,7 +65,7 @@ Setup is progressive and resumable: allow a minimal valid record, then offer a r
 
 Built-in AI controls live under Settings → **AI assistance**; AI remains optional and never becomes a permanent navigation destination. Keep default presentation brief and expand setup, scope, limits and diagnostics beneath D35 summary bars.
 
-- **Explicit route and consent:** Present **Off**, **On this device** and **Cloud service** with only registered, evaluated adapters/models. Cloud setup uses write-only credentials stored in the OS credential store (never in workspace data, browser storage or backups), a synthetic connection test and explicit destination/data-class disclosure; changing destination requires explicit permission. On-device setup shows runtime/model requirements and verified status without automatic background downloads.
+- **Planned hosted controls.** [AI assistance](../active/ai/architecture.md) defaults off. Show qualified provider, disclosed purpose, privacy, separate mailbox and capability grants and pause/revoke controls. Keep legacy device and credential setup confined to development. Review proposals in context and Home. See [security](../active/ai/security-and-privacy.md).
 - **Truthful availability and no silent fallback:** Show task availability separately (e.g., summaries Ready while transcription Unsupported). Unsupported or unavailable actions explain why and preserve manual work. Never silently fall back to cloud or another vendor; an explicit “Try with [provider]” must name the destination, preserve the draft and re-check disclosure/governance.
 - **Governance and draft review:** **Pause all AI assistance** blocks new model calls; late in-flight results must still pass current governance, and existing drafts remain reviewable. Label supported drafts with **Generated with [provider/model] · On this device/Cloud service**, keep source, bounded governed input, suggestion and operator edits separate, surface stale-source conflicts and require source-checked approval through the owning domain contract.
 
@@ -81,7 +81,7 @@ Layout adapts primarily with CSS grid/flex and canonical `px` breakpoints (preve
 
 Content remains usable at 200% zoom and at a 320 CSS-pixel viewport without two-dimensional page scrolling (data tables use a labeled horizontal scroll region with conditional keyboard scrollability). Dynamic `scroll-padding-top` / `scroll-padding-bottom` (tracking sticky chrome heights) and fixed top-layer skip links enforce WCAG 2.2 SC 2.4.11 (Focus Not Obscured). Recorded acceptance covers WCAG 2.2 AA (`wcag2a`, `wcag2aa`, `wcag21aa`, `wcag22aa`), SC 2.4.11 focus visibility, SC 2.5.8 coarse touch targets, 200% text reflow, hosted banner stacking, and rotation persistence across `320×568`, `360×800`, `390×844`, `768×1024`, `1024×768`, and `1440×900` (`apps/web/tests/responsive-mobile-tablet.spec.ts`); these proofs do not claim exhaustive accessibility certification.
 
-The single-operator application runs locally without sign-in. Responsive windows do not imply remote access. Unsupported routes explain capability limits. Files are accessed through validated APIs; secrets, source text and financial records stay out of browser storage.
+Development, testing and demos may run locally without sign-in. Responsive windows do not imply remote access. Unsupported routes explain capability limits. Files are accessed through validated APIs; secrets, source text and financial records stay out of browser storage.
 
 ## Deep dives
 

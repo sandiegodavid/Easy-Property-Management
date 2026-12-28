@@ -2,7 +2,7 @@
 
 Easy Property Management (Stedana) is a hosted-first, AI-assisted application for independent landlords and managers with roughly 1–50 rentable spaces. The MVP supports US properties, property-local dates in US IANA time zones, and USD monetary workflows.
 
-Each hosted customer runs in a dedicated, isolated hosted Operator container with private SQLite storage, managed identity, Admin provisioning, and off-host encrypted recovery. The planned free standalone edition uses the same business core without hosted services. Local development fixtures remain separate.
+Each hosted customer runs in a dedicated, isolated hosted Operator container with private SQLite storage, managed identity, Admin provisioning, and off-host encrypted recovery. Commercial use is hosted only. Local operation supports development, testing and synthetic demos. See the [AI design](docs/active/ai/README.md) and future [independent read-only recovery](docs/active/SUB-011_DESIGN.md).
 
 Delivered workflows cover portfolio and people, leases and inspections, maintenance, money, communications, Tasks, retained evidence, and live Home aggregation. Optional AI governance is implemented; available AI actions depend on registered capabilities. See the [feature backlog](docs/FEATURE_BACKLOG.md) for delivery status and planned integrations.
 

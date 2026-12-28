@@ -159,7 +159,9 @@ Follow the [Operator workflows](workspace-subscriptions.md#operator-workflows). 
 
 <a id="7-idle-workspaces-sessions-and-multiple-devices"></a>
 
-Eligible trial containers may suspend after approximately 15 minutes without human activity;
+[Monitored intake](../../../active/ai/maintenance-intake.md) requires reserved keep-warm capacity. Refuse activation without headroom. Account for warm costs and show actual maintenance gaps. A proven wake scheduler could replace this restriction later.
+
+Other eligible trial containers may suspend after approximately 15 minutes without human activity,
 paid containers stay warm initially. Automatic polling does not count as human activity.
 Track activity across all devices with bounded ephemeral/control observations rather
 than turning every request into business history. No suspension while admitted writes,

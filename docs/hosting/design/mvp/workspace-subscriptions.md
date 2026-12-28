@@ -8,7 +8,6 @@ One hosted workspace buys capacity for simultaneous active rental units. Devices
 
 | Offer | Active units | USD/month | USD/year when offered | Availability |
 | --- | ---: | ---: | ---: | --- |
-| Local | Unlimited | Free | Free | Standalone, self-managed, no online licensing |
 | Pilot 0 | Unlimited | Free | — | Invitation only, within qualified host capacity |
 | Commercial trial | 100 | Free | — | 30 days from first successful claim, no card |
 | Starter | 10 | 29 | 290 | Commercial |
@@ -19,7 +18,7 @@ One hosted workspace buys capacity for simultaneous active rental units. Devices
 
 All commercial tiers include the same core records, imports when available, owner reporting, audit, security, export, fair-use evidence storage and recovery. Basic email and hosted owner and tenant portals are included when independently qualified. Tenant and owner users do not subscribe. Payment execution requires separate processor approval and fee disclosure. Pilot 0 confers no automatic access to portals, paid providers or experiments. No permanent free hosted fallback.
 
-Local uses the shared business core with an explicit unlimited policy. It does not run hosted identity, billing, portals, managed backup or production test adapters. Local model execution and customer-provided credentials need no Stedana service subscription. Customers bear their own provider costs. There is no automatic local/cloud sync.
+Local unlimited policy is a development, test and synthetic demo fixture. No supported standalone commercial edition, BYOK or automatic local sync. Future [SUB-011](../../../active/SUB-011_DESIGN.md) provides a separate protected export and independent read-only reader. Hosted backup references alone are insufficient.
 
 ## Count the resulting portfolio
 
@@ -77,11 +76,11 @@ If Admin is offline, continue with the last valid snapshot including server-cloc
 - **Active.** Manual paid grants may be open-ended or have a contractual end. Complimentary exceptions are time-bounded and capacity-qualified. Record external payment confirmation, approved agreement, complimentary service, promotion or correction. Admin activation produces no payment receipt. Real charges require separate H12 approval. Later provider renewal failures receive seven days of grace before restrictions. Never grant an unconfirmed initial payment.
 - **Notices.** Give a welcome or transition notice, Settings reminder at 14 days remaining, Home notice at seven days, prominent reminders at three and one, then expiry and separate retention warnings. Deduplicate per workspace, deadline and event across devices. Use approved email when available.
 - **Days 1–30 after expiry.** Allow sign-in, reads, search, evidence downloads, export, portable backup access, plan history, security, account repair, subscription activation, submission lookup and controlled recovery. Preserve drafts for inspection, copying or discard. Block ordinary business writes, uploads and approvals. Continue integrity, backups, reconciliation, refunds and required payment wind-down. Resume drafts only after reactivation and explicit submission.
-- **Days 31–90.** Archive the hosted runtime where safe, retain verified recovery resources and offer restoration or export on request. This lifecycle state never archives portfolio records. After 90 days mark eligible for separately authorized retirement subject to holds, notices and policy. No automatic deletion. Prove an adequate export path before imposing expiry or retirement. Guided local migration is deferred.
+- **Days 31–90.** Archive the hosted runtime where safe, retain verified recovery resources and offer restoration or export on request. This lifecycle state never archives portfolio records. After 90 days mark eligible for separately authorized retirement subject to holds, notices and policy. No automatic deletion. Prove an adequate export path before imposing expiry or retirement. Separate offline recovery is deferred.
 
 ## Operator workflows
 
-**Settings → Workspace plan and protection.** Show plan, lifecycle, authoritative price if available, active units, capacity and available slots or excess. Unlimited editions show a count without a meter. Pilot shows notice terms and hides commercial controls until transition. Local explains self-management. Link the count to the unfiltered Properties directory with active and excluded totals and expandable Spaces. Explain vacancy and archive rules. Never suggest terminating a lease or automatically archiving a vacant property.
+**Settings → Workspace plan and protection.** Show plan, lifecycle, authoritative price if available, active units, capacity and available slots or excess. Unlimited plans show a count without a meter. Pilot shows notice terms and hides commercial controls until transition. Link the count to the unfiltered Properties directory with active and excluded totals and expandable Spaces. Explain vacancy and archive rules. Never suggest terminating a lease or automatically archiving a vacant property.
 
 **Files and storage.** Show “Unlimited storage included, subject to fair use.” Expand to explain individual limits of 25 MB email, 50 MB documents/images/audio and 100 MB video, temporary rate limits and a fair-use link. No byte-consumption meter, vendor names, database sizes or budget diagnostics. Separate backup protection, verified time, recovery options and actionable missing/damaged file messages.
 
@@ -110,7 +109,7 @@ Restore business data even above the cap. Retain the latest trusted assignment o
 
 Base eligibility, add-on entitlement, permissions, governance, consent and approval must all pass. Check at acceptance, before new provider spending or dispatch and before a business mutation. Reconcile external work already admitted. On expiry preserve outputs, evidence, review and manual continuation. Stop new premium work. Show available options in Settings without locked controls throughout daily work.
 
-Defer the general add-on catalog and credit machinery until needed. Test AI Operations at $19/$29/$49/$79 monthly by standard tier and managed Agent/API access at $20–40 per workspace only after cost research. SMS and voice use separately authorized prepaid allowances with low-balance notices, retained drafts and no automatic overage. Do not charge for permission controls or data export. Payment and screening services own their transaction ledgers. No premium bundle is assumed.
+[AI Operations and External Agent Access](../../../active/ai/observability-and-economics.md) are separate future entitlements. Previous AI Operations $19/$29/$49/$79 and external access $20–40 hypotheses are research only. No offer before measured workflow costs. Pilot requires explicit invitation and guardrails. Keep basic statements, security and export independent. Defer a general add-on catalog. SMS and voice use separately authorized prepaid allowances with low-balance notices, retained drafts and no automatic overage. Payment and screening services own their transaction ledgers.
 
 Required operational data covers assignments, expiry, bounded capacity outcomes, usage, audit and resource consumption. OBS-001 optional analytics require consent and allowlisted aggregates. No business content, tenant identities or default local reporting. During Pilot evaluate hypothetical tier fit from reported counts only, without visible warnings, changes or requests.
 

@@ -6,7 +6,7 @@ Status: future payment-feature design, aligned November 10, 2026 with the [hoste
 
 Close the payment gap identified in [market research](../../biz/EPM_MARKET_RESEARCH_2026-10-25.md#o2-payments-sold-on-payout-speed-and-transparency): make paying rent straightforward, expose fees and payout progress, and reconcile payment outcomes into the records operators already use. Payment completion and exception handling are part of delivery, not just checkout.
 
-Use the [subscription contract](../hosting/design/mvp/workspace-subscriptions.md) for eligibility. Local remains free. All paid hosted tiers and qualified trials include tenant access when released. Live payments require independent processor qualification. Pilot 0 excludes live collection. Tenants do not buy subscriptions.
+Use the [subscription contract](../hosting/design/mvp/workspace-subscriptions.md) for eligibility. Local is for development, testing and synthetic demos. All paid hosted tiers and qualified trials include tenant access when released. Live payments require independent processor qualification. Pilot 0 excludes live collection. Tenants do not buy subscriptions.
 
 Future Stripe Checkout/Billing/Customer Portal automation handles operator subscriptions in the hosted design. That choice does not select or qualify the rent-payment processor. Subscription charges, tenant rent transfers and recipient-paid processing fees have separate identities, authority and accounting. A subscription checkout return is neither proof of effective paid capability nor evidence that tenant rent was paid.
 

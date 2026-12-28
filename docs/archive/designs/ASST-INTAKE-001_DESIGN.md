@@ -1,10 +1,12 @@
 # ASST-INTAKE-001 — Qualified assistant source discovery
 
+> **Archived design.** The [hosted AI architecture](../../active/ai/README.md) supersedes this proposal. Retained for historical rationale and prior contracts only.
+
 ## Status and dependencies
 
 > **Hosted-first update (2026-12-11):** Superseded in part by the hosted-first decision (see [agent triage addendum](agent-triage-design.md#15-hosted-first-addendum-2026-12-11)). In the hosted product, channel/mail intake runs inside Stedana's hosted boundary rather than relying on a customer-hosted bring-your-own agent; the proposal envelope, evidence separation, idempotency, ack/reconciliation, and `INGEST-002` review semantics below remain the contract.
 
-Proposed feature design, October 20, 2026. The [agent triage design](agent-triage-design.md#2-how-a-channel-message-reaches-the-record) defines the desired behavior. INGEST-001 retains original evidence; INGEST-002 owns the five operator decisions and atomic issue consequences; ASST-001 owns authenticated admission, grants, durable receipts and health. This feature qualifies discovery through **one** working transport, either MCP-001 or ASST-FILE-001. It does not require both and does not grant the assistant official issue-write or outbound-send authority.
+Proposed feature design, October 20, 2026. The [agent triage design](agent-triage-design.md#4-intake-flow) defines the desired behavior. INGEST-001 retains original evidence; INGEST-002 owns the five operator decisions and atomic issue consequences; ASST-001 owns authenticated admission, grants, durable receipts and health. This feature qualifies discovery through **one** working transport, either MCP-001 or ASST-FILE-001. It does not require both and does not grant the assistant official issue-write or outbound-send authority.
 
 ## Channel discovery and evidence
 

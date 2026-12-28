@@ -4,7 +4,7 @@ Operators should start with the separate [operator manual](../manual/README.md),
 
 ## Start here
 
-Read these in order for the whole project. Easy Property Management (Stedana) is **hosted-first**: production runs as dedicated hosted Operator containers with managed identity, Admin provisioning, and off-host encrypted recovery, with a separate free standalone local edition in the accepted [subscription design](hosting/design/mvp/workspace-subscriptions.md).
+Read these in order for the whole project. Easy Property Management (Stedana) is **hosted-first**: production runs as dedicated hosted Operator containers with managed identity, Admin provisioning, and off-host encrypted recovery. Local is for development, tests and synthetic demos. See the planned [offline recovery edition](active/SUB-011_DESIGN.md).
 
 1. [Repository README](../README.md): hosted-first overview, container/local development setup, and test commands.
 2. [Hosting hub](hosting/README.md) and [Hosted Live Architecture](hosting/ARCHITECTURE.md): production topology, 6-store ownership, identity/session security, and off-host recovery.
@@ -42,7 +42,7 @@ For a specific change, read its owning module, relevant shared platform contract
 ## Shared contracts
 
 - [Project lifecycle](PROJECT_LIFECYCLE.md): the project remains greenfield through AI
-  triage delivery, with migration work deferred until then.
+  triage phase 2. Reassess earlier before admitting durable customer data.
 
 - [Developer tools and demo guides](development/README.md): script reference, external
   synthetic workspace setup and seeded-demo browser acceptance.
@@ -59,7 +59,7 @@ For a specific change, read its owning module, relevant shared platform contract
 
 ## Delivery, decisions and research
 
-[Feature backlog](FEATURE_BACKLOG.md) owns feature status, outcome and dependencies. [Current UI guides](ui/operator-experience.md), [workflows](ui/workflows.md), [frontend architecture](ui/frontend-architecture.md) and [validation evidence](ui/validation.md) describe completed core browser and Home delivery. [Active designs](active/README.md) contain proposed domain changes, feature-owned spreadsheet/issue-review, connected-assistant and deferred legal/HOA workflows. The [agent triage design](active/agent-triage-design.md) is the accepted direction for remaining assistant-related backlog. Completion requires its acceptance gate, not merely a guide or design approval.
+[Feature backlog](FEATURE_BACKLOG.md) owns feature status, outcome and dependencies. [Current UI guides](ui/operator-experience.md), [workflows](ui/workflows.md), [frontend architecture](ui/frontend-architecture.md) and [validation evidence](ui/validation.md) describe completed core browser and Home delivery. [Active designs](active/README.md) contain proposed domain changes, feature-owned spreadsheet/issue-review, connected-assistant and deferred legal/HOA workflows. The [AI architecture](active/ai/README.md) and [delivery gates](active/ai/delivery-plan.md) guide managed workflows and future interoperability. Completion requires its acceptance gate, not merely a guide or design approval.
 
 [Decisions](DECISIONS.md) preserves agreed rationale, including future product decisions. [Roadmap](ROADMAP.md) groups intended delivery. [Research](research/README.md) contains dated external investigations and experiments; findings need verification before implementing a changing provider/runtime capability.
 

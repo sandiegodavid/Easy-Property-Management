@@ -1,5 +1,7 @@
 # Hosted MVP Documentation (`HOSTED-001`)
 
+Planned extensions · [Managed AI boundaries](../active/ai/architecture.md) · [Release gates](../active/ai/delivery-plan.md) · [Independent recovery](../active/SUB-011_DESIGN.md). These do not change current hosted rollout status.
+
 **Status:** Pilot 0 (`H01–H06`) **LIVE / GO** · **H07** automated Add Operator deployed on both `epm-h07-candidate` (`epmdemo.xyz`) and Pilot 0 (`epm-h02-host`, `stedana.com`, zero-op redeployed & `demo-a` provisioned/claimed 2026-12-24; live `SMOKE-01`–`SMOKE-05` canary gate and live transactional email remain open) · **`STORAGE-001`** (Cloudflare R2 evidence storage + quota retirement) and **`H08` (`SUB-001`–`SUB-003`)** (unit-based subscription policy, usage reporting, and capacity enforcement) are implemented and locally verified, pending live Worker/GCP rollout and hosted qualification · remaining **`H08` (`SUB-004`–`SUB-008`) and `H09–H12`** stay gated on the 4-week Pilot 0 repeat-use evaluation. See [H07 qualification status](design/mvp/h07-8-checkpoint.md) and [remaining rollout gates](../active/h07-8-qualification.md).
 
 Easy Property Management runs as a single-operator hosted workspace per customer: one isolated Operator container and private SQLite mount (with hosted evidence blobs moving to encrypted Cloudflare R2 under `STORAGE-001`) per operator on an Ubuntu 24.04 GCE host (`epm-h02-host`, `stedana.com`), fronted by Cloudflare Tunnel + Caddy and protected by off-host encrypted Cloudflare R2 + GCP Cloud KMS recovery.

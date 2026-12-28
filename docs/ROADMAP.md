@@ -12,7 +12,7 @@ PORTAL-001 and PORTAL-002 follow HOSTED-001 in priority. [Their plan](active/POR
 
 ## Core product scope and other functional work
 
-Stedana is **hosted-first**: production customers run in isolated hosted workspaces, paired with a planned free unlimited standalone local edition (with dev/test/demo fixtures kept isolated). Current module/UI guides describe delivered operator workflows. The following product areas retain the status and phase recorded in the backlog; this list is not a claim that they are all implemented or immediate prerequisites to hosting.
+Stedana is **hosted-first**: production customers run in isolated hosted workspaces. Local use is limited to development, tests and synthetic demos. [Independent read-only recovery](active/SUB-011_DESIGN.md) is planned separately. Current module/UI guides describe delivered operator workflows. The following product areas retain the status and phase recorded in the backlog; this list is not a claim that they are all implemented or immediate prerequisites to hosting.
 
 Deliver complete, understandable workflows for:
 
@@ -26,11 +26,11 @@ Deliver complete, understandable workflows for:
 - Jurisdiction-sourced notice-deadline alerts and effective-dated rent adjustments with operator confirmation.
 - Owner-reported rent receipts, client-owner concern tracking, owner balances, and manual owner-disbursement tracking.
 - Operator-recorded owner/tenant reports with clear attribution for rental and property issues.
-- Hosted ingestion of issue messages and attachments from connected Gmail, Outlook.com/Hotmail, and SMS sources, plus voice notes, into the operator review queue.
-- AI-assisted issue detection, structured field extraction, property/reporter matching, urgency suggestions, duplicate detection, advisory diagnosis, maintenance triage, and provider recommendations informed by internal history, outcomes, response times, costs, and recorded reputation data.
-- Voice-note recording/import with AI transcription, concise issue summaries, editable results, and review history.
+- Manual message review first. Qualify one scoped Gmail connection or a forwarding alternative. Other channels are deferred.
+- [Managed AI program](active/ai/delivery-plan.md) — synthetic evaluation, contextual drafting, manual triage, one qualified mail transport, lifecycle assistance and cited lease intelligence. Owner narratives, photos and external MCP depend on measured demand and safety.
+- Voice notes and transcription are separately gated later extensions.
 - Listing, lead, showing, offer, application, applicant-financial, and human lease-approval tracking.
-- Approved document templates plus AI-assisted document drafting, summarization, comparison, and rental-listing drafts with operator approval.
+- Compare reviewed lease terms and evidence. Generic AI document drafting is outside this program.
 - Repair intake, quotes, configurable provider categories, vendor history, and work journals.
 - Action dashboard and drill-down reporting.
 

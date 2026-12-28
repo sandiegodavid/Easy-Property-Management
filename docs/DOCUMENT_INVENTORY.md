@@ -1,5 +1,7 @@
 # Documentation disposition inventory
 
+[Managed AI design index](active/ai/README.md) and [SUB-011 recovery design](active/SUB-011_DESIGN.md) supersede local commercial delivery. Historical triage and adapter proposals are indexed in the [archive](archive/README.md).
+
 Consolidated October 11, 2026. Existing backlog status is preserved; source/model/router/test inspection supplies the current guide map. This is a documentation reconciliation, not a general code review or new test certification.
 
 ## Immediate hosted and portal references
@@ -69,7 +71,7 @@ its recorded paths and pins.
 | MAINT-002_DESIGN.md | ✅ Done | [maintenance.md](modules/maintenance.md) | — | [Completed acceptance](archive/designs/MAINT-002_DESIGN_COMPLETED_2026-10-13.md); [original design](archive/designs/MAINT-002_DESIGN.md) |
 | MAINT-003_DESIGN.md | ✅ Done | [maintenance.md](modules/maintenance.md) | — | [Completed acceptance](archive/designs/MAINT-003_DESIGN_COMPLETED_2026-10-13.md); [original design](archive/designs/MAINT-003_DESIGN.md) |
 | MAINT-004_DESIGN.md | ✅ Done | [maintenance.md](modules/maintenance.md) | — | [Completed acceptance](archive/designs/MAINT-004_DESIGN_COMPLETED_2026-10-13.md); [original design](archive/designs/MAINT-004_DESIGN.md) |
-| MCP-001_DESIGN.md | Active proposal / see backlog | — | [MCP-001_DESIGN.md](active/MCP-001_DESIGN.md) | — |
+| MCP-001_DESIGN.md | Local design archived, remote conditional | — | [External assistants](active/ai/external-agents.md) | [Local MCP](archive/designs/MCP-001_DESIGN.md) |
 | META_MUSE_RESEARCH.md | Research / exploratory proposal | — | [META_MUSE_RESEARCH.md](research/META_MUSE_RESEARCH.md) | — |
 | OPS-001_DESIGN.md | ✅ Done | [operator.md](modules/operator.md) | Home composition delivered in DASH-001; future source registrations independently gated | [original design](archive/designs/OPS-001_DESIGN.md), [completed acceptance](archive/designs/OPS-001_DESIGN_COMPLETED_2026-10-13.md) |
 | OPS-001_TEST_MATRIX.md | Historical delivery / validation evidence | — | — | [OPS-001_TEST_MATRIX.md](archive/validation/OPS-001_TEST_MATRIX.md) |

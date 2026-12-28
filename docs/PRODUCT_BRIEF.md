@@ -12,7 +12,7 @@ The product should make three questions easy to answer:
 
 ## Target customer
 
-Independent landlords and property managers typically responsible for roughly 1–50 rentable spaces. This describes the target customer, not a hosted property/space entitlement.
+US third-party managers responsible for 10–100 rentable units across owners and independent landlords with 5–50 units. Initial AI discovery focuses on managers with 20–100 units. These ranges describe customers, not subscription limits.
 
 They do not need technical skills, but they are expected to have practical accounting and/or property-management experience in the initial release.
 
@@ -27,7 +27,7 @@ They may manage:
 
 From one dashboard, a user can see what money is due, what is vacant, what needs attention, and drill into the underlying property, tenant, transaction, lead, or repair.
 
-**Stedana is hosted-first.** Managed workspaces include identity, provisioning and encrypted off-host recovery. The free unlimited standalone edition leaves operations and backups to its user. Hosted portals remain separate.
+**Stedana is hosted-only for commercial use.** Managed identity, provisioning and encrypted recovery serve US managers (10–100 units) and landlords (5–50). Local operation supports development, tests and synthetic demos. [SUB-011](active/SUB-011_DESIGN.md) separately proposes independent offline access to exported records and evidence.
 
 The [hosted MVP design](hosting/design/HOSTED_MVP_DESIGN.md) and [Hosted Live Architecture](hosting/ARCHITECTURE.md) define the hosted platform on Google Cloud and Cloudflare: Admin portal, operator onboarding, subscriptions, off-host backups, and independently scheduled releases. Pilot 0 (`H01–H06`) is LIVE / GO, `H07` automated Add Operator is deployed (live smoke & transactional email pending), `STORAGE-001` (R2 evidence storage) and `SUB-001`–`SUB-003` (unit-based subscriptions) are implemented and locally verified, and remaining `H08–H12` slices plus tenant `PORTAL-001` and owner `PORTAL-002` follow. Planned services remain gated on their qualification milestones rather than being claimed as deployed.
 
@@ -80,7 +80,7 @@ Database references to attachments use workspace-relative paths so the whole wor
 - Pair every status color with clear text and an icon where useful.
 - Every aggregate report must open the records behind the number.
 - AI may draft and summarize, but users must approve anything sent, signed, or committed.
-- AI-created issue records remain drafts until the operator reviews and approves them against the original message.
+- AI proposes, a human decides and Stedana remembers. State-changing proposals go to Needs action with original evidence, immutable acknowledgements and audit. Preserve manual paths. Redact all PII before external inference or agent disclosure. Customer activation requires qualification and pricing requires measured costs.
 - The post-MVP voice-note extension treats audio as an input to transcription rather than a required permanent record; it retains the editable transcript, AI summary, and operator review history.
 - Residential lease decisions use consistent, documented criteria and must not use familial status or another protected characteristic. Household information is limited to lawful occupancy and lease-administration needs.
 - Applicant credit and financial evidence is collected for a stated purpose with consent, redacted where practical, and assigned a retention or deletion date.
@@ -112,18 +112,18 @@ This catalog describes business areas, not a claim that every workflow is delive
 5. **Owner management** — owner balances, funds due, manual disbursement approval and recording, and client-owner-raised general rental, lease, tenant, and vacancy concerns.
 6. **Listings, leads, and applicants** — manual listing creation, lead pipeline, showing schedule, offers and counteroffers, applications, lawful applicant qualification records, supporting financial evidence, and human approval decisions.
 7. **Communications and reminders** — a manual local owner/tenant interaction ledger, typed property/lease/rent context, and task-based rent or renewal follow-up. It records completed or received contacts; it does not send or ingest messages in this slice.
-8. **Issue inbox** — ingest issue messages and attachments from connected Gmail, Outlook.com/Hotmail, and SMS sources, plus locally recorded or imported voice notes, into a local review queue.
-9. **AI-assisted issue intake and maintenance guidance** — transcribe and summarize voice notes; detect likely property issues; extract the description and reporter; suggest the property, tenant, category, urgency, likely causes, clarifying questions, and next action; flag possible duplicates; assist with maintenance triage and vendor selection; and improve recommendations from internal history, repair outcomes, response times, costs, and recorded reputation data. Live reputation data may enrich recommendations when a later integration is available.
+8. **Maintenance intake** — start with manual evidence, then one qualified Gmail route with explicit coverage and recovery. Each message has one identity and independently reviewed problem items. Dedupe each effect. No automatic dismissal.
+9. **Maintenance follow-through** — review matching, urgency, vendor inquiries, repeated follow-ups, appointments, physical verification and invoice differences. Deterministic spending authority and owner-safe repair history work without AI.
 10. **Repairs** — operator-approved owner- or tenant-raised issues, reporter attribution, priority, quotes, assignment, cost, and work journals.
 11. **Service providers** — configurable service categories, past work, preferred/avoid status, references, and external-review links.
 12. **Reports** — occupancy, rent roll, delinquency, income/expenses, owner balances/disbursements, leasing funnel, and repair cost, all with drill-down.
-13. **AI-assisted documents and marketing** — maintain approved document templates; draft leases, addenda, notices, and listing copy; summarize obligations and missing information; and compare document versions, always subject to operator review.
+13. **Lease intelligence** — review cited extracted fields, discrepancies, amendments and scoped questions. Owner statement explanations and remote assistants remain conditional. Generic document drafting, autonomous actions and legal research are excluded.
 
 In the single-operator hosted MVP (and local dev/demo mode), the operator records or approves rent receipts and rental/property issues reported by owners or tenants and identifies who raised each item. Direct tenant and owner sign-in follow immediately after hosting: PAY-001 supplies the paid payment engine for PORTAL-001, and PORTAL-002 supplies owner access. The initial portal plan includes their required workflows and source prerequisites after hosting.
 
-Under the hosted-first architecture, future mailbox/SMS intake runs as a hosted service within Stedana's security boundary using least-privilege credentials kept outside portable business data and reauthorized after restore (see the [hosted-first addendum](active/agent-triage-design.md#15-hosted-first-addendum-2026-12-11)).
+The [AI architecture](active/ai/README.md) governs optional capabilities. Enable on informed opt-in only. Stedana owns monitoring of its configured sources. Operator-authorized deterministic alerts are separate from external business actions.
 
-Standalone voice notes may be recorded in the application or imported as audio files. The MVP does not record phone calls. After successful transcription, the source audio does not need to be retained. The application keeps the recording or import metadata, editable transcript, AI summary, confidence information, and operator decision.
+In a later extension, standalone voice notes may be recorded in the application or imported as audio files. The MVP does not record phone calls. After successful transcription, the source audio does not need to be retained. The application keeps the recording or import metadata, editable transcript, AI summary, confidence information, and operator decision.
 
 The current operator application records payment methods, including externally arranged automatic bank payments, without initiating transfers or storing online-banking credentials. Planned hosted PAY-001 adds processor-mediated collection through its separate tenant authorization boundary. A future-dated prepaid check covers one complete rent-expectation period, creates a property-local deposit reminder, and is not counted as received income until a confirmed correlated receipt/allocation handoff. Returned, voided, and replacement checks retain history without storing raw check or bank data.
 
@@ -161,8 +161,8 @@ These boundaries apply to the initial hosted MVP (Pilot 0 and core operator work
 - Move-in and move-out condition reports preserve separate observations and supporting files for the lease's space. Comparisons may identify possible damage or maintenance needs, but only a separate operator-reviewed financial workflow may approve a security-deposit deduction or refund.
 - Providers may have multiple configurable service categories, and AI suggestions retain their rationale, evidence, confidence, safety flags, and operator decision.
 - Every rental or property issue records the reporter and reporter role—owner, tenant, manager, or staff—along with its category and communication history.
-- Every ingested message retains its source, source identifier, sender, received time, attachments, sync state, and link to the original source; deduplication prevents the same message from creating multiple issues.
+- Each admitted message retains its exact source revision, permitted attachments and provenance. Prevent replay from duplicating a decision while allowing several explicitly reviewed problems in one message.
 - Voice-note intake retains the recorder, recorded or imported time, processing status, and editable transcript without requiring the source audio to remain after successful transcription.
-- AI issue suggestions retain their transcript when applicable, concise summary, extracted fields, confidence, source message when applicable, possible matches, duplicate candidates, and the operator's approve/edit/dismiss decision.
+- Retain approved source evidence, field-level provenance, matching rationale, operator edits, decisions and command receipts. Temporary unrelated messages expire under the governed policy.
 - Work journals and key communication events are append-only history.
 - Records use stable identifiers and portable formats so workspaces can be exported cleanly without lock-in, preserving relationships, financial totals, attachments, ingested-message history, voice-note transcripts and AI output, and review decisions. External account credentials are never included in portable exports and must be reauthorized after restore.

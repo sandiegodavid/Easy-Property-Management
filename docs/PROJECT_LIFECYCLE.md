@@ -1,9 +1,9 @@
 # Project lifecycle
 
-Easy Property Management remains a **greenfield project** until the AI triage feature
-is delivered. Hosted Pilot 0 test environments (`stedana.com` / `epmdemo.xyz`) run
-invited/disposable workspaces under this greenfield policy (still requiring fresh
-off-host backups before restarts), with no long-lived legacy schemas to migrate yet.
+Easy Property Management remains **greenfield** through production qualification of
+[AI phase 2](active/ai/delivery-plan.md) — manual message review through approved issue and receipt, independent of Gmail. Hosted Pilot 0 test environments (`stedana.com` / `epmdemo.xyz`) run
+invited/disposable workspaces under this policy (still requiring fresh
+off-host backups before restarts). Reassess and establish migration, recovery and retention readiness **before any earlier durable customer admission**. No long-lived records may depend on a disposable reset.
 
 ## Current development scope
 

@@ -1,5 +1,7 @@
 # ASST-FILE-001 — Managed local file adapter trial
 
+> **Archived design.** The [hosted AI architecture](../../active/ai/README.md) supersedes this proposal. Retained for historical rationale and prior contracts only.
+
 ## Status and delivery boundary
 
 > **Hosted-first update (2026-12-11):** Under the hosted-first decision (see [agent triage addendum](agent-triage-design.md#15-hosted-first-addendum-2026-12-11)), the local file bridge is demoted from a primary product transport to an optional local development and demo intake channel. Production intake runs as a hosted service within Stedana's boundary.
@@ -24,14 +26,14 @@ These are design-time observations of the current checkout, not test results.
 
 | Evidence | Implication |
 | --- | --- |
-| [Workspace archive staging](../../application/apps/server/app/modules/workspace/application/archive_service.py) stages the manifest, consistent SQLite snapshot and managed files; `_create_runtime_directories` creates database/files/exports/backups. | Merely placing an exchange in the workspace does not include it in backup. Add an explicit managed-exchange inventory and restore validation. Never recursively copy arbitrary workspace directories. |
-| [Archive validation](../../application/apps/server/app/modules/workspace/infrastructure/encrypted_archive.py) checks exact manifest inventory, hashes and current format/schema. | Extend the current greenfield format and retained validators together. Migration and legacy compatibility are out of scope before AI triage delivery. |
-| [Backup policy](../../application/apps/server/app/modules/workspace/application/backup_policy.py) uses workspace operation locks and private POSIX modes. | These protect EPM operations; they do not stop an external same-user process writing files or prove connection identity. |
-| [Workspace runtime](../../application/apps/server/app/modules/workspace/application/runtime.py) holds one server writer lock and rotates a read epoch. | Run admission through the active server. A watcher/helper must not become a second SQLite writer. Fence queued work on workspace/runtime changes. |
-| [AI registries](../../application/apps/server/app/modules/ai_governance/application/registry.py) and [ASST-001 implementation assessment](ASST-001_DESIGN.md#current-implementation-assessment) show the missing production action and assistant boundary. | Do not reuse model credential/probe operations for file submissions. Shared admission and the real action must exist before enabling the adapter. |
-| [AI Settings](../../application/apps/web/src/workflows/ai-governance.tsx) implements the current model workflow. | Add file-specific setup/diagnostics inside ASST-001's Connected assistants UI; do not imply that a model connection grants filesystem access. |
+| [Workspace archive staging](../../../application/apps/server/app/modules/workspace/application/archive_service.py) stages the manifest, consistent SQLite snapshot and managed files; `_create_runtime_directories` creates database/files/exports/backups. | Merely placing an exchange in the workspace does not include it in backup. Add an explicit managed-exchange inventory and restore validation. Never recursively copy arbitrary workspace directories. |
+| [Archive validation](../../../application/apps/server/app/modules/workspace/infrastructure/encrypted_archive.py) checks exact manifest inventory, hashes and current format/schema. | Extend the current greenfield format and retained validators together. Migration and legacy compatibility are out of scope before AI triage delivery. |
+| [Backup policy](../../../application/apps/server/app/modules/workspace/application/backup_policy.py) uses workspace operation locks and private POSIX modes. | These protect EPM operations; they do not stop an external same-user process writing files or prove connection identity. |
+| [Workspace runtime](../../../application/apps/server/app/modules/workspace/application/runtime.py) holds one server writer lock and rotates a read epoch. | Run admission through the active server. A watcher/helper must not become a second SQLite writer. Fence queued work on workspace/runtime changes. |
+| [AI registries](../../../application/apps/server/app/modules/ai_governance/application/registry.py) and [ASST-001 implementation assessment](ASST-001_DESIGN.md#current-implementation-assessment) show the missing production action and assistant boundary. | Do not reuse model credential/probe operations for file submissions. Shared admission and the real action must exist before enabling the adapter. |
+| [AI Settings](../../../application/apps/web/src/workflows/ai-governance.tsx) implements the current model workflow. | Add file-specific setup/diagnostics inside ASST-001's Connected assistants UI; do not imply that a model connection grants filesystem access. |
 
-Follow [Architecture](../ARCHITECTURE.md), [workspace ownership](../modules/workspace.md), [API contracts](../platform/api-contracts.md) and [frontend architecture](../ui/frontend-architecture.md). Current module guides describe shipped behavior; this active document owns the proposed extensions.
+Follow [Architecture](../../ARCHITECTURE.md), [workspace ownership](../../modules/workspace.md), [API contracts](../../platform/api-contracts.md) and [frontend architecture](../../ui/frontend-architecture.md). Current module guides describe shipped behavior; this active document owns the proposed extensions.
 
 ## Ownership, identity and permissions
 
