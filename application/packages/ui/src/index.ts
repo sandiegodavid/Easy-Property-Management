@@ -7,3 +7,4 @@ export * from "./bottom-sheet";
 export * from "./sticky-action-bar";
 export * from "./filter-bar-sheet";
 export * from "./responsive-table";
+export * from "./scroll-strip";

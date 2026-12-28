@@ -1,7 +1,7 @@
 import { DynamicFilterForm } from "./dynamic-filter-form";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { AsyncRegion, useFormFactor } from "@epm/ui";
+import { AsyncRegion, ScrollStrip, useFormFactor } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
 import { homeFilters, homeParams, useHomeReads } from "./home-transport";
 import {
@@ -197,13 +197,13 @@ function HomeTransport() {
         </DynamicFilterForm>
       </div>
       {isMobile && (
-        <nav className="home-jump-strip" aria-label="Jump to Home section">
+        <ScrollStrip className="home-jump-strip" aria-label="Jump to Home section">
           <a href="#home-section-work">Work queue</a>
           <a href="#home-section-money">Money</a>
           <a href="#home-section-calendar">Calendar</a>
           <a href="#home-section-review">Review</a>
           <a href="#home-section-inventory">Inventory</a>
-        </nav>
+        </ScrollStrip>
       )}
       <div className="home-grid">
         <div id="home-section-work" className="home-work">

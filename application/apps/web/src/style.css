@@ -1012,7 +1012,7 @@ a.home-item-card:hover {
   inset-inline-end: 0;
   z-index: 10;
   pointer-events: none;
-  width: min(20rem, calc(100vw - 2rem));
+  width: min(20rem, calc(100dvw - 2rem));
   margin: 0;
   padding: 0.75rem;
   border: 1px solid var(--border);
@@ -1210,6 +1210,7 @@ body {
   position: relative;
   max-width: 100rem;
   min-height: 100vh;
+  min-height: 100dvh;
   margin: 0 auto;
   background: var(--canvas);
   border-inline: 1px solid var(--border);
@@ -1249,6 +1250,7 @@ body {
 a {
   color: var(--accent);
   text-underline-offset: 0.2em;
+  touch-action: manipulation;
 }
 a:hover {
   text-decoration-thickness: 2px;
@@ -1278,6 +1280,7 @@ textarea {
 button,
 summary {
   cursor: pointer;
+  touch-action: manipulation;
 }
 button {
   margin: 0.25rem;
@@ -1331,6 +1334,7 @@ button:disabled,
   display: grid;
   grid-template-columns: 11.25rem minmax(0, 1fr);
   min-height: calc(100vh - var(--workspace-header-height));
+  min-height: calc(100dvh - var(--workspace-header-height));
 }
 @media (min-width: 768px) {
   .shell > .mobile-top-bar,
@@ -1775,6 +1779,7 @@ li {
     height: 100dvh;
     z-index: var(--z-sheet);
     box-shadow: var(--shadow);
+    overscroll-behavior: contain;
   }
   .tablet-rail-scrim {
     position: fixed;
@@ -5549,8 +5554,23 @@ a.directory-coverage-card:focus-visible {
 .new-tenant-dialog-header h2 {
   margin: 0;
 }
+.new-tenant-dialog-close {
+  flex-shrink: 0;
+  margin: 0;
+}
 .new-tenant-dialog-actions {
   margin-top: 1.25rem;
+}
+.hosted-demo-sign-in {
+  max-width: 34rem;
+  margin-block: 1.5rem;
+  padding: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.hosted-demo-sign-in > h2 {
+  margin-top: 0;
 }
 .lease-selected-entity {
   display: flex;
@@ -7320,7 +7340,48 @@ details.issue-detail-section > summary {
 
   .ui-dialog,
   .managed-security-dialog:modal {
-    max-inline-size: calc(100vw - 1.5rem);
+    max-inline-size: calc(100% - 1.5rem);
+    max-block-size: 90vh;
+    max-block-size: 90dvh;
+    padding: 1rem;
+    padding-bottom: max(1rem, var(--safe-bottom));
+    overscroll-behavior: contain;
+  }
+
+  .new-tenant-dialog-header {
+    padding-bottom: 0.75rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .new-tenant-dialog-actions,
+  .managed-security-dialog form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .new-tenant-dialog-actions > button,
+  .managed-security-dialog form > button {
+    flex: 1 1 8rem;
+    min-height: var(--tap-min);
+    margin: 0;
+  }
+
+  .hosted-demo-sign-in {
+    margin-block: 0.75rem;
+    padding: 1.25rem;
+  }
+
+  .hosted-demo-sign-in > button {
+    width: 100%;
+    min-height: var(--tap-min);
+    margin-inline: 0;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--canvas);
+    font-weight: 600;
   }
 
   .money-subtabs {

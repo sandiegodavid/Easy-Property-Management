@@ -7,6 +7,7 @@ import {
   FilterBarSheet,
   MobileFormChromeProvider,
   ResponsiveTable,
+  ScrollStrip,
   StickyActionBar,
   useFormFactor,
   useMobileFormChrome,
@@ -38,6 +39,7 @@ function Fixture() {
 
   const [disclosureOpen, setDisclosureOpen] = useState(false);
   const [showDelayedTable, setShowDelayedTable] = useState(false);
+  const [activeStripTab, setActiveStripTab] = useState("overview");
 
   return (
     <MobileFormChromeProvider>
@@ -243,6 +245,33 @@ function Fixture() {
               <p>Loading table…</p>
             )}
           </ResponsiveTable>
+        </section>
+
+        <section aria-label="Scroll strip demo">
+          <ScrollStrip
+            className="page-tabs"
+            aria-label="Workspace sections"
+            activeKey={activeStripTab}
+            style={{ maxWidth: "280px", flexWrap: "nowrap", overflowX: "auto" }}
+          >
+            {["overview", "units", "leases", "money", "maintenance", "reports"].map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                aria-current={activeStripTab === tab ? "page" : undefined}
+                onClick={() => setActiveStripTab(tab)}
+              >
+                {tab.charAt(0).toUpperCase() + tab.slice(1)}
+              </button>
+            ))}
+          </ScrollStrip>
+          <button
+            type="button"
+            data-testid="activate-reports-tab"
+            onClick={() => setActiveStripTab("reports")}
+          >
+            Jump to Reports tab
+          </button>
         </section>
 
         <section aria-label="Sticky action bar demo">

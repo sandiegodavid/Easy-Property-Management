@@ -299,3 +299,132 @@ test("ResponsiveTable keeps 0px page horizontal overflow at 320px and observes d
     true,
   );
 });
+
+test("BottomSheet and FilterBarSheet enforce overscroll-behavior: contain, guarded drag-dismiss, pointercancel snap-back, and resize transform reset", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const trigger = page.getByTestId("open-sheet");
+  await trigger.click();
+
+  const dialog = page.getByRole("dialog", { name: "More navigation" });
+  await expect(dialog).toBeVisible();
+  await expect(page.locator(".ui-bottom-sheet-backdrop")).toHaveCSS(
+    "overscroll-behavior",
+    "contain",
+  );
+  await expect(dialog.locator(".ui-bottom-sheet-body")).toHaveCSS("overscroll-behavior", "contain");
+  await expect(dialog.locator(".ui-bottom-sheet-handle")).toBeVisible();
+
+  // Clicking the Close button inside the drag zone still closes cleanly (not swallowed by drag handlers).
+  await dialog.getByRole("button", { name: "Close More navigation" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  // Short drag (< 72px) or pointercancel snaps back with cleared transform and stays open.
+  await trigger.click();
+  await expect(dialog).toBeVisible();
+  const dragZone = dialog.locator(".ui-bottom-sheet-drag-zone");
+  await dragZone.dispatchEvent("pointerdown", {
+    pointerId: 1,
+    pointerType: "touch",
+    clientY: 100,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointermove", {
+    pointerId: 1,
+    pointerType: "touch",
+    clientY: 140,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointercancel", {
+    pointerId: 1,
+    pointerType: "touch",
+    clientY: 140,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate((el) => el.style.transform)).toBe("");
+
+  // Dragging downward >= 72px dismisses the sheet and restores focus.
+  await dragZone.dispatchEvent("pointerdown", {
+    pointerId: 2,
+    pointerType: "touch",
+    clientY: 100,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointermove", {
+    pointerId: 2,
+    pointerType: "touch",
+    clientY: 195,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointerup", {
+    pointerId: 2,
+    pointerType: "touch",
+    clientY: 195,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  // FilterBarSheet clears inline transform if resized to tablet mid-drag (panel stays mounted inline).
+  const filterTrigger = page.getByRole("button", { name: "Filters (1)" });
+  await filterTrigger.click();
+  const filterDialog = page.getByRole("dialog", { name: "Filters" });
+  await expect(filterDialog).toBeVisible();
+  const filterDragZone = filterDialog.locator(".ui-bottom-sheet-drag-zone");
+  await filterDragZone.dispatchEvent("pointerdown", {
+    pointerId: 3,
+    pointerType: "touch",
+    clientY: 100,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await filterDragZone.dispatchEvent("pointermove", {
+    pointerId: 3,
+    pointerType: "touch",
+    clientY: 145,
+    isPrimary: true,
+    bubbles: true,
+  });
+  expect(await filterDialog.evaluate((el) => el.style.transform)).toBe("translateY(45px)");
+
+  await page.setViewportSize({ width: 844, height: 600 });
+  await expect(filterDialog).toHaveCount(0);
+  expect(
+    await page
+      .locator(".ui-filter-sheet-inline")
+      .evaluate((el) => (el as HTMLElement).style.transform),
+  ).toBe("");
+});
+
+test("ScrollStrip renders direct <nav> container, displays edge cues, and auto-scrolls active tab into view", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const nav = page.getByRole("navigation", { name: "Workspace sections", exact: true });
+  await expect(nav).toBeVisible();
+  await expect(nav).toHaveClass(/page-tabs/);
+  await expect(nav).toHaveAttribute("data-scroll-right", "true");
+
+  await page.getByTestId("activate-reports-tab").click();
+  await expect
+    .poll(() =>
+      nav.evaluate((el) => {
+        const active = el.querySelector<HTMLElement>('[aria-current="page"]');
+        if (!active) return false;
+        const container = el.getBoundingClientRect();
+        const item = active.getBoundingClientRect();
+        return item.left >= container.left - 1 && item.right <= container.right + 1;
+      }),
+    )
+    .toBe(true);
+  await expect(nav).toHaveAttribute("data-scroll-left", "true");
+});

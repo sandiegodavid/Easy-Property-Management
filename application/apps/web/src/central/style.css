@@ -1,3 +1,18 @@
+body {
+  padding: max(1.5rem, env(safe-area-inset-top, 0px)) max(1rem, env(safe-area-inset-right, 0px))
+    max(1.5rem, env(safe-area-inset-bottom, 0px)) max(1rem, env(safe-area-inset-left, 0px));
+}
+
+section.operator-sign-in {
+  box-sizing: border-box;
+  max-width: 32rem;
+  margin-inline: auto;
+  padding: 2rem;
+  background: #f0f5ef;
+  border: 1px solid #abbeb3;
+  border-radius: 1rem;
+}
+
 .operator-sign-in .remember-browser {
   display: flex;
   align-items: center;
@@ -13,7 +28,44 @@
 }
 
 .operator-sign-in .email-alternative {
-  border-top: 1px solid currentColor;
+  border-top: 1px solid #abbeb3;
   margin-top: 1rem;
   padding-top: 1rem;
+}
+
+.operator-sign-in button {
+  touch-action: manipulation;
+}
+
+@media (max-width: 767px) {
+  body {
+    padding: max(1rem, env(safe-area-inset-top, 0px)) max(0.75rem, env(safe-area-inset-right, 0px))
+      max(1.25rem, env(safe-area-inset-bottom, 0px)) max(0.75rem, env(safe-area-inset-left, 0px));
+  }
+
+  section.operator-sign-in {
+    padding: 1.25rem;
+    border-radius: 0.85rem;
+  }
+
+  .operator-sign-in h1 {
+    font-size: 1.6rem;
+    line-height: 1.25;
+  }
+
+  .operator-sign-in button {
+    width: 100%;
+    min-height: 2.75rem;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  section.operator-sign-in {
+    background: #25332c;
+    border-color: #4b635b;
+  }
+
+  .operator-sign-in .email-alternative {
+    border-top-color: #4b635b;
+  }
 }

@@ -1,6 +1,6 @@
 import { DynamicFilterForm, filterError } from "../shared/dynamic-filter-form";
 import { filterFormData, InstantFilter } from "../shared/instant-filter";
-import { FilterBarSheet, FilterChip } from "@epm/ui";
+import { FilterBarSheet, FilterChip, ScrollStrip } from "@epm/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -63,12 +63,12 @@ export function IntakeWorkspace() {
             )}
           </header>
           {isDirectory && (
-            <nav className="page-tabs" aria-label="Conversation views">
+            <ScrollStrip className="page-tabs" aria-label="Conversation views" activeKey="intake">
               <Link to="/conversations">Conversations</Link>
               <Link to="/conversations?intake=true" aria-current="page">
                 Retained sources
               </Link>
-            </nav>
+            </ScrollStrip>
           )}
         </>
       )}

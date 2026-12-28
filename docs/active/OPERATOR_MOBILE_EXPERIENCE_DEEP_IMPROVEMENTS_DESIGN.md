@@ -1,6 +1,6 @@
 # Operator Mobile Experience Deep Improvements (`UI-MOBILE-003`)
 
-- **Status:** Proposed — Revised for Design Review Round 2 (all 12 Round 1 findings addressed)
+- **Status:** In progress — Design Approved; Slice 1 implemented & pending code review; see [Checkpoint](OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_CHECKPOINT.md)
 - **Date:** 2026-12-28
 - **Follows:** [Operator Mobile & Tablet UI Design (`UI-MOBILE-001`)](OPERATOR_MOBILE_TABLET_UI_DESIGN.md) (Complete) · [Operator Mobile UX Ergonomics & Information Density Polish (`UI-MOBILE-002`)](OPERATOR_MOBILE_UX_POLISH_DESIGN.md) (Complete)
 - **Owning docs:** [Operator experience](../ui/operator-experience.md) · [Frontend architecture](../ui/frontend-architecture.md) · [Product brief](../PRODUCT_BRIEF.md) · [Architecture](../ARCHITECTURE.md) · [Feature backlog](../FEATURE_BACKLOG.md) · [Active index](README.md)
@@ -95,7 +95,7 @@ Implementation is organized into **4 cohesive, independently reviewable and test
 
 ### Slice 1 — Sheet/Dialog Ergonomics, Dynamic Viewport Stability, Scroll Strips & Central Sign-In
 
-- **Status:** Planned
+- **Status:** Implemented (Pending Review) — see [Checkpoint](OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_CHECKPOINT.md#slice-1)
 - **Target files:**
   - `application/packages/ui/src/bottom-sheet.tsx`
   - `application/packages/ui/src/filter-bar-sheet.tsx`
@@ -310,8 +310,8 @@ Implementation is organized into **4 cohesive, independently reviewable and test
 
 | Slice | Scope | Status | Review | Checkpoint |
 | --- | --- | --- | --- | --- |
-| **Design** | `UI-MOBILE-003` proposals & 4-slice plan | Proposed (Rev 2) | Round 2 pending | — |
-| **Slice 1** | Sheet/Dialog ergonomics, dynamic viewports, `ScrollStrip`, Central sign-in | Planned | Pending | — |
+| **Design** | `UI-MOBILE-003` proposals & 4-slice plan | Approved | Approved (12/12 resolved) | — |
+| **Slice 1** | Sheet/Dialog ergonomics, dynamic viewports, `ScrollStrip`, Central sign-in | Implemented | Pending Review | [Slice 1](OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_CHECKPOINT.md#slice-1) |
 | **Slice 2** | 6 stacked mobile tables (with ARIA & print safety), sticky-col cap, unstacked grid & alignment fixes | Planned | Pending | — |
 | **Slice 3** | Field inspection walkthrough bar & mobile keyboard/input precision | Planned | Pending | — |
 | **Slice 4** | Home collection filters, Search jump strip, Recovery, Tap-to-Call, Settings preview, final verification | Planned | Pending | — |

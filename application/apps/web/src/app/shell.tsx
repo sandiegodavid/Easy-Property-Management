@@ -19,6 +19,7 @@ import {
 import {
   FORM_FACTOR_QUERIES,
   MobileFormChromeProvider,
+  ScrollStrip,
   useFormFactor,
   useMediaQuery,
   useMobileFormChrome,
@@ -459,13 +460,17 @@ function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
             )}
           </div>
         </div>
-        <nav className="page-tabs" aria-label={`${kind} sections`}>
+        <ScrollStrip
+          className="page-tabs"
+          aria-label={`${kind} sections`}
+          activeKey={location.pathname}
+        >
           {sections.map((section) => (
             <NavLink key={section} state={navigationState} to={`${section}?${params.toString()}`}>
               {contextSectionLabels[section]}
             </NavLink>
           ))}
-        </nav>
+        </ScrollStrip>
       </div>
       {kind === "property" ? (
         <div className="property-workspace-content" role="region" aria-label="Property content">

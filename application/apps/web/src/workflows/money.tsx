@@ -1,7 +1,7 @@
 import { LeaseRentCredit, RentScheduleCheck } from "./rent-readiness";
 import { useState } from "react";
 import { DynamicFilterForm, filterError } from "../shared/dynamic-filter-form";
-import { FilterBarSheet, FilterChip } from "@epm/ui";
+import { FilterBarSheet, FilterChip, ScrollStrip } from "@epm/ui";
 import { FileDownload } from "../shared/file-download";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Navigate, useLocation, useSearchParams } from "react-router-dom";
@@ -175,7 +175,7 @@ export function MoneyWorkspace() {
       ) : params.get("leaseId") ? (
         <MoneyLeasePropertyContext leaseId={params.get("leaseId")!} />
       ) : null}
-      <nav className="page-tabs" aria-label="Money views">
+      <ScrollStrip className="page-tabs" aria-label="Money views" activeKey={activePrimary.id}>
         {primaryTabs.map((group) => (
           <Link
             key={group.id}
@@ -185,9 +185,9 @@ export function MoneyWorkspace() {
             {group.label}
           </Link>
         ))}
-      </nav>
+      </ScrollStrip>
       {activePrimary.id === "rent" && (
-        <nav className="money-subtabs" aria-label="Rent views">
+        <ScrollStrip className="money-subtabs" aria-label="Rent views" activeKey={tab}>
           {rentSubTabs.map((sub) => (
             <Link
               key={sub.id}
@@ -197,10 +197,10 @@ export function MoneyWorkspace() {
               {sub.label}
             </Link>
           ))}
-        </nav>
+        </ScrollStrip>
       )}
       {activePrimary.id === "expenses" && (
-        <nav className="money-subtabs" aria-label="Expense views">
+        <ScrollStrip className="money-subtabs" aria-label="Expense views" activeKey={tab}>
           {expenseSubTabs.map((sub) => (
             <Link
               key={sub.id}
@@ -210,7 +210,7 @@ export function MoneyWorkspace() {
               {sub.label}
             </Link>
           ))}
-        </nav>
+        </ScrollStrip>
       )}
       {tab === "reporting" ? (
         <MoneyReporting />

@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 const FOCUSABLE_SELECTOR = [
   'a[href]:not([tabindex="-1"])',
@@ -104,6 +111,107 @@ export function useSheetDialog({
   }, [open, panelRef, triggerRef]);
 }
 
+const DRAG_DISMISS_THRESHOLD_PX = 72;
+const INTERACTIVE_DESCENDANT_SELECTOR = "button, a, input, select, textarea, summary, label";
+
+/**
+ * Shared header-bar drag-down-to-dismiss hook for BottomSheet and FilterBarSheet.
+ * - Ignores interactive descendants (so Close button clicks are never swallowed) and non-primary mouse buttons.
+ * - Handles pointercancel and unconditionally resets inline transform/transition whenever closed
+ *   or resized off mobile (preventing mounted FilterBarSheet panels from staying visually shifted).
+ */
+export function useSheetDragDismiss({
+  open,
+  onDismiss,
+  panelRef,
+}: {
+  open: boolean;
+  onDismiss: () => void;
+  panelRef: RefObject<HTMLElement | null>;
+}) {
+  const dragRef = useRef<{ pointerId: number; startY: number; deltaY: number } | null>(null);
+  const onDismissRef = useRef(onDismiss);
+
+  useEffect(() => {
+    onDismissRef.current = onDismiss;
+  }, [onDismiss]);
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!open) {
+      dragRef.current = null;
+      if (panel) {
+        panel.style.transform = "";
+        panel.style.transition = "";
+      }
+    }
+    return () => {
+      dragRef.current = null;
+      if (panel) {
+        panel.style.transform = "";
+        panel.style.transition = "";
+      }
+    };
+  }, [open, panelRef]);
+
+  function resetVisual() {
+    const panel = panelRef.current;
+    if (!panel) return;
+    panel.style.transform = "";
+    panel.style.transition = "";
+  }
+
+  function onPointerDown(event: ReactPointerEvent<HTMLElement>) {
+    if (!open) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(INTERACTIVE_DESCENDANT_SELECTOR)) return;
+    dragRef.current = { pointerId: event.pointerId, startY: event.clientY, deltaY: 0 };
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic pointer events in tests may not have an active browser pointer ID.
+    }
+  }
+
+  function onPointerMove(event: ReactPointerEvent<HTMLElement>) {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    const delta = Math.max(0, event.clientY - active.startY);
+    active.deltaY = delta;
+    const panel = panelRef.current;
+    if (panel) {
+      panel.style.transition = "none";
+      panel.style.transform = delta > 0 ? `translateY(${delta}px)` : "";
+    }
+  }
+
+  function finishDrag(event: ReactPointerEvent<HTMLElement>, cancelled: boolean) {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore synthetic pointer capture errors.
+    }
+    const delta = cancelled ? 0 : Math.max(active.deltaY, event.clientY - active.startY);
+    resetVisual();
+    if (!cancelled && delta >= DRAG_DISMISS_THRESHOLD_PX) {
+      onDismissRef.current();
+    }
+  }
+
+  return {
+    onPointerDown,
+    onPointerMove,
+    onPointerUp: (event: ReactPointerEvent<HTMLElement>) => finishDrag(event, false),
+    onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => finishDrag(event, true),
+  };
+}
+
 type BottomSheetLabelProps =
   { title: string; ariaLabel?: string } | { title?: undefined; ariaLabel: string };
 
@@ -136,6 +244,7 @@ export function BottomSheet({
   const panelRef = useRef<HTMLDivElement>(null);
 
   useSheetDialog({ open, onClose, panelRef, triggerRef });
+  const dragHandlers = useSheetDragDismiss({ open, onDismiss: onClose, panelRef });
 
   if (!open) return null;
 
@@ -159,22 +268,25 @@ export function BottomSheet({
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
       >
-        <div className="ui-bottom-sheet-header">
-          {title ? (
-            <h2 id={titleId} className="ui-bottom-sheet-title">
-              {title}
-            </h2>
-          ) : (
-            <span />
-          )}
-          <button
-            type="button"
-            className="ui-bottom-sheet-close"
-            onClick={onClose}
-            aria-label={title ? `Close ${title}` : `Close ${ariaLabel}`}
-          >
-            Close
-          </button>
+        <div className="ui-bottom-sheet-drag-zone" {...dragHandlers}>
+          <div className="ui-bottom-sheet-handle" aria-hidden="true" />
+          <div className="ui-bottom-sheet-header">
+            {title ? (
+              <h2 id={titleId} className="ui-bottom-sheet-title">
+                {title}
+              </h2>
+            ) : (
+              <span />
+            )}
+            <button
+              type="button"
+              className="ui-bottom-sheet-close"
+              onClick={onClose}
+              aria-label={title ? `Close ${title}` : `Close ${ariaLabel}`}
+            >
+              Close
+            </button>
+          </div>
         </div>
         {description && (
           <p id={descriptionId} className="ui-bottom-sheet-description">
