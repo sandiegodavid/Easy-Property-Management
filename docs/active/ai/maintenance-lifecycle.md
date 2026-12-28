@@ -28,14 +28,19 @@ A derived condition carries issue/revision, fact references, type, responsible p
 | Internal target | Default |
 |---|---|
 | Possible emergency | Immediate review under [intake rules](maintenance-intake.md) |
-| Urgent / normal acknowledgement | 30 elapsed minutes / 4 business hours |
+| Urgent acknowledgement | 30 elapsed minutes |
+| High / normal / low acknowledgement | 2 / 4 / 8 business hours |
 | Quote or owner response | 2 business days |
 | Appointment confirmation | 1 business day before |
-| Completion check | Recorded estimated finish |
+| Completion check | Confirmed finish instant or local cutoff on the estimated finish date |
 | Tenant confirmation | 1 business day after reported completion |
 | Invoice clarification | 3 business days |
 
 Capture trusted report, capture, presentation, approval and actual contact times separately. Use the original trusted report for acknowledgement, disclose uncertain times, allow overrides and configurable working hours, holidays and zones. Distinguish elapsed time from property-local business time. Surface imminent checks immediately if already due. Targets are internal, never contractual deadlines. Deterministic timers and operator alerts continue without inference.
+
+Default business hours are Monday–Friday 09:00–17:00 in the property's IANA zone, excluding configured holidays. Count only open minutes. A business day shift preserves the local clock on the next or prior working date. For date-only `estimated_work_finish_on`, use close of business on that calendar date (17:00 if closed), without moving the promised date. For nonexistent local times take the first valid instant afterward, for ambiguous times take the earlier instant. Record the calendar version, local basis and UTC result. Without a finish, show **Request completion date** and check back one business day after assignment, without implying late work.
+
+If report time is untrusted use capture time provisionally and flag uncertainty. Priority changes recalculate from the original anchor. Keep the earlier outstanding target and any breach history. Only an audited explicit reschedule can defer it. Test all four priorities, overdue downgrade, escalation, absent finish and a Friday-to-Tuesday shift over a DST weekend and Monday holiday.
 
 ## From report to appointment
 
@@ -45,11 +50,28 @@ Capture trusted report, capture, presentation, approval and actual contact times
 4. Require confirmed eligibility, selected provider and authority before preparing commitment language. No automatic sending, negotiation, acceptance, promises or record of delivery. Optional future background drafts require observed value and Needs action. A response can propose an update to the existing issue. Stale inputs invalidate current use without losing edits.
 5. Extract offered windows with evidence and zone. Show overlap and conflicts with Stedana appointments. External calendars remain unchecked until separately authorized. Operator confirms exact times. Preserve start-only appointments, explicit zone, DST checks and reasons for rescheduling. Check outcome at end or start if no end. Completion never implies resolution.
 
+### Draft recipients
+
+A1d remains limited to the [initial recipients](../AI-DRAFT-001_DESIGN.md). Require the [issue assessment grant](security-and-privacy.md#consent-before-use) for advisory analysis. Neither assessment nor an existing drafting grant automatically permits a new recipient class.
+
+| Slice and action | Recipient check and allowed context |
+|---|---|
+| MAINT-005 · `maintenance_hoa_follow_up` | Require a confirmed association contact for the affected property and obligation. Use only approved shared repair facts, that association's prior requests, replies and promised dates. Exclude other units' private details, ownership terms and provider bids |
+| ISSUE-AI-004 · `maintenance_provider_inquiry` | Require one operator-selected eligible prospective provider, verified relationship to the selected trade and area, and any required avoidance override. Limit context to approved scope, access window without codes and questions for that provider. Exclude competing terms, other correspondence and owner ceilings |
+
+Give each its own disclosure scope, action definition, recipient-specific projection, fixtures, qualification and renderer. Bind recipient and relationship revision to preview and recheck at dispatch and acceptance. Resolve identities locally. Until qualified, show manual composition only. Verify revoked contacts, changed provider status and two parallel inquiries with unique competing quote details absent from each other's serialized inputs and drafts.
+
 ## Owner authority is a separate manual capability
 
 OWNER-006 adds owner defaults and effective property overrides with owner set, dates, currency, approval mode, amount ceiling, optional documented emergency authority, agreement evidence and revision. Modes are approval every time, bounded management authority, documented unrestricted authority and unknown. Never infer authorization from an earlier payment. A sole self-managing owner confirms their own decision. Mixed or multiple owners require explicit authority arrangements. A later change cannot rewrite history.
 
-Before a committing assignment or change, show existing committed scope, incremental change, cumulative total and applicable authority. Count the related repair across linked work, exclude alternative quotes and avoid double-counting an invoice. For example, $400 plus $250 exceeds a $500 ceiling. Recheck related commitment revisions under the same write boundary. Unknown currency, scope, authority or total requires review. Inquiry and explicitly noncommitting coordination remain available.
+Group related issues, assignments and replacements under a stable repair ID with a versioned scope and authority record. The operator confirms grouping across linked work. Unresolved overlap blocks a new commitment. An alternative quote or inquiry creates no liability. Direct and quoted commitments both require a recorded maximum in USD cents including approved extras, scope, effective time and evidence. A selected quote supplies a proposed ceiling only. Unpriced work requires a documented cap and explicit approval before commitment.
+
+For each commitment, count the original ceiling plus approved increases minus evidenced reductions or releases. Retain amounts already incurred, paid or still owed. Never count the invoice again. Record changes as dated entries with reason, actor, evidence, amount, predecessor and revision. Reject duplicate releases, negative balances or releases of incurred costs. Ending or replacing an assignment releases nothing by itself. Require documented cancellation terms, remaining fees and provider confirmation for full or partial release.
+
+Before confirming, show previous obligations, releases, proposed increment, total and remaining authority. Recheck group membership, revisions, currency, scope and applicable authority inside the assignment transaction. Over-limit work needs specific documented approval covering the new total. Unknown exposure requires individual approval and a verified ceiling before proceeding. Preserve noncommitting coordination and historical exceptions.
+
+Under a $500 limit, replacing $400 with $250 consumes $650 without release, $550 with a documented $100 release and $250 with a full release and nothing incurred. Test each case plus concurrent changes and direct assignments without amounts.
 
 Record decision, owner identity, evidence, timing, channel, conditions, scope and maximum. Support approved, conditional, declined, information requested, withdrawn and superseded decisions. An email is a candidate only. Require verified current authority for prospective financial commitments regardless of entry path. Show documented emergency contacts and authority. AI never grants an exception. Permit truthful recording of prior external actions with reason, urgent circumstances, persistent unresolved authorization or notification follow-up and audit. A historical exception cannot authorize new spending.
 
@@ -62,7 +84,7 @@ Record decision, owner identity, evidence, timing, channel, conditions, scope an
 
 ## Conditional photo assessment
 
-After text value is demonstrated, let the operator select and crop relevant images. Preserve immutable originals. Create temporary copies, strip metadata and screen locally for faces, names, labels, addresses, documents and indirect identification. Show the exact masked outgoing image. Require cleared redaction, operator approval and separately qualified vision processing. Uncertainty blocks release even if the operator clicks approve. Delete copies after use.
+After text value is demonstrated, let the operator select and crop relevant images. Preserve immutable originals. Create temporary copies, strip metadata and screen locally for faces, names, labels, addresses, documents and indirect identification. Show the exact masked outgoing image. Require the separate photo grant, cleared redaction, operator approval of these exact derivatives and separately qualified vision processing. Uncertainty blocks release even if the operator clicks approve. Delete copies after use.
 
 Show visible observations, tentative explanations, limits, questions and suggested trade separately. Before/after comparisons may show a replaced drain and no visible water, never certify watertightness or completion. Add observations only through review. Test hidden PII, poor lighting, wrong pairs and incomplete repairs. Defer automatic attachment interpretation and general visual inspection. Evaluate private hosted inference separately if justified.
 

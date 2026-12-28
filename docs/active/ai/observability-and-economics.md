@@ -21,6 +21,8 @@ For each provider attempt persist workspace/operator pseudonym, workflow, task, 
 
 Use integer sub-cent units, versioned rates and atomic reservation of worst permitted cost against deployment → workspace → workflow → request. Settle actual usage and release verified surplus. Retain conservative reservations on unknown dispatch outcomes. Enforce independently of caller-supplied limits. Recheck plan and release authority on admission, dispatch and mutation. Pause affected inference at the ceiling. Continue authorized capture and manual review. Protect initial maintenance classification before urgency is known.
 
+The [host attempt ledger](model-gateway.md#dispatch-and-accounting) owns reservations and settlement. Workspace records mirror receipts by attempt ID. Replayed receipts, job reclaim, restore and delayed invoice corrections reconcile the same entry. Count distinct attempts once, including failed validation. Preserve unresolved holds beyond routine pruning until reconciled. Rebuild totals from host entries before reopening dispatch after host recovery.
+
 | Planning guardrail | Initial setting |
 |---|---|
 | Workspace inference | $10 monthly, $2 daily. Reserve 20% of each for intake. Warn at 75%, critical at 90%, stop at 100% |

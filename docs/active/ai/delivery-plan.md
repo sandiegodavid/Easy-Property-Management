@@ -57,4 +57,16 @@ Report workspace spread. Low sample counts are inconclusive. Middle results need
 | Query and host budget | Bounded pages and indexed due scans. Compare SQL counts on small and large workspaces. No per-row lookup or live DB fan-out from Admin. Measure contention, warm capacity, P95 and interactive starvation |
 | Release and safety | Paired golden scores, incidents durably logged, manual fallbacks, synthetic canaries and mandatory hosted smoke gate |
 
+### Required failure exercises
+
+| Owner | Test and expected result |
+|---|---|
+| A1a–d | Run both hosted access paths through enrollment, direct saved links, pause and revoked membership. Deny probes and configuration writes. Recover only authorized original receipts |
+| A1b and A2a | Logout with monitoring enabled permits scoped jobs. Revoke during processing or replace a worker and reject its commit. Reject missing service scope, exhausted storage and attempts to approve |
+| A1b and A2a | Pause between gateway acceptance and transport. Cancel or restore with the same grant and prove zero old sends. If transport already began, settle once and discard stale results. Block an unprovable drain |
+| A1b | Crash before send, after sending without a receipt and after staging before validation. Prove never-sent closure, uncertain charge and validation-only recovery respectively. Restart interactive and background work separately. Restore mixed definitions without retired adapters |
+| A2b–A3 | Replay zero, one and two-item results, race source resolution and sibling decisions, expire staging before promotion and inspect backups and exports for temporary text. No duplicate drafts, charges or dropped warnings |
+| A4–A6 | Verify property-local timers, isolated recipients and remaining repair exposure. Fail the second Lease link and recover a lost composite receipt. Confirm complete rollback or one complete result |
+| AX3–4 | Disable discovery and read. Submit with an operator-issued target, race reuse, expire it and recover only the submitting grant's receipt |
+
 Each implementation slice updates its owning plan, checkpoint, contracts, UI tests, operational guides and manual as applicable. DDL work includes database dictionaries and integrity audits. No code or schema change is part of this design.

@@ -1,0 +1,124 @@
+AI architecture review response | 3d91723a
+
+All 18 findings addressed in the design and delivery backlog. Implementation
+and runtime acceptance remain pending. The original review is unchanged.
+References are repository-relative and refer to the revised working tree.
+
+Hosted access and execution
+
+01  P1  Defined the shared hosted method allowlist, managed Settings, service-owned
+    credentials, saved review links and original-result access after revocation.
+    docs/active/ai/architecture.md:54-67
+    docs/active/AI-DRAFT-001_DESIGN.md:124-132
+    docs/FEATURE_BACKLOG.md:165-168
+
+02  P1  Required a scoped service actor, bounded reservations, explicit write
+    permissions and a commit guard independent of browser login.
+    docs/active/ai/runtime-and-execution.md:41-47
+    docs/active/ai/delivery-plan.md:65
+
+03  P1  Bound actual transport to current host authority, claim, incarnation,
+    restore and cancellation. Restore drains queued sends and settles prior calls.
+    docs/active/ai/model-gateway.md:29-41
+    docs/active/ai/runtime-and-execution.md:84-90
+    docs/active/ai/delivery-plan.md:66
+
+Governance, persistence and release
+
+04  P1  Separated expiring content from durable run metadata. Defined promotion
+    and replay for zero, one or multiple items, including independent decisions.
+    docs/active/ai/runtime-and-execution.md:57-63
+    docs/active/INGEST-002_DESIGN.md:181-188
+    docs/active/ai/delivery-plan.md:68
+
+05  P1  Separated immutable historical validators from active qualification.
+    Require compatibility checks before rollback, restore and release.
+    docs/active/ai/model-gateway.md:23-25
+    docs/active/ai/evaluation-and-release.md:54-60
+
+06  P1  Made the durable host ledger authoritative for send status and charges.
+    Distinguished interactive restart, job reclaim, uncertain spend and local
+    validation of a staged result.
+    docs/active/ai/model-gateway.md:35-41
+    docs/active/ai/runtime-and-execution.md:65-82
+    docs/active/ai/observability-and-economics.md:20-24
+    docs/active/AI-DRAFT-001_DESIGN.md:68
+
+07  P2  Standardized the first registered action as maintenance_follow_up_draft.
+    docs/active/ai/model-gateway.md:25
+    docs/active/AI-DRAFT-001_DESIGN.md:15
+    docs/active/AI-DRAFT-001_DESIGN.md:110
+    docs/FEATURE_BACKLOG.md:168
+
+Intake, consent and review
+
+08  P1  Separated manual triage, capture, inference, issue and image grants.
+    Defined scope, withdrawal, denied release and historical processing limits.
+    docs/active/ai/security-and-privacy.md:7-17
+    docs/active/ai/maintenance-lifecycle.md:85-89
+
+09  P1  Assigned aggregate attention to the review set. Kept manual-only paths,
+    guarded source commands, skipped unchanged transitions and separated the
+    evidence ID from attention changes. Added composite receipt lookup.
+    docs/active/INGEST-002_DESIGN.md:190-212
+    docs/active/INGEST-002_DESIGN.md:239-263
+
+10  P1  Excluded warned messages from bulk disposal. Acknowledgement stops
+    alerts only. Forced purge preserves the unresolved sanitized warning.
+    docs/active/ai/maintenance-intake.md:73-77
+    docs/active/ai/maintenance-intake.md:88-94
+
+11  P2  Replaced obsolete blockers with verified interfaces and integration
+    proofs. Kept multi-effect review, dismissal and composed receipts in A2b.
+    docs/active/INGEST-002_DESIGN.md:326-349
+    docs/active/INGEST-002_DESIGN.md:410-416
+    docs/FEATURE_BACKLOG.md:48
+    docs/FEATURE_BACKLOG.md:170
+
+12  P2  Published the complete hosted multipart limit, channel-specific bounds,
+    manifest recovery and boundary tests for oversized evidence.
+    docs/active/ai/maintenance-intake.md:47-57
+
+13  P2  Added linked corrections after purge, authorized Gmail refetch,
+    operator resubmission, sibling protection and unresolved recovery gaps.
+    docs/active/ai/maintenance-intake.md:79-86
+
+Lifecycle and documents
+
+14  P1  Defined shared repair ceilings, direct commitments, replacement exposure,
+    release evidence and the $500 authority examples.
+    docs/active/ai/maintenance-lifecycle.md:64-76
+
+15  P1  Chose one Lease-owned transaction for the draft, decisions, evidence
+    links and composite receipt. Added rollback and concurrent replay cases.
+    docs/active/ai/document-intelligence.md:48-54
+
+16  P2  Set all priority targets, local date cutoff, missing finish follow-up,
+    calendar rules and priority-change handling.
+    docs/active/ai/maintenance-lifecycle.md:28-43
+
+17  P2  Required separate HOA and prospective-provider action qualifications,
+    isolated evidence and recipient checks. Manual composition remains available.
+    docs/active/ai/maintenance-lifecycle.md:53-62
+    docs/FEATURE_BACKLOG.md:178
+    docs/FEATURE_BACKLOG.md:188
+
+Conditional external access
+
+18  P2  Added operator-issued single-use target handles, stale-target denial and
+    scoped receipt recovery after expiry with discovery and read access disabled.
+    docs/active/ai/external-agents.md:29-39
+    docs/FEATURE_BACKLOG.md:192
+
+Validation
+
+Passed git diff --check. Verified 217 local references including Markdown
+anchors, consistent column counts in 42 tables and balanced code fences across
+15 changed Markdown files. Checked 34 managed AI backlog rows for unique IDs,
+dependency references and ordering within managed AI. Checked the three action
+identifiers against the registry grammar. Reviewed the cited implementation
+boundaries and preserved the original review file.
+
+The failure exercises in docs/active/ai/delivery-plan.md:60-70 are required
+for implementation. No application, database or deployment changes were made.
+No runtime, browser or workspace audit tests were run for documentation edits.

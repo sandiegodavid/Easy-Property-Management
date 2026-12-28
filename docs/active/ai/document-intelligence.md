@@ -23,7 +23,7 @@ flowchart TD
 
 ## Intake and quality
 
-Lease intake owns a stable intake ID, chosen property/space, revisions, permitted Files associations, extraction runs, candidates, corrections and resulting lease ID. Provide that owning context before upload. Never fabricate a tenant, rent or occupancy date. On confirmed creation link existing logical files without duplicating bytes. Keep an unfinished form with retry, discard and governed cleanup. Relinking failure is recoverable by original operation. Abandonment retires temporary analyses under [retention rules](security-and-privacy.md) and respects linked evidence and holds.
+Lease intake owns a stable intake ID, chosen property/space, revisions, permitted Files associations, extraction runs, candidates, corrections and resulting lease ID. Provide that owning context before upload. Never fabricate a tenant, rent or occupancy date. On confirmed creation link existing logical files without duplicating bytes. Keep an unfinished form with retry, discard and governed cleanup. Link failures leave the intake resumable. Abandonment retires temporary analyses under [retention rules](security-and-privacy.md) and respects linked evidence and holds.
 
 Start with English text-based US residential PDFs. Accepting a file for storage does not qualify it for inference. Inspect size, type, text layer, page count and integrity. Use isolated local parsing with no arbitrary network access and bounded CPU, time, memory and decompression. Later use local OCR on scanned or mixed pages, then qualify image scans and DOCX separately. Password-protected, handwritten, damaged or unsupported inputs get manual entry or replacement. Never send a raw lease to external OCR.
 
@@ -44,6 +44,14 @@ Extract term dates and type, USD amounts, rent frequency/due day, proration, dep
 Show existing versus extracted values, affected dates, sources and missing items. Separate proposed, confirmed, corrected, rejected and superseded decisions from evidence states (explicit, not stated, not applicable, ambiguous, conflicting, unreadable, unreviewed). Silence about pets does not prohibit them. Accept compatible fields together on a new draft. Freeze the manifest, confirm identity and required inputs and submit through Lease with original-result recovery. Accepting extraction never executes a contract, changes occupancy, assesses a fee or posts money.
 
 Preserve wording alongside normalization. A confirmed inclusive December 31 ending maps to January 1 exclusive internally. Use integer cents. Separate obligations, receipts and deposits. Signed clauses remain read-only after execution. Show unsupported correction paths as open review. Operating notes cannot amend a contract.
+
+## D2 confirmation and recovery
+
+Lease owns one **Create reviewed draft** command. Bind its key and canonical digest to intake ID and revision, exact set membership, file IDs, verified hashes, purposes and link revisions, selected facts, corrections, citations, participants, term and target revisions. Prepare and verify content outside the writer transaction. Show the exact facts and files before confirmation.
+
+1. Authenticate and check the composite receipt before freshness checks. Same key and payload returns the original draft, fact decisions and link IDs. Changed reuse conflicts. Enforce one resulting draft per intake across competing keys.
+2. In one immediate workspace transaction recheck intake, membership, content identities, file availability, eligibility and approval revisions. Use caller-owned Lease creation and Files link operations. Commit the draft, term, participants, approved facts and citations, exact reviewed links, governance decision, intake completion, correlated audits and composite receipt together. No independent create followed by public link calls. An ordinary Lease creation receipt cannot prove completion.
+3. On failure roll back every effect, including subordinate receipts. Preserve uploaded originals and unfinished review. Show stale membership for re-preview or allow a safe retry of unchanged input. After response loss recover the composite receipt by key before another attempt. Test second-link and audit failure, changed membership without a Lease revision change, concurrent confirmation, lost response and restored receipt. Require one complete draft or none.
 
 ## As-of answers and amendments
 

@@ -4,7 +4,7 @@
 
 This is the confirmed backend/API and operator workflow design for `INGEST-002`. It is based on [FEATURE_BACKLOG.md](../FEATURE_BACKLOG.md), [ARCHITECTURE.md](../ARCHITECTURE.md), the [current Intake guide](../modules/intake.md) and [retained-source design](../archive/designs/INGEST-001_DESIGN.md), the [current AI Governance foundation](../modules/ai-governance.md) and [historical extension contract](../archive/designs/AI-GOV-001_DESIGN.md), the [Maintenance guide](../modules/maintenance.md), plus the current implementation.
 
-The decisions under **Resolved contradictions and decisions** are authoritative for this feature and reconcile the ambiguities found during design. The required AI-GOV-001 contract changes and the INGEST-001 readiness gate are reflected in the upstream documents. No application code is included.
+The [readiness checklist](#integration-readiness) distinguishes implemented dependencies from the extensions owned here. The resolved decisions below govern this design.
 
 Scope agreement, October 13, 2026: AI-GOV-001 completes the existing single-effect foundation and Settings/generic-review workflow. This feature retains the unfinished extensions: registered allowed approval modes and selected-mode history, link-only consequences, domain-owned dismissal, and synthetic proofs that each terminal consequence commits its official result, Intake attention and both audit chains atomically. These remain required before this feature is enabled; neither UI-001 nor AI-GOV-001 completion supplies them.
 
@@ -15,8 +15,8 @@ Scope agreement, October 13, 2026: AI-GOV-001 completes the existing single-effe
 - create one official Maintenance issue;
 - link the retained source and reviewed proposal to an existing issue without changing that issue;
 - apply an explicitly selected, bounded update to an existing active issue and link the source;
-- dismiss the proposal and source as reviewed with no issue; or
-- discard the proposal for rework while leaving the source unprocessed.
+- dismiss this item as reviewed with no issue, preserving undecided siblings, or
+- discard this proposal for rework, keeping its item open.
 
 The selected consequence, AI review decision, Intake attention transition, issue-review outcome, Maintenance write where applicable, and all audit events commit atomically. No proposal becomes an official issue or changes one merely because a model or assistant supplied it.
 
@@ -52,14 +52,14 @@ An operator may still record an issue directly through Maintenance when no retai
 | Capability | Responsibility in this workflow |
 | --- | --- |
 | INGEST-001 / Intake | Owns retained source identity, exact evidence revisions, attachment associations, technical state, and attention state. It exposes consumer-neutral exact-revision and current-source reads plus transaction-aware attention operations. |
-| AI-GOV-001 / AI Governance | Owns the run, governed input, proposal payload, operator edits, generic review decision, model/assistant provenance, confidence, and draft version. |
+| AI-GOV-001 and AI-RUN-001 / AI Governance | Supplies the run and versioned result manifest, governed input, proposal payload, operator edits, generic review decision, model/assistant provenance, confidence, and draft version. |
 | MAINT-001 / Maintenance | Owns official issue creation, mutable issue facts, issue lifecycle, and issue audit history. |
 | MAINT-004 / Maintenance | Owns authoritative reporter attribution and its relationship validation. Extracted reporter text is only a proposal. |
 | AUDIT-001 | Records correlated review, outcome, Intake, AI, and Maintenance events according to each owner's policy. Audit is not the source-to-result link or idempotency store. |
 | FILE-001 | Owns source file metadata, hashes, availability, and bytes. INGEST-002 reads source attachment projections; it does not copy file metadata or create issue file links automatically. |
 | COM-001 | Owns optional separately confirmed communication content, participants, links and original receipt in the shared transaction. |
 | ISSUE-AI-001/002 | Supply managed proposals and local match candidates. MAIL-001 later promotes staged content before business effects. |
-| ASST-001 / ASST-INTAKE-001 | Later authenticate the connection and qualify source-backed external proposal admission through the same registered payload and review contract. The assistant may propose property, space, reporter, or existing-issue candidates; INGEST-002 retains manual selection and review authority. MCP and file exchange are alternative transports; neither approves its own proposal. ASST-INTAKE-001 adds atomic source/proposal admission and injects ASST-001's final-receipt port into the owning decision transaction. Keep admission and decision receipts distinct; this extension does not make independent INGEST-002 review depend on a transport. |
+| ASST-001 / ASST-INTAKE-001 | [External grants](ai/external-agents.md) can later bind proposals to existing evidence using operator-issued handles. Discovery and atomic admission of new external sources require separate ASST-INTAKE-001 qualification. Keep submission and final decision receipts distinct and record the latter within the decision transaction. |
 | INGEST-002 UI | Includes the comparison and decision workflow in this feature’s delivery. |
 | DASH-003 | Later composes unprocessed sources, live reviews, stale proposals, and ingestion failures through bounded read contracts. |
 
@@ -96,7 +96,7 @@ Optional assistant-supplied candidates remain a separate projection with candida
 Approval carries a complete, explicit review request rather than trusting proposal fields implicitly:
 
 - stable review item, expected set revision, current draft ID and expected draft version, plus explicit optional Communication selection and reviewed fields when applicable;
-- expected source revision and fingerprint shown to the operator;
+- expected evidence revision ID and fingerprint shown to the operator, independent of the mutable attention counter,
 - decision mode;
 - operator note or required reason;
 - client-generated idempotency key;
@@ -106,7 +106,7 @@ Approval carries a complete, explicit review request rather than trusting propos
 
 The server reconstructs and validates the request fingerprint. It never accepts a client-supplied result ID, source provenance, model identity, reporter display snapshot, or audit actor.
 
-Maintenance must expose an opaque issue revision in its review projection. The current implementation may derive that revision from the issue aggregate's `updated_at`, but clients treat it as an opaque value and never construct or compare timestamps themselves.
+Use Maintenance's integer issue aggregate revision for link and update. Pass expected revision zero for creation. Never substitute a timestamp or the Intake row counter.
 
 ## Decision modes
 
@@ -180,9 +180,9 @@ The table is justified even though AI Governance has generic review decisions: i
 
 ### Queue and review lifecycle
 
-1. For each problem, bind one validated AI Governance draft to the corresponding item. A single qualified extraction can yield several items. Preserve the one original run and its immutable item references, using a separate decision per draft. Validate external submissions independently. INGEST-002 creates no second copy of its payload.
+1. For each problem, bind one validated AI Governance draft to the corresponding item. Use the [result manifest](ai/runtime-and-execution.md#result-retention-and-promotion) for zero or many items from a single extraction. Only admitted items enter this queue. Preserve the one original run and its immutable item references, using a separate decision per draft. Validate external submissions independently. INGEST-002 creates no second copy of its payload.
 2. Compose one card per open problem with a shared source header and counts. Avoid a duplicate source card. Show remaining work after each decision.
-3. Opening or explicitly starting review moves a current ready source from `unprocessed` to `in_review` through Intake's reasoned transaction operation. Reopening the same review is idempotent and does not lock out a second browser tab.
+3. Opening a detail is read-only apart from mandatory disclosure audit. Explicit begin uses the aggregate attention operation. Reopening or repeating begin never locks out another device.
 4. Editing replaces the complete proposal payload through AI Governance's versioned edit operation. Source, governed input, and provenance do not change.
 5. A terminal command reloads the draft, run, source, exact evidence revision, optional target issue, and any prior outcome in one immediate transaction. It rejects stale or invalid state before writes.
 6. The selected domain consequence, issue-review outcome, generic AI decision, optional selected Communication effect, aggregate Intake attention transition and audit set commit together.
@@ -193,7 +193,7 @@ Approval, link, update, and no-issue dismissal require:
 
 - a `proposed` or `edited` issue-intake draft at the expected version;
 - a `ready`, non-superseded Intake source;
-- the run's source revision/fingerprint to remain current;
+- matching evidence fingerprint and run evidence ID equal to `current_revision_id`, independent of attention-only row changes,
 - current item membership and set revision, no prior approved consequence for the item and no prior terminal outcome for the draft; and
 - for link/update, the current issue revision to equal the reviewed target revision.
 
@@ -203,7 +203,13 @@ A source correction, source supersession, evidence-integrity failure, draft edit
 
 Persist a source-owned review set with monotonic set version and stable item IDs, source spans, disposition, predecessor links and draft versions. The ordinary single problem uses one item. Reruns explicitly supersede a live draft for the same item. Never regenerate identities on replay. Split/combine only pending items with operator confirmation, retained lineage and atomic replacement. Never reuse a decided span to recreate an approved effect. Reject stale sets and concurrent splits. Preserve terminal outcomes across source correction and require fresh evidence for pending work.
 
-In the same transaction as each decision recompute parent attention. Pending review keeps the source in review, rework without a live draft returns it to unprocessed. When all current items are terminal, resolve if any was approved and dismiss only if all were dismissed. A decision on one sibling never completes another. Validate these invariants in both workspace audits. Test mixed dispositions, two devices, split versus approval, stale evidence and rollback after each individual write.
+### Attention ownership
+
+Before a review set exists, keep ordinary manual Intake operations unchanged. Under the same writer boundary, creating the set requires current ready, nonterminal evidence. If a manual resolution wins first, reject admission and surface reconciliation. Once the set exists, only its coordinator can change aggregate attention. After authorized original-receipt lookup, reject new generic begin, resolve, dismiss or reopen commands with 409 and a review link. Guard the application operation as well as the route. Corrections and integrity updates remain Intake-owned.
+
+On set admission, begin, regroup, decision or rework, read all current item states in the transaction. Any live draft means `in_review`. Pending rework alone means `unprocessed`. When all items are terminal, resolve if any was approved and dismiss only if all were dismissed. Never reopen a resolved source. Use the [missed-request correction](ai/maintenance-intake.md#recover-a-missed-request) for new problems. A warning is independently outstanding until individually disposed.
+
+If attention changes, pass current `source_revision`, evidence ID and prior status to the reasoned Intake transition. If unchanged, skip the transition and its audit, retain the command receipt and any actual item decision audit. Advance set version for membership changes only. Validate the rollup in both audits. Test a second tab resolving a two-item source, set admission changing only the row counter, repeated begin with no transition, first approval leaving attention unchanged, then a lost second response recovered by key after terminal rollup. Also test manual-only resolution, split versus approval, stale evidence and rollback.
 
 ### Staging and optional communication
 
@@ -230,7 +236,7 @@ No network call, model call, keyring access, file-byte read, or assistant transp
 
 A registered issue-review service records the item outcome, AI dismissal and aggregate Intake attention with all audits in one immediate transaction. Discard keeps the problem pending.
 
-The generic `/api/ai/drafts/{id}/dismiss` route must not bypass this source-state consequence for the registered issue-intake action. AI Governance must dispatch a registered domain dismissal handler or reject the generic route and direct callers to the INGEST-002 endpoint.
+Reject generic AI edit, approve and dismiss commands for this action. Direct callers to the issue-review endpoints, which invoke registered operations under the shared transaction.
 
 ### Lost responses and retries
 
@@ -240,7 +246,7 @@ Every terminal request requires an idempotency key. The outcome row is checked b
 - changed content with the same key returns `409 issue_intake_idempotency_conflict`;
 - a different key after the draft is terminal returns its recorded terminal outcome rather than creating another result.
 
-This is required because the current generic AI approval endpoint is version-checked but not retry-safe after an unknown response.
+Generic AI commands already support keyed replay. Their receipts cannot establish the selected issue consequence, optional Communication or sibling state. Recover the composed receipt under current access before rechecking mutable state.
 
 ## Read and API contracts
 
@@ -249,8 +255,9 @@ All models reject unknown fields. Pages use stable ordering, opaque cursors, and
 | Method | Path | Intent |
 | --- | --- | --- |
 | `GET` | `/api/intake/issue-reviews` | Return a bounded queue filtered by live/terminal/stale state, proposal origin, source channel, or decision mode. |
+| `GET` | `/api/intake/issue-reviews/operations/by-key/{key}` | Recover the scoped original composed outcome, with no raw evidence or repeat effects. |
 | `GET` | `/api/intake/issue-reviews/{draftId}` | Return the exact source comparison, current-source state, governed input, proposal/edit history, confidence/provenance, optional candidates, current outcome, and available actions. |
-| `POST` | `/api/intake/issue-reviews/{draftId}/begin` | Idempotently mark a current source in review. |
+| `POST` | `/api/intake/issue-reviews/{draftId}/begin` | Begin item review and reconcile attention. Return success without a transition if already in review. |
 | `PATCH` | `/api/intake/issue-reviews/{draftId}` | Validate and record a complete proposal edit through AI Governance using expected draft version. |
 | `POST` | `/api/intake/issue-reviews/{draftId}/approve` | Confirm the selected item, expected set revision, create/link/update, optional explicit Communication effect and idempotency key. |
 | `POST` | `/api/intake/issue-reviews/{draftId}/regroup` | Previewed split/combine of pending items under the same source. Check expected set revision, source spans, affected draft revisions and key. Return successor IDs and provenance. |
@@ -304,7 +311,7 @@ INGEST-002 delivers the comparison, regrouping, optional Communication preview, 
 - Contextual review history may show the source, edited proposal, selected mode, before/after issue facts, reason, provenance, and confidence according to the owning policies.
 - The same correlation ID joins the issue-review outcome, AI decision, Intake transition, Maintenance mutation where present, and audit records.
 - No credential, delegation secret, raw provider payload, arbitrary mail header, filesystem path, or unredacted account identity enters the outcome table or audit snapshots.
-- Sources, drafts, outcomes, decisions, links, and audit history are retained indefinitely in the encrypted MVP workspace. Dismissal is not deletion.
+- Admitted sources, drafts, outcomes, decisions, links and audit follow [retention policy](ai/security-and-privacy.md#retention-defaults-for-qualification). Dismissal does not delete admitted evidence. Exclude temporary material from snapshots.
 - Exact schema and retained-data validation verify canonical JSON/fingerprints, legal state combinations, one terminal outcome per draft, matching run/source/revision facts, result existence, applied-field legality, request replay identity, and correlated domain/AI/Intake audit evidence.
 - Encrypted backup/restore and future SaaS migration preserve stable IDs and history. External credentials and model runtime state remain excluded.
 
@@ -316,33 +323,27 @@ INGEST-002 delivers the comparison, regrouping, optional Communication preview, 
 - Existing-issue selection uses Maintenance's indexed bounded list/search contract. Assistant-supplied candidates are optional ranking aids, not a query requirement.
 - No provider call, file-byte read, or external connection occurs inside write transactions.
 
-## Current implementation findings and readiness gaps
+## Integration readiness
 
-The current code supplies most individual records but not the INGEST-002 orchestration:
+INGEST-001 is complete. The following interfaces are present in the reviewed baseline. Verify their composition with fixtures during INGEST-002.
 
-1. AI Governance has generic draft list/detail/edit/approve/dismiss APIs and transaction-aware approval completion, but its production action registry, approval-handler registry, source validators, and source projections are empty.
-2. AI Governance currently permits only one static approval effect (`create`, `update`, or `advisory_only`) per action. It cannot truthfully represent an operator choosing create, link-only, or update for one proposal.
-3. Generic AI approval/dismiss commands have no idempotency key or domain-specific terminal response replay.
-4. Intake exposes a current source projection and a nominal attention port, but it lacks the required exact-revision, bounded evidence-detail, and batch summary readers.
-5. The implemented Intake attention transaction method updates only the source row; it does not yet write the required operation and audit evidence or implement the composed connection-aware adapter contract.
-6. FILE-001 verification is not yet wired to move affected Intake sources to failed/restored technical state, so a review could otherwise present missing evidence as ready.
-7. Intake detail currently imports FILE persistence models directly instead of using a FILE-owned neutral metadata reader.
-8. Maintenance can create attributed issues and patch mutable details, but its public service opens its own transaction. It has no INGEST-002 approval handler that can share one transaction with AI and Intake operations.
-9. Maintenance `patch_issue` has neither expected-revision checking nor command idempotency. It is unsafe as the update consequence for a reviewed proposal.
-10. There is no durable issue-review outcome/source-to-issue provenance table, queue composition, API, audit policy, schema validation, or bootstrap wiring.
-
-The unresolved INGEST-001 implementation review findings are mandatory readiness gates for INGEST-002, even though most INGEST-001 API work exists. They must be resolved and verified before INGEST-002 implementation begins; INGEST-002 must not work around them through raw Intake or FILE table access.
+| Existing dependency | Integration proof still required |
+|---|---|
+| Intake current, batch and exact revision projections in `SQLiteIntakeSourceReader` | Queue reads stay bounded. Compare historical evidence to current identity without exposing bodies |
+| `IntakeService.evidence_detail` and `get` | Deny disclosure on failed audit commit. No raw evidence through the shared transaction reader |
+| `SQLiteIntakeAttentionOperations` with operation, replay and audit | Roll back the aggregate transition and its records with the decision. Skip unchanged transitions |
+| Files link reader and bootstrap integrity consequences | Verify missing and restored bytes propagate technical status and block stale approvals |
+| Generic AI edit, approve and dismiss keys and command recovery | Demonstrate generic replay, then reject bypass of issue-specific effect selection and dismissal |
+| Maintenance `create_issue` and `patch_issue` accept transaction, expected revision and idempotency key | Pass the shared transaction and reviewed revision. Prove stale target denial and no orphan Maintenance receipt after injected failure |
 
 ## Implementation sequence
 
-Implementation starts only after the INGEST-001 readiness gate above is complete. Then:
-
-1. Implement AI-GOV-001's selected approval-mode and domain-dismissal contracts for the create/link/update design.
-2. Complete the INGEST-001 transaction-aware attention adapter, exact-revision/bounded/batch readers, FILE metadata boundary, and integrity propagation.
-3. Define the versioned issue proposal validator, redaction binding, source validator/projection, action registration, and one-live-draft-per-item rule, reviewed split/combine and aggregate source attention.
+1. Extend single-effect Governance with selected create/link/update modes, domain dismissal, immutable result-to-items manifest and independent decisions. Register production handlers only after qualification.
+2. Compose existing readers, integrity state and guarded attention operations. Add set ownership and audited disclosure checks without cross-module persistence access.
+3. Define versioned proposal validation, redaction, source binding, action registration, one live draft per item, reviewed split/combine and aggregate attention.
 4. Add `intake_issue_review_outcomes`, constraints, indexes, audit policy, exact-schema/data validation, archive validation, and backup/restore coverage.
 5. Add transaction-aware outcome operations and the composed review read model without cross-module ORM imports or per-row queries.
-6. Refactor Maintenance policy behind an internal transaction-aware issue-review approval handler; keep the existing public Maintenance API behavior unchanged.
+6. Compose existing transaction-aware Maintenance commands behind the issue-review handler. Add the optional Communications operation and prove all effects share one commit.
 7. Add domain-specific begin/edit/regroup/approve/dismiss endpoints and atomic opt-in Communication recording, typed errors, idempotent response replay, and safe target lookup.
 8. Test create, link, selected update, no-issue dismissal, rework, stale source, integrity failure, stale target, two-tab edits, sibling drafts, lost responses, rollback at each write boundary, audit correlation, exact-schema tampering, and backup/restore.
 9. Deliver the React workflow using the UI-001 shell and run the affected API, integration, recovery and browser tests.
@@ -406,17 +407,13 @@ AI decisions point to a result but do not record the domain-specific effect, ret
 
 **Decision:** add `intake_issue_review_outcomes` under INGEST-002. Intake owns the source/review provenance; Maintenance remains the issue authority; AI Governance remains the draft authority.
 
-### 5. Atomic approval is promised but the implemented services cannot yet share it
+### 5. Atomic approval spans several owners
 
-Current Maintenance create/patch services and generic AI review services open their own units of work. The implemented Intake attention operation also lacks its required operation/audit writes.
+**Decision.** Reuse transaction-aware Maintenance and Intake operations. The missing piece is the composed handler that includes AI, optional Communication, outcomes, attention and audit in one immediate transaction. No sequential public API calls or compensating writes.
 
-**Decision:** add transaction-aware operations and a Maintenance-owned approval handler using one immediate connection. Do not coordinate by sequential API calls or compensate after partial commits.
+### 6. Domain replay alone cannot recover a review
 
-### 6. Update concurrency and lost-response behavior are unspecified
-
-Maintenance patching has no expected revision or idempotency, while UI-001 requires stale-edit protection and outcome reconciliation.
-
-**Decision:** require the reviewed target revision and an INGEST-002 terminal idempotency key. Store an immutable response snapshot in the outcome row. Do not broaden the ordinary patch endpoint merely to hide this workflow's stronger contract.
+**Decision.** Pass the expected target revision and a stable child key to Maintenance. Recover the entire original review response from its own terminal key and immutable outcome, including link-only results and sibling counts at decision time.
 
 ### 7. Generic AI dismissal conflicts with Intake attention state
 

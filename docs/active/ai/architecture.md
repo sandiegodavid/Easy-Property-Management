@@ -45,11 +45,26 @@ These are logical boundaries. Keep the existing React application, FastAPI modul
 
 | Existing component | Reuse | Missing before enablement |
 |---|---|---|
-| [AI Governance](../../modules/ai-governance.md) | Reservations, redaction interfaces, run and draft history, single-effect approval, recovery | Production registry entries, paid adapter, hosted recovery, attempt metering and source-aware effects |
+| [AI Governance](../../modules/ai-governance.md) | Reservations, redaction interfaces, run and draft history, single-effect approval, recovery | Hosted routes and managed binding, versioned validators, result promotion, paid adapter, recovery and metering |
 | [Intake](../../modules/intake.md) and [Files](../../modules/files.md) | Exact evidence, revisions, audit, verified bytes and replay | Temporary mailbox staging, admission from staging and per-problem review |
 | [Home](../../modules/operator.md) and [Tasks](../../modules/tasks.md) | Attention, waiting, scheduling and drill-down | AI and source contributors, coverage and deduplication |
 | Maintenance, Communications, Leases and Finance | Domain checks, revisions, receipts and corrections | Qualified proposal handlers, evidence bindings and guided discrepancies |
 | Host operations | Identity, encrypted recovery, logs and cost monitoring | Grant checks, host gateway, monitoring capacity, incident review and separate AI accounting |
+
+## Hosted Operator access
+
+Today both hosted admission paths deny `/api/ai` and the shell disables AI Settings and saved reviews. A1a adds one explicit method and path policy shared by hosted middleware and managed business admission, intersected with registered operations and current session capabilities. Require the normal host, workspace, origin, CSRF, storage, edit and commit checks. Default deny including unlisted verbs, aliases and action types. Ordinary records access alone never enables inference.
+
+| Slice and capability | Allowed Operator surface |
+|---|---|
+| A1a · `ai.settings` | `/settings/ai` reads `GET /api/ai/managed/settings` for availability, policy, destination and limits. Enrolled operators can `PUT /api/ai/managed/grants/{capability}` with expected revision and key to consent, pause, resume or revoke. Always allow withdrawal of an existing grant with valid workspace access |
+| A1b · `ai.history` | `GET /api/ai/drafts`, `GET /api/ai/drafts/{id}` and `GET /api/ai/command-operations/by-key/{key}` filtered to authorized managed actions and original actor scope. Saved links at `/ai/review/:id` use the same checks |
+| A1b · `ai.review` | `PATCH /api/ai/drafts/{id}` and `POST` to its `/approve` or `/dismiss` suffix only for registered advisory drafts with current review permission. Require draft version and key. Source-backed decisions use their owning contracts |
+| A1d · `ai.follow_up` | Under `/api/maintenance-issues/{issueId}/follow-ups`, allow `POST /preview`, `POST /requests`, `GET /requests/{id}`, `GET /requests/by-key/{key}` and `POST /requests/{id}/cancel`. Start and preview require enrollment, grant and readiness. Scope recovery and cancellation to the original authorized operation |
+
+A1b resolves the managed connection from host assignment, release qualification and operator consent. Only the host owns credentials and routing. Persist an opaque binding revision and provenance. Bypass local keyring configuration entirely. Deny customer connection management, credentials, probes, endpoint/model selection, profile and limit changes and arbitrary generation. A1d enables the first renderer and action only after A1c controls pass.
+
+Unenrolled Settings explains availability and offers manual work. Pause, revocation or loss of enrollment fences generation and pending AI decisions. Cancel and permitted read-only history or original receipts remain available subject to current workspace, record and retention checks. Never reveal another workspace's existence. Test both admission paths with enabled and disabled Settings, direct links, forbidden methods, lost responses, revoked consent and removed membership.
 
 ## Authority for each interaction
 

@@ -11,9 +11,10 @@ flowchart TD
   M[Manual retained source] --> C
   C --> U[Immediate possible emergency attention]
   C --> R[Redacted classification and extraction]
-  R --> Q[Review problems or uncertainty]
-  R --> N[Collapsed likely unrelated group]
-  N -->|Confirm| X[Expire temporary content]
+  R --> N{Wholly unrelated and safe to group?}
+  N -->|Yes| X[Confirm and expire temporary content]
+  N -->|No| Q[Individual review]
+  U --> Q
   Q -->|Operator approves| E[Bind exact admitted evidence]
   E --> V[Recheck item and issue]
   V --> D[Create, link or update]
@@ -43,9 +44,21 @@ Store connection, stable account scope, scope revision, authorization generation
 - Continue authorized capture during inference outages. Surface unprocessed mail immediately with original timestamps. Rate limits use bounded jitter. Keep-warm capacity is mandatory. Defer [push](https://developers.google.com/workspace/gmail/api/guides/push) until latency or quotas warrant it. Then renew watches daily and keep reconciliation.
 - Exact replay key is verified provider, stable account scope, source kind and provider message ID within workspace. Thread groups distinct messages. Changed evidence under an existing key conflicts. Similar content, sender or prior problem provides a suggestion only. A second complaint may signal escalation.
 
+## Evidence limits by channel
+
+The [Intake envelope](../../modules/intake.md) permits 131,072 UTF-8 body bytes, 20 files, 50 MiB per file and 100 MiB combined. Apply stricter Files, plan and transport limits first. Show count, sizes where known and status per attachment, including unexamined, unavailable and omitted. Missing relied-on evidence blocks formal approval. Always surface possible emergencies.
+
+| Channel | Effective admission and recovery |
+|---|---|
+| Hosted manual import | Publish **50 MiB + 64 KiB for the complete multipart request** to `POST /api/intake/sources/import`. File allowance is the lesser of 50 MiB per file and remaining bytes after encoded body, metadata, roles, filenames, part headers and boundaries. Preflight serialized size or a conservative upper bound. Two 30 MiB PDFs cannot fit |
+| Gmail | Check advertised sizes before fetching, then bound decoded bytes while streaming in staging. Use the Intake envelope without the browser multipart route. Record retrieval exceptions and attachment status before checkpointing |
+| Forwarding | Apply the verified receiver's published wire limit including MIME encoding, then the decoded Intake envelope. Show both at setup. Qualify only with visible rejection handling. A rejection before delivery cannot establish receipt or coverage |
+
+A manual 413 may occur before Intake runs. Keep the unfinished form, ordered manifest, roles and known digests, mark every unexamined item and explain that nothing was admitted. Reconcile uncertain responses by key. Require reselection of bytes and explicit review of any reduced submission with a new key and recorded omissions. Never silently split, truncate or mark incomplete evidence complete. For received oversized mail retain a bounded exception manifest with unknown counts labeled, preserve source linkage and offer manual resubmission. Test exact and one-byte-over encoded and decoded limits, metadata-heavy requests, two 30 MiB files, missing parts and rejected delivery.
+
 ## Classify and match
 
-Keep the original bounded evidence intact. Normalize safe text separately, distinguish new text from quoted history and signatures and flag uncertain parsing. Respect [Intake limits](../../modules/intake.md) including 131,072 body bytes, 20 files, 50 MiB per file and 100 MiB aggregate, plus stricter Files limits. Oversize content returns 413 where applicable and remains visible for manual handling. Never silently truncate or declare completeness. Show attachment count and unexamined status. Missing relied-on evidence blocks formal approval, never an urgent warning.
+Keep bounded evidence intact. Normalize safe text separately, distinguish new text from quoted history and signatures and flag uncertain parsing. Apply the [source-specific grant](security-and-privacy.md#consent-before-use) before classification.
 
 Resolve verified conversation links, identities, address, space, occupancy at report time, open issues and provider assignments locally. A sender alone proves neither identity nor authority. Show the rationale for a reliable unique candidate, a bounded selector for ties and manual lookup for none. Keep different owners isolated. For shared equipment suggest primary property, affected spaces, shared component, responsibility evidence and an unresolved party. A manager confirms links and responsibility. No automatic HOA liability or duplicate per-unit repairs.
 
@@ -59,13 +72,24 @@ For example, one report of a leaking sink and failed air conditioner yields two 
 
 ## Home → Needs action
 
-Summary-bar expansion shows original evidence, editable proposed facts, matching rationale, uncertainty, related issues, attachments and consequences. Group likely unrelated items for explicit bulk confirmation only. No automatic dismissal. Provide **Missed maintenance request**, corrections and full review from Home and Maintenance. Keep one card per underlying problem, independent of queue entry points. Distinguish an unrelated confirmation from an explicit source exclusion.
+Summary-bar expansion shows original evidence, editable proposed facts, matching rationale, uncertainty, related issues, attachments and consequences. Group only messages classified wholly unrelated with no warning, undecided problem or unresolved evidence gap. Require explicit bulk confirmation and recheck each item's revision and eligibility at commit. Skip changed or ineligible messages visibly. No automatic dismissal. Provide **Missed maintenance request**, corrections and full review from Home and Maintenance. Keep one card per underlying problem, independent of queue entry points. Distinguish an unrelated confirmation from an explicit source exclusion.
 
 A staged preview stays temporary. On confirmation freeze the reviewed revision, admit permitted evidence and bind the governed proposal before any official action. One source can have several stable review items. Allow reviewed split/combine before approval. Each gets one live proposal, independent decision and at most one approved issue consequence. Parent attention remains open until all are accounted for. Preserve undecided siblings when promoting evidence. [INGEST-002](../INGEST-002_DESIGN.md) owns atomicity, optional Communications and concurrent-device recovery.
+
+## Recover a missed request
+
+**Missed maintenance request** starts a correction with a new intent key, reason and reference to the original disposition receipt. Replay of the original key still returns that disposition. Recover the same correction by key across devices. Keep a visible pending exception until reviewed.
+
+- Use retained evidence if permitted. For purged Gmail content, offer explicit refetch only under a current grant for the same account, scope, message and authorized interval. Verify identity and digest. Changed content requires separate reviewed evidence.
+- Forwarding has no mailbox lookup. Ask for operator resubmission with original receipt selection. Use this fallback for unavailable Gmail too. Distinguish verified matches from operator-linked replacements. Never bypass deletion directives.
+- Reopen eligible dismissed attention through the owning review operation. For a resolved parent, preserve the terminal source and attach a separate corrective review referencing the original lineage. Compare prior item spans, outcomes and issue IDs. Carry approved siblings forward read-only. Require explicit selection of a distinct missed problem or a separate update to the existing issue. No automatic second effect.
+- If evidence cannot be recovered, preserve a sanitized unresolved exception and allow direct manual entry with reconciliation. Test both channels after purge and restore, including missing post-backup receipts, denied refetch, repeated submission and a previously approved sibling. Unknown history requires reconciliation before another effect.
 
 ## Urgent attention
 
 Combine deterministic indicators before inference, tenant urgency, repeated reports, existing context and model interpretation. A model cannot downgrade a local warning. Show **Possible emergency** immediately and suggest urgent priority. Track operator acknowledgement separately from issue resolution and contact with the tenant. Default review timeline is immediate, emphasize at 15 minutes, one bounded repeat at 30 minutes and persistent exception at two hours until acknowledged. Configurable verified-operator email requires opt-in and qualified NOTIFY-001, with a fixed sign-in prompt and no sensitive content. Deduplicate across devices. No tenant/vendor communication, emergency dispatch or detection guarantee.
+
+A warning on any part of a message takes precedence over an unrelated prediction. Exclude the entire message from bulk disposal, including after acknowledgement. Acknowledgement stops repeat alerts only. Require individual evidence review and a reasoned disposition linked to the warning, independent of each problem decision. At mandatory expiry or disconnect, delete temporary content on schedule and retain a sanitized outstanding warning with receipt, dates and recovery action. Never auto-resolve it. Test mixed content, disagreement, a new warning during bulk confirmation, an offline operator, acknowledged but undecided warnings and forced purge.
 
 Measure independent source, processing, classification and business coverage. Sample likely unrelated cases with authorized operator review and reconcile missed issues against manual source references. Suspend faulty prioritization on a confirmed emergency miss while preserving urgent manual visibility. [Evaluation gates](evaluation-and-release.md) include ambiguous and adversarial cases.
 
