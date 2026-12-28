@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useState,
   type ReactNode,
@@ -202,6 +203,7 @@ export function usePreferences() {
 
 export function PreferenceSettings() {
   const { bootstrap } = useWorkspace();
+  const previewTitleId = useId();
   const {
     draft,
     setDraft,
@@ -319,12 +321,14 @@ export function PreferenceSettings() {
           Properties, Money, and Maintenance by default, or your first three visible destinations
           once reordered.
         </p>
-        <div className="settings-mobile-preview" aria-label="Mobile bottom bar preview">
-          <p className="settings-mobile-preview-title">Phone bottom bar preview</p>
+        <div className="settings-mobile-preview">
+          <p id={previewTitleId} className="settings-mobile-preview-title">
+            Phone bottom bar preview
+          </p>
           <div
             className="settings-mobile-preview-slots"
             role="group"
-            aria-label="Pinned phone tabs"
+            aria-labelledby={previewTitleId}
           >
             {mobilePreview.pinned.map((item) => (
               <span key={item.id} className="settings-mobile-preview-slot">

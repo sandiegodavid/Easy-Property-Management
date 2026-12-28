@@ -1422,6 +1422,12 @@ test("UI-MOBILE-003 Slice 4: Home collection FilterBarSheet, Search jump strip, 
   await expect(
     filterDialog.getByRole("combobox", { name: "Upcoming horizon", exact: true }),
   ).toHaveValue("7");
+  // Editing Page size directly retains keyboard focus across the debounced URL update.
+  const pageSizeInput = filterDialog.getByLabel("Page size", { exact: true });
+  await pageSizeInput.focus();
+  await pageSizeInput.fill("2");
+  await expect.poll(() => new URL(page.url()).searchParams.get("limit")).toBe("2");
+  await expect(pageSizeInput).toBeFocused();
   await filterDialog.getByRole("button", { name: "Clear filters", exact: true }).click();
   await expect
     .poll(() => {

@@ -1,6 +1,6 @@
 import { FilterBarSheet, FilterChip } from "@epm/ui";
 import { DynamicFilterForm } from "./dynamic-filter-form";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useWorkspace } from "../app/workspace-gate";
@@ -28,6 +28,9 @@ function CollectionPage({ collection }: { collection: (typeof collections)[numbe
   const selectedProperty = useSelectedProperty(filters.propertyId);
   const requested = Number(params.get("limit") ?? 50);
   const limit = Number.isInteger(requested) && requested >= 1 && requested <= 100 ? requested : 50;
+  const [limitEntry, setLimitEntry] = useState({ synced: limit, value: String(limit) });
+  if (limitEntry.synced !== limit) setLimitEntry({ synced: limit, value: String(limit) });
+  const limitValue = limitEntry.synced === limit ? limitEntry.value : String(limit);
   const cursor =
     params.get("cursor") ??
     (typeof state.homeCollectionCursor === "string" ? state.homeCollectionCursor : undefined);
@@ -128,9 +131,12 @@ function CollectionPage({ collection }: { collection: (typeof collections)[numbe
             <label>
               Upcoming horizon
               <select
-                key={`horizon:${filters.horizonDays}`}
                 name="horizonDays"
-                defaultValue={filters.horizonDays}
+                value={filters.horizonDays}
+                onChange={(event) => {
+                  event.stopPropagation();
+                  updateFilterParams({ horizonDays: event.target.value });
+                }}
               >
                 <option value="7">7 days</option>
                 <option value="30">30 days</option>
@@ -140,11 +146,11 @@ function CollectionPage({ collection }: { collection: (typeof collections)[numbe
             <label className="home-collection-limit">
               Page size
               <input
-                key={`limit:${limit}`}
                 type="number"
                 inputMode="numeric"
                 name="limit"
-                defaultValue={limit}
+                value={limitValue}
+                onChange={(event) => setLimitEntry({ synced: limit, value: event.target.value })}
                 min={1}
                 max={100}
                 required
