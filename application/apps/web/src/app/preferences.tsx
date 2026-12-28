@@ -14,7 +14,12 @@ import { useWorkspace } from "./workspace-gate";
 import { hostedMode, managedHostedMode } from "./hosted-session-state";
 import { HostedSettings } from "./hosted-settings";
 import { LocalWorkspaceIntegrity } from "./local-integrity";
-import { defaultOrder, destination } from "./destinations";
+import {
+  defaultOrder,
+  destination,
+  orderedNavigationDestinations,
+  selectMobileNavigationDestinations,
+} from "./destinations";
 import { mutation, MutationFailure } from "../shared/mutations";
 import {
   appearanceKey,
@@ -196,6 +201,7 @@ export function usePreferences() {
 }
 
 export function PreferenceSettings() {
+  const { bootstrap } = useWorkspace();
   const {
     draft,
     setDraft,
@@ -216,6 +222,11 @@ export function PreferenceSettings() {
   } = usePreferences();
   const editable = writable && !pending && !attempt;
   const middle = draft.destinationOrder.filter((id) => !destination(id)?.fixed);
+  const mobilePreview = selectMobileNavigationDestinations(
+    orderedNavigationDestinations(draft.destinationOrder, bootstrap.capabilities),
+    draft.hiddenDestinationIds,
+    draft.destinationOrder,
+  );
   function move(index: number, delta: number) {
     const order = [...middle];
     const item = order.splice(index, 1)[0];
@@ -308,6 +319,21 @@ export function PreferenceSettings() {
           Properties, Money, and Maintenance by default, or your first three visible destinations
           once reordered.
         </p>
+        <div className="settings-mobile-preview" aria-label="Mobile bottom bar preview">
+          <p className="settings-mobile-preview-title">Phone bottom bar preview</p>
+          <div
+            className="settings-mobile-preview-slots"
+            role="group"
+            aria-label="Pinned phone tabs"
+          >
+            {mobilePreview.pinned.map((item) => (
+              <span key={item.id} className="settings-mobile-preview-slot">
+                {item.label}
+              </span>
+            ))}
+            <span className="settings-mobile-preview-slot settings-mobile-preview-more">More</span>
+          </div>
+        </div>
         <ol className="settings-nav-list">
           {middle.map((id, index) => (
             <li key={id} className="settings-nav-item">

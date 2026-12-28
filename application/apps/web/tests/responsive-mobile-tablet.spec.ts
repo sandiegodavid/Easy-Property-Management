@@ -1312,8 +1312,9 @@ test("UI-MOBILE-003 Slice 3: field inspection walkthrough bar enforces SC 2.4.11
   await searchInput.press("Enter");
   await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe(f.property.displayName);
 
-  // Home collection Page size has inputMode="numeric".
+  // Home collection Page size inside mobile FilterBarSheet has inputMode="numeric".
   await page.goto("/home/collections/needs_action", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: /^Collection filters/ }).click();
   await expect(page.getByLabel("Page size", { exact: true })).toHaveAttribute(
     "inputmode",
     "numeric",
@@ -1336,4 +1337,181 @@ test("UI-MOBILE-003 Slice 3: field inspection walkthrough bar enforces SC 2.4.11
     "type",
     "tel",
   );
+});
+
+test("UI-MOBILE-003 Slice 4: Home collection FilterBarSheet, Search jump strip, Recovery hierarchy, universal Tap-to-Call, and live Settings preview", async ({
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "slice4-mobile");
+
+  // Seed 2 tasks on the property so Needs action has >= 2 items for pagination.
+  for (let i = 0; i < 2; i++) {
+    await post(request, "/api/tasks", {
+      title: `Slice4 Collection Task ${i} ${f.property.displayName}`,
+      priority: "urgent",
+      relatedEntityType: "property",
+      relatedEntityId: f.property.id,
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  }
+
+  // Add phone & email contacts to the tenant party for universal Tap-to-Call check on /parties.
+  const partyResp = await request.get(`/api/parties/${f.tenant.id}`);
+  expect(partyResp.ok()).toBe(true);
+  const partyDetail = (await partyResp.json()) as { revision: number };
+  const phoneAdded = await post<{ revision: number }>(
+    request,
+    `/api/parties/${f.tenant.id}/contact-methods`,
+    {
+      expectedRevision: partyDetail.revision,
+      idempotencyKey: crypto.randomUUID(),
+      methodKind: "phone",
+      value: "+15035550199",
+    },
+  );
+  await post(request, `/api/parties/${f.tenant.id}/contact-methods`, {
+    expectedRevision: phoneAdded.revision,
+    idempotencyKey: crypto.randomUUID(),
+    methodKind: "email",
+    value: "slice4-contact@example.test",
+  });
+
+  // 1. Home Collection <FilterBarSheet> + removable chips + fromOn/throughOn preservation + >=44px touch pagination.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(
+    `/home/collections/needs_action?propertyId=${f.property.id}&horizonDays=30&limit=1&fromOn=2026-09-01&throughOn=2026-09-30`,
+    { waitUntil: "networkidle" },
+  );
+  const collectionPage = page.getByRole("region", { name: "Home collection page", exact: true });
+  await expect(collectionPage).toBeVisible();
+  await expect(collectionPage).not.toContainText(f.property.id);
+  await expect(
+    collectionPage.getByRole("button", { name: "Collection filters (3)", exact: true }),
+  ).toBeVisible();
+  await expect(
+    collectionPage.getByRole("button", {
+      name: `Remove Property: ${f.property.displayName} filter`,
+      exact: true,
+    }),
+  ).toBeVisible();
+
+  // Pagination link is a >=44px .button-link.
+  const nextPageLink = collectionPage.getByRole("link", { name: "Next →", exact: true });
+  await expect(nextPageLink).toHaveClass(/button-link/);
+  const nextBox = await nextPageLink.boundingBox();
+  expect(nextBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await assertNoHorizontalOverflow(page, "Home collection mobile @ 390x844");
+  await runWcag22Audit(page, "Home collection mobile @ 390x844");
+
+  // Removing Horizon chip resets horizonDays=7, keeps fromOn/throughOn, and syncs the sheet DOM.
+  await collectionPage
+    .getByRole("button", { name: "Remove Horizon: 30 days filter", exact: true })
+    .click();
+  await expect
+    .poll(() => {
+      const u = new URL(page.url()).searchParams;
+      return `${u.get("horizonDays")}|${u.get("fromOn")}|${u.get("throughOn")}`;
+    })
+    .toBe("7|2026-09-01|2026-09-30");
+
+  // Clear filters resets propertyId, horizonDays=7, limit=50 while preserving fromOn & throughOn.
+  await collectionPage.getByRole("button", { name: "Collection filters (2)", exact: true }).click();
+  const filterDialog = page.getByRole("dialog", { name: "Collection filters", exact: true });
+  await expect(
+    filterDialog.getByRole("combobox", { name: "Upcoming horizon", exact: true }),
+  ).toHaveValue("7");
+  await filterDialog.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expect
+    .poll(() => {
+      const u = new URL(page.url()).searchParams;
+      return `${u.get("propertyId") ?? ""}|${u.get("horizonDays")}|${u.get("limit")}|${u.get("fromOn")}|${u.get("throughOn")}`;
+    })
+    .toBe("|7|50|2026-09-01|2026-09-30");
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await assertNoHorizontalOverflow(page, "Home collection mobile @ 320x568");
+
+  // 2. Global Search match-count jump strip + compact empty groups with visible <h3> headings.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/search?q=${encodeURIComponent(f.property.displayName)}`, {
+    waitUntil: "networkidle",
+  });
+  const jumpStrip = page.getByRole("navigation", {
+    name: "Jump to matching search groups",
+    exact: true,
+  });
+  await expect(jumpStrip).toBeVisible();
+  const propJump = jumpStrip.getByRole("link", { name: /Properties \(1\)/ });
+  await expect(propJump).toBeVisible();
+  const jumpBox = await propJump.boundingBox();
+  expect(jumpBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  // Empty non-paginated groups keep visible <h3> headings while gaining compact styling.
+  const emptyConversations = page.getByRole("region", {
+    name: "Conversations search results",
+    exact: true,
+  });
+  await expect(emptyConversations).toHaveClass(/search-group--empty/);
+  await expect(
+    emptyConversations.getByRole("heading", { name: "Conversations", exact: true }),
+  ).toBeVisible();
+  await assertNoHorizontalOverflow(page, "Global search jump strip @ 390x844");
+  await runWcag22Audit(page, "Global search jump strip @ 390x844");
+
+  // 3. Unfinished forms primary Continue editing vs danger-outlined Discard.
+  await page.goto("/properties?workflow=portfolio.property.create", { waitUntil: "networkidle" });
+  await page.getByLabel("Display name (required)", { exact: true }).fill("Slice4 Draft House");
+  await expect(page.getByRole("link", { name: /Unfinished forms/ })).toBeVisible();
+  await page.goto("/settings/recovery", { waitUntil: "networkidle" });
+  const continueLink = page.getByRole("link", { name: /Continue editing:/ }).first();
+  const discardBtn = page.getByRole("button", { name: "Discard", exact: true }).first();
+  await expect(continueLink).toHaveClass(/button-link/);
+  await expect(continueLink).toHaveClass(/button-primary/);
+  await expect(discardBtn).toHaveClass(/button-danger/);
+  expect((await continueLink.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect((await discardBtn.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await assertNoHorizontalOverflow(page, "Unfinished forms @ 390x844");
+  await runWcag22Audit(page, "Unfinished forms @ 390x844");
+
+  // 4. Universal Tap-to-Call on /parties?identity=... with >=44px coarse tap height.
+  await page.goto(`/parties?identity=${f.tenant.id}`, { waitUntil: "networkidle" });
+  const telLink = page.locator('a[href^="tel:"]').first();
+  const mailLink = page.locator('a[href^="mailto:"]').first();
+  await expect(telLink).toBeVisible();
+  await expect(mailLink).toBeVisible();
+  expect((await telLink.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect((await mailLink.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await assertNoHorizontalOverflow(page, "Parties tap-to-call @ 390x844");
+
+  // 5. Settings live capability-filtered mobile bottom-bar preview in Light & Dark themes.
+  await page.goto("/settings", { waitUntil: "networkidle" });
+  const preview = page.locator(".settings-mobile-preview");
+  await expect(preview).toBeVisible();
+  await expect(preview.locator(".settings-mobile-preview-slot")).toHaveText([
+    "Home",
+    "Properties",
+    "Money",
+    "Maintenance",
+    "More",
+  ]);
+  // Reordering Owners up updates live preview immediately.
+  const moveOwnersUp = page.getByRole("button", { name: "Move Owners up", exact: true });
+  expect((await moveOwnersUp.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await moveOwnersUp.click();
+  await expect(preview.locator(".settings-mobile-preview-slot")).toHaveText([
+    "Home",
+    "Owners",
+    "Properties",
+    "Tenants",
+    "More",
+  ]);
+  await assertNoHorizontalOverflow(page, "Settings mobile preview Light @ 390x844");
+  await runWcag22Audit(page, "Settings mobile preview Light @ 390x844");
+
+  // Dark theme audit on Settings preview + restore system appearance cleanly.
+  await page.getByLabel("Dark", { exact: true }).check();
+  await assertNoHorizontalOverflow(page, "Settings mobile preview Dark @ 390x844");
+  await runWcag22Audit(page, "Settings mobile preview Dark @ 390x844");
+  await page.getByLabel("Use system appearance", { exact: true }).check();
 });

@@ -36,6 +36,7 @@ import { PageAsOfProvider } from "../shared/page-as-of";
 import {
   destinations,
   destination,
+  orderedNavigationDestinations,
   ownerSections,
   propertySections,
   contextSectionLabels,
@@ -568,14 +569,7 @@ function Layout() {
     document.addEventListener("keydown", shortcut);
     return () => document.removeEventListener("keydown", shortcut);
   }, [location.pathname, shellNavigate]);
-  const ordered = draft.destinationOrder.flatMap((id) => {
-    const item = destination(id);
-    return item &&
-      item.id !== "settings" &&
-      (!item.capability || bootstrap.capabilities.includes(item.capability))
-      ? [item]
-      : [];
-  });
+  const ordered = orderedNavigationDestinations(draft.destinationOrder, bootstrap.capabilities);
   const recoveryDegraded = (bootstrap.degradedModules ?? []).some(
     (item) => item.module === "operator_recovery",
   );

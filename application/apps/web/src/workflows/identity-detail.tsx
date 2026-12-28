@@ -121,7 +121,7 @@ export function ContactList({
   party,
   allowAdd = false,
   allowEditName = false,
-  linkContacts = false,
+  linkContacts = true,
 }: {
   party: Person;
   allowAdd?: boolean;
@@ -293,7 +293,7 @@ export function IdentityDetail({
           )}
         </div>
       </header>
-      <ContactList party={party} allowAdd linkContacts={tenantPage} />
+      <ContactList party={party} allowAdd />
       {isTenant && (
         <section className="person-detail-panel" aria-label="Properties and leases">
           <header className="person-detail-section-heading">

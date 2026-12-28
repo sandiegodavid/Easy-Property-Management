@@ -49,10 +49,22 @@
 ## Slice 3
 
 - **Scope:** Field inspection walkthrough bar (`InspectionWalkthroughBar` in `inspections.tsx`) with live completion progress + labeled `<progress>`, horizontal `<ScrollStrip>` room jump pills bound to `room` query param via `navigateRoom` + synchronized `Room` `<select>`, combined SC 2.4.11 height budget (`mobileTopBar + bar <= 25%` of `visualViewport?.height ?? window.innerHeight`) with automatic degradation to `position: static` on short viewports / virtual keyboard / active inline observation edit and guaranteed `--inspection-walkthrough-bar-height` cleanup; `InspectionObservationCard` primary accent CTAs (`.button-primary`) + quick-tap condition chips synced with `Condition` `<select>` + `>= 44px` mobile actions; `InspectionChecklist` mobile action rows with `.button-danger` on remove controls; `<search aria-label="Search workspace records">` immediate Enter submit flush (`search.tsx`); mobile `inputMode`/`type`/`enterKeyHint` precision (`deposit-fin013-panels.tsx`, `fields.tsx`, `home-collection-page.tsx`, `search.tsx`, `context-reads.tsx`, `tenant-directory.tsx`, `providers.tsx`, `expense-context.tsx`, `maintenance-context.tsx`, `concern-filters.tsx`); and `ScrollStrip` `[aria-pressed="true"]` auto-scroll support.
-- **Status:** Round 1 review findings addressed (2/2) — pending Round 2 re-review.
+- **Status:** Complete — Approved (`301b6eac` -> `b8f94a12`; 2/2 findings resolved, 0 open, 0 regressed).
 - **Review:** [UI-MOBILE-003_SLICE3_301b6eac_REVIEW_COMMENTS.txt](../pending_code_review_comments/UI-MOBILE-003_SLICE3_301b6eac_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/UI-MOBILE-003_SLICE3_301b6eac_REVIEW_RESPONSE.txt)
 - **Validation:**
   - `npm run format:check`, `npm run lint` (`--max-warnings 0`), `npm run typecheck` (292 source files), `npm run package:web`: PASSED
   - `npm run test:web -- responsive-mobile-tablet.spec.ts` (all 10 tests, including `UI-MOBILE-003 Slice 3` SC 2.4.11 bounding-box focus check + `button-secondary` vs `button-primary` + keyboard precision): **10 passed**
   - `npm run test:web -- search-coverage.spec.ts`: **16 passed**
   - `npm run test:web -- leasing-inspections.spec.ts`: **54 passed** (53 + 2/2 focused `Tenant contact duplicate confirmation` verification)
+
+---
+
+## Slice 4
+
+- **Scope:** Home Collection `<FilterBarSheet>` + exported/reused `useSelectedProperty` (fallback `"Property filter"`, zero raw UUIDs) + value-keyed `horizonDays`/`limit` sync + `fromOn`/`throughOn`-preserving `onClear` + `.button-link` touch pagination (`home-property-filter.tsx`, `home-collection-page.tsx`, `home-inventory-page.tsx`); Global Search horizontal `<ScrollStrip>` match-count jump strip (`#search-group-*`, `scroll-margin-top: var(--scroll-pad-top)`) + CSS-only mobile `.search-group--empty` compaction keeping `<h3>` visible (`search.tsx`); Unfinished Forms primary `.button-link.button-primary` / `.button-primary` vs danger-outlined `.button-danger` action hierarchy (`recovery-page.tsx`); universal Tap-to-Call/Email/Maps (`ContactList` default `linkContacts = true` in `identity-detail.tsx` + `>= 44px` coarse-pointer tap height); DRY `orderedNavigationDestinations` (`destinations.ts`, `shell.tsx`) + live capability-filtered 5-slot Phone bottom-bar preview in Settings (`preferences.tsx`) with `>= 44px` mobile targets; and synced docs (`docs/ui/operator-experience.md`, `docs/ui/frontend-architecture.md`, `manual/daily-operation.md`, `manual/leases-and-inspections.md`, `manual/settings-and-ai.md`).
+- **Status:** Implemented — pending code review.
+- **Validation:**
+  - `npm run format:check`, `npm run lint` (`--max-warnings 0`), `npm run typecheck` (292 source files), `npm run build:central`, `npm run package:web`: PASSED
+  - `npm run test:web -- responsive-mobile-tablet.spec.ts` (all 11 tests covering Slices 1–4 across `320×568`, `360×800`, `390×844`, `768×1024`, `1024×768`, `1440×900` in Light & Dark themes with WCAG 2.2 AA `axe-core`, SC 2.4.11, SC 2.5.8, and 200% zoom): **11 passed**
+  - `npm run test:web -- home-collections.spec.ts recovery-page.spec.ts unfinished-forms.spec.ts shell.spec.ts`: **36 passed**
+  - `npm run test:web -- search-coverage.spec.ts context-reads.spec.ts`: **41 passed**

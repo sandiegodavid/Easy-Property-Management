@@ -1,3 +1,4 @@
+import { FilterBarSheet, FilterChip } from "@epm/ui";
 import { DynamicFilterForm } from "./dynamic-filter-form";
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -6,7 +7,7 @@ import { useWorkspace } from "../app/workspace-gate";
 import { HomeCollection } from "./home-sections";
 import { collections, collectionTitles, HomeBackLink, useHomeScroll } from "./home-navigation";
 import { homeFilters, homeParams, useHomeItems } from "./home-transport";
-import { HomePropertyFilter } from "./home-property-filter";
+import { HomePropertyFilter, useSelectedProperty } from "./home-property-filter";
 
 function CollectionPage({ collection }: { collection: (typeof collections)[number] }) {
   const { bootstrap, scope } = useWorkspace();
@@ -24,6 +25,7 @@ function CollectionPage({ collection }: { collection: (typeof collections)[numbe
       )
     : [];
   const filters = homeFilters(params, bootstrap.serverTimeUtc);
+  const selectedProperty = useSelectedProperty(filters.propertyId);
   const requested = Number(params.get("limit") ?? 50);
   const limit = Number.isInteger(requested) && requested >= 1 && requested <= 100 ? requested : 50;
   const cursor =
@@ -38,6 +40,22 @@ function CollectionPage({ collection }: { collection: (typeof collections)[numbe
   useEffect(() => {
     if (params.toString() !== query) setParams(query, { replace: true, state: navigationState });
   }, [params, query, setParams, navigationState]);
+  function updateFilterParams(
+    overrides: Partial<Record<"propertyId" | "horizonDays" | "limit", string>>,
+  ) {
+    const changed = new URLSearchParams(query);
+    for (const [key, value] of Object.entries(overrides)) {
+      if (value === undefined) continue;
+      if (key === "propertyId" && value === "") changed.delete(key);
+      else changed.set(key, value);
+    }
+    changed.delete("cursor");
+    setParams(changed, {
+      state: { ...state, homeCollectionCursor: undefined, homeCollectionPrevious: [] },
+      replace: true,
+      preventScrollReset: true,
+    });
+  }
   function restart() {
     void queryClient.invalidateQueries({ queryKey: scope.key("home-property-choices") });
     const next = new URLSearchParams(query);
@@ -48,6 +66,31 @@ function CollectionPage({ collection }: { collection: (typeof collections)[numbe
       });
     else read.retry();
   }
+  const activeCount =
+    (filters.propertyId ? 1 : 0) + (filters.horizonDays !== 7 ? 1 : 0) + (limit !== 50 ? 1 : 0);
+  const activeChips =
+    activeCount > 0 ? (
+      <>
+        {filters.propertyId && (
+          <FilterChip
+            label={`Property: ${selectedProperty.data?.displayName ?? "Property filter"}`}
+            onRemove={() => updateFilterParams({ propertyId: "" })}
+          />
+        )}
+        {filters.horizonDays !== 7 && (
+          <FilterChip
+            label={`Horizon: ${filters.horizonDays} days`}
+            onRemove={() => updateFilterParams({ horizonDays: "7" })}
+          />
+        )}
+        {limit !== 50 && (
+          <FilterChip
+            label={`Page size: ${limit}`}
+            onRemove={() => updateFilterParams({ limit: "50" })}
+          />
+        )}
+      </>
+    ) : undefined;
   const next = new URLSearchParams(query);
   next.delete("cursor");
   return (
@@ -63,40 +106,51 @@ function CollectionPage({ collection }: { collection: (typeof collections)[numbe
           onSubmit={(event) => {
             event.preventDefault();
             const data = new FormData(event.currentTarget);
-            const changed = new URLSearchParams(query);
-            for (const key of ["propertyId", "horizonDays", "limit"]) {
-              const value = data.get(key);
-              changed.set(key, typeof value === "string" ? value : "");
-            }
-            changed.delete("cursor");
-            setParams(changed, {
-              state: { ...state, homeCollectionCursor: undefined, homeCollectionPrevious: [] },
-              replace: true,
-              preventScrollReset: true,
+            const field = (name: string) => {
+              const value = data.get(name);
+              return typeof value === "string" ? value : "";
+            };
+            updateFilterParams({
+              propertyId: field("propertyId"),
+              horizonDays: field("horizonDays"),
+              limit: field("limit"),
             });
           }}
         >
-          <HomePropertyFilter propertyId={filters.propertyId} horizonDays={filters.horizonDays} />
-          <label>
-            Upcoming horizon
-            <select name="horizonDays" defaultValue={filters.horizonDays}>
-              <option value="7">7 days</option>
-              <option value="30">30 days</option>
-              <option value="90">90 days</option>
-            </select>
-          </label>
-          <label className="home-collection-limit">
-            Page size
-            <input
-              type="number"
-              inputMode="numeric"
-              name="limit"
-              defaultValue={limit}
-              min={1}
-              max={100}
-              required
-            />
-          </label>
+          <FilterBarSheet
+            title="Collection filters"
+            activeCount={activeCount}
+            activeChips={activeChips}
+            showClear={activeCount > 0}
+            onClear={() => updateFilterParams({ propertyId: "", horizonDays: "7", limit: "50" })}
+          >
+            <HomePropertyFilter propertyId={filters.propertyId} horizonDays={filters.horizonDays} />
+            <label>
+              Upcoming horizon
+              <select
+                key={`horizon:${filters.horizonDays}`}
+                name="horizonDays"
+                defaultValue={filters.horizonDays}
+              >
+                <option value="7">7 days</option>
+                <option value="30">30 days</option>
+                <option value="90">90 days</option>
+              </select>
+            </label>
+            <label className="home-collection-limit">
+              Page size
+              <input
+                key={`limit:${limit}`}
+                type="number"
+                inputMode="numeric"
+                name="limit"
+                defaultValue={limit}
+                min={1}
+                max={100}
+                required
+              />
+            </label>
+          </FilterBarSheet>
         </DynamicFilterForm>
         <button disabled={read.updating} onClick={restart}>
           Refresh collection
@@ -118,6 +172,7 @@ function CollectionPage({ collection }: { collection: (typeof collections)[numbe
       <nav aria-label="Collection pages" className="home-collection-pagination">
         {previous.length > 0 && (
           <Link
+            className="button-link"
             to={`?${next}`}
             state={{
               ...state,
@@ -133,6 +188,7 @@ function CollectionPage({ collection }: { collection: (typeof collections)[numbe
           read.value?.result.status === "available" &&
           read.value.result.nextCursor && (
             <Link
+              className="button-link"
               state={{
                 ...state,
                 homeCollectionCursor: read.value.result.nextCursor,
