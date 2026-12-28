@@ -165,3 +165,25 @@ test("a session response arriving after logout cannot reopen private content", a
   await response;
   await expect(page.getByRole("heading", { name: "Private workspace" })).toHaveCount(0);
 });
+
+test("mobile demo sign-in primary button preserves high-contrast hover background", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/hosted/session", (route) =>
+    route.fulfill({ status: 401, json: { detail: { code: "hosted_session_required" } } }),
+  );
+  await page.goto("/component-tests/hosted-session.html");
+  const button = page.getByRole("button", { name: "Continue to workspace" });
+  await expect(button).toBeVisible();
+  await button.hover();
+  const [btnBg, accentHover] = await button.evaluate((el) => {
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = "var(--accent-hover)";
+    document.body.appendChild(probe);
+    const expected = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return [getComputedStyle(el).backgroundColor, expected];
+  });
+  expect(btnBg).toBe(accentHover);
+});

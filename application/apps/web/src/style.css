@@ -7384,6 +7384,12 @@ details.issue-detail-section > summary {
     font-weight: 600;
   }
 
+  .hosted-demo-sign-in > button:hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+    color: var(--canvas);
+  }
+
   .money-subtabs {
     flex-wrap: nowrap;
     overflow-x: auto;

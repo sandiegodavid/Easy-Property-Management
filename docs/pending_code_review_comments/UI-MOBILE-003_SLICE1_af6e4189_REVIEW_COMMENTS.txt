@@ -1,0 +1,35 @@
+Operator Mobile Experience Deep Improvements (UI-MOBILE-003) — Slice 1 Code Review
+Commit reviewed: af6e4189 (branch mobile_ui_improve)
+Reviewed December 28, 2026.
+Summary: 4 actionable findings (2 P1, 2 P2) across 3 boundaries.
+
+Hosted demo sign-in styling (application/apps/web/src/style.css)
+
+1. [P1] `.hosted-demo-sign-in > button:hover` loses text contrast (~1.1:1 light / ~1.4:1 dark) on `< 768px` because global `button:hover:not(:disabled)` wins on specificity.
+   References: application/apps/web/src/style.css:1291-1293, :7377-7385; application/apps/web/src/app/hosted-session.tsx:245-247
+   Issue: Inside `@media (max-width: 767px)`, `.hosted-demo-sign-in > button` (specificity `0,1,1`) sets `background: var(--accent)` and `color: var(--canvas)`. Global `button:hover:not(:disabled)` (`style.css:1291`, specificity `0,2,1`) overrides the background to `var(--accent-soft)` (`#d1e5dc` light / `#30453b` dark) while leaving `color: var(--canvas)` (`#e5e8e1` light / `#202421` dark) intact, making the primary sign-in button text nearly invisible on hover/tap-hover.
+   Action: Add `.hosted-demo-sign-in > button:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--canvas); }` (matching `button.ui-filter-done:hover:not(:disabled)` in `components.css:416-420`), and assert hover contrast/background in `hosted-session.spec.ts`.
+
+Shared packages/ui primitives (bottom-sheet.tsx, scroll-strip.tsx)
+
+2. [P1] `useSheetDragDismiss` allows multi-touch overwrite, lacks `onLostPointerCapture` cleanup, and uses `Math.max` release bias.
+   References: application/packages/ui/src/bottom-sheet.tsx:164-213
+   Issue:
+   - `onPointerDown` (`:164-175`) does not check `!event.isPrimary || dragRef.current !== null`, so a second finger touching `.ui-bottom-sheet-drag-zone` overwrites `dragRef.current` while the first pointer holds capture.
+   - `finishDrag` (`:200`) computes `Math.max(active.deltaY, event.clientY - active.startY)`. If the pointer moves back above the 72px threshold between the last `pointermove` and `pointerup`, `Math.max` uses the larger stale `active.deltaY` and dismisses instead of snapping back.
+   - No `onLostPointerCapture` handler is attached; if capture is lost without a `pointerup`/`pointercancel` event (e.g., OS focus shift mid-drag), `dragRef.current` and inline `panel.style.transform` remain stuck.
+   Action: Guard `if (!open || dragRef.current || !event.isPrimary) return;` in `onPointerDown`, compute release delta from the final `event.clientY - active.startY` (falling back to `active.deltaY` only when `event.clientY === 0` on synthetic events), and wire `onLostPointerCapture: (event) => finishDrag(event, true)`.
+
+3. [P2] `ScrollStrip` calls `active.scrollIntoView(...)`, which can unexpectedly scroll the page vertically on route/tab transitions.
+   References: application/packages/ui/src/scroll-strip.tsx:68-83
+   Issue: `active.scrollIntoView({ block: "nearest", inline: "nearest", ... })` scrolls all ancestor scroll containers, including `window`. On narrow viewports where `html` sets `scroll-padding-top` and `.page-tabs` or `.money-subtabs` sits near the top bar or below a context header, switching tabs or mounting a route can cause unwanted vertical page jumps.
+   Action: Replace `active.scrollIntoView(...)` with direct horizontal-only scrolling via `element.scrollTo({ left, behavior })` computed from `active.getBoundingClientRect()` relative to `element.getBoundingClientRect()` (no-op when the active tab is already fully within the strip's horizontal bounds).
+
+Slice 1 verification coverage (central-identity.spec.ts, NewTenantDialog)
+
+4. [P2] Slice 1 Acceptance Criteria for Central Sign-In WCAG 2.2 AA and mobile `NewTenantDialog` (`360x800`) are unverified in tests, and `leasing-inspections.spec.ts` was not run.
+   References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:143-144; docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_CHECKPOINT.md:22-29; application/apps/web/component-tests/central-identity.spec.ts:188-237; application/apps/web/src/workflows/new-tenant-dialog.tsx:186-197
+   Issue:
+   - `central-identity.spec.ts:188-237` does not run `axe-core` (`wcag2a`, `wcag2aa`, `wcag21aa`, `wcag22aa`) on the Light/Dark mobile Central sign-in card.
+   - No test in `af6e4189` verifies `NewTenantDialog` at `360x800` with the new header `aria-label="Close new tenant dialog"` button and `0` WCAG 2.2 AA violations (Slice 1 Acceptance Criterion #4), and `leasing-inspections.spec.ts` (which covers `NewTenantDialog` focus, cancel, and recovery) was not executed.
+   Action: Add `axe-core` (`wcag2a`, `wcag2aa`, `wcag21aa`, `wcag22aa`) checks to the mobile Central sign-in test in `central-identity.spec.ts`, add a `360x800` `NewTenantDialog` close-button + `axe-core` check (in `leasing-inspections.spec.ts` or `responsive-mobile-tablet.spec.ts`), and run `leasing-inspections.spec.ts` to confirm zero regressions.

@@ -1008,3 +1008,28 @@ test("field photo capture, OPS-001 draft-clear recovery, outcome_unknown SHA-256
   await expect(clearFileButton).toHaveCount(0);
   await expect(page.locator(".mobile-bottom-bar")).toBeVisible();
 });
+
+test("UI-MOBILE-003 Slice 1: NewTenantDialog mobile ergonomics and WCAG 2.2 AA at 360x800", async ({
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "slice1-dialog");
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto(`/leasing?workflow=lease.create&spaceId=${f.property.spaces[0].id}`, {
+    waitUntil: "networkidle",
+  });
+  await page.getByRole("button", { name: "+ New tenant", exact: true }).first().click();
+  const dialog = page.getByRole("dialog", { name: "New tenant", exact: true });
+  await expect(dialog).toBeVisible();
+  const closeHeaderBtn = dialog.getByRole("button", {
+    name: "Close new tenant dialog",
+    exact: true,
+  });
+  await expect(closeHeaderBtn).toBeVisible();
+  const closeBox = await closeHeaderBtn.boundingBox();
+  expect(closeBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await assertNoHorizontalOverflow(page, "NewTenantDialog @ 360x800");
+  await runWcag22Audit(page, "NewTenantDialog @ 360x800");
+  await closeHeaderBtn.click();
+  await expect(dialog).toHaveCount(0);
+});

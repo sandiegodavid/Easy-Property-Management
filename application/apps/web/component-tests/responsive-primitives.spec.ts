@@ -349,6 +349,63 @@ test("BottomSheet and FilterBarSheet enforce overscroll-behavior: contain, guard
   await expect(dialog).toBeVisible();
   expect(await dialog.evaluate((el) => el.style.transform)).toBe("");
 
+  // Drag down > 72px, then pull back up above threshold before release -> snaps back without dismissing.
+  await dragZone.dispatchEvent("pointerdown", {
+    pointerId: 10,
+    pointerType: "touch",
+    clientY: 100,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointermove", {
+    pointerId: 10,
+    pointerType: "touch",
+    clientY: 190,
+    isPrimary: true,
+    bubbles: true,
+  });
+  // Secondary non-primary finger touch must be ignored and not overwrite the active drag.
+  await dragZone.dispatchEvent("pointerdown", {
+    pointerId: 11,
+    pointerType: "touch",
+    clientY: 100,
+    isPrimary: false,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointerup", {
+    pointerId: 10,
+    pointerType: "touch",
+    clientY: 130,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate((el) => el.style.transform)).toBe("");
+
+  // Lost pointer capture clears inline transform cleanly and keeps sheet open.
+  await dragZone.dispatchEvent("pointerdown", {
+    pointerId: 12,
+    pointerType: "touch",
+    clientY: 100,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointermove", {
+    pointerId: 12,
+    pointerType: "touch",
+    clientY: 145,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("lostpointercapture", {
+    pointerId: 12,
+    pointerType: "touch",
+    isPrimary: true,
+    bubbles: true,
+  });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate((el) => el.style.transform)).toBe("");
+
   // Dragging downward >= 72px dismisses the sheet and restores focus.
   await dragZone.dispatchEvent("pointerdown", {
     pointerId: 2,
@@ -414,7 +471,10 @@ test("ScrollStrip renders direct <nav> container, displays edge cues, and auto-s
   await expect(nav).toHaveClass(/page-tabs/);
   await expect(nav).toHaveAttribute("data-scroll-right", "true");
 
-  await page.getByTestId("activate-reports-tab").click();
+  const activateBtn = page.getByTestId("activate-reports-tab");
+  await activateBtn.scrollIntoViewIfNeeded();
+  const scrollYBefore = await page.evaluate(() => window.scrollY);
+  await activateBtn.click();
   await expect
     .poll(() =>
       nav.evaluate((el) => {
@@ -427,4 +487,5 @@ test("ScrollStrip renders direct <nav> container, displays edge cues, and auto-s
     )
     .toBe(true);
   await expect(nav).toHaveAttribute("data-scroll-left", "true");
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrollYBefore);
 });

@@ -1,0 +1,48 @@
+UI-MOBILE-003 Slice 1 Review Response — Round 1 (2026-12-28)
+Original review: docs/pending_code_review_comments/UI-MOBILE-003_SLICE1_af6e4189_REVIEW_COMMENTS.txt
+Reviewed commit: af6e4189
+
+All 4 findings (2 P1, 2 P2) have been addressed:
+
+1. [P1] Fixed `.hosted-demo-sign-in > button:hover` contrast on `< 768px`
+   - Updated `application/apps/web/src/style.css` (lines 7387-7391) to add
+     `.hosted-demo-sign-in > button:hover:not(:disabled)` with
+     `background: var(--accent-hover); border-color: var(--accent-hover); color: var(--canvas);`
+     so hover/tap-hover preserves full AA contrast instead of inheriting `--accent-soft`.
+   - Added a mobile hover background assertion in
+     `application/apps/web/component-tests/hosted-session.spec.ts`.
+
+2. [P1] Hardened `useSheetDragDismiss` pointer handling
+   - Updated `application/packages/ui/src/bottom-sheet.tsx` (lines 164-220):
+     - Guarded `onPointerDown` with `if (!open || dragRef.current !== null || !event.isPrimary) return;`
+       so secondary multi-touch pointers cannot overwrite an active drag.
+     - Computed release delta from the final `event.clientY - active.startY` (falling back to
+       `active.deltaY` only when `event.clientY === 0` on synthetic events) so dragging past 72px
+       and pulling back up snaps back without dismissing.
+     - Added `onLostPointerCapture: (event) => finishDrag(event, true)` to clean up `dragRef` and
+       inline `transform` if pointer capture is lost mid-drag.
+   - Added multi-touch, drag-back snap-back, and `lostpointercapture` assertions in
+     `application/apps/web/component-tests/responsive-primitives.spec.ts`.
+
+3. [P2] Eliminated vertical page scroll side-effects in `ScrollStrip`
+   - Updated `application/packages/ui/src/scroll-strip.tsx` (lines 68-90) to replace
+     `active.scrollIntoView(...)` with horizontal-only `element.scrollTo({ left, behavior })`
+     computed from `active.getBoundingClientRect()` relative to `element.getBoundingClientRect()`.
+   - Verified `window.scrollY` stays unchanged in
+     `application/apps/web/component-tests/responsive-primitives.spec.ts`.
+
+4. [P2] Added WCAG 2.2 AA & `NewTenantDialog` (`360x800`) test coverage and verified `leasing-inspections.spec.ts`
+   - Added `axe-core` (`wcag2a`, `wcag2aa`, `wcag21aa`, `wcag22aa`) assertions for Light and Dark
+     mobile Central sign-in (`320x568` and `390x844`) in
+     `application/apps/web/component-tests/central-identity.spec.ts`.
+   - Added `UI-MOBILE-003 Slice 1: NewTenantDialog mobile ergonomics and WCAG 2.2 AA at 360x800` in
+     `application/apps/web/tests/responsive-mobile-tablet.spec.ts` verifying the header close button
+     (`aria-label="Close new tenant dialog"`, `>= 44px` height), `0px` horizontal overflow, and
+     `0` WCAG 2.2 AA violations.
+
+Validation results:
+- `npm run format:check`, `npm run lint` (`--max-warnings 0`), `npm run typecheck` (292 source files),
+  `npm run build:central`, `npm run package:web`: ALL PASSED.
+- `npm run test:components -- responsive-primitives.spec.ts central-identity.spec.ts hosted-session.spec.ts managed-security.spec.ts`: 30 passed.
+- `npm run test:web -- leasing-inspections.spec.ts page-tabs.spec.ts responsive-mobile-tablet.spec.ts`:
+  54/54 `leasing-inspections.spec.ts`, 2/2 `page-tabs.spec.ts`, 8/8 `responsive-mobile-tablet.spec.ts` PASSED.

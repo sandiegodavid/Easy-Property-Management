@@ -1,4 +1,11 @@
 import { expect, test } from "@playwright/test";
+import axe from "axe-core";
+
+declare global {
+  interface Window {
+    axe: typeof axe;
+  }
+}
 
 const flow = "00000000-0000-4000-8000-000000000099";
 
@@ -232,6 +239,17 @@ for (const scheme of ["light", "dark"] as const) {
         () => document.documentElement.scrollWidth <= window.innerWidth,
       );
       expect(noOverflow).toBe(true);
+
+      await page.addScriptTag({ content: axe.source });
+      const audit = await page.evaluate(async () =>
+        window.axe.run(document, {
+          runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] },
+        }),
+      );
+      expect(
+        audit.violations,
+        `WCAG 2.2 AA violations on Central sign-in (${scheme}, ${vp.width}x${vp.height})`,
+      ).toEqual([]);
     }
   });
 }

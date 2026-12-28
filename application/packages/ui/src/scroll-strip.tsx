@@ -71,15 +71,27 @@ export function ScrollStrip(props: ScrollStripProps) {
     const active = element.querySelector<HTMLElement>(
       '[aria-current="page"], [aria-selected="true"]',
     );
-    if (!active || typeof active.scrollIntoView !== "function") return;
+    if (!active) return;
+    const containerRect = element.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    let targetLeft: number | null = null;
+    if (activeRect.left < containerRect.left) {
+      targetLeft = element.scrollLeft + (activeRect.left - containerRect.left);
+    } else if (activeRect.right > containerRect.right) {
+      targetLeft = element.scrollLeft + (activeRect.right - containerRect.right);
+    }
+    if (targetLeft === null) return;
     const reduced =
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    active.scrollIntoView({
-      block: "nearest",
-      inline: "nearest",
-      behavior: reduced ? "auto" : "smooth",
-    });
+    if (typeof element.scrollTo === "function") {
+      element.scrollTo({
+        left: Math.max(0, targetLeft),
+        behavior: reduced ? "auto" : "smooth",
+      });
+    } else {
+      element.scrollLeft = Math.max(0, targetLeft);
+    }
   }, [activeKey, isDiv]);
 
   const classes = ["ui-scroll-strip", className].filter(Boolean).join(" ");

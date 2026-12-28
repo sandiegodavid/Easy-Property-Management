@@ -162,7 +162,7 @@ export function useSheetDragDismiss({
   }
 
   function onPointerDown(event: ReactPointerEvent<HTMLElement>) {
-    if (!open) return;
+    if (!open || dragRef.current !== null || !event.isPrimary) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest(INTERACTIVE_DESCENDANT_SELECTOR)) return;
@@ -197,9 +197,13 @@ export function useSheetDragDismiss({
     } catch {
       // Ignore synthetic pointer capture errors.
     }
-    const delta = cancelled ? 0 : Math.max(active.deltaY, event.clientY - active.startY);
+    const finalDelta = cancelled
+      ? 0
+      : event.clientY === 0 && active.deltaY > 0
+        ? active.deltaY
+        : Math.max(0, event.clientY - active.startY);
     resetVisual();
-    if (!cancelled && delta >= DRAG_DISMISS_THRESHOLD_PX) {
+    if (!cancelled && finalDelta >= DRAG_DISMISS_THRESHOLD_PX) {
       onDismissRef.current();
     }
   }
@@ -209,6 +213,7 @@ export function useSheetDragDismiss({
     onPointerMove,
     onPointerUp: (event: ReactPointerEvent<HTMLElement>) => finishDrag(event, false),
     onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => finishDrag(event, true),
+    onLostPointerCapture: (event: ReactPointerEvent<HTMLElement>) => finishDrag(event, true),
   };
 }
 
