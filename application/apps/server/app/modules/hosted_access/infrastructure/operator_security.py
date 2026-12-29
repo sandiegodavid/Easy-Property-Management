@@ -283,7 +283,7 @@ class OperatorSecurity:
                     .mappings()
                     .one_or_none()
                 )
-                same_member = (
+                same_member = session is not None and (
                     result.revocation.member_id is None
                     or session["member_id"] == result.revocation.member_id
                 )

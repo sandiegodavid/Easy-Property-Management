@@ -240,7 +240,7 @@ class OperatorService:
         instant = self.instant()
 
         def write(tx):
-            replay = replay_operation(tx, idempotency_key, request)
+            replay = replay_operation(tx, idempotency_key, request, expected_entity_id=scope_id)
             if replay is not None:
                 return replay
             current = tx.preferences(scope_id)
@@ -775,11 +775,13 @@ def check_revision(current, expected):
         )
 
 
-def replay_operation(tx, key, request):
+def replay_operation(tx, key, request, *, expected_entity_id: str | None = None):
     operation = tx.operation(key)
     if operation is None:
         return None
     if operation["request_fingerprint"] != fingerprint(request):
+        raise OperatorConflict("This idempotency key was used for a different request.")
+    if expected_entity_id is not None and operation["entity_id"] != expected_entity_id:
         raise OperatorConflict("This idempotency key was used for a different request.")
     return json.loads(operation["result_json"])
 

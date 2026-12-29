@@ -376,6 +376,10 @@ def _register_resume(router, context: _RestorePreviews):
                 write=True,
                 required_capability=Capability.WORKSPACE_RECOVERY_RESTORE,
             )
+        except Exception as error:
+            return _auth_error_response(error)
+
+        try:
             challenge_id = (await _read_bounded_json(request))["challenge_id"]
             owner, preview_id, deadline = context.resumable[challenge_id]
             preview = context.recovery.get_preview(preview_id)

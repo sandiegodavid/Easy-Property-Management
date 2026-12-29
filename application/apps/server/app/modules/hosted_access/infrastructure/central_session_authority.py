@@ -122,8 +122,10 @@ class CentralSessionAuthority:
         if outcome is None or outcome.result is None or outcome.result.revocation is None:
             raise ProviderUnavailable()
         result = outcome.result.revocation
-        if outcome.result.access_epoch != binding.access_epoch or (
-            command.intent.payload.all_devices != (result.not_before is not None)
+        if (
+            outcome.result.access_epoch != binding.access_epoch
+            or (command.intent.payload.all_devices != (result.not_before is not None))
+            or (result.member_id is not None and result.actor_subject is None)
         ):
             raise ProviderDenied()
         with immediate_transaction(self.engine) as connection:
@@ -141,7 +143,7 @@ class CentralSessionAuthority:
             values = {
                 "operator": binding.scope.operator_id,
                 "issuer": binding.issuer,
-                "subject": result.actor_subject or binding.subject,
+                "subject": result.actor_subject,
                 "now": self.clock(),
                 "managed": result.managed_session_id,
                 "fence": result.not_before,
@@ -171,7 +173,8 @@ class CentralSessionAuthority:
             connection.execute(
                 text("""
                 UPDATE main.managed_identity_sessions SET revoked_at=:now,revision=revision+1
-                WHERE operator_id=:operator AND issuer=:issuer AND subject=:subject
+                WHERE operator_id=:operator AND issuer=:issuer
+                AND (:subject IS NULL OR subject=:subject)
                 AND purpose='operator' AND revoked_at IS NULL AND issued_at<=:now
                 AND ((:managed IS NOT NULL AND managed_session_id=:managed)
                   OR (:fence IS NOT NULL AND authenticated_at<:fence))

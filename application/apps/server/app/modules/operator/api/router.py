@@ -274,7 +274,7 @@ def build_router(service, *optional_services, **options):
     if coverage is not None:
         coverage_router = APIRouter(
             dependencies=[
-                Depends(route_capability_dependency("portfolio.read", "portfolio.write")),
+                Depends(route_capability_dependency("portfolio.read", "coverage.write")),
                 *coverage_dependencies,
             ]
         )

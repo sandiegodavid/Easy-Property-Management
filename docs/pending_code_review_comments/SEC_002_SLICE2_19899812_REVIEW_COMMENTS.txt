@@ -1,0 +1,115 @@
+SEC-002 SLICE 2 CODE REVIEW COMMENTS
+Reviewed Commit: 19899812 (branch: multi_user_support, diff: 0fd22b5a..19899812)
+Design Reference: docs/active/SEC-002_DESIGN.md (Sections 3, 4.1, 4.2.6, 4.4, 5.1, 7.1, 7.3, 8 Slice 2, 9)
+Review Date: 2026-12-29
+Verdict: CHANGES REQUESTED (7 open findings: 0 P0, 5 P1, 2 P2; 0 regressed)
+
+================================================================================
+MODULE / BOUNDARY: hosted_access — Session Revocation & Central Authority
+================================================================================
+
+[S2-01] [P1] check_sign_out() dereferences session["member_id"] before checking session is not None (HTTP 500 on unknown cookie)
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_security.py:274-298
+  - application/apps/server/app/modules/hosted_access/api/operator_security.py:165-183
+- Finding:
+  In OperatorSecurity.check_sign_out(), `session` is queried with `.one_or_none()` and can be `None` when a stale or unknown session cookie is submitted. Line 284 evaluates:
+      same_member = (
+          result.revocation.member_id is None
+          or session["member_id"] == result.revocation.member_id
+      )
+  before checking `session is not None` at line 289. Because Slice 2 populates `result.revocation.member_id` for all member-scoped sign-outs, any unknown cookie raises `TypeError: 'NoneType' object is not subscriptable`. `operator_security_router` only catches `(ValueError, ProviderUnavailable, TimeoutError)` (operator_security.py:182), so this crashes POST /api/hosted/session/logout/check with an unhandled HTTP 500.
+- Required Action:
+  Guard `session is not None` before indexing `session["member_id"]` (for example: `same_member = session is not None and (result.revocation.member_id is None or session["member_id"] == result.revocation.member_id)`), and add a regression test calling `check_sign_out()` with an unknown cookie.
+
+[S2-02] [P1] CentralSessionAuthority.reconcile_revocation() restricts workspace-wide revocations to Primary's binding.subject
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/infrastructure/central_session_authority.py:136-174
+  - application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:633-641
+- Finding:
+  For a workspace-wide kill-switch (`Revoke(all_devices=True, member_id=None)`), `SourceLifecycle._revoke()` revokes all members' local sessions and returns `SourceRevocation(managed_session_id=None, not_before=fence["not_before"])` with `member_id=None` and `actor_subject=None`. In `CentralSessionAuthority.reconcile_revocation()`, line 139 sets `"subject": result.actor_subject or binding.subject` and line 166 unconditionally filters `WHERE operator_id=:operator AND issuer=:issuer AND subject=:subject`. When `result.actor_subject is None` (workspace-wide revoke), this falls back to the workspace Primary's `binding.subject` and leaves every non-Primary member's `managed_identity_sessions` rows unrevoked in `admin.sqlite`, violating SEC-002_DESIGN.md Section 4.1(3).
+- Required Action:
+  Apply `AND subject=:subject` only when `result.actor_subject is not None` (member-scoped revocation). When `result.actor_subject is None` and `result.member_id is None` (workspace-wide revocation), revoke all matching `purpose='operator'` rows for `(operator_id, issuer)` matching `:managed` or `authenticated_at < :fence`. Add a focused test proving workspace-wide revocation revokes both Primary and non-Primary rows in `managed_identity_sessions`.
+
+================================================================================
+MODULE / BOUNDARY: hosted_access — Business Commit Guards & Recovery Router
+================================================================================
+
+[S2-03] [P1] _verify_commit_session() converts InsufficientRoleError from leases.verify() into ManagedSessionLost (401) instead of 403 insufficient_role
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/api/managed_business.py:95-102,352-375
+  - application/apps/server/app/modules/hosted_access/infrastructure/source_sessions.py:64-65
+  - application/apps/server/app/modules/hosted_access/infrastructure/managed_draft_leases.py:85-100,211-224
+- Finding:
+  `InsufficientRoleError` is a subclass of `ProviderDenied` (`source_sessions.py:64`). Inside `ManagedBusiness._verify_commit_session()`, `leases.verify(edit_form, actor)` calls `_enforce_lease_authority()`, which raises `InsufficientRoleError` if the member's role was downgraded or they lack ownership/orphan-reconcile authority on the prepared form. Because line 369 only re-raises `InsufficientCapabilityError` before `except ProviderDenied as error: raise ManagedSessionLost() from error` (lines 371-372), `InsufficientRoleError` is swallowed into `ManagedSessionLost` and mapped by `business_error()` to HTTP 401 (`hosted_session_expired`) rather than HTTP 403 (`insufficient_role`). This breaks the uniform `403 insufficient_role` contract in SEC-002_DESIGN.md Sections 3.3 and 7.1.
+- Required Action:
+  Catch `(InsufficientCapabilityError, InsufficientRoleError)` at line 369 and re-raise both directly before `except ProviderDenied`, and add a focused test verifying commit-time `leases.verify()` role denial returns HTTP 403 with `detail.code == "insufficient_role"`.
+
+[S2-04] [P1] POST /api/hosted/recovery/resume masks InsufficientRoleError and auth errors as 403 preview_unavailable
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/api/operator_recovery.py:364-395
+- Finding:
+  `_register_resume()` passes `required_capability=Capability.WORKSPACE_RECOVERY_RESTORE` to `authorize_with_restore()`, but wraps both authentication/authorization and preview lookup in a single `try ... except Exception:` block returning `403 {"error": {"code": "preview_unavailable"}}`. Unlike every other route in `operator_recovery.py` (`status`, `points`, `preview`, `confirm`, `operations`, `accept`, `reconstruct`), a non-Primary caller receives `preview_unavailable` instead of `detail.code == "insufficient_role"`, and unauthenticated or expired sessions receive `403 preview_unavailable` instead of `401`.
+- Required Action:
+  Isolate `_read_cookie_and_origin()` + `authorize_with_restore()` in its own `try / except Exception as error: return _auth_error_response(error)` block (matching the rest of `operator_recovery.py`), reserving `preview_unavailable` strictly for preview lookup/expiry failures. Add a test confirming non-Primary callers to `/api/hosted/recovery/resume` receive `403` with `detail.code == "insufficient_role"`.
+
+================================================================================
+MODULE / BOUNDARY: platform — Shared 409 Conflict Attribution
+================================================================================
+
+[S2-05] [P1] Wrong maintenance route prefix (/api/maintenance/issues/) and missing domain conflict routes in _PATH_ENTITY_PATTERNS
+- Files & Lines:
+  - application/apps/server/app/platform/conflict_attribution.py:13-35
+  - application/apps/server/app/modules/maintenance/api/router.py:664,697,968,1213,1277,1296,1360,1377
+  - application/apps/server/app/modules/finance/api/router.py:813,1039
+  - application/apps/server/app/modules/finance/api/late_fee_router.py:834,957
+  - application/apps/server/app/modules/finance/api/prepaid_check_router.py:170
+  - application/apps/server/app/modules/finance/api/deposit_router.py:872,920,1010,1069,1200
+  - application/apps/server/app/modules/inspections/api/router.py:597
+  - application/apps/server/app/modules/intake/api/router.py:119
+- Finding:
+  1. Line 23 registers `r"^/api/maintenance/issues/{_UUID_SEGMENT}(?:/|$)"`, but the actual Maintenance API mounts at `/api/maintenance-issues/{issue_id}` (hyphenated; see `maintenance/api/router.py:664,968` and `middleware.py:55`). Maintenance issue 409 conflicts therefore never resolve `lastUpdatedByDisplayName` or `lastUpdatedAt`.
+  2. Other domain routers that call `domain_problem(..., status_code=409)` without explicit `entity_type`/`entity_id` are omitted from `_PATH_ENTITY_PATTERNS`, silently dropping conflict attribution on those routes:
+     - `/api/maintenance-appointments/{id}` -> `maintenance_appointment`
+     - `/api/maintenance-quotes/{id}` -> `maintenance_quote`
+     - `/api/maintenance-assignments/{id}` -> `maintenance_assignment`
+     - `/api/maintenance-cost-contexts/{id}` -> `maintenance_cost_context`
+     - `/api/maintenance-expense-links/{id}` -> `maintenance_expense_link`
+     - `/api/rent-expectations/{id}` -> `rent_expectation`
+     - `/api/rent-receipts/{id}` -> `rent_receipt`
+     - `/api/prepaid-checks/{id}` -> `prepaid_check`
+     - `/api/late-fee-assessments/{id}` -> `late_fee_assessment`
+     - `/api/late-fee-receipts/{id}` -> `late_fee_receipt`
+     - `/api/expense-refunds/{id}` -> `expense_refund`
+     - `/api/security-deposit-settlements/{id}` -> `security_deposit_settlement`
+     - `/api/security-deposit-receipts/{id}` -> `security_deposit_receipt`
+     - `/api/security-deposit-deductions/{id}` -> `security_deposit_deduction`
+     - `/api/security-deposit-credits/{id}` -> `security_deposit_credit`
+     - `/api/security-deposit-refunds/{id}` -> `security_deposit_refund`
+     - `/api/condition-checklist-templates/{id}` -> `condition_checklist_template`
+     - `/api/termination-cases/{id}` -> `lease_termination_case`
+     - `/api/intake/sources/{id}` -> `intake_source`
+- Required Action:
+  Fix `/api/maintenance/issues/` to `/api/maintenance-issues/`, add the missing domain resource path patterns matching their `audit_events.entity_type` values, and add focused tests verifying `infer_conflict_entity()` / 409 attribution for `/api/maintenance-issues/{id}` and the additional finance/inspection/intake conflict routes.
+
+================================================================================
+MODULE / BOUNDARY: operator — Capability Wiring & Per-Member Idempotency
+================================================================================
+
+[S2-06] [P2] coverage_router uses "portfolio.write" instead of Capability.COVERAGE_WRITE ("coverage.write")
+- Files & Lines:
+  - application/apps/server/app/modules/operator/api/router.py:272-279
+  - application/apps/server/app/modules/hosted_access/domain/capabilities.py:66,125
+  - docs/active/SEC-002_DESIGN.md:67,74
+- Finding:
+  `coverage_router` enforces `route_capability_dependency("portfolio.read", "portfolio.write")`, leaving `Capability.COVERAGE_WRITE` (`"coverage.write"`) defined in `capabilities.py` completely unreferenced at runtime and undermining the v2 role-extensibility split documented in Section 3.1.
+- Required Action:
+  Update `coverage_router` to `route_capability_dependency("portfolio.read", "coverage.write")`.
+
+[S2-07] [P2] update_preferences() idempotency replay is not scoped to the acting member's entity_id
+- Files & Lines:
+  - application/apps/server/app/modules/operator/application/service.py:251-263,749-755
+- Finding:
+  Unlike recovery operations (which embed `"id": record_id` in `request`), `update_preferences()` omits `scope_id` from `request`, and `replay_operation(tx, idempotency_key, request)` validates only `operation["request_fingerprint"] == fingerprint(request)` without verifying `operation["entity_id"] == scope_id`. In multi-user workspaces, if a second member submits a preference update with an already-recorded `idempotency_key` and matching payload, `replay_operation()` returns the first member's cached response (including the first member's `operationId` and `updatedAt`) without saving the second member's preferences.
+- Required Action:
+  Verify `operation["entity_id"] == scope_id` (for example by adding an optional `expected_entity_id: str | None = None` check to `replay_operation()`, raising `OperatorConflict` on mismatch) without altering the stored `request_json` schema validated by Tier-2 `schema_validation.py`. Add a focused test confirming cross-member preference idempotency-key collision returns 409 rather than replaying another member's receipt.

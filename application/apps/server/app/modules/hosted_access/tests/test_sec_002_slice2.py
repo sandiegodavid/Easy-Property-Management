@@ -29,7 +29,11 @@ from app.modules.host_agent.infrastructure.identity_relay import (
     IdentityRelayCall,
     _reply_model,
 )
-from app.modules.hosted_access.api.managed_business import ManagedBusinessInputs
+from app.modules.hosted_access.api.managed_business import (
+    ManagedBusinessInputs,
+    _AdmittedSession,
+    _verify_commit_session,
+)
 from app.modules.hosted_access.application.handoff_channel import (
     ActivateMemberRouting,
     ActivateMemberRoutingReply,
@@ -51,6 +55,7 @@ from app.modules.hosted_access.application.source_contracts import (
     Claim,
     Enable,
     InitializeDisabled,
+    Revoke,
     SourceCommand,
     StageBreakGlassPrimaryTransfer,
 )
@@ -69,7 +74,11 @@ from app.modules.hosted_access.infrastructure.source_lifecycle import (
     LifecycleProof,
     SourceLifecycle,
 )
-from app.modules.hosted_access.infrastructure.source_sessions import SourceSessions
+from app.modules.hosted_access.infrastructure.source_sessions import (
+    AuthorizedMember,
+    InsufficientRoleError,
+    SourceSessions,
+)
 from app.modules.hosted_access.tests.test_handoff import (
     admin_actor,
     fill_slots,
@@ -81,7 +90,18 @@ from app.modules.operator.domain.models import (
 )
 from app.modules.operator.infrastructure.schema_validation import validate_operator_recovery_data
 from app.modules.workspace.application.service import WorkspaceService
+from app.platform.actor_context import (
+    InsufficientCapabilityError,
+    OperatorActor,
+    operator_actor_scope,
+    required_capabilities_scope,
+)
 from app.platform.config import LocalConfig
+from app.platform.conflict_attribution import (
+    conflict_database_scope,
+    infer_conflict_entity,
+    resolve_conflict_attribution,
+)
 from app.platform.hosted_contracts.authority import ServiceAuthority
 from app.platform.hosted_contracts.operations import CommandIntent
 from app.platform.hosted_contracts.semantic import semantic_hash
@@ -356,13 +376,22 @@ def test_multi_member_auth_split_per_member_cap_and_scoped_sign_out(handoffs):
         )
 
     # 6. Editor "Sign out all devices" revokes ONLY Editor's sessions; Primary stays signed in!
+    sign_out_op = str(uuid4())
+    sign_out_key = "q" * 43
     assert security.sign_out(
         editor_cookie,
         editor_csrf,
-        str(uuid4()),
-        "q" * 43,
+        sign_out_op,
+        sign_out_key,
         selection="all",
     )
+    # S2-01 regression: check_sign_out() with an unknown cookie must not raise TypeError
+    assert security.check_sign_out(
+        sign_out_op,
+        sign_out_key,
+        cookie="U" * 43,
+        selection="all",
+    ) == ("confirmed", False)
     with pytest.raises(ProviderDenied):
         sessions.authorize(editor_cookie)
     with pytest.raises(ProviderDenied):
@@ -821,29 +850,39 @@ def test_role_enforcement_preferences_drafts_audit_and_conflict_attribution(tmp_
                 client.get("/api/properties", headers=_headers(cookies["reader"])).status_code
                 == 200
             )
+            shared_pref_key = str(uuid4())
+            pref_payload = {
+                "appearance": "dark",
+                "destinationOrder": [
+                    "home",
+                    "properties",
+                    "owners",
+                    "renters",
+                    "leasing",
+                    "money",
+                    "maintenance",
+                    "providers",
+                    "settings",
+                ],
+                "hiddenDestinationIds": [],
+                "expectedRevision": 0,
+                "idempotencyKey": shared_pref_key,
+            }
             r_pref = client.put(
                 "/api/operator/preferences",
                 headers=_headers(cookies["reader"], write=True),
-                json={
-                    "appearance": "dark",
-                    "destinationOrder": [
-                        "home",
-                        "properties",
-                        "owners",
-                        "renters",
-                        "leasing",
-                        "money",
-                        "maintenance",
-                        "providers",
-                        "settings",
-                    ],
-                    "hiddenDestinationIds": [],
-                    "expectedRevision": 0,
-                    "idempotencyKey": str(uuid4()),
-                },
+                json=pref_payload,
             )
             assert r_pref.status_code == 200, r_pref.text
             assert r_pref.json()["appearance"] == "dark"
+
+            # S2-07 regression: Primary reusing Reader's idempotencyKey with identical payload -> 409
+            p_pref_collision = client.put(
+                "/api/operator/preferences",
+                headers=_headers(cookies["primary"], write=True),
+                json=pref_payload,
+            )
+            assert p_pref_collision.status_code == 409, p_pref_collision.text
 
             # Primary's preferences remain untouched ('light') because preferences are per-member!
             p_pref = client.get("/api/operator/preferences", headers=_headers(cookies["primary"]))
@@ -942,6 +981,30 @@ def test_role_enforcement_preferences_drafts_audit_and_conflict_attribution(tmp_
             )
             assert a_restore.status_code == 403
             assert a_restore.json()["detail"]["code"] == "insufficient_role"
+
+            # S2-04 regression: /api/hosted/recovery/resume preserves 403 insufficient_role & 401
+            a_resume = client.post(
+                "/api/hosted/recovery/resume",
+                headers=_headers(cookies["administrator"], write=True),
+                json={"challenge_id": str(uuid4())},
+            )
+            assert a_resume.status_code == 403, a_resume.text
+            assert a_resume.json()["detail"]["code"] == "insufficient_role"
+
+            unauth_resume = client.post(
+                "/api/hosted/recovery/resume",
+                headers={"Origin": ORIGIN},
+                json={"challenge_id": str(uuid4())},
+            )
+            assert unauth_resume.status_code == 401, unauth_resume.text
+
+            p_resume_missing = client.post(
+                "/api/hosted/recovery/resume",
+                headers=_headers(cookies["primary"], write=True),
+                json={"challenge_id": str(uuid4())},
+            )
+            assert p_resume_missing.status_code == 403
+            assert p_resume_missing.json()["error"]["code"] == "preview_unavailable"
 
             # Primary CAN access /api/hosted/recovery/points
             p_restore = client.get(
@@ -1152,10 +1215,19 @@ def test_per_member_50_and_workspace_250_recovery_capacity_validation(tmp_path: 
         biz_engine.dispose()
 
 
-def test_all_hosted_business_routes_have_capability_guard(tmp_path: Path):
-    """Defense-in-depth: every business route under BUSINESS_ROOTS has a capability guard."""
+def _iter_api_routes(app):
+    """Yield every effective APIRoute, expanding FastAPI's lazy _IncludedRouter wrappers."""
     from fastapi.routing import APIRoute
 
+    for route in app.routes:
+        if isinstance(route, APIRoute):
+            yield route
+        elif hasattr(route, "effective_route_contexts"):
+            yield from route.effective_route_contexts()
+
+
+def test_all_hosted_business_routes_have_capability_guard(tmp_path: Path):
+    """Defense-in-depth: every business route under BUSINESS_ROOTS has a capability guard."""
     from app.modules.hosted_access.api.middleware import BUSINESS_ROOTS, FORBIDDEN_PREFIXES
 
     ws_root = tmp_path / "route_audit_ws"
@@ -1180,8 +1252,9 @@ def test_all_hosted_business_routes_have_capability_guard(tmp_path: Path):
         "/api/operator/feedback",
     }
     unguarded: list[str] = []
-    for route in app.routes:
-        if not isinstance(route, APIRoute) or not route.path.startswith("/api/"):
+    checked = 0
+    for route in _iter_api_routes(app):
+        if not route.path.startswith("/api/"):
             continue
         root = route.path.split("/")[2]
         if root not in BUSINESS_ROOTS:
@@ -1193,10 +1266,253 @@ def test_all_hosted_business_routes_have_capability_guard(tmp_path: Path):
             continue
         if route.path in service_enforced:
             continue
+        checked += 1
         dep_modules = {getattr(dep.call, "__module__", "") for dep in route.dependant.dependencies}
         if (
             "app.platform.actor_context" not in dep_modules
             and "app.bootstrap.api" not in dep_modules
         ):
             unguarded.append(f"{sorted(route.methods)} {route.path}")
+    assert checked > 50, f"Expected full route audit, only checked {checked} routes"
     assert unguarded == [], f"Found business routes without capability dependency: {unguarded}"
+
+
+# ---------------------------------------------------------------------------
+# 4. Slice 2 Review Regressions (S2-02, S2-03, S2-05, S2-06)
+# ---------------------------------------------------------------------------
+
+
+def test_workspace_wide_revocation_reconciles_all_members_in_central(handoffs):
+    """S2-02: Workspace-wide Revoke(all_devices=True, member_id=None) revokes all members."""
+    service, tick, binding, owner, central, _ = handoffs
+    op_id = binding.scope.operator_id
+    editor_sub = "editor-sub-wide-99"
+    editor_email = "editor-wide@example.invalid"
+
+    with immediate_transaction(owner.engine) as conn:
+        editor_id = _insert_member(
+            conn,
+            operator_id=op_id,
+            issuer=binding.issuer,
+            subject=editor_sub,
+            email=editor_email,
+            display_name="Ed Wide",
+            role="editor",
+            invited_by=op_id,
+        )
+    with immediate_transaction(service.engine) as conn:
+        conn.execute(
+            text(
+                "INSERT INTO main.workspace_member_routing ("
+                "routing_id, operator_id, invite_id, member_id, issuer, subject, email_key, "
+                "role, status, expires_at, reservation_expires_at, claimed_at, updated_at, "
+                "source_revision"
+                ") VALUES ("
+                ":rid, :op, NULL, :mid, :issuer, :sub, :ek, 'editor', 'active', "
+                "NULL, NULL, :now, :now, 1)"
+            ),
+            {
+                "rid": str(uuid4()),
+                "op": op_id,
+                "mid": editor_id,
+                "issuer": binding.issuer,
+                "sub": editor_sub,
+                "ek": f"{binding.issuer}:{editor_email}",
+                "now": tick[0],
+            },
+        )
+
+    sign_in(handoffs)
+    _sign_in_member(handoffs, subject=editor_sub, email=editor_email, member_id=editor_id)
+
+    lifecycle = SourceLifecycle(
+        owner.engine,
+        mutation=owner.mutation,
+        binding=owner.binding,
+        clock=owner.clock,
+    )
+    authority = CentralSessionAuthority(central, service.provider)
+    central.source.original_control.side_effect = lambda command: lifecycle.original(
+        admin_actor(owner), command.reference()
+    )
+
+    with owner.engine.connect() as conn:
+        rev = conn.execute(text("SELECT revision FROM main.access_meta WHERE id=1")).scalar_one()
+
+    tick[0] += 1000
+    intent = CommandIntent(
+        deployment_id=binding.deployment_id,
+        scope=binding.scope,
+        kind="revoke",
+        expected_revision=rev,
+        access_epoch=binding.access_epoch,
+        payload=Revoke(session_reference=None, all_devices=True, member_id=None),
+    )
+    cmd = SourceCommand(
+        operation_id=str(uuid4()),
+        idempotency_key="workspace-wide-revoke-" + str(uuid4()),
+        intent=intent,
+        request_hash=semantic_hash(intent),
+    )
+    lifecycle.execute(admin_actor(owner), cmd)
+    authority.reconcile_revocation(binding, cmd)
+
+    with service.engine.connect() as conn:
+        rows = (
+            conn.execute(
+                text(
+                    "SELECT subject, revoked_at FROM main.managed_identity_sessions "
+                    "WHERE operator_id=:op AND purpose='operator'"
+                ),
+                {"op": op_id},
+            )
+            .mappings()
+            .all()
+        )
+    assert {r["subject"] for r in rows} == {binding.subject, editor_sub}
+    assert all(r["revoked_at"] is not None for r in rows)
+
+
+def test_commit_guard_preserves_insufficient_role_error_from_leases_verify():
+    """S2-03: leases.verify() raising InsufficientRoleError must not convert to 401."""
+    scope = WorkspaceScope(operator_id=str(uuid4()), workspace_id=str(uuid4()))
+    session = MagicMock(session_id=str(uuid4()), access_epoch=1)
+    member = AuthorizedMember(
+        member_id=str(uuid4()),
+        role="editor",
+        display_name="Ed",
+        session_generation=1,
+        subject="sub-ed",
+    )
+    context = _AdmittedSession(
+        identity=scope,
+        restore=1,
+        session=session,
+        member=member,
+        write=True,
+    )
+    leases = MagicMock()
+    leases.current_recovery.get.return_value = None
+    leases.verify.side_effect = InsufficientRoleError()
+
+    with required_capabilities_scope():
+        with pytest.raises(InsufficientRoleError):
+            _verify_commit_session(
+                leases,
+                MagicMock(),
+                lambda: (session, 1, scope, member),
+                str(uuid4()),
+                context,
+            )
+
+
+def test_conflict_attribution_covers_maintenance_finance_inspection_lease_intake(tmp_path: Path):
+    """S2-05: /api/maintenance-issues/ and all 19 added domain conflict routes resolve."""
+    sample_id = str(uuid4())
+    assert infer_conflict_entity(f"/api/maintenance/issues/{sample_id}") == (None, None)
+
+    expected_routes = [
+        (f"/api/maintenance-issues/{sample_id}", "maintenance_issue"),
+        (f"/api/maintenance-appointments/{sample_id}/cancel", "maintenance_appointment"),
+        (f"/api/maintenance-quotes/{sample_id}", "maintenance_quote"),
+        (f"/api/maintenance-assignments/{sample_id}", "maintenance_assignment"),
+        (f"/api/maintenance-cost-contexts/{sample_id}", "maintenance_cost_context"),
+        (f"/api/maintenance-expense-links/{sample_id}", "maintenance_expense_link"),
+        (f"/api/rent-expectations/{sample_id}", "rent_expectation"),
+        (f"/api/rent-receipts/{sample_id}", "rent_receipt"),
+        (f"/api/prepaid-checks/{sample_id}", "prepaid_check"),
+        (f"/api/late-fee-assessments/{sample_id}", "late_fee_assessment"),
+        (f"/api/late-fee-receipts/{sample_id}", "late_fee_receipt"),
+        (f"/api/expense-refunds/{sample_id}", "expense_refund"),
+        (f"/api/security-deposit-settlements/{sample_id}", "security_deposit_settlement"),
+        (f"/api/security-deposit-receipts/{sample_id}", "security_deposit_receipt"),
+        (f"/api/security-deposit-deductions/{sample_id}", "security_deposit_deduction"),
+        (f"/api/security-deposit-credits/{sample_id}", "security_deposit_credit"),
+        (f"/api/security-deposit-refunds/{sample_id}", "security_deposit_refund"),
+        (f"/api/condition-checklist-templates/{sample_id}", "condition_checklist_template"),
+        (f"/api/termination-cases/{sample_id}", "lease_termination_case"),
+        (f"/api/intake/sources/{sample_id}", "intake_source"),
+    ]
+    for path, entity_type in expected_routes:
+        assert infer_conflict_entity(path) == (entity_type, sample_id), path
+
+    # Verify live DB lookup on /api/maintenance-issues/{id}
+    ws_root = tmp_path / "conflict_ws"
+    ws_svc = WorkspaceService(
+        LocalConfig(config_path=tmp_path / "conflict.json", workspace_path=ws_root),
+        application_directory=APP_DIR,
+    )
+    ws_svc.initialize(in_place=True)
+    member_id = str(uuid4())
+    biz_engine = create_sqlite_engine(ws_svc.paths.database)
+    try:
+        _seed_profile(
+            biz_engine, member_id=member_id, display_name="Maya Maint", status_label="active"
+        )
+        with immediate_transaction(biz_engine) as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO audit_events ("
+                    "id, occurred_at, entity_type, entity_id, action, before_snapshot, "
+                    "after_snapshot, changed_fields, reason, actor_kind, actor_reference, "
+                    "correlation_id, schema_version"
+                    ") VALUES ("
+                    ":id, '2026-12-29T12:00:00+00:00', 'maintenance_issue', :eid, 'updated', "
+                    "'{}', '{}', '[]', NULL, 'hosted_operator', :actor, :cid, 1)"
+                ),
+                {"id": str(uuid4()), "eid": sample_id, "actor": member_id, "cid": str(uuid4())},
+            )
+    finally:
+        biz_engine.dispose()
+
+    with conflict_database_scope(
+        ws_svc.paths.database, request_path=f"/api/maintenance-issues/{sample_id}"
+    ):
+        attribution = resolve_conflict_attribution()
+    assert attribution == {
+        "lastUpdatedByDisplayName": "Maya Maint",
+        "lastUpdatedAt": "2026-12-29T12:00:00+00:00",
+    }
+
+
+def test_coverage_router_enforces_coverage_write_capability(tmp_path: Path):
+    """S2-06: coverage_router write endpoints require 'coverage.write', not 'portfolio.write'."""
+    from fastapi import Request
+
+    ws_root = tmp_path / "cov_ws"
+    cfg_path = tmp_path / "cov.json"
+    cfg_path.write_text(json.dumps({"localWorkspacePath": str(ws_root)}), encoding="utf-8")
+    ws_svc = WorkspaceService(
+        LocalConfig(config_path=cfg_path, workspace_path=ws_root),
+        application_directory=APP_DIR,
+    )
+    ws_svc.initialize(in_place=True)
+    web_dir = tmp_path / "web_cov"
+    web_dir.mkdir()
+    (web_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+    app = create_app(cfg_path, web_build_path=web_dir)
+
+    write_routes = [
+        route
+        for route in _iter_api_routes(app)
+        if route.path.startswith("/api/operator/coverage")
+        and bool(route.methods - {"GET", "HEAD", "OPTIONS"})
+    ]
+    assert write_routes, "Expected at least one write route under /api/operator/coverage"
+
+    dep_call = next(
+        dep.call
+        for dep in write_routes[0].dependant.dependencies
+        if getattr(dep.call, "__module__", "") == "app.platform.actor_context"
+    )
+    req = Request({"type": "http", "method": "POST", "path": write_routes[0].path, "headers": []})
+    actor_without_coverage_write = OperatorActor(
+        reference=str(uuid4()),
+        workspace_id=str(uuid4()),
+        role="editor",
+        capabilities=frozenset({"portfolio.read", "portfolio.write"}),
+    )
+    with operator_actor_scope(actor_without_coverage_write), required_capabilities_scope():
+        with pytest.raises(InsufficientCapabilityError) as exc_info:
+            dep_call(req)
+    assert exc_info.value.capability == "coverage.write"

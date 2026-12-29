@@ -356,7 +356,7 @@ def _verify_commit_session(leases, actor, admit, prepared, context: _AdmittedSes
         edit_form = recovery or prepared
         if edit_form:
             leases.verify(edit_form, actor)
-    except InsufficientCapabilityError:
+    except InsufficientCapabilityError, InsufficientRoleError:
         raise
     except ProviderDenied as error:
         raise ManagedSessionLost() from error
