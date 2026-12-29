@@ -285,6 +285,11 @@ PYEOF
         echo \"Registry cleared: \$reg\"
       fi
     done
+    if [ -f /srv/epm/data/host/h07-test-inbox/invitations.json ]; then
+      cp -a /srv/epm/data/host/h07-test-inbox/invitations.json \"/srv/epm/data/host/h07-test-inbox/invitations.json.pre-redeploy-\$STAMP\"
+      printf '[]\n' > /srv/epm/data/host/h07-test-inbox/invitations.json
+      echo \"Test inbox cleared: /srv/epm/data/host/h07-test-inbox/invitations.json\"
+    fi
     for inv_db in \
       /srv/epm/data/host/inventory/inventory.sqlite \
       /srv/epm/data/host/backup-proxy/inventory.sqlite \
@@ -416,7 +421,7 @@ qualify_release() {
   say "Stage 4b/6: qualify operator release + onboarding bootstrap"
   ssh_host "
     set -e
-    test -f $ONBOARDING_CONFIG || { echo 'No onboarding config; skipping bootstrap.'; exit 0; }
+    sudo test -f $ONBOARDING_CONFIG || { echo 'No onboarding config; skipping bootstrap.'; exit 0; }
     sudo systemctl stop epm-h07-capacity.service epm-h07-controller.service epm-h07-worker.service || true
     DIGEST=\$(sudo docker image inspect --format '{{.Id}}' $IMAGE_PREFIX-operator:$RELEASE_TAG | sed 's/^sha256://')
     sudo DIGEST=\$DIGEST TARGET='$TARGET' RELEASE_TAG='$RELEASE_TAG' IMAGE_PREFIX='$IMAGE_PREFIX' python3 - <<'PYEOF'
