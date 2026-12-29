@@ -15,7 +15,7 @@ Start with the [accepted AI architecture](ai/README.md), [phased delivery gates]
 - [Hosted Operator Post-Deployment Smoke Tests Design](HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md): mandatory 5-check, self-cleaning Operator workflow smoke gate (`SMOKE-01`..`SMOKE-05`) run after every hosted deployment.
 - [PORTAL-001/002 plan](PORTALS_IMPLEMENTATION_PLAN.md): tenant/owner workflows using the delivered Finance late-fee source contract.
 - [PAY-001](PAY-001_DESIGN.md): accepted hosted premium tenant rent-payment design (tenant/operator UI, identity/entitlement, processor qualification, Finance extensions, lifecycle/recovery, nine ordered slices; design only).
-- [SEC-002 Multi-User Role-Based Workspace Access](SEC-002_DESIGN.md): proposed design (2026-12-24; DDL and implementation deferred) for hosted portfolio teams (`Primary`, `Administrator`, `Editor`, `Reader`), two-step Primary transfer, immediate revocation, `max_members` policy caps, per-member audit/state, and UI/acceptance — scheduled after `H07`, `SUB-001`–`SUB-004`, and `STORAGE-001` (independent of portals).
+- [SEC-002 Multi-User Role-Based Workspace Access](SEC-002_DESIGN.md): **Design review-verified** (2026-12-29; Phase 0 Approved `16/16` resolved; DDL and implementation deferred) for hosted portfolio teams (`Primary`, `Administrator`, `Editor`, `Reader`), two-step Primary transfer, immediate revocation, `max_members` policy caps, per-member audit/state, and UI/acceptance across 6 cohesive slices — scheduled after `H07`, `SUB-001`–`SUB-004`, and `STORAGE-001` (independent of portals).
 
 ## Active operator & reporting proposals
 
