@@ -237,23 +237,23 @@ def _check_business_member_profiles(path: Path, access_meta: dict) -> Check | No
     engine = create_sqlite_engine(database, snapshot=True)
     try:
         with engine.connect() as connection:
-            rows = connection.exec_driver_sql(
-                "SELECT member_id, status_label FROM workspace_member_profiles"
-            ).mappings()
-            for row in rows:
-                member = members.get(row["member_id"])
-                if row["status_label"] == "active" and (
-                    member is None or member["status"] != "active"
-                ):
-                    return Check("hosted_access_store", "failed", "member_profile_status_mismatch")
-                if (
-                    row["status_label"] == "former"
-                    and member is not None
-                    and member["status"] == "active"
-                ):
-                    return Check("hosted_access_store", "failed", "member_profile_status_mismatch")
+            profiles = {
+                row["member_id"]: row["status_label"]
+                for row in connection.exec_driver_sql(
+                    "SELECT member_id, status_label FROM workspace_member_profiles"
+                ).mappings()
+            }
     finally:
         engine.dispose()
+    for member_id, status_label in profiles.items():
+        member = members.get(member_id)
+        if status_label == "active" and (member is None or member["status"] != "active"):
+            return Check("hosted_access_store", "failed", "member_profile_status_mismatch")
+        if status_label == "former" and member is not None and member["status"] == "active":
+            return Check("hosted_access_store", "failed", "member_profile_status_mismatch")
+    for member_id, member in members.items():
+        if member["status"] == "active" and member_id not in profiles:
+            return Check("hosted_access_store", "failed", "missing_member_profile")
     return None
 
 
@@ -295,8 +295,19 @@ def _audit_hosted_access_store(
                     (meta["operator_id"],),
                 ).mappings()
             }
+            pending_invites = {
+                row["invite_id"]: dict(row)
+                for row in connection.exec_driver_sql(
+                    "SELECT invite_id, email_key, role, expires_at "
+                    "FROM main.workspace_member_invites WHERE operator_id=? AND state='pending'",
+                    (meta["operator_id"],),
+                ).mappings()
+            }
             return Check("hosted_access_store", "passed"), dict(
-                meta, policy_receipt=receipt, members=members
+                meta,
+                policy_receipt=receipt,
+                members=members,
+                pending_invites=pending_invites,
             )
     except HostedSchemaError, SchemaResourcesUnavailable:
         return Check("hosted_access_store", "failed", "incompatible_schema_or_records"), None
@@ -356,19 +367,52 @@ def _check_confirmed_assignment(sub: dict, access_meta: dict) -> Check:
 
 def _check_admin_member_routing(connection, access_meta: dict) -> Check | None:
     members = access_meta.get("members", {})
-    rows = connection.exec_driver_sql(
-        "SELECT member_id, issuer, subject, status "
-        "FROM main.workspace_member_routing WHERE operator_id=? AND status='active'",
-        (access_meta["operator_id"],),
-    ).mappings()
+    pending_invites = access_meta.get("pending_invites", {})
+    rows = (
+        connection.exec_driver_sql(
+            "SELECT invite_id, member_id, issuer, subject, email_key, role, status "
+            "FROM main.workspace_member_routing "
+            "WHERE operator_id=? AND status IN ('active','invited')",
+            (access_meta["operator_id"],),
+        )
+        .mappings()
+        .all()
+    )
+    active_routing_ids: set[str] = set()
     for row in rows:
-        member = members.get(row["member_id"])
-        if (
-            member is None
-            or member["status"] != "active"
-            or member["issuer"] != row["issuer"]
-            or member["subject"] != row["subject"]
-        ):
+        if row["status"] == "active":
+            member = members.get(row["member_id"])
+            if (
+                member is None
+                or member["status"] != "active"
+                or member["issuer"] != row["issuer"]
+                or member["subject"] != row["subject"]
+                or member["role"] != row["role"]
+                or member["email_key"] != row["email_key"]
+            ):
+                return Check("hosted_admin_store", "failed", "member_routing_mismatch")
+            active_routing_ids.add(row["member_id"])
+        else:
+            invite = pending_invites.get(row["invite_id"])
+            if (
+                invite is None
+                or invite["email_key"] != row["email_key"]
+                or invite["role"] != row["role"]
+            ):
+                return Check("hosted_admin_store", "failed", "member_routing_mismatch")
+    has_any_routing = (
+        bool(rows)
+        or connection.exec_driver_sql(
+            "SELECT 1 FROM main.workspace_member_routing WHERE operator_id=? LIMIT 1",
+            (access_meta["operator_id"],),
+        ).first()
+        is not None
+    )
+    if has_any_routing:
+        expected_active_ids = {
+            mid for mid, member in members.items() if member["status"] == "active"
+        }
+        if not expected_active_ids.issubset(active_routing_ids):
             return Check("hosted_admin_store", "failed", "member_routing_mismatch")
     return None
 

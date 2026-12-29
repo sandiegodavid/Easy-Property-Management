@@ -946,7 +946,7 @@ def _guards():
     op.execute(
         "CREATE TRIGGER workspace_member_routing_monotonic "
         "BEFORE UPDATE ON workspace_member_routing "
-        "WHEN NEW.source_revision<OLD.source_revision "
+        "WHEN OLD.status='removed' OR NEW.source_revision<OLD.source_revision "
         "BEGIN SELECT RAISE(ABORT, 'stale member routing revision'); END"
     )
     immutable(

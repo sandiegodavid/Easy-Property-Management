@@ -721,12 +721,33 @@ def _apply_proof(mutation, proof, kind):
         mutation["email_key"] = proof.email_key
 
 
+def _revoke_removed_member_sessions(connection, operator_id: str, now: int) -> None:
+    connection.execute(
+        text(
+            "UPDATE main.access_sessions SET revoked_at=:now "
+            "WHERE revoked_at IS NULL AND issued_at<=:now "
+            "AND member_id IN ("
+            "SELECT member_id FROM main.workspace_members "
+            "WHERE operator_id=:op AND status='removed'"
+            ")"
+        ),
+        {"now": now, "op": operator_id},
+    )
+
+
 def _sync_primary_member(connection, context: _LifecycleCommit) -> None:
     """Keep the active Primary workspace_members row aligned with claim/enable/rebind."""
     operator_id = context.meta["operator_id"]
     issuer = context.mutation.get("issuer", context.meta["issuer"])
     subject = context.mutation.get("subject", context.meta["subject"])
     email_key = context.mutation.get("email_key", context.meta["email_key"])
+    params = {
+        "now": context.now,
+        "op": operator_id,
+        "issuer": issuer,
+        "subject": subject,
+        "email_key": email_key,
+    }
     if context.ref.kind == "rebind":
         connection.execute(
             text(
@@ -735,26 +756,44 @@ def _sync_primary_member(connection, context: _LifecycleCommit) -> None:
                 "WHERE operator_id=:op AND role='primary' AND status='active' "
                 "AND (issuer!=:issuer OR subject!=:subject OR email_key!=:email_key)"
             ),
-            {
-                "now": context.now,
-                "op": operator_id,
-                "issuer": issuer,
-                "subject": subject,
-                "email_key": email_key,
-            },
+            params,
         )
+        _revoke_removed_member_sessions(connection, operator_id, context.now)
     if subject is None:
         return
-    existing = connection.execute(
-        text(
-            "SELECT member_id FROM main.workspace_members "
-            "WHERE operator_id=:op AND role='primary' AND status='active' "
-            "AND issuer=:issuer AND subject=:subject AND email_key=:email_key"
-        ),
-        {"op": operator_id, "issuer": issuer, "subject": subject, "email_key": email_key},
-    ).scalar_one_or_none()
-    if existing is not None:
+    exact = (
+        connection.execute(
+            text(
+                "SELECT member_id, role FROM main.workspace_members "
+                "WHERE operator_id=:op AND status='active' "
+                "AND issuer=:issuer AND subject=:subject AND email_key=:email_key"
+            ),
+            params,
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if exact is not None:
+        if exact["role"] != "primary":
+            connection.execute(
+                text(
+                    "UPDATE main.workspace_members SET role='primary', revision=revision+1 "
+                    "WHERE member_id=:mid"
+                ),
+                {"mid": exact["member_id"]},
+            )
         return
+    if context.ref.kind == "rebind":
+        connection.execute(
+            text(
+                "UPDATE main.workspace_members SET status='removed', removed_at=:now, "
+                "session_generation=session_generation+1, revision=revision+1 "
+                "WHERE operator_id=:op AND status='active' "
+                "AND ((issuer=:issuer AND subject=:subject) OR email_key=:email_key)"
+            ),
+            params,
+        )
+        _revoke_removed_member_sessions(connection, operator_id, context.now)
     operator_id_used = connection.execute(
         text("SELECT 1 FROM main.workspace_members WHERE member_id=:id"),
         {"id": operator_id},
@@ -771,12 +810,5 @@ def _sync_primary_member(connection, context: _LifecycleCommit) -> None:
             "'primary', 'active', 1, NULL, :now, NULL, NULL, 1"
             ")"
         ),
-        {
-            "member_id": member_id,
-            "op": operator_id,
-            "issuer": issuer,
-            "subject": subject,
-            "email_key": email_key,
-            "now": context.now,
-        },
+        params | {"member_id": member_id},
     )

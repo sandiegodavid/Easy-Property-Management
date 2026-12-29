@@ -397,8 +397,8 @@ Authoritative per-workspace membership table. Initial provisioned Primary sets
 Partial UNIQUE indexes: `(operator_id, issuer, subject) WHERE status='active'`,
 `(operator_id, email_key) WHERE status='active'`, and `(operator_id) WHERE role='primary' AND status='active'`.
 Index: `(operator_id, status, member_id)`. Triggers enforce column immutability,
-no-delete/no-replace retention, monotonic `revision`/`session_generation`, and forbid
-`removed -> active` resurrection.
+no-delete/no-replace retention, monotonic `revision`/`session_generation`, and make
+`status = 'removed'` strictly terminal (forbidding any further updates or resurrection).
 
 ### `workspace_member_invites` — SEC-002
 
@@ -445,7 +445,8 @@ Two-step step-up-gated Primary ownership transfer ledger.
 | `revision` | `REV` | No | — | Optimistic concurrency revision. |
 
 Partial UNIQUE index: `(operator_id) WHERE state='pending'`.
-Index: `(operator_id, state, expires_at)`. Terminal states are immutable and rows are retained.
+Indexes: `(operator_id, state, expires_at)`, `(initiated_challenge_id)`, and
+`(accepted_challenge_id)`. Terminal states are immutable and rows are retained.
 
 ### `access_break_glass_notices` — SEC-002
 
@@ -466,5 +467,6 @@ supporting the 7-day Primary veto path.
 | `revision` | `REV` | No | — | Optimistic concurrency revision. |
 
 Partial UNIQUE index: `(operator_id) WHERE state='cooldown_pending'`.
-Index: `(operator_id, state, cooldown_ends_at)`. Terminal states are immutable and rows are retained.
+Indexes: `(operator_id, state, cooldown_ends_at)` and `(veto_challenge_id)`.
+Terminal states are immutable and rows are retained.
 

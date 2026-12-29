@@ -189,6 +189,8 @@ def _source_relationships(connection):
         SELECT 1 FROM main.access_sessions s
         JOIN main.workspace_members wm ON wm.member_id=s.member_id
         WHERE s.member_session_generation>wm.session_generation
+           OR s.actor_subject!=wm.subject
+           OR (s.revoked_at IS NULL AND wm.status='removed' AND s.expires_at>wm.removed_at)
         LIMIT 1
     """).first()
     if invalid is not None:

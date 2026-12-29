@@ -510,6 +510,16 @@ def _team_custody():
         "primary_transfer_requests",
         ["operator_id", "state", "expires_at"],
     )
+    op.create_index(
+        "primary_transfer_requests_initiated_challenge",
+        "primary_transfer_requests",
+        ["initiated_challenge_id"],
+    )
+    op.create_index(
+        "primary_transfer_requests_accepted_challenge",
+        "primary_transfer_requests",
+        ["accepted_challenge_id"],
+    )
 
     op.create_table(
         "access_break_glass_notices",
@@ -556,6 +566,11 @@ def _team_custody():
         "access_break_glass_notices",
         ["operator_id", "state", "cooldown_ends_at"],
     )
+    op.create_index(
+        "access_break_glass_notices_veto_challenge",
+        "access_break_glass_notices",
+        ["veto_challenge_id"],
+    )
 
 
 def _guards():
@@ -570,7 +585,7 @@ def _guards():
     op.execute(
         "CREATE TRIGGER workspace_members_lifecycle "
         "BEFORE UPDATE ON workspace_members "
-        "WHEN (OLD.status='removed' AND NEW.status='active') "
+        "WHEN OLD.status='removed' "
         "OR NEW.revision!=OLD.revision+1 "
         "OR NEW.session_generation<OLD.session_generation "
         "BEGIN SELECT RAISE(ABORT, 'invalid workspace member transition'); END"

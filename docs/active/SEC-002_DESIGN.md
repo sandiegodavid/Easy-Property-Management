@@ -513,7 +513,8 @@ Every area below must have executable automated proof before marking `SEC-002` c
 ## 10. Implementation Checkpoints
 
 ### Slice 1 — Schema, single-member compatibility, capabilities & audit
-- **Status:** Implemented & locally validated (2026-12-29); ready for persistent `Review` audit.
+- **Status:** Slice 1 implemented (`50d6faa5`), Review Round 1 findings `S1-01`–`S1-04` resolved & locally validated (2026-12-29); sent for persistent `Review` re-review.
+- **Review trail:** [SEC_002_SLICE1_50d6faa5_REVIEW_COMMENTS.txt](../pending_code_review_comments/SEC_002_SLICE1_50d6faa5_REVIEW_COMMENTS.txt) · [SEC_002_SLICE1_50d6faa5_REVIEW_RESPONSE.txt](../pending_code_review_comments/SEC_002_SLICE1_50d6faa5_REVIEW_RESPONSE.txt)
 - **Delivered:**
   - `application/apps/server/app/modules/hosted_access/domain/capabilities.py`: centralized `WorkspaceRole`, `Capability` enum, `ROLE_CAPABILITIES` matrix, `capabilities_for_role`, `has_capability`, `can_manage_target_role`, `capability_names_for_role`, and `StandaloneFullCapabilityActor`.
   - `application/database/hosted-access-migrations/versions/access_0001_initial.py`: added `access_meta.max_members`, `workspace_members`, `workspace_member_invites`, `primary_transfer_requests`, `access_break_glass_notices`, `access_sessions.member_id` & `member_session_generation` (frozen in `access_sessions_immutable`), `source_login_attempts.invite_id`, expanded `access_receipts.kind`, partial unique indexes, and immutability/terminal-state triggers (13 tables total).

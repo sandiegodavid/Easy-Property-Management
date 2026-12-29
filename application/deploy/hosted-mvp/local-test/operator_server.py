@@ -134,6 +134,26 @@ def _ensure_seeded_workspace(workspace_root: Path, config_path: Path) -> None:
 
     service = WorkspaceService.from_local_config(config_path)
     service.initialize(assigned_id=UUID(WORKSPACE_ID))
+    business_engine = create_sqlite_engine(service.paths.database)
+    try:
+        with immediate_transaction(business_engine) as conn:
+            existing = conn.execute(
+                text("SELECT 1 FROM workspace_member_profiles WHERE member_id = :mid"),
+                {"mid": OPERATOR_ID},
+            ).scalar_one_or_none()
+            if existing is None:
+                conn.execute(
+                    text(
+                        "INSERT INTO workspace_member_profiles ("
+                        "member_id, display_name, status_label, created_at, updated_at, archived_at"
+                        ") VALUES ("
+                        ":mid, 'Workspace Primary', 'active', '2026-01-01T00:00:00+00:00', "
+                        "'2026-01-01T00:00:00+00:00', NULL)"
+                    ),
+                    {"mid": OPERATOR_ID},
+                )
+    finally:
+        business_engine.dispose()
     marker = workspace_root / ".local-seeded"
     if marker.exists():
         return

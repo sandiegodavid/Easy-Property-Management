@@ -407,7 +407,7 @@ enforces v1 single-workspace identity uniqueness and powers read-only Admin rost
 | `reservation_expires_at` | `TIME` | Yes | — | 60s reservation lease set on `ReserveMemberRouting`; cleared once confirmed (`NULL` on `active`/`removed`). |
 | `claimed_at` | `TIME` | Yes | — | Claim timestamp (null on `invited`; non-null on `active`). |
 | `updated_at` | `TIME` | No | — | Last projection update timestamp. |
-| `source_revision` | `REV` | No | — | Monotonic sync fence from `access.sqlite` (trigger forbids regression). |
+| `source_revision` | `REV` | No | — | Monotonic sync fence from `access.sqlite` (trigger forbids regression and makes `status = 'removed'` strictly terminal). |
 
 Partial UNIQUE indexes: `(operator_id, invite_id) WHERE invite_id IS NOT NULL`,
 `(operator_id, member_id) WHERE member_id IS NOT NULL`,

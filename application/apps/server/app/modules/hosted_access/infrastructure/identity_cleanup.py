@@ -64,7 +64,15 @@ ADMIN_RULES = (
     ),
 )
 SOURCE_RULES = (
-    ("source_recent_challenges", "challenge_id", "expires_at<=:cutoff"),
+    (
+        "source_recent_challenges",
+        "challenge_id",
+        "expires_at<=:cutoff "
+        "AND NOT EXISTS (SELECT 1 FROM primary_transfer_requests r "
+        "WHERE r.initiated_challenge_id=t.challenge_id OR r.accepted_challenge_id=t.challenge_id) "
+        "AND NOT EXISTS (SELECT 1 FROM access_break_glass_notices n "
+        "WHERE n.veto_challenge_id=t.challenge_id)",
+    ),
     (
         "access_sessions",
         "session_id",
