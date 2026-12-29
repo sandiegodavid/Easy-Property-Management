@@ -527,7 +527,7 @@ Every area below must have executable automated proof before marking `SEC-002` c
 - **Adjacent pre-existing note:** `test_h05_source_lifecycle_fences.py::test_admin_projection_treats_unchanged_as_protected_and_overdue_as_degraded` fails with `KeyError: 'desired_release_artifact_ref'` from pre-existing commit `1840c5d1` (outside Slice 1 scope).
 
 ### Slice 2 — Multi-member auth split, member-scoped revocation, relay/ingress allowlists & backend enforcement
-- **Status:** Review Round 1 findings (`S2-01`–`S2-07`) resolved & validated (2026-12-29); ready for focused re-review.
+- **Status:** **APPROVED** (2026-12-29) — `19899812` (initial), `c836ef4b` (Review Round 1 fixes `S2-01`–`S2-07`, **0 open, 0 regressed, 7/7 resolved**).
 - **Review trail:** [SEC_002_SLICE2_19899812_REVIEW_COMMENTS.txt](../pending_code_review_comments/SEC_002_SLICE2_19899812_REVIEW_COMMENTS.txt) · [SEC_002_SLICE2_19899812_REVIEW_RESPONSE.txt](../pending_code_review_comments/SEC_002_SLICE2_19899812_REVIEW_RESPONSE.txt)
 - **Delivered:**
   - Initial implementation (`19899812`):
