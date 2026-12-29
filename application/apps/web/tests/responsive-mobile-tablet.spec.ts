@@ -2069,6 +2069,16 @@ test("UI-TABLET-001 Slice 3: tablet sticky InspectionWalkthroughBar, 2-col lands
   }
   await assertNoHorizontalOverflow(page, "Tablet task.create form @ 768x1024");
   await runWcag22Audit(page, "Tablet task.create form @ 768x1024");
+  try {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "200%";
+    });
+    await assertNoHorizontalOverflow(page, "Tablet task.create form @ 200% zoom 768x1024");
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "";
+    });
+  }
 
   // 4. Touch-enabled tablet context (hasTouch: true): DisclosureHelp tap-to-open, tap-to-close, outside tap, Escape, >=44x44px, no left-edge clip.
   const touchContext = await browser.newContext({
@@ -2112,6 +2122,15 @@ test("UI-TABLET-001 Slice 3: tablet sticky InspectionWalkthroughBar, 2-col lands
     await helpBtn.tap();
     await expect(tooltip).toBeVisible();
     await touchPage.keyboard.press("Escape");
+    await expect(helpBtn).toHaveAttribute("aria-expanded", "false");
+    await expect(tooltip).toBeHidden();
+
+    // Tap opens, keyboard Tab moving focus to another control closes tooltip and resets aria-expanded.
+    await helpBtn.tap();
+    await expect(helpBtn).toHaveAttribute("aria-expanded", "true");
+    await expect(tooltip).toBeVisible();
+    await touchPage.keyboard.press("Tab");
+    await expect(helpBtn).not.toBeFocused();
     await expect(helpBtn).toHaveAttribute("aria-expanded", "false");
     await expect(tooltip).toBeHidden();
   } finally {

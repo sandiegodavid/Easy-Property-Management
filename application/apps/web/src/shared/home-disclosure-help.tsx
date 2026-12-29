@@ -77,10 +77,11 @@ export function DisclosureHelp({
       data-open={open ? "true" : "false"}
       data-dismissed={dismissed ? "true" : "false"}
       onBlur={(event) => {
-        const next = event.relatedTarget instanceof Node ? event.target : null;
+        const next = event.relatedTarget instanceof Node ? event.relatedTarget : null;
         if (!next || !wrapperRef.current?.contains(next)) {
           setOpen(false);
           setFocused(false);
+          setHovered(false);
           setDismissed(false);
         }
       }}

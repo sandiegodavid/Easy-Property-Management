@@ -1,0 +1,19 @@
+Operator Tablet Experience Improvements (UI-TABLET-001) Slice 3 Review
+Reviewed December 29, 2026 (commit cd56d744).
+Status: Changes requested (2 open findings: 0 P0, 1 P1, 1 P2; 0 regressed).
+
+Touch-ready DisclosureHelp state machine (home-disclosure-help.tsx, responsive-mobile-tablet.spec.ts)
+
+1. [P1] Fix `onBlur` typo (`event.target` instead of `event.relatedTarget`) in `DisclosureHelp` so tabbing or moving focus to another focusable control closes the tooltip.
+   References: application/apps/web/src/shared/home-disclosure-help.tsx:79-86; application/apps/web/tests/responsive-mobile-tablet.spec.ts:2065-2085
+   Details:
+   - Line 80 writes `const next = event.relatedTarget instanceof Node ? event.target : null;` instead of `event.relatedTarget`.
+   - Whenever focus moves from the `ⓘ` button to another focusable control (e.g., pressing `Tab` to the adjacent `<select>` or clicking another control), `event.relatedTarget` is a `Node`, so `next` is assigned `event.target` (the `ⓘ` button inside `wrapperRef.current`). `wrapperRef.current?.contains(next)` then evaluates to `true`, skipping the blur teardown and leaving `open`, `focused`, `aria-expanded="true"`, and the tooltip stuck open on screen.
+   - Change `event.target` to `event.relatedTarget` (and clear `setHovered(false)` alongside `setOpen(false)` / `setFocused(false)` so `visible` stays accurate after touch blur), and add a keyboard `Tab`-away assertion in `responsive-mobile-tablet.spec.ts` verifying `aria-expanded="false"` and tooltip hidden when focus moves to the next control.
+
+Slice 3 Playwright verification (responsive-mobile-tablet.spec.ts)
+
+2. [P2] Add the missing 200% zoom assertion on the tablet `task.create` `StickyActionBar` check (promised by comment at line 2025 and Slice 3 Acceptance Criteria).
+   References: application/apps/web/tests/responsive-mobile-tablet.spec.ts:2025-2046; docs/active/OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md:166
+   Details:
+   - Line 2025 comments `// 3. Full-page form StickyActionBar at 768x1024: sticky, publishes --active-sticky-bar-height, SC 2.4.11 Tab check, 200% zoom 0px overflow.` and Slice 3 Acceptance Criteria specifies `200% zoom checks`, but lines 2026-2046 do not apply `document.documentElement.style.fontSize = "200%"` or verify `0px` horizontal overflow under 200% zoom (with clean `finally` reset). Add the 200% zoom check to complete Slice 3 verification.
