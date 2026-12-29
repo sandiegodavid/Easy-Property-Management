@@ -1074,6 +1074,48 @@ def test_real_admin_sqlite_catalog_drift_sync_and_guards(tmp_path: Path) -> None
         "SELECT desired_release_id, observed_release_id, revision FROM component_deployments"
     ).fetchone() == (rel_old, rel_old, 3)
 
+    # Active non-terminal provisioning_jobs row on needs_attention operator is skipped
+    conn.execute("UPDATE operators SET setup_state = 'pending' WHERE operator_id = ?", (op_id,))
+    conn.execute(
+        "INSERT INTO operations ("
+        "  operation_id, operator_id, component_deployment_id, kind, idempotency_key, "
+        "  request_hash, request_json, actor_principal_id, system_actor, expected_revision, "
+        "  access_epoch, state, effect_reference, result_json, error_code, "
+        "  created_at, updated_at, revision"
+        ") VALUES ("
+        "  '00000000-0000-4000-8000-000000000090', ?, '00000000-0000-4000-8000-000000000030', "
+        "  'provision', 'k-prov-1', ?, '{}', NULL, 'system:test', 1, 1, 'pending', "
+        "  NULL, NULL, NULL, ?, ?, 1"
+        ")",
+        (op_id, "d" * 64, now_ms, now_ms),
+    )
+    conn.execute(
+        "INSERT INTO provisioning_jobs ("
+        "  operation_id, deployment_id, profile, operator_id, workspace_id, host_id, mode, "
+        "  assignment_revision, access_epoch, release_id, seed_digest, authorization_ref, "
+        "  stage, state, attempt, next_due_at, lease_owner, lease_until, fence, last_reason, revision"
+        ") VALUES ("
+        "  '00000000-0000-4000-8000-000000000090', '00000000-0000-4000-8000-000000000001', "
+        "  'hosted', ?, '00000000-0000-4000-8000-000000000021', "
+        "  '00000000-0000-4000-8000-000000000091', 'automatic', 1, 1, ?, NULL, 'auth:1', "
+        "  'prepare', 'waiting', 1, NULL, NULL, NULL, 1, NULL, 1"
+        ")",
+        (op_id, rel_old),
+    )
+    conn.execute(
+        "UPDATE operators SET setup_state = 'needs_attention' WHERE operator_id = ?", (op_id,)
+    )
+    conn.commit()
+    assert (
+        sys_ops.find_operator_catalog_drift_slugs(adm_db, ("demo-a",), "sha256:" + "b" * 64) == ()
+    )
+    assert (
+        sys_ops.record_operator_deployment_release(
+            adm_db, "demo-a", new_rid, "r5", "sha256:" + "b" * 64
+        )
+        is False
+    )
+
     # Pending/preparing operator or retired operator or missing DB returns False safely
     conn.execute("UPDATE operators SET setup_state = 'preparing' WHERE operator_id = ?", (op_id,))
     conn.commit()
@@ -1175,3 +1217,35 @@ def test_reconciler_apply_catchup_and_rollback_sync_catalog(tmp_path: Path) -> N
         "pilot0-20261229-r1",
         rel1.operator_image.digest,
     )
+
+    # 4. phase="cohort" catch-up syncs already-in-sync operator catalog
+    ops.catalog_drift_slugs.add("demo-a")
+    res_cohort = rec.execute(
+        HostReconcileRequest(verb="apply", target_spec=spec, release=rel1, phase="cohort")
+    )
+    assert res_cohort.ok and "catalog:demo-a" in res_cohort.changed_items
+
+    # 5. Unhealthy already-in-sync container is skipped during catch-up
+    ops.catalog_drift_slugs.add("demo-a")
+    ops.health_ok["epm-op-demo-a"] = False
+    before_count = len(ops.recorded_deployments)
+    res_unhealthy = rec.execute(HostReconcileRequest(verb="apply", target_spec=spec, release=rel1))
+    assert res_unhealthy.ok and "catalog:demo-a" not in res_unhealthy.changed_items
+    assert len(ops.recorded_deployments) == before_count
+    ops.health_ok["epm-op-demo-a"] = True
+
+    # 6. Rollback catch-up syncs already-in-sync healthy operator on rollback target
+    ops.catalog_drift_slugs.add("demo-a")
+    ops.images["active_admin_after_restart"] = rel1.admin_image.digest
+    rb_catchup = rec.execute(
+        HostReconcileRequest(verb="rollback", target_spec=spec, to_tag=rel1.release_tag)
+    )
+    assert rb_catchup.ok and "catalog:demo-a" in rb_catchup.changed_items
+
+    # 7. Failed post-roll /health/ready leaves recorded_deployments untouched
+    ops.health_ok["epm-op-demo-a"] = False
+    ops.images["active_admin_after_restart"] = rel2.admin_image.digest
+    before_fail = len(ops.recorded_deployments)
+    res_fail = rec.execute(HostReconcileRequest(verb="apply", target_spec=spec, release=rel2))
+    assert not res_fail.ok and "loopback /health/ready failed" in res_fail.message
+    assert len(ops.recorded_deployments) == before_fail

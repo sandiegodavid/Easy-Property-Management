@@ -950,7 +950,7 @@ class HostReconciler:
         restarted = self._restart_control_plane(host_spec, plan.services_to_restart, release)
         changed.extend(f"restarted:{unit}" for unit in restarted)
 
-        if request.mode == "rollout" and request.phase in ("canary", "all"):
+        if request.mode == "rollout":
             self._sync_in_sync_operator_catalogs(
                 host_spec, plan.catalog_sync_slugs, release, operator_release_id, changed
             )

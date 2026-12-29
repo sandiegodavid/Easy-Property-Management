@@ -1,0 +1,20 @@
+Admin Portal Operator Release Visibility — Slice 2 Review Response (Round 1)
+Date: 2026-12-29
+Branch: feat/admin-operator-release-visibility
+Original Review File: docs/pending_code_review_comments/ADMIN_RELEASE_VISIBILITY_SLICE2_862cdbac_REVIEW_COMMENTS.txt
+
+Summary of Changes:
+
+1. [P1] S2-01 (`_handle_apply()` skipped `_sync_in_sync_operator_catalogs()` on `phase == "cohort"`)
+   - Updated `application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:955-958` to run `_sync_in_sync_operator_catalogs()` whenever `request.mode == "rollout"` (across `canary`, `cohort`, and `all`).
+
+2. [P2] S2-02 (Missing Slice 2 edge-case test coverage)
+   - Extended `application/apps/server/app/modules/host_agent/tests/test_reconciler.py` (`test_real_admin_sqlite_catalog_drift_sync_and_guards` and `test_reconciler_apply_catchup_and_rollback_sync_catalog`) to assert:
+     - active non-terminal `provisioning_jobs` row on a `needs_attention` operator is skipped by both `find_operator_catalog_drift_slugs` and `record_operator_deployment_release`;
+     - `phase="cohort"` catch-up updates already-`in_sync` operator catalogs;
+     - unhealthy already-`in_sync` containers are skipped during catch-up;
+     - rollback catch-up updates already-`in_sync` healthy operators on the rollback target;
+     - failed post-roll `/health/ready` leaves `recorded_deployments` untouched.
+
+Validation:
+- Re-running focused pytest (`test_reconciler.py`, `test_pilot0_shared_verify.py`), `ruff check`, `ruff format --check`, and `scripts/check_module_complexity.py`.

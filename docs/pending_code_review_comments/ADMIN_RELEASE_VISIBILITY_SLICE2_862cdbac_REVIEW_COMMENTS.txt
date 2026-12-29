@@ -1,0 +1,78 @@
+Admin Portal Operator Release Visibility — Slice 2 Review Comments
+Date: 2026-12-29
+Branch: feat/admin-operator-release-visibility
+Reviewed Commit: 862cdbac
+Design Spec: docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md (Slice 2)
+Reviewed Files:
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler_contracts.py
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler.py
+  - application/apps/server/app/modules/host_agent/tests/test_reconciler.py
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md
+Verdict: CHANGES_REQUESTED (2 open, 0 regressed)
+
+================================================================================
+Module / Boundary: host_agent (Reconciler Apply Phases — Slice 2)
+================================================================================
+
+[P1] S2-01: `_handle_apply()` skips `_sync_in_sync_operator_catalogs()` on
+            `phase == "cohort"`, leaving `plan.zero_changes == False` stuck
+Status: open
+Location:
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:549-571,955-958
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:107
+Finding:
+  `_compute_plan()` sets `plan.zero_changes = False` whenever
+  `plan.catalog_sync_slugs` is non-empty, regardless of `request.phase`
+  (`reconciler.py:549-571`). However, `_handle_apply()` gates
+  `_sync_in_sync_operator_catalogs()` on
+  `if request.mode == "rollout" and request.phase in ("canary", "all"):`
+  (`reconciler.py:955`). When `apply` is invoked with `phase="cohort"` while
+  `catalog_sync_slugs` is non-empty (e.g., a cohort operator was rolled
+  out-of-band after canary, or `phase="cohort"` runs to finish convergence),
+  `_handle_apply()` enters the mutating path (since `zero_changes` is `False`),
+  skips catalog catch-up, records no catalog changes, and leaves subsequent
+  `plan` / `apply --phase cohort` calls stuck with `zero_changes == False`.
+Required Change:
+  Run `_sync_in_sync_operator_catalogs()` in `_handle_apply()` whenever
+  `request.mode == "rollout"` (across all phases `canary`, `cohort`, and `all`),
+  since catalog catch-up only updates `admin.sqlite` for healthy containers
+  already running the target digest and performs no container restarts.
+
+================================================================================
+Module / Boundary: host_agent (Slice 2 Test Coverage)
+================================================================================
+
+[P2] S2-02: Missing required Slice 2 test coverage for active
+            `provisioning_jobs`, failed roll/health, unhealthy catch-up, and
+            rollback catch-up
+Status: open
+Location:
+  - application/apps/server/app/modules/host_agent/tests/test_reconciler.py:1009-1177
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:397-408
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:822-866,1155-1157
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:110-116
+Finding:
+  Four safety-critical test paths explicitly required by Slice 2 Deliverable 4
+  are currently unexercised in `test_reconciler.py`:
+  1. Active `provisioning_jobs` guard (`reconciler_ops.py:397-408`):
+     `test_real_admin_sqlite_catalog_drift_sync_and_guards` tests `preparing`
+     and `retired`, but never seeds a non-terminal `provisioning_jobs` row for
+     an operator with `setup_state = 'needs_attention'` (which passes the outer
+     `setup_state NOT IN ('retired', 'pending', 'preparing')` filter and is
+     still owned by `provision_worker.py:57`), leaving
+     `_operator_has_active_provisioning_job(...) == True` untested.
+  2. Failed container roll / failed post-roll `/health/ready`
+     (`reconciler.py:822-840`): no test asserts `record_operator_deployment_release`
+     is skipped and `component_deployments` remains untouched on failure.
+  3. Unhealthy already-`in_sync` container during catch-up
+     (`reconciler.py:854-858`): no test sets `health_ok["epm-op-<slug>"] = False`
+     to verify catch-up leaves `component_deployments` untouched and omits
+     `"catalog:<slug>"`.
+  4. Rollback catch-up for already-`in_sync` healthy operators
+     (`reconciler.py:1155-1157`): `test_reconciler_apply_catchup_and_rollback_sync_catalog`
+     tests rollback only for a rolled container, not an already-`in_sync`
+     container with catalog drift during `_handle_rollback()`.
+Required Change:
+  Add focused tests in `test_reconciler.py` covering all four paths above plus
+  `apply --phase cohort` catalog catch-up for S2-01.
