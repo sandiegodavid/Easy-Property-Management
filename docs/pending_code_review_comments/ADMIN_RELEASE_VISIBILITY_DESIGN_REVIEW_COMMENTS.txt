@@ -1,0 +1,177 @@
+Admin Portal Operator Release Visibility — Design Review Comments
+Date: 2026-12-29
+Branch: feat/admin-operator-release-visibility
+Reviewed Commit: 4311f060
+Reviewed Files:
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md
+  - docs/active/README.md
+Verdict: CHANGES_REQUESTED (5 open, 0 regressed)
+
+================================================================================
+Module / Boundary: hosted_admin (Admin Backend Read Model — Slice 1)
+================================================================================
+
+[P1] F-01: Non-existent Pydantic type `TimestampMs` in `OperatorSummary` contract
+Status: open
+Location:
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:65
+  - application/apps/server/app/platform/hosted_contracts/values.py:25
+  - application/apps/server/app/modules/hosted_admin/application/ui_contracts.py:18-28,53-77
+Finding:
+  Slice 1 specifies `release_observed_at: TimestampMs | None = None`, but
+  `TimestampMs` does not exist anywhere in the codebase. The shared hosted
+  contract type for millisecond epoch timestamps is `EpochMillis`
+  (`values.py:25`, aliased to `Count`), which is used across `hosted_admin`
+  (`pilot_contracts.py:31`, `recovery_contracts.py:28`,
+  `recovery_status_ingest.py:28`, `policy_dispatch.py:39`).
+Required Change:
+  Replace `TimestampMs` with `EpochMillis` (from
+  `app.platform.hosted_contracts.values`) in Slice 1.
+
+================================================================================
+Module / Boundary: host_agent (epm-ctl Reconciler & SQLite Ops — Slice 2)
+================================================================================
+
+[P1] F-02: Catch-up reconciliation for already-in-sync operators is unreachable
+           when `plan.zero_changes` is True and unspecified across phases/rollback
+Status: open
+Location:
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:93-95,138
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:517-588,811-893,926-953,1055-1071
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:686-690
+  - application/apps/server/app/modules/host_agent/infrastructure/epm_ctl_cli.py:296-300,320-349
+Finding:
+  1. `_compute_plan()` (`reconciler.py:545-568`) computes `plan.zero_changes`
+     strictly from images, bundle, onboarding, units, pointer, symlink,
+     control-plane services, and `outdated_ops` (`not c.in_sync`). In
+     `_handle_apply()` (`reconciler.py:857-885`), `if plan.zero_changes:`
+     returns early before `_activate_pointers_and_catalog()` or
+     `_roll_operators()` ever execute. Therefore the Slice 2 deliverable
+     (line 95) to reconcile `component_deployments` for operators already
+     running the target digest (`in_sync=True`) after an out-of-band roll (or on
+     hosts already converged on the current release) is unreachable, and
+     contradicts the validation matrix claim (line 138) unless catalog drift is
+     modeled in the plan.
+  2. Both `_roll_operators()` (`reconciler.py:926-953`) and `_handle_rollback()`
+     (`reconciler.py:1066-1071`) iterate only over `plan.canary_slug` and
+     `plan.cohort_slugs` (derived solely from `outdated_ops` at line 545).
+     Neither visits already-`in_sync` running operator containers.
+  3. `_activate_pointers_and_catalog()` (`reconciler.py:811-843`) currently
+     returns `None` and discards the `release_id` from
+     `register_qualified_release()`, and `register_qualified_release()`
+     (`reconciler_ops.py:689`) returns `(None, False)` when
+     `manifest.operator_image is None` or `not admin_db.is_file()`.
+Required Change:
+  Specify:
+  - A read-only catalog drift check in `HostOperations` / `_compute_plan()`
+    (e.g., identifying running `in_sync` operator slugs whose
+    `component_deployments` row does not match the target operator release
+    digest/applied state) surfaced on `ReconcilePlan` (separate from
+    `canary_slug`/`cohort_slugs` so it does not trigger container restarts,
+    backup gates, or `_preflight_smoke_state_if_needed()` refusals) so that
+    `plan.zero_changes` is `False` while catalog drift exists and `True` once
+    converged.
+  - Exact catch-up rules across `apply` phases (`canary`, `cohort`, `all`),
+    `rollback`, and `mode="redeploy-zero-op"`, including whether an already-
+    `in_sync` container must pass `check_container_health_ready` before
+    recording `state='applied'`.
+  - Returning `release_id` from `_activate_pointers_and_catalog()` and explicit
+    handling when `release_id is None` (e.g., `admin.sqlite` absent or
+    `operator_image is None`).
+
+[P1] F-03: `record_operator_deployment_release` misses `PRAGMA foreign_keys = ON`,
+           `state = 'qualified'` validation, active-provisioning protection, and
+           `sha256:` prefix stripping
+Status: open
+Location:
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:87-91,137,140
+  - application/database/admin-migrations/versions/admin_0001_initial.py:258-284,1221-1225
+  - application/database/hosted_ddl.py:61-65
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py:332-375,686-702
+  - application/apps/server/app/modules/hosted_admin/infrastructure/provision_worker.py:47-59
+Finding:
+  1. SQLite foreign key enforcement is OFF by default on raw
+     `sqlite3.connect(...)` connections (`reconciler_ops.py:334`). Without
+     executing `PRAGMA foreign_keys = ON` before `BEGIN IMMEDIATE`, SQLite will
+     silently accept an unknown `release_id` instead of enforcing the
+     `component_deployments` composite FK claimed on lines 91 and 137. Even with
+     `foreign_keys = ON`, the FK permits `'withdrawn'` releases, so the write
+     transaction must also verify `qualified_releases.component = 'operator' AND
+     state = 'qualified'`.
+  2. `provision_worker.py:47-59` joins `component_deployments d` on
+     `d.desired_release_id = j.release_id` where `j.release_id` is immutable
+     (`admin_0001_initial.py:1221-1225`), and an operator container
+     `epm-op-<slug>` can already exist while `setup_state IN ('pending',
+     'preparing')`. Filtering only non-retired operators allows `epm-ctl` to
+     overwrite `desired_release_id` and flip `state = 'applied'` on an operator
+     with an in-flight provisioning job, permanently stranding the job and
+     falsely passing readiness gates (`admin_control.py:2166-2190`).
+  3. `release.operator_image.digest` carries a `"sha256:"` prefix
+     (`release_manifest.py:33`). `observation_ref` (`epm-ctl:<release_tag>:<digest12>`)
+     must explicitly strip `"sha256:"` before slicing 12 hex characters so it
+     does not embed `"sha256:abcde"` and cleanly satisfies `ck_observation_ref`
+     (`hosted_ddl.py:61-65`).
+  4. Slice 2 Deliverable 1 does not explicitly define the return value (`False`)
+     when `admin_db` is absent, the slug is missing/retired, or an operator is
+     mid-provisioning.
+Required Change:
+  Update Slice 2 Deliverable 1 to require:
+  - `PRAGMA foreign_keys = ON` before `BEGIN IMMEDIATE`;
+  - explicit verification that `release_id` exists in `qualified_releases` with
+    `component = 'operator' AND state = 'qualified'`;
+  - skipping (returning `False`) when `admin_db` is missing, the operator is
+    missing or `retired`, `setup_state IN ('pending', 'preparing')`, or an
+    active `provisioning_jobs` row (`state NOT IN ('succeeded', 'failed')`)
+    exists for that `operator_id`;
+  - normalizing `image_digest.removeprefix("sha256:")[:12]` for
+    `observation_ref`.
+
+================================================================================
+Module / Boundary: apps/web/src/admin (Admin Portal UI — Slice 3)
+================================================================================
+
+[P2] F-04: `deployment_state` is added to API/TS contracts but unused in UI
+           release status differentiation
+Status: open
+Location:
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:66,112-129
+  - application/database/admin-migrations/versions/admin_0001_initial.py:264,278-284
+  - application/apps/web/component-tests/admin-lite.spec.ts:48-90
+Finding:
+  Slice 1 exposes `deployment_state` (`pending | applying | applied |
+  needs_attention | unknown`) and Slice 3 adds all 7 fields to
+  `OperatorSummary` in `admin-api.ts`, yet `formatOperatorRelease(op)`
+  (lines 114-121) and the detail card (lines 123-125) branch only on
+  `observed_release_id` vs `release_id`. Per `ck_applied`
+  (`admin_0001_initial.py:278-284`), a row in `needs_attention`, `applying`, or
+  `unknown` can have `observed_release_id === release_id` (and would be shown as
+  normal/applied) or `observed_release_id == null` (and would be shown as
+  `Pending`).
+Required Change:
+  Specify how `formatOperatorRelease(op)` and the Operator detail card surface
+  non-applied `deployment_state` values (`needs_attention`, `applying`,
+  `unknown`) while retaining clean fallback when `deployment_state` is omitted
+  in legacy test mocks (e.g., `READY_OPERATOR` in `admin-lite.spec.ts:48-90`).
+
+================================================================================
+Module / Boundary: docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md
+================================================================================
+
+[P2] F-05: Inaccurate codebase method references in design doc
+Status: open
+Location:
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:22-23,67,93,136,142
+  - application/apps/server/app/modules/hosted_admin/infrastructure/admin_control.py:1778,1917,1922
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:797,811,845,926,1022
+Finding:
+  - `admin_control.py` defines `_list_operators_with_revisions()` (called by
+    `list_operators()`, line 1778) and `detail_operator_with_revision()` (called
+    by `detail_operator()`, line 1922); `get_operator()` does not exist.
+  - `reconciler.py` defines `_roll_operator_slug()` (line 797),
+    `_activate_pointers_and_catalog()` (line 811), `_handle_apply()` (line 845),
+    `_roll_operators()` (line 926), and `_handle_rollback()` (line 1022);
+    `_roll_operator()`, `_apply_release()`, and `_rollback_release()` do not
+    exist.
+Required Change:
+  Update the method citations in Sections 1, 3, and 4 to match the actual
+  codebase symbols.
