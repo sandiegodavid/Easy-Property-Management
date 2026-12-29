@@ -34,7 +34,9 @@
 
 ## Slice 2 — Container-Query Adaptive Grids (`@container workspace`) & Tablet Data Table Ergonomics
 
-- **Status:** Implemented — Pending Review
+- **Status:** Review Fixes Committed — Pending Focused Re-Review
+- **Initial commit:** `23645ddd`
+- **Review record:** [UI-TABLET-001_SLICE2_23645ddd_REVIEW_COMMENTS.txt](../pending_code_review_comments/UI-TABLET-001_SLICE2_23645ddd_REVIEW_COMMENTS.txt) · [UI-TABLET-001_SLICE2_23645ddd_REVIEW_RESPONSE.txt](../pending_code_review_comments/UI-TABLET-001_SLICE2_23645ddd_REVIEW_RESPONSE.txt)
 - **Changed files:**
   - `application/apps/web/src/style.css` (`#workspace-content { container: workspace / inline-size; }` scoped strictly to `@media (min-width: 768px)`, `@container workspace` adaptive rules for `.issue-detail-grid`, `.provider-detail-sections`, `.maintenance-create-grid`, `.tidy-form-grid--two-col`, `.property-address-city-row`, `.property-overview-suite-status`, and complete `@media screen and (min-width: 768px) { @container workspace (inline-size < 52rem) }` stacked `.maintenance-quote-scroll` card rules)
   - `application/packages/ui/src/responsive-table.tsx` (computed `display === "block"` stacked layout detection in `updateEdges` for container-driven ARIA role sync & scroll-hint gating)
@@ -45,4 +47,4 @@
 - **Validation:**
   - `npm run format:check`, `npm run lint` (`--max-warnings 0`), `npm run typecheck` (292 files), `npm run package:web`
   - `npm run test:components -- apps/web/component-tests/responsive-primitives.spec.ts` (10/10 passed)
-  - `npm run test:web -- apps/web/tests/responsive-mobile-tablet.spec.ts` (13/13 passed)
+  - `npm run test:web -- apps/web/tests/responsive-mobile-tablet.spec.ts apps/web/tests/work.spec.ts` (92/92 passed)

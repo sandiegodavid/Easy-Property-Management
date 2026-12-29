@@ -1891,15 +1891,21 @@ test("UI-TABLET-001 Slice 2: @container workspace adaptive grids, stacked tablet
     const thead = el.querySelector("thead");
     const firstHeader = el.querySelector("tbody th.quote-provider-cell");
     const workIncludedCell = el.querySelector("tbody td[data-label='Work included']");
+    const totalCell = el.querySelector("tbody td.quote-total");
+    const statusCell = el.querySelector("tbody td.quote-status-cell");
     return {
       theadWidth: thead?.getBoundingClientRect().width ?? 999,
       firstColPos: firstHeader ? getComputedStyle(firstHeader).position : "",
       beforeContent: workIncludedCell ? getComputedStyle(workIncludedCell, "::before").content : "",
+      totalBefore: totalCell ? getComputedStyle(totalCell, "::before").content : "",
+      statusBefore: statusCell ? getComputedStyle(statusCell, "::before").content : "",
     };
   });
   expect(quoteDetails768.theadWidth).toBeLessThanOrEqual(2);
   expect(quoteDetails768.firstColPos).toBe("static");
   expect(quoteDetails768.beforeContent).toContain("Work included");
+  expect(quoteDetails768.totalBefore).toBe("none");
+  expect(quoteDetails768.statusBefore).toBe("none");
   await assertNoHorizontalOverflow(page, "Maintenance issue & quotes @ 768x1024");
   await runWcag22Audit(page, "Maintenance issue & quotes @ 768x1024");
 

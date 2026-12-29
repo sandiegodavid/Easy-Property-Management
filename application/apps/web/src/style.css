@@ -7536,6 +7536,14 @@ details.issue-detail-section > summary {
       color: var(--accent);
       font-size: 1.05rem;
     }
+    .maintenance-quote-scroll[data-stack-mobile="true"] tbody td[data-label]::before {
+      content: attr(data-label) ": ";
+      display: block;
+      margin-bottom: 0.2rem;
+      font-size: var(--type-small);
+      font-weight: 600;
+      color: var(--muted);
+    }
     .maintenance-quote-scroll[data-stack-mobile="true"] tbody td.quote-total::before,
     .maintenance-quote-scroll[data-stack-mobile="true"] tbody td.quote-status-cell::before {
       content: none;
@@ -7545,14 +7553,6 @@ details.issue-detail-section > summary {
       width: auto;
       padding: 0.5rem 0 0;
       border-top: 1px solid var(--border);
-    }
-    .maintenance-quote-scroll[data-stack-mobile="true"] tbody td[data-label]::before {
-      content: attr(data-label) ": ";
-      display: block;
-      margin-bottom: 0.2rem;
-      font-size: var(--type-small);
-      font-weight: 600;
-      color: var(--muted);
     }
     .maintenance-quote-scroll[data-stack-mobile="true"] .quote-status-cell {
       display: flex;
