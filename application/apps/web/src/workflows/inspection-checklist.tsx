@@ -74,7 +74,7 @@ export function InspectionChecklist({
                 showChangeControls={false}
               />
             </div>
-            <div className="form-actions">
+            <div className="form-actions inspection-checklist-actions">
               <button
                 type="button"
                 disabled={disabled || index === 0}
@@ -91,6 +91,7 @@ export function InspectionChecklist({
               </button>
               <button
                 type="button"
+                className="button-danger"
                 disabled={
                   disabled || observations.some((item) => protectedIds.has(scalar(item.existingId)))
                 }
@@ -145,7 +146,7 @@ export function InspectionChecklist({
                       Reference files from the original observation
                     </label>
                   )}
-                  <div className="form-actions">
+                  <div className="form-actions inspection-checklist-actions">
                     <button
                       type="button"
                       disabled={disabled || itemIndex === 0}
@@ -162,6 +163,7 @@ export function InspectionChecklist({
                     </button>
                     <button
                       type="button"
+                      className="button-danger"
                       disabled={disabled || protectedIds.has(id)}
                       onClick={() =>
                         updateItems(observations.filter((_, position) => position !== itemIndex))

@@ -522,6 +522,7 @@ export function RenewalDepositCarryOver({
           Amount to carry over
           <input
             type="text"
+            inputMode="decimal"
             value={amount}
             disabled={busy}
             onChange={(event) => setAmount(event.target.value)}

@@ -70,6 +70,7 @@ function NameFilter({
       <input
         id={inputId}
         type="search"
+        enterKeyHint="search"
         maxLength={240}
         autoComplete="off"
         placeholder={`Find ${label.toLowerCase()} by name`}
@@ -414,6 +415,7 @@ export function ConcernFilters() {
             <input
               ref={searchInputRef}
               type="search"
+              enterKeyHint="search"
               name="q"
               maxLength={240}
               defaultValue={params.get("q") ?? ""}

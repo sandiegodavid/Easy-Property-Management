@@ -7,6 +7,7 @@ import {
   FilterBarSheet,
   MobileFormChromeProvider,
   ResponsiveTable,
+  ScrollStrip,
   StickyActionBar,
   useFormFactor,
   useMobileFormChrome,
@@ -38,6 +39,7 @@ function Fixture() {
 
   const [disclosureOpen, setDisclosureOpen] = useState(false);
   const [showDelayedTable, setShowDelayedTable] = useState(false);
+  const [activeStripTab, setActiveStripTab] = useState("overview");
 
   return (
     <MobileFormChromeProvider>
@@ -170,8 +172,12 @@ function Fixture() {
         </section>
 
         <section aria-label="Responsive table demo">
-          <ResponsiveTable label="Monthly rent breakdown" stickyFirstColumn>
-            <table>
+          <ResponsiveTable
+            label="Monthly rent breakdown"
+            stickyFirstColumn
+            scrollHint="Swipe horizontally to view all columns"
+          >
+            <table className="reporting-table">
               <thead>
                 <tr>
                   <th scope="col" className="ui-col-primary">
@@ -195,7 +201,7 @@ function Fixture() {
               <tbody>
                 <tr>
                   <th scope="row" className="ui-col-primary">
-                    120 Oak Street
+                    120 Oak Street Very Long Property Display Name
                   </th>
                   <td className="ui-col-primary">$2,400.00</td>
                   <td className="ui-col-secondary">$320.00</td>
@@ -204,6 +210,67 @@ function Fixture() {
                   <td>$1,200.00</td>
                   <td>$1,200.00</td>
                   <td>$1,200.00</td>
+                </tr>
+              </tbody>
+            </table>
+          </ResponsiveTable>
+          <ResponsiveTable
+            label="Stacked allocations demo"
+            stickyFirstColumn
+            stackOnMobile
+            className="receipt-allocation-scroll"
+          >
+            <table className="receipt-allocation-table">
+              <caption className="ui-sr-only">Stacked allocations demo</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Rental period</th>
+                  <th scope="col">Due date</th>
+                  <th scope="col">Amount applied</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Jan 1, 2026 – Jan 31, 2026</th>
+                  <td data-label="Due date">Jan 1, 2026</td>
+                  <td data-label="Amount applied" className="ui-stacked-amount">
+                    $1,500.00
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Feb 1, 2026 – Feb 28, 2026</th>
+                  <td data-label="Due date">Feb 1, 2026</td>
+                  <td data-label="Notes">
+                    Voided refund note with a very long multi-word explanation that must wrap
+                    cleanly inside the 320px mobile card without overflowing horizontally.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </ResponsiveTable>
+          <ResponsiveTable
+            label="Stacked all-td comparison demo"
+            stackOnMobile
+            className="receipt-allocation-scroll"
+          >
+            <table className="receipt-allocation-table">
+              <caption className="ui-sr-only">Stacked all-td comparison demo</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Move-in</th>
+                  <th scope="col">Move-out</th>
+                  <th scope="col">Result</th>
+                  <th scope="col">Follow-up</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td data-label="Move-in">Kitchen sink: clean</td>
+                  <td data-label="Move-out">Kitchen sink: minor scratch</td>
+                  <td data-label="Result">Wear and tear</td>
+                  <td data-label="Follow-up">
+                    Schedule cabinet touch-up before next tenant move-in inspection completes
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -243,6 +310,33 @@ function Fixture() {
               <p>Loading table…</p>
             )}
           </ResponsiveTable>
+        </section>
+
+        <section aria-label="Scroll strip demo">
+          <ScrollStrip
+            className="page-tabs"
+            aria-label="Workspace sections"
+            activeKey={activeStripTab}
+            style={{ maxWidth: "280px", flexWrap: "nowrap", overflowX: "auto" }}
+          >
+            {["overview", "units", "leases", "money", "maintenance", "reports"].map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                aria-current={activeStripTab === tab ? "page" : undefined}
+                onClick={() => setActiveStripTab(tab)}
+              >
+                {tab.charAt(0).toUpperCase() + tab.slice(1)}
+              </button>
+            ))}
+          </ScrollStrip>
+          <button
+            type="button"
+            data-testid="activate-reports-tab"
+            onClick={() => setActiveStripTab("reports")}
+          >
+            Jump to Reports tab
+          </button>
         </section>
 
         <section aria-label="Sticky action bar demo">

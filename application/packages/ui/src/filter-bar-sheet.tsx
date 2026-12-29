@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useSheetDialog } from "./bottom-sheet";
+import { useSheetDialog, useSheetDragDismiss } from "./bottom-sheet";
 import { useFormFactor } from "./form-factor";
 
 export function FilterChip({ label, onRemove }: { label: string; onRemove: () => void }) {
@@ -96,6 +96,7 @@ export function FilterBarSheet({
   }, [isMobile, sheetOpen]);
 
   useSheetDialog({ open: sheetOpen, onClose: handleClose, panelRef, triggerRef });
+  const dragHandlers = useSheetDragDismiss({ open: sheetOpen, onDismiss: handleClose, panelRef });
 
   useEffect(() => {
     if (sheetOpen && visibleError && alertRef.current) {
@@ -209,18 +210,21 @@ export function FilterBarSheet({
           tabIndex={sheetOpen ? -1 : undefined}
         >
           {sheetOpen && (
-            <div className="ui-bottom-sheet-header">
-              <h2 id={headingId} className="ui-bottom-sheet-title">
-                {title}
-              </h2>
-              <button
-                type="button"
-                className="ui-bottom-sheet-close"
-                onClick={handleClose}
-                aria-label={`Close ${title}`}
-              >
-                Close
-              </button>
+            <div className="ui-bottom-sheet-drag-zone" {...dragHandlers}>
+              <div className="ui-bottom-sheet-handle" aria-hidden="true" />
+              <div className="ui-bottom-sheet-header">
+                <h2 id={headingId} className="ui-bottom-sheet-title">
+                  {title}
+                </h2>
+                <button
+                  type="button"
+                  className="ui-bottom-sheet-close"
+                  onClick={handleClose}
+                  aria-label={`Close ${title}`}
+                >
+                  Close
+                </button>
+              </div>
             </div>
           )}
 

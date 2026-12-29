@@ -179,6 +179,8 @@ export function RecoveryPage() {
                         <div className="result-card-actions">
                           {record.status === "outcome_unknown" && (
                             <button
+                              type="button"
+                              className="button-primary"
                               disabled={pending || !scope.canWrite}
                               onClick={() => {
                                 void changeRecord(record);
@@ -188,7 +190,14 @@ export function RecoveryPage() {
                             </button>
                           )}
                           {record.formKey === "coverage.review" ? (
-                            <Link to={`/coverage/reviews/${record.id}`}>
+                            <Link
+                              className={
+                                record.status === "outcome_unknown"
+                                  ? "button-link"
+                                  : "button-link button-primary"
+                              }
+                              to={`/coverage/reviews/${record.id}`}
+                            >
                               {record.status === "outcome_unknown"
                                 ? "View submission"
                                 : "Continue editing"}
@@ -196,6 +205,11 @@ export function RecoveryPage() {
                             </Link>
                           ) : workflow ? (
                             <Link
+                              className={
+                                record.status === "outcome_unknown"
+                                  ? "button-link"
+                                  : "button-link button-primary"
+                              }
                               to={`${workflowUrl(record.formKey, record.sourceId ?? undefined)}&resume=${record.id}`}
                             >
                               {record.status === "outcome_unknown"
@@ -213,6 +227,8 @@ export function RecoveryPage() {
                           )}
                           {["active", "outcome_unknown"].includes(record.status) && (
                             <button
+                              type="button"
+                              className="button-danger recovery-discard-action"
                               disabled={pending || !scope.canWrite}
                               onClick={() => {
                                 if (

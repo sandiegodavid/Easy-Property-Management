@@ -1,0 +1,20 @@
+Operator Mobile Experience Deep Improvements (UI-MOBILE-003) — Slice 2 Code Review
+Commit reviewed: 3c6c1031 (branch mobile_ui_improve)
+Reviewed December 28, 2026.
+Re-reviewed December 28, 2026 on follow-up commit 21555104. All 3 findings are resolved (0 open, 0 regressed).
+
+Stacked mobile tables CSS & workflow markup (components.css, style.css, rent-context.tsx)
+
+1. [P1] [resolved 2026-12-28] CSS specificity tie lets `.receipt-allocation-table td:last-child { white-space: nowrap }` override stacked mobile wrapping and cause horizontal overflow.
+   References: application/packages/ui/src/components.css:529-539; application/apps/web/src/style.css:6938-6941; application/apps/web/component-tests/responsive-primitives.spec.ts:512-533
+   Resolution verified (2026-12-28 on 21555104): Replaced `.ui-table-scroll[data-stack-mobile="true"] th/td` `(0, 2, 1)` with `.ui-table-scroll[data-stack-mobile="true"] table :is(th, td)` `(0, 2, 2)`, beating `.receipt-allocation-table td:last-child` `(0, 2, 1)`, and verified `white-space: normal` + `0px` overflow on long last-child cells at 320px/390px in `responsive-primitives.spec.ts`.
+
+2. [P1] [resolved 2026-12-28] `ScheduleChargeTable` applies `ui-stacked-amount` to a multi-line cell containing `<p>` notes and expandable `<details>`, breaking the 2-column stacked header grid on phones.
+   References: application/apps/web/src/workflows/rent-context.tsx:136-144; application/packages/ui/src/components.css:570-594
+   Resolution verified (2026-12-28 on 21555104): `rent-context.tsx:139-144` now applies `ui-stacked-amount` only when `!item.isPartialPeriod && !item.isProrated`, so partial/prorated rows with `<p>`/`<details>` stack full-width with `data-label="Rent expected"`.
+
+ResponsiveTable runtime efficiency & Slice 2 validation coverage (responsive-table.tsx, tests)
+
+3. [P2] [resolved 2026-12-28] `ResponsiveTable` runs `syncStackedTableRoles` on every render and every scroll event; Slice 2 tests omit `.property-overview-suite-status`, all-`<td>` stacked rows, and `leasing-inspections.spec.ts`/`context-reads.spec.ts`.
+   References: application/packages/ui/src/responsive-table.tsx:66-107; application/apps/web/component-tests/responsive-primitives.spec.ts:515-533; application/apps/web/tests/responsive-mobile-tablet.spec.ts:1109-1139
+   Resolution verified (2026-12-28 on 21555104): Scoped `useLayoutEffect` to `[stackOnMobile, children]`, removed `syncStackedTableRoles` from `updateEdges` (keeping it in `syncChildObservation` for mount and `MutationObserver`), added multi-unit `.property-overview-suite-status` (`390x844` + `320x568`) and all-`<td>` stacked table assertions, and passed `responsive-primitives.spec.ts` (9/9), `responsive-mobile-tablet.spec.ts` (9/9), `context-reads.spec.ts` (25/25), and `leasing-inspections.spec.ts` (54/54).

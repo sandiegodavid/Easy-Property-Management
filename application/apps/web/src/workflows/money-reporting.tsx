@@ -719,6 +719,7 @@ export function MoneyReporting() {
                   <ResponsiveTable
                     label="By property operating report"
                     stickyFirstColumn
+                    scrollHint="Swipe horizontally to view all columns"
                     className="reporting-table-scroll report-property-table"
                   >
                     <table className="reporting-table">

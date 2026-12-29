@@ -152,9 +152,11 @@ function InventoryPage({ occupancy }: { occupancy: InventoryKind }) {
               ))}
             </ul>
             {read.value.nextCursor && (
-              <SourceWorkflowLink state={navigationState} to={`?${next}`}>
-                Next inventory page
-              </SourceWorkflowLink>
+              <div className="home-collection-pagination">
+                <SourceWorkflowLink className="button-link" state={navigationState} to={`?${next}`}>
+                  Next inventory page
+                </SourceWorkflowLink>
+              </div>
             )}
           </>
         )

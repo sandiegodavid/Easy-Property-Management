@@ -17,7 +17,7 @@ import { useState } from "react";
 import { useLocation, useParams, useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
-import { AttentionQueue, FilterBarSheet, FilterChip } from "@epm/ui";
+import { AttentionQueue, FilterBarSheet, FilterChip, ScrollStrip } from "@epm/ui";
 import type { components } from "@epm/contracts/generated";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
@@ -150,16 +150,20 @@ export function WorkWorkspace({ kind = "issue" }: { kind?: WorkKind }) {
               />
             )}
           </header>
-          <nav className="page-tabs" aria-label="Conversation views">
+          <ScrollStrip
+            className="page-tabs"
+            aria-label="Conversation views"
+            activeKey="conversations"
+          >
             <Link to="/conversations" aria-current="page">
               Conversations
             </Link>
             <Link to="/conversations?intake=true">Retained sources</Link>
-          </nav>
+          </ScrollStrip>
         </>
       )}
       {(current === "issue" || current === "concern") && (
-        <nav className="page-tabs" aria-label="Maintenance views">
+        <ScrollStrip className="page-tabs" aria-label="Maintenance views" activeKey={current}>
           <Link to="/maintenance" aria-current={current === "issue" ? "page" : undefined}>
             Issues
           </Link>
@@ -169,7 +173,7 @@ export function WorkWorkspace({ kind = "issue" }: { kind?: WorkKind }) {
           >
             Owner concerns
           </Link>
-        </nav>
+        </ScrollStrip>
       )}
       <WorkDirectory key={current} kind={current} />
     </section>

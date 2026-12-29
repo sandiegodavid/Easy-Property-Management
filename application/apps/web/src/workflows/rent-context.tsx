@@ -111,50 +111,65 @@ export function rentScheduleSuggestedAnchor(term: Record<string, unknown>) {
 
 function ScheduleChargeTable({ items, caption }: { items: Preview["items"]; caption: string }) {
   return (
-    <ResponsiveTable label={caption} stickyFirstColumn className="receipt-allocation-scroll">
-      <table className="receipt-allocation-table rent-schedule-preview-table">
-        <caption>{caption}</caption>
-        <thead>
-          <tr>
-            <th scope="col">Rent period</th>
-            <th scope="col">Due date</th>
-            <th scope="col">Rent expected</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((item) => (
-            <tr key={`${item.periodStartsOn}:${item.periodEndsOn}:${item.dueOn}`}>
-              <th scope="row">
-                {rentPeriodLabel(item)}
-                {item.lifecycleStatus === "voided" && <span className="record-pill">Voided</span>}
-              </th>
-              <td>{formatDate(item.dueOn)}</td>
-              <td>
-                {formatUsd(cents(item.expectedAmountMinor))}
-                {item.isPartialPeriod && !item.isProrated && <p>Partial period charged in full</p>}
-                {item.isPartialPeriod &&
-                  item.prorationMethod === "thirty_day_month" &&
-                  item.prorationNumeratorDays === 30 && (
-                    <p>30-day cap reached. Full rent applies to this partial period.</p>
-                  )}
-                {item.isProrated && (
-                  <details>
-                    <summary>Prorated</summary>
-                    {item.prorationNumeratorDays} of {item.prorationDenominatorDays} days
-                    {item.occurrenceStartsOn && item.occurrenceEndsOn && (
-                      <p>
-                        Billing period {formatDate(item.occurrenceStartsOn)} –{" "}
-                        {formatDate(item.occurrenceEndsOn)}
-                      </p>
-                    )}
-                  </details>
-                )}
-              </td>
+    <>
+      <p className="ui-muted quote-comparison-caption">{caption}</p>
+      <ResponsiveTable
+        label={caption}
+        stickyFirstColumn
+        stackOnMobile
+        className="receipt-allocation-scroll"
+      >
+        <table className="receipt-allocation-table rent-schedule-preview-table">
+          <caption className="ui-sr-only">{caption}</caption>
+          <thead>
+            <tr>
+              <th scope="col">Rent period</th>
+              <th scope="col">Due date</th>
+              <th scope="col">Rent expected</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </ResponsiveTable>
+          </thead>
+          <tbody>
+            {items.map((item) => (
+              <tr key={`${item.periodStartsOn}:${item.periodEndsOn}:${item.dueOn}`}>
+                <th scope="row">
+                  {rentPeriodLabel(item)}
+                  {item.lifecycleStatus === "voided" && <span className="record-pill">Voided</span>}
+                </th>
+                <td data-label="Due date">{formatDate(item.dueOn)}</td>
+                <td
+                  data-label="Rent expected"
+                  className={
+                    !item.isPartialPeriod && !item.isProrated ? "ui-stacked-amount" : undefined
+                  }
+                >
+                  {formatUsd(cents(item.expectedAmountMinor))}
+                  {item.isPartialPeriod && !item.isProrated && (
+                    <p>Partial period charged in full</p>
+                  )}
+                  {item.isPartialPeriod &&
+                    item.prorationMethod === "thirty_day_month" &&
+                    item.prorationNumeratorDays === 30 && (
+                      <p>30-day cap reached. Full rent applies to this partial period.</p>
+                    )}
+                  {item.isProrated && (
+                    <details>
+                      <summary>Prorated</summary>
+                      {item.prorationNumeratorDays} of {item.prorationDenominatorDays} days
+                      {item.occurrenceStartsOn && item.occurrenceEndsOn && (
+                        <p>
+                          Billing period {formatDate(item.occurrenceStartsOn)} –{" "}
+                          {formatDate(item.occurrenceEndsOn)}
+                        </p>
+                      )}
+                    </details>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </ResponsiveTable>
+    </>
   );
 }
 export function RentScheduleContext({

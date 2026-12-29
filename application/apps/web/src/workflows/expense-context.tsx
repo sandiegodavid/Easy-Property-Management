@@ -294,6 +294,7 @@ export function ExpenseFilters() {
             <input
               ref={searchInputRef}
               type="search"
+              enterKeyHint="search"
               name="search"
               placeholder="Merchant, description, invoice #…"
               defaultValue={params.get("search") ?? ""}

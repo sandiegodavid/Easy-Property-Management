@@ -1,0 +1,26 @@
+Operator Mobile Experience Deep Improvements (UI-MOBILE-003) — Slice 1 Code Review
+Commit reviewed: af6e4189 (branch mobile_ui_improve)
+Reviewed December 28, 2026.
+Re-reviewed December 28, 2026 on follow-up commit 49b92971. All 4 findings are resolved (0 open, 0 regressed).
+
+Hosted demo sign-in styling (application/apps/web/src/style.css)
+
+1. [P1] [resolved 2026-12-28] `.hosted-demo-sign-in > button:hover` loses text contrast (~1.1:1 light / ~1.4:1 dark) on `< 768px` because global `button:hover:not(:disabled)` wins on specificity.
+   References: application/apps/web/src/style.css:1291-1293, :7377-7391; application/apps/web/src/app/hosted-session.tsx:245-247; application/apps/web/component-tests/hosted-session.spec.ts:169-189
+   Resolution verified (2026-12-28 on 49b92971): Added `.hosted-demo-sign-in > button:hover:not(:disabled)` (`background: var(--accent-hover); border-color: var(--accent-hover); color: var(--canvas);`) and regression test in `hosted-session.spec.ts`.
+
+Shared packages/ui primitives (bottom-sheet.tsx, scroll-strip.tsx)
+
+2. [P1] [resolved 2026-12-28] `useSheetDragDismiss` allows multi-touch overwrite, lacks `onLostPointerCapture` cleanup, and uses `Math.max` release bias.
+   References: application/packages/ui/src/bottom-sheet.tsx:164-218; application/apps/web/component-tests/responsive-primitives.spec.ts:352-407
+   Resolution verified (2026-12-28 on 49b92971): Added `!open || dragRef.current !== null || !event.isPrimary` guard in `onPointerDown`, switched `finishDrag` to final `event.clientY - active.startY` (with synthetic `clientY === 0` fallback), added `onLostPointerCapture`, and added regression tests for all three cases in `responsive-primitives.spec.ts`.
+
+3. [P2] [resolved 2026-12-28] `ScrollStrip` calls `active.scrollIntoView(...)`, which can unexpectedly scroll the page vertically on route/tab transitions.
+   References: application/packages/ui/src/scroll-strip.tsx:68-95; application/apps/web/component-tests/responsive-primitives.spec.ts:474-490
+   Resolution verified (2026-12-28 on 49b92971): Replaced `active.scrollIntoView` with horizontal-only `element.scrollTo({ left: Math.max(0, targetLeft), behavior })` computed from container/item bounding rects and added `window.scrollY` invariance test in `responsive-primitives.spec.ts`.
+
+Slice 1 verification coverage (central-identity.spec.ts, NewTenantDialog)
+
+4. [P2] [resolved 2026-12-28] Slice 1 Acceptance Criteria for Central Sign-In WCAG 2.2 AA and mobile `NewTenantDialog` (`360x800`) are unverified in tests, and `leasing-inspections.spec.ts` was not run.
+   References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:143-144; application/apps/web/component-tests/central-identity.spec.ts:243-252; application/apps/web/tests/responsive-mobile-tablet.spec.ts:1012-1035
+   Resolution verified (2026-12-28 on 49b92971): Added `axe-core` (`wcag2a`, `wcag2aa`, `wcag21aa`, `wcag22aa`) audits to Light/Dark mobile Central sign-in (`320x568` & `390x844`), added `NewTenantDialog` mobile ergonomics + WCAG 2.2 AA test at `360x800` in `responsive-mobile-tablet.spec.ts`, and verified `leasing-inspections.spec.ts` (54/54), `page-tabs.spec.ts` (2/2), `responsive-mobile-tablet.spec.ts` (8/8), and `test:components` (30/30).

@@ -86,7 +86,7 @@ async function homePropertyChoices(
   );
 }
 
-function useSelectedProperty(propertyId?: string) {
+export function useSelectedProperty(propertyId?: string) {
   const { scope } = useWorkspace();
   return useQuery({
     queryKey: scope.key("home-selected-property", propertyId),

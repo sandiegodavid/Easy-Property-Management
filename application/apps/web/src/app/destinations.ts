@@ -73,6 +73,20 @@ export function destination(id: string) {
   return destinations.find((item) => item.id === id);
 }
 
+export function orderedNavigationDestinations(
+  destinationOrder: readonly string[],
+  capabilities: readonly string[],
+) {
+  return destinationOrder.flatMap((id) => {
+    const item = destination(id);
+    return item &&
+      item.id !== "settings" &&
+      (!item.capability || capabilities.includes(item.capability))
+      ? [item]
+      : [];
+  });
+}
+
 export function selectMobileNavigationDestinations(
   ordered: readonly (typeof destinations)[number][],
   hiddenIds: readonly string[],

@@ -1008,3 +1008,516 @@ test("field photo capture, OPS-001 draft-clear recovery, outcome_unknown SHA-256
   await expect(clearFileButton).toHaveCount(0);
   await expect(page.locator(".mobile-bottom-bar")).toBeVisible();
 });
+
+test("UI-MOBILE-003 Slice 1: NewTenantDialog mobile ergonomics and WCAG 2.2 AA at 360x800", async ({
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "slice1-dialog");
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto(`/leasing?workflow=lease.create&spaceId=${f.property.spaces[0].id}`, {
+    waitUntil: "networkidle",
+  });
+  await page.getByRole("button", { name: "+ New tenant", exact: true }).first().click();
+  const dialog = page.getByRole("dialog", { name: "New tenant", exact: true });
+  await expect(dialog).toBeVisible();
+  const closeHeaderBtn = dialog.getByRole("button", {
+    name: "Close new tenant dialog",
+    exact: true,
+  });
+  await expect(closeHeaderBtn).toBeVisible();
+  const closeBox = await closeHeaderBtn.boundingBox();
+  expect(closeBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await assertNoHorizontalOverflow(page, "NewTenantDialog @ 360x800");
+  await runWcag22Audit(page, "NewTenantDialog @ 360x800");
+  await closeHeaderBtn.click();
+  await expect(dialog).toHaveCount(0);
+});
+
+test("UI-MOBILE-003 Slice 2: stacked mobile tables preserve ARIA roles, cap matrix sticky column, and fix alignment", async ({
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "slice2-tables");
+
+  // Seed a partial rent receipt so both rent-receipt-detail allocations and outstanding balances exist.
+  const expectationsResp = await request.get(`/api/rent-expectations?leaseId=${f.lease.id}`);
+  expect(expectationsResp.ok()).toBe(true);
+  const expectationsBody = (await expectationsResp.json()) as {
+    items: Array<{ id: string; expectedAmountMinor: number }>;
+  };
+  const exp = expectationsBody.items[0];
+  expect(exp).toBeDefined();
+  const partialAmount = Math.floor(exp.expectedAmountMinor / 2);
+  const receipt = await post<{ id: string }>(request, "/api/rent-receipts", {
+    leaseId: f.lease.id,
+    expectedRevision: 1,
+    receivedOn: f.today,
+    amountMinor: partialAmount,
+    currencyCode: "USD",
+    paymentMethodKind: "bank_transfer",
+    allocations: [{ expectationId: exp.id, amountMinor: partialAmount }],
+    idempotencyKey: crypto.randomUUID(),
+  });
+
+  // 1. Rent receipt allocations table stacks on 390x844 while keeping ARIA table role + >=44px back link.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/money?record=receipt&id=${receipt.id}`, { waitUntil: "networkidle" });
+  const allocTable = page.getByRole("table", { name: "Rent allocations", exact: true });
+  await expect(allocTable).toBeVisible();
+  await expect(allocTable.getByRole("row")).toHaveCount(2);
+  const backLink = page.locator(".parent-back-link").first();
+  const backBox = await backLink.boundingBox();
+  expect(backBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await assertNoHorizontalOverflow(page, "Rent receipt stacked allocations @ 390x844");
+  await runWcag22Audit(page, "Rent receipt stacked allocations @ 390x844");
+
+  // 2. Outstanding balances stacks into mobile cards at 320x568 with 0px overflow & preserved ARIA table role.
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("/money?tab=reporting&report=outstanding", { waitUntil: "networkidle" });
+  const balancesRegion = page.getByRole("region", { name: "Rent due", exact: true }).last();
+  await expect(balancesRegion).toBeVisible();
+  await expect(balancesRegion.getByRole("table")).toBeVisible();
+  expect(await balancesRegion.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await assertNoHorizontalOverflow(page, "Outstanding balances stacked cards @ 320x568");
+
+  // 2. Money Reporting By-Property matrix caps sticky column <= 42% of 360px and left-aligns .page-as-of.
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/money?tab=reporting", { waitUntil: "networkidle" });
+  const byPropertyRegion = page.getByRole("region", {
+    name: "By property operating report",
+    exact: true,
+  });
+  await expect(byPropertyRegion).toBeVisible();
+  const firstColBox = await byPropertyRegion.locator("tbody th").first().boundingBox();
+  expect(firstColBox?.width ?? 999).toBeLessThanOrEqual(360 * 0.42 + 2);
+  await assertNoHorizontalOverflow(page, "Money reporting matrix @ 360x800");
+  await runWcag22Audit(page, "Money reporting matrix @ 360x800");
+
+  // 3. Property money tab .page-as-of left-aligns and .money-period-filter renders 2 columns at 390px.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/properties/${f.property.id}/money`, { waitUntil: "networkidle" });
+  const asOf = page.locator(".page-as-of").first();
+  if ((await asOf.count()) > 0 && (await asOf.isVisible())) {
+    await expect(asOf).toHaveCSS("text-align", "left");
+  }
+  const periodInputs = page.locator(".money-period-filter input[type='date']");
+  await expect(periodInputs).toHaveCount(2);
+  const fromBox = await periodInputs.nth(0).boundingBox();
+  const throughBox = await periodInputs.nth(1).boundingBox();
+  expect(Math.abs((fromBox?.y ?? 0) - (throughBox?.y ?? 999))).toBeLessThan(8);
+  // 4. Multi-unit .property-overview-suite-status stacks cleanly at 390x844 and collapses inner facts at 320x568.
+  const multiUnit = await post<Schemas["PropertyMutationResponse"]>(request, "/api/properties", {
+    displayName: `Suite Tower ${crypto.randomUUID().slice(0, 8)}`,
+    addressLine1: "500 Plaza Ave",
+    city: "Portland",
+    region: "OR",
+    postalCode: "97204",
+    countryCode: "US",
+    propertyType: "office",
+    inventoryLayout: "office_suites",
+    spaces: [{ displayName: "Suite 101" }, { displayName: "Suite 102" }],
+    ownerships: [{ ownerKind: "local_operator" }],
+    expectedPropertyRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/properties/${multiUnit.id}`, { waitUntil: "networkidle" });
+  const suiteStatus = page.locator(".property-overview-suite-status").first();
+  await expect(suiteStatus).toBeVisible();
+  const suiteCols390 = await suiteStatus.evaluate(
+    (el) => getComputedStyle(el).gridTemplateColumns.split(" ").length,
+  );
+  expect(suiteCols390).toBe(1);
+  await assertNoHorizontalOverflow(page, "Multi-unit suite status @ 390x844");
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  const suiteFactsCols320 = await suiteStatus
+    .locator(".property-overview-status-facts")
+    .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length);
+  expect(suiteFactsCols320).toBe(1);
+  await assertNoHorizontalOverflow(page, "Multi-unit suite status @ 320x568");
+});
+
+test("UI-MOBILE-003 Slice 3: field inspection walkthrough bar enforces SC 2.4.11 budget, room pills, condition chips, and mobile keyboard precision", async ({
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "slice3-walkthrough");
+  const draft = await post<Schemas["ReportCommandResponse"]>(
+    request,
+    `/api/leases/${f.lease.id}/condition-reports`,
+    {
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+      reportKind: "pre_move_in",
+      walkthroughOn: f.today,
+      conductedBy: "Operator",
+      areas: [
+        {
+          displayName: "Kitchen",
+          observations: [
+            { itemName: "Sink faucet", conditionState: "not_tested", isCompleted: false },
+          ],
+        },
+        {
+          displayName: "Living Room",
+          observations: [
+            { itemName: "Window blinds", conditionState: "not_tested", isCompleted: false },
+          ],
+        },
+        {
+          displayName: "Bathroom",
+          observations: [
+            { itemName: "Exhaust fan", conditionState: "not_tested", isCompleted: false },
+          ],
+        },
+      ],
+    },
+  );
+
+  // 1. Mobile 390x844 walkthrough bar: live progress, sticky within 25% combined budget, room pills bound to `room` param.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/inspections/${draft.id}`, { waitUntil: "networkidle" });
+  const walkthrough = page.getByRole("region", { name: "Walkthrough controls", exact: true });
+  await expect(walkthrough).toBeVisible();
+  await expect(walkthrough).toContainText("0 of 3 observations complete");
+  await expect(walkthrough.locator("progress")).toHaveAttribute("value", "0");
+  await expect(walkthrough.locator("progress")).toHaveAttribute("max", "3");
+
+  // Combined top chrome (mobile-top-bar + walkthrough bar) stays within 25% of 844px and publishes --inspection-walkthrough-bar-height.
+  await expect(walkthrough).not.toHaveAttribute("data-sticky-static", "true");
+  await expect(walkthrough).toHaveCSS("position", "sticky");
+  const combinedChrome = await page.evaluate(() => {
+    const topBar = document.querySelector(".mobile-top-bar")?.getBoundingClientRect().height ?? 0;
+    const bar =
+      document.querySelector(".inspection-walkthrough-bar")?.getBoundingClientRect().height ?? 0;
+    return {
+      combined: topBar + bar,
+      cssVar: document.documentElement.style
+        .getPropertyValue("--inspection-walkthrough-bar-height")
+        .trim(),
+    };
+  });
+  expect(combinedChrome.combined).toBeLessThanOrEqual(844 * 0.25 + 1);
+  expect(combinedChrome.cssVar).toMatch(/^\d+px$/);
+  await assertNoHorizontalOverflow(page, "Inspection walkthrough @ 390x844");
+  await runWcag22Audit(page, "Inspection walkthrough @ 390x844");
+
+  // SC 2.4.11 focus-not-obscured: scrolling down then focusing an observation card lands at or below the sticky walkthrough bar.
+  const firstObservation = page.getByRole("region", { name: "Sink faucet", exact: true });
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await firstObservation.focus();
+  const [walkthroughBox, cardBox] = await Promise.all([
+    walkthrough.boundingBox(),
+    firstObservation.boundingBox(),
+  ]);
+  expect(walkthroughBox).not.toBeNull();
+  expect(cardBox).not.toBeNull();
+  expect(cardBox!.y).toBeGreaterThanOrEqual(walkthroughBox!.y + walkthroughBox!.height - 1);
+
+  // One-tap room pill updates URL `?room=` and keeps `Room` <select> synchronized.
+  const kitchenPill = walkthrough.getByRole("button", { name: "Kitchen (0/1)", exact: true });
+  await kitchenPill.click();
+  await expect(page).toHaveURL(/room=/);
+  await expect(kitchenPill).toHaveAttribute("aria-pressed", "true");
+  const roomSelectValue = await walkthrough
+    .getByRole("combobox", { name: "Room", exact: true })
+    .inputValue();
+  expect(roomSelectValue).toBeTruthy();
+
+  // Primary Mark completed button updates live progress.
+  const sinkCard = page.getByRole("region", { name: "Sink faucet", exact: true });
+  const markCompletedBtn = sinkCard.getByRole("button", { name: "Mark completed", exact: true });
+  await expect(markCompletedBtn).toHaveClass(/button-primary/);
+  const btnBox = await markCompletedBtn.boundingBox();
+  expect(btnBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await markCompletedBtn.click();
+  await expect(walkthrough).toContainText("1 of 3 observations complete");
+  await expect(walkthrough.locator("progress")).toHaveAttribute("value", "1");
+
+  // Opening inline Edit degrades walkthrough bar to static, clears --inspection-walkthrough-bar-height, and condition chips sync <select>.
+  await sinkCard.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(walkthrough).toHaveAttribute("data-sticky-static", "true");
+  await expect(walkthrough).toHaveCSS("position", "static");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style
+          .getPropertyValue("--inspection-walkthrough-bar-height")
+          .trim(),
+      ),
+    )
+    .toBe("");
+  await sinkCard
+    .getByRole("group", { name: "Quick condition", exact: true })
+    .getByRole("button", { name: "Good", exact: true })
+    .click();
+  await expect(sinkCard.getByRole("combobox", { name: "Condition", exact: true })).toHaveValue(
+    "good",
+  );
+  const saveBtn = sinkCard.getByRole("button", { name: "Save", exact: true });
+  const saveAndNextBtn = sinkCard.getByRole("button", { name: "Save and next", exact: true });
+  await expect(saveBtn).toHaveClass(/button-secondary/);
+  await expect(saveAndNextBtn).toHaveClass(/button-primary/);
+  const saveBg = await saveBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const saveNextBg = await saveAndNextBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(saveBg).not.toBe(saveNextBg);
+  await sinkCard.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(walkthrough).not.toHaveAttribute("data-sticky-static", "true");
+
+  // Short viewport (844x390) and narrow short viewport (320x568) degrade cleanly to static with cleared CSS var & 0px overflow.
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(walkthrough).toHaveAttribute("data-sticky-static", "true");
+  await expect(walkthrough).toHaveCSS("position", "static");
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(walkthrough).toHaveAttribute("data-sticky-static", "true");
+  await expect(walkthrough).toHaveCSS("position", "static");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style
+          .getPropertyValue("--inspection-walkthrough-bar-height")
+          .trim(),
+      ),
+    )
+    .toBe("");
+  await assertNoHorizontalOverflow(page, "Inspection walkthrough @ 320x568");
+
+  // Resizing to desktop clears --inspection-walkthrough-bar-height.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style
+          .getPropertyValue("--inspection-walkthrough-bar-height")
+          .trim(),
+      ),
+    )
+    .toBe("");
+
+  // 2. Mobile keyboard precision: <search> + Enter flush, enterKeyHint, tel/email contact types, numeric Page size.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/search", { waitUntil: "networkidle" });
+  const searchLandmark = page.getByRole("search", {
+    name: "Search workspace records",
+    exact: true,
+  });
+  await expect(searchLandmark).toBeVisible();
+  const searchInput = searchLandmark.getByLabel("Search records", { exact: true });
+  await expect(searchInput).toHaveAttribute("enterkeyhint", "search");
+  await searchInput.fill(f.property.displayName);
+  await searchInput.press("Enter");
+  await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe(f.property.displayName);
+
+  // Home collection Page size inside mobile FilterBarSheet has inputMode="numeric".
+  await page.goto("/home/collections/needs_action", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: /^Collection filters/ }).click();
+  await expect(page.getByLabel("Page size", { exact: true })).toHaveAttribute(
+    "inputmode",
+    "numeric",
+  );
+
+  // Party contact workflow exposes type="email" for email and type="tel" for phone.
+  await page.goto(`/tenants?workflow=party.contact.add&target=${f.tenant.id}`, {
+    waitUntil: "networkidle",
+  });
+  const contactType = page.getByRole("combobox", {
+    name: "Contact type (required)",
+    exact: true,
+  });
+  await expect(page.getByLabel("Email (required)", { exact: true })).toHaveAttribute(
+    "type",
+    "email",
+  );
+  await contactType.selectOption("phone");
+  await expect(page.getByLabel("Phone number (required)", { exact: true })).toHaveAttribute(
+    "type",
+    "tel",
+  );
+});
+
+test("UI-MOBILE-003 Slice 4: Home collection FilterBarSheet, Search jump strip, Recovery hierarchy, universal Tap-to-Call, and live Settings preview", async ({
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "slice4-mobile");
+
+  // Seed 2 tasks on the property so Needs action has >= 2 items for pagination.
+  for (let i = 0; i < 2; i++) {
+    await post(request, "/api/tasks", {
+      title: `Slice4 Collection Task ${i} ${f.property.displayName}`,
+      priority: "urgent",
+      relatedEntityType: "property",
+      relatedEntityId: f.property.id,
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  }
+
+  // Add phone & email contacts to the tenant party for universal Tap-to-Call check on /parties.
+  const partyResp = await request.get(`/api/parties/${f.tenant.id}`);
+  expect(partyResp.ok()).toBe(true);
+  const partyDetail = (await partyResp.json()) as { revision: number };
+  const phoneAdded = await post<{ revision: number }>(
+    request,
+    `/api/parties/${f.tenant.id}/contact-methods`,
+    {
+      expectedRevision: partyDetail.revision,
+      idempotencyKey: crypto.randomUUID(),
+      methodKind: "phone",
+      value: "+15035550199",
+    },
+  );
+  await post(request, `/api/parties/${f.tenant.id}/contact-methods`, {
+    expectedRevision: phoneAdded.revision,
+    idempotencyKey: crypto.randomUUID(),
+    methodKind: "email",
+    value: "slice4-contact@example.test",
+  });
+
+  // 1. Home Collection <FilterBarSheet> + removable chips + fromOn/throughOn preservation + >=44px touch pagination.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(
+    `/home/collections/needs_action?propertyId=${f.property.id}&horizonDays=30&limit=1&fromOn=2026-09-01&throughOn=2026-09-30`,
+    { waitUntil: "networkidle" },
+  );
+  const collectionPage = page.getByRole("region", { name: "Home collection page", exact: true });
+  await expect(collectionPage).toBeVisible();
+  await expect(collectionPage).not.toContainText(f.property.id);
+  await expect(
+    collectionPage.getByRole("button", { name: "Collection filters (3)", exact: true }),
+  ).toBeVisible();
+  await expect(
+    collectionPage.getByRole("button", {
+      name: `Remove Property: ${f.property.displayName} filter`,
+      exact: true,
+    }),
+  ).toBeVisible();
+
+  // Pagination link is a >=44px .button-link.
+  const nextPageLink = collectionPage.getByRole("link", { name: "Next →", exact: true });
+  await expect(nextPageLink).toHaveClass(/button-link/);
+  const nextBox = await nextPageLink.boundingBox();
+  expect(nextBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await assertNoHorizontalOverflow(page, "Home collection mobile @ 390x844");
+  await runWcag22Audit(page, "Home collection mobile @ 390x844");
+
+  // Removing Horizon chip resets horizonDays=7, keeps fromOn/throughOn, and syncs the sheet DOM.
+  await collectionPage
+    .getByRole("button", { name: "Remove Horizon: 30 days filter", exact: true })
+    .click();
+  await expect
+    .poll(() => {
+      const u = new URL(page.url()).searchParams;
+      return `${u.get("horizonDays")}|${u.get("fromOn")}|${u.get("throughOn")}`;
+    })
+    .toBe("7|2026-09-01|2026-09-30");
+
+  // Clear filters resets propertyId, horizonDays=7, limit=50 while preserving fromOn & throughOn.
+  await collectionPage.getByRole("button", { name: "Collection filters (2)", exact: true }).click();
+  const filterDialog = page.getByRole("dialog", { name: "Collection filters", exact: true });
+  await expect(
+    filterDialog.getByRole("combobox", { name: "Upcoming horizon", exact: true }),
+  ).toHaveValue("7");
+  // Editing Page size directly retains keyboard focus across the debounced URL update.
+  const pageSizeInput = filterDialog.getByLabel("Page size", { exact: true });
+  await pageSizeInput.focus();
+  await pageSizeInput.fill("2");
+  await expect.poll(() => new URL(page.url()).searchParams.get("limit")).toBe("2");
+  await expect(pageSizeInput).toBeFocused();
+  await filterDialog.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expect
+    .poll(() => {
+      const u = new URL(page.url()).searchParams;
+      return `${u.get("propertyId") ?? ""}|${u.get("horizonDays")}|${u.get("limit")}|${u.get("fromOn")}|${u.get("throughOn")}`;
+    })
+    .toBe("|7|50|2026-09-01|2026-09-30");
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await assertNoHorizontalOverflow(page, "Home collection mobile @ 320x568");
+
+  // 2. Global Search match-count jump strip + compact empty groups with visible <h3> headings.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/search?q=${encodeURIComponent(f.property.displayName)}`, {
+    waitUntil: "networkidle",
+  });
+  const jumpStrip = page.getByRole("navigation", {
+    name: "Jump to matching search groups",
+    exact: true,
+  });
+  await expect(jumpStrip).toBeVisible();
+  const propJump = jumpStrip.getByRole("link", { name: /Properties \(1\)/ });
+  await expect(propJump).toBeVisible();
+  const jumpBox = await propJump.boundingBox();
+  expect(jumpBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  // Empty non-paginated groups keep visible <h3> headings while gaining compact styling.
+  const emptyConversations = page.getByRole("region", {
+    name: "Conversations search results",
+    exact: true,
+  });
+  await expect(emptyConversations).toHaveClass(/search-group--empty/);
+  await expect(
+    emptyConversations.getByRole("heading", { name: "Conversations", exact: true }),
+  ).toBeVisible();
+  await assertNoHorizontalOverflow(page, "Global search jump strip @ 390x844");
+  await runWcag22Audit(page, "Global search jump strip @ 390x844");
+
+  // 3. Unfinished forms primary Continue editing vs danger-outlined Discard.
+  await page.goto("/properties?workflow=portfolio.property.create", { waitUntil: "networkidle" });
+  await page.getByLabel("Display name (required)", { exact: true }).fill("Slice4 Draft House");
+  await expect(page.getByRole("link", { name: /Unfinished forms/ })).toBeVisible();
+  await page.goto("/settings/recovery", { waitUntil: "networkidle" });
+  const continueLink = page.getByRole("link", { name: /Continue editing:/ }).first();
+  const discardBtn = page.getByRole("button", { name: "Discard", exact: true }).first();
+  await expect(continueLink).toHaveClass(/button-link/);
+  await expect(continueLink).toHaveClass(/button-primary/);
+  await expect(discardBtn).toHaveClass(/button-danger/);
+  expect((await continueLink.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect((await discardBtn.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await assertNoHorizontalOverflow(page, "Unfinished forms @ 390x844");
+  await runWcag22Audit(page, "Unfinished forms @ 390x844");
+
+  // 4. Universal Tap-to-Call on /parties?identity=... with >=44px coarse tap height.
+  await page.goto(`/parties?identity=${f.tenant.id}`, { waitUntil: "networkidle" });
+  const telLink = page.locator('a[href^="tel:"]').first();
+  const mailLink = page.locator('a[href^="mailto:"]').first();
+  await expect(telLink).toBeVisible();
+  await expect(mailLink).toBeVisible();
+  expect((await telLink.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect((await mailLink.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await assertNoHorizontalOverflow(page, "Parties tap-to-call @ 390x844");
+
+  // 5. Settings live capability-filtered mobile bottom-bar preview in Light & Dark themes.
+  await page.goto("/settings", { waitUntil: "networkidle" });
+  const preview = page.locator(".settings-mobile-preview");
+  await expect(preview).toBeVisible();
+  await expect(preview.locator(".settings-mobile-preview-slot")).toHaveText([
+    "Home",
+    "Properties",
+    "Money",
+    "Maintenance",
+    "More",
+  ]);
+  // Reordering Owners up updates live preview immediately.
+  const moveOwnersUp = page.getByRole("button", { name: "Move Owners up", exact: true });
+  expect((await moveOwnersUp.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await moveOwnersUp.click();
+  await expect(preview.locator(".settings-mobile-preview-slot")).toHaveText([
+    "Home",
+    "Owners",
+    "Properties",
+    "Tenants",
+    "More",
+  ]);
+  await assertNoHorizontalOverflow(page, "Settings mobile preview Light @ 390x844");
+  await runWcag22Audit(page, "Settings mobile preview Light @ 390x844");
+
+  // Dark theme audit on Settings preview + restore system appearance cleanly.
+  await page.getByLabel("Dark", { exact: true }).check();
+  await assertNoHorizontalOverflow(page, "Settings mobile preview Dark @ 390x844");
+  await runWcag22Audit(page, "Settings mobile preview Dark @ 390x844");
+  await page.getByLabel("Use system appearance", { exact: true }).check();
+});

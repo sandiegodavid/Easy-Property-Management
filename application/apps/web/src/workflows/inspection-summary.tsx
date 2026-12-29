@@ -219,10 +219,15 @@ export function InspectionComparisonPanel({
   });
   const item = query.data;
   const history = item?.previousComparisons ?? [];
-  function observationCell(report: InspectionReport | null, id: string | null, print: boolean) {
+  function observationCell(
+    report: InspectionReport | null,
+    id: string | null,
+    print: boolean,
+    label: string,
+  ) {
     const { title, item: observation } = comparisonObservation(report, id);
     return (
-      <td>
+      <td data-label={label}>
         <strong>{title}</strong>
         {observation && (
           <p>
@@ -259,14 +264,24 @@ export function InspectionComparisonPanel({
         <tbody>
           {rows.map((row) => (
             <tr key={row.id}>
-              {observationCell(item?.preReport ?? null, row.preObservationId, print)}
-              {observationCell(item?.postReport ?? null, row.postObservationId, print)}
-              <td>
+              {observationCell(
+                item?.preReport ?? null,
+                row.preObservationId,
+                print,
+                "Move-in observation",
+              )}
+              {observationCell(
+                item?.postReport ?? null,
+                row.postObservationId,
+                print,
+                "Move-out observation",
+              )}
+              <td data-label="Result">
                 {enumLabel(row.comparisonState)}
                 {(!print || notes) && row.operatorNotes && <p>{row.operatorNotes}</p>}
               </td>
               {!print && scope.canWrite && (
-                <td>
+                <td data-label="Follow-up">
                   <InspectionHandoff leaseId={leaseId} id={row.id} kind="inspection_comparison" />
                 </td>
               )}
@@ -280,6 +295,7 @@ export function InspectionComparisonPanel({
       <ResponsiveTable
         label="Condition comparison table"
         stickyFirstColumn
+        stackOnMobile
         className="receipt-allocation-scroll"
       >
         {content}

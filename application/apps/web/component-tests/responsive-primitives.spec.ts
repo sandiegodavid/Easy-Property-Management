@@ -299,3 +299,243 @@ test("ResponsiveTable keeps 0px page horizontal overflow at 320px and observes d
     true,
   );
 });
+
+test("BottomSheet and FilterBarSheet enforce overscroll-behavior: contain, guarded drag-dismiss, pointercancel snap-back, and resize transform reset", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const trigger = page.getByTestId("open-sheet");
+  await trigger.click();
+
+  const dialog = page.getByRole("dialog", { name: "More navigation" });
+  await expect(dialog).toBeVisible();
+  await expect(page.locator(".ui-bottom-sheet-backdrop")).toHaveCSS(
+    "overscroll-behavior",
+    "contain",
+  );
+  await expect(dialog.locator(".ui-bottom-sheet-body")).toHaveCSS("overscroll-behavior", "contain");
+  await expect(dialog.locator(".ui-bottom-sheet-handle")).toBeVisible();
+
+  // Clicking the Close button inside the drag zone still closes cleanly (not swallowed by drag handlers).
+  await dialog.getByRole("button", { name: "Close More navigation" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  // Short drag (< 72px) or pointercancel snaps back with cleared transform and stays open.
+  await trigger.click();
+  await expect(dialog).toBeVisible();
+  const dragZone = dialog.locator(".ui-bottom-sheet-drag-zone");
+  await dragZone.dispatchEvent("pointerdown", {
+    pointerId: 1,
+    pointerType: "touch",
+    clientY: 100,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointermove", {
+    pointerId: 1,
+    pointerType: "touch",
+    clientY: 140,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointercancel", {
+    pointerId: 1,
+    pointerType: "touch",
+    clientY: 140,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate((el) => el.style.transform)).toBe("");
+
+  // Drag down > 72px, then pull back up above threshold before release -> snaps back without dismissing.
+  await dragZone.dispatchEvent("pointerdown", {
+    pointerId: 10,
+    pointerType: "touch",
+    clientY: 100,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointermove", {
+    pointerId: 10,
+    pointerType: "touch",
+    clientY: 190,
+    isPrimary: true,
+    bubbles: true,
+  });
+  // Secondary non-primary finger touch must be ignored and not overwrite the active drag.
+  await dragZone.dispatchEvent("pointerdown", {
+    pointerId: 11,
+    pointerType: "touch",
+    clientY: 100,
+    isPrimary: false,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointerup", {
+    pointerId: 10,
+    pointerType: "touch",
+    clientY: 130,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate((el) => el.style.transform)).toBe("");
+
+  // Lost pointer capture clears inline transform cleanly and keeps sheet open.
+  await dragZone.dispatchEvent("pointerdown", {
+    pointerId: 12,
+    pointerType: "touch",
+    clientY: 100,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointermove", {
+    pointerId: 12,
+    pointerType: "touch",
+    clientY: 145,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("lostpointercapture", {
+    pointerId: 12,
+    pointerType: "touch",
+    isPrimary: true,
+    bubbles: true,
+  });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate((el) => el.style.transform)).toBe("");
+
+  // Dragging downward >= 72px dismisses the sheet and restores focus.
+  await dragZone.dispatchEvent("pointerdown", {
+    pointerId: 2,
+    pointerType: "touch",
+    clientY: 100,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointermove", {
+    pointerId: 2,
+    pointerType: "touch",
+    clientY: 195,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await dragZone.dispatchEvent("pointerup", {
+    pointerId: 2,
+    pointerType: "touch",
+    clientY: 195,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  // FilterBarSheet clears inline transform if resized to tablet mid-drag (panel stays mounted inline).
+  const filterTrigger = page.getByRole("button", { name: "Filters (1)" });
+  await filterTrigger.click();
+  const filterDialog = page.getByRole("dialog", { name: "Filters" });
+  await expect(filterDialog).toBeVisible();
+  const filterDragZone = filterDialog.locator(".ui-bottom-sheet-drag-zone");
+  await filterDragZone.dispatchEvent("pointerdown", {
+    pointerId: 3,
+    pointerType: "touch",
+    clientY: 100,
+    isPrimary: true,
+    bubbles: true,
+  });
+  await filterDragZone.dispatchEvent("pointermove", {
+    pointerId: 3,
+    pointerType: "touch",
+    clientY: 145,
+    isPrimary: true,
+    bubbles: true,
+  });
+  expect(await filterDialog.evaluate((el) => el.style.transform)).toBe("translateY(45px)");
+
+  await page.setViewportSize({ width: 844, height: 600 });
+  await expect(filterDialog).toHaveCount(0);
+  expect(
+    await page
+      .locator(".ui-filter-sheet-inline")
+      .evaluate((el) => (el as HTMLElement).style.transform),
+  ).toBe("");
+});
+
+test("ScrollStrip renders direct <nav> container, displays edge cues, and auto-scrolls active tab into view", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const nav = page.getByRole("navigation", { name: "Workspace sections", exact: true });
+  await expect(nav).toBeVisible();
+  await expect(nav).toHaveClass(/page-tabs/);
+  await expect(nav).toHaveAttribute("data-scroll-right", "true");
+
+  const activateBtn = page.getByTestId("activate-reports-tab");
+  await activateBtn.scrollIntoViewIfNeeded();
+  const scrollYBefore = await page.evaluate(() => window.scrollY);
+  await activateBtn.click();
+  await expect
+    .poll(() =>
+      nav.evaluate((el) => {
+        const active = el.querySelector<HTMLElement>('[aria-current="page"]');
+        if (!active) return false;
+        const container = el.getBoundingClientRect();
+        const item = active.getBoundingClientRect();
+        return item.left >= container.left - 1 && item.right <= container.right + 1;
+      }),
+    )
+    .toBe(true);
+  await expect(nav).toHaveAttribute("data-scroll-left", "true");
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrollYBefore);
+});
+
+test("ResponsiveTable stacked cards preserve ARIA table roles at 390px, print as tables, and cap sticky first column width", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+
+  // Non-stacked matrix caps sticky first column to <= 42% of viewport width and shows scroll hint.
+  const matrix = page.getByRole("region", { name: "Monthly rent breakdown" });
+  await expect(matrix).toHaveAttribute("data-scrollable", "true");
+  await expect(page.locator(".ui-table-scroll-hint")).toBeVisible();
+  const stickyHeaderBox = await matrix.locator("tbody th").first().boundingBox();
+  expect(stickyHeaderBox?.width ?? 999).toBeLessThanOrEqual(360 * 0.42 + 2);
+
+  // Stacked table preserves ARIA table/row/rowheader/cell roles at 390px and wraps long last-child cells.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const stackedTable = page.getByRole("table", { name: "Stacked allocations demo", exact: true });
+  await expect(stackedTable).toBeVisible();
+  await expect(stackedTable.getByRole("row")).toHaveCount(3);
+  await expect(stackedTable.getByRole("rowheader")).toHaveCount(2);
+  await expect(stackedTable.getByRole("cell")).toHaveCount(4);
+  const longNotesCell = stackedTable.locator("tbody tr").nth(1).locator("td").last();
+  await expect(longNotesCell).toHaveCSS("white-space", "normal");
+
+  // All-<td> stacked table preserves ARIA roles, separates stacked cells with borders, and wraps long last-child text.
+  const allTdTable = page.getByRole("table", {
+    name: "Stacked all-td comparison demo",
+    exact: true,
+  });
+  await expect(allTdTable).toBeVisible();
+  await expect(allTdTable.getByRole("row")).toHaveCount(2);
+  await expect(allTdTable.getByRole("cell")).toHaveCount(4);
+  await expect(allTdTable.locator("tbody td").nth(1)).toHaveCSS("border-top-width", "1px");
+  await expect(allTdTable.locator("tbody td").last()).toHaveCSS("white-space", "normal");
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  const stackedRegion = page.getByRole("region", { name: "Stacked allocations demo" });
+  const allTdRegion = page.getByRole("region", { name: "Stacked all-td comparison demo" });
+  expect(await stackedRegion.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  expect(await allTdRegion.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  // Print media restores native table layout even at a narrow 390px viewport.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ media: "print" });
+  await expect(stackedTable).toHaveCSS("display", "table");
+  await expect(stackedTable.locator("tbody tr").first()).toHaveCSS("display", "table-row");
+  await page.emulateMedia({ media: "screen" });
+});

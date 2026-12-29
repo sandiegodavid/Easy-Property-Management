@@ -185,6 +185,7 @@ export function MaintenanceFilters({
             <input
               ref={searchInputRef}
               type="search"
+              enterKeyHint="search"
               name="search"
               maxLength={200}
               placeholder="Summary, description, reporter…"

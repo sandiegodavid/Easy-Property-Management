@@ -232,28 +232,30 @@ function SessionGate({ children }: { children: ReactNode }) {
       )}
       {!ready && (
         <Page title="Stedana" brand={<StedanaBrand variant="login" />}>
-          <h2 ref={heading} tabIndex={-1}>
-            Sign in to your demo workspace
-          </h2>
-          <p>
-            Use the Cloudflare email sign-in for your assigned link. This demo accepts synthetic
-            data only.
-          </p>
-          <p>Editing is paused. Nothing is automatically resubmitted after sign-in.</p>
-          {message && <p role="alert">{message}</p>}
-          <button disabled={busy} onClick={() => void signIn()}>
-            {busy ? "Checking sign-in…" : "Continue to workspace"}
-          </button>
-          <p>
-            <a href="/cdn-cgi/access/logout">
-              Renew Cloudflare sign-in (signs out broader Access sessions)
-            </a>
-          </p>
-          {contact && (
+          <div className="hosted-demo-sign-in">
+            <h2 ref={heading} tabIndex={-1}>
+              Sign in to your demo workspace
+            </h2>
             <p>
-              Contact the administrator: <a href={`mailto:${contact}`}>{contact}</a>
+              Use the Cloudflare email sign-in for your assigned link. This demo accepts synthetic
+              data only.
             </p>
-          )}
+            <p>Editing is paused. Nothing is automatically resubmitted after sign-in.</p>
+            {message && <p role="alert">{message}</p>}
+            <button type="button" disabled={busy} onClick={() => void signIn()}>
+              {busy ? "Checking sign-in…" : "Continue to workspace"}
+            </button>
+            <p>
+              <a href="/cdn-cgi/access/logout">
+                Renew Cloudflare sign-in (signs out broader Access sessions)
+              </a>
+            </p>
+            {contact && (
+              <p>
+                Contact the administrator: <a href={`mailto:${contact}`}>{contact}</a>
+              </p>
+            )}
+          </div>
         </Page>
       )}
     </>
