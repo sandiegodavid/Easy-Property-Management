@@ -6,7 +6,8 @@
 }
 body {
   margin: 0;
-  padding: 2rem 1rem;
+  padding: max(2rem, env(safe-area-inset-top, 0px)) max(1rem, env(safe-area-inset-right, 0px))
+    max(2rem, env(safe-area-inset-bottom, 0px)) max(1rem, env(safe-area-inset-left, 0px));
 }
 section.auth-shell,
 section.admin-shell {
@@ -201,6 +202,8 @@ code {
 }
 .table-wrap {
   overflow-x: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 table {
   width: 100%;
@@ -243,6 +246,17 @@ td {
 .radio-group > legend {
   font-weight: 500;
   padding-inline: 0.25rem;
+}
+@media (min-width: 768px) and (max-width: 1199px) {
+  section.admin-shell {
+    padding: 1.5rem;
+  }
+  .filters {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  }
+  .detail-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  }
 }
 @media (prefers-color-scheme: dark) {
   :root {

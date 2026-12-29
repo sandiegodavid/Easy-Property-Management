@@ -64,7 +64,9 @@ const MOBILE_PREVIEW_LIMIT = 6;
 
 function HomeTransport() {
   const { bootstrap } = useWorkspace();
-  const isMobile = useFormFactor() === "mobile";
+  const formFactor = useFormFactor();
+  const isMobile = formFactor === "mobile";
+  const isTablet = formFactor === "tablet";
   const [params, setParams] = useSearchParams();
   const defaults = homeFilters(new URLSearchParams(), bootstrap.serverTimeUtc);
   const filters = homeFilters(params, bootstrap.serverTimeUtc);
@@ -196,7 +198,7 @@ function HomeTransport() {
           </p>
         </DynamicFilterForm>
       </div>
-      {isMobile && (
+      {(isMobile || isTablet) && (
         <ScrollStrip className="home-jump-strip" aria-label="Jump to Home section">
           <a href="#home-section-work">Work queue</a>
           <a href="#home-section-money">Money</a>

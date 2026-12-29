@@ -886,15 +886,16 @@ test("UI-MOBILE-002 Slice 1: mobile Home bounds preview to 6 items, adds quick-j
     });
   }
 
-  // 9. Rotation continuity (390x844 <-> 768x1024): tablet shows uncapped items, restores Tasks, hides jump strip,
-  //    preserves open filters, and rotating back from tablet page > 1 to mobile cleanly shows top 6 items (never 0).
+  // 9. Rotation continuity (390x844 <-> 768x1024 <-> 1024x768): portrait tablet shows uncapped items, restores Tasks,
+  //    keeps quick-jump strip visible (< 50rem container) while wide landscape hides it (>= 50rem), preserves open filters,
+  //    and rotating back from tablet page > 1 to mobile cleanly shows top 6 items (never 0).
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: /^Filters/ }).click();
   await expect(page.locator("#home-filters")).toBeVisible();
 
   await page.setViewportSize({ width: 768, height: 1024 });
   await expect(page.locator(".shell.shell--tablet")).toBeVisible();
-  await expect(jumpStrip).toHaveCount(0);
+  await expect(jumpStrip).toBeVisible();
   await expect(queueLinks.getByRole("link", { name: "Tasks", exact: true })).toBeVisible();
   await expect(page.locator("#home-filters")).toBeVisible();
   await expect(actionRegion.locator(".home-item-list > li")).toHaveCount(12);
@@ -906,6 +907,12 @@ test("UI-MOBILE-002 Slice 1: mobile Home bounds preview to 6 items, adds quick-j
   await expect(
     actionRegion.getByRole("button", { name: "Previous items", exact: true }),
   ).toBeVisible();
+
+  // Wide landscape tablet (1024x768 with collapsed rail, >= 50rem container) hides quick-jump strip.
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect(jumpStrip).toBeHidden();
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(jumpStrip).toBeVisible();
 
   // Rotate from tablet page 2 back to mobile: must show 6 preview items, never 0!
   await page.setViewportSize({ width: 390, height: 844 });

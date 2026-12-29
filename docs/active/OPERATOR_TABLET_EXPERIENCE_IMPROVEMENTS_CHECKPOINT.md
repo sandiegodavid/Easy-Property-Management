@@ -70,3 +70,23 @@
   - `npm run test:web -- apps/web/tests/responsive-mobile-tablet.spec.ts` (14/14 passed)
   - `npm run test:web -- apps/web/tests/leasing-inspections.spec.ts` (54/54 passed)
   - `npm run test:web -- apps/web/tests/portfolio-status.spec.ts` (46/46 passed)
+
+---
+
+## Slice 4 — Tablet Home Landscape/Portrait Split, Balanced Filter Grids, Admin/Central Tablet Polish & Final Acceptance
+
+- **Status:** Implemented — Pending Review
+- **Changed files:**
+  - `application/apps/web/src/shared/home.tsx` (render `<ScrollStrip className="home-jump-strip">` on `isMobile || isTablet`, hidden via `@container workspace (inline-size >= 50rem)`)
+  - `application/apps/web/src/style.css` (orientation/container-aware tablet Home: asymmetric 2-col split + restored flex `.home-side` + capped scrollable `.home-work` at `@container workspace (inline-size >= 50rem)`, balanced 2-col `.home-filter-fields` at `< 50rem`, balanced tablet CSS Grid for `.read-filters:not(.money-period-filter)`, `.lease-directory-filters`, and `.home-collection-filters` excluding checkboxes/radios and spanning alert/status lines)
+  - `application/apps/web/admin/index.html`, `application/apps/web/src/admin/style.css`, `application/apps/web/src/central/style.css` (`viewport-fit=cover`, safe-area body padding, `.table-wrap { overscroll-behavior: contain; }`, tablet spacing polish)
+  - `application/apps/web/tests/home-layout.spec.ts` (updated tablet portrait/landscape `.home-jump-strip` assertions)
+  - `application/apps/web/tests/responsive-mobile-tablet.spec.ts` (`UI-TABLET-001 Slice 4` full tablet device matrix `768×1024`, `820×1180`, `1024×768`, `1180×820` in Light & Dark themes, rotation continuity, and balanced filter grids)
+  - `docs/ui/operator-experience.md`, `docs/ui/frontend-architecture.md`, `manual/daily-operation.md`, `manual/leases-and-inspections.md`, `docs/active/README.md`, `docs/active/OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md`
+- **Validation:**
+  - `npm run format:check`, `npm run lint` (`--max-warnings 0`), `npm run typecheck` (292 files), `npm run build:admin`, `npm run build:central`, `npm run package:web`
+  - `npm run test:components -- apps/web/component-tests/responsive-primitives.spec.ts apps/web/component-tests/admin-identity.spec.ts apps/web/component-tests/admin-lite.spec.ts apps/web/component-tests/central-identity.spec.ts` (41/41 passed)
+  - `npm run test:web -- apps/web/tests/responsive-mobile-tablet.spec.ts` (15/15 passed)
+  - `npm run test:web -- apps/web/tests/home-layout.spec.ts apps/web/tests/home-collections.spec.ts apps/web/tests/home-workflows.spec.ts apps/web/tests/home-drilldowns.spec.ts` (35/35 passed)
+  - `npm run test:web -- apps/web/tests/shell.spec.ts apps/web/tests/context-reads.spec.ts` (40/40 passed)
+  - `npm run test:web -- apps/web/tests/money.spec.ts` (92/92 passed)

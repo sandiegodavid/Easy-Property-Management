@@ -2137,3 +2137,150 @@ test("UI-TABLET-001 Slice 3: tablet sticky InspectionWalkthroughBar, 2-col lands
     await touchContext.close();
   }
 });
+
+test("UI-TABLET-001 Slice 4: orientation-aware tablet Home split, balanced filter grids, and full tablet device matrix in Light & Dark themes", async ({
+  page,
+  request,
+}) => {
+  await seedPortfolioData(request, "tablet-s4");
+
+  // 1. Portrait tablet (768x1024 and 820x1180): quick-jump strip visible (>=44px), uncapped full-width work queue, 2-col filter grid.
+  for (const vp of [
+    { width: 768, height: 1024 },
+    { width: 820, height: 1180 },
+  ]) {
+    await page.setViewportSize(vp);
+    await page.goto("/home", { waitUntil: "networkidle" });
+    const jumpStrip = page.getByRole("navigation", { name: "Jump to Home section", exact: true });
+    await expect(jumpStrip).toBeVisible();
+    const firstJumpBox = await jumpStrip.getByRole("link").first().boundingBox();
+    expect(firstJumpBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+    const workMaxH = await page
+      .locator(".home-work")
+      .evaluate((el) => getComputedStyle(el).maxHeight);
+    expect(workMaxH).toBe("none");
+
+    await page.getByRole("button", { name: /^Filters/ }).click();
+    const filterCols = await page
+      .locator(".home-filter-fields")
+      .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length);
+    expect(filterCols).toBe(2);
+    await assertNoHorizontalOverflow(page, `Tablet portrait Home @ ${vp.width}x${vp.height}`);
+    await runWcag22Audit(page, `Tablet portrait Home @ ${vp.width}x${vp.height}`);
+  }
+
+  // 2. Landscape wide tablet (1024x768 rail collapsed & 1180x820 rail expanded): asymmetric 2-col split, capped scrollable .home-work, jump strip hidden.
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto("/home", { waitUntil: "networkidle" });
+  const rail = page.locator("aside.tablet-rail");
+  if ((await rail.getAttribute("data-expanded")) === "true") {
+    await rail.getByRole("button", { name: "Collapse navigation" }).click();
+  }
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+  for (const cfg of [
+    { width: 1024, height: 768, expanded: false },
+    { width: 1180, height: 820, expanded: true },
+  ]) {
+    await page.setViewportSize({ width: cfg.width, height: cfg.height });
+    const curExpanded = (await rail.getAttribute("data-expanded")) === "true";
+    if (curExpanded !== cfg.expanded) {
+      await rail
+        .getByRole("button", { name: cfg.expanded ? "Expand navigation" : "Collapse navigation" })
+        .click();
+    }
+    await expect(rail).toHaveAttribute("data-expanded", cfg.expanded ? "true" : "false");
+    await expect(
+      page.getByRole("navigation", { name: "Jump to Home section", exact: true }),
+    ).toBeHidden();
+
+    const splitMetrics = await page.evaluate(() => {
+      const work = document.querySelector<HTMLElement>(".home-work");
+      const side = document.querySelector<HTMLElement>(".home-side");
+      const scrollList = document.querySelector<HTMLElement>(
+        ".home-work .ui-region > div[aria-busy]",
+      );
+      if (!work || !side) return null;
+      const wr = work.getBoundingClientRect();
+      const sr = side.getBoundingClientRect();
+      return {
+        workLeft: wr.left,
+        sideLeft: sr.left,
+        topDelta: Math.abs(wr.top - sr.top),
+        workMaxHeight: getComputedStyle(work).maxHeight,
+        sideDisplay: getComputedStyle(side).display,
+        listOverflowY: scrollList ? getComputedStyle(scrollList).overflowY : "",
+      };
+    });
+    expect(splitMetrics).not.toBeNull();
+    expect(splitMetrics!.sideLeft).toBeGreaterThan(splitMetrics!.workLeft + 200);
+    expect(splitMetrics!.topDelta).toBeLessThanOrEqual(4);
+    expect(splitMetrics!.workMaxHeight).not.toBe("none");
+    expect(splitMetrics!.sideDisplay).toBe("flex");
+    expect(splitMetrics!.listOverflowY).toBe("auto");
+    await assertNoHorizontalOverflow(page, `Tablet landscape Home @ ${cfg.width}x${cfg.height}`);
+    await runWcag22Audit(page, `Tablet landscape Home @ ${cfg.width}x${cfg.height}`);
+  }
+
+  // Collapse the rail cleanly before testing portrait rotation continuity so overlay scrim is closed.
+  if ((await rail.getAttribute("data-expanded")) === "true") {
+    await rail.getByRole("button", { name: "Collapse navigation" }).click();
+  }
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+
+  // Dark theme WCAG 2.2 AA & 0px overflow check at 1024x768 and 768x1024.
+  await page.evaluate(async () => {
+    document.documentElement.dataset.theme = "dark";
+    await Promise.all(
+      document
+        .getAnimations()
+        .filter((animation) => animation instanceof CSSTransition)
+        .map((transition) => transition.finished),
+    );
+  });
+  for (const vp of [
+    { width: 768, height: 1024 },
+    { width: 1024, height: 768 },
+  ]) {
+    await page.setViewportSize(vp);
+    await assertNoHorizontalOverflow(page, `Tablet Home Dark @ ${vp.width}x${vp.height}`);
+    await runWcag22Audit(page, `Tablet Home Dark @ ${vp.width}x${vp.height}`);
+  }
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.theme;
+  });
+
+  // 3. Rotation continuity: opening Home filters and changing Upcoming horizon preserves open state across 768x1024 <-> 1024x768.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await expect(page.locator("#home-filters")).toBeVisible();
+  await page.getByRole("combobox", { name: "Upcoming horizon", exact: true }).selectOption("30");
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect(page.locator("#home-filters")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Upcoming horizon", exact: true })).toHaveValue(
+    "30",
+  );
+
+  // 4. Balanced tablet directory & collection filter grids on /properties, /leasing, /home/collections/waiting (preserving checkboxes & zero overflow).
+  for (const route of [
+    { url: "/properties", selector: ".read-filters:not(.money-period-filter)" },
+    { url: "/leasing", selector: ".lease-directory-filters" },
+    { url: "/home/collections/waiting", selector: ".home-collection-filters" },
+  ]) {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await page.goto(route.url, { waitUntil: "networkidle" });
+    const filterDisplay = await page
+      .locator(route.selector)
+      .first()
+      .evaluate((el) => getComputedStyle(el).display);
+    expect(filterDisplay, `${route.url} filter display @ 768x1024`).toBe("grid");
+    const checkboxWidths = await page
+      .locator(`${route.selector} input[type="checkbox"]`)
+      .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
+    for (const w of checkboxWidths) {
+      expect(w, `${route.url} checkbox must not stretch to 100%`).toBeLessThanOrEqual(48);
+    }
+    await assertNoHorizontalOverflow(page, `${route.url} @ 768x1024`);
+    await runWcag22Audit(page, `${route.url} @ 768x1024`);
+  }
+});
