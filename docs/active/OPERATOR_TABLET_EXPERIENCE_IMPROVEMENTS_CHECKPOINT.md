@@ -29,3 +29,20 @@
 - **Validation:**
   - `npm run format:check`, `npm run lint` (`--max-warnings 0`), `npm run typecheck` (292 files), `npm run package:web`
   - Focused Playwright suites: `responsive-mobile-tablet.spec.ts`, `shell.spec.ts`, `context-reads.spec.ts`, `home-workflows.spec.ts`, `home-drilldowns.spec.ts`, `home-collections.spec.ts`, `home-layout.spec.ts`
+
+---
+
+## Slice 2 — Container-Query Adaptive Grids (`@container workspace`) & Tablet Data Table Ergonomics
+
+- **Status:** Implemented — Pending Review
+- **Changed files:**
+  - `application/apps/web/src/style.css` (`#workspace-content { container: workspace / inline-size; }` scoped strictly to `@media (min-width: 768px)`, `@container workspace` adaptive rules for `.issue-detail-grid`, `.provider-detail-sections`, `.maintenance-create-grid`, `.tidy-form-grid--two-col`, `.property-address-city-row`, `.property-overview-suite-status`, and complete `@media screen and (min-width: 768px) { @container workspace (inline-size < 52rem) }` stacked `.maintenance-quote-scroll` card rules)
+  - `application/packages/ui/src/responsive-table.tsx` (computed `display === "block"` stacked layout detection in `updateEdges` for container-driven ARIA role sync & scroll-hint gating)
+  - `application/packages/ui/src/components.css` (`.ui-table-scroll-hint` visible on `@media screen and (max-width: 1199px)`, definite tablet sticky-column cap `min(13rem, 27vw)` / `min(13rem, 31cqi)` across `.ui-table-scroll[data-sticky-col="true"]`, coarse-pointer `.ui-summary` padding/spacing)
+  - `application/apps/web/src/workflows/rent-print.tsx` (added `scrollHint` to `Statement periods` `ResponsiveTable`)
+  - `application/apps/web/component-tests/responsive-primitives-fixture.tsx` & `responsive-primitives.spec.ts` (tablet scroll hint & `<= 34%` sticky-col cap tests)
+  - `application/apps/web/tests/responsive-mobile-tablet.spec.ts` (`UI-TABLET-001 Slice 2` test covering mobile non-stacking `#workspace-content`, `@container workspace` rail-toggle grid/quote adaptation, print restore, and `By property` sticky-column cap)
+- **Validation:**
+  - `npm run format:check`, `npm run lint` (`--max-warnings 0`), `npm run typecheck` (292 files), `npm run package:web`
+  - `npm run test:components -- apps/web/component-tests/responsive-primitives.spec.ts` (10/10 passed)
+  - `npm run test:web -- apps/web/tests/responsive-mobile-tablet.spec.ts` (13/13 passed)

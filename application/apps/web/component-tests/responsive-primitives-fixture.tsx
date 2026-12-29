@@ -196,6 +196,12 @@ function Fixture() {
                   <th scope="col">Feb</th>
                   <th scope="col">Mar</th>
                   <th scope="col">Apr</th>
+                  <th scope="col">May</th>
+                  <th scope="col">Jun</th>
+                  <th scope="col">Jul</th>
+                  <th scope="col">Aug</th>
+                  <th scope="col">Sep</th>
+                  <th scope="col">Oct</th>
                 </tr>
               </thead>
               <tbody>
@@ -206,6 +212,12 @@ function Fixture() {
                   <td className="ui-col-primary">$2,400.00</td>
                   <td className="ui-col-secondary">$320.00</td>
                   <td className="ui-col-desktop">Includes late fee</td>
+                  <td>$1,200.00</td>
+                  <td>$1,200.00</td>
+                  <td>$1,200.00</td>
+                  <td>$1,200.00</td>
+                  <td>$1,200.00</td>
+                  <td>$1,200.00</td>
                   <td>$1,200.00</td>
                   <td>$1,200.00</td>
                   <td>$1,200.00</td>

@@ -1432,6 +1432,9 @@ button:disabled,
   .shell > .workspace-body {
     grid-column: 2;
   }
+  #workspace-content {
+    container: workspace / inline-size;
+  }
 }
 @media (min-width: 1200px) {
   .shell > aside {
@@ -3065,6 +3068,14 @@ summary {
   .property-overview-suite-status {
     grid-template-columns: minmax(0, 1fr);
     gap: 0.75rem;
+  }
+}
+@media (min-width: 768px) {
+  @container workspace (inline-size < 44rem) {
+    .property-overview-suite-status {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.75rem;
+    }
   }
 }
 @media (max-width: 359px) {
@@ -6259,6 +6270,16 @@ details.rent-period-group[open] > summary {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+@media (min-width: 768px) {
+  @container workspace (inline-size < 44rem) {
+    .property-address-city-row {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .property-address-city-row > :first-child {
+      grid-column: 1 / -1;
+    }
+  }
+}
 .property-edit-hint {
   color: var(--muted);
   font-size: var(--type-small);
@@ -6609,6 +6630,13 @@ form[aria-label="Home filters"] select {
 @media (max-width: 767px) {
   .tidy-form-grid--two-col {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (min-width: 768px) {
+  @container workspace (inline-size < 42rem) {
+    .tidy-form-grid--two-col {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 }
 .tidy-form-grid .workflow-field:has(textarea),
@@ -7004,6 +7032,19 @@ form[aria-label="Home filters"] select {
   .issue-detail-grid,
   .provider-detail-sections {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (min-width: 768px) {
+  @container workspace (inline-size < 48rem) {
+    .issue-detail-grid,
+    .provider-detail-sections {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @container workspace (inline-size < 44rem) {
+    .maintenance-create-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 }
 .issue-detail-property {
@@ -7426,6 +7467,102 @@ details.issue-detail-section > summary {
   }
   .maintenance-quote-scroll[data-stack-mobile="true"] .quote-status-cell > p {
     margin: 0;
+  }
+}
+@media screen and (min-width: 768px) {
+  @container workspace (inline-size < 52rem) {
+    .maintenance-quote-scroll[data-stack-mobile="true"] {
+      border: 0;
+      border-radius: 0;
+      overflow-x: visible;
+      box-shadow: none;
+    }
+    .maintenance-quote-scroll[data-stack-mobile="true"][data-sticky-col="true"]
+      :is(th, td):first-child {
+      position: static;
+      max-width: none;
+      background: transparent;
+      box-shadow: none;
+    }
+    .maintenance-quote-scroll[data-stack-mobile="true"] .maintenance-quote-table {
+      min-width: 0;
+    }
+    .maintenance-quote-scroll[data-stack-mobile="true"] table,
+    .maintenance-quote-scroll[data-stack-mobile="true"] tbody,
+    .maintenance-quote-scroll[data-stack-mobile="true"] tr,
+    .maintenance-quote-scroll[data-stack-mobile="true"] table :is(th, td) {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .maintenance-quote-scroll[data-stack-mobile="true"] thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    .maintenance-quote-scroll[data-stack-mobile="true"] tbody tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0.5rem 0.75rem;
+      padding: 0.9rem;
+      margin-bottom: 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+    }
+    .maintenance-quote-scroll[data-stack-mobile="true"] tbody :is(th, td) {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .maintenance-quote-scroll[data-stack-mobile="true"] tbody th.quote-provider-cell {
+      grid-column: 1;
+      grid-row: 1;
+      width: auto;
+      padding: 0;
+      border: 0;
+    }
+    .maintenance-quote-scroll[data-stack-mobile="true"] tbody td.quote-total {
+      grid-column: 2;
+      grid-row: 1;
+      justify-self: end;
+      align-self: start;
+      width: auto;
+      padding: 0;
+      border: 0;
+      color: var(--accent);
+      font-size: 1.05rem;
+    }
+    .maintenance-quote-scroll[data-stack-mobile="true"] tbody td.quote-total::before,
+    .maintenance-quote-scroll[data-stack-mobile="true"] tbody td.quote-status-cell::before {
+      content: none;
+    }
+    .maintenance-quote-scroll[data-stack-mobile="true"] tbody td:not(.quote-total) {
+      grid-column: 1 / -1;
+      width: auto;
+      padding: 0.5rem 0 0;
+      border-top: 1px solid var(--border);
+    }
+    .maintenance-quote-scroll[data-stack-mobile="true"] tbody td[data-label]::before {
+      content: attr(data-label) ": ";
+      display: block;
+      margin-bottom: 0.2rem;
+      font-size: var(--type-small);
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .maintenance-quote-scroll[data-stack-mobile="true"] .quote-status-cell {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .maintenance-quote-scroll[data-stack-mobile="true"] .quote-status-cell > p {
+      margin: 0;
+    }
   }
 }
 .receipt-notes {

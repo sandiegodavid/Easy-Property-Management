@@ -1776,13 +1776,13 @@ test("UI-TABLET-001 Slice 1: unified tablet top bar, overlay drawer ergonomics, 
   await expect(rail).toHaveAttribute("data-expanded", "true");
   await rail.getByRole("link", { name: "Properties", exact: true }).click();
   await expect(page).toHaveURL(/\/properties$/);
+  await expect(page.getByRole("heading", { name: "Properties", exact: true })).toBeVisible();
   await expect(rail).toHaveAttribute("data-expanded", "false");
 
   // Collapsed rail focus-visible reveals tooltip, while hover tooltip CSS is strictly gated on @media (hover: hover).
-  await page.keyboard.press("Tab");
   const railToggle = rail.getByRole("button", { name: "Expand navigation" });
-  await railToggle.focus();
-  await page.keyboard.press("Shift+Tab");
+  const lastTopBarLink = page.locator("header.tablet-top-bar a").last();
+  await lastTopBarLink.focus();
   await page.keyboard.press("Tab");
   await expect(railToggle).toBeFocused();
   const focusTooltip = await railToggle.locator(".tablet-rail-label").evaluate((el) => {
@@ -1815,4 +1815,138 @@ test("UI-TABLET-001 Slice 1: unified tablet top bar, overlay drawer ergonomics, 
     return false;
   });
   expect(hasHoverGate).toBe(true);
+});
+
+test("UI-TABLET-001 Slice 2: @container workspace adaptive grids, stacked tablet quote cards, and tablet data table ergonomics", async ({
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "tablet-s2");
+  const provider = await post<Schemas["ProviderMutationResponse"]>(request, "/api/providers", {
+    party: {
+      partyKind: "organization",
+      displayName: `Tablet Quote Plumbing ${crypto.randomUUID().slice(0, 6)}`,
+    },
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  await post<Schemas["QuoteCommandResponse"]>(
+    request,
+    `/api/maintenance-issues/${f.issue.id}/quotes`,
+    {
+      providerPartyId: provider.party.id,
+      label: "Tablet comparison offer",
+      scopeSummary: "Replace valve assembly and pressure test supply line",
+      amount: "325.00",
+      receivedOn: f.today,
+      termsNotes: "Parts and labor included",
+      earliestWorkStartOn: f.today,
+      estimatedWorkFinishOn: f.today,
+      expectedRevision: f.issue.revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  );
+
+  // 1. Mobile < 768px keeps #workspace-content container-type: normal so FilterBarSheet stays above mobile top/bottom bars.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/properties", { waitUntil: "networkidle" });
+  const mobileContainerType = await page.evaluate(() => {
+    const content = document.getElementById("workspace-content");
+    return content ? getComputedStyle(content).containerType : "";
+  });
+  expect(mobileContainerType).toBe("normal");
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await expect(page.getByRole("dialog", { name: /filters/i })).toBeVisible();
+  const topHit = await page.evaluate(() => {
+    const dialog = document.querySelector<HTMLElement>(
+      '.ui-filter-sheet-host--open [role="dialog"]',
+    );
+    if (!dialog) return false;
+    const rect = dialog.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + 16);
+    return Boolean(hit && dialog.contains(hit));
+  });
+  expect(topHit).toBe(true);
+  await page.keyboard.press("Escape");
+
+  // 2. Maintenance issue detail + quote comparison adapts via @container workspace across portrait, docked-expanded, and collapsed landscape.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto(`/maintenance?record=issue&id=${f.issue.id}`, { waitUntil: "networkidle" });
+  const issueGrid = page.locator(".issue-detail-grid");
+  await expect(issueGrid).toBeVisible();
+  const cols768 = await issueGrid.evaluate(
+    (el) => getComputedStyle(el).gridTemplateColumns.split(" ").length,
+  );
+  expect(cols768).toBe(1);
+
+  const quoteRegion = page.locator(".maintenance-quote-scroll[data-stack-mobile='true']");
+  await expect(quoteRegion).toBeVisible();
+  const quoteTable = quoteRegion.getByRole("table");
+  await expect(quoteTable).toBeVisible();
+  await expect(quoteTable).toHaveCSS("display", "block");
+  await expect(quoteTable.getByRole("row")).toHaveCount(2);
+  await expect(quoteTable.getByRole("rowheader")).toHaveCount(1);
+  expect(await quoteRegion.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  const quoteDetails768 = await quoteRegion.evaluate((el) => {
+    const thead = el.querySelector("thead");
+    const firstHeader = el.querySelector("tbody th.quote-provider-cell");
+    const workIncludedCell = el.querySelector("tbody td[data-label='Work included']");
+    return {
+      theadWidth: thead?.getBoundingClientRect().width ?? 999,
+      firstColPos: firstHeader ? getComputedStyle(firstHeader).position : "",
+      beforeContent: workIncludedCell ? getComputedStyle(workIncludedCell, "::before").content : "",
+    };
+  });
+  expect(quoteDetails768.theadWidth).toBeLessThanOrEqual(2);
+  expect(quoteDetails768.firstColPos).toBe("static");
+  expect(quoteDetails768.beforeContent).toContain("Work included");
+  await assertNoHorizontalOverflow(page, "Maintenance issue & quotes @ 768x1024");
+  await runWcag22Audit(page, "Maintenance issue & quotes @ 768x1024");
+
+  // Print media restores native table layout on tablet.
+  await page.emulateMedia({ media: "print" });
+  await expect(quoteTable).toHaveCSS("display", "table");
+  await page.emulateMedia({ media: "screen" });
+
+  // 1024x768 with docked rail expanded (< 48rem / < 52rem container) stays 1-col & stacked; collapsing rail expands to 2-col & native table!
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const rail = page.locator("aside.tablet-rail");
+  if ((await rail.getAttribute("data-expanded")) !== "true") {
+    await rail.getByRole("button", { name: "Expand navigation" }).click();
+  }
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+  expect(
+    await issueGrid.evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length),
+  ).toBe(1);
+  await expect(quoteTable).toHaveCSS("display", "block");
+
+  await rail.getByRole("button", { name: "Collapse navigation" }).click();
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+  expect(
+    await issueGrid.evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length),
+  ).toBe(2);
+  await expect(quoteTable).toHaveCSS("display", "table");
+  await assertNoHorizontalOverflow(page, "Maintenance issue & quotes @ 1024x768 collapsed");
+
+  // 3. By property operating report at 768x1024 caps sticky first column <= 34% of visible container width and shows scroll hint when overflowing.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto("/money?tab=reporting", { waitUntil: "networkidle" });
+  const byPropertyRegion = page.getByRole("region", {
+    name: "By property operating report",
+    exact: true,
+  });
+  await expect(byPropertyRegion).toBeVisible();
+  const reportMetrics = await byPropertyRegion.evaluate((el) => {
+    const th = el.querySelector("tbody th");
+    return {
+      containerWidth: el.clientWidth,
+      colWidth: th?.getBoundingClientRect().width ?? 999,
+      scrollable: el.getAttribute("data-scrollable") === "true",
+    };
+  });
+  expect(reportMetrics.colWidth).toBeLessThanOrEqual(reportMetrics.containerWidth * 0.34 + 2);
+  if (reportMetrics.scrollable) {
+    await expect(page.locator(".ui-table-scroll-hint").first()).toBeVisible();
+  }
+  await assertNoHorizontalOverflow(page, "Money reporting @ 768x1024");
 });

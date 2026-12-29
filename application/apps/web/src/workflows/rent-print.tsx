@@ -100,6 +100,7 @@ export function LeaseRentStatement({
           <ResponsiveTable
             label="Statement periods"
             stickyFirstColumn
+            scrollHint="Swipe horizontally to view all columns"
             className="receipt-allocation-scroll"
           >
             <table className="receipt-allocation-table">
