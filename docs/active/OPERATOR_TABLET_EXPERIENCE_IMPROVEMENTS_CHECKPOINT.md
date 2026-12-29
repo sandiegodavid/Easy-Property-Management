@@ -75,7 +75,8 @@
 
 ## Slice 4 — Tablet Home Landscape/Portrait Split, Balanced Filter Grids, Admin/Central Tablet Polish & Final Acceptance
 
-- **Status:** Implemented — Pending Review
+- **Status:** Completed — Approved (`493ca09e`, 0 open / 0 regressed)
+- **Approved commit:** `493ca09e` (approved on first pass, 0 open / 0 regressed)
 - **Changed files:**
   - `application/apps/web/src/shared/home.tsx` (render `<ScrollStrip className="home-jump-strip">` on `isMobile || isTablet`, hidden via `@container workspace (inline-size >= 50rem)`)
   - `application/apps/web/src/style.css` (orientation/container-aware tablet Home: asymmetric 2-col split + restored flex `.home-side` + capped scrollable `.home-work` at `@container workspace (inline-size >= 50rem)`, balanced 2-col `.home-filter-fields` at `< 50rem`, balanced tablet CSS Grid for `.read-filters:not(.money-period-filter)`, `.lease-directory-filters`, and `.home-collection-filters` excluding checkboxes/radios and spanning alert/status lines)
