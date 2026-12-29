@@ -1,147 +1,75 @@
-SEC-002 SLICE 1 CODE REVIEW COMMENTS (Commit 50d6faa5, branch multi_user_support)
-Diff base: 7328760f..50d6faa5
+SEC-002 SLICE 1 CODE REVIEW COMMENTS (Re-review Round 1 of commit d84fb7d4)
+Original commit reviewed: 50d6faa5 (branch multi_user_support, diff base 7328760f)
+Revised commit re-reviewed: d84fb7d4 (branch multi_user_support, diff 50d6faa5..d84fb7d4)
 Design reference: docs/active/SEC-002_DESIGN.md (Sections 3, 4, 6.3, 6.4, 8 Slice 1, 10)
-Review date: 2026-12-29
+Re-review date: 2026-12-29
 Reviewer: Independent Review Subagent
-Status: 4 actionable findings (0 P0, 4 P1, 0 P2)
+Status: APPROVED — 0 open, 0 regressed, 4 resolved (0 P0, 4 P1, 0 P2)
 
 ================================================================================
-SUMMARY BY PRIORITY
+SUMMARY BY STATUS (ROUND 1 — 2026-12-29)
 ================================================================================
-- P0 (0): None
-- P1 (4): Concrete DDL trigger, cleanup-starvation, lifecycle IntegrityError,
-          and cross-store audit/validation gaps that affect Slice 1 invariants
-          and downstream Slices 2-4.
-- P2 (0): None
+- Still open (0): None
+- Regressed  (0): None
+- Resolved   (4): S1-01, S1-02, S1-03, S1-04 (moved to end with date 2026-12-29)
 
 ================================================================================
-BOUNDARY 1: HOSTED ACCESS DDL, TRIGGERS & CLEANUP
-(application/database/hosted-access-migrations, application/database/admin-migrations,
- hosted_access/infrastructure/identity_cleanup.py)
+OPEN FINDINGS
 ================================================================================
-
-[S1-01] [P1] Retained primary_transfer_requests & access_break_glass_notices FKs
-             starve source_recent_challenges expiry cleanup (MAX_CANDIDATES = 100)
-  Files:
-    - application/database/hosted-access-migrations/versions/access_0001_initial.py:473-478, 521-522, 608-625
-    - application/apps/server/app/modules/hosted_access/infrastructure/identity_cleanup.py:66-78, 134-150
-  Finding:
-    `primary_transfer_requests` (`initiated_challenge_id`, `accepted_challenge_id`)
-    and `access_break_glass_notices` (`veto_challenge_id`) are retained tables
-    (`retain=True`, forbidding DELETE) with `ON DELETE RESTRICT` foreign keys to
-    `source_recent_challenges(challenge_id)`. However, `SOURCE_RULES` in
-    `identity_cleanup.py:67` still selects expired challenges with only
-    `"expires_at<=:cutoff"` and no `NOT EXISTS` exclusion for those tables.
-    Because `cleanup_identity()` bounds total `examined` rows across all tables
-    to `MAX_CANDIDATES = 100` (L134-150), every retained custody/veto challenge is
-    re-selected in `ORDER BY expires_at, challenge_id` on every cleanup run, hits
-    `IntegrityError` inside a nested savepoint, and permanently consumes the
-    cleanup budget — eventually starving cleanup of `source_recent_challenges`,
-    `access_sessions`, and `source_login_attempts`.
-  Action required:
-    Update `SOURCE_RULES` for `source_recent_challenges` in `identity_cleanup.py:67`
-    to add `AND NOT EXISTS` predicates excluding challenges referenced by
-    `primary_transfer_requests` (`initiated_challenge_id` or `accepted_challenge_id`)
-    and `access_break_glass_notices` (`veto_challenge_id`), matching the pattern
-    already used for `access_sessions` and `source_login_attempts`. Add a focused
-    test proving retained custody/veto challenges are skipped cleanly without
-    consuming cleanup budget or blocking deletion of unreferenced expired challenges.
-
-[S1-02] [P1] Terminal 'removed' rows remain mutable/resurrectable in
-             workspace_members_lifecycle and workspace_member_routing_monotonic
-  Files:
-    - application/database/hosted-access-migrations/versions/access_0001_initial.py:589-597
-    - application/database/admin-migrations/versions/admin_0001_initial.py:940-951
-    - docs/active/SEC-002_DESIGN.md:309 (removed row remains immutable)
-  Finding:
-    1) `workspace_members_lifecycle` (`access_0001_initial.py:589-597`) checks only
-       `(OLD.status='removed' AND NEW.status='active')`, allowing mutations to
-       `role`, `display_name`, `removed_at`, `removed_by_member_id`, and
-       `session_generation` on an already-`removed` member row.
-    2) `workspace_member_routing_monotonic` (`admin_0001_initial.py:946-951`) checks
-       only `NEW.source_revision < OLD.source_revision`, allowing a `status='removed'`
-       routing row to be mutated back to `'active'` or `'invited'` (violating D16's
-       append-only lifecycle where re-inviting creates a fresh row).
-  Action required:
-    Make `OLD.status='removed'` strictly terminal in both
-    `workspace_members_lifecycle` (`WHEN OLD.status='removed' OR NEW.revision!=OLD.revision+1 OR NEW.session_generation<OLD.session_generation`)
-    and `workspace_member_routing_monotonic` (`WHEN OLD.status='removed' OR NEW.source_revision<OLD.source_revision`),
-    and add negative trigger assertions in `test_sec_002_slice1.py` verifying
-    mutating any field on a `removed` member or resurrecting a `removed` routing
-    row raises `IntegrityError`.
+None. All 4 actionable findings from Slice 1 review have been verified resolved
+with zero regressions.
 
 ================================================================================
-BOUNDARY 2: SOURCE LIFECYCLE COMPATIBILITY
-(hosted_access/infrastructure/source_lifecycle.py)
+RESOLVED FINDINGS (Review date: 2026-12-29 — commit d84fb7d4)
 ================================================================================
 
-[S1-03] [P1] _sync_primary_member() crashes with IntegrityError when rebind
-             targets an existing active non-Primary member
-  Files:
-    - application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:724-782
-    - application/database/hosted-access-migrations/versions/access_0001_initial.py:139-151
-  Finding:
-    During `rebind`, `_sync_primary_member()` marks only prior
-    `role='primary' AND status='active'` rows as `'removed'` (L731-745), then
-    looks up an active `role='primary'` row matching `(issuer, subject, email_key)`
-    (L748-757) and unconditionally `INSERT`s a new active `primary` row (L763-782).
-    If the rebind target `(issuer, subject)` or `email_key` already belongs to an
-    existing active `administrator`, `editor`, or `reader` in `workspace_members`,
-    the `INSERT` fails with an unhandled `IntegrityError` on
-    `workspace_members_active_subject` and `workspace_members_active_email`.
-  Action required:
-    Before inserting a new Primary row in `_sync_primary_member()`, check for an
-    existing active member matching `(operator_id, issuer, subject)` or
-    `(operator_id, email_key)`: if the exact `(issuer, subject, email_key)` is
-    already an active non-Primary member, promote that row in place
-    (`UPDATE ... SET role='primary', revision=revision+1`); if a conflicting
-    active non-Primary row holds only one of subject/email_key during `rebind`,
-    mark it `'removed'` (incrementing `session_generation` and `revision`) before
-    inserting the fresh Primary row. Add a focused test in `test_sec_002_slice1.py`
-    covering `rebind` onto an existing active `administrator`.
+[S1-01] [P1] [resolved — 2026-12-29, commit d84fb7d4] Retained
+             primary_transfer_requests & access_break_glass_notices FKs starve
+             source_recent_challenges expiry cleanup (MAX_CANDIDATES = 100)
+  Resolution verified in:
+    - application/apps/server/app/modules/hosted_access/infrastructure/identity_cleanup.py:67-75
+      Added NOT EXISTS predicates for primary_transfer_requests
+      (initiated_challenge_id / accepted_challenge_id) and
+      access_break_glass_notices (veto_challenge_id).
+    - application/database/hosted-access-migrations/versions/access_0001_initial.py:513-522, 569-573
+      Added reverse lookup indexes supporting the NOT EXISTS checks.
+    - docs/database/operator-access.md:448-449, 470-471 & test_sec_002_slice1.py
+      (test_s1_01_cleanup_skips_retained_transfer_and_veto_challenges).
 
-================================================================================
-BOUNDARY 3: SCHEMA VALIDATION & WORKSPACE DATA AUDITING
-(hosted_access/infrastructure/schema_validation.py, app/workspace_audit.py)
-================================================================================
+[S1-02] [P1] [resolved — 2026-12-29, commit d84fb7d4] Terminal 'removed' rows
+             remain mutable/resurrectable in workspace_members_lifecycle and
+             workspace_member_routing_monotonic
+  Resolution verified in:
+    - application/database/hosted-access-migrations/versions/access_0001_initial.py:585-593
+      Tightened workspace_members_lifecycle trigger to WHEN OLD.status='removed' ...
+    - application/database/admin-migrations/versions/admin_0001_initial.py:946-951
+      Tightened workspace_member_routing_monotonic trigger to
+      WHEN OLD.status='removed' OR NEW.source_revision<OLD.source_revision.
+    - docs/database/operator-access.md:400-401, docs/database/admin-registry.md:410,
+      and negative trigger assertions in test_sec_002_slice1.py.
 
-[S1-04] [P1] Incomplete session-to-member and cross-store drift checks in
-             schema_validation.py and workspace_audit.py
-  Files:
-    - application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:165-193
-    - application/apps/server/app/workspace_audit.py:234-255, 290-303, 357-373
-    - docs/active/SEC-002_DESIGN.md:363-365, 507
-  Finding:
-    Three audit/validation checks specified in SEC-002 Section 6.4 and Section 9
-    are incomplete:
-    1) `_source_relationships()` (`schema_validation.py:189-191`) checks only
-       `s.member_session_generation > wm.session_generation`. It fails to catch:
-       (a) `s.actor_subject != wm.subject` (a session linked to a `member_id`
-       whose `actor_subject` belongs to a different identity), and
-       (b) orphaned unrevoked sessions for a removed member (`s.revoked_at IS NULL
-       AND wm.status = 'removed' AND s.expires_at > wm.removed_at`).
-    2) `_check_admin_member_routing()` (`workspace_audit.py:357-373`) checks only
-       `status = 'active'` routing rows for `(issuer, subject, status)` and misses:
-       (a) `role` or `email_key` mismatch on active routing rows,
-       (b) `status = 'invited'` routing rows whose `invite_id` does not match a
-       `state = 'pending'` invite (with matching `email_key`/`role`) in
-       `access.sqlite`, and
-       (c) active `workspace_members` missing from `workspace_member_routing` when
-       routing entries exist for the operator.
-    3) `_check_business_member_profiles()` (`workspace_audit.py:234-255`) iterates
-       only over rows present in `workspace_member_profiles`; if an active member
-       in `access.sqlite` has no profile row at all in a populated workspace, the
-       audit silently passes instead of reporting a missing member profile.
-  Action required:
-    1) Extend `_source_relationships()` to reject `s.actor_subject != wm.subject`
-       and `s.revoked_at IS NULL AND wm.status = 'removed' AND s.expires_at > wm.removed_at`.
-    2) Extend `_audit_hosted_access_store()` to also return pending invites and
-       extend `_check_admin_member_routing()` to validate `role`/`email_key` on
-       active routing rows, validate `status = 'invited'` rows against pending
-       invites, and catch missing active routing rows when `workspace_member_routing`
-       is populated for the operator.
-    3) Extend `_check_business_member_profiles()` to catch active `workspace_members`
-       missing from `workspace_member_profiles` (explicitly reporting
-       `missing_member_profile` when active members lack profiles).
-    4) Add valid + inconsistent snapshot tests in `test_sec_002_slice1.py` proving
-       each of these drift/orphan conditions is caught read-only.
+[S1-03] [P1] [resolved — 2026-12-29, commit d84fb7d4] _sync_primary_member()
+             crashes with IntegrityError when rebind targets an existing active
+             non-Primary member
+  Resolution verified in:
+    - application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:724-814
+      Promotes an exact active (operator_id, issuer, subject, email_key) match
+      in place (role='primary', revision=revision+1), cleanly marks partially
+      colliding active non-Primary rows 'removed' on rebind, and revokes unrevoked
+      sessions for removed members via _revoke_removed_member_sessions().
+    - Verified by test_s1_03_rebind_onto_existing_active_member_and_partial_collision.
+
+[S1-04] [P1] [resolved — 2026-12-29, commit d84fb7d4] Incomplete session-to-member
+             and cross-store drift checks in schema_validation.py and
+             workspace_audit.py
+  Resolution verified in:
+    - application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:189-194
+      Rejects s.actor_subject != wm.subject and unrevoked sessions that outlived
+      member removal (s.revoked_at IS NULL AND wm.status='removed' AND
+      s.expires_at > wm.removed_at).
+    - application/apps/server/app/workspace_audit.py:251-253, 290-303, 357-413
+      Detects missing_member_profile for active members, validates role/email_key
+      on active routing rows, validates status='invited' routing rows against
+      pending invites, and verifies active member coverage when routing is populated.
+    - application/deploy/hosted-mvp/local-test/operator_server.py:137-156 &
+      test_s1_04_schema_validation_and_cross_store_member_audit.

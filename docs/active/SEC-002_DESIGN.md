@@ -513,7 +513,7 @@ Every area below must have executable automated proof before marking `SEC-002` c
 ## 10. Implementation Checkpoints
 
 ### Slice 1 — Schema, single-member compatibility, capabilities & audit
-- **Status:** Slice 1 implemented (`50d6faa5`), Review Round 1 findings `S1-01`–`S1-04` resolved & locally validated (2026-12-29); sent for persistent `Review` re-review.
+- **Status:** **APPROVED** (2026-12-29) — `50d6faa5` (initial), `d84fb7d4` (Review Round 1 fixes `S1-01`–`S1-04`, **0 open, 0 regressed, 4/4 resolved**).
 - **Review trail:** [SEC_002_SLICE1_50d6faa5_REVIEW_COMMENTS.txt](../pending_code_review_comments/SEC_002_SLICE1_50d6faa5_REVIEW_COMMENTS.txt) · [SEC_002_SLICE1_50d6faa5_REVIEW_RESPONSE.txt](../pending_code_review_comments/SEC_002_SLICE1_50d6faa5_REVIEW_RESPONSE.txt)
 - **Delivered:**
   - `application/apps/server/app/modules/hosted_access/domain/capabilities.py`: centralized `WorkspaceRole`, `Capability` enum, `ROLE_CAPABILITIES` matrix, `capabilities_for_role`, `has_capability`, `can_manage_target_role`, `capability_names_for_role`, and `StandaloneFullCapabilityActor`.
