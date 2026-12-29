@@ -3,8 +3,8 @@
 Operational runbook for building immutable hosted releases, cutting existing VMs (`epm-h07-candidate` and Pilot 0 `epm-h02-host`) over to `/opt/epm/releases/current`, and running day-2 `inspect`, `plan`, `apply`, `verify`, `rollback`, and `cleanup` with [`application/scripts/epm-ctl`](../../../application/scripts/epm-ctl).
 
 - **Host inventories:** [`application/deploy/hosts/candidate.json`](../../../application/deploy/hosts/candidate.json) (`candidate` → `epm-h07-candidate` / `epmdemo.xyz`) · [`application/deploy/hosts/pilot0.json`](../../../application/deploy/hosts/pilot0.json) (`pilot0` → `epm-h02-host` / `stedana.com`)
+- **Live cutover status:** Both `candidate` and `pilot0` completed first-time cutover to `/opt/epm/releases/current` + GCP Artifact Registry (`epm-hosted`, `epm-hosted-bundles`) with zero drift on **2026-12-29**; GitHub Actions WIF (`github-actions`/`github-oidc`, `epm-release-builder`) is configured.
 - **Related runbooks:** [Pilot 0 release rollout](pilot0-release-rollout.md) · [Hosted zero-operator redeploy](hosted-redeploy.md) · [Backup, restore & maintenance](backup-restore-and-maintenance.md) · [Post-deploy smoke gate (`SMOKE-01`–`SMOKE-05`)](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md)
-- **Design reference:** [`EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md`](../../active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md)
 
 ---
 
@@ -238,7 +238,8 @@ application/scripts/epm-ctl verify --target candidate --run-smoke \
    - Atomically renders changed systemd units + `/etc/epm/onboarding.json` (runs `systemctl daemon-reload` only when unit hashes changed).
    - Rotates `/etc/epm/previous-release.json` ← `current-release.json`, writes the new pointer, flips `/opt/epm/releases/current`, and inserts the new Operator release into `admin.sqlite` (`qualified_releases`).
    - Restarts changed host daemons and `epm-h03-identity.service` (waiting for `verify-shared` + Admin health; never runs deny-only `epm-ingress-projection.service` while identity is active).
-   - Upgrades **only** `rollout.canary_slug` first, then executes local `npm run test:smoke` (`SMOKE-01`–`SMOKE-05`).
+   - Upgrades **only** `rollout.canary_slug` first, updates `component_deployments` in `admin.sqlite` (`desired_release_id`, `observed_release_id`, `state='applied'`, `observed_at`) after `/health/ready` passes so the Admin portal's **Release** column and detail card reflect the live running release, and executes local `npm run test:smoke` (`SMOKE-01`–`SMOKE-05`).
+   - Also catches up `component_deployments` for any already-`in_sync` healthy operators (`plan.catalog_sync_slugs`) without restarting their containers or touching in-flight provisioning jobs.
    - If any smoke check fails, halts immediately with **exit code `5`**, records `outcome="halted_smoke"` in `/var/lib/epm/release-history.jsonl`, leaves the remaining cohort untouched, and prints the exact rollback command.
    - If all 5 smoke checks pass, upgrades the remaining `cohort_slugs` (unless `--skip-cohort` is passed) and runs `verify`.
 

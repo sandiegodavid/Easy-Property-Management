@@ -1,7 +1,6 @@
 # UI Interaction Test Remediation Plan — 2026-12-26
 
 **Source Findings Report:** [Live UI Interaction Test Results — 2026-12-26](../ui/live-interaction-test-results-2026-12-26.md)  
-**Prior Remediation Plan:** [UI Interaction Test Remediation Plan (2026-12-22)](INTERACTION_TEST_REMEDIATION_2026-12-22.md)  
 **Target Tested:** `https://demo-a.epmdemo.xyz/` (Live Hosted Operator Workspace)  
 **Plan Executed:** [Comprehensive UI Interaction Test Plan](../ui/interaction-test-plan.md)  
 **Status:** Open — ready for prioritization and implementation.

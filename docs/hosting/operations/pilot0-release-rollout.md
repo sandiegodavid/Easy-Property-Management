@@ -193,7 +193,7 @@ reopens. Verify readiness and rerun the live gate after rollback.
 
 ## 4. Roll Live Pilot 0 Admin (`epm-h03-identity.service`)
 
-> **Important (2026-12-24 alignment note):** Both `epm-h02-host` and `epm-h07-candidate` now select the Admin image via `Environment="EPM_ADMIN_IMAGE_SHA=<digest>"` inside `epm-h03-identity.service` (used by `epm-hosted-redeploy.sh`; see [hosted-redeploy.md](hosted-redeploy.md)). Note that legacy in-place helpers (`epm-pilot0-rollout.sh` and `pilot0_release_cleanup.py`) still expect a top-level `MANIFEST = "..."` line in `/opt/epm/h0312/run_identity.py` — verify which selector is active on the VM before running an in-place Admin roll, or update `EPM_ADMIN_IMAGE_SHA` in the systemd unit and `daemon-reload` directly.
+> **Note (2026-12-29):** Both `epm-h02-host` and `epm-h07-candidate` are now cut over to `/etc/epm/current-release.json` + `/opt/epm/releases/current` managed by `epm-ctl`. Use the [`epm-ctl` runbook](epm-ctl-runbook.md) for standard rollouts; the manual commands below are break-glass fallback only.
 
 1. Back up `/opt/epm/h0312/run_identity.py`, set the verified Admin image ID and restart `epm-h03-identity.service`. Run this only inside the approved maintenance sequence.
    ```bash

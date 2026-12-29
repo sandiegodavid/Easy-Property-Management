@@ -210,7 +210,7 @@ Pilot 0 uses a single shared cohort maintenance window (per-operator scheduling 
 
 ## 6. Handling Production Workspace Validation Failures (`workspace_invalid` & Tier 2 Degraded Modules)
 
-Startup validation is split into two tiers (see [Module-Scoped Integrity & Support-Approved Remediation Design](../../active/MODULE_SCOPED_INTEGRITY_AND_SUPPORT_REMEDIATION_DESIGN.md)):
+Startup validation is split into two tiers:
 
 - **Tier 1 (`workspace_invalid` — structural/Alembic/FK/audit failure):** The container stays alive for diagnostics (`/health/live` returns `200`, `/health/ready` returns `503`), and all workspace APIs return `503`.
 - **Tier 2 (per-module data/command invariant failure):** Unrelated modules continue serving `200 OK`, `/health/ready` returns `200` with `{"status": "degraded", "degradedModules": [...]}`, financial/recovery modules (`finance`, `owner_accounting`, `operator_recovery`) fail closed (`503 module_degraded`), and non-financial modules stay read-only (`X-EPM-Module-Degraded`).

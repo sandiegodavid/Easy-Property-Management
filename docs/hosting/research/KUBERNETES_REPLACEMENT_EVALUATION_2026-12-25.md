@@ -150,7 +150,7 @@ EPM has already completed **6/6 live GCP launch-day gates** ([H06.10 Exit Review
 ### Immediate Plan (Now → 100 Operators)
 
 1. **Keep GCE + Docker + systemd** through Pilot 0, `H07` / `STORAGE-001` live rollout, and `H08`–`H09` (first ~50–100 operators across 1–2 VMs).
-2. **Fix operational friction cheaply without K8s:** Address script/host drift (such as `epm-pilot0-rollout.sh`) by converging on a single declarative host manifest / reconciler — see the proposed [`epm-ctl` Declarative Host Reconciler Design](../../active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md) (4 incremental PRs, ~6–8 days rather than a months-long platform rewrite).
+2. **Fix operational friction cheaply without K8s:** Address script/host drift (such as `epm-pilot0-rollout.sh`) by converging on a single declarative host manifest / reconciler — now implemented and live via [`epm-ctl`](../operations/epm-ctl-runbook.md) rather than a months-long platform rewrite.
 3. **Keep future migration cheap at zero extra cost:** Keep business modules and upcoming features (`SEC-002`, `PORTAL-001/002`, AI triage) decoupled from `SO_PEERCRED`, `prjquota`, and Docker behind clean application ports.
 4. **Use Cloud Run as a lightweight stepping stone if needed:** When stateless workloads arrive (AI triage workers, public tenant/owner portals, webhook receivers), **Google Cloud Run** offers zero-ops autoscaling and pay-per-request pricing with `$0` cluster fee — avoiding Kubernetes until a unified cluster genuinely pays for itself.
 

@@ -10,7 +10,7 @@ This document is the authoritative architectural reference for the hosted platfo
 Internet -> Cloudflare Edge -> Cloudflare Tunnel (epm-tunnel.service, LoadCredential)
               -> Caddy Gateway (epm-gateway.service, Unix admin socket, exact-host/method allowlists)
                   ├── admin.stedana.com   -> Shared Admin/Central container (epm-pilot0-admin:<release>)
-                  │                            ├── Admin UI & API (Google + TOTP MFA, H07 Add Operator, SUB-001–003 policies)
+                  │                            ├── Admin UI & API (Google + TOTP MFA, H07 Add Operator, SUB-001–003 policies, operator release visibility)
                   │                            ├── AdminControlBackupScheduler (24h jittered + hourly watchdog)
                   │                            ├── Admin Recovery Mode (D5 fallback via /run/epm/admin-recovery-authority.json)
                   │                            ├── Source inspection via UID-authenticated Host Agent identity relay
@@ -30,7 +30,7 @@ Host Services (systemd, Ubuntu 24.04 AMD64, single lifecycle owner, docker resta
   │   ├── epm-operator-backup.timer (isolated per-workspace capture via backup proxy)
   │   ├── epm-backup-proxy.service   (uid=940, LoadCredential r2.json, SO_PEERCRED UID -> R2 prefix + Cloud KMS)
   │   ├── epm-host-guardian.service  (live HostAgent supervision, stop-only containment via StopRegistry)
-  │   ├── epm-h03-identity.service   (shared Admin/Central lifecycle & ingress projection, EPM_ADMIN_IMAGE_SHA)
+  │   ├── epm-h03-identity.service   (shared Admin/Central lifecycle & ingress projection via /opt/epm/releases/current + /etc/epm/current-release.json)
   │   ├── epm-h07-{capacity,controller,worker,test-sender}.service (H07 onboarding & capacity publisher)
   │   ├── epm-gateway.service        (Caddy v2.11.9, fail-closed exact allowlists)
   │   ├── epm-tunnel.service         (cloudflared 2026.10.7, scoped tunnel credential)

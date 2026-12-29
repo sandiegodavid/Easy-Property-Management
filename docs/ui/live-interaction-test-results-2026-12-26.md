@@ -3,7 +3,7 @@
 **Target:** `https://demo-a.epmdemo.xyz/` (Live Hosted Operator Workspace)  
 **Plan:** [Comprehensive UI Interaction Test Plan](interaction-test-plan.md)  
 **Prior Report:** [Live UI Interaction Test Results — 2026-12-22](live-interaction-test-results-2026-12-22.md)  
-**Prior Remediation Plan:** [UI Interaction Test Remediation Plan (2026-12-22)](../active/INTERACTION_TEST_REMEDIATION_2026-12-22.md)  
+**Prior Test Report:** [Live UI Interaction Test Results — 2026-12-22](live-interaction-test-results-2026-12-22.md)  
 **Remediation Plan (This Run):** [UI Interaction Test Remediation Plan (2026-12-26)](../active/INTERACTION_TEST_REMEDIATION_2026-12-26.md)
 
 ---

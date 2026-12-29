@@ -3,7 +3,7 @@
 **Target:** `https://demo-a.epmdemo.xyz/` (Live Hosted Pilot 0 Operator Workspace)  
 **Plan:** [Comprehensive UI Interaction Test Plan](interaction-test-plan.md)  
 **Scope:** Operator UI only — all live-compatible tests executed against `https://demo-a.epmdemo.xyz/`. `[Local]`, `[Admin Hosted]` (`S-07`), and `EPM_LOCAL_TEST_CONTROLS` fault-injection / container-restart / destructive-restore checks are explicitly marked `Skipped` with rationale.  
-**Remediation Plan:** [UI Interaction Test Remediation Plan (2026-12-22)](../active/INTERACTION_TEST_REMEDIATION_2026-12-22.md)
+**Superseded by:** [Live UI Interaction Test Results — 2026-12-26](live-interaction-test-results-2026-12-26.md) & [UI Interaction Test Remediation Plan (2026-12-26)](../active/INTERACTION_TEST_REMEDIATION_2026-12-26.md)
 
 ---
 
