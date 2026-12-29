@@ -1,0 +1,74 @@
+Review Response — Commit e8151fe3 (SEC-002 Phase 0 Design Review)
+Date: 2026-12-29
+Original Review: docs/pending_code_review_comments/SEC_002_DESIGN_e8151fe3_REVIEW_COMMENTS.txt
+Target Document: docs/active/SEC-002_DESIGN.md (design-only revision; no code modified)
+
+All 16 actionable findings (4 P0, 9 P1, 3 P2) have been addressed in `docs/active/SEC-002_DESIGN.md`:
+
+1. [F-01] [P0] Workspace IdentityBinding vs. acting-member identity split
+   - Updated: Section 4.1 (`SEC-002_DESIGN.md:107-127`) & Slice 2 (`SEC-002_DESIGN.md:362`)
+   - Change: Explicitly separated workspace `IdentityBinding` (`deployment_id`, `operator_id`, `workspace_id`, `binding_id`, `resource_generation`, `access_epoch`, `claim_assignment_revision`, Primary projection) from acting-member identity (`actor_issuer`, `actor_subject`, `member_id`) across `HandoffEvidence`, `SessionObservationGrant`, `RecentAuthGrant`, `SessionReceipt`, `login_handoffs`, and `access_sessions`. Specified hashing `(operator_id, member_id, member_session_generation)` into `OperatorSecurity.session()`'s `identity` marker so `ManagedSecurity.clearScope()` resets browser caches on member switch.
+
+2. [F-02] [P0] Member-scoped "Sign out all devices" vs. workspace-wide kill-switch
+   - Updated: D10, Section 4.1.3 (`SEC-002_DESIGN.md:123-127`), Section 7.2, Slice 2, Section 9
+   - Change: Separated member-scoped `RevokeMemberSessions` (increments only `workspace_members.session_generation`, revokes `access_sessions WHERE member_id = :target_member_id`, scopes `device_rows()` and single-device revoke to `current_member.member_id`, and calls `CentralSessionAuthority.reconcile_revocation(actor_issuer, actor_subject, ...)` for that member only) from the workspace-wide kill-switch (`access_meta.session_generation` / `not_before`, reserved for Admin disable, rebind, and H05 drain/restore).
+
+3. [F-03] [P0] ASGI routing, Caddy allowlists & workspace-origin invite-claim handshake
+   - Updated: D9, Section 3.3 (`SEC-002_DESIGN.md:79-98`), Section 4.2.6, Section 5.2 (`SEC-002_DESIGN.md:292-316`), Section 5.4, Slices 2–3
+   - Change: Mounted team/invite/Primary-transfer endpoints under `DestinationHTTP` at `/api/hosted/team/*` (keeping `access.sqlite` unified and avoiding `"team"` in `BUSINESS_ROOTS`); specified `SharedIdentityManifest` `route_policy = "separate_exact_host_method_allowlists_v5"` (`ADMIN_SEC002_ROUTES`); replaced direct `login.epmdemo.xyz` `inviteUrl` with workspace-origin `https://<slug>.epmdemo.xyz/auth/invite?token=...` that records `source_login_attempts.invite_id`, mints `__Host-epm-source-challenge` with `Referrer-Policy: no-referrer` / `no-store` / redacted query logs, and redirects to `login.epmdemo.xyz/auth/start?flow=<source_attempt_id>` without leaking the raw token.
+
+4. [F-04] [P0] Length-prefixed Unix-socket RPC allowlists replacing nonexistent HTTP /internal/* paths
+   - Updated: Section 1, Section 3.3, Section 5.1 (`SEC-002_DESIGN.md:274-290`), Section 5.2, Slice 2
+   - Change: Replaced all `/internal/member-routing/*` HTTP references with typed `SO_PEERCRED` Unix-socket RPC contracts in `host_agent/infrastructure/identity_relay.py` and `handoff_channel.py`: `ReserveMemberRouting`, `ActivateMemberRouting`, and `SyncMemberRouting` on `SourceReturnRelay`/`HandoffRequest`, plus `stage_break_glass_primary_transfer`, `break_glass_primary_transfer`, and `cancel_break_glass_primary_transfer` in `SOURCE_ACTIONS`/`SourceCommand` with Ed25519 signing and `MAX_FRAME` bounds.
+
+5. [F-05] [P1] Hosted-only router capability gates, commit-guard role re-check & FORBIDDEN_PREFIXES
+   - Updated: Section 3.2, Section 3.3 (`SEC-002_DESIGN.md:79-98`), Slice 2, Section 9
+   - Change: Documented explicit capability enforcement on every `DestinationHTTP` router (`/api/hosted/recovery/*` -> `workspace.recovery.restore` with `authorized_subject = f"member:{actor.member_id}"`; `/api/hosted/settings/verify-evidence` -> `files.write`; `/api/hosted/drafts/{id}/lease` -> `recovery.self.write` or `recovery.orphaned.reconcile`; `/api/hosted/settings/{export,erasure}` -> `primary`-only); required `ManagedBusiness._commit_guards()` to re-verify member status, `member_session_generation`, and role capability inside `self.lock` before commit; clarified `/api/workspace` stays permanently in `FORBIDDEN_PREFIXES` and `/api/ai` stays forbidden until `AI-GOV-001`.
+
+6. [F-06] [P1] Per-member session cap aligned with H03 interactive cap_form replacement flow
+   - Updated: D12, Section 4.2.6 (`SEC-002_DESIGN.md:214-217`), Slice 2, Section 9
+   - Change: Replaced silent oldest-session eviction with H03's interactive `cap_form` device-replacement flow (`SessionLimitReached` `409`) scoped per `member_id` at `LIVE_SESSION_CAP = 16`, propagating `SessionReceipt.replaced_device_managed_id` to `CentralHandoffs.acknowledge()` and scoping `cap_devices()`, `device_rows()`, `RenewalAdmission`, and pending login attempt bounds to `member_id`.
+
+7. [F-07] [P1] Schema alignment with hosted_ddl.py, access_0001_initial.py & admin_0001_initial.py
+   - Updated: D6, D13, Section 4.2 (`SEC-002_DESIGN.md:130-220`), Section 4.3 (`SEC-002_DESIGN.md:222-264`), Section 6.3, Slice 1
+   - Change: Standardized `max_members` as non-null `POSITIVE` across `workspace_policies`, `workspace_subscriptions.effective_max_members` (`ck_sub_effective_snapshot` / `ck_sub_confirmed`), `access_meta`, `AdmittedWorkspacePolicy`, `AppliedPolicySnapshot`, and `ApplyPolicy`; explicitly documented no hard-refusal fit check for `max_members` in `SourceLifecycle._apply_policy()`; aligned all new hosted tables with `hosted_ddl.py` types (`ID`, `REF`, `EMAIL`, `NAME` + `ck_safe_label`, `CODE`, `HASH`, `TIME`, `REV`, `POSITIVE`), immutability/terminal triggers (forbidding `removed -> active` resurrection, freezing `access_sessions.member_id` & `member_session_generation`), and `operations.kind` break-glass kinds; replaced overloaded `(operator_id, member_id)` PK on `workspace_member_routing` with `routing_id ID PK` + separate `invite_id` and `member_id` columns.
+
+8. [F-08] [P1] Crash-safe two-phase removal, Tier-2 schema validators & ManagedDraftLeases
+   - Updated: D12, Section 4.4.3–4.4.4 (`SEC-002_DESIGN.md:283-305` / lines 253-270), Slices 2–3, Section 9
+   - Change: Replaced impossible two-DB atomic rollback with a crash-safe two-phase protocol (Phase 1 `access.sqlite` authoritative removal/revocation -> Phase 2 `OperatorService` active-draft discard writing correlated `operator_operations` + `audit_events` for Tier-2 compliance, plus idempotent startup/lazy sweep); updated `operator/infrastructure/schema_validation.py` & `models.py` specs (`operator_preferences` UUID `entity_id`, `MAX_ACTIVE_RECOVERY_PER_MEMBER = 50`, `MAX_ACTIVE_RECOVERY_WORKSPACE = 250`); updated `ManagedDraftLeases` (`MAX_LEASES = 256`, `member.status` + `member_session_generation` pruning, ownership check + `recovery.orphaned.reconcile` allowance).
+
+9. [F-09] [P1] workspace_member_profiles two-DB sync, legacy operator_id export & display_name sanitization
+   - Updated: D11, D16, Section 4.2.2, Section 4.4.1, Section 6.2, Section 9
+   - Change: Replaced single cross-DB "Atomic TX" claim with commit-`access.sqlite`-first + idempotent `workspace_member_profiles` upsert + startup/post-restore reconciliation; specified setting initial Primary `member_id = access_meta.operator_id` (plus `legacy_operator` fallback seed if distinct) so detached portable exports resolve legacy `audit_events.actor_reference = <operator_id>`; added deterministic `display_name` sanitization stripping `@`/email-like Google profile values with `"Team Member"` fallback.
+
+10. [F-10] [P1] Race-free two-phase invite reserve/expire/reissue/claim protocol
+    - Updated: Section 4.3.2, Section 5.1, Section 5.2 (updated sequence diagram), Slice 3, Section 9
+    - Change: Added `expires_at` and 60s `reservation_expires_at` lease to `workspace_member_routing`; required `ReserveMemberRouting` to atomically sweep expired/abandoned rows and idempotently supersede prior same-workspace pending rows on reissue; moved synchronous `ActivateMemberRouting` (verifying `(issuer, subject)` uniqueness across all workspaces) to execute BEFORE committing `workspace_members` or minting a session on claim.
+
+11. [F-11] [P1] Restore session fencing aligned with H05 SourceLifecycle._drain()
+    - Updated: D13, Section 6.2, Slice 4, Section 9
+    - Change: Aligned restore behavior with H05 (`maintenance_fence -> drain -> verify_restore_binding`): restore revokes ALL active sessions across all members (including the restoring Primary, who re-authenticates into the new `access_epoch`), preserves `workspace_members` / `workspace_member_invites` in `access.sqlite`, cancels open normal Primary transfers, and reconciles `workspace_member_profiles`.
+
+12. [F-12] [P1] Step-up TTL consistency (<= 5 min), challenge-init endpoints & email_link policy
+    - Updated: D8, Section 5.3, Slice 3, Section 9
+    - Change: Corrected Section 9 test matrix from `> 10 min` to `> 5 min` (matching `ck_recent_lifetime <= 300,000 ms`); specified `begin-initiate` and `begin-accept` endpoints with canonical `exact_request_hash` payloads; explicitly documented that v1 custody transfer step-up requires Google re-authentication (`409 google_step_up_required` for `email_link`-only accounts).
+
+13. [F-13] [P1] Complete break-glass Primary transfer state machine & assignment_revision sync
+    - Updated: D8, Section 4.1.1, Section 4.2.5, Section 4.3.3–4.3.4, Section 5.4, Section 7.2.5, Slice 4, Section 9
+    - Change: Added `break_glass_primary_transfers` (`admin.sqlite`) and `access_break_glass_notices` (`access.sqlite`) persistence for the 7-day cooldown banner and Primary step-up veto path; specified atomic cancellation of open normal transfers and `promote_admin` target-removal guards; defined the `rebind_email` fenced H03 disable + rebind + claim flow preserving `subject NOT NULL` and 1-Primary invariants; decoupled `assignment_revision` from normal Primary projection updates so normal transfers never cause `ProviderDenied`.
+
+14. [F-14] [P2] Bootstrap currentMember seam, frontend 403 refresh hook & shared 409 conflict enrichment
+    - Updated: Section 4.4.4, Section 7.1, Slices 2 & 5
+    - Change: Specified `OperatorActor` hosted fields + optional `HostedMemberContextProvider` injected into `OperatorService.bootstrap()` (`None` in standalone mode, preserving `extra="forbid"`); specified `checkHostedResponse()` `403 insufficient_role` bootstrap refresh preserving form inputs in `managed-security.tsx`; specified shared `app/platform/conflict_attribution.py` helper returning `lastUpdatedByDisplayName` + `lastUpdatedAt` on `409` responses.
+
+15. [F-15] [P2] Hosted portable export endpoint & workspace_member_profiles PII validation
+    - Updated: Section 3.2, Section 3.3, Section 6.2, Slice 4, Section 9
+    - Change: Mounted hosted full-workspace export at `POST /api/hosted/settings/export` under `DestinationHTTP` gated by `workspace.export.full` (`primary`-only, keeping `/api/workspace` permanently forbidden) and added `workspace_member_profiles` schema + zero-email/zero-PII checks to `StreamedPortableExporter._stream_validate_export_archive()`.
+
+16. [F-16] [P2] Cohesive independently green Slice 1–6 boundaries
+    - Updated: Section 8 (`SEC-002_DESIGN.md:355-372`)
+    - Change: Closed the Slice 1/Slice 2 test-breakage seam by assigning initial Primary seeding + single-member `access_sessions.member_id` population to Slice 1 so all existing tests stay green per slice; explicitly assigned `host_agent` ingress/relay allowlists, member-scoped `"Sign out all devices"`, `OperatorService`/`schema_validation`/`ManagedDraftLeases` updates, and `audit`/`409` backend enrichment across Slices 2–4 with concrete target files and acceptance criteria.
+
+Validation:
+- Design-only review round (zero code files modified).
+- Checked Markdown formatting, Mermaid quoted labels, and internal consistency across D1–D20, Sections 3–9.
