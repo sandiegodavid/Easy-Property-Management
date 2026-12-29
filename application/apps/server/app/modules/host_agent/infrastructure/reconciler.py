@@ -541,6 +541,18 @@ class HostReconciler:
         canary_slug, cohort_slugs = _operator_slugs_for_rollout(
             outdated_ops, host_spec.rollout.canary_slug
         )
+        in_sync_slugs = tuple(
+            c.slug
+            for c in containers
+            if c.role == "operator" and c.running and c.in_sync and c.slug
+        )
+        catalog_sync_slugs = (
+            self._ops.find_operator_catalog_drift_slugs(
+                Path(host_spec.host.admin_db), in_sync_slugs, release.operator_image.digest
+            )
+            if request.mode == "rollout" and release.operator_image is not None
+            else ()
+        )
         backup_gates = self._planned_backup_gates(
             host_spec, request.mode, services, canary_slug, cohort_slugs
         )
@@ -555,6 +567,7 @@ class HostReconciler:
                 services,
                 canary_slug,
                 cohort_slugs,
+                catalog_sync_slugs,
             )
         )
         return ReconcilePlan(
@@ -575,6 +588,7 @@ class HostReconciler:
             canary_slug=canary_slug,
             canary_present=canary_present,
             cohort_slugs=cohort_slugs,
+            catalog_sync_slugs=catalog_sync_slugs,
             backup_gates=backup_gates,
             zero_changes=zero_changes,
         )
@@ -793,7 +807,15 @@ class HostReconciler:
                 raise HostOperationError(f"Admin loopback /health/ready failed: {detail}")
         return tuple(restarted)
 
-    def _roll_operator_slug(self, slug: str, image_digest: str, host_spec: TargetHostSpec) -> None:
+    def _roll_operator_slug(
+        self,
+        slug: str,
+        release: ReleaseManifest,
+        host_spec: TargetHostSpec,
+        operator_release_id: str | None,
+    ) -> None:
+        assert release.operator_image is not None
+        image_digest = release.operator_image.digest
         releases_current = self._paths.releases_root / CURRENT_LINK_NAME
         backup_ok, detail = self._ops.run_operator_backup(slug, releases_current)
         if not backup_ok:
@@ -808,13 +830,47 @@ class HostReconciler:
             raise HostOperationError(
                 f"Operator {slug} loopback /health/ready failed: {health_detail}"
             )
+        if operator_release_id is not None:
+            self._ops.record_operator_deployment_release(
+                Path(host_spec.host.admin_db),
+                slug,
+                operator_release_id,
+                release.release_tag,
+                image_digest,
+            )
+
+    def _sync_in_sync_operator_catalogs(
+        self,
+        host_spec: TargetHostSpec,
+        slugs: tuple[str, ...],
+        release: ReleaseManifest,
+        operator_release_id: str | None,
+        changed: list[str],
+    ) -> None:
+        if release.operator_image is None or operator_release_id is None or not slugs:
+            return
+        admin_db = Path(host_spec.host.admin_db)
+        for slug in slugs:
+            ok, _detail = self._ops.check_container_health_ready(
+                f"epm-op-{slug}", require_zero_degraded=True
+            )
+            if not ok:
+                continue
+            if self._ops.record_operator_deployment_release(
+                admin_db,
+                slug,
+                operator_release_id,
+                release.release_tag,
+                release.operator_image.digest,
+            ):
+                changed.append(f"catalog:{slug}")
 
     def _activate_pointers_and_catalog(
         self,
         request: HostReconcileRequest,
         release: ReleaseManifest,
         changed: list[str],
-    ) -> None:
+    ) -> str | None:
         host_spec = request.target_spec
         _archive_release_manifest(release, self._paths.manifest_archive_dir)
         if release.host_bundle is not None:
@@ -844,6 +900,7 @@ class HostReconciler:
                 host_spec, release, self._paths.releases_root / CURRENT_LINK_NAME
             )
             changed.append("zero_op_reset_and_seed")
+        return release_id
 
     def _handle_apply(self, request: HostReconcileRequest) -> ReconcileResult:
         if request.release is None:
@@ -889,12 +946,16 @@ class HostReconciler:
         changed: list[str] = []
         self._stage_artifacts(request, release, changed)
         daemon_reloaded = self._render_units(host_spec, plan, changed)
-        self._activate_pointers_and_catalog(request, release, changed)
+        operator_release_id = self._activate_pointers_and_catalog(request, release, changed)
         restarted = self._restart_control_plane(host_spec, plan.services_to_restart, release)
         changed.extend(f"restarted:{unit}" for unit in restarted)
 
+        if request.mode == "rollout":
+            self._sync_in_sync_operator_catalogs(
+                host_spec, plan.catalog_sync_slugs, release, operator_release_id, changed
+            )
         canary_rolled, cohort_rolled, remaining, awaiting_smoke = self._roll_operators(
-            request, plan, release, changed
+            request, plan, release, changed, operator_release_id
         )
         self._write_audit(
             AuditHistoryEvent(
@@ -935,13 +996,15 @@ class HostReconciler:
         plan: ReconcilePlan,
         release: ReleaseManifest,
         changed: list[str],
+        operator_release_id: str | None = None,
     ) -> tuple[str | None, tuple[str, ...], tuple[str, ...], bool]:
         if release.operator_image is None or request.mode == "redeploy-zero-op":
             return None, (), (), False
-        digest = release.operator_image.digest
         if request.phase == "canary":
             if plan.canary_slug is not None:
-                self._roll_operator_slug(plan.canary_slug, digest, request.target_spec)
+                self._roll_operator_slug(
+                    plan.canary_slug, release, request.target_spec, operator_release_id
+                )
                 changed.append(f"rolled_canary:{plan.canary_slug}")
                 return plan.canary_slug, (), plan.cohort_slugs, True
             if plan.canary_present and plan.cohort_slugs:
@@ -954,7 +1017,7 @@ class HostReconciler:
         )
         rolled: list[str] = []
         for slug in cohort_targets:
-            self._roll_operator_slug(slug, digest, request.target_spec)
+            self._roll_operator_slug(slug, release, request.target_spec, operator_release_id)
             rolled.append(slug)
             changed.append(f"rolled_operator:{slug}")
         return None, tuple(rolled), (), False
@@ -1079,8 +1142,11 @@ class HostReconciler:
         changed.extend(f"restarted:{unit}" for unit in restarted)
         if target_manifest.operator_image is not None:
             for slug in ([plan.canary_slug] if plan.canary_slug else []) + list(plan.cohort_slugs):
-                self._roll_operator_slug(slug, target_manifest.operator_image.digest, host_spec)
+                self._roll_operator_slug(slug, target_manifest, host_spec, release_id)
                 changed.append(f"rolled_back_operator:{slug}")
+            self._sync_in_sync_operator_catalogs(
+                host_spec, plan.catalog_sync_slugs, target_manifest, release_id, changed
+            )
         verify_res = self._handle_verify(request)
         outcome: AuditOutcome = "ok" if verify_res.ok else "failed"
         self._write_audit(

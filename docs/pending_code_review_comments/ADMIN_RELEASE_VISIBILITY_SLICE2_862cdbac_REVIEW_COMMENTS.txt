@@ -1,0 +1,64 @@
+Admin Portal Operator Release Visibility — Slice 2 Review Comments
+Date: 2026-12-29
+Branch: feat/admin-operator-release-visibility
+Reviewed Commits:
+  - Round 1: 862cdbac (2026-12-29) — CHANGES_REQUESTED (2 open, 0 regressed)
+  - Round 2: c2946390 (2026-12-29) — APPROVED (0 open, 0 regressed)
+Design Spec: docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md (Slice 2)
+Reviewed Files:
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler_contracts.py
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler_ops.py
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler.py
+  - application/apps/server/app/modules/host_agent/tests/test_reconciler.py
+  - docs/pending_code_review_comments/ADMIN_RELEASE_VISIBILITY_SLICE2_862cdbac_REVIEW_RESPONSE.txt
+Verdict: APPROVED (0 open, 0 regressed)
+
+================================================================================
+Open Findings
+================================================================================
+
+(None — 0 open, 0 regressed)
+
+================================================================================
+Resolved Findings (remove after 30 days)
+================================================================================
+
+--- Module / Boundary: host_agent (Reconciler Apply Phases — Slice 2) ---
+
+[P1] S2-01: `_handle_apply()` skips `_sync_in_sync_operator_catalogs()` on
+            `phase == "cohort"`, leaving `plan.zero_changes == False` stuck
+Status: resolved (2026-12-29)
+Location:
+  - application/apps/server/app/modules/host_agent/infrastructure/reconciler.py:953-956
+Resolution Verified (c2946390):
+  Removed the `request.phase in ("canary", "all")` restriction so
+  `_sync_in_sync_operator_catalogs()` executes whenever `request.mode == "rollout"`
+  (across `canary`, `cohort`, and `all` phases).
+
+--- Module / Boundary: host_agent (Slice 2 Test Coverage) ---
+
+[P2] S2-02: Missing required Slice 2 test coverage for active
+            `provisioning_jobs`, failed roll/health, unhealthy catch-up, and
+            rollback catch-up
+Status: resolved (2026-12-29)
+Location:
+  - application/apps/server/app/modules/host_agent/tests/test_reconciler.py:1077-1117,1221-1251
+Resolution Verified (c2946390):
+  Added focused test cases covering:
+  - active non-terminal `provisioning_jobs` row on a `needs_attention` operator
+    skipped by both `find_operator_catalog_drift_slugs` and
+    `record_operator_deployment_release`;
+  - `phase="cohort"` catch-up on already-`in_sync` operator catalog;
+  - unhealthy already-`in_sync` container skipped during catch-up;
+  - rollback catch-up on already-`in_sync` healthy operator;
+  - failed post-roll `/health/ready` leaving `recorded_deployments` untouched.
+
+================================================================================
+Independent Verification Summary (Round 2 — c2946390)
+================================================================================
+
+- `.venv/bin/pytest -q apps/server/app/modules/host_agent/tests/test_reconciler.py
+  apps/server/app/modules/host_agent/tests/test_pilot0_shared_verify.py` -> 11 passed
+- `.venv/bin/ruff check --config pyproject.toml` -> All checks passed!
+- `.venv/bin/ruff format --check --config pyproject.toml` -> 2 files already formatted
+- `.venv/bin/python scripts/check_module_complexity.py` -> Module findings {}

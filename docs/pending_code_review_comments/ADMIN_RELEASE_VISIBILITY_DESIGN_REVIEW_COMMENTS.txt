@@ -1,0 +1,84 @@
+Admin Portal Operator Release Visibility — Design Review Comments
+Date: 2026-12-29
+Branch: feat/admin-operator-release-visibility
+Reviewed Commits:
+  - Round 1: 4311f060 (2026-12-29) — CHANGES_REQUESTED (5 open, 0 regressed)
+  - Round 2: fa88d9f3 (2026-12-29) — APPROVED (0 open, 0 regressed)
+Reviewed Files:
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md
+  - docs/active/README.md
+  - docs/pending_code_review_comments/ADMIN_RELEASE_VISIBILITY_DESIGN_REVIEW_RESPONSE.txt
+Verdict: APPROVED (0 open, 0 regressed)
+
+================================================================================
+Open Findings
+================================================================================
+
+(None — 0 open, 0 regressed)
+
+================================================================================
+Resolved Findings (remove after 30 days)
+================================================================================
+
+--- Module / Boundary: hosted_admin (Admin Backend Read Model — Slice 1) ---
+
+[P1] F-01: Non-existent Pydantic type `TimestampMs` in `OperatorSummary` contract
+Status: resolved (2026-12-29)
+Location:
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:59,65
+  - application/apps/server/app/platform/hosted_contracts/values.py:25
+Resolution Verified (fa88d9f3):
+  Replaced `TimestampMs` with `EpochMillis` imported from
+  `app.platform.hosted_contracts.values`.
+
+--- Module / Boundary: host_agent (epm-ctl Reconciler & SQLite Ops — Slice 2) ---
+
+[P1] F-02: Catch-up reconciliation for already-in-sync operators is unreachable
+           when `plan.zero_changes` is True and unspecified across phases/rollback
+Status: resolved (2026-12-29)
+Location:
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:88-90,101-116
+Resolution Verified (fa88d9f3):
+  Added read-only `find_operator_catalog_drift_slugs()`, `ReconcilePlan.catalog_sync_slugs`
+  (separate from `canary_slug`/`cohort_slugs` and wired into `zero_changes`),
+  `operator_release_id: str | None` return from `_activate_pointers_and_catalog()`,
+  health-check verification before catalog catch-up, and explicit phase/rollback/
+  zero-op rules.
+
+[P1] F-03: `record_operator_deployment_release` misses `PRAGMA foreign_keys = ON`,
+           `state = 'qualified'` validation, active-provisioning protection, and
+           `sha256:` prefix stripping
+Status: resolved (2026-12-29)
+Location:
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:92-100,114-116,149-152
+Resolution Verified (fa88d9f3):
+  Specified `PRAGMA foreign_keys = ON` before `BEGIN IMMEDIATE`,
+  `qualified_releases` `component = 'operator' AND state = 'qualified'` check,
+  explicit `False` return for missing `admin_db`/empty `release_id`/missing or
+  retired slug/`setup_state IN ('pending', 'preparing')`/active `provisioning_jobs`,
+  and `image_digest.removeprefix("sha256:")[:12]` for `observation_ref`.
+
+--- Module / Boundary: apps/web/src/admin (Admin Portal UI — Slice 3) ---
+
+[P2] F-04: `deployment_state` is added to API/TS contracts but unused in UI
+           release status differentiation
+Status: resolved (2026-12-29)
+Location:
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:129-143
+Resolution Verified (fa88d9f3):
+  `formatOperatorRelease(op)` and the detail card now incorporate
+  `deployment_state` (`needs_attention`, `unknown`, `applying`, `pending`,
+  `applied`) alongside `observed_release_id` vs `release_id` while retaining
+  fallback for legacy mocks.
+
+--- Module / Boundary: docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md ---
+
+[P2] F-05: Inaccurate codebase method references in design doc
+Status: resolved (2026-12-29)
+Location:
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:22-23,67,104-112,148,154
+Resolution Verified (fa88d9f3):
+  Updated all method citations to `_list_operators_with_revisions()` /
+  `detail_operator_with_revision()` (`admin_control.py`) and
+  `_roll_operator_slug()` / `_activate_pointers_and_catalog()` /
+  `_handle_apply()` / `_handle_rollback()` (`reconciler.py`).

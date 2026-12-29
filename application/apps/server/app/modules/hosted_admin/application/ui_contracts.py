@@ -21,6 +21,7 @@ from app.platform.hosted_contracts.values import (
     Count,
     Contract,
     DisplayName,
+    EpochMillis,
     PublicSlug,
     Revision,
 )
@@ -70,6 +71,15 @@ class OperatorSummary(Contract):
     protection: Section[Protection]
     degraded_modules: tuple[StrictStr, ...] | None = None
     release_id: CanonicalId
+    release_artifact_ref: StrictStr | None = None
+    release_artifact_digest: StrictStr | None = None
+    observed_release_id: CanonicalId | None = None
+    observed_release_artifact_ref: StrictStr | None = None
+    observed_release_artifact_digest: StrictStr | None = None
+    release_observed_at: EpochMillis | None = None
+    deployment_state: (
+        Literal["pending", "applying", "applied", "needs_attention", "unknown"] | None
+    ) = None
     binding_id: CanonicalId | None = None
     resource_generation: Revision | None = None
     operation: OperationOutcome[AdminResult] | None = None

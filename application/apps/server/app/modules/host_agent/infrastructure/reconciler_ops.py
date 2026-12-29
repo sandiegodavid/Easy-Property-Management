@@ -112,6 +112,20 @@ class HostOperations(Protocol):
     def register_qualified_release(
         self, admin_db: Path, manifest: ReleaseManifest, host_spec: TargetHostSpec
     ) -> tuple[str | None, bool]: ...
+    def find_operator_catalog_drift_slugs(
+        self,
+        admin_db: Path,
+        running_in_sync_slugs: tuple[str, ...],
+        target_digest: str | None,
+    ) -> tuple[str, ...]: ...
+    def record_operator_deployment_release(
+        self,
+        admin_db: Path,
+        slug: str,
+        release_id: str | None,
+        release_tag: str,
+        image_digest: str,
+    ) -> bool: ...
     def count_live_operators(self, admin_db: Path) -> int: ...
     def verify_service_runtime(self, releases_current: Path) -> tuple[bool, str]: ...
     def run_cleanup(self, *, apply: bool, extra_keep: tuple[str, ...]) -> str: ...
@@ -378,6 +392,118 @@ def _register_qualified_release_sqlite(
         conn.close()
 
 
+def _operator_has_active_provisioning_job(conn: sqlite3.Connection, operator_id: str) -> bool:
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'provisioning_jobs'"
+    ).fetchone()
+    if has_table is None:
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM provisioning_jobs "
+        "WHERE operator_id = ? AND state NOT IN ('succeeded', 'failed') LIMIT 1",
+        (operator_id,),
+    ).fetchone()
+    return row is not None
+
+
+def _find_operator_catalog_drift_sqlite(
+    admin_db: Path,
+    running_in_sync_slugs: tuple[str, ...],
+    target_digest: str | None,
+) -> tuple[str, ...]:
+    if not admin_db.is_file() or not running_in_sync_slugs or not target_digest:
+        return ()
+    target_hex = target_digest.removeprefix("sha256:")
+    conn = _open_readonly_sqlite(admin_db)
+    try:
+        drifted: list[str] = []
+        for slug in sorted(set(running_in_sync_slugs)):
+            op = conn.execute(
+                "SELECT operator_id FROM operators "
+                "WHERE workspace_slug = ? AND desired_access != 'retired' "
+                "  AND setup_state NOT IN ('retired', 'pending', 'preparing') "
+                "LIMIT 1",
+                (slug,),
+            ).fetchone()
+            if op is None or _operator_has_active_provisioning_job(conn, str(op[0])):
+                continue
+            cd = conn.execute(
+                "SELECT cd.state, dqr.artifact_digest, oqr.artifact_digest "
+                "FROM component_deployments cd "
+                "LEFT JOIN qualified_releases dqr ON dqr.release_id = cd.desired_release_id "
+                "LEFT JOIN qualified_releases oqr ON oqr.release_id = cd.observed_release_id "
+                "WHERE cd.operator_id = ? AND cd.component = 'operator' LIMIT 1",
+                (str(op[0]),),
+            ).fetchone()
+            if cd is None:
+                continue
+            if cd[0] != "applied" or cd[1] != target_hex or cd[2] != target_hex:
+                drifted.append(slug)
+        return tuple(drifted)
+    finally:
+        conn.close()
+
+
+def _record_operator_deployment_release_sqlite(
+    admin_db: Path,
+    slug: str,
+    release_id: str,
+    release_tag: str,
+    image_digest: str,
+) -> bool:
+    assert_not_symlinked(admin_db)
+    conn = sqlite3.connect(str(admin_db), timeout=10.0, isolation_level=None)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        rel = conn.execute(
+            "SELECT 1 FROM qualified_releases "
+            "WHERE release_id = ? AND component = 'operator' AND state = 'qualified' LIMIT 1",
+            (release_id,),
+        ).fetchone()
+        if rel is None:
+            raise HostOperationError(
+                f"Operator release {release_id!r} is not qualified in admin.sqlite"
+            )
+        op = conn.execute(
+            "SELECT operator_id FROM operators "
+            "WHERE workspace_slug = ? AND desired_access != 'retired' "
+            "  AND setup_state NOT IN ('retired', 'pending', 'preparing') "
+            "LIMIT 1",
+            (slug,),
+        ).fetchone()
+        if op is None or _operator_has_active_provisioning_job(conn, str(op[0])):
+            conn.execute("COMMIT")
+            return False
+        cd = conn.execute(
+            "SELECT component_deployment_id, desired_release_id, observed_release_id, state "
+            "FROM component_deployments "
+            "WHERE operator_id = ? AND component = 'operator' LIMIT 1",
+            (str(op[0]),),
+        ).fetchone()
+        if cd is None or (cd[1] == release_id and cd[2] == release_id and cd[3] == "applied"):
+            conn.execute("COMMIT")
+            return False
+        digest12 = image_digest.removeprefix("sha256:")[:12]
+        obs_ref = f"epm-ctl:{release_tag}:{digest12}"
+        now_ms = int(time.time() * 1000)
+        conn.execute(
+            "UPDATE component_deployments "
+            "SET desired_release_id = ?, observed_release_id = ?, state = 'applied', "
+            "    observation_ref = ?, observed_at = ?, revision = revision + 1 "
+            "WHERE component_deployment_id = ?",
+            (release_id, release_id, obs_ref, now_ms, str(cd[0])),
+        )
+        conn.execute("COMMIT")
+        return True
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+
+
 @dataclass(frozen=True)
 class SystemHostPaths:
     python_bin: Path = Path("/opt/epm/host-agent/bin/python")
@@ -589,6 +715,35 @@ class SystemHostOperations:
                 _restore_central_sqlite_ownership(admin_db)
         return _register_qualified_release_sqlite(
             admin_db, digest_hex, artifact_ref, qualification_ref
+        )
+
+    def find_operator_catalog_drift_slugs(
+        self,
+        admin_db: Path,
+        running_in_sync_slugs: tuple[str, ...],
+        target_digest: str | None,
+    ) -> tuple[str, ...]:
+        return _find_operator_catalog_drift_sqlite(admin_db, running_in_sync_slugs, target_digest)
+
+    def record_operator_deployment_release(
+        self,
+        admin_db: Path,
+        slug: str,
+        release_id: str | None,
+        release_tag: str,
+        image_digest: str,
+    ) -> bool:
+        if not release_id or not admin_db.is_file():
+            return False
+        if os.geteuid() == 0:
+            try:
+                return _record_operator_deployment_release_sqlite(
+                    admin_db, slug, release_id, release_tag, image_digest
+                )
+            finally:
+                _restore_central_sqlite_ownership(admin_db)
+        return _record_operator_deployment_release_sqlite(
+            admin_db, slug, release_id, release_tag, image_digest
         )
 
     def count_live_operators(self, admin_db: Path) -> int:

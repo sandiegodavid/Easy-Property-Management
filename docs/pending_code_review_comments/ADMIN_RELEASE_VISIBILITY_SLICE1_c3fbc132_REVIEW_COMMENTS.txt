@@ -1,0 +1,37 @@
+Admin Portal Operator Release Visibility — Slice 1 Review Comments
+Date: 2026-12-29
+Branch: feat/admin-operator-release-visibility
+Reviewed Commit: c3fbc132
+Design Spec: docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md (Slice 1)
+Reviewed Files:
+  - application/apps/server/app/modules/hosted_admin/application/ui_contracts.py
+  - application/apps/server/app/modules/hosted_admin/infrastructure/admin_control.py
+  - application/apps/server/app/modules/hosted_admin/tests/test_admin_control.py
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md
+Verdict: APPROVED (0 open, 0 regressed)
+
+================================================================================
+Findings
+================================================================================
+
+(None — 0 open, 0 regressed)
+
+================================================================================
+Independent Verification Summary
+================================================================================
+
+- Contract & backward compatibility (`ui_contracts.py:24,74-82`):
+  All 7 additive optional fields match Slice 1 (using `EpochMillis` for
+  `release_observed_at`), and `release_id: CanonicalId` is preserved.
+- Single-query read model (`admin_control.py:1828-1856,1957-2009,2170-2182`):
+  Both `_list_operators_with_revisions()` and `detail_operator_with_revision()`
+  use two O(1) primary-key `LEFT JOIN main.qualified_releases` joins (`dqr`,
+  `oqr`) with 0 additional queries per operator row; `_summary_from_row()` maps
+  all 7 fields accurately.
+- Validation executed independently:
+  - `.venv/bin/pytest -q apps/server/app/platform/tests/test_hosted_ui_contracts.py
+    apps/server/app/modules/hosted_admin/tests/test_admin_control.py
+    apps/server/app/modules/hosted_admin/tests/test_admin_lite_http.py` -> 105 passed
+  - `.venv/bin/ruff check --config pyproject.toml` -> All checks passed!
+  - `.venv/bin/ruff format --check --config pyproject.toml` -> 3 files already formatted
+  - `.venv/bin/python scripts/check_module_complexity.py` -> Module findings {}

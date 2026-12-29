@@ -1,0 +1,42 @@
+Admin Portal Operator Release Visibility — Slice 3 Review Comments
+Date: 2026-12-29
+Branch: feat/admin-operator-release-visibility
+Reviewed Commit: 900e2709
+Design Spec: docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md (Slice 3)
+Reviewed Files:
+  - application/apps/web/src/admin/admin-api.ts
+  - application/apps/web/src/admin/AdminWorkspace.tsx
+  - application/apps/web/component-tests/admin-lite.spec.ts
+  - docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md
+Verdict: APPROVED (0 open, 0 regressed)
+
+================================================================================
+Findings
+================================================================================
+
+(None — 0 open, 0 regressed)
+
+================================================================================
+Independent Verification Summary
+================================================================================
+
+- TypeScript contract (`admin-api.ts:71-77`):
+  All 7 optional release fields match Slice 1 `OperatorSummary` (`hosted_admin`),
+  preserving `release_id: string` and `repair-runtime` payload compatibility.
+- Formatting helper & UI (`AdminWorkspace.tsx:88-183,933-975,1638,1731-1741`):
+  `formatOperatorRelease()` handles `needs_attention`, `unknown`, `applying`,
+  `pending`, legacy unobserved mocks, out-of-sync mismatch, and `applied`
+  states cleanly; Operators table adds the `Release` column inside `.table-wrap`
+  without introducing viewport overflow at 390px/900px/1440px; Operator detail
+  card displays `Running release` + short digest + observed timestamp,
+  `Deployment status`, `Target release`, and retains full `Release ID` UUID.
+- Component test coverage (`admin-lite.spec.ts:875-977`):
+  Verifies applied, applying, pending, and needs_attention rows in the
+  Operators table plus detail card inspection, while all 13 pre-existing tests
+  continue passing cleanly.
+- Independent validation executed on `900e2709`:
+  - `npm run lint` (`eslint . --max-warnings 0`) -> passed
+  - `npm run format:check` (`prettier . --check`) -> passed
+  - `npm run typecheck` -> Type checking passed (292 source files)
+  - `npx playwright test --config playwright.components.config.ts
+    apps/web/component-tests/admin-lite.spec.ts` -> 14 passed

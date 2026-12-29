@@ -1825,8 +1825,13 @@ class AdminControlService:
                         "  o.operator_id, o.workspace_id, o.display_name, o.workspace_slug, "
                         "  o.display_state AS setup_state,o.priority,o.provision_op,o.delivery, o.desired_access, o.subject, o.created_at, o.revision, "
                         "  cd.component_deployment_id, cd.revision AS deployment_revision, "
-                        "  cd.desired_release_id, cd.state AS deployment_state, "
+                        "  cd.desired_release_id, cd.observed_release_id, "
+                        "  cd.state AS deployment_state, cd.observed_at AS deployment_observed_at, "
                         "  cd.observation_ref, "
+                        "  dqr.artifact_ref AS desired_release_artifact_ref, "
+                        "  dqr.artifact_digest AS desired_release_artifact_digest, "
+                        "  oqr.artifact_ref AS observed_release_artifact_ref, "
+                        "  oqr.artifact_digest AS observed_release_artifact_digest, "
                         f"  {UNIT_COLUMNS} obs.effective_enabled AS obs_enabled, obs.usage_bytes AS obs_usage, "
                         "  obs.usable_bytes AS obs_usable, obs.sqlite_bytes AS obs_sqlite_bytes, "
                         "  obs.r2_dedup_bytes AS obs_r2_dedup_bytes, "
@@ -1845,6 +1850,10 @@ class AdminControlService:
                         f"{DIRECTORY}"
                         "JOIN main.component_deployments cd "
                         "  ON cd.operator_id = o.operator_id AND cd.component = 'operator' "
+                        "LEFT JOIN main.qualified_releases dqr "
+                        "  ON dqr.release_id = cd.desired_release_id "
+                        "LEFT JOIN main.qualified_releases oqr "
+                        "  ON oqr.release_id = cd.observed_release_id "
                         "LEFT JOIN main.workspace_subscriptions ws ON ws.operator_id=o.operator_id "
                         "LEFT JOIN main.operator_source_observations obs "
                         "  ON obs.operator_id = o.operator_id AND obs.access_epoch=o.access_epoch "
@@ -1945,8 +1954,13 @@ class AdminControlService:
                         "  o.operator_id, o.workspace_id, o.display_name, o.workspace_slug, "
                         "  o.display_state AS setup_state,o.priority,o.provision_op,o.delivery, o.desired_access, o.subject, o.created_at, o.revision, "
                         "  cd.component_deployment_id, cd.revision AS deployment_revision, "
-                        "  cd.desired_release_id, cd.state AS deployment_state, "
+                        "  cd.desired_release_id, cd.observed_release_id, "
+                        "  cd.state AS deployment_state, cd.observed_at AS deployment_observed_at, "
                         "  cd.observation_ref, "
+                        "  dqr.artifact_ref AS desired_release_artifact_ref, "
+                        "  dqr.artifact_digest AS desired_release_artifact_digest, "
+                        "  oqr.artifact_ref AS observed_release_artifact_ref, "
+                        "  oqr.artifact_digest AS observed_release_artifact_digest, "
                         f"  {UNIT_COLUMNS} obs.effective_enabled AS obs_enabled, obs.usage_bytes AS obs_usage, "
                         "  obs.usable_bytes AS obs_usable, obs.sqlite_bytes AS obs_sqlite_bytes, "
                         "  obs.r2_dedup_bytes AS obs_r2_dedup_bytes, "
@@ -1985,6 +1999,10 @@ class AdminControlService:
                         f"{DIRECTORY}"
                         "JOIN main.component_deployments cd "
                         "  ON cd.operator_id = o.operator_id AND cd.component = 'operator' "
+                        "LEFT JOIN main.qualified_releases dqr "
+                        "  ON dqr.release_id = cd.desired_release_id "
+                        "LEFT JOIN main.qualified_releases oqr "
+                        "  ON oqr.release_id = cd.observed_release_id "
                         "LEFT JOIN main.workspace_subscriptions ws "
                         "  ON ws.operator_id = o.operator_id "
                         "LEFT JOIN main.workspace_policies dwp "
@@ -2156,6 +2174,17 @@ class AdminControlService:
             protection=protection_section,
             degraded_modules=degraded_modules,
             release_id=row["desired_release_id"],
+            release_artifact_ref=row["desired_release_artifact_ref"],
+            release_artifact_digest=row["desired_release_artifact_digest"],
+            observed_release_id=row["observed_release_id"],
+            observed_release_artifact_ref=row["observed_release_artifact_ref"],
+            observed_release_artifact_digest=row["observed_release_artifact_digest"],
+            release_observed_at=(
+                int(row["deployment_observed_at"])
+                if row["deployment_observed_at"] is not None
+                else None
+            ),
+            deployment_state=row["deployment_state"],
             binding_id=row["component_deployment_id"],
             resource_generation=int(row["deployment_revision"]),
             operation=operation,

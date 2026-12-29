@@ -85,6 +85,104 @@ function ProvisioningStatus({
   );
 }
 
+function formatShortDigest(digest?: string | null): string | null {
+  if (!digest) return null;
+  const clean = digest.replace(/^sha256:/, "").trim();
+  return clean ? clean.slice(0, 12) : null;
+}
+
+function formatReleaseRef(ref: string | null | undefined, id: string): string {
+  const trimmed = ref?.trim();
+  return trimmed ? trimmed : id.slice(0, 8);
+}
+
+interface FormattedOperatorRelease {
+  tablePrimary: string;
+  tableSecondary: string | null;
+  statusLabel: string | null;
+  runningLabel: string | null;
+  runningDigestShort: string | null;
+  targetLabel: string;
+  targetDigestShort: string | null;
+  showTargetSeparately: boolean;
+}
+
+function formatOperatorRelease(op: OperatorSummary): FormattedOperatorRelease {
+  const targetLabel = formatReleaseRef(op.release_artifact_ref, op.release_id);
+  const targetDigestShort = formatShortDigest(op.release_artifact_digest);
+  const hasObserved = Boolean(op.observed_release_id);
+  const runningLabel = op.observed_release_id
+    ? formatReleaseRef(op.observed_release_artifact_ref, op.observed_release_id)
+    : null;
+  const runningDigestShort = formatShortDigest(op.observed_release_artifact_digest);
+  const mismatched = hasObserved && op.observed_release_id !== op.release_id;
+  const state = op.deployment_state ?? null;
+
+  if (state === "needs_attention" || state === "unknown") {
+    const statusLabel = state === "needs_attention" ? "Needs attention" : "Status unknown";
+    return {
+      tablePrimary: statusLabel,
+      tableSecondary: runningLabel
+        ? `Running ${runningLabel} · Target ${targetLabel}`
+        : `Target ${targetLabel}`,
+      statusLabel,
+      runningLabel,
+      runningDigestShort,
+      targetLabel,
+      targetDigestShort,
+      showTargetSeparately: true,
+    };
+  }
+  if (state === "applying") {
+    return {
+      tablePrimary: "Updating",
+      tableSecondary: runningLabel
+        ? `Running ${runningLabel} → ${targetLabel}`
+        : `Target ${targetLabel}`,
+      statusLabel: "Updating",
+      runningLabel,
+      runningDigestShort,
+      targetLabel,
+      targetDigestShort,
+      showTargetSeparately: true,
+    };
+  }
+  if (state === "pending" || (!hasObserved && state !== "applied")) {
+    return {
+      tablePrimary: state === "pending" ? "Pending" : targetLabel,
+      tableSecondary: state === "pending" ? `Target ${targetLabel}` : targetDigestShort,
+      statusLabel: state === "pending" ? "Pending" : null,
+      runningLabel: null,
+      runningDigestShort: null,
+      targetLabel,
+      targetDigestShort,
+      showTargetSeparately: true,
+    };
+  }
+  if (mismatched && runningLabel) {
+    return {
+      tablePrimary: runningLabel,
+      tableSecondary: `Target ${targetLabel}`,
+      statusLabel: "Out of sync",
+      runningLabel,
+      runningDigestShort,
+      targetLabel,
+      targetDigestShort,
+      showTargetSeparately: true,
+    };
+  }
+  return {
+    tablePrimary: runningLabel ?? targetLabel,
+    tableSecondary: runningDigestShort ?? targetDigestShort,
+    statusLabel: null,
+    runningLabel: runningLabel ?? targetLabel,
+    runningDigestShort: runningDigestShort ?? targetDigestShort,
+    targetLabel,
+    targetDigestShort,
+    showTargetSeparately: false,
+  };
+}
+
 type Snapshot<T> = { key: object; data?: T; error?: string; pending: boolean };
 
 // A snapshot is valid only for its request path and latest refresh.
@@ -828,9 +926,48 @@ export function AdminWorkspace({
                   ? `${op.access.data.effective_enabled ? "Enabled" : "Disabled"} (${formatTimestamp(op.access.freshness?.as_of)})`
                   : "Unavailable"}
               </p>
-              <p>
-                <strong>Release:</strong> <code>{op.release_id}</code>
-              </p>
+              {(() => {
+                const rel = formatOperatorRelease(op);
+                return (
+                  <>
+                    <p>
+                      <strong>Running release:</strong>{" "}
+                      {rel.runningLabel ? (
+                        <>
+                          <code>{rel.runningLabel}</code>
+                          {rel.runningDigestShort && (
+                            <span className="muted"> ({rel.runningDigestShort})</span>
+                          )}
+                          {op.release_observed_at != null && (
+                            <span className="muted">
+                              {" "}
+                              · observed {formatTimestamp(op.release_observed_at)}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        "Not yet observed"
+                      )}
+                    </p>
+                    {rel.statusLabel && (
+                      <p>
+                        <strong>Deployment status:</strong> {rel.statusLabel}
+                      </p>
+                    )}
+                    {rel.showTargetSeparately && (
+                      <p>
+                        <strong>Target release:</strong> <code>{rel.targetLabel}</code>
+                        {rel.targetDigestShort && (
+                          <span className="muted"> ({rel.targetDigestShort})</span>
+                        )}
+                      </p>
+                    )}
+                    <p className="muted">
+                      <strong>Release ID:</strong> <code>{op.release_id}</code>
+                    </p>
+                  </>
+                );
+              })()}
             </article>
 
             <article className="card">
@@ -1498,6 +1635,7 @@ export function AdminWorkspace({
                 <th>Internal storage</th>
                 <th>Protection</th>
                 <th>Integrity</th>
+                <th>Release</th>
                 <th>Action</th>
               </tr>
             </thead>
@@ -1589,6 +1727,17 @@ export function AdminWorkspace({
                       : item.degraded_modules.length === 0
                         ? "Healthy"
                         : `Degraded (${item.degraded_modules.length})`}
+                  </td>
+                  <td>
+                    {(() => {
+                      const rel = formatOperatorRelease(item);
+                      return (
+                        <>
+                          <span>{rel.tablePrimary}</span>
+                          {rel.tableSecondary && <div className="muted">{rel.tableSecondary}</div>}
+                        </>
+                      );
+                    })()}
                   </td>
                   <td>
                     <button

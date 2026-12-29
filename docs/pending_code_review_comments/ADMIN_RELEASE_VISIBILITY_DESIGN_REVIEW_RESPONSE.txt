@@ -1,0 +1,31 @@
+Admin Portal Operator Release Visibility — Design Review Response (Round 1)
+Date: 2026-12-29
+Branch: feat/admin-operator-release-visibility
+Original Review File: docs/pending_code_review_comments/ADMIN_RELEASE_VISIBILITY_DESIGN_REVIEW_COMMENTS.txt
+Updated Design Doc: docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md
+
+Summary of Changes:
+
+1. [P1] F-01 (`TimestampMs` -> `EpochMillis`)
+   - Updated Slice 1 (`docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:65`) to use `EpochMillis` from `app.platform.hosted_contracts.values`.
+
+2. [P1] F-02 (Already-`in_sync` operator catch-up reachability, phases, rollback & `release_id is None`)
+   - Added read-only `find_operator_catalog_drift_slugs()` to `HostOperations` / `SystemHostOperations` and `catalog_sync_slugs: tuple[str, ...] = ()` to `ReconcilePlan` (`docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:88-107`).
+   - Kept `catalog_sync_slugs` separate from `canary_slug` / `cohort_slugs` so catalog-only catch-up never triggers container restarts, backup gates, or `--smoke-storage-state` preflight refusals, while keeping `plan.zero_changes = False` until converged.
+   - Specified returning `operator_release_id: str | None` from `_activate_pointers_and_catalog()` (cleanly skipping catalog writes if `None`), health-checking `in_sync` containers via `check_container_health_ready()` before updating `component_deployments`, and explicit handling across `apply` (`rollout` vs `redeploy-zero-op`, `canary`/`all` phases) and `rollback`.
+
+3. [P1] F-03 (`PRAGMA foreign_keys = ON`, `state = 'qualified'`, active-provisioning guard, `sha256:` stripping)
+   - Updated Slice 2 Deliverable 1 (`docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:92-100`) to require:
+     - `PRAGMA foreign_keys = ON` before `BEGIN IMMEDIATE`;
+     - explicit verification that `release_id` exists in `qualified_releases` with `component = 'operator' AND state = 'qualified'`;
+     - returning `False` when `admin_db` is missing, `release_id` is empty/None, operator is missing/retired/`setup_state IN ('pending', 'preparing')`, or an active `provisioning_jobs` row (`state NOT IN ('succeeded', 'failed')`) exists;
+     - normalizing `image_digest.removeprefix("sha256:")[:12]` for `observation_ref`.
+
+4. [P2] F-04 (`deployment_state` UI handling in `formatOperatorRelease` and detail card)
+   - Updated Slice 3 (`docs/active/ADMIN_OPERATOR_RELEASE_VISIBILITY_DESIGN.md:133-155`) to explicitly surface `needs_attention`, `unknown`, `applying`, and `pending` states alongside running/target releases while preserving graceful fallback for legacy mocks omitting `deployment_state`.
+
+5. [P2] F-05 (Accurate codebase method citations)
+   - Updated method names in Sections 1, 3, and 4 to `_list_operators_with_revisions()` / `detail_operator_with_revision()` (`admin_control.py`) and `_roll_operator_slug()` / `_activate_pointers_and_catalog()` / `_handle_apply()` / `_handle_rollback()` (`reconciler.py`).
+
+Validation:
+- Design-only revision (no code modified yet). Ready for focused Round 2 re-review of F-01 through F-05.

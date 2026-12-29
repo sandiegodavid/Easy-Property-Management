@@ -958,3 +958,108 @@ def test_legacy_provisioning_is_inert_across_startup(env):
             )
             assert db.scalar(text("SELECT count(*) FROM invitations")) == 0
             assert set(db.scalars(text("SELECT state FROM operations"))) == set(OperationState)
+
+
+def test_operator_release_visibility_across_pending_applied_and_mismatched_states(env):
+    service: AdminControlService = env["service"]
+    principal = actor()
+    second_release_id = "00000000-0000-4000-8000-000000000199"
+    with immediate_transaction(env["engine"]) as db:
+        db.execute(
+            text(
+                "INSERT INTO main.qualified_releases ("
+                "  release_id, component, artifact_kind, artifact_digest, artifact_ref, "
+                "  compatibility_manifest_ref, compatibility_manifest_sha256, "
+                "  business_schema_revision, access_schema_revision, admin_schema_revision, "
+                "  admin_recovery_schema_revision, inventory_schema_revision, "
+                "  recovery_schema_revision, qualification_ref, state, qualified_at, revision"
+                ") SELECT "
+                "  :new_id, component, artifact_kind, :digest, :ref, "
+                "  compatibility_manifest_ref, compatibility_manifest_sha256, "
+                "  business_schema_revision, access_schema_revision, admin_schema_revision, "
+                "  admin_recovery_schema_revision, inventory_schema_revision, "
+                "  recovery_schema_revision, qualification_ref, 'qualified', qualified_at + 1000, 1 "
+                "FROM main.qualified_releases WHERE release_id = :base_id"
+            ),
+            {
+                "new_id": second_release_id,
+                "digest": "b" * 64,
+                "ref": "epm-h07-operator:h07-20261229-r5",
+                "base_id": RELEASE_ID,
+            },
+        )
+        base_rel = (
+            db.execute(
+                text(
+                    "SELECT artifact_ref, artifact_digest FROM main.qualified_releases "
+                    "WHERE release_id = :id"
+                ),
+                {"id": RELEASE_ID},
+            )
+            .mappings()
+            .one()
+        )
+
+    create_cmd = make_create_command(
+        env["policy_id"],
+        slug="rel-vis",
+        email="rel-vis@example.invalid",
+        expected_revision=1,
+        idempotency_key="rel-vis-create",
+    )
+    service.execute(principal, create_cmd)
+    op_id = create_cmd.intent.payload.operator_id
+
+    # 1. Pending state: desired release ref/digest populated, observed fields None
+    detail_pending = service.detail_operator(principal, op_id).operator
+    assert detail_pending.release_id == RELEASE_ID
+    assert detail_pending.release_artifact_ref == base_rel["artifact_ref"]
+    assert detail_pending.release_artifact_digest == base_rel["artifact_digest"]
+    assert detail_pending.observed_release_id is None
+    assert detail_pending.observed_release_artifact_ref is None
+    assert detail_pending.observed_release_artifact_digest is None
+    assert detail_pending.release_observed_at is None
+    assert detail_pending.deployment_state == "pending"
+
+    # 2. Applied state: observed matches desired
+    with immediate_transaction(env["engine"]) as db:
+        db.execute(
+            text(
+                "UPDATE main.component_deployments "
+                "SET observed_release_id = desired_release_id, state = 'applied', "
+                "    observation_ref = 'epm-ctl:test:1', observed_at = :obs_at, revision = 2 "
+                "WHERE operator_id = :op_id AND component = 'operator'"
+            ),
+            {"op_id": op_id, "obs_at": NOW + 5000},
+        )
+    list_applied = service.list_operators(
+        principal,
+        ObservationQuery(deployment_id=DEPLOYMENT_ID, scope=DeploymentScope(), limit=10),
+        AdminFilters(),
+    ).directory.data.items
+    matched = [item for item in list_applied if item.operator_id == op_id][0]
+    assert matched.release_id == RELEASE_ID
+    assert matched.observed_release_id == RELEASE_ID
+    assert matched.observed_release_artifact_ref == base_rel["artifact_ref"]
+    assert matched.observed_release_artifact_digest == base_rel["artifact_digest"]
+    assert matched.release_observed_at == NOW + 5000
+    assert matched.deployment_state == "applied"
+
+    # 3. Mismatched applying / needs_attention state: desired != observed
+    with immediate_transaction(env["engine"]) as db:
+        db.execute(
+            text(
+                "UPDATE main.component_deployments "
+                "SET desired_release_id = :target_id, state = 'applying', revision = 3 "
+                "WHERE operator_id = :op_id AND component = 'operator'"
+            ),
+            {"op_id": op_id, "target_id": second_release_id},
+        )
+    detail_applying = service.detail_operator(principal, op_id).operator
+    assert detail_applying.release_id == second_release_id
+    assert detail_applying.release_artifact_ref == "epm-h07-operator:h07-20261229-r5"
+    assert detail_applying.release_artifact_digest == "b" * 64
+    assert detail_applying.observed_release_id == RELEASE_ID
+    assert detail_applying.observed_release_artifact_ref == base_rel["artifact_ref"]
+    assert detail_applying.observed_release_artifact_digest == base_rel["artifact_digest"]
+    assert detail_applying.deployment_state == "applying"
