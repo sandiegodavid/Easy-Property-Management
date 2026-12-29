@@ -532,7 +532,7 @@ export function TabletRail({
   }
 
   function handleSwipePointerDown(event: ReactPointerEvent<HTMLElement>) {
-    if (!isOverlayOpen || swipeRef.current !== null || !event.isPrimary) return;
+    if (!isOverlayOpen || swipeRef.current?.engaged || !event.isPrimary) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     swipeRef.current = {
       pointerId: event.pointerId,

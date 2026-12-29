@@ -17,7 +17,9 @@
 
 ## Slice 1 — Unified Tablet Top Chrome, Overlay Drawer Ergonomics & Property Workspace Space Recovery
 
-- **Status:** Implemented — Pending Review
+- **Status:** Review Fixes Committed — Pending Focused Re-Review
+- **Initial commit:** `de023ac4`
+- **Review record:** [UI-TABLET-001_SLICE1_de023ac4_REVIEW_COMMENTS.txt](../pending_code_review_comments/UI-TABLET-001_SLICE1_de023ac4_REVIEW_COMMENTS.txt) · [UI-TABLET-001_SLICE1_de023ac4_REVIEW_RESPONSE.txt](../pending_code_review_comments/UI-TABLET-001_SLICE1_de023ac4_REVIEW_RESPONSE.txt)
 - **Changed files:**
   - `application/packages/ui/src/tokens.css` (`--tablet-topbar-height: 3.5rem`)
   - `application/apps/web/src/app/mobile-navigation.tsx` (`TabletTopBar`, `TabletRail` inner dialog ARIA, widened `inert` + body scroll lock, guarded swipe-left-to-close with deferred pointer capture & `pointercancel`/`lostpointercapture` cleanup)

@@ -1698,6 +1698,31 @@ test("UI-TABLET-001 Slice 1: unified tablet top bar, overlay drawer ergonomics, 
   await expect(rail).toHaveAttribute("data-expanded", "true");
   expect(await rail.evaluate((el) => (el as HTMLElement).style.transform)).toBe("");
 
+  // Unengaged pointerdown (e.g. pointer released outside rail before -12px threshold) must never deadlock future swipes.
+  await rail.evaluate((el) => {
+    el.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 9,
+        pointerType: "touch",
+        clientX: 180,
+        clientY: 220,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 9,
+        pointerType: "touch",
+        clientX: 176,
+        clientY: 245,
+      }),
+    );
+  });
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+
   // Guarded swipe-left >= 56px closes overlay rail, clears transform/inert/scroll-lock, and restores focus.
   await rail.evaluate((el) => {
     el.dispatchEvent(
@@ -1759,6 +1784,16 @@ test("UI-TABLET-001 Slice 1: unified tablet top bar, overlay drawer ergonomics, 
   await railToggle.focus();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
+  await expect(railToggle).toBeFocused();
+  const focusTooltip = await railToggle.locator(".tablet-rail-label").evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      clipPath: style.clipPath,
+      width: el.getBoundingClientRect().width,
+    };
+  });
+  expect(focusTooltip.clipPath).toBe("none");
+  expect(focusTooltip.width).toBeGreaterThan(1);
   const hasHoverGate = await page.evaluate(() => {
     for (const sheet of Array.from(document.styleSheets)) {
       let rules: CSSRuleList;

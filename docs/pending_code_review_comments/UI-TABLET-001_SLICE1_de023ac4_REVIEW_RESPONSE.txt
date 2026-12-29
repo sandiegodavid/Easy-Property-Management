@@ -1,0 +1,22 @@
+Operator Tablet Experience Improvements (UI-TABLET-001) Slice 1 Review Response
+Date: 2026-12-29
+Responding to: docs/pending_code_review_comments/UI-TABLET-001_SLICE1_de023ac4_REVIEW_COMMENTS.txt (commit de023ac4)
+
+Summary of Changes:
+
+1. [P1] Prevent stale unengaged `swipeRef.current` from deadlocking future swipe-left gestures
+   - `application/apps/web/src/app/mobile-navigation.tsx:534-535`: Changed `handleSwipePointerDown` guard from `swipeRef.current !== null` to `swipeRef.current?.engaged`, so a new primary `pointerdown` cleanly replaces any stale unengaged gesture left behind when a prior pointer was released outside `aside.tablet-rail` or after a vertical scroll abort.
+   - `application/apps/web/tests/responsive-mobile-tablet.spec.ts:1703-1731`: Added regression case dispatching an unengaged vertical-scroll `pointerdown` + `pointermove` without `pointerup`, followed by a valid horizontal swipe-left dismissal.
+
+2. [P2] Preserve bottom safe-area padding when expanded `.tablet-rail` scrolls
+   - `application/apps/web/src/style.css:1981-1986`: Changed `.tablet-rail-inner` from `flex: 1 1 auto; min-height: 0;` to `flex: 1 0 auto;`, keeping `.sidebar-footer { margin-top: auto }` pinned when short while allowing tall expanded rail content to grow cleanly inside `aside.tablet-rail` and preserve bottom safe-area padding.
+
+3. [P2] Assert collapsed-rail `:focus-visible` reveals `.tablet-rail-label`
+   - `application/apps/web/tests/responsive-mobile-tablet.spec.ts:1777-1792`: Added explicit computed-style assertion (`clipPath === "none"` and `boundingClientRect().width > 1`) on `railToggle.locator(".tablet-rail-label")` while `railToggle` is keyboard-focused.
+
+Validation:
+- `npm run format:check` (passed)
+- `npm run lint` (`--max-warnings 0`, passed)
+- `npm run typecheck` (292 source files, passed)
+- `npm run package:web` (passed)
+- `npm run test:web -- apps/web/tests/responsive-mobile-tablet.spec.ts apps/web/tests/shell.spec.ts` (27/27 passed)
