@@ -285,6 +285,7 @@ def _setup_stores(tmp_path: Path):
             text("""UPDATE workspace_subscriptions SET dispatch_status='confirmed',
            effective_policy_id=:policy_id,effective_plan_code=:plan_code,
            effective_policy_version=:policy_version,effective_max_units=:max_units,
+           effective_max_members=:max_members,
            effective_storage_mode=:storage_mode,effective_lifecycle=:subscription_lifecycle,
            effective_starts_at=:subscription_effective_at,effective_expires_at=:subscription_expires_at,
            effective_policy_revision=:policy_revision,effective_receipt_ref=:receipt,
@@ -873,6 +874,7 @@ def test_policy_admission_requires_both_readiness_signals(queued_policy, missing
             db.execute(
                 text("""UPDATE workspace_subscriptions SET dispatch_status='pending',
                 effective_policy_id=NULL,effective_plan_code=NULL,effective_policy_version=NULL,
+                effective_max_members=NULL,
                 effective_storage_mode=NULL,effective_lifecycle=NULL,effective_starts_at=NULL,
                 effective_policy_revision=NULL,effective_receipt_ref=NULL,effective_confirmed_at=NULL""")
             )

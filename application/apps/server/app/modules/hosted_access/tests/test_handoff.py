@@ -72,6 +72,18 @@ def handoffs(central, tmp_path):
             connection.execute(
                 text("UPDATE access_meta SET subject='uid', effective_access='enabled'")
             )
+            connection.execute(
+                text(
+                    "INSERT INTO workspace_members ("
+                    "member_id, operator_id, issuer, subject, email_key, display_name, "
+                    "role, status, session_generation, invited_by_member_id, joined_at, "
+                    "removed_at, removed_by_member_id, revision"
+                    ") VALUES ("
+                    ":op, :op, :issuer, 'uid', :email, 'Workspace Primary', "
+                    "'primary', 'active', 1, NULL, 100, NULL, NULL, 1)"
+                ),
+                {"op": FIRST, "issuer": realm, "email": realm + ":user@example.invalid"},
+            )
         central_secret = Ed25519PrivateKey.generate()
         source_secret = Ed25519PrivateKey.generate()
 

@@ -29,6 +29,8 @@ MAIN_ADMIN_TABLES = (
     "qualified_releases",
     "component_deployments",
     "operators",
+    "workspace_member_routing",
+    "break_glass_primary_transfers",
     "invitations",
     "admin_principals",
     "admin_sessions",

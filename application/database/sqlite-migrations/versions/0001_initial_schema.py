@@ -1105,6 +1105,7 @@ def downgrade() -> None:
         "operator_operations",
         "operator_recovery_records",
         "operator_preferences",
+        "workspace_member_profiles",
     ):
         op.drop_table(table)
     op.execute("DROP TRIGGER ai_command_operations_no_delete")

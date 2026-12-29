@@ -67,26 +67,56 @@ def _enable_access_and_create_session(
             ),
             {"epoch": epoch},
         )
-        gen = int(
+        meta_row = (
             conn.execute(
-                text("SELECT session_generation FROM access_meta WHERE id = 1")
-            ).scalar_one()
+                text(
+                    "SELECT operator_id, issuer, email_key, session_generation "
+                    "FROM access_meta WHERE id = 1"
+                )
+            )
+            .mappings()
+            .one()
         )
+        gen = int(meta_row["session_generation"])
+        existing_member = conn.execute(
+            text("SELECT member_id FROM workspace_members WHERE member_id = :mid"),
+            {"mid": meta_row["operator_id"]},
+        ).scalar_one_or_none()
+        if existing_member is None:
+            conn.execute(
+                text(
+                    "INSERT INTO workspace_members ("
+                    "member_id, operator_id, issuer, subject, email_key, display_name, "
+                    "role, status, session_generation, invited_by_member_id, joined_at, "
+                    "removed_at, removed_by_member_id, revision"
+                    ") VALUES ("
+                    ":op, :op, :issuer, 'sub-alpha', :email, 'Workspace Primary', "
+                    "'primary', 'active', 1, NULL, :now, NULL, NULL, 1)"
+                ),
+                {
+                    "op": meta_row["operator_id"],
+                    "issuer": meta_row["issuer"],
+                    "email": meta_row["email_key"],
+                    "now": clock_ms,
+                },
+            )
         conn.execute(
             text(
                 "INSERT INTO access_sessions ("
-                "session_hash, csrf_hash, actor_subject, handoff_id, generation, access_epoch, "
+                "session_hash, csrf_hash, member_id, member_session_generation, "
+                "actor_subject, handoff_id, generation, access_epoch, "
                 "issued_at, expires_at, managed_valid_until, last_seen_at, revoked_at, "
                 "session_id, managed_session_id, managed_observation_revision, "
                 "revocation_valid_until, remembered_until, remembered, display_label, "
                 "renewed_from_session_id"
                 ") VALUES ("
-                ":shash, :chash, 'sub-alpha', :hid, :gen, :epoch, :now, :exp, :exp, :now, NULL, "
-                ":sid, :msid, 1, :exp, :exp, 0, 'Test Device', NULL)"
+                ":shash, :chash, :mid, 1, 'sub-alpha', :hid, :gen, :epoch, :now, :exp, :exp, "
+                ":now, NULL, :sid, :msid, 1, :exp, :exp, 0, 'Test Device', NULL)"
             ),
             {
                 "shash": digest(cookie_value),
                 "chash": digest(csrf_value),
+                "mid": meta_row["operator_id"],
                 "hid": str(uuid4()),
                 "gen": gen,
                 "epoch": epoch,

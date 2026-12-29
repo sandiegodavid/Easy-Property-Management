@@ -912,9 +912,10 @@ def test_policy_null_limit_across_both_modes_and_above_50mb_workspace(tmp_path):
             conn.execute(
                 text(
                     "INSERT INTO workspace_policies "
-                    "(policy_id, plan_code, policy_version, max_units, storage_mode, usable_bytes, "
-                    "backup_interval_seconds, retained_nightly_points, keep_warm, is_test_only, created_at) "
-                    "VALUES (:pid, 'pilot', 2, NULL, 'unit_limited', 50000000, 86400, 7, 1, 0, 1000)"
+                    "(policy_id, plan_code, policy_version, max_units, max_members, storage_mode, "
+                    "usable_bytes, backup_interval_seconds, retained_nightly_points, keep_warm, "
+                    "is_test_only, created_at) "
+                    "VALUES (:pid, 'pilot', 2, NULL, 1, 'unit_limited', 50000000, 86400, 7, 1, 0, 1000)"
                 ),
                 {"pid": str(uuid4())},
             )
@@ -933,12 +934,12 @@ def test_policy_null_limit_across_both_modes_and_above_50mb_workspace(tmp_path):
                 "id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
                 "issuer, subject, email_key, effective_access, access_epoch, session_generation, "
                 "not_before, effective_policy_id, plan_code, policy_version, max_units, "
-                "storage_mode, usable_bytes, subscription_lifecycle, subscription_effective_at, "
-                "subscription_expires_at, policy_revision, maintenance_operation_id, "
-                "restore_generation, revision"
+                "max_members, storage_mode, usable_bytes, subscription_lifecycle, "
+                "subscription_effective_at, subscription_expires_at, policy_revision, "
+                "maintenance_operation_id, restore_generation, revision"
                 ") VALUES ("
                 "1, :d, :o, :w, :b, 1, 'iss', NULL, 'iss:a@b.test', 'disabled', 1, 1, 1000, "
-                ":p, 'pilot', 1, NULL, 'unmetered_fair_use', NULL, 'active', 1000, NULL, 1, NULL, 1, 1)"
+                ":p, 'pilot', 1, NULL, 1, 'unmetered_fair_use', NULL, 'active', 1000, NULL, 1, NULL, 1, 1)"
             ),
             {
                 "d": dep_id,

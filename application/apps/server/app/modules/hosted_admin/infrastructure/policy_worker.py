@@ -49,6 +49,7 @@ class RelayPolicyTransport:
                 AND effective_policy_id=:policy_id AND effective_policy_revision=:policy_revision
                 AND effective_plan_code=:plan_code AND effective_policy_version=:policy_version
                 AND effective_storage_mode=:storage_mode AND effective_max_units IS :max_units
+                AND effective_max_members=:max_members
                 AND effective_lifecycle=:subscription_lifecycle AND effective_starts_at=:subscription_effective_at
                 AND effective_expires_at IS :subscription_expires_at"""),
                 current.applied_policy.model_dump()

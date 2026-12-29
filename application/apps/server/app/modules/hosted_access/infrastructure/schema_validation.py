@@ -76,6 +76,7 @@ def validate_identity_records(connection, store):
     else:
         snapshot = read_policy_snapshot(connection)
         _source_receipts(connection, snapshot)
+        _source_relationships(connection)
 
 
 def _identity_commands(connection):
@@ -135,7 +136,7 @@ def _require_initial_receipt(row, result, initialized):
 def read_policy_snapshot(connection) -> AppliedPolicySnapshot | None:
     row = (
         connection.exec_driver_sql(
-            "SELECT effective_policy_id, plan_code, policy_version, max_units, "
+            "SELECT effective_policy_id, plan_code, policy_version, max_units, max_members, "
             "storage_mode, usable_bytes, subscription_lifecycle, "
             "subscription_effective_at, subscription_expires_at, policy_revision "
             "FROM main.access_meta WHERE id=1"
@@ -150,6 +151,7 @@ def read_policy_snapshot(connection) -> AppliedPolicySnapshot | None:
         plan_code=row["plan_code"],
         policy_version=row["policy_version"],
         max_units=row["max_units"],
+        max_members=row["max_members"],
         storage_mode=row["storage_mode"],
         usable_bytes=row["usable_bytes"],
         subscription_lifecycle=row["subscription_lifecycle"],
@@ -157,6 +159,40 @@ def read_policy_snapshot(connection) -> AppliedPolicySnapshot | None:
         subscription_expires_at=row["subscription_expires_at"],
         policy_revision=row["policy_revision"],
     )
+
+
+def _source_relationships(connection):
+    invalid = connection.exec_driver_sql("""
+        SELECT 1 FROM main.access_meta m
+        WHERE m.id=1 AND m.effective_access='enabled' AND NOT EXISTS (
+            SELECT 1 FROM main.workspace_members wm
+            WHERE wm.operator_id=m.operator_id AND wm.role='primary' AND wm.status='active'
+              AND wm.issuer=m.issuer AND wm.subject=m.subject
+        )
+        UNION ALL
+        SELECT 1 FROM main.workspace_members wm
+        LEFT JOIN main.access_meta m ON m.id=1
+        WHERE m.id IS NULL OR wm.operator_id!=m.operator_id
+        UNION ALL
+        SELECT 1 FROM main.workspace_member_invites wi
+        LEFT JOIN main.access_meta m ON m.id=1
+        WHERE m.id IS NULL OR wi.operator_id!=m.operator_id
+        UNION ALL
+        SELECT 1 FROM main.primary_transfer_requests tr
+        LEFT JOIN main.access_meta m ON m.id=1
+        WHERE m.id IS NULL OR tr.operator_id!=m.operator_id
+        UNION ALL
+        SELECT 1 FROM main.access_break_glass_notices bg
+        LEFT JOIN main.access_meta m ON m.id=1
+        WHERE m.id IS NULL OR bg.operator_id!=m.operator_id
+        UNION ALL
+        SELECT 1 FROM main.access_sessions s
+        JOIN main.workspace_members wm ON wm.member_id=s.member_id
+        WHERE s.member_session_generation>wm.session_generation
+        LIMIT 1
+    """).first()
+    if invalid is not None:
+        raise ValueError("Retained hosted access member relationships are invalid.")
 
 
 def _admin_relationships(connection):
@@ -213,8 +249,18 @@ def _admin_relationships(connection):
             ws.effective_plan_code!=wp.plan_code
             OR ws.effective_policy_version!=wp.policy_version
             OR ws.effective_max_units IS NOT wp.max_units
+            OR ws.effective_max_members IS NOT wp.max_members
             OR ws.effective_storage_mode!=wp.storage_mode
         )
+        UNION ALL
+        SELECT 1 FROM main.break_glass_primary_transfers bg
+        JOIN main.operations op ON op.operation_id=bg.operation_id
+        WHERE op.operator_id IS NOT bg.operator_id
+           OR op.kind NOT IN (
+               'stage_break_glass_primary_transfer',
+               'break_glass_primary_transfer',
+               'cancel_break_glass_primary_transfer'
+           )
         UNION ALL
         SELECT 1 FROM main.workspace_subscriptions ws
         JOIN main.operations op ON op.operation_id=ws.last_operation_id

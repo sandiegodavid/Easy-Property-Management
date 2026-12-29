@@ -9,7 +9,7 @@ In this guide: [Pilot 0 Admin database](#pilot-0-admin-database) · [`control_me
 ## Pilot 0 Admin database
 
 The [H02.2 current baseline](schema-resources.md#main-admin)
-now includes 28 tables: the 22 Pilot 0 tables (with `workspace_policies` generalizing `storage_policies`), two [H07.2 tables](admin-operations.md#admission_attempts), three [H07.1 tables](admin-operations.md#provisioning_jobs), and one `SUB-001` table (`workspace_subscriptions`), plus local FKs, exact structural validation, and separate protected deployment binding. Schema creation populates no authority.
+now includes 30 tables: the 22 Pilot 0 tables (with `workspace_policies` generalizing `storage_policies`), two [H07.2 tables](admin-operations.md#admission_attempts), three [H07.1 tables](admin-operations.md#provisioning_jobs), one `SUB-001` table (`workspace_subscriptions`), and two `SEC-002` tables (`workspace_member_routing`, `break_glass_primary_transfers`), plus local FKs, exact structural validation, and separate protected deployment binding. Schema creation populates no authority.
 
 H02 implements the complete Pilot 0 main-Admin structural baseline across this guide,
 [identity](admin-identity.md) and [operations](admin-operations.md), keeping all local
@@ -71,6 +71,7 @@ the source records the verified applied policy separately. Prices stay outside e
 | `plan_code` | `CODE` | No | — | Plan code. CHECK IN (`pilot`, `trial`, `starter`, `growth`, `professional`, `business`, `custom`). |
 | `policy_version` | `POSITIVE` | No | — | Version of the plan policy. > 0. |
 | `max_units` | `POSITIVE` | Yes | — | Nullable positive active-unit cap. CHECK requires `NULL` iff `plan_code = 'pilot'`, positive otherwise. |
+| `max_members` | `POSITIVE` | No | — | Positive team seat cap (`>= 1`; `1` Pilot, `5` standard tiers, `10` Business; `SEC-002`). |
 | `storage_mode` | `CODE` | No | — | Fair-use storage mode. CHECK IN (`unmetered_fair_use`). |
 | `usable_bytes` | `POSITIVE` | Yes | — | Reserved nullable byte allowance. CHECK requires `NULL` when `storage_mode = 'unmetered_fair_use'`. |
 | `backup_interval_seconds` | `POSITIVE` | No | — | Scheduled backup interval in seconds; not a recovery SLA. > 0. |
@@ -113,6 +114,7 @@ revision, effective snapshot, and receipt reference separately from provider acc
 | `effective_plan_code` | `CODE` | Yes | — | Confirmed effective plan code. |
 | `effective_policy_version` | `POSITIVE` | Yes | — | Confirmed effective policy version. |
 | `effective_max_units` | `POSITIVE` | Yes | — | Confirmed effective unit limit (`NULL` iff `effective_plan_code = 'pilot'`). |
+| `effective_max_members` | `POSITIVE` | Yes | — | Confirmed effective team seat cap (`>= 1` when confirmed; `SEC-002`). |
 | `effective_storage_mode` | `CODE` | Yes | — | Confirmed effective storage mode (`unmetered_fair_use`). |
 | `effective_lifecycle` | `CODE` | Yes | — | Confirmed effective lifecycle state. |
 | `effective_starts_at` | `TIME` | Yes | — | Confirmed effective start time (UTC epoch ms). |
@@ -383,4 +385,57 @@ cleanup completes.
 | `revision` | `REV` | No | — | Monotonic commitment revision. |
 
 Indexes `(state, operator_id)` and `(operator_id, workspace_id)` support admission reads and FK checks.
+
+### `workspace_member_routing` — SEC-002
+
+Central Login routing projection synced from Operator `access.sqlite` via `SO_PEERCRED`
+Unix-socket RPCs. Never overrides `access.sqlite` for request-time workspace authorization;
+enforces v1 single-workspace identity uniqueness and powers read-only Admin roster display.
+
+| Column | Type | Nullable | Default | Description / column rules |
+| --- | --- | --- | --- | --- |
+| `routing_id` | `ID` | No | — | Stable PK decoupled from `invite_id`/`member_id`. Immutable. |
+| `operator_id` | `ID` | No | — | FK `operators(operator_id)` RESTRICT. Immutable. |
+| `invite_id` | `ID` | Yes | — | Logical invite ID (non-null while `status = 'invited'`). |
+| `member_id` | `ID` | Yes | — | Logical member ID (non-null while `status = 'active'`; null on swept/revoked un-claimed invites). |
+| `issuer` | `REF` | No | — | Verified provider realm alias. Immutable. |
+| `subject` | `TEXT` | Yes | — | Verified provider subject (`1..1024` chars; non-null when `status = 'active'`). |
+| `email_key` | `EMAIL` | No | — | Provider-qualified normalized email. Immutable. |
+| `role` | `CODE` | No | — | Informational role mirror (`primary`, `administrator`, `editor`, `reader`). |
+| `status` | `CODE` | No | — | CHECK IN (`invited`, `active`, `removed`). |
+| `expires_at` | `TIME` | Yes | — | Non-null while `status = 'invited'`; mirrors invite 7-day expiry. |
+| `reservation_expires_at` | `TIME` | Yes | — | 60s reservation lease set on `ReserveMemberRouting`; cleared once confirmed (`NULL` on `active`/`removed`). |
+| `claimed_at` | `TIME` | Yes | — | Claim timestamp (null on `invited`; non-null on `active`). |
+| `updated_at` | `TIME` | No | — | Last projection update timestamp. |
+| `source_revision` | `REV` | No | — | Monotonic sync fence from `access.sqlite` (trigger forbids regression). |
+
+Partial UNIQUE indexes: `(operator_id, invite_id) WHERE invite_id IS NOT NULL`,
+`(operator_id, member_id) WHERE member_id IS NOT NULL`,
+`(issuer, subject) WHERE status='active'` (v1 guard), and
+`(email_key) WHERE status IN ('active','invited')` (v1 guard).
+Indexes: `(operator_id, status, routing_id)` and `(status, expires_at, reservation_expires_at)`.
+
+### `break_glass_primary_transfers` — SEC-002
+
+Audited Platform Admin Primary custody recovery ledger (`H06 D10`).
+
+| Column | Type | Nullable | Default | Description / column rules |
+| --- | --- | --- | --- | --- |
+| `break_glass_id` | `ID` | No | — | PK. Immutable. |
+| `operator_id` | `ID` | No | — | FK `operators(operator_id)` RESTRICT. Immutable. |
+| `operation_id` | `ID` | No | — | FK `operations(operation_id)` RESTRICT. Immutable. |
+| `target_kind` | `CODE` | No | — | CHECK IN (`promote_admin`, `rebind_email`). Immutable. |
+| `target_member_id` | `ID` | Yes | — | Non-null iff `target_kind = 'promote_admin'`. Immutable. |
+| `target_email_key` | `EMAIL` | Yes | — | Non-null iff `target_kind = 'rebind_email'`. Immutable. |
+| `reason_ref` | `REF` | No | — | Reference to out-of-band verification / written consent record. Immutable. |
+| `emergency_override` | `BOOLEAN` | No | — | Explicit emergency bypass flag (`0` or `1`). Immutable. |
+| `initiated_by_admin_id` | `ID` | No | — | FK `admin_principals(principal_id)` RESTRICT. Immutable. |
+| `cooldown_ends_at` | `TIME` | No | — | Cooldown end timestamp (`>= created_at`). Immutable. |
+| `state` | `CODE` | No | — | CHECK IN (`cooldown_pending`, `vetoed`, `pending_claim`, `completed`, `cancelled`). |
+| `created_at` | `TIME` | No | — | Creation timestamp. Immutable. |
+| `resolved_at` | `TIME` | Yes | — | Non-null iff terminal (`vetoed`, `completed`, `cancelled`), `>= created_at`. |
+| `revision` | `REV` | No | — | Optimistic concurrency revision. |
+
+Partial UNIQUE index: `(operator_id) WHERE state IN ('cooldown_pending','pending_claim')`.
+Index: `(operator_id, state, created_at)`. Terminal states are immutable and rows are retained.
 

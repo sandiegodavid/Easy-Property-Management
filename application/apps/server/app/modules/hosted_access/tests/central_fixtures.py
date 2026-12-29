@@ -50,6 +50,7 @@ def central(tmp_path, provider):
                 effective_plan_code=policy.plan_code,
                 effective_policy_version=policy.policy_version,
                 effective_max_units=policy.max_units,
+                effective_max_members=policy.max_members,
                 effective_storage_mode=policy.storage_mode,
                 effective_lifecycle=policy.subscription_lifecycle,
                 effective_starts_at=policy.subscription_effective_at,

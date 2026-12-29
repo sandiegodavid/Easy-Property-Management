@@ -70,7 +70,13 @@ def session_row(connection, cookie, meta, now, **options: Unpack[SessionChecks])
     validate_keywords(SessionChecks, options)
     row = (
         connection.execute(
-            text("SELECT * FROM main.access_sessions WHERE session_hash=:hash"),
+            text(
+                "SELECT s.*, wm.status AS member_status, "
+                "wm.session_generation AS current_member_session_generation "
+                "FROM main.access_sessions s "
+                "JOIN main.workspace_members wm ON wm.member_id=s.member_id "
+                "WHERE s.session_hash=:hash"
+            ),
             {"hash": session_hash(cookie)},
         )
         .mappings()
@@ -91,6 +97,11 @@ def check_session_row(row, meta, now, *, lineage=False, allow_stale=False):
         or row["generation"] != meta["session_generation"]
         or row["access_epoch"] != meta["access_epoch"]
         or row["actor_subject"] != meta["subject"]
+        or row.get("member_status", "active") != "active"
+        or (
+            "current_member_session_generation" in row
+            and row["member_session_generation"] != row["current_member_session_generation"]
+        )
         or not meta["not_before"] <= row["issued_at"] <= now < row["remembered_until"]
     ):
         raise ProviderDenied()
@@ -191,11 +202,14 @@ class SourceSessions:
             snapshot = (
                 connection.execute(
                     text("""
-                SELECT s.*, m.deployment_id, m.operator_id, m.workspace_id, m.binding_id,
+                SELECT s.*, wm.status AS member_status,
+                    wm.session_generation AS current_member_session_generation,
+                    m.deployment_id, m.operator_id, m.workspace_id, m.binding_id,
                     m.resource_generation, m.issuer, m.subject, m.effective_access,
                     m.access_epoch AS source_epoch, m.session_generation, m.not_before,
                     m.maintenance_operation_id, m.restore_generation
                 FROM main.access_sessions s
+                JOIN main.workspace_members wm ON wm.member_id=s.member_id
                 JOIN main.access_meta m ON m.id=1
                 WHERE s.session_hash=:hash
             """),
@@ -212,7 +226,15 @@ class SourceSessions:
         session_data["remembered"] = bool(snapshot["remembered"])
         meta = dict(snapshot) | {"access_epoch": snapshot["source_epoch"]}
         self.destination.check_current(meta, enabled=True)
-        check_session_row(session_data, meta, self.clock())
+        check_session_row(
+            session_data
+            | {
+                "member_status": snapshot["member_status"],
+                "current_member_session_generation": snapshot["current_member_session_generation"],
+            },
+            meta,
+            self.clock(),
+        )
         if write:
             check_csrf(session_data, csrf)
         return AccessSessionState.model_validate(session_data), snapshot["restore_generation"]

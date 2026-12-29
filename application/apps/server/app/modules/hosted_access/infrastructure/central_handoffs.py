@@ -404,9 +404,11 @@ class CentralHandoffs:
             text("""
             INSERT INTO main.login_handoffs (
                 handoff_id, operator_id, browser_state_hash, nonce_hash, code_hash,
-                target_origin, issuer, subject, assignment_revision, access_epoch,
+                target_origin, issuer, subject, actor_issuer, actor_subject,
+                assignment_revision, access_epoch,
                 state, expires_at, created_at, attempt_id, managed_session_id, identity_operation_id
             ) VALUES (:id, :operator, :browser, :nonce, :code, :origin, :issuer, :subject,
+                      :actor_issuer, :actor_subject,
                       :assignment, :epoch, 'issued', :expires, :now, :attempt, :managed, :issue)
         """),
             {
@@ -418,6 +420,8 @@ class CentralHandoffs:
                 "origin": grant.binding.target_origin,
                 "issuer": grant.binding.issuer,
                 "subject": grant.binding.subject,
+                "actor_issuer": grant.managed.issuer,
+                "actor_subject": grant.managed.subject,
                 "assignment": grant.binding.assignment_revision,
                 "epoch": grant.binding.access_epoch,
                 "expires": grant.expires_at,

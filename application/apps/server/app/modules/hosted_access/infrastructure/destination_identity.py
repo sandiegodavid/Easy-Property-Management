@@ -67,6 +67,8 @@ class _SessionGrant:
     managed: ManagedObservation
     session: str
     csrf: str
+    member_id: str
+    member_session_generation: int
 
 
 @dataclass(frozen=True)
@@ -449,6 +451,24 @@ class DestinationIdentity:
             managed = grant.managed
             if managed.authenticated_at < meta["not_before"]:
                 raise ProviderDenied()
+            member = (
+                connection.execute(
+                    text(
+                        "SELECT member_id, session_generation FROM main.workspace_members "
+                        "WHERE operator_id=:op AND issuer=:issuer AND subject=:subject "
+                        "AND status='active'"
+                    ),
+                    {
+                        "op": meta["operator_id"],
+                        "issuer": meta["issuer"],
+                        "subject": binding.subject,
+                    },
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if member is None:
+                raise ProviderDenied()
             active = connection.scalar(
                 text(
                     "SELECT count(*) FROM main.access_sessions WHERE generation=:generation "
@@ -516,7 +536,13 @@ class DestinationIdentity:
             self._commit(
                 connection,
                 _SessionGrant(
-                    receipt=receipt, attempt=attempt, managed=managed, session=session, csrf=csrf
+                    receipt=receipt,
+                    attempt=attempt,
+                    managed=managed,
+                    session=session,
+                    csrf=csrf,
+                    member_id=member["member_id"],
+                    member_session_generation=member["session_generation"],
                 ),
                 remembered=self._remembered(grant),
                 device_label=device_label,
@@ -567,12 +593,14 @@ class DestinationIdentity:
         connection.execute(
             text("""
             INSERT INTO main.access_sessions (
-                session_hash, csrf_hash, actor_subject, handoff_id, generation, access_epoch,
+                session_hash, csrf_hash, member_id, member_session_generation,
+                actor_subject, handoff_id, generation, access_epoch,
                 issued_at, expires_at, managed_valid_until, last_seen_at, session_id,
                 managed_session_id, managed_observation_revision, revocation_valid_until,
                 remembered_until, remembered, display_label, renewed_from_session_id
             ) VALUES (
-                :session, :csrf, :subject, :handoff, :generation, :epoch, :now, :expires,
+                :session, :csrf, :member_id, :member_generation,
+                :subject, :handoff, :generation, :epoch, :now, :expires,
                 :managed_until, :now, :session_id, :managed, :observation, :freshness,
                 :remembered, :persist, :label, :predecessor
             )
@@ -580,6 +608,8 @@ class DestinationIdentity:
             {
                 "session": digest(context.session),
                 "csrf": digest(context.csrf),
+                "member_id": context.member_id,
+                "member_generation": context.member_session_generation,
                 "subject": context.receipt.binding.subject,
                 "handoff": context.receipt.handoff_id,
                 "generation": context.receipt.session_generation,

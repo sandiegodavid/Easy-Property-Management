@@ -289,6 +289,7 @@ def test_continuation_and_handoff_checks(database):
             plan_code="pilot",
             policy_version=1,
             max_units=None,
+            max_members=1,
             storage_mode="unmetered_fair_use",
             usable_bytes=None,
             backup_interval_seconds=1,

@@ -70,7 +70,8 @@ def _access(db, assignment):
         AND email_key=:email_key AND subject IS NULL AND effective_access='disabled'
         AND access_epoch=:access_epoch AND effective_policy_id=:policy_id
         AND plan_code=:plan_code AND policy_version=:policy_version
-        AND max_units IS :max_units AND storage_mode=:storage_mode AND usable_bytes IS NULL
+        AND max_units IS :max_units AND max_members=:max_members
+        AND storage_mode=:storage_mode AND usable_bytes IS NULL
         AND subscription_lifecycle=:subscription_lifecycle
         AND subscription_effective_at=:subscription_effective_at
         AND subscription_expires_at IS :subscription_expires_at"""),

@@ -108,8 +108,8 @@ commits nor closes it; SQLAlchemy autobegin alone is insufficient for transactio
 `validate_schema` requires an actual caller-owned SQLite snapshot and checks the
 current resource-derived sqlite_schema inventory, owning revision, foreign keys and
 quick-check without mutation. Attached stores and temporary
-objects reject. The current resource sets define 28 Admin, six Admin recovery, seven
-inventory, nine hosted-access and eight Operator recovery tables. Structural validation alone grants no identity or resource authority; use
+objects reject. The current resource sets define 30 Admin, six Admin recovery, seven
+inventory, 13 hosted-access and eight Operator recovery tables. Structural validation alone grants no identity or resource authority; use
 the owning service/host contracts and their separate qualification evidence.
 
 After schema creation, the explicit protected `DeploymentMetadata`/`HostMetadata`
@@ -162,7 +162,7 @@ adds eight nullable unit fields constrained by `ck_unit_observation` (`unit_bind
 a ninth nullable column `unit_overage_since` on `operator_source_observations`.
 Existing indexes and triggers are unchanged. Fresh stores use this definition.
 
-`admin_0001_initial` contains 28 tables including the [H07.6 outbox watermark, unique provider and reissue keys, budget and delivery evidence](admin-operations.md#invitation_outbox), [H07.2 admission](admin-operations.md#admission_attempts), [H07.1 automation](admin-operations.md#provisioning_jobs), and `SUB-001` Slice 1 (`workspace_policies`, `workspace_subscriptions`, and `operations.kind` adding `apply_policy`) across control metadata, identity flows, admission, and operational audit. `workspace_policies` generalizes `storage_policies` with `plan_code`, `policy_version`, nullable `max_units` (`NULL` iff `plan_code = 'pilot'`), `storage_mode = 'unmetered_fair_use'`, nullable `usable_bytes` (`NULL`), and `is_test_only`, while `workspace_subscriptions` tracks desired assignment, operation dispatch binding, expected revision, effective snapshot, and receipt reference separately from provider accounting. In `STORAGE-001.5`, `operator_source_observations` adds nullable `sqlite_bytes`, `r2_dedup_bytes`, and `r2_object_count` columns. The owning
+`admin_0001_initial` contains 30 tables including the [H07.6 outbox watermark, unique provider and reissue keys, budget and delivery evidence](admin-operations.md#invitation_outbox), [H07.2 admission](admin-operations.md#admission_attempts), [H07.1 automation](admin-operations.md#provisioning_jobs), `SUB-001` Slice 1 (`workspace_policies`, `workspace_subscriptions`, and `operations.kind` adding `apply_policy`), and `SEC-002` Slice 1 (`workspace_policies.max_members`, `workspace_subscriptions.effective_max_members`, `workspace_member_routing`, `break_glass_primary_transfers`, `login_handoffs` actor identity columns, and break-glass `operations.kind` values) across control metadata, identity flows, admission, and operational audit. `workspace_policies` generalizes `storage_policies` with `plan_code`, `policy_version`, nullable `max_units` (`NULL` iff `plan_code = 'pilot'`), `storage_mode = 'unmetered_fair_use'`, nullable `usable_bytes` (`NULL`), and `is_test_only`, while `workspace_subscriptions` tracks desired assignment, operation dispatch binding, expected revision, effective snapshot, and receipt reference separately from provider accounting. In `STORAGE-001.5`, `operator_source_observations` adds nullable `sqlite_bytes`, `r2_dedup_bytes`, and `r2_object_count` columns. The owning
 revision and [shared column helper](../../application/database/hosted_ddl.py) define
 all DDL. Schema creation seeds no identity, policy, operator, release assignment or
 session. Protected deployment binding is separate and cannot grant authentication.
@@ -184,7 +184,7 @@ schema readiness for the host agent's operational qualification.
 
 [Resources](../../application/database/hosted-access-migrations/) · [Dictionary](operator-access.md) · [Live Architecture](../hosting/ARCHITECTURE.md#2-state--store-ownership-6-sqlite-stores)
 
-`access_0001_initial` contains nine initially empty tables. Schema creation seeds no
+`access_0001_initial` contains 13 initially empty tables. Schema creation seeds no
 operator, policy, usage measurement or session. The owning initialize-binding command
 supplies verified identity and admitted workspace policy, inserting disabled,
 subject-null metadata with the admitted epoch. In `SUB-001` Slice 1, the development
@@ -193,7 +193,11 @@ baseline extends `access_meta` with `plan_code`, `policy_version`, `max_units`
 `usable_bytes IS NULL`), `subscription_lifecycle`, `subscription_effective_at`, and
 `subscription_expires_at`, removing `unit_limited` as a storage mode. In `SUB-003`
 Slice 3, `usage_state` adds `restored_units`, `restored_units_at`, `overage_since`,
-and `ck_restored_units`. Structural readiness grants no login.
+and `ck_restored_units`. In `SEC-002` Slice 1, the development baseline adds
+`access_meta.max_members`, `workspace_members`, `workspace_member_invites`,
+`primary_transfer_requests`, `access_break_glass_notices`, `access_sessions.member_id`
+and `member_session_generation`, `source_login_attempts.invite_id`, and team/transfer/
+break-glass `access_receipts.kind` values. Structural readiness grants no login.
 
 Local audit-to-receipt and replacement-to-predecessor FKs use RESTRICT. Central,
 business and inventory references remain logical, including draft session ownership.

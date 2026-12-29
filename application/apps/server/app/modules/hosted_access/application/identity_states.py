@@ -272,6 +272,9 @@ class LoginHandoffState(IdentityState):
     target_origin: Origin
     issuer: Reference | None
     subject: Subject | None
+    actor_issuer: Reference | None = None
+    actor_subject: Subject | None = None
+    member_id_hint: CanonicalId | None = None
     assignment_revision: Revision
     access_epoch: Revision
     state: Literal["initiated", "issued", "redeeming", "redeemed", "expired"]
@@ -287,6 +290,7 @@ class LoginHandoffState(IdentityState):
     def invariants(self):
         _window(self.created_at, self.expires_at, 5 * MINUTE)
         _together(self.issuer, self.subject, self.code_hash)
+        _together(self.actor_issuer, self.actor_subject)
         if self.state in {"issued", "redeeming", "redeemed"}:
             _require(
                 self.code_hash is not None,
@@ -315,6 +319,7 @@ class SourceLoginAttemptState(IdentityState):
     return_path: ReturnPath
     remembered: bool
     renewal_session_id: CanonicalId | None = None
+    invite_id: CanonicalId | None = None
     state: Literal["pending", "redeeming", "completed", "expired"]
     handoff_id: CanonicalId | None
     continuation_id: CanonicalId | None
@@ -347,6 +352,8 @@ class SourceLoginAttemptState(IdentityState):
 class AccessSessionState(IdentityState):
     session_hash: RequestHash
     csrf_hash: RequestHash
+    member_id: CanonicalId
+    member_session_generation: Revision = 1
     actor_subject: Subject
     handoff_id: CanonicalId
     generation: Revision

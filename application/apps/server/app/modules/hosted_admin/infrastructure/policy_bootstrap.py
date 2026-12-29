@@ -41,6 +41,7 @@ class ReviewedCatalogSpec:
     plan_code: PlanCode
     policy_version: int
     max_units: int | None
+    max_members: int = 1
     storage_mode: StorageMode = UNMETERED_STORAGE_MODE
     usable_bytes: None = None
     backup_interval_seconds: int = PILOT_V1_BACKUP_INTERVAL_SECONDS
@@ -53,15 +54,26 @@ PILOT_V1_SPEC = ReviewedCatalogSpec(
     plan_code="pilot",
     policy_version=1,
     max_units=None,
+    max_members=1,
     is_test_only=0,
 )
 
 TEST_COMMERCIAL_SPECS: tuple[ReviewedCatalogSpec, ...] = (
-    ReviewedCatalogSpec(plan_code="trial", policy_version=1, max_units=100, is_test_only=1),
-    ReviewedCatalogSpec(plan_code="starter", policy_version=1, max_units=10, is_test_only=1),
-    ReviewedCatalogSpec(plan_code="growth", policy_version=1, max_units=25, is_test_only=1),
-    ReviewedCatalogSpec(plan_code="professional", policy_version=1, max_units=50, is_test_only=1),
-    ReviewedCatalogSpec(plan_code="business", policy_version=1, max_units=100, is_test_only=1),
+    ReviewedCatalogSpec(
+        plan_code="trial", policy_version=1, max_units=100, max_members=5, is_test_only=1
+    ),
+    ReviewedCatalogSpec(
+        plan_code="starter", policy_version=1, max_units=10, max_members=5, is_test_only=1
+    ),
+    ReviewedCatalogSpec(
+        plan_code="growth", policy_version=1, max_units=25, max_members=5, is_test_only=1
+    ),
+    ReviewedCatalogSpec(
+        plan_code="professional", policy_version=1, max_units=50, max_members=5, is_test_only=1
+    ),
+    ReviewedCatalogSpec(
+        plan_code="business", policy_version=1, max_units=100, max_members=10, is_test_only=1
+    ),
 )
 
 REVIEWED_CATALOG_SPECS: tuple[ReviewedCatalogSpec, ...] = (
@@ -77,6 +89,7 @@ class WorkspacePolicy(SemanticRequest):
     plan_code: PlanCode
     policy_version: Positive
     max_units: Positive | None
+    max_members: Positive = 1
     storage_mode: StorageMode
     usable_bytes: Positive | None = None
     backup_interval_seconds: Positive
@@ -123,8 +136,8 @@ def _seed_policy_row(
     existing_by_pair = (
         connection.execute(
             text(
-                "SELECT policy_id, plan_code, policy_version, max_units, storage_mode, "
-                "usable_bytes, backup_interval_seconds, retained_nightly_points, "
+                "SELECT policy_id, plan_code, policy_version, max_units, max_members, "
+                "storage_mode, usable_bytes, backup_interval_seconds, retained_nightly_points, "
                 "keep_warm, is_test_only, created_at "
                 "FROM main.workspace_policies "
                 "WHERE plan_code = :plan_code AND policy_version = :policy_version"
@@ -140,6 +153,7 @@ def _seed_policy_row(
             "plan_code",
             "policy_version",
             "max_units",
+            "max_members",
             "storage_mode",
             "usable_bytes",
             "backup_interval_seconds",
@@ -162,12 +176,13 @@ def _seed_policy_row(
     connection.execute(
         text(
             "INSERT INTO main.workspace_policies ("
-            "policy_id, plan_code, policy_version, max_units, storage_mode, usable_bytes, "
-            "backup_interval_seconds, retained_nightly_points, keep_warm, is_test_only, created_at"
+            "policy_id, plan_code, policy_version, max_units, max_members, storage_mode, "
+            "usable_bytes, backup_interval_seconds, retained_nightly_points, keep_warm, "
+            "is_test_only, created_at"
             ") VALUES ("
-            ":policy_id, :plan_code, :policy_version, :max_units, :storage_mode, :usable_bytes, "
-            ":backup_interval_seconds, :retained_nightly_points, :keep_warm, :is_test_only, "
-            ":created_at"
+            ":policy_id, :plan_code, :policy_version, :max_units, :max_members, :storage_mode, "
+            ":usable_bytes, :backup_interval_seconds, :retained_nightly_points, :keep_warm, "
+            ":is_test_only, :created_at"
             ")"
         ),
         seed.model_dump(),
@@ -209,6 +224,7 @@ def bootstrap_workspace_policies(
             plan_code=spec.plan_code,
             policy_version=spec.policy_version,
             max_units=spec.max_units,
+            max_members=spec.max_members,
             storage_mode=spec.storage_mode,
             usable_bytes=spec.usable_bytes,
             backup_interval_seconds=spec.backup_interval_seconds,
@@ -249,6 +265,7 @@ def bootstrap_pilot_v1_policy(
         plan_code=PILOT_V1_SPEC.plan_code,
         policy_version=PILOT_V1_SPEC.policy_version,
         max_units=PILOT_V1_SPEC.max_units,
+        max_members=PILOT_V1_SPEC.max_members,
         storage_mode=PILOT_V1_SPEC.storage_mode,
         usable_bytes=PILOT_V1_SPEC.usable_bytes,
         backup_interval_seconds=PILOT_V1_SPEC.backup_interval_seconds,

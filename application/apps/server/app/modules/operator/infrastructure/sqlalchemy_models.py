@@ -7,6 +7,38 @@ from app.platform.sqlalchemy_models import LocalBase
 from app.modules.operator.application.recovery_schemas import registered_schemas
 
 
+_CANONICAL_UUID_SQL = (
+    "length({col}) = 36 AND substr({col},9,1)='-' AND substr({col},14,1)='-' "
+    "AND substr({col},19,1)='-' AND substr({col},24,1)='-' "
+    "AND length(replace({col},'-',''))=32 "
+    "AND replace({col},'-','') NOT GLOB '*[^0-9a-f]*'"
+)
+
+
+class WorkspaceMemberProfileModel(LocalBase):
+    __tablename__ = "workspace_member_profiles"
+    member_id: Mapped[str] = mapped_column(String, primary_key=True)
+    display_name: Mapped[str] = mapped_column(String, nullable=False)
+    status_label: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    archived_at: Mapped[str | None] = mapped_column(String)
+    __table_args__ = (
+        CheckConstraint(_CANONICAL_UUID_SQL.format(col="member_id")),
+        CheckConstraint(
+            "length(trim(display_name)) BETWEEN 1 AND 120 "
+            "AND instr(display_name, '@') = 0 "
+            "AND display_name NOT GLOB '*[' || char(1) || '-' || char(31) || char(127) || '<>]*' "
+            "AND instr(display_name, char(0)) = 0"
+        ),
+        CheckConstraint("status_label IN ('active','former','legacy_operator')"),
+        CheckConstraint(
+            "(status_label = 'former' AND archived_at IS NOT NULL) "
+            "OR (status_label != 'former' AND archived_at IS NULL)"
+        ),
+    )
+
+
 class OperatorPreferenceModel(LocalBase):
     __tablename__ = "operator_preferences"
     id: Mapped[str] = mapped_column(String, primary_key=True)
@@ -16,7 +48,7 @@ class OperatorPreferenceModel(LocalBase):
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
     __table_args__ = (
-        CheckConstraint("id = 'workspace'"),
+        CheckConstraint(f"id = 'workspace' OR ({_CANONICAL_UUID_SQL.format(col='id')})"),
         CheckConstraint("appearance IN ('light','dark')"),
         CheckConstraint("json_valid(destination_order) AND json_type(destination_order) = 'array'"),
         CheckConstraint(
@@ -29,6 +61,7 @@ class OperatorPreferenceModel(LocalBase):
 class OperatorRecoveryModel(LocalBase):
     __tablename__ = "operator_recovery_records"
     id: Mapped[str] = mapped_column(String, primary_key=True)
+    owner_member_id: Mapped[str | None] = mapped_column(String)
     form_key: Mapped[str] = mapped_column(String, nullable=False)
     schema_version: Mapped[int] = mapped_column(Integer, nullable=False)
     source_kind: Mapped[str | None] = mapped_column(String)
@@ -44,6 +77,9 @@ class OperatorRecoveryModel(LocalBase):
     expires_at: Mapped[str] = mapped_column(String, nullable=False)
     __table_args__ = (
         CheckConstraint("length(id) = 36"),
+        CheckConstraint(
+            f"owner_member_id IS NULL OR ({_CANONICAL_UUID_SQL.format(col='owner_member_id')})"
+        ),
         CheckConstraint(
             "form_key IN (" + ",".join(repr(key) for key in registered_schemas()) + ")"
         ),
@@ -69,6 +105,13 @@ class OperatorRecoveryModel(LocalBase):
         Index("operator_recovery_attempt", "attempt_key"),
         Index("operator_recovery_status_saved", "status", "saved_at", "id"),
         Index("operator_recovery_status_expiry", "status", "expires_at", "id"),
+        Index(
+            "operator_recovery_owner_status_saved",
+            "owner_member_id",
+            "status",
+            "saved_at",
+            "id",
+        ),
     )
 
 
@@ -155,6 +198,7 @@ class OperatorCoverageReviewModel(LocalBase):
 
 
 MODELS = (
+    WorkspaceMemberProfileModel,
     OperatorPreferenceModel,
     OperatorRecoveryModel,
     OperatorOperationModel,

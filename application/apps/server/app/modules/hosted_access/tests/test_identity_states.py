@@ -167,6 +167,8 @@ def session_data(**changes):
         dict(
             session_hash=HASH,
             csrf_hash=OTHER_HASH,
+            member_id=uid(13),
+            member_session_generation=1,
             actor_subject="subject",
             handoff_id=uid(10),
             generation=1,

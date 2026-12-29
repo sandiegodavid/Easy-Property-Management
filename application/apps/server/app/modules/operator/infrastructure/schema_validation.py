@@ -34,6 +34,7 @@ from app.modules.operator.infrastructure.sqlalchemy_models import (
     OperatorRecoveryModel,
     OperatorPreferenceModel,
     OperatorCoverageReviewModel,
+    WorkspaceMemberProfileModel,
     trigger_sql,
 )
 from app.platform.migration_errors import MigrationSchemaError
@@ -55,7 +56,8 @@ def validate_operator_structure(connection):
             for c in columns
         ):
             raise MigrationSchemaError("Operator columns are incompatible.")
-        if inspector.get_pk_constraint(table.name)["constrained_columns"] != ["id"]:
+        expected_pk = [column.name for column in table.primary_key.columns]
+        if inspector.get_pk_constraint(table.name)["constrained_columns"] != expected_pk:
             raise MigrationSchemaError("Operator primary key is incompatible.")
         checks = {normalized(c["sqltext"]) for c in inspector.get_check_constraints(table.name)}
         if checks != {
@@ -107,7 +109,7 @@ def validate_operator_structure(connection):
 
 
 def validate_operator_preferences_data(connection):
-    """Tier 1 workspace-wide preferences validation needed by bootstrap."""
+    """Tier 1 workspace/member preferences validation needed by bootstrap."""
     try:
         preferences = connection.execute(select(OperatorPreferenceModel.__table__)).mappings().all()
         _validate_preferences(preferences)
@@ -115,8 +117,19 @@ def validate_operator_preferences_data(connection):
         raise MigrationSchemaError("Retained Operator preferences are invalid.") from error
 
 
+def validate_workspace_member_profiles_data(connection):
+    """Tier 1 non-secret member display profile validation."""
+    try:
+        rows = connection.execute(select(WorkspaceMemberProfileModel.__table__)).mappings().all()
+        _validate_member_profiles(rows)
+    except (ValueError, TypeError, KeyError, AttributeError) as error:
+        raise MigrationSchemaError("Retained workspace member profiles are invalid.") from error
+
+
 def validate_recovery_row_invariants(row):
     identifier(row["id"])
+    if row["owner_member_id"] is not None:
+        identifier(row["owner_member_id"])
     if row["status"] == "quarantined":
         if not isinstance(json.loads(row["payload_json"]), dict):
             raise ValueError("Quarantined recovery payload must be a JSON object.")
@@ -237,11 +250,15 @@ RECOVERY_PRIVATE_FIELDS = {"payload", "receipt", "attemptKey", "requestFingerpri
 def validate_operator_data(connection):
     try:
         preferences = connection.execute(select(OperatorPreferenceModel.__table__)).mappings().all()
+        profiles = (
+            connection.execute(select(WorkspaceMemberProfileModel.__table__)).mappings().all()
+        )
         recovery = {
             row["id"]: row
             for row in connection.execute(select(OperatorRecoveryModel.__table__)).mappings()
         }
         _validate_preferences(preferences)
+        _validate_member_profiles(profiles)
         active = 0
         for row in recovery.values():
             validate_recovery_row_invariants(row)
@@ -529,8 +546,20 @@ def _validate_command_identity(row, binding):
         raise ValueError("Recovery source revision is invalid.")
 
 
+def _valid_preference_id(value: str) -> bool:
+    if value == "workspace":
+        return True
+    try:
+        identifier(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _validate_preferences(preferences):
     for row in preferences:
+        if not _valid_preference_id(row["id"]):
+            raise ValueError("Invalid preferences scope identifier.")
         value = Preferences(
             appearance=row["appearance"],
             destination_order=json.loads(row["destination_order"]),
@@ -544,6 +573,30 @@ def _validate_preferences(preferences):
             or canonical(value.hidden_destination_ids) != row["hidden_destination_ids"]
         ):
             raise ValueError("Invalid preferences.")
+
+
+def _validate_member_profiles(profiles):
+    for row in profiles:
+        identifier(row["member_id"])
+        name = row["display_name"]
+        if (
+            not isinstance(name, str)
+            or not 1 <= len(name.strip()) <= 120
+            or "@" in name
+            or any(ord(ch) < 32 or ord(ch) == 127 or ch in "<>" for ch in name)
+        ):
+            raise ValueError("Invalid workspace member display name.")
+        if row["status_label"] not in {"active", "former", "legacy_operator"}:
+            raise ValueError("Invalid workspace member profile status label.")
+        created_at = utc(row["created_at"])
+        updated_at = utc(row["updated_at"])
+        if updated_at < created_at:
+            raise ValueError("Member profile updated_at cannot predate created_at.")
+        if row["status_label"] == "former":
+            if row["archived_at"] is None or utc(row["archived_at"]) < created_at:
+                raise ValueError("Former member profile requires valid archived_at.")
+        elif row["archived_at"] is not None:
+            raise ValueError("Active or legacy member profile cannot have archived_at.")
 
 
 def _validate_coverage_result(row, command, result):
@@ -589,6 +642,7 @@ def _operation_audits(audit_rows):
 
 
 def _validate_operation_result(row, request, result, recovery, preferences):
+    preference_ids = {pref["id"] for pref in preferences}
     if row["entity_type"] == "operator_recovery":
         if (
             row["entity_id"] not in recovery
@@ -597,7 +651,11 @@ def _validate_operation_result(row, request, result, recovery, preferences):
         ):
             raise ValueError("Recovery receipt lost its record.")
     elif row["entity_type"] == "operator_preferences":
-        if row["entity_id"] != "workspace" or not preferences or row["recovery_id"] is not None:
+        if (
+            not _valid_preference_id(row["entity_id"])
+            or row["entity_id"] not in preference_ids
+            or row["recovery_id"] is not None
+        ):
             raise ValueError("Preference receipt lost its record.")
     if (
         fingerprint(request) != row["request_fingerprint"]
@@ -670,7 +728,7 @@ def _latest_recovery_matches(row, result) -> bool:
 
 def _validate_latest_results(preferences, recovery, latest):
     for row in preferences:
-        operation = latest.get(("operator_preferences", "workspace"))
+        operation = latest.get(("operator_preferences", row["id"]))
         if operation is None or operation["resulting_revision"] != row["revision"]:
             raise ValueError("Preference history is incomplete.")
         result = json.loads(operation["result_json"])

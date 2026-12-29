@@ -334,11 +334,14 @@ def _seed_local_recovery_fixture(tmp_path: Path):
                 "INSERT INTO access_meta ("
                 "id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
                 "issuer, subject, email_key, effective_access, access_epoch, session_generation, "
-                "not_before, effective_policy_id, usable_bytes, policy_revision, "
+                "not_before, effective_policy_id, plan_code, policy_version, max_units, "
+                "max_members, storage_mode, usable_bytes, subscription_lifecycle, "
+                "subscription_effective_at, subscription_expires_at, policy_revision, "
                 "maintenance_operation_id, restore_generation, revision"
                 ") VALUES ("
                 "1, :dep, :op, :ws, :bind, 1, :issuer, NULL, :email, 'disabled', 1, 1, :now, "
-                ":pol, 50000000, 1, NULL, 1, 1)"
+                ":pol, 'pilot', 1, NULL, 1, 'unmetered_fair_use', NULL, 'active', :now, NULL, "
+                "1, NULL, 1, 1)"
             ),
             {
                 "dep": common.DEPLOYMENT_ID,
@@ -360,19 +363,39 @@ def _seed_local_recovery_fixture(tmp_path: Path):
         )
         conn.execute(
             text(
+                "INSERT INTO workspace_members ("
+                "member_id, operator_id, issuer, subject, email_key, display_name, "
+                "role, status, session_generation, invited_by_member_id, joined_at, "
+                "removed_at, removed_by_member_id, revision"
+                ") VALUES ("
+                ":op, :op, :issuer, :sub, :email, 'Workspace Primary', "
+                "'primary', 'active', 1, NULL, :now, NULL, NULL, 1)"
+            ),
+            {
+                "op": common.OPERATOR_ID,
+                "issuer": common.REALM_ALIAS,
+                "sub": common.OPERATOR_SUBJECT,
+                "email": common.OPERATOR_EMAIL,
+                "now": now,
+            },
+        )
+        conn.execute(
+            text(
                 "INSERT INTO access_sessions ("
-                "session_hash, csrf_hash, actor_subject, handoff_id, generation, access_epoch, "
+                "session_hash, csrf_hash, member_id, member_session_generation, "
+                "actor_subject, handoff_id, generation, access_epoch, "
                 "issued_at, expires_at, managed_valid_until, last_seen_at, revoked_at, "
                 "session_id, managed_session_id, managed_observation_revision, "
                 "revocation_valid_until, remembered_until, remembered, display_label, "
                 "renewed_from_session_id"
                 ") VALUES ("
-                ":shash, :chash, :sub, :hid, 1, 1, :now, :exp, :exp, :now, NULL, "
+                ":shash, :chash, :mid, 1, :sub, :hid, 1, 1, :now, :exp, :exp, :now, NULL, "
                 ":sid, :msid, 1, :exp, :exp, 0, 'Local Test', NULL)"
             ),
             {
                 "shash": digest(cookie_val),
                 "chash": digest("csrf-token"),
+                "mid": common.OPERATOR_ID,
                 "sub": common.OPERATOR_SUBJECT,
                 "hid": str(uuid4()),
                 "now": now,

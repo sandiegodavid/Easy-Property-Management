@@ -438,8 +438,8 @@ row.update(release_id=rid,artifact_digest=os.environ['DIGEST'],
 db.execute('INSERT INTO qualified_releases ('+','.join(cols)+') VALUES ('+','.join('?'*len(cols))+')',[row[c] for c in cols])
 if db.execute('SELECT COUNT(*) FROM workspace_policies').fetchone()[0]==0:
     now=int(time.time()*1000)
-    for code,units,test in [('pilot',None,0),('trial',100,1),('starter',10,1),('growth',25,1),('professional',50,1),('business',100,1)]:
-        db.execute('INSERT INTO workspace_policies VALUES (?,?,?,?,?,?,?,?,?,?,?)',(str(uuid.uuid4()),code,1,units,'unmetered_fair_use',None,86400,7,1,test,now))
+    for code,units,members,test in [('pilot',None,1,0),('trial',100,5,1),('starter',10,5,1),('growth',25,5,1),('professional',50,5,1),('business',100,10,1)]:
+        db.execute('INSERT INTO workspace_policies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',(str(uuid.uuid4()),code,1,units,members,'unmetered_fair_use',None,86400,7,1,test,now))
     print('seeded workspace_policies')
 db.commit(); db.close()
 cfg=json.load(open('$ONBOARDING_CONFIG'))

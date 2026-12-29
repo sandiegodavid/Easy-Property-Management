@@ -301,14 +301,14 @@ class SourceLifecycle:
                     id, deployment_id, operator_id, workspace_id, binding_id,
                     resource_generation, issuer, subject, email_key, effective_access,
                     access_epoch, session_generation, not_before, effective_policy_id,
-                    plan_code, policy_version, max_units, storage_mode, usable_bytes,
+                    plan_code, policy_version, max_units, max_members, storage_mode, usable_bytes,
                     subscription_lifecycle, subscription_effective_at, subscription_expires_at,
                     policy_revision, maintenance_operation_id, restore_generation, revision
                 ) VALUES (
                     1, :deployment_id, :operator_id, :workspace_id, :binding_id,
                     :resource_generation, :issuer, NULL, :email_key, 'disabled',
                     :access_epoch, 1, :now, :policy_id,
-                    :plan_code, :policy_version, :max_units, :storage_mode, :usable_bytes,
+                    :plan_code, :policy_version, :max_units, :max_members, :storage_mode, :usable_bytes,
                     :subscription_lifecycle, :subscription_effective_at, :subscription_expires_at,
                     :policy_revision, NULL, 1, 1
                 )
@@ -327,6 +327,7 @@ class SourceLifecycle:
                     "plan_code": payload.policy.plan_code,
                     "policy_version": payload.policy.policy_version,
                     "max_units": payload.policy.max_units,
+                    "max_members": payload.policy.max_members,
                     "storage_mode": payload.policy.storage_mode,
                     "usable_bytes": payload.policy.usable_bytes,
                     "subscription_lifecycle": payload.policy.subscription_lifecycle,
@@ -354,6 +355,7 @@ class SourceLifecycle:
                     plan_code=payload.policy.plan_code,
                     policy_version=payload.policy.policy_version,
                     max_units=payload.policy.max_units,
+                    max_members=payload.policy.max_members,
                     storage_mode=payload.policy.storage_mode,
                     usable_bytes=payload.policy.usable_bytes,
                     subscription_lifecycle=payload.policy.subscription_lifecycle,
@@ -462,6 +464,7 @@ class SourceLifecycle:
                 "plan_code": change.plan_code,
                 "policy_version": change.policy_version,
                 "max_units": change.max_units,
+                "max_members": change.max_members,
                 "storage_mode": change.storage_mode,
                 "usable_bytes": change.usable_bytes,
                 "subscription_lifecycle": change.subscription_lifecycle,
@@ -579,6 +582,8 @@ class SourceLifecycle:
         values = context.mutation | {"revision": revision}
         assignments = ", ".join(f"{key}=:{key}" for key in values)
         connection.execute(text(f"UPDATE main.access_meta SET {assignments} WHERE id=1"), values)
+        if context.ref.kind in {"claim", "enable", "rebind"}:
+            _sync_primary_member(connection, context)
         if context.ref.kind == "apply_policy":
             connection.execute(text("UPDATE usage_state SET overage_since=NULL WHERE id=1"))
         applied_policy = (
@@ -587,6 +592,7 @@ class SourceLifecycle:
                 plan_code=context.mutation["plan_code"],
                 policy_version=context.mutation["policy_version"],
                 max_units=context.mutation["max_units"],
+                max_members=context.mutation["max_members"],
                 storage_mode=context.mutation["storage_mode"],
                 usable_bytes=context.mutation["usable_bytes"],
                 subscription_lifecycle=context.mutation["subscription_lifecycle"],
@@ -713,3 +719,64 @@ def _apply_proof(mutation, proof, kind):
         mutation["claim_assignment_revision"] = proof.assignment_revision
     if kind == "rebind":
         mutation["email_key"] = proof.email_key
+
+
+def _sync_primary_member(connection, context: _LifecycleCommit) -> None:
+    """Keep the active Primary workspace_members row aligned with claim/enable/rebind."""
+    operator_id = context.meta["operator_id"]
+    issuer = context.mutation.get("issuer", context.meta["issuer"])
+    subject = context.mutation.get("subject", context.meta["subject"])
+    email_key = context.mutation.get("email_key", context.meta["email_key"])
+    if context.ref.kind == "rebind":
+        connection.execute(
+            text(
+                "UPDATE main.workspace_members SET status='removed', removed_at=:now, "
+                "session_generation=session_generation+1, revision=revision+1 "
+                "WHERE operator_id=:op AND role='primary' AND status='active' "
+                "AND (issuer!=:issuer OR subject!=:subject OR email_key!=:email_key)"
+            ),
+            {
+                "now": context.now,
+                "op": operator_id,
+                "issuer": issuer,
+                "subject": subject,
+                "email_key": email_key,
+            },
+        )
+    if subject is None:
+        return
+    existing = connection.execute(
+        text(
+            "SELECT member_id FROM main.workspace_members "
+            "WHERE operator_id=:op AND role='primary' AND status='active' "
+            "AND issuer=:issuer AND subject=:subject AND email_key=:email_key"
+        ),
+        {"op": operator_id, "issuer": issuer, "subject": subject, "email_key": email_key},
+    ).scalar_one_or_none()
+    if existing is not None:
+        return
+    operator_id_used = connection.execute(
+        text("SELECT 1 FROM main.workspace_members WHERE member_id=:id"),
+        {"id": operator_id},
+    ).scalar_one_or_none()
+    member_id = operator_id if operator_id_used is None else str(uuid4())
+    connection.execute(
+        text(
+            "INSERT INTO main.workspace_members ("
+            "member_id, operator_id, issuer, subject, email_key, display_name, "
+            "role, status, session_generation, invited_by_member_id, joined_at, "
+            "removed_at, removed_by_member_id, revision"
+            ") VALUES ("
+            ":member_id, :op, :issuer, :subject, :email_key, 'Workspace Primary', "
+            "'primary', 'active', 1, NULL, :now, NULL, NULL, 1"
+            ")"
+        ),
+        {
+            "member_id": member_id,
+            "op": operator_id,
+            "issuer": issuer,
+            "subject": subject,
+            "email_key": email_key,
+            "now": context.now,
+        },
+    )

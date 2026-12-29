@@ -73,6 +73,7 @@ class AppliedPolicySnapshot(SemanticRequest):
     plan_code: PlanCode
     policy_version: Positive
     max_units: Positive | None
+    max_members: Positive = 1
     storage_mode: StorageMode
     usable_bytes: Positive | None = None
     subscription_lifecycle: SubscriptionLifecycle
@@ -91,6 +92,7 @@ class AdmittedWorkspacePolicy(SemanticRequest):
     plan_code: PlanCode
     policy_version: Positive
     max_units: Positive | None
+    max_members: Positive = 1
     storage_mode: StorageMode
     usable_bytes: Positive | None = None
     subscription_lifecycle: SubscriptionLifecycle
@@ -124,6 +126,7 @@ class ApplyPolicy(SemanticRequest):
     plan_code: PlanCode
     policy_version: Positive
     max_units: Positive | None
+    max_members: Positive = 1
     storage_mode: StorageMode
     usable_bytes: Positive | None = None
     subscription_lifecycle: SubscriptionLifecycle
@@ -339,6 +342,7 @@ def initial_policy(assignment):
         plan_code=assignment.plan_code,
         policy_version=assignment.policy_version,
         max_units=assignment.max_units,
+        max_members=getattr(assignment, "max_members", 1),
         storage_mode=assignment.storage_mode,
         usable_bytes=None,
         subscription_lifecycle=assignment.subscription_lifecycle,

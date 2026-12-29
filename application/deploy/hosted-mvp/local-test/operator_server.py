@@ -198,14 +198,15 @@ def _ensure_access_database(access_db_path: Path) -> None:
                     "id, deployment_id, operator_id, workspace_id, binding_id, "
                     "resource_generation, issuer, subject, email_key, effective_access, "
                     "access_epoch, session_generation, not_before, effective_policy_id, "
-                    "plan_code, policy_version, max_units, storage_mode, usable_bytes, "
-                    "subscription_lifecycle, subscription_effective_at, subscription_expires_at, "
+                    "plan_code, policy_version, max_units, max_members, storage_mode, "
+                    "usable_bytes, subscription_lifecycle, subscription_effective_at, "
+                    "subscription_expires_at, "
                     "policy_revision, maintenance_operation_id, restore_generation, revision"
                     ") VALUES ("
                     "1, :dep_id, :op_id, :ws_id, :bind_id, "
                     "1, :issuer, NULL, :email, 'disabled', "
                     "1, 1, :not_before, :policy_id, "
-                    "'pilot', 1, NULL, 'unmetered_fair_use', :usable_bytes, "
+                    "'pilot', 1, NULL, 1, 'unmetered_fair_use', :usable_bytes, "
                     "'active', :effective_at, NULL, 1, NULL, 1, 1"
                     ")"
                 ),
@@ -231,6 +232,25 @@ def _ensure_access_database(access_db_path: Path) -> None:
                 ),
                 {"subject": OPERATOR_SUBJECT},
             )
+            conn.execute(
+                text(
+                    "INSERT INTO main.workspace_members ("
+                    "member_id, operator_id, issuer, subject, email_key, display_name, "
+                    "role, status, session_generation, invited_by_member_id, joined_at, "
+                    "removed_at, removed_by_member_id, revision"
+                    ") VALUES ("
+                    ":op_id, :op_id, :issuer, :subject, :email, 'Workspace Primary', "
+                    "'primary', 'active', 1, NULL, :now, NULL, NULL, 1"
+                    ")"
+                ),
+                {
+                    "op_id": OPERATOR_ID,
+                    "issuer": REALM_ALIAS,
+                    "subject": OPERATOR_SUBJECT,
+                    "email": f"{REALM_ALIAS}:{OPERATOR_EMAIL}",
+                    "now": now,
+                },
+            )
     finally:
         engine.dispose()
 
@@ -243,16 +263,29 @@ def _mint_operator_session(access_engine) -> tuple[str, int]:
     expires_at = now + ttl_ms
     with immediate_transaction(access_engine) as conn:
         meta = conn.execute(text("SELECT * FROM main.access_meta WHERE id = 1")).mappings().one()
+        member = (
+            conn.execute(
+                text(
+                    "SELECT member_id, session_generation FROM main.workspace_members "
+                    "WHERE operator_id = :op_id AND status = 'active' AND role = 'primary'"
+                ),
+                {"op_id": meta["operator_id"]},
+            )
+            .mappings()
+            .one()
+        )
         conn.execute(
             text(
                 "INSERT INTO main.access_sessions ("
-                "session_hash, csrf_hash, actor_subject, handoff_id, generation, access_epoch, "
+                "session_hash, csrf_hash, member_id, member_session_generation, "
+                "actor_subject, handoff_id, generation, access_epoch, "
                 "issued_at, expires_at, managed_valid_until, last_seen_at, revoked_at, "
                 "session_id, managed_session_id, managed_observation_revision, "
                 "revocation_valid_until, remembered_until, remembered, display_label, "
                 "renewed_from_session_id"
                 ") VALUES ("
-                ":session_hash, :csrf_hash, :subject, :handoff_id, :gen, :epoch, "
+                ":session_hash, :csrf_hash, :member_id, :member_gen, "
+                ":subject, :handoff_id, :gen, :epoch, "
                 ":issued_at, :expires_at, :managed_valid_until, :last_seen_at, NULL, "
                 ":session_id, :managed_session_id, 1, "
                 ":revocation_valid_until, :remembered_until, 1, 'Local Test Browser', NULL"
@@ -261,6 +294,8 @@ def _mint_operator_session(access_engine) -> tuple[str, int]:
             {
                 "session_hash": _digest(session_secret),
                 "csrf_hash": _digest(csrf_secret),
+                "member_id": member["member_id"],
+                "member_gen": member["session_generation"],
                 "subject": meta["subject"],
                 "handoff_id": str(uuid4()),
                 "gen": meta["session_generation"],

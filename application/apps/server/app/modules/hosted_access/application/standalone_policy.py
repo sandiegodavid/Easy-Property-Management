@@ -37,6 +37,7 @@ class StandaloneUnlimitedPolicy:
     mode: Literal["standalone"] = "standalone"
     plan_code: Literal["local"] = "local"
     max_units: None = None
+    max_members: int = 1
     storage_mode: StorageMode = "unmetered_fair_use"
     lifecycle: SubscriptionLifecycle = "active"
     policy_revision: int = 1
@@ -62,6 +63,7 @@ class HostedEffectivePolicy:
     effective_at: int
     expires_at: int | None
     policy_revision: int
+    max_members: int = 1
     mode: Literal["hosted"] = "hosted"
 
     @property
@@ -75,6 +77,7 @@ class HostedEffectivePolicy:
             plan_code=snapshot.plan_code,
             policy_version=snapshot.policy_version,
             max_units=snapshot.max_units,
+            max_members=snapshot.max_members,
             storage_mode=snapshot.storage_mode,
             lifecycle=snapshot.subscription_lifecycle,
             effective_at=snapshot.subscription_effective_at,
