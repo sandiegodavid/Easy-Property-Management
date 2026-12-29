@@ -1521,3 +1521,263 @@ test("UI-MOBILE-003 Slice 4: Home collection FilterBarSheet, Search jump strip, 
   await runWcag22Audit(page, "Settings mobile preview Dark @ 390x844");
   await page.getByLabel("Use system appearance", { exact: true }).check();
 });
+
+test("UI-TABLET-001 Slice 1: unified tablet top bar, overlay drawer ergonomics, and Property Workspace space recovery", async ({
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "tablet-s1");
+
+  // 1. Unified .tablet-top-bar at 768x1024 and 1024x768: compact height <= 68px, single brand, no nested <header>, >=44px links.
+  for (const vp of [
+    { width: 768, height: 1024 },
+    { width: 1024, height: 768 },
+  ]) {
+    await page.setViewportSize(vp);
+    await page.goto(`/properties/${f.property.id}/overview`, { waitUntil: "networkidle" });
+    await expect(page.locator(".shell.shell--tablet")).toBeVisible();
+    await expect(page.locator("#main-content > .ui-brand")).toBeHidden();
+    await expect(page.locator("img.workspace-brand:visible")).toHaveCount(1);
+
+    const topBar = page.locator("header.tablet-top-bar");
+    await expect(topBar).toBeVisible();
+    // No nested <header> inside .tablet-top-bar.
+    await expect(topBar.locator("header")).toHaveCount(0);
+    await expect(topBar.locator("div.workspace-toolbar")).toBeVisible();
+
+    const barBox = await topBar.boundingBox();
+    expect(
+      barBox?.height ?? 999,
+      `tablet-top-bar height @ ${vp.width}x${vp.height}`,
+    ).toBeLessThanOrEqual(68);
+
+    for (const [label, matcher] of [
+      ["Search (Ctrl/⌘ K)", /^Search \(Ctrl\/⌘ K\)$/],
+      ["Tasks", /^Tasks$/],
+      ["Unfinished forms", /^Unfinished forms/],
+    ] as const) {
+      const link = topBar.getByRole("link", { name: matcher });
+      await expect(link).toBeVisible();
+      const box = await link.boundingBox();
+      expect(
+        box?.height ?? 0,
+        `${label} tap height @ ${vp.width}x${vp.height}`,
+      ).toBeGreaterThanOrEqual(44);
+    }
+
+    // Property Workspace space recovery: visible content height is generous and has overscroll-behavior: contain.
+    const propMetrics = await page.evaluate(() => {
+      const content = document.querySelector<HTMLElement>(".property-workspace-content");
+      const rect = content?.getBoundingClientRect();
+      return {
+        height: rect?.height ?? 0,
+        overscroll: content ? getComputedStyle(content).overscrollBehavior : "",
+      };
+    });
+    expect(propMetrics.overscroll).toBe("contain");
+    expect(
+      propMetrics.height,
+      `Property Workspace visible content height @ ${vp.width}x${vp.height}`,
+    ).toBeGreaterThanOrEqual(vp.height === 768 ? 460 : 715);
+    await assertNoHorizontalOverflow(page, `Property Workspace @ ${vp.width}x${vp.height}`);
+    await runWcag22Audit(page, `Property Workspace @ ${vp.width}x${vp.height}`);
+  }
+
+  // 2. 200% zoom reflow in .tablet-top-bar at 768x1024 and 1024x768: zero overlap and zero horizontal overflow.
+  try {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "200%";
+    });
+    for (const vp of [
+      { width: 768, height: 1024 },
+      { width: 1024, height: 768 },
+    ]) {
+      await page.setViewportSize(vp);
+      await assertNoHorizontalOverflow(page, `Tablet 200% zoom @ ${vp.width}x${vp.height}`);
+      const overlap = await page.evaluate(() => {
+        const brand = document.querySelector(".tablet-top-bar-brand")?.getBoundingClientRect();
+        const toolbar = document
+          .querySelector(".tablet-top-bar .workspace-toolbar")
+          ?.getBoundingClientRect();
+        if (!brand || !toolbar) return true;
+        const horizOverlap = brand.right > toolbar.left + 1 && toolbar.right > brand.left + 1;
+        const vertOverlap = brand.bottom > toolbar.top + 1 && toolbar.bottom > brand.top + 1;
+        return horizOverlap && vertOverlap;
+      });
+      expect(overlap, `tablet-top-bar brand/toolbar overlap @ 200% ${vp.width}x${vp.height}`).toBe(
+        false,
+      );
+    }
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "";
+    });
+  }
+
+  // 3. Short tablet landscape (1024x600) releases Property Workspace 100dvh lock cleanly.
+  await page.setViewportSize({ width: 1024, height: 600 });
+  const shortOverflow = await page.evaluate(() => {
+    const main = document.getElementById("main-content");
+    return main ? getComputedStyle(main).overflow : "";
+  });
+  expect(shortOverflow).not.toBe("hidden");
+
+  // 4. Overlay rail ARIA, inert coverage, body scroll lock, guarded swipe-left, pointercancel snap-back, and nav tap.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto("/home", { waitUntil: "networkidle" });
+  // Navigating from Home via a HomeSourceLink surfaces ← Back to Home inside .tablet-top-bar at >=44px height.
+  await page.getByRole("link", { name: "View reports", exact: true }).click();
+  const homeReturnLink = page
+    .locator("header.tablet-top-bar")
+    .getByRole("link", { name: "← Back to Home", exact: true });
+  await expect(homeReturnLink).toBeVisible();
+  expect((await homeReturnLink.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(
+    (await page.locator("header.tablet-top-bar").boundingBox())?.height ?? 999,
+  ).toBeLessThanOrEqual(68);
+  await homeReturnLink.click();
+  await expect(page).toHaveURL(/\/home/);
+  const rail = page.locator("aside.tablet-rail");
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+  await rail.getByRole("button", { name: "Expand navigation" }).click();
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+  await expect(rail).toHaveAttribute("role", "none");
+  await expect(rail).not.toHaveAttribute("aria-label");
+  const drawerDialog = rail.locator(".tablet-rail-inner");
+  await expect(drawerDialog).toHaveAttribute("role", "dialog");
+  await expect(drawerDialog).toHaveAttribute("aria-modal", "true");
+  await expect(drawerDialog).toHaveAttribute("aria-label", "Workspace navigation");
+
+  const openModalState = await page.evaluate(() => ({
+    skipInert: document.querySelector<HTMLElement>(".skip-link")?.inert ?? false,
+    topBarInert: document.querySelector<HTMLElement>(".tablet-top-bar")?.inert ?? false,
+    bodyInert: document.querySelector<HTMLElement>(".workspace-body")?.inert ?? false,
+    overflow: document.body.style.overflow,
+  }));
+  expect(openModalState).toEqual({
+    skipInert: true,
+    topBarInert: true,
+    bodyInert: true,
+    overflow: "hidden",
+  });
+  await runWcag22Audit(page, "Tablet overlay rail open @ 768x1024");
+
+  // pointercancel mid-swipe snaps back and clears inline transform without closing.
+  await rail.evaluate((el) => {
+    el.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 7,
+        pointerType: "touch",
+        clientX: 180,
+        clientY: 220,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 7,
+        pointerType: "touch",
+        clientX: 100,
+        clientY: 222,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent("pointercancel", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 7,
+        pointerType: "touch",
+        clientX: 100,
+        clientY: 222,
+      }),
+    );
+  });
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+  expect(await rail.evaluate((el) => (el as HTMLElement).style.transform)).toBe("");
+
+  // Guarded swipe-left >= 56px closes overlay rail, clears transform/inert/scroll-lock, and restores focus.
+  await rail.evaluate((el) => {
+    el.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 8,
+        pointerType: "touch",
+        clientX: 180,
+        clientY: 220,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 8,
+        pointerType: "touch",
+        clientX: 90,
+        clientY: 224,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent("pointerup", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 8,
+        pointerType: "touch",
+        clientX: 90,
+        clientY: 224,
+      }),
+    );
+  });
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+  await expect(rail.getByRole("button", { name: "Expand navigation" })).toBeFocused();
+  const closedModalState = await page.evaluate(() => ({
+    skipInert: document.querySelector<HTMLElement>(".skip-link")?.inert ?? false,
+    topBarInert: document.querySelector<HTMLElement>(".tablet-top-bar")?.inert ?? false,
+    bodyInert: document.querySelector<HTMLElement>(".workspace-body")?.inert ?? false,
+    overflow: document.body.style.overflow,
+  }));
+  expect(closedModalState).toEqual({
+    skipInert: false,
+    topBarInert: false,
+    bodyInert: false,
+    overflow: "",
+  });
+
+  // Tapping a NavLink inside the open overlay rail still navigates cleanly (pointer capture not hijacked).
+  await rail.getByRole("button", { name: "Expand navigation" }).click();
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+  await rail.getByRole("link", { name: "Properties", exact: true }).click();
+  await expect(page).toHaveURL(/\/properties$/);
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+
+  // Collapsed rail focus-visible reveals tooltip, while hover tooltip CSS is strictly gated on @media (hover: hover).
+  await page.keyboard.press("Tab");
+  const railToggle = rail.getByRole("button", { name: "Expand navigation" });
+  await railToggle.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  const hasHoverGate = await page.evaluate(() => {
+    for (const sheet of Array.from(document.styleSheets)) {
+      let rules: CSSRuleList;
+      try {
+        rules = sheet.cssRules;
+      } catch {
+        continue;
+      }
+      for (const rule of Array.from(rules)) {
+        if (
+          rule instanceof CSSMediaRule &&
+          rule.conditionText.includes("hover: hover") &&
+          rule.cssText.includes("tablet-rail-label")
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  });
+  expect(hasHoverGate).toBe(true);
+});

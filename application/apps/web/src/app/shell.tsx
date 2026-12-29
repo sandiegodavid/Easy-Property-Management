@@ -30,6 +30,7 @@ import {
   MobileTopBar,
   NavigationIcon,
   TabletRail,
+  TabletTopBar,
   WorkspaceStatusBlock,
 } from "./mobile-navigation";
 import { PageAsOfProvider } from "../shared/page-as-of";
@@ -624,19 +625,22 @@ function Layout() {
       )}
 
       {formFactor === "tablet" && (
-        <TabletRail
-          ordered={ordered}
-          hiddenIds={draft.hiddenDestinationIds}
-          docked={tabletDocked}
-          feedback={feedback.data}
-          backup={backup}
-        />
+        <>
+          <TabletTopBar unfinishedCount={unfinishedCount} homeReturn={<HomeReturn />} />
+          <TabletRail
+            ordered={ordered}
+            hiddenIds={draft.hiddenDestinationIds}
+            docked={tabletDocked}
+            feedback={feedback.data}
+            backup={backup}
+          />
+        </>
       )}
 
       {formFactor === "mobile" && <MobileTopBar unfinishedCount={unfinishedCount} />}
 
       <section className="workspace-body">
-        {formFactor !== "mobile" && (
+        {formFactor === "desktop" && (
           <header className="workspace-toolbar">
             <Link id="search-entry" to="/search">
               Search (Ctrl/⌘ K)

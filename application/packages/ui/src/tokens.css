@@ -36,6 +36,7 @@
   --safe-right: env(safe-area-inset-right, 0px);
   --mobile-topbar-height: 3.25rem;
   --mobile-tabbar-height: 4rem;
+  --tablet-topbar-height: 3.5rem;
   --tablet-rail-collapsed: 4rem;
   --tablet-rail-expanded: 13.75rem;
   --z-sticky: 20;

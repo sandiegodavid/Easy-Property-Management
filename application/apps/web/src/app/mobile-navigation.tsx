@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { BottomSheet, trapSheetTabKey, useMobileFormChrome } from "@epm/ui";
 import { destinations, selectMobileNavigationDestinations } from "./destinations";
@@ -346,7 +354,45 @@ export function MobileBottomBar({
   );
 }
 
+export function TabletTopBar({
+  unfinishedCount,
+  homeReturn,
+}: {
+  unfinishedCount: number;
+  homeReturn: ReactNode;
+}) {
+  return (
+    <header className="tablet-top-bar" aria-label="Workspace bar">
+      <h1 className="tablet-top-bar-brand">
+        <Link to="/home" aria-label="Stedana home">
+          <StedanaBrand variant="operator" />
+        </Link>
+      </h1>
+      <div className="workspace-toolbar">
+        <Link id="search-entry" to="/search">
+          Search (Ctrl/⌘ K)
+        </Link>
+        <Link to="/tasks">Tasks</Link>
+        <Link to="/settings/recovery">
+          Unfinished forms
+          {unfinishedCount > 0 && (
+            <span
+              className="record-pill"
+              aria-label={`${unfinishedCount} unfinished ${unfinishedCount === 1 ? "form" : "forms"}`}
+            >
+              {unfinishedCount}
+            </span>
+          )}
+        </Link>
+        {homeReturn}
+      </div>
+    </header>
+  );
+}
+
 const TABLET_RAIL_KEY = "epm.tablet.rail.expanded";
+const TABLET_RAIL_SWIPE_ENGAGE_PX = 12;
+const TABLET_RAIL_SWIPE_DISMISS_PX = 56;
 
 function readTabletRailExpanded(): boolean {
   try {
@@ -384,6 +430,15 @@ export function TabletRail({
   const toggleRef = useRef<HTMLButtonElement>(null);
   const moreSummaryRef = useRef<HTMLElement>(null);
   const pendingFocusRef = useRef<"more" | "toggle" | null>(null);
+  const swipeRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    deltaX: number;
+    engaged: boolean;
+    aborted: boolean;
+  } | null>(null);
+  const suppressNextClickRef = useRef(false);
 
   if (lastPath !== location.pathname) {
     setLastPath(location.pathname);
@@ -405,6 +460,54 @@ export function TabletRail({
     }
   }, [expanded]);
 
+  useLayoutEffect(() => {
+    if (!isOverlayOpen) return undefined;
+    const shell = railRef.current?.parentElement;
+    const targets = new Set<HTMLElement>();
+    if (shell) {
+      for (const selector of [".skip-link", ".tablet-top-bar", ".workspace-body"]) {
+        const element = shell.querySelector<HTMLElement>(selector);
+        if (element) targets.add(element);
+      }
+    }
+    for (const banner of document.querySelectorAll<HTMLElement>(".hosted-session-banner")) {
+      targets.add(banner);
+    }
+    const previousInert = new Map<HTMLElement, boolean>();
+    for (const target of targets) {
+      previousInert.set(target, target.inert);
+      target.inert = true;
+    }
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      for (const [target, wasInert] of previousInert) {
+        target.inert = wasInert;
+      }
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [isOverlayOpen]);
+
+  useEffect(() => {
+    const panel = railRef.current;
+    if (!isOverlayOpen) {
+      swipeRef.current = null;
+      suppressNextClickRef.current = false;
+      if (panel) {
+        panel.style.transform = "";
+        panel.style.transition = "";
+      }
+    }
+    return () => {
+      swipeRef.current = null;
+      suppressNextClickRef.current = false;
+      if (panel) {
+        panel.style.transform = "";
+        panel.style.transition = "";
+      }
+    };
+  }, [isOverlayOpen]);
+
   useEffect(() => {
     if (!isOverlayOpen) return undefined;
     function onKeyDown(event: KeyboardEvent) {
@@ -420,6 +523,92 @@ export function TabletRail({
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [isOverlayOpen]);
+
+  function resetSwipeVisual() {
+    const panel = railRef.current;
+    if (!panel) return;
+    panel.style.transform = "";
+    panel.style.transition = "";
+  }
+
+  function handleSwipePointerDown(event: ReactPointerEvent<HTMLElement>) {
+    if (!isOverlayOpen || swipeRef.current !== null || !event.isPrimary) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    swipeRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      deltaX: 0,
+      engaged: false,
+      aborted: false,
+    };
+  }
+
+  function handleSwipePointerMove(event: ReactPointerEvent<HTMLElement>) {
+    const active = swipeRef.current;
+    if (!active || active.pointerId !== event.pointerId || active.aborted) return;
+    const dx = event.clientX - active.startX;
+    const dy = event.clientY - active.startY;
+    if (!active.engaged) {
+      if (Math.abs(dy) >= TABLET_RAIL_SWIPE_ENGAGE_PX && Math.abs(dy) >= Math.abs(dx)) {
+        active.aborted = true;
+        return;
+      }
+      if (dx <= -TABLET_RAIL_SWIPE_ENGAGE_PX && Math.abs(dx) > Math.abs(dy)) {
+        active.engaged = true;
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId);
+        } catch {
+          // Synthetic pointer events in tests may not have an active browser pointer ID.
+        }
+      } else {
+        return;
+      }
+    }
+    const clampedDx = Math.min(0, dx);
+    active.deltaX = clampedDx;
+    const panel = railRef.current;
+    if (panel) {
+      panel.style.transition = "none";
+      panel.style.transform = clampedDx < 0 ? `translateX(${clampedDx}px)` : "";
+    }
+  }
+
+  function finishSwipe(event: ReactPointerEvent<HTMLElement>, cancelled: boolean) {
+    const active = swipeRef.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    swipeRef.current = null;
+    if (!active.engaged) return;
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore synthetic pointer capture errors.
+    }
+    const finalDx = cancelled
+      ? 0
+      : event.clientX === 0 && active.deltaX < 0
+        ? active.deltaX
+        : Math.min(0, event.clientX - active.startX);
+    resetSwipeVisual();
+    suppressNextClickRef.current = true;
+    window.setTimeout(() => {
+      suppressNextClickRef.current = false;
+    }, 0);
+    if (!cancelled && finalDx <= -TABLET_RAIL_SWIPE_DISMISS_PX) {
+      pendingFocusRef.current = "toggle";
+      setExpanded(false);
+      writeTabletRailExpanded(false);
+    }
+  }
+
+  function handleSwipeClickCapture(event: ReactMouseEvent<HTMLElement>) {
+    if (!suppressNextClickRef.current) return;
+    suppressNextClickRef.current = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }
 
   function toggleExpanded() {
     setExpanded((current) => {
@@ -464,106 +653,120 @@ export function TabletRail({
         className="tablet-rail"
         data-expanded={expanded ? "true" : "false"}
         data-overlay={!docked ? "true" : undefined}
-        aria-label="Workspace navigation"
+        role={isOverlayOpen ? "none" : undefined}
+        aria-label={isOverlayOpen ? undefined : "Workspace navigation"}
+        onPointerDown={handleSwipePointerDown}
+        onPointerMove={handleSwipePointerMove}
+        onPointerUp={(event) => finishSwipe(event, false)}
+        onPointerCancel={(event) => finishSwipe(event, true)}
+        onLostPointerCapture={(event) => finishSwipe(event, true)}
+        onClickCapture={handleSwipeClickCapture}
       >
-        <button
-          ref={toggleRef}
-          type="button"
-          className="tablet-rail-toggle"
-          aria-expanded={expanded}
-          aria-label={
-            expanded
-              ? "Collapse navigation"
-              : backupAttention
-                ? "Expand navigation (backup needs attention)"
-                : "Expand navigation"
-          }
-          title={expanded ? "Collapse navigation" : "Expand navigation"}
-          onClick={toggleExpanded}
+        <div
+          className="tablet-rail-inner"
+          role={isOverlayOpen ? "dialog" : undefined}
+          aria-modal={isOverlayOpen ? true : undefined}
+          aria-label={isOverlayOpen ? "Workspace navigation" : undefined}
         >
-          <NavigationIcon kind={expanded ? "collapse" : "menu"} />
-          <span className="tablet-rail-label">{expanded ? "Collapse" : "Menu"}</span>
-          {!expanded && backupAttention && (
-            <span className="mobile-attention-dot" aria-hidden="true" />
-          )}
-        </button>
+          <button
+            ref={toggleRef}
+            type="button"
+            className="tablet-rail-toggle"
+            aria-expanded={expanded}
+            aria-label={
+              expanded
+                ? "Collapse navigation"
+                : backupAttention
+                  ? "Expand navigation (backup needs attention)"
+                  : "Expand navigation"
+            }
+            title={expanded ? "Collapse navigation" : "Expand navigation"}
+            onClick={toggleExpanded}
+          >
+            <NavigationIcon kind={expanded ? "collapse" : "menu"} />
+            <span className="tablet-rail-label">{expanded ? "Collapse" : "Menu"}</span>
+            {!expanded && backupAttention && (
+              <span className="mobile-attention-dot" aria-hidden="true" />
+            )}
+          </button>
 
-        <nav className="tablet-rail-nav" aria-label="Primary navigation">
-          {visible.map((item) => (
+          <nav className="tablet-rail-nav" aria-label="Primary navigation">
+            {visible.map((item) => (
+              <NavLink
+                key={item.id}
+                to={item.route}
+                title={expanded ? undefined : item.label}
+                aria-label={item.label}
+                onClick={handleNavClick}
+              >
+                <NavigationIcon kind={item.icon} />
+                <span className="tablet-rail-label">{item.label}</span>
+              </NavLink>
+            ))}
+          </nav>
+
+          {hidden.length > 0 &&
+            (expanded ? (
+              <details className="more-destinations" open>
+                <summary ref={moreSummaryRef}>More</summary>
+                <nav aria-label="Hidden destinations">
+                  {hidden.map((item) => (
+                    <NavLink key={item.id} to={item.route} onClick={handleNavClick}>
+                      <NavigationIcon kind={item.icon} />
+                      <span>{item.label}</span>
+                    </NavLink>
+                  ))}
+                </nav>
+              </details>
+            ) : (
+              <button
+                type="button"
+                className="tablet-rail-more-trigger"
+                title="More destinations"
+                aria-label="More destinations"
+                onClick={expandForMore}
+              >
+                <NavigationIcon kind="more" />
+                <span className="tablet-rail-label">More</span>
+              </button>
+            ))}
+
+          <div className="sidebar-footer">
             <NavLink
-              key={item.id}
-              to={item.route}
-              title={expanded ? undefined : item.label}
-              aria-label={item.label}
+              to="/settings"
+              title={expanded ? undefined : "Settings"}
+              aria-label="Settings"
               onClick={handleNavClick}
             >
-              <NavigationIcon kind={item.icon} />
-              <span className="tablet-rail-label">{item.label}</span>
+              <NavigationIcon kind="settings" />
+              <span className="tablet-rail-label">Settings</span>
             </NavLink>
-          ))}
-        </nav>
-
-        {hidden.length > 0 &&
-          (expanded ? (
-            <details className="more-destinations" open>
-              <summary ref={moreSummaryRef}>More</summary>
-              <nav aria-label="Hidden destinations">
-                {hidden.map((item) => (
-                  <NavLink key={item.id} to={item.route} onClick={handleNavClick}>
-                    <NavigationIcon kind={item.icon} />
-                    <span>{item.label}</span>
-                  </NavLink>
-                ))}
-              </nav>
-            </details>
-          ) : (
-            <button
-              type="button"
-              className="tablet-rail-more-trigger"
-              title="More destinations"
-              aria-label="More destinations"
-              onClick={expandForMore}
-            >
-              <NavigationIcon kind="more" />
-              <span className="tablet-rail-label">More</span>
-            </button>
-          ))}
-
-        <div className="sidebar-footer">
-          <NavLink
-            to="/settings"
-            title={expanded ? undefined : "Settings"}
-            aria-label="Settings"
-            onClick={handleNavClick}
-          >
-            <NavigationIcon kind="settings" />
-            <span className="tablet-rail-label">Settings</span>
-          </NavLink>
-          {feedback?.feedbackFormUrl && (
-            <a
-              href={feedback.feedbackFormUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={expanded ? undefined : "Send feedback"}
-              aria-label="Send feedback"
-            >
-              <NavigationIcon kind="feedback" />
-              <span className="tablet-rail-label">Send feedback</span>
-            </a>
-          )}
-          {feedback?.inviteRequestUrl && (
-            <a
-              href={feedback.inviteRequestUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={expanded ? undefined : "Request invite"}
-              aria-label="Request invite"
-            >
-              <NavigationIcon kind="invite" />
-              <span className="tablet-rail-label">Request invite</span>
-            </a>
-          )}
-          {expanded && <WorkspaceStatusBlock backup={backup} />}
+            {feedback?.feedbackFormUrl && (
+              <a
+                href={feedback.feedbackFormUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={expanded ? undefined : "Send feedback"}
+                aria-label="Send feedback"
+              >
+                <NavigationIcon kind="feedback" />
+                <span className="tablet-rail-label">Send feedback</span>
+              </a>
+            )}
+            {feedback?.inviteRequestUrl && (
+              <a
+                href={feedback.inviteRequestUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={expanded ? undefined : "Request invite"}
+                aria-label="Request invite"
+              >
+                <NavigationIcon kind="invite" />
+                <span className="tablet-rail-label">Request invite</span>
+              </a>
+            )}
+            {expanded && <WorkspaceStatusBlock backup={backup} />}
+          </div>
         </div>
       </aside>
     </>
