@@ -1,6 +1,6 @@
 # SEC-002 — Multi-User Role-Based Workspace Access
 
-Status: **In progress — Slice 1 implemented & validated (pending Review)** (2026-12-29) · Phase 0 Design Approved (`16/16` resolved, `0` open, `0` regressed)
+Status: **In progress — Slice 1 APPROVED; Slice 2 implemented & validated (pending Review)** (2026-12-29) · Phase 0 Design Approved (`16/16` resolved, `0` open, `0` regressed)
 
 **Owning references:** [Feature Backlog (`SEC-002`)](../FEATURE_BACKLOG.md#later--cloud-extensions-identity-and-collaboration) · [Product Brief](../PRODUCT_BRIEF.md) · [Application Architecture](../ARCHITECTURE.md) · [Hosted Live Architecture](../hosting/ARCHITECTURE.md) · [Workspace Subscriptions](../hosting/design/mvp/workspace-subscriptions.md) · [R2 Evidence Storage (`STORAGE-001`)](../hosting/design/mvp/r2-evidence-storage.md) · [Operator Experience](../ui/operator-experience.md) · [Frontend Architecture](../ui/frontend-architecture.md) · [Database Schema Master](../database/overview.md)
 
@@ -525,3 +525,13 @@ Every area below must have executable automated proof before marking `SEC-002` c
   - Updated owning schema dictionaries in `docs/database/` (`overview.md`, `schema-resources.md`, `operator-access.md`, `admin-registry.md`, `admin-identity.md`, `admin-operations.md`, `operator-business.md`, `operator-business/files-intake-ai-and-platform.md`).
   - Added focused Slice 1 suite `application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice1.py`.
 - **Adjacent pre-existing note:** `test_h05_source_lifecycle_fences.py::test_admin_projection_treats_unchanged_as_protected_and_overdue_as_degraded` fails with `KeyError: 'desired_release_artifact_ref'` from pre-existing commit `1840c5d1` (outside Slice 1 scope).
+
+### Slice 2 — Multi-member auth split, member-scoped revocation, relay/ingress allowlists & backend enforcement
+- **Status:** Implemented & locally validated (2026-12-29); ready for persistent `Review` audit.
+- **Delivered:**
+  - Multi-member auth split (`actor_issuer`, `actor_subject`, `member_id` decoupled from workspace `IdentityBinding` Primary projection across `identity_evidence.py`, `identity_states.py`, `central_attempts.py`, `central_login.py`, `central_pairing.py`, `central_handoffs.py`, `central_session_authority.py`, `destination_identity.py`, `source_sessions.py`, `hosted_access/infrastructure/schema_validation.py`).
+  - Per-member `LIVE_SESSION_CAP = 16` (`cap_devices`, `device_rows`, `DestinationIdentity._issue()`, `RenewalAdmission`) and strictly member-scoped `"Sign out all devices"` (`source_lifecycle.py` `_revoke_member()`, `operator_security.py` member-scoped `identity` hash & device list/revocation, `central_session_authority.py` `reconcile_revocation`).
+  - Host-agent relay & ingress allowlists: `ADMIN_SEC002_ROUTES` + `route_policy = "separate_exact_host_method_allowlists_v5"` (`host_agent/application/auth_routes.py`), break-glass actions in `SOURCE_ACTIONS` (`host_agent/infrastructure/identity_relay.py`, `source_contracts.py`), and `ReserveMemberRouting`/`ActivateMemberRouting`/`SyncMemberRouting` typed RPCs (`handoff_channel.py`, `identity_relay.py`).
+  - Backend capability enforcement across all business routers (`bootstrap/api.py`, `operator/api/router.py`, `inspections/api/router.py`), `DestinationHTTP` routers (`operator_recovery.py` `primary`-only + `member:<member_id>` subject, `operator_settings.py` `files.write` verify-evidence gate), `draft_leases.py` / `ManagedDraftLeases` (`MAX_LEASES = 256`, active-member stale lease pruning, ownership + `recovery.orphaned.reconcile`), and 0-second-lag commit-time role re-verification under `self.lock` inside `ManagedBusiness._commit_guards()`.
+  - Per-member `operator_preferences` (including `Reader`), private per-member `operator_recovery_records` (`MAX_ACTIVE_RECOVERY_PER_MEMBER = 50`, `MAX_ACTIVE_RECOVERY_WORKSPACE = 250`, orphaned `outcome_unknown` reconciliation), `BootstrapResponse.currentMember` provider (`operator_identity_runtime.py`), batched `audit` `actorDisplayName`/`actorStatus` (`sqlite_repository.py`, `audit/api/router.py`), and shared `409` conflict attribution (`platform/conflict_attribution.py`, `platform/api_errors.py`).
+  - Focused Slice 2 test suite `application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice2.py`.

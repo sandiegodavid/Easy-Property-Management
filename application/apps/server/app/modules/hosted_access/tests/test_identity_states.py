@@ -239,7 +239,7 @@ def renewal_data(**changes):
             effective_access="enabled",
             maintenance_operation_id=None,
             not_before=NOW - HOUR,
-            live_session_count=32,
+            live_session_count=LIVE_SESSION_CAP,
         )
         | changes
     )
@@ -630,9 +630,9 @@ def test_live_renewal_at_cap_frees_own_slot_even_with_stale_prior_status():
 
 def test_expiry_only_renewal_requires_free_slot():
     prior = AccessSessionState(**session_data(expires_at=NOW))
-    assert RenewalAdmission(**renewal_data(prior=prior, live_session_count=31))
+    assert RenewalAdmission(**renewal_data(prior=prior, live_session_count=LIVE_SESSION_CAP - 1))
     with pytest.raises(ValidationError, match="session_limit_reached"):
-        RenewalAdmission(**renewal_data(prior=prior, live_session_count=32))
+        RenewalAdmission(**renewal_data(prior=prior, live_session_count=LIVE_SESSION_CAP))
 
 
 @pytest.mark.parametrize(
@@ -650,7 +650,7 @@ def test_expiry_only_renewal_requires_free_slot():
         {"current_issuer": "other-realm"},
         {"current_operator_id": uid(17)},
         {"not_before": NOW + 1},
-        {"live_session_count": 33},
+        {"live_session_count": LIVE_SESSION_CAP + 1},
         {"live_session_count": 0},
         {"now": NOW + 5 * MINUTE},
         {"now": NOW - 1},

@@ -275,7 +275,13 @@ class DestinationIdentity:
                 self.check_current(meta, enabled=True)
                 row = (
                     connection.execute(
-                        text("SELECT * FROM main.access_sessions WHERE session_id=:id"),
+                        text(
+                            "SELECT s.*, wm.status AS member_status, wm.subject AS member_subject, "
+                            "wm.session_generation AS current_member_session_generation "
+                            "FROM main.access_sessions s "
+                            "JOIN main.workspace_members wm ON wm.member_id=s.member_id "
+                            "WHERE s.session_id=:id"
+                        ),
                         {"id": attempt.renewal_session_id},
                     )
                     .mappings()
@@ -283,9 +289,11 @@ class DestinationIdentity:
                 )
                 if row is None or (
                     row["revoked_at"] is not None
+                    or row["member_status"] != "active"
+                    or row["member_session_generation"] != row["current_member_session_generation"]
                     or row["generation"] != meta["session_generation"]
                     or row["access_epoch"] != meta["access_epoch"]
-                    or row["actor_subject"] != meta["subject"]
+                    or row["actor_subject"] != row["member_subject"]
                     or self.clock() >= row["remembered_until"]
                 ):
                     raise ProviderDenied()
@@ -376,7 +384,25 @@ class DestinationIdentity:
             self._predecessor(connection, grant, attempt, meta, renewal_cookie)
             if grant.managed.authenticated_at < max(meta["not_before"], self.clock() - 5 * MINUTE):
                 raise ProviderDenied()
-            return device_rows(connection, meta, self.clock())
+            member = (
+                connection.execute(
+                    text(
+                        "SELECT member_id FROM main.workspace_members "
+                        "WHERE operator_id=:op AND issuer=:issuer AND subject=:subject "
+                        "AND status='active'"
+                    ),
+                    {
+                        "op": meta["operator_id"],
+                        "issuer": grant.effective_actor_issuer,
+                        "subject": grant.effective_actor_subject,
+                    },
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if member is None:
+                raise ProviderDenied()
+            return device_rows(connection, meta, self.clock(), member_id=member["member_id"])
 
     def original(self, grant):
         with self.engine.connect() as connection:
@@ -460,8 +486,8 @@ class DestinationIdentity:
                     ),
                     {
                         "op": meta["operator_id"],
-                        "issuer": meta["issuer"],
-                        "subject": binding.subject,
+                        "issuer": managed.issuer,
+                        "subject": managed.subject,
                     },
                 )
                 .mappings()
@@ -469,12 +495,17 @@ class DestinationIdentity:
             )
             if member is None:
                 raise ProviderDenied()
+            if predecessor is not None and predecessor["member_id"] != member["member_id"]:
+                raise ProviderDenied()
             active = connection.scalar(
                 text(
-                    "SELECT count(*) FROM main.access_sessions WHERE generation=:generation "
+                    "SELECT count(*) FROM main.access_sessions WHERE member_id=:member_id "
+                    "AND member_session_generation=:member_gen AND generation=:generation "
                     "AND access_epoch=:epoch AND revoked_at IS NULL AND expires_at>:now"
                 ),
                 {
+                    "member_id": member["member_id"],
+                    "member_gen": member["session_generation"],
                     "generation": meta["session_generation"],
                     "epoch": binding.access_epoch,
                     "now": now,
@@ -492,16 +523,20 @@ class DestinationIdentity:
                 replaced_managed = connection.execute(
                     text("""
                     UPDATE main.access_sessions SET revoked_at=:now
-                    WHERE session_id=:id AND generation=:generation AND access_epoch=:epoch
+                    WHERE session_id=:id AND member_id=:member_id
+                      AND member_session_generation=:member_gen
+                      AND generation=:generation AND access_epoch=:epoch
                       AND actor_subject=:subject AND issued_at<=:now AND expires_at>:now AND revoked_at IS NULL
                     RETURNING managed_session_id
                 """),
                     {
                         "now": now,
                         "id": replace_device,
+                        "member_id": member["member_id"],
+                        "member_gen": member["session_generation"],
                         "generation": meta["session_generation"],
                         "epoch": binding.access_epoch,
-                        "subject": binding.subject,
+                        "subject": managed.subject,
                     },
                 ).scalar_one_or_none()
                 if replaced_managed is None:
@@ -532,6 +567,9 @@ class DestinationIdentity:
                 renewed_from_session_id=predecessor["session_id"]
                 if predecessor is not None
                 else None,
+                actor_issuer=managed.issuer,
+                actor_subject=managed.subject,
+                member_id=member["member_id"],
             )
             self._commit(
                 connection,
@@ -610,7 +648,7 @@ class DestinationIdentity:
                 "csrf": digest(context.csrf),
                 "member_id": context.member_id,
                 "member_generation": context.member_session_generation,
-                "subject": context.receipt.binding.subject,
+                "subject": context.managed.subject,
                 "handoff": context.receipt.handoff_id,
                 "generation": context.receipt.session_generation,
                 "epoch": context.receipt.binding.access_epoch,

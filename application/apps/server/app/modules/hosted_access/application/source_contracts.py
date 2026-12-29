@@ -188,12 +188,46 @@ class Revoke(SemanticRequest):
     action: Literal["revoke"] = "revoke"
     session_reference: Reference | None
     all_devices: bool
+    member_id: CanonicalId | None = None
 
     @model_validator(mode="after")
     def exact_device_selection(self):
         if self.all_devices != (self.session_reference is None):
             raise ValueError("Select one session or all devices, never an ambiguous target.")
         return self
+
+
+class StageBreakGlassPrimaryTransfer(SemanticRequest):
+    action: Literal["stage_break_glass_primary_transfer"] = "stage_break_glass_primary_transfer"
+    break_glass_id: CanonicalId
+    target_kind: Literal["promote_admin", "rebind_email"]
+    target_member_id: CanonicalId | None = None
+    cooldown_ends_at: EpochMillis
+
+    @model_validator(mode="after")
+    def valid_target(self):
+        if (self.target_kind == "promote_admin") != (self.target_member_id is not None):
+            raise ValueError("promote_admin requires target_member_id; rebind_email forbids it.")
+        return self
+
+
+class BreakGlassPrimaryTransfer(SemanticRequest):
+    action: Literal["break_glass_primary_transfer"] = "break_glass_primary_transfer"
+    break_glass_id: CanonicalId
+    target_kind: Literal["promote_admin", "rebind_email"]
+    target_member_id: CanonicalId | None = None
+    emergency_override: bool = False
+
+    @model_validator(mode="after")
+    def valid_target(self):
+        if (self.target_kind == "promote_admin") != (self.target_member_id is not None):
+            raise ValueError("promote_admin requires target_member_id; rebind_email forbids it.")
+        return self
+
+
+class CancelBreakGlassPrimaryTransfer(SemanticRequest):
+    action: Literal["cancel_break_glass_primary_transfer"] = "cancel_break_glass_primary_transfer"
+    break_glass_id: CanonicalId
 
 
 class MaintenanceFence(SemanticRequest):
@@ -235,6 +269,9 @@ Action = Annotated[
     | Enable
     | Disable
     | Revoke
+    | StageBreakGlassPrimaryTransfer
+    | BreakGlassPrimaryTransfer
+    | CancelBreakGlassPrimaryTransfer
     | MaintenanceFence
     | Drain
     | VerifyRestoreBinding
@@ -258,6 +295,8 @@ class SourceRevocation(SemanticRequest):
     session_id: CanonicalId | None = None
     managed_session_id: CanonicalId | None
     not_before: EpochMillis | None
+    member_id: CanonicalId | None = None
+    actor_subject: Annotated[str, Field(strict=True, min_length=1, max_length=1024)] | None = None
 
     @model_validator(mode="after")
     def device_or_generation(self):
@@ -322,7 +361,17 @@ def require_invocation(actor: ServiceAuthority, command: SourceCommand) -> None:
         expected = {"operator_recovery"}
     elif action in {"issue_session", "refresh_session"}:
         expected = {"source"}
-    elif action in {"initialize_disabled", "apply_policy", "rebind", "claim", "enable", "disable"}:
+    elif action in {
+        "initialize_disabled",
+        "apply_policy",
+        "rebind",
+        "claim",
+        "enable",
+        "disable",
+        "stage_break_glass_primary_transfer",
+        "break_glass_primary_transfer",
+        "cancel_break_glass_primary_transfer",
+    }:
         expected = {"admin"}
     else:
         expected = {"admin", "source"}

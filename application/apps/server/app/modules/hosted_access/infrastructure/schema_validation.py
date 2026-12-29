@@ -230,7 +230,13 @@ def _admin_relationships(connection):
           OR c.managed_session_id!=h.managed_session_id OR c.attempt_id IS NOT h.attempt_id
           OR a.source_browser_hash IS NOT h.browser_state_hash OR a.target_origin!=h.target_origin
           OR h.expires_at>a.expires_at OR h.expires_at>m.provider_valid_until
-          OR (h.issuer IS NOT NULL AND (h.issuer!=m.issuer OR h.subject!=m.subject))
+          OR (
+              h.issuer IS NOT NULL
+              AND (
+                  COALESCE(h.actor_issuer, h.issuer)!=m.issuer
+                  OR COALESCE(h.actor_subject, h.subject)!=m.subject
+              )
+          )
         UNION ALL
         SELECT 1 FROM main.email_continuations e
         JOIN main.login_attempts a ON a.attempt_id=e.original_attempt_id

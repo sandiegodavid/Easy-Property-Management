@@ -11,8 +11,10 @@ from app.modules.hosted_access.application.identity_evidence import (
     SessionReceipt,
 )
 from app.modules.hosted_access.application.identity_states import (
+    EmailKey,
     ReturnPath,
     SourceLoginAttemptState,
+    Subject,
 )
 from app.modules.hosted_access.application.source_contracts import (
     SourceCommand,
@@ -248,6 +250,70 @@ class ReconcileRevocation(Contract):
         return self
 
 
+RoutingRole = Literal["primary", "administrator", "editor", "reader"]
+RoutingStatus = Literal["invited", "active", "removed"]
+
+
+class ReserveMemberRouting(Contract):
+    method: Literal["reserve_member_routing"] = "reserve_member_routing"
+    binding: IdentityBinding
+    invite_id: CanonicalId
+    email_key: EmailKey
+    role: Literal["administrator", "editor", "reader"]
+    expires_at: EpochMillis
+    source_revision: Revision
+
+
+class ReserveMemberRoutingReply(Contract):
+    routing_id: CanonicalId
+    reservation_expires_at: EpochMillis
+
+
+class ActivateMemberRouting(Contract):
+    method: Literal["activate_member_routing"] = "activate_member_routing"
+    binding: IdentityBinding
+    invite_id: CanonicalId
+    member_id: CanonicalId
+    issuer: Annotated[str, Field(strict=True, min_length=1, max_length=254)]
+    subject: Subject
+    email_key: EmailKey
+    role: Literal["administrator", "editor", "reader"]
+    claimed_at: EpochMillis
+    source_revision: Revision
+
+
+class ActivateMemberRoutingReply(Contract):
+    routing_id: CanonicalId
+    activated: Literal[True] = True
+
+
+class SyncMemberRoutingEntry(Contract):
+    invite_id: CanonicalId | None = None
+    member_id: CanonicalId | None = None
+    issuer: Annotated[str, Field(strict=True, min_length=1, max_length=254)]
+    subject: Subject | None = None
+    email_key: EmailKey
+    role: RoutingRole
+    status: RoutingStatus
+    expires_at: EpochMillis | None = None
+    claimed_at: EpochMillis | None = None
+    source_revision: Revision
+
+
+class SyncMemberRouting(Contract):
+    method: Literal["sync_member_routing"] = "sync_member_routing"
+    binding: IdentityBinding
+    entries: tuple[SyncMemberRoutingEntry, ...] = ()
+    vetoed_break_glass_id: CanonicalId | None = None
+    primary_subject: Subject | None = None
+    primary_email_key: EmailKey | None = None
+
+
+class SyncMemberRoutingReply(Contract):
+    synced: Literal[True] = True
+    applied_count: Count = 0
+
+
 HandoffRequest = Annotated[
     ObserveDestination
     | LookupIssuance
@@ -258,6 +324,9 @@ HandoffRequest = Annotated[
     | RequestUnitRefresh
     | RefreshStatus
     | ReconcileRevocation
+    | ReserveMemberRouting
+    | ActivateMemberRouting
+    | SyncMemberRouting
     | InspectSource
     | InspectIntegrity
     | RecheckIntegrity
@@ -266,38 +335,61 @@ HandoffRequest = Annotated[
 ]
 
 
+def _check_destination_observation(call, result) -> bool:
+    return (
+        isinstance(result, DestinationObservation)
+        and result.binding == call.binding
+        and result.attempt.attempt_id == call.attempt_id
+        and result.attempt.access_epoch == call.binding.access_epoch
+        and result.attempt.resource_generation == call.binding.resource_generation
+        and result.attempt.renewal_session_id
+        == (result.renewal.session_id if result.renewal is not None else None)
+    )
+
+
+def _check_remediation_reply(call, result) -> bool:
+    return (
+        isinstance(result, IntegrityRemediationReply)
+        and result.binding == call.binding
+        and result.action_id == call.action_id
+        and result.target_id == call.target_id
+    )
+
+
+def _check_recent_observation(call, result) -> bool:
+    return (
+        isinstance(result, RecentChallengeObservation)
+        and result.binding == call.binding
+        and result.challenge_id == call.challenge_id
+    )
+
+
+_REPLY_CHECKERS = {
+    InspectSource: lambda call, result: (
+        isinstance(result, SourceInspection) and call.matches(result.binding)
+    ),
+    InspectIntegrity: lambda call, result: (
+        isinstance(result, IntegrityInspection) and result.binding == call.binding
+    ),
+    RecheckIntegrity: lambda call, result: (
+        isinstance(result, IntegrityInspection) and result.binding == call.binding
+    ),
+    ExecuteIntegrityRemediation: _check_remediation_reply,
+    ObserveDestination: _check_destination_observation,
+    LookupIssuance: lambda call, result: result is None or result == call.receipt,
+    ReadContinuation: lambda call, result: (
+        isinstance(result, ContinuationTarget) and result.binding == call.binding
+    ),
+    ObserveRecent: _check_recent_observation,
+    RefreshStatus: lambda _call, result: isinstance(result, SignedStatus),
+    ReserveMemberRouting: lambda _call, result: isinstance(result, ReserveMemberRoutingReply),
+    ActivateMemberRouting: lambda _call, result: isinstance(result, ActivateMemberRoutingReply),
+    SyncMemberRouting: lambda _call, result: isinstance(result, SyncMemberRoutingReply),
+}
+
+
 def check_reply(call, result):
-    if isinstance(call, InspectSource):
-        return isinstance(result, SourceInspection) and call.matches(result.binding)
-    if isinstance(call, (InspectIntegrity, RecheckIntegrity)):
-        return isinstance(result, IntegrityInspection) and result.binding == call.binding
-    if isinstance(call, ExecuteIntegrityRemediation):
-        return (
-            isinstance(result, IntegrityRemediationReply)
-            and result.binding == call.binding
-            and result.action_id == call.action_id
-            and result.target_id == call.target_id
-        )
-    if isinstance(call, ObserveDestination):
-        return (
-            isinstance(result, DestinationObservation)
-            and result.binding == call.binding
-            and result.attempt.attempt_id == call.attempt_id
-            and result.attempt.access_epoch == call.binding.access_epoch
-            and result.attempt.resource_generation == call.binding.resource_generation
-            and result.attempt.renewal_session_id
-            == (result.renewal.session_id if result.renewal is not None else None)
-        )
-    if isinstance(call, LookupIssuance):
-        return result is None or result == call.receipt
-    if isinstance(call, ReadContinuation):
-        return isinstance(result, ContinuationTarget) and result.binding == call.binding
-    if isinstance(call, ObserveRecent):
-        return (
-            isinstance(result, RecentChallengeObservation)
-            and result.binding == call.binding
-            and result.challenge_id == call.challenge_id
-        )
-    if isinstance(call, RefreshStatus):
-        return isinstance(result, SignedStatus)
+    checker = _REPLY_CHECKERS.get(type(call))
+    if checker is not None:
+        return checker(call, result)
     return isinstance(result, HandoffAccepted)

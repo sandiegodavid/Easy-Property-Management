@@ -22,6 +22,7 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderUnavailable,
 )
 from app.modules.hosted_access.application.source_contracts import SourceResult
+from app.modules.hosted_access.domain.capabilities import Capability, has_capability
 from app.modules.hosted_access.infrastructure.central_attempts import digest
 from app.modules.hosted_access.infrastructure.handoff_signing import verify_evidence
 from app.platform.hosted_contracts.authority import ServiceAuthority
@@ -60,6 +61,19 @@ class SessionLimitReached(ProviderDenied):
     code = "session_limit_reached"
 
 
+class InsufficientRoleError(ProviderDenied):
+    code = "insufficient_role"
+
+
+@dataclass(frozen=True)
+class AuthorizedMember:
+    member_id: str
+    role: str
+    display_name: str
+    session_generation: int
+    subject: str
+
+
 def session_hash(cookie):
     if not isinstance(cookie, str) or not _COOKIE.fullmatch(cookie):
         raise ProviderDenied()
@@ -71,7 +85,8 @@ def session_row(connection, cookie, meta, now, **options: Unpack[SessionChecks])
     row = (
         connection.execute(
             text(
-                "SELECT s.*, wm.status AS member_status, "
+                "SELECT s.*, wm.status AS member_status, wm.role AS member_role, "
+                "wm.display_name AS member_display_name, wm.subject AS member_subject, "
                 "wm.session_generation AS current_member_session_generation "
                 "FROM main.access_sessions s "
                 "JOIN main.workspace_members wm ON wm.member_id=s.member_id "
@@ -92,11 +107,12 @@ def session_row(connection, cookie, meta, now, **options: Unpack[SessionChecks])
 
 
 def check_session_row(row, meta, now, *, lineage=False, allow_stale=False):
+    expected_subject = row.get("member_subject", meta["subject"]) if row is not None else None
     if row is None or (
         row["revoked_at"] is not None
         or row["generation"] != meta["session_generation"]
         or row["access_epoch"] != meta["access_epoch"]
-        or row["actor_subject"] != meta["subject"]
+        or row["actor_subject"] != expected_subject
         or row.get("member_status", "active") != "active"
         or (
             "current_member_session_generation" in row
@@ -113,7 +129,30 @@ def check_session_row(row, meta, now, *, lineage=False, allow_stale=False):
     return row
 
 
-def device_rows(connection, meta, now):
+def device_rows(connection, meta, now, *, member_id: str | None = None):
+    if member_id is not None:
+        return (
+            connection.execute(
+                text("""
+            SELECT s.session_id, s.display_label, s.last_seen_at
+            FROM main.access_sessions s
+            JOIN main.workspace_members wm ON wm.member_id=s.member_id
+            WHERE s.member_id=:member_id AND wm.status='active'
+              AND s.member_session_generation=wm.session_generation
+              AND s.generation=:generation AND s.access_epoch=:epoch
+              AND s.revoked_at IS NULL AND s.expires_at>:now AND s.issued_at<=:now
+            ORDER BY s.last_seen_at DESC, s.session_id LIMIT 32
+        """),
+                {
+                    "member_id": member_id,
+                    "generation": meta["session_generation"],
+                    "epoch": meta["access_epoch"],
+                    "now": now,
+                },
+            )
+            .mappings()
+            .all()
+        )
     return (
         connection.execute(
             text("""
@@ -182,27 +221,62 @@ class SourceSessions:
             return LogoutResult(result, central_reconciled=False)
         return LogoutResult(result, central_reconciled=True)
 
-    def authorize(self, cookie, *, csrf=None, write=False):
-        return self.authorize_with_restore(cookie, csrf=csrf, write=write)[0]
+    def authorize(
+        self, cookie, *, csrf=None, write=False, required_capability: Capability | str | None = None
+    ):
+        return self.authorize_with_restore(
+            cookie, csrf=csrf, write=write, required_capability=required_capability
+        )[0]
 
-    def authorize_read_with_refresh(self, cookie, central):
-        return self.authorize_read_with_restore_and_refresh(cookie, central)[0]
+    def authorize_read_with_refresh(
+        self, cookie, central, *, required_capability: Capability | str | None = None
+    ):
+        return self.authorize_read_with_restore_and_refresh(
+            cookie, central, required_capability=required_capability
+        )[0]
 
-    def authorize_read_with_restore_and_refresh(self, cookie, central):
+    def authorize_read_with_restore_and_refresh(
+        self, cookie, central, *, required_capability: Capability | str | None = None
+    ):
         """Admit a read after verifying fresh signed evidence if the observation expired."""
+        session, restore, _ = self.authorize_member_read_with_restore_and_refresh(
+            cookie, central, required_capability=required_capability
+        )
+        return session, restore
+
+    def authorize_member_read_with_restore_and_refresh(
+        self, cookie, central, *, required_capability: Capability | str | None = None
+    ):
+        """Admit a read with member context, refreshing signed status if expired."""
         try:
-            return self.authorize_with_restore(cookie)
+            return self.authorize_member_with_restore(
+                cookie, required_capability=required_capability
+            )
         except SessionObservationExpired:
             self.refresh(cookie, central.refresh_status)
-            return self.authorize_with_restore(cookie)
+            return self.authorize_member_with_restore(
+                cookie, required_capability=required_capability
+            )
 
-    def authorize_with_restore(self, cookie, *, csrf=None, write=False):
+    def authorize_with_restore(
+        self, cookie, *, csrf=None, write=False, required_capability: Capability | str | None = None
+    ):
         """Read indexed local authority and its restore fence in one snapshot."""
+        session, restore, _ = self.authorize_member_with_restore(
+            cookie, csrf=csrf, write=write, required_capability=required_capability
+        )
+        return session, restore
+
+    def authorize_member_with_restore(
+        self, cookie, *, csrf=None, write=False, required_capability: Capability | str | None = None
+    ) -> tuple[AccessSessionState, int, AuthorizedMember]:
+        """Read indexed local authority, acting member, and restore fence in one snapshot."""
         with self.engine.connect() as connection:
             snapshot = (
                 connection.execute(
                     text("""
-                SELECT s.*, wm.status AS member_status,
+                SELECT s.*, wm.status AS member_status, wm.role AS member_role,
+                    wm.display_name AS member_display_name, wm.subject AS member_subject,
                     wm.session_generation AS current_member_session_generation,
                     m.deployment_id, m.operator_id, m.workspace_id, m.binding_id,
                     m.resource_generation, m.issuer, m.subject, m.effective_access,
@@ -230,6 +304,7 @@ class SourceSessions:
             session_data
             | {
                 "member_status": snapshot["member_status"],
+                "member_subject": snapshot["member_subject"],
                 "current_member_session_generation": snapshot["current_member_session_generation"],
             },
             meta,
@@ -237,7 +312,22 @@ class SourceSessions:
         )
         if write:
             check_csrf(session_data, csrf)
-        return AccessSessionState.model_validate(session_data), snapshot["restore_generation"]
+        if required_capability is not None and not has_capability(
+            snapshot["member_role"], required_capability
+        ):
+            raise InsufficientRoleError()
+        member = AuthorizedMember(
+            member_id=snapshot["member_id"],
+            role=snapshot["member_role"],
+            display_name=snapshot["member_display_name"],
+            session_generation=snapshot["current_member_session_generation"],
+            subject=snapshot["member_subject"],
+        )
+        return (
+            AccessSessionState.model_validate(session_data),
+            snapshot["restore_generation"],
+            member,
+        )
 
     def refresh(self, cookie, fetch):
         """Fetch a scoped observation outside the writer; apply only to the same live row."""
@@ -331,9 +421,12 @@ class SourceSessions:
                 connection.execute(
                     text("""
                 SELECT c.*, s.managed_session_id, s.generation, s.access_epoch, s.revoked_at,
-                    s.revocation_valid_until, s.expires_at AS session_expires
+                    s.revocation_valid_until, s.expires_at AS session_expires,
+                    s.member_session_generation, wm.status AS member_status,
+                    wm.session_generation AS current_member_session_generation
                 FROM main.source_recent_challenges c
                 JOIN main.access_sessions s ON s.session_id=c.session_id
+                JOIN main.workspace_members wm ON wm.member_id=s.member_id
                 WHERE c.challenge_id=:id
             """),
                     {"id": challenge_id},
@@ -345,6 +438,8 @@ class SourceSessions:
             if row is None or (
                 row["consumed_at"] is not None
                 or row["revoked_at"] is not None
+                or row["member_status"] != "active"
+                or row["member_session_generation"] != row["current_member_session_generation"]
                 or row["generation"] != meta["session_generation"]
                 or row["access_epoch"] != meta["access_epoch"]
                 or not row["created_at"]
@@ -387,6 +482,7 @@ class SourceSessions:
         if (
             grant.binding != binding
             or grant.session_id != row["session_id"]
+            or grant.effective_actor_subject != row["actor_subject"]
             or grant.request_hash != request_hash
             or grant.nonce_hash != digest(grant.operation_id)
             or grant.managed.managed_session_id == row["managed_session_id"]

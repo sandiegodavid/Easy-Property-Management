@@ -18,14 +18,16 @@ from app.platform.coverage import CoverageSubject
 from app.modules.operator.application.recovery_results import receipt_projection
 from collections.abc import Mapping
 from app.modules.operator.domain.models import (
+    MAX_ACTIVE_RECOVERY,
+    MAX_ACTIVE_RECOVERY_PER_MEMBER,
+    MAX_ACTIVE_RECOVERY_WORKSPACE,
     Preferences,
+    audit_metadata,
     canonical,
     fingerprint,
     identifier,
     source_identifier,
     utc,
-    MAX_ACTIVE_RECOVERY,
-    audit_metadata,
 )
 from app.modules.operator.infrastructure.sqlalchemy_models import (
     MODELS,
@@ -144,6 +146,28 @@ def validate_recovery_row_invariants(row):
         raise ValueError("Invalid acknowledged expiry.")
 
 
+def _check_recovery_capacity(recovery: Mapping[str, Mapping]) -> None:
+    total = 0
+    standalone = 0
+    by_member: dict[str, int] = {}
+    for row in recovery.values():
+        validate_recovery_row_invariants(row)
+        if row["status"] not in {"active", "outcome_unknown"}:
+            continue
+        total += 1
+        owner = row["owner_member_id"]
+        if owner is None:
+            standalone += 1
+        else:
+            by_member[owner] = by_member.get(owner, 0) + 1
+    if (
+        total > MAX_ACTIVE_RECOVERY_WORKSPACE
+        or standalone > MAX_ACTIVE_RECOVERY
+        or any(count > MAX_ACTIVE_RECOVERY_PER_MEMBER for count in by_member.values())
+    ):
+        raise ValueError("Recovery capacity exceeded.")
+
+
 def validate_operator_recovery_data(connection):
     """Tier 2 row-level recovery and operation-chain validation."""
     try:
@@ -152,12 +176,7 @@ def validate_operator_recovery_data(connection):
             row["id"]: row
             for row in connection.execute(select(OperatorRecoveryModel.__table__)).mappings()
         }
-        active = 0
-        for row in recovery.values():
-            validate_recovery_row_invariants(row)
-            active += row["status"] in {"active", "outcome_unknown"}
-        if active > MAX_ACTIVE_RECOVERY:
-            raise ValueError("Recovery capacity exceeded.")
+        _check_recovery_capacity(recovery)
         _validate_operations(connection, preferences, recovery)
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise MigrationSchemaError("Retained Operator recovery data is invalid.") from error
@@ -259,12 +278,7 @@ def validate_operator_data(connection):
         }
         _validate_preferences(preferences)
         _validate_member_profiles(profiles)
-        active = 0
-        for row in recovery.values():
-            validate_recovery_row_invariants(row)
-            active += row["status"] in {"active", "outcome_unknown"}
-        if active > MAX_ACTIVE_RECOVERY:
-            raise ValueError("Recovery capacity exceeded.")
+        _check_recovery_capacity(recovery)
         _validate_operations(connection, preferences, recovery)
         _validate_coverage_reviews(connection)
     except (ValueError, TypeError, KeyError, AttributeError) as error:

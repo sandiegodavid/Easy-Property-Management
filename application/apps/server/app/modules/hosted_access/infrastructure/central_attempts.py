@@ -18,6 +18,42 @@ def digest(value):
     return sha256(value.encode()).hexdigest()
 
 
+def member_email_routed(connection, operator_id: str, email: str, now: int) -> bool:
+    return (
+        connection.execute(
+            text(
+                "SELECT 1 FROM main.workspace_member_routing "
+                "WHERE operator_id=:op AND email_key=:email "
+                "AND (status='active' OR (status='invited' AND expires_at>:now "
+                "AND (reservation_expires_at IS NULL OR reservation_expires_at>:now))) "
+                "LIMIT 1"
+            ),
+            {"op": operator_id, "email": email, "now": now},
+        ).first()
+        is not None
+    )
+
+
+def member_identity_routed(
+    connection, operator_id: str, identity: tuple[str, str, str], now: int
+) -> bool:
+    issuer, subject, email = identity
+    return (
+        connection.execute(
+            text(
+                "SELECT 1 FROM main.workspace_member_routing "
+                "WHERE operator_id=:op AND issuer=:issuer AND ("
+                "(status='active' AND subject=:subject) "
+                "OR (status='invited' AND email_key=:email AND expires_at>:now "
+                "AND (reservation_expires_at IS NULL OR reservation_expires_at>:now))"
+                ") LIMIT 1"
+            ),
+            {"op": operator_id, "issuer": issuer, "subject": subject, "email": email, "now": now},
+        ).first()
+        is not None
+    )
+
+
 class CentralAttempts:
     def __init__(self, engine, setup, source, *, clock):
         self.engine, self.setup, self.source, self.clock = engine, setup, source, clock
@@ -38,7 +74,11 @@ class CentralAttempts:
         recipient = email_key(self.setup.realm.alias, email) if method == "email_link" else None
         with immediate_transaction(self.engine) as connection:
             assignment = self.assignment(connection, context)
-            if recipient is not None and recipient != assignment["email_key"]:
+            if (
+                recipient is not None
+                and recipient != assignment["email_key"]
+                and not member_email_routed(connection, context.operator_id, recipient, now)
+            ):
                 raise ProviderDenied()
             if context.expires_at <= now:
                 raise ProviderDenied()

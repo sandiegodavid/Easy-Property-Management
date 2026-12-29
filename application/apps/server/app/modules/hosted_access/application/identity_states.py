@@ -24,7 +24,7 @@ from app.platform.hosted_contracts.values import (
     Revision,
 )
 
-LIVE_SESSION_CAP = 32
+LIVE_SESSION_CAP = 16
 FIRST_PRINTABLE_ASCII = 32
 DELETE_ASCII = 127
 
@@ -442,9 +442,11 @@ class RenewalAdmission(IdentityState):
             and self.observed_prior_binding_id == self.current_binding_id,
             "Prior lineage is revoked or has stale source fences.",
         )
+        handoff_actor_subject = handoff.actor_subject or handoff.subject
+        handoff_actor_issuer = handoff.actor_issuer or handoff.issuer
         _require(
-            prior.actor_subject == self.current_subject == managed.subject == handoff.subject
-            and managed.issuer == self.current_issuer == handoff.issuer
+            prior.actor_subject == self.current_subject == managed.subject == handoff_actor_subject
+            and managed.issuer == self.current_issuer == handoff_actor_issuer
             and managed.purpose == "operator"
             and managed.operator_id == self.current_operator_id == handoff.operator_id,
             "Renewal must retain exact Operator identity and scope.",

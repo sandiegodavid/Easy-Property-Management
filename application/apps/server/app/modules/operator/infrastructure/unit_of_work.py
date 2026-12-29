@@ -348,8 +348,9 @@ class SQLiteOperatorTransaction:
     def source_marker(self):
         return self.marker.marker(self.connection)
 
-    def preferences(self):
-        row = self.connection.execute(select(OperatorPreferenceModel.__table__)).mappings().first()
+    def preferences(self, scope_id: str = "workspace"):
+        t = OperatorPreferenceModel.__table__
+        row = self.connection.execute(select(t).where(t.c.id == scope_id)).mappings().first()
         if row is None:
             return Preferences()
         return Preferences(
@@ -360,10 +361,10 @@ class SQLiteOperatorTransaction:
             updated_at=row["updated_at"],
         )
 
-    def save_preferences(self, value):
+    def save_preferences(self, value, scope_id: str = "workspace"):
         values = {
             **value.model_dump(),
-            "id": "workspace",
+            "id": scope_id,
             "destination_order": canonical(value.destination_order),
             "hidden_destination_ids": canonical(value.hidden_destination_ids),
         }
@@ -371,7 +372,7 @@ class SQLiteOperatorTransaction:
         if value.revision == 1:
             self.connection.execute(table.insert().values(**values))
         else:
-            self.connection.execute(update(table).where(table.c.id == "workspace").values(**values))
+            self.connection.execute(update(table).where(table.c.id == scope_id).values(**values))
 
     def operation(self, key):
         return (
@@ -403,16 +404,34 @@ class SQLiteOperatorTransaction:
         else:
             self.connection.execute(update(table).where(table.c.id == value["id"]).values(**value))
 
-    def active_recovery_count(self):
+    def active_recovery_count(self, *, owner_member_id: str | None = None):
+        predicates = [OperatorRecoveryModel.status.in_(("active", "outcome_unknown"))]
+        if owner_member_id is not None:
+            predicates.append(OperatorRecoveryModel.owner_member_id == owner_member_id)
         return self.connection.execute(
-            select(func.count())
-            .select_from(OperatorRecoveryModel)
-            .where(OperatorRecoveryModel.status.in_(("active", "outcome_unknown")))
+            select(func.count()).select_from(OperatorRecoveryModel).where(*predicates)
         ).scalar_one()
 
-    def recovery_page(self, *, limit, after):
+    def recovery_page(
+        self,
+        *,
+        limit,
+        after,
+        owner_member_id: str | None = None,
+        orphaned_owner_ids: tuple[str, ...] | None = None,
+    ):
         t = OperatorRecoveryModel.__table__
-        predicates = [t.c.status.in_(("active", "outcome_unknown"))]
+        if orphaned_owner_ids is not None:
+            if not orphaned_owner_ids:
+                return 0, []
+            predicates = [
+                t.c.status == "outcome_unknown",
+                t.c.owner_member_id.in_(orphaned_owner_ids),
+            ]
+        else:
+            predicates = [t.c.status.in_(("active", "outcome_unknown"))]
+            if owner_member_id is not None:
+                predicates.append(t.c.owner_member_id == owner_member_id)
         total = self.connection.execute(
             select(func.count()).select_from(t).where(*predicates)
         ).scalar_one()
@@ -433,6 +452,7 @@ class SQLiteOperatorTransaction:
                     t.c.source_kind,
                     t.c.source_id,
                     t.c.base_source_revision,
+                    t.c.owner_member_id,
                     func.substr(
                         func.coalesce(
                             func.json_extract(t.c.payload_json, "$.displayName"),

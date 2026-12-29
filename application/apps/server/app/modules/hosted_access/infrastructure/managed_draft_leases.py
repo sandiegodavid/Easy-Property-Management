@@ -11,6 +11,7 @@ from sqlalchemy import text
 from app.modules.hosted_access.application.draft_leases import EditRequest
 from app.modules.hosted_access.application.managed_provider import ProviderDenied
 from app.modules.hosted_access.application.service import token_hash
+from app.modules.hosted_access.domain.capabilities import Capability, has_capability
 from app.modules.hosted_access.domain.models import HostedAccessError
 from app.modules.hosted_access.infrastructure.draft_leases import (
     LEASE_SECONDS,
@@ -18,8 +19,11 @@ from app.modules.hosted_access.infrastructure.draft_leases import (
     RENEW_SECONDS,
     conflict,
 )
-from app.modules.hosted_access.infrastructure.source_sessions import check_session_row
-from app.platform.actor_context import current_operator_actor
+from app.modules.hosted_access.infrastructure.source_sessions import (
+    InsufficientRoleError,
+    check_session_row,
+)
+from app.platform.actor_context import current_operator_actor, record_required_capability
 from app.platform.keyword_inputs import validate_keywords
 
 
@@ -30,19 +34,28 @@ class _LeaseClaim:
     proof: str
     takeover: bool
     renew: bool
+    record_status: str | None = None
+    owner_member_id: str | None = None
 
 
 class ManagedDraftLeases:
-    def __init__(self, owner, lock, revision):
+    def __init__(self, owner, lock, revision, *, record_info=None):
         self.owner, self.lock, self.revision = owner, lock, revision
+        self.record_info = record_info
         self.current_recovery = ContextVar("managed_recovery_edit", default=None)
+
+    def _read_target(self, record_id: str) -> tuple[int, str | None, str | None]:
+        if self.record_info is not None:
+            return self.record_info(record_id)
+        return self.revision(record_id), None, None
 
     def claim(self, record_id, actor, *, token, expected_revision, **options: Unpack[EditRequest]):
         validate_keywords(EditRequest, options)
         with self.lock:
             # Recovery revisions live in a different store. Keep only the
             # process gate held across this read and the source lease change.
-            if self.revision(record_id) != expected_revision:
+            current_rev, record_status, owner_member_id = self._read_target(record_id)
+            if current_rev != expected_revision:
                 raise HostedAccessError(
                     "hosted_draft_revision_conflict", "Review the current saved form first.", 409
                 )
@@ -55,8 +68,31 @@ class ManagedDraftLeases:
                         proof=token_hash(token),
                         takeover=options.get("takeover", False),
                         renew=options.get("renew", False),
+                        record_status=record_status,
+                        owner_member_id=owner_member_id,
                     ),
                 )
+
+    @staticmethod
+    def _enforce_lease_authority(connection, session, record_status, owner_member_id) -> None:
+        caller_id = session["member_id"]
+        caller_role = session["member_role"]
+        if owner_member_id is None or owner_member_id == caller_id:
+            record_required_capability(Capability.RECOVERY_SELF_WRITE)
+            if not has_capability(caller_role, Capability.RECOVERY_SELF_WRITE):
+                raise InsufficientRoleError()
+            return
+        record_required_capability(Capability.RECOVERY_ORPHANED_RECONCILE)
+        if record_status != "outcome_unknown" or not has_capability(
+            caller_role, Capability.RECOVERY_ORPHANED_RECONCILE
+        ):
+            raise InsufficientRoleError()
+        owner_status = connection.scalar(
+            text("SELECT status FROM main.workspace_members WHERE member_id=:mid"),
+            {"mid": owner_member_id},
+        )
+        if owner_status != "removed":
+            raise InsufficientRoleError()
 
     def _claim(self, connection, context: _LeaseClaim):
 
@@ -65,6 +101,9 @@ class ManagedDraftLeases:
             raise ProviderDenied()
         now = self.owner.clock()
         session = self._session(connection, context.actor.session_reference, meta, now)
+        self._enforce_lease_authority(
+            connection, session, context.record_status, context.owner_member_id
+        )
         row = self._lease(connection, context.record_id)
         live = self._live(row, meta, now)
         owns = live and self._owns(row, context.actor, context.proof)
@@ -89,7 +128,10 @@ class ManagedDraftLeases:
                 OR restore_generation!=:restore
                 OR NOT EXISTS (
                     SELECT 1 FROM access_sessions s
+                    JOIN workspace_members wm ON wm.member_id=s.member_id
                     WHERE s.session_hash=draft_leases.session_hash AND s.revoked_at IS NULL
+                        AND wm.status='active'
+                        AND s.member_session_generation=wm.session_generation
                         AND s.generation=:generation AND s.expires_at>:now
                 )
             """),
@@ -144,12 +186,14 @@ class ManagedDraftLeases:
     def verify(self, record_id, actor):
         if actor is None or not actor.session_reference or not actor.edit_lease:
             raise conflict()
+        _, record_status, owner_member_id = self._read_target(record_id)
         with self.owner.engine.connect() as connection, connection.begin():
             _, meta = self.owner._current(connection, enabled=True)
             if meta["restore_generation"] != actor.restore_generation:
                 raise ProviderDenied()
             now = self.owner.clock()
-            self._session(connection, actor.session_reference, meta, now)
+            session = self._session(connection, actor.session_reference, meta, now)
+            self._enforce_lease_authority(connection, session, record_status, owner_member_id)
             row = self._lease(connection, record_id)
             if not self._live(row, meta, now) or not self._owns(
                 row, actor, token_hash(actor.edit_lease)
@@ -160,7 +204,15 @@ class ManagedDraftLeases:
     def _session(connection, reference, meta, now, *, allow_stale=False):
         row = (
             connection.execute(
-                text("SELECT * FROM access_sessions WHERE session_hash=:ref"), {"ref": reference}
+                text(
+                    "SELECT s.*, wm.status AS member_status, wm.role AS member_role, "
+                    "wm.subject AS member_subject, "
+                    "wm.session_generation AS current_member_session_generation "
+                    "FROM access_sessions s "
+                    "JOIN workspace_members wm ON wm.member_id=s.member_id "
+                    "WHERE s.session_hash=:ref"
+                ),
+                {"ref": reference},
             )
             .mappings()
             .one_or_none()

@@ -16,7 +16,11 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderUnavailable,
 )
 from app.modules.hosted_access.application.ui_contracts import Settings, SubscriptionUsage
-from app.modules.hosted_access.infrastructure.source_sessions import SessionExpired
+from app.modules.hosted_access.domain.capabilities import Capability, has_capability
+from app.modules.hosted_access.infrastructure.source_sessions import (
+    InsufficientRoleError,
+    SessionExpired,
+)
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageSnapshot
 from app.platform.hosted_contracts.reads import Freshness, FreshnessState
 from app.platform.hosted_contracts.ui_states import (
@@ -67,6 +71,18 @@ def _read_session_cookie(
 
 
 def _auth_error_response(error: Exception) -> JSONResponse:
+    if isinstance(error, InsufficientRoleError):
+        return JSONResponse(
+            {
+                "detail": {
+                    "code": "insufficient_role",
+                    "message": "Your workspace role does not permit this action.",
+                },
+                "error": {"code": "insufficient_role"},
+            },
+            status_code=403,
+            headers=HEADERS,
+        )
     if isinstance(error, PermissionError):
         return JSONResponse({"state": "rejected"}, status_code=403, headers=HEADERS)
     if isinstance(error, ProviderUnavailable):
@@ -107,7 +123,7 @@ def operator_settings_router(sessions, inputs: OperatorSettingsInputs, *, centra
     def read_settings(request: Request) -> JSONResponse:
         try:
             cookie, _ = _read_session_cookie(request, origin=inputs.origin, cookie_name=cookie_name)
-            sessions.authorize_read_with_refresh(cookie, central)
+            _, _, member = sessions.authorize_member_read_with_restore_and_refresh(cookie, central)
             scope = sessions.destination.binding().scope
         except (PermissionError, ProviderUnavailable, SessionExpired, ProviderDenied) as error:
             return _auth_error_response(error)
@@ -151,7 +167,8 @@ def operator_settings_router(sessions, inputs: OperatorSettingsInputs, *, centra
         if integrity is not None:
             payload["evidenceIntegrity"] = {
                 **integrity,
-                "canRetryVerification": inputs.evidence_verifier is not None,
+                "canRetryVerification": inputs.evidence_verifier is not None
+                and has_capability(member.role, Capability.FILES_WRITE),
             }
         else:
             payload["evidenceIntegrity"] = None
@@ -163,7 +180,12 @@ def operator_settings_router(sessions, inputs: OperatorSettingsInputs, *, centra
             cookie, csrf = _read_session_cookie(
                 request, origin=inputs.origin, cookie_name=cookie_name, require_csrf=True
             )
-            sessions.authorize_with_restore(cookie, csrf=csrf, write=True)
+            sessions.authorize_with_restore(
+                cookie,
+                csrf=csrf,
+                write=True,
+                required_capability=Capability.FILES_WRITE,
+            )
         except (PermissionError, ProviderUnavailable, SessionExpired, ProviderDenied) as error:
             return _auth_error_response(error)
         if inputs.evidence_verifier is None:

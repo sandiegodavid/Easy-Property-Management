@@ -46,8 +46,7 @@ class SecurityPresentation(TypedDict, total=False):
     business_capabilities: object
 
 
-def _command(binding, operation, key, revision, target):
-    payload = Revoke(session_reference=target, all_devices=target is None)
+def _command(binding, operation, key, revision, payload: Revoke):
     intent = COMMAND_INTENT.validate_python(
         {
             "deployment_id": binding.deployment_id,
@@ -83,12 +82,21 @@ class OperatorSecurity:
 
     def session(self, cookie):
         binding = self.owner.binding()
-        row = self.sessions.authorize_read_with_refresh(cookie, self.central)
+        row, _, member = self.sessions.authorize_member_read_with_restore_and_refresh(
+            cookie, self.central
+        )
         self._observe_activity(cookie, row)
         # Opaque equality marker. Provider subject, issuer and fence values stay private.
+        # Include acting member_id + member_session_generation so switching users resets client cache.
         marker = digest(
             json.dumps(
-                (binding.deployment_id, binding.scope.workspace_id, binding.issuer, binding.subject)
+                (
+                    binding.deployment_id,
+                    binding.scope.workspace_id,
+                    binding.scope.operator_id,
+                    member.member_id,
+                    member.session_generation,
+                )
             )
         )
         return {
@@ -144,7 +152,7 @@ class OperatorSecurity:
                     "lastSeenAt": row["last_seen_at"],
                     "current": row["session_id"] == current["session_id"],
                 }
-                for row in device_rows(connection, meta, now)
+                for row in device_rows(connection, meta, now, member_id=current["member_id"])
             ]
 
     def sign_out(self, cookie, csrf, operation, proof, **options: Unpack[LogoutSelection]):
@@ -182,7 +190,17 @@ class OperatorSecurity:
                 expected_revision = (
                     retained["source_revision"] - 1 if retained is not None else meta["revision"]
                 )
-                command = _command(binding, operation, key, expected_revision, target)
+                command = _command(
+                    binding,
+                    operation,
+                    key,
+                    expected_revision,
+                    Revoke(
+                        session_reference=target,
+                        all_devices=target is None,
+                        member_id=row["member_id"],
+                    ),
+                )
             try:
                 if selection == "other":
                     self.lifecycle.execute(
@@ -239,7 +257,17 @@ class OperatorSecurity:
             target = device if selection == "other" else None
             if selection == "current":
                 target = result.revocation.session_id
-            command = _command(binding, operation, key, row["source_revision"] - 1, target)
+            command = _command(
+                binding,
+                operation,
+                key,
+                row["source_revision"] - 1,
+                Revoke(
+                    session_reference=target,
+                    all_devices=target is None,
+                    member_id=result.revocation.member_id,
+                ),
+            )
             if command.request_hash != row["request_hash"]:
                 raise ProviderDenied()
             clear = False
@@ -247,7 +275,7 @@ class OperatorSecurity:
                 session = (
                     connection.execute(
                         text("""
-                    SELECT session_id, issued_at, access_epoch FROM main.access_sessions
+                    SELECT session_id, member_id, issued_at, access_epoch FROM main.access_sessions
                     WHERE session_hash=:hash
                 """),
                         {"hash": session_hash(cookie)},
@@ -255,9 +283,14 @@ class OperatorSecurity:
                     .mappings()
                     .one_or_none()
                 )
+                same_member = (
+                    result.revocation.member_id is None
+                    or session["member_id"] == result.revocation.member_id
+                )
                 clear = (
                     session is not None
                     and session["access_epoch"] == row["access_epoch"]
+                    and same_member
                     and (
                         session["session_id"] == target
                         if target is not None

@@ -219,8 +219,9 @@ class SourceLifecycle:
             meta = source_meta(connection)
             self._scope(meta, actor, ref)
             previous = self._retained(connection, ref)
+            actor_member_id = None
             if actor.service == "source" and intent.kind == "revoke":
-                self._logout_actor(
+                actor_member_id = self._logout_actor(
                     connection,
                     meta,
                     command,
@@ -244,7 +245,13 @@ class SourceLifecycle:
                 raise ProviderDenied()
             if intent.kind == "revoke":
                 _require_revoke_binding(binding, intent, meta)
-                mutation, revocation = self._revoke(connection, meta, intent.payload, now)
+                mutation, revocation = self._revoke(
+                    connection,
+                    meta,
+                    intent.payload,
+                    now,
+                    actor_member_id=actor_member_id,
+                )
             elif intent.kind == "drain":
                 mutation, revocation = self._drain(connection, meta, intent, binding, now)
             elif intent.kind == "verify_restore_binding":
@@ -415,6 +422,8 @@ class SourceLifecycle:
                 raise ProviderDenied()
         check_csrf(row, context.csrf)
         payload = command.intent.payload
+        if payload.member_id is not None and payload.member_id != row["member_id"]:
+            raise ProviderDenied()
         if other_device and (payload.all_devices or payload.session_reference == row["session_id"]):
             raise ProviderDenied()
         if (
@@ -423,6 +432,7 @@ class SourceLifecycle:
             and payload.session_reference != row["session_id"]
         ):
             raise ProviderDenied()
+        return row["member_id"]
 
     def _require_policy_fit(self, limit):
         if limit is None:
@@ -550,7 +560,79 @@ class SourceLifecycle:
         }
         return mutation, SourceRevocation(managed_session_id=None, not_before=fence["not_before"])
 
-    def _revoke(self, connection, meta, change, now):
+    def _revoke_member(self, connection, meta, change, now, target_member_id: str):
+        member = (
+            connection.execute(
+                text(
+                    "SELECT member_id, subject, status FROM main.workspace_members "
+                    "WHERE operator_id=:op AND member_id=:mid"
+                ),
+                {"op": meta["operator_id"], "mid": target_member_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if member is None:
+            raise ProviderDenied()
+        if change.all_devices:
+            connection.execute(
+                text("""
+                UPDATE main.access_sessions SET revoked_at=:now
+                WHERE member_id=:mid AND generation=:generation AND access_epoch=:epoch
+                    AND revoked_at IS NULL AND issued_at<=:now AND expires_at>:now
+            """),
+                {
+                    "mid": target_member_id,
+                    "now": now,
+                    "generation": meta["session_generation"],
+                    "epoch": meta["access_epoch"],
+                },
+            )
+            if member["status"] == "active":
+                connection.execute(
+                    text(
+                        "UPDATE main.workspace_members "
+                        "SET session_generation=session_generation+1, revision=revision+1 "
+                        "WHERE member_id=:mid"
+                    ),
+                    {"mid": target_member_id},
+                )
+            return {}, SourceRevocation(
+                managed_session_id=None,
+                not_before=now + 1,
+                member_id=target_member_id,
+                actor_subject=member["subject"],
+            )
+        session_id = TypeAdapter(CanonicalId).validate_python(change.session_reference)
+        managed = connection.execute(
+            text("""
+            UPDATE main.access_sessions SET revoked_at=coalesce(revoked_at,:now)
+            WHERE session_id=:id AND member_id=:mid AND generation=:generation
+                AND access_epoch=:epoch AND issued_at<=:now
+            RETURNING managed_session_id
+        """),
+            {
+                "id": session_id,
+                "mid": target_member_id,
+                "now": now,
+                "generation": meta["session_generation"],
+                "epoch": meta["access_epoch"],
+            },
+        ).scalar_one_or_none()
+        if managed is None:
+            raise ProviderDenied()
+        return {}, SourceRevocation(
+            session_id=session_id,
+            managed_session_id=managed,
+            not_before=None,
+            member_id=target_member_id,
+            actor_subject=member["subject"],
+        )
+
+    def _revoke(self, connection, meta, change, now, *, actor_member_id: str | None = None):
+        target_member_id = change.member_id or actor_member_id
+        if target_member_id is not None:
+            return self._revoke_member(connection, meta, change, now, target_member_id)
         if change.all_devices:
             self._revoke_live_sessions(connection, meta, now)
             fence = self._fence(meta, now, meta["access_epoch"])

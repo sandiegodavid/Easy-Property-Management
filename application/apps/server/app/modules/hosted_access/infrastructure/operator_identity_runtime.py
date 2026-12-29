@@ -8,7 +8,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -59,6 +59,7 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
 )
+from app.modules.hosted_access.domain.capabilities import capability_names_for_role
 from app.modules.hosted_access.domain.models import HostedAccessError
 from app.modules.hosted_access.infrastructure.destination_identity import DestinationIdentity
 from app.modules.hosted_access.infrastructure.handoff_channel import (
@@ -70,12 +71,19 @@ from app.modules.hosted_access.infrastructure.handoff_signing import IdentitySig
 from app.modules.hosted_access.infrastructure.managed_draft_leases import ManagedDraftLeases
 from app.modules.hosted_access.infrastructure.operator_security import OperatorSecurity
 from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
-from app.modules.hosted_access.infrastructure.source_sessions import SourceSessions
+from app.modules.hosted_access.infrastructure.source_sessions import (
+    InsufficientRoleError,
+    SourceSessions,
+)
 from app.modules.hosted_recovery.infrastructure.scheduler import (
     NightlyAssessmentUnavailable,
     WorkspaceBackupScheduler,
 )
-from app.platform.actor_context import SupportActor
+from app.platform.actor_context import (
+    InsufficientCapabilityError,
+    SupportActor,
+    current_operator_actor,
+)
 from app.platform.attempt_fences import PreparedEditRequired
 from app.platform.hosted_contracts.authority import ServiceAuthority
 from app.platform.hosted_security_headers import API_SECURITY_HEADERS
@@ -283,6 +291,88 @@ def _policy_counter(app, runtime):
     return policy_unit_count
 
 
+def _build_member_context_provider(engine: Engine, clock: Callable[[], int]):
+    """Read currentMember summary + pending custody notices in bounded indexed queries."""
+
+    def provide() -> dict[str, object] | None:
+        actor = current_operator_actor()
+        if actor is None or actor.member_id is None or actor.role is None:
+            return None
+        now = clock()
+        pending_transfer = None
+        pending_break_glass = None
+        with engine.connect() as conn:
+            transfer = (
+                conn.execute(
+                    text(
+                        "SELECT t.transfer_id, t.from_member_id, t.to_member_id, t.expires_at, "
+                        "f.display_name AS from_name, r.display_name AS to_name "
+                        "FROM main.primary_transfer_requests t "
+                        "JOIN main.workspace_members f ON f.member_id=t.from_member_id "
+                        "JOIN main.workspace_members r ON r.member_id=t.to_member_id "
+                        "WHERE t.state='pending' AND t.expires_at>:now "
+                        "AND (t.from_member_id=:mid OR t.to_member_id=:mid) LIMIT 1"
+                    ),
+                    {"now": now, "mid": actor.member_id},
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if transfer is not None:
+                incoming = transfer["to_member_id"] == actor.member_id
+                pending_transfer = {
+                    "transferId": transfer["transfer_id"],
+                    "direction": "incoming" if incoming else "outgoing",
+                    "counterpartyName": (
+                        transfer["from_name"] if incoming else transfer["to_name"]
+                    ),
+                    "expiresAt": datetime.fromtimestamp(
+                        transfer["expires_at"] / 1000, UTC
+                    ).isoformat(),
+                }
+            if actor.role == "primary":
+                bg = (
+                    conn.execute(
+                        text(
+                            "SELECT break_glass_id, target_kind, cooldown_ends_at "
+                            "FROM main.access_break_glass_notices "
+                            "WHERE state='cooldown_pending' LIMIT 1"
+                        )
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+                if bg is not None:
+                    pending_break_glass = {
+                        "breakGlassId": bg["break_glass_id"],
+                        "targetKind": bg["target_kind"],
+                        "cooldownEndsAt": datetime.fromtimestamp(
+                            bg["cooldown_ends_at"] / 1000, UTC
+                        ).isoformat(),
+                    }
+        return {
+            "memberId": actor.member_id,
+            "displayName": actor.display_name or "Workspace Member",
+            "role": actor.role,
+            "capabilities": list(capability_names_for_role(actor.role)),
+            "pendingPrimaryTransfer": pending_transfer,
+            "pendingBreakGlass": pending_break_glass,
+        }
+
+    return provide
+
+
+def _build_removed_member_ids_provider(engine: Engine):
+    def provide() -> frozenset[str]:
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT member_id FROM main.workspace_members WHERE status='removed'")
+            ).scalars()
+            return frozenset(rows)
+
+    return provide
+
+
 def compose_operator_identity(
     app, runtime, inputs: OperatorIdentityInputs, *, database=None, namespaces=None
 ):
@@ -323,8 +413,17 @@ def compose_operator_identity(
         ):
             raise ValueError("Managed access requires separate source and workspace stores.")
         operator = app.state.operator_service
-        leases = ManagedDraftLeases(owner, lock, operator.recovery_edit_revision)
+        leases = ManagedDraftLeases(
+            owner,
+            lock,
+            operator.recovery_edit_revision,
+            record_info=operator.recovery_edit_info,
+        )
         operator.recovery_authority = leases
+        operator.member_context_provider = _build_member_context_provider(
+            inputs.engine, inputs.clock
+        )
+        operator.removed_member_ids_provider = _build_removed_member_ids_provider(inputs.engine)
         app.include_router(build_draft_lease_router(leases))
         business = ManagedBusiness(
             app,
@@ -338,6 +437,8 @@ def compose_operator_identity(
             return business_error(error)
 
         for error_type in (
+            InsufficientCapabilityError,
+            InsufficientRoleError,
             ProviderDenied,
             ProviderUnavailable,
             HostedAccessError,
