@@ -1,0 +1,73 @@
+Operator Mobile Experience Deep Improvements (UI-MOBILE-003) Design Review
+Reviewed December 28, 2026.
+Re-reviewed December 28, 2026. All 12 findings are resolved (0 open, 0 regressed).
+
+ResponsiveTable, stacked mobile tables, and print mode (Slice 2)
+
+1. [P0] [resolved 2026-12-28] Preserve ARIA table semantics on stacked <ResponsiveTable> surfaces so mobile accessibility and money.spec.ts:489 do not break.
+   References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:31-42, :77, :171, :178, :190, :297
+   References: application/packages/ui/src/components.css:483-509; application/apps/web/src/workflows/rent-receipt-detail.tsx:266-298; application/apps/web/tests/money.spec.ts:438-490
+   Resolution verified (2026-12-28): Slice 2 now specifies a shared `STACKED_TABLE_ROLES` helper in `@epm/ui` (`role="table"`, `role="rowgroup"`, `role="row"`, `role="columnheader"`, `role="rowheader"`, `role="cell"`) applied across all 9 `stackOnMobile` tables (3 existing + 6 newly converted) while preserving `<caption>` (`ui-sr-only`) so `getByRole("table", { name })` / `row` / `cell` remain intact at 390px and `money.spec.ts:489` is preserved.
+
+2. [P1] [resolved 2026-12-28] Reset `.receipt-allocation-table` `min-width: 30rem` and `white-space: nowrap` under `stackOnMobile`, guard `@media print`, and reconcile the table inventory and all-`<td>` inspection rows.
+   References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:31-42, :172-181, :190
+   References: application/packages/ui/src/components.css:475-509; application/apps/web/src/style.css:6860-6879, :7091-7102, :7257-7267; application/apps/web/src/workflows/inspection-summary.tsx:250-286; application/apps/web/src/workflows/rent-print.tsx:100-115
+   Resolution verified (2026-12-28): `[data-stack-mobile="true"]` is scoped to `@media screen and (max-width: 767px)` with an explicit `@media print` reset, resets `table { min-width: 0 }` and `:is(th, td) { white-space: normal; overflow-wrap: anywhere }`, reconciles all 11 `<ResponsiveTable>` instances (3 existing + 6 newly stacked across 5 files + 2 retained capped horizontal-scroll matrices including `rent-print.tsx:100`), and adds `data-label` to all `<td>` cells in `inspection-summary.tsx:280`.
+
+Shared packages/ui primitives, dialogs, and Central Sign-In (Slice 1)
+
+3. [P1] [resolved 2026-12-28] Keep `ScrollStrip` as the direct `<nav>`/`<div>` scroll container to preserve `page-tabs.spec.ts`, and wire it onto `Money views` `.page-tabs` (`money.tsx:178`) plus `work.tsx`/`intake.tsx` tabs.
+   References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:26-27, :76, :125-134, :142
+   References: application/apps/web/src/workflows/money.tsx:178-213; application/apps/web/src/workflows/work.tsx:153-169; application/apps/web/src/workflows/intake.tsx:66-72; application/apps/web/tests/page-tabs.spec.ts:57-113
+   Resolution verified (2026-12-28): Slice 1 specifies `ScrollStrip` as a direct `<nav>`/`<div>` scroll container with no extra wrapper and `box-shadow: inset ...` edge cues, wires it onto `money.tsx:178` (`Money views`), `work.tsx:153,162`, and `intake.tsx:66` alongside `shell.tsx:462`, `money.tsx:190,203`, and `home.tsx:200`, and gates on `page-tabs.spec.ts`.
+
+4. [P1] [resolved 2026-12-28] Add interactive-descendant, `pointercancel`, and `FilterBarSheet` transform-cleanup guards to the sheet header drag-down-to-dismiss gesture.
+   References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:112-119, :141, :296
+   References: application/packages/ui/src/bottom-sheet.tsx:150-189; application/packages/ui/src/filter-bar-sheet.tsx:198-218
+   Resolution verified (2026-12-28): Slice 1 specifies a single shared `useSheetDragDismiss` hook in `bottom-sheet.tsx` for both `BottomSheet` and `FilterBarSheet`, excluding interactive descendants and non-primary mouse buttons, snapping back on `pointercancel`, unconditionally clearing inline `transform` on `open === false` or leaving `mobile`, and routing dismissal through `handleClose`.
+
+5. [P2] [resolved 2026-12-28] Disambiguate the new `NewTenantDialog` header close button's accessible name from the footer "Close" button.
+   References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:123, :144
+   References: application/apps/web/src/workflows/new-tenant-dialog.tsx:186-188, :244-248; application/apps/web/tests/leasing-inspections.spec.ts:2429-2435
+   Resolution verified (2026-12-28): Slice 1 Deliverable 3 and Acceptance Criteria specify `aria-label="Close new tenant dialog"` on the header close button, avoiding collision with the footer `"Close"` button in `unknown`/`committed` states.
+
+6. [P2] [resolved 2026-12-28] Correct Central Sign-In Portal file path (`src/central/style.css`), line reference (`central/index.html:5`), and CSS baseline notes.
+   References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:21, :28-30, :106-107, :135-138
+   References: application/apps/web/central/index.html:5; application/apps/web/src/central/style.css:1-19; application/apps/web/src/central/main.tsx:17-18, :310; application/apps/web/src/admin/style.css:118-127
+   Resolution verified (2026-12-28): Target path updated to `application/apps/web/src/central/style.css`, viewport line reference corrected to `central/index.html:5`, and CSS baseline notes reconciled with `src/admin/style.css:118-127` and `style.css:1774-1775`.
+
+Field Inspection Walkthrough and mobile keyboard/input attributes (Slice 3)
+
+7. [P1] [resolved 2026-12-28] Enforce a combined top-chrome SC 2.4.11 height budget for the sticky Inspection Walkthrough Bar, fix the URL param name (`room`, not `area`), and specify `--scroll-pad-top` lifecycle cleanup.
+   References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:50, :81, :214-224, :233
+   References: application/apps/web/src/workflows/inspections.tsx:460-496, :520-536, :599-665, :833-835; application/apps/web/src/style.css:1925-1934; application/packages/ui/src/sticky-action-bar.tsx:55-68, :97-140
+   Resolution verified (2026-12-28): Slice 3 binds room pills to the existing `room` param via `navigateRoom`, enforces a combined top-chrome budget (`mobileTopBarHeight + walkthroughBarHeight <= 25%` of `visualViewport?.height ?? window.innerHeight`) with static degradation on `max-height: 520px`, virtual-keyboard shrink, and active inline observation editing, maintains invariant sticky/static geometry, and cleans up `--inspection-walkthrough-bar-height` on unmount/static/non-draft/resize.
+
+8. [P1] [resolved 2026-12-28] Avoid `inputMode="numeric"` on US ZIP+4/international postal codes and omit personal `autoComplete` tokens on third-party Tenant/Owner/Property forms; flush `MetadataSearch` on Enter when adding `enterKeyHint="search"`.
+   References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:52-56, :83, :225-231, :235
+   References: application/apps/web/src/workflows/property-edit-fields.tsx:76-163; application/apps/web/src/workflows/owner-contact-fields.tsx:24-39; application/apps/web/src/workflows/communication-fields.tsx:927-946; application/apps/web/src/workflows/fields.tsx:673-702; application/apps/web/src/shared/search.tsx:177-210
+   Resolution verified (2026-12-28): Slice 3 drops `inputMode="numeric"` on `postalCode` and personal `autoComplete` tokens on third-party Tenant/Owner/Property forms (retaining `type="tel"`/`"email"` and `inputMode="decimal"`/`"numeric"` for mobile keyboards per SC 1.3.5) and wraps `search.tsx` controls in `<search aria-label="Search workspace records"><form onSubmit={flushSearch}>` to flush immediately on Enter.
+
+Home Collections, Global Search, Contacts, and Settings (Slice 4)
+
+9. [P1] [resolved 2026-12-28] Resolve Home Collection `<FilterBarSheet>` uncontrolled input desync, UUID leakage (`home-collections.spec.ts:272`), and Home round-trip date preservation on Clear.
+   References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:78, :259-265, :282, :300
+   References: application/apps/web/src/shared/home-collection-page.tsx:58-92; application/apps/web/src/shared/home-property-filter.tsx:93-138; application/apps/web/tests/home-collections.spec.ts:181-194, :255-275; application/apps/web/src/style.css:2188-2208
+   Resolution verified (2026-12-28): Slice 4 exports and reuses `useSelectedProperty` (fallback `"Property filter"`, zero raw UUIDs, zero extra requests), syncs `horizonDays` and `limit` via value-based `key` / controlled values, preserves `fromOn`/`throughOn` in `onClear`, and adds `.home-collection-filters` to `style.css:2188-2208`.
+
+10. [P2] [resolved 2026-12-28] Preserve `<h3>` headings in Global Search compact `0`-match groups and gate compaction on `matchingTotal === 0 && !cursor`.
+    References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:75, :266-268, :283, :296
+    References: application/apps/web/src/shared/search.tsx:78-145; application/apps/web/tests/search-coverage.spec.ts:75-81
+    Resolution verified (2026-12-28): Slice 4 Deliverable 2 strictly gates `.search-group--empty` on `group.matchingTotal === 0 && !group.items?.length && !cursor` and applies compaction purely via CSS while keeping `<h3>` headings and `"No matching records on this page."` visible.
+
+11. [P2] [resolved 2026-12-28] Filter the Settings live mobile bottom-bar preview by `bootstrap.capabilities` (DRY with `shell.tsx`), fix `identity-detail.tsx:296`, and cover `identity.tsx:532` for Tap-to-Call.
+    References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:61-64, :271-275, :285-286
+    References: application/apps/web/src/app/preferences.tsx:194-224; application/apps/web/src/app/shell.tsx:565-572; application/apps/web/src/workflows/identity-detail.tsx:296; application/apps/web/src/workflows/identity.tsx:532
+    Resolution verified (2026-12-28): Slice 4 extracts shared `orderedNavigationDestinations(destinationOrder, capabilities)` in `destinations.ts` for both `shell.tsx` and `preferences.tsx`, fixes `identity-detail.tsx:296`, and defaults `linkContacts = true` on `ContactList` (covering `identity.tsx:532` as well).
+
+Validation and test matrix (Section 4)
+
+12. [P2] [resolved 2026-12-28] Replace nonexistent `inspections.spec.ts` with `leasing-inspections.spec.ts` and add missing affected Playwright suites to Section 4.
+    References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:234, :301
+    References: application/apps/web/tests/leasing-inspections.spec.ts; application/apps/web/tests/page-tabs.spec.ts; application/apps/web/tests/home-collections.spec.ts; application/apps/web/tests/context-reads.spec.ts; application/apps/web/tests/unfinished-forms.spec.ts
+    Resolution verified (2026-12-28): Section 3 (`:234`) and Section 4 (`:301`) now reference `leasing-inspections.spec.ts` and include `page-tabs.spec.ts`, `home-collections.spec.ts`, `context-reads.spec.ts`, and `unfinished-forms.spec.ts`.

@@ -1,0 +1,111 @@
+Code Review & Re-Review — Commit d87ec9d4 -> 30deca7b (epm-ctl PR 2: pre-merged host bundle, release builder, and CI workflow)
+Branch: ai_reset_random_add
+Reviewed against:
+  - docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md (§3.2, §3.3, §4 PR 2, §5 Validation Test Matrix)
+  - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID, security & fail-closed boundaries, testing)
+Initial review date: 2026-12-25 (commit d87ec9d4)
+Re-review Round 1 date: 2026-12-25 (commit 30deca7b)
+
+Re-review Round 1 summary:
+  - 10 of 10 findings: resolved (all moved to end with review date 2026-12-25)
+  - 0 still open findings
+  - 0 regressed findings
+  - Static & focused test checks on 30deca7b:
+    * ruff check (5 changed Python files): PASSED
+    * ruff format --check (5 changed Python files): PASSED
+    * scripts/check_module_complexity.py: PASSED ({} / 0 findings)
+    * CI YAML parse + live execution of REGISTRY_HOST target-lookup snippet (candidate & pilot0): PASSED
+    * Focused pytest (test_host_bundle.py, test_release_manifest.py,
+      test_build_hosted_release.py, test_pilot0_release_cleanup_wizard.py): 44 passed
+
+================================================================================
+OPEN / REGRESSED FINDINGS
+================================================================================
+
+None. Zero actionable findings remain.
+
+================================================================================
+RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
+================================================================================
+
+1. [P0] [resolved — 2026-12-25] CI dependency lock, wheelhouse download, and offline uv build failed deterministically
+   - Resolved in 30deca7b: `.github/workflows/build-hosted-release.yml:25-26, 63-86, 157-180`
+     passes `--seed` to `uv venv --seed .venv --python 3.14`, primes `uv`'s offline build
+     cache via `uv build --wheel --build-constraints deploy/hosted-mvp/build-constraints.txt`,
+     and generates `dependencies.lock` + `wheels/` using `application/deploy/hosted-mvp/resolve_lock.py`
+     inside the pinned `docker.io/library/python@sha256:1faf2343...` base image with
+     `--user "$(id -u):$(id -g)"` matching `verify_build_inputs.py` and `Dockerfile.{admin,operator}` 1-to-1.
+
+2. [P1] [resolved — 2026-12-25] Unpinned mutable GitHub Action tags, unpinned uv, and over-broad top-level id-token: write
+   - Resolved in 30deca7b: `.github/workflows/build-hosted-release.yml:22-37, 49-63, 89, 111, 121-192, 224`
+     sets top-level `permissions: {}`, splits `build-local-archive` (`contents: read`) and
+     `build-and-push` (`contents: read`, `id-token: write`), pins all 7 official GitHub Actions
+     to verified 40-char commit SHAs, sets `persist-credentials: false` on `actions/checkout`,
+     and pins `UV_VERSION: "0.12.15"`. Verified by
+     `test_ci_workflow_pins_actions_scopes_permissions_and_avoids_run_injection`.
+
+3. [P2] [resolved — 2026-12-25] Offline CI artifact omitted images-<tag>.tar, Docker auth hardcoded us-west1, and frontend builds ran twice
+   - Resolved in 30deca7b: `.github/workflows/build-hosted-release.yml:69-71, 110-118, 163-165, 194-205`
+     uploads `/tmp/epm-release-out/images-${{ inputs.release_tag }}.tar` in `build-local-archive`,
+     derives `REGISTRY_HOST` from `load_target_host(os.environ["TARGET"]).gcp.artifact_registry_repo`
+     (verified against both `candidate` and `pilot0`), and removes duplicate `npm run build*` steps.
+
+4. [P0] [resolved — 2026-12-25] Registry manifest digest vs Docker Image ID mismatch and imagetools inspect TOCTOU race
+   - Resolved in 30deca7b: `release_manifest.py:156-159` adds optional `manifest_digest` to
+     `ImagePin` so `ImagePin.digest` is unambiguously the Docker Image Config ID
+     (`containerimage.config.digest` / `{{.Id}}`) across both `--push` and `--local-archive`
+     modes while `ImagePin.ref` carries `<repo>@sha256:<manifest_digest>` on `--push`;
+     `build_hosted_release.py:92-115, 224-272` switches to `docker buildx build --metadata-file`,
+     eliminating the mutable-tag `imagetools inspect` race. Verified end-to-end against
+     `resolve_admin_release()` and `pilot0_release_cleanup.read_release_pointer_digests()` in
+     `test_execute_release_build_push_metadata_ordering_idempotency_and_downstream_compat`.
+
+5. [P1] [resolved — 2026-12-25] --push uploaded immutable Generic package before packaging/building images
+   - Resolved in 30deca7b: `build_hosted_release.py:173-221, 376-416` executes
+     `_prepare_and_build_images()` strictly before `_publish_host_bundle_idempotent()`, and
+     probes `gcloud artifacts files list --format=json` (which `gcloud` returns with hex
+     `hashes[].value`) to reuse matching remote SHA-256 uploads idempotently and fail closed on
+     SHA-256 mismatch. Verified by `test_push_does_not_upload_generic_bundle_when_image_build_fails`
+     and `test_execute_release_build_push_metadata_ordering_idempotency_and_downstream_compat`.
+
+6. [P1] [resolved — 2026-12-25] Stale contexts/ broke retries, missing required mode flag, non-atomic images-<tag>.tar, and unvalidated --generic-repo
+   - Resolved in 30deca7b: `build_hosted_release.py:80-83, 275-289, 302-306, 338-371, 434-449`
+     stages build contexts and Buildx metadata inside `TemporaryDirectory(prefix=".contexts-", dir=out_dir)`,
+     sets `required=True` on the CLI mode group and enforces exact-one mode in `_validate_build_options()`,
+     validates `generic_repo_override` with `GCP_IDENT_RE`, and writes `images-<tag>.tar` atomically
+     via `_save_images_tar_atomically()` (`assert_not_symlinked` + `mkstemp` + `fchmod(0o644)` +
+     `fsync` + `os.replace` + `fsync_directory`). Verified by
+     `test_execute_release_build_local_archive_is_retryable_and_saves_images_tar_atomically` and
+     `test_cli_main_validation_and_error_paths`.
+
+7. [P1] [resolved — 2026-12-25] Unbounded total decompressed size and member count allowed decompression-bomb OOM DoS
+   - Resolved in 30deca7b: `host_bundle.py:30-32, 172, 214-230, 364-415` enforces
+     `MAX_BUNDLE_TOTAL_BYTES = 128 MiB`, `MAX_BUNDLE_MEMBERS = 5000` (mirrored on
+     `BundleManifest.files`), `member.size < 0` rejection, and bounded `.read(cap + 1)` reads
+     in both `_read_regular_bytes()` and `_read_single_member()`. Verified by
+     `test_verify_host_bundle_enforces_total_byte_and_member_count_caps`.
+
+8. [P1] [resolved — 2026-12-25] verify_host_bundle_archive() did not validate required bundle contents or safe tar permission modes
+   - Resolved in 30deca7b: `host_bundle.py:88-198, 318-319, 349-361, 418-475` adds
+     `BundleFileEntry.mode: Literal["0644", "0755"]`, enforces `_check_required_bundle_paths()`,
+     `_check_no_prefix_collisions()`, and exact executable-mode checks (`0755` for
+     `EXECUTABLE_GCP_FILES`, `0644` otherwise), rejects special bits (`mode & ~0o777`),
+     group/world-writable bits (`mode & 0o022`), leading-dot path segments, control characters,
+     duplicate/secret-like JSON keys in `bundle-manifest.json`, and audits all collected build
+     files uniformly for private key material. Verified by `test_host_bundle.py`.
+
+9. [P2] [resolved — 2026-12-25] Private-symbol cross-module coupling, monolithic execute_release_build(), and dropped stdout on command failure
+   - Resolved in 30deca7b: `release_manifest.py:55-70, 202-270` exports public
+     `reject_secret_keys`, `assert_not_symlinked`, `fsync_directory`, and `atomic_write_json`
+     consumed by `host_bundle.py` and `build_hosted_release.py`; `build_hosted_release.py:165-171, 300-416`
+     decomposes `execute_release_build()` into focused single-responsibility helpers and includes
+     both `stderr` and `stdout` in `_run_checked()` failure messages.
+
+10. [P2] [resolved — 2026-12-25] Missing focused tests for tar-bomb/mode/inventory security, build retry/ordering, CLI validation, and workflow invariants
+    - Resolved in 30deca7b: `test_host_bundle.py` (6 comprehensive test functions) and
+      `test_build_hosted_release.py` (6 comprehensive test functions) cover hardlinks, FIFOs,
+      duplicate tar members, total byte & member-count caps, unsafe modes & `0755`/`0644`
+      preservation, missing required inventory entries, source/output symlinks, lock/dataset
+      hash mismatches, uniform private-key build audit, same-`--output-dir` retry, `--push`
+      ordering & idempotency/mismatch, `--metadata-file` downstream compatibility, CLI error
+      paths, and static CI workflow security checks.

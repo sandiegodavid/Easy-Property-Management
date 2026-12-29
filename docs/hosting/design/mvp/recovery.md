@@ -206,9 +206,11 @@ through the authenticated recovery screen:
 
 Recovery requires a usable verified backup and available keys; runtime replacement
 cannot manufacture missing data. An empty staging directory is not a new empty portfolio
-and never changes workspace identity. H02/H05 must qualify this sequence, including
-container replacement, missing auth metadata, incompatible backups and interruption;
-H05 still needs its detailed design before implementation.
+and never changes workspace identity. H05 delivered the live backup/restore engine and
+Minimal Recovery Mode; `STORAGE-001.3` extends hosted backups to reference-only R2
+manifests (`epm-hosted-recovery-v2-r2-refs`, wrapped `evidence_keys`, signed
+`evidence-refs.json`, and 4-state R2 restore verification; see
+[r2-evidence-storage.md](r2-evidence-storage.md#decision-4--backup-cutover-gate-restore-verification--portable-export)).
 
 For host loss, privileged platform tooling may rebuild infrastructure and protected
 control state, but cannot authorize a customer workspace rollback or provide a customer

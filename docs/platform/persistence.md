@@ -22,12 +22,13 @@ OPS prepares/reconciles attempts; it never executes business writes. Missing/los
 
 ## Backup and integrity
 
-Workspace opening checks the exact schema, constraints/indexes/triggers and retained domain/audit/receipt consistency. Backup/restore includes portable records and verified content but excludes secrets. Runtime epoch rotates after reopen/restore. File verification and sensitive disclosure use their own documented boundaries.
+Workspace opening splits validation into **Tier 1 (workspace-wide DDL/foundation)** and **Tier 2 (module-scoped data/command integrity)**:
+- **Tier 1:** SQLite integrity, foreign keys, exact schema/constraints/indexes/triggers, and workspace identity fail closed workspace-wide.
+- **Tier 2 (`module_integrity.py`):** Per-module validators isolate degraded modules without taking down unrelated modules. `READ_BLOCKED_MODULES` (`finance`, `owner_accounting`, `operator_recovery`) fail closed on both reads and writes (`503 module_degraded`); other degraded modules enter `read_only` mode (safe GETs return `200` with `X-EPM-Module-Degraded: <module>`, writes return `503 module_degraded`). Bootstrap and preferences remain available under their own rules.
+- **Offline auditing (`python -m app.workspace_audit`):** Reuses the exact same Tier 1 + Tier 2 validator registry read-only against a standalone SQLite snapshot or restored workspace directory, verifies local `files/managed/` bytes, supports optional hosted cross-store checks, and explicitly reports `r2_content: skipped (offline_r2_unverified)` for offline snapshots with R2 records.
+- **Remediation:** Local remediation (`diagnose_workspace.py`, `remediate_workspace.py`, `remediation_registry.py`) requires a verified backup retained in the owning workspace's inventory, commits the domain mutation and remediation audit under one correlation ID, and returns a live integrity recheck on both initial execution and exact replay.
 
-
-Operator recovery commands and reads are blocked when the recovery store’s data checks fail. Coverage reads remain available with the degradation header, and coverage writes are blocked. Bootstrap and preferences remain available under their own rules.
-
-Local remediation requires a verified backup retained in the owning workspace’s inventory. A repair commits the domain mutation and its remediation audit under one correlation ID. The response includes the result of a live integrity recheck for both the initial request and an exact replay.
+Backup/restore includes portable records and verified content (or reference-only R2 manifests in hosted mode) while excluding secrets. Runtime epoch rotates after reopen/restore. File verification and sensitive disclosure use their own documented boundaries.
 
 ## Validation matrix
 
@@ -47,6 +48,8 @@ The module guides link the existing executable tests. Active feature designs rec
 
 - [SQLite engine](../../application/apps/server/app/platform/sqlite_engine.py).
 - [Baseline registration](../../application/apps/server/app/platform/product_migrations.py).
+- [Module-scoped integrity & remediation](../../application/apps/server/app/platform/module_integrity.py) (`diagnose_workspace.py`, `remediate_workspace.py`, `remediation_registry.py`).
+- [Offline workspace audit CLI](../../application/apps/server/app/workspace_audit.py).
 - [Current schema](../../application/database/sqlite-migrations/versions/0001_initial_schema.py).
 - [Workspace validation and archives](../../application/apps/server/app/modules/workspace/application).
 - [Bootstrap composition](../../application/apps/server/app/bootstrap/api.py).

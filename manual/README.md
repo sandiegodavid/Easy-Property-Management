@@ -19,7 +19,7 @@ The app records and helps you review property-management work. You remain respon
 | Handle repairs, appointments, quotes and owner concerns | [Maintenance and owner concerns](maintenance.md) |
 | Track Tasks, waiting, conversations, documents and source evidence | [Tasks, communications and evidence](tasks-and-evidence.md) |
 | Change appearance/navigation and configure available AI | [Settings and AI](settings-and-ai.md) |
-| Back up, restore, relocate data and configure optional remote files | [Data protection and recovery](data-and-recovery.md) |
+| Back up, restore, audit, relocate data and understand managed file storage | [Data protection and recovery](data-and-recovery.md) |
 | Handle errors, conflicts or an uncertain save | [Troubleshooting](troubleshooting.md) |
 | Find an uncommon action or look up a term | [Operation index](operation-index.md), [Glossary](glossary.md) |
 

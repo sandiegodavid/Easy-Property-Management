@@ -33,7 +33,7 @@ workspace and Admin backup/restore have separate owning operation tables.
 | `operation_id` | `ID` | No | — | Original owning operation identity; see local FK or logical-reference rules. PK. |
 | `operator_id` | `ID` | Yes | — | Operator identity; see table scope and relationship rules. FK operators. |
 | `component_deployment_id` | `ID` | Yes | — | Scoped component deployment assignment identity. FK component_deployments. |
-| `kind` | `TEXT` | No | — | Typed operation/effect kind; see allowed values below. (`provision`, `repair_runtime`, `disable`, `enable`, `rebind`, `retire`, `maintenance_release`, `reissue_invitation`, `refresh_source`, `apply_policy`). |
+| `kind` | `TEXT` | No | — | Typed operation/effect kind; see allowed values below. (`provision`, `repair_runtime`, `disable`, `enable`, `rebind`, `retire`, `maintenance_release`, `reissue_invitation`, `refresh_source`, `apply_policy`, `check_integrity`, `remediate_integrity`). |
 | `idempotency_key` | `TEXT` | No | — | Stable caller key identifying the original semantic request. |
 | `request_hash` | `HASH` | No | — | Hash of the canonical consequential request parameters. |
 | `request_json` | `TEXT` | No | — | Bounded canonical non-secret request for safe replay/reconciliation. |
@@ -118,7 +118,7 @@ Cross-store effects get independent source receipts, not fictitious central atom
 
 ### `operator_source_observations` — H04
 
-Admin caches effective access, operational storage and [unit measurements](../active/SUB-002_DESIGN.md#slice-2-checkpoint).
+Admin caches effective access, operational storage and [unit measurements](../hosting/design/mvp/workspace-subscriptions.md#count-the-resulting-portfolio).
 Explicit refreshes and bounded background inspections use the same projection writer.
 Provisioning and claim receipts initialize or update access independently. Directory,
 aggregate and detail reads use the Admin snapshot alone.
@@ -135,21 +135,24 @@ aggregate and detail reads use the Admin snapshot alone.
 | `unit_measured_at` | `TIME` | Yes | — | Time of that count, retained on failure. |
 | `unit_reported_at` | `TIME` | Yes | — | Capture time of the last accepted report, including unavailable measurements. |
 | `unit_source_revision` | `REV` | Yes | — | Ordering watermark independent of access and storage failures. |
-| `unit_overage_since` | `TIME` | Yes | — | Source overage start used for review after 30 days with fresh, matching terms and counts. |
 | `unit_state` | `CODE` | Yes | — | Null before reporting, otherwise known, stale or unavailable. |
+| `unit_overage_since` | `TIME` | Yes | — | Source overage start used for review after 30 days with fresh, matching terms and counts. |
 | `effective_enabled` | `BOOLEAN` | Yes | — | Cached source `effective_access = enabled` state when known/stale. |
 | `usage_bytes` | `COUNT` | Yes | — | Cached combined logical SQLite + retained local file usage bytes when known/stale. |
 | `usable_bytes` | `POSITIVE` | Yes | — | Nullable cached logical allowance bytes (`NULL` under `unmetered_fair_use` in `STORAGE-001.4`). |
 | `sqlite_bytes` | `COUNT` | Yes | — | Nullable measured committed SQLite database bytes (`STORAGE-001.5`); `NULL` when unavailable. |
 | `r2_dedup_bytes` | `COUNT` | Yes | — | Nullable measured deduplicated R2 evidence bytes (`STORAGE-001.5`); `NULL` when unavailable. |
 | `r2_object_count` | `COUNT` | Yes | — | Nullable measured distinct R2 evidence object count (`STORAGE-001.5`); `NULL` when unavailable. |
+| `degraded_modules_json` | `TEXT` | Yes | — | Nullable bounded JSON array (`<= 2048` bytes) of canonical Tier 2 degraded module keys for `O(1)` Admin list/detail integrity projection (`ck_source_obs_degraded_modules`). |
 | `source_revision` | `REV` | Yes | — | Source revision at observation capture when known/stale. |
 | `observed_at` | `TIME` | Yes | — | Timestamp of source capture when known/stale; `checked_at >= observed_at`. |
 | `checked_at` | `TIME` | No | — | Timestamp Admin last evaluated or recorded the observation. |
 | `freshness_state` | `TEXT` | No | — | CHECK `known`, `stale`, `unknown`, or `unavailable`. |
 | `revision` | `REV` | No | — | Monotonic Admin projection revision. |
 
-The `ck_unit_observation` check requires all eight unit fields to be null before reporting.
+The `ck_unit_observation` check constrains the eight unit-observation fields (`unit_binding_id`
+through `unit_state`) to be null before reporting; `unit_overage_since` is a ninth nullable
+column governed by service and overage-review logic.
 A reported state requires binding, generation, policy revision, report time and source
 revision. Unavailable requires null count and measurement time. Known and stale require
 both, with measurement time no later than report time. Reads also treat a superseded

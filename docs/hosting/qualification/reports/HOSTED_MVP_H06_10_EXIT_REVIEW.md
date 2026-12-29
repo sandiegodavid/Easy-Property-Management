@@ -5,7 +5,7 @@
 **Live Architecture:** [ARCHITECTURE.md](../../ARCHITECTURE.md)  
 **Operations Handbook:** [operations/README.md](../../operations/README.md)  
 **Acceptance Register:** [HOSTED_MVP_ACCEPTANCE.md](../HOSTED_MVP_ACCEPTANCE.md)  
-**Code Review Closure:** [HOSTED_MVP_H06_74cca39c_REVIEW_RESPONSE.txt](../../../pending_code_review_comments/HOSTED_MVP_H06_74cca39c_REVIEW_RESPONSE.txt) (47/47 findings addressed)
+**Code Review Closure:** 47/47 H06 findings addressed and verified in git history (`74cca39c`)
 
 ---
 
@@ -31,7 +31,7 @@
 | **H06.7** | Live GCP Cloud Logging/Monitoring/Budgets APIs, IAM, 30d retention, 3 log-based metrics, 7 alert policies, uptime check, `$250/mo` budget, and `google-cloud-ops-agent` | [Live observability JSON](HOSTED_MVP_H06_10_LIVE_OBSERVABILITY.json) · [Observability guide](../../operations/observability-and-budgets.md) | Done (Live GCP) |
 | **H06.8** | Pilot 0 Admission & Capacity, Incident/Break-Glass/7-Day Retirement, Announced Maintenance Window guides, and sealed Cost/Ops Worksheet | [Admission & incidents guide](../../operations/pilot0-admission-and-incidents.md) · [Worksheet](PILOT_0_COST_AND_OPS_WORKSHEET.md) | Done |
 | **H06.9** | 9-case `operations_economics.json` qualification harness bound to `HOSTED_MVP_H05_9_RECOVERY_SIZING.json` | [Live GCP ops/econ JSON](HOSTED_MVP_H06_10_GCP_OPERATIONS_ECONOMICS.json) | Done (Live GCP) |
-| **H06.10** | Pilot 0 Go/No-Go Exit Review, 47/47 review-finding closure, 6/6 live launch-day gates executed, and `HOSTED_MVP_ACCEPTANCE.md` flipped to **GO** | This report · [Review response](../../../pending_code_review_comments/HOSTED_MVP_H06_74cca39c_REVIEW_RESPONSE.txt) | **GO (6/6 Live Gates Complete)** |
+| **H06.10** | Pilot 0 Go/No-Go Exit Review, 47/47 review-finding closure, 6/6 live launch-day gates executed, and `HOSTED_MVP_ACCEPTANCE.md` flipped to **GO** | This report (47/47 findings closed at `74cca39c`) | **GO (6/6 Live Gates Complete)** |
 
 ---
 

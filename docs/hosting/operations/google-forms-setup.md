@@ -96,5 +96,4 @@ the audience settings if needed), adds the invitee to the Pilot 0 qualification
 allowlist, and guides the Admin **Add operator** submission.
 Choose **Empty workspace** or **Sample portfolio** with the invitee as agreed.
 Live transactional email is disabled, so share the one-time claim URL printed by
-the wizard with the invitee through the approved private channel. Do not use the
-legacy `epm-pilot0-add-operator.sh` manual provisioning flow for new admissions.
+the wizard with the invitee through the approved private channel.

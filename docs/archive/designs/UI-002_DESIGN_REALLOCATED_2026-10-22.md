@@ -32,7 +32,7 @@ MVP imports create new valid records or explicitly link/skip existing ones after
 
 ### Assistant boundary with UI-003
 
-Connected-assistant setup, grants, preflight, health and recovery belong to [UI-003](../../active/ASST-001_DESIGN.md). UI-002 provides the same source-backed INGEST-002 review for any qualified producer; no proposal bypasses its five operator decisions. No connected assistant is required to implement and test the review contract with synthetic proposals.
+Connected-assistant setup, grants, preflight, health and recovery belong to [UI-003](ASST-001_DESIGN.md). UI-002 provides the same source-backed INGEST-002 review for any qualified producer; no proposal bypasses its five operator decisions. No connected assistant is required to implement and test the review contract with synthetic proposals.
 
 ## Feature ownership and backend readiness
 
@@ -130,7 +130,7 @@ Before each workflow is enabled, verify initial/empty/unavailable/stale states, 
 
 ## Visual reference and sources
 
-The [operator experience prototype](../../../demo/operator-experience.html) contains simulated Home/integration states and fictional data. It does not prove integration readiness or define domain contracts; feature designs and this delivery allocation govern deferred workflows.
+The archived operator experience prototype contained simulated Home/integration states and fictional data. It does not prove integration readiness or define domain contracts; feature designs and this delivery allocation govern deferred workflows.
 
 - [Feature backlog](../../FEATURE_BACKLOG.md)
 - [Core operator experience](../../ui/operator-experience.md)

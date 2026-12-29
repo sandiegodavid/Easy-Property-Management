@@ -104,7 +104,7 @@ capture-only timer still owns all four Pilot 0 slots. Before enabling the split:
 - **Normal Mode Restore:** Operator opens **Settings → Data and backup**, selects a verified point (latest by default), clicks **Preview restore**, completes fresh Google/email-link strong step-up (10-min step-up / 10-min preview / 5-min confirm TTLs), confirms rollback, signs in fresh after session revocation, inspects data, and clicks **Accept restored workspace**.
 - **Corrupt Business DB (Minimal Recovery Mode):** The Operator container automatically boots into Minimal Recovery Mode (`503 recovery_mode_active` on business routes; never initializes an empty DB). The Operator signs in and completes the same Preview → Step-Up → Confirm → Fresh Sign-In → Accept flow.
 - **Lost Browser Response:** Use **Check restore status** (`GET /api/hosted/recovery/operations/{operationId}`) to inspect the original restore phase before retrying.
-- **Restored File Layout:** `ChunkedAeadBackupEngine.restore_point()` places databases at `<destination_dir>/<db.filename>` and retained attachments under `<destination_dir>/files/<relative_path>`, staging into a fresh `incarnation-N` (retaining `prior-N` for 7 days).
+- **Restored File Layout & `STORAGE-001` Reference-Only Backups:** `ChunkedAeadBackupEngine.restore_point()` stages databases at `<destination_dir>/<db.filename>` into a fresh `incarnation-N` (retaining `prior-N` for 7 days). Once `STORAGE-001.3` (`epm-hosted-recovery-v2-r2-refs`) is active on hosted workspaces, backups reference R2 evidence objects via wrapped `evidence_keys` and signed `evidence-refs.json` rather than duplicating blob bytes, restore runs 4-state R2 integrity reconciliation (`verified` / `verification_pending` / `missing` / `quarantined`, with operator retry via **Settings → Verify pending evidence**), and detached portable exports stream through `/srv/epm/export-spool` (`portable_export.py`).
 
 ---
 
@@ -220,6 +220,9 @@ Startup validation is split into two tiers (see [Module-Scoped Integrity & Suppo
 1. **Preserve state and diagnose first:**
    - Capture or verify a fresh off-host backup before making changes (`/opt/epm/pilot0/operator_backup_runner.py --slug <slug> --force` for Operators).
    - For Tier 2 degraded modules on hosted, open **Admin → Operator Detail → Workspace integrity & remediation** (`admin.stedana.com`) and click **Inspect integrity** to view non-PII findings, `findingDigest`, `backupReady`, and allowlisted suggested actions (requiring fresh TOTP MFA `<= 15 min` and written operator consent per H06 D10 before applying).
+   - **Allowlisted Tier 2 actions:**
+     - `finance.void_superseded_prepaid_check`: voids a `scheduled` prepaid check whose rent expectation is already voided or has active rent receipt allocations.
+     - `operator.reconcile_or_quarantine_recovery_record`: reconciles a failing `operator_recovery_records` row to its authoritative committed domain receipt when present, or transitions it to terminal `status = 'quarantined'` while closing any open uncommitted `command_attempt_fences` and preserving immutable `operator_operations` and `audit_events` history.
    - Inspect container logs to get the exact `MigrationSchemaError` / `ProductSchemaError`, and run the read-only diagnostic CLI against the workspace (or a **copied** snapshot) to pinpoint the failing check or row IDs without mutating the store:
      ```bash
      /opt/epm/venv/bin/python -B -m app.platform.diagnose_workspace /path/to/property-management.sqlite

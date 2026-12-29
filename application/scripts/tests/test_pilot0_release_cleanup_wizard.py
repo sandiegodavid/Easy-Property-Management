@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from app.platform.schema_resources import HostedStore
-from app.platform.hosted_schema import initialize_store
 import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
 
+from app.platform.hosted_schema import initialize_store
+from app.platform.schema_resources import HostedStore
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -280,3 +282,304 @@ def test_cleanup_has_no_shared_staging_deletion():
     assert "remove-tmp" not in wizard_functions()
     assert "epm-*" not in wizard_functions()
     assert not hasattr(cleanup, "action_remove_tmp")
+
+
+def test_read_release_pointer_digests_protects_current_previous_systemd_and_h07_dirs(
+    tmp_path: Path,
+) -> None:
+    cur_admin = "1" * 64
+    cur_op = "2" * 64
+    prev_admin = "3" * 64
+    systemd_sha = "4" * 64
+    dropin_sha = "5" * 64
+
+    current = tmp_path / "current-release.json"
+    previous = tmp_path / "previous-release.json"
+    unit = tmp_path / "epm-h03-identity.service"
+    dropin_dir = tmp_path / "epm-h03-identity.service.d"
+    dropin_dir.mkdir()
+
+    current.write_text(
+        f'{{"admin_image":{{"digest":"sha256:{cur_admin}"}},"operator_image":{{"digest":"sha256:{cur_op}"}}}}',
+        encoding="utf-8",
+    )
+    previous.write_text(
+        f'{{"admin_image":{{"digest":"sha256:{prev_admin}"}}}}',
+        encoding="utf-8",
+    )
+    unit.write_text(f'Environment="EPM_ADMIN_IMAGE_SHA={systemd_sha}"\n', encoding="utf-8")
+    (dropin_dir / "99-pin.conf").write_text(
+        f'Environment="EPM_ADMIN_IMAGE_SHA={dropin_sha}"\n', encoding="utf-8"
+    )
+
+    digests = cleanup.read_release_pointer_digests(
+        current_path=current,
+        previous_path=previous,
+        unit_file=unit,
+        dropin_dir=dropin_dir,
+        legacy_run_identity=tmp_path / "missing.py",
+    )
+    assert digests == {
+        f"sha256:{cur_admin}",
+        f"sha256:{cur_op}",
+        f"sha256:{prev_admin}",
+        f"sha256:{systemd_sha}",
+        f"sha256:{dropin_sha}",
+    }
+
+    # Verify h07-onboarding, host-agent-onboarding, releases, venvs are core protected.
+    opt = tmp_path / "opt-epm"
+    opt.mkdir()
+    for name in ("h07-onboarding", "host-agent-onboarding", "releases", "venvs", "old-staging"):
+        (opt / name).mkdir()
+    classified = cleanup.classify_opt_dirs(opt, [], [])
+    by_name = {d.name: d for d in classified}
+    for protected_name in ("h07-onboarding", "host-agent-onboarding", "releases", "venvs"):
+        assert by_name[protected_name].protected
+    assert not by_name["old-staging"].protected
+
+
+def test_read_release_pointer_digests_fails_closed_on_symlinks_and_malformed_json(
+    tmp_path: Path,
+) -> None:
+    # Symlinked pointer file
+    real = tmp_path / "real.json"
+    real.write_text('{"admin_image":{"digest":"sha256:' + "1" * 64 + '"}}', encoding="utf-8")
+    link = tmp_path / "current-release.json"
+    link.symlink_to(real)
+    with pytest.raises(ValueError, match="Symlink"):
+        cleanup.read_release_pointer_digests(
+            current_path=link,
+            previous_path=tmp_path / "missing-prev.json",
+            unit_file=tmp_path / "missing.service",
+            dropin_dir=tmp_path / "missing.d",
+            legacy_run_identity=tmp_path / "missing.py",
+        )
+
+    # Non-dict JSON
+    arr = tmp_path / "array.json"
+    arr.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="JSON object"):
+        cleanup.read_release_pointer_digests(
+            current_path=arr,
+            previous_path=tmp_path / "missing-prev.json",
+            unit_file=tmp_path / "missing.service",
+            dropin_dir=tmp_path / "missing.d",
+            legacy_run_identity=tmp_path / "missing.py",
+        )
+
+    # Missing admin_image
+    no_admin = tmp_path / "no-admin.json"
+    no_admin.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="admin_image"):
+        cleanup.read_release_pointer_digests(
+            current_path=no_admin,
+            previous_path=tmp_path / "missing-prev.json",
+            unit_file=tmp_path / "missing.service",
+            dropin_dir=tmp_path / "missing.d",
+            legacy_run_identity=tmp_path / "missing.py",
+        )
+
+    # Malformed operator_image digest
+    bad_op = tmp_path / "bad-op.json"
+    bad_op.write_text(
+        '{"admin_image":{"digest":"sha256:'
+        + "1" * 64
+        + '"},"operator_image":{"digest":"sha256:short"}}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="operator_image"):
+        cleanup.read_release_pointer_digests(
+            current_path=bad_op,
+            previous_path=tmp_path / "missing-prev.json",
+            unit_file=tmp_path / "missing.service",
+            dropin_dir=tmp_path / "missing.d",
+            legacy_run_identity=tmp_path / "missing.py",
+        )
+
+    # Case-insensitive systemd env + comment skipping
+    unit = tmp_path / "epm-h03-identity.service"
+    unit.write_text(
+        f'# Environment="EPM_ADMIN_IMAGE_SHA={"9" * 64}"\n'
+        f'Environment="EPM_ADMIN_IMAGE_SHA={"A" * 64}"\n',
+        encoding="utf-8",
+    )
+    found = cleanup.read_systemd_admin_digests(unit, tmp_path / "missing.d")
+    assert found == {f"sha256:{'a' * 64}"}
+
+
+def test_classify_staged_releases_and_venvs_protects_current_previous_and_live_procs(
+    tmp_path: Path,
+) -> None:
+    releases = tmp_path / "releases"
+    venvs = tmp_path / "venvs"
+    releases.mkdir()
+    venvs.mkdir()
+
+    lock_cur = "1" * 64
+    lock_prev = "2" * 64
+    lock_old = "3" * 64
+    for tag, lock in (
+        ("pilot0-20261224-r1", lock_old),
+        ("pilot0-20261225-r1", lock_prev),
+        ("pilot0-20261226-r1", lock_cur),
+    ):
+        d = releases / tag
+        d.mkdir()
+        (d / "bundle-manifest.json").write_text(
+            f'{{"python_lock_sha256": "{lock}"}}', encoding="utf-8"
+        )
+    (releases / ".staging-orphan").mkdir()
+    (releases / "current").symlink_to("pilot0-20261226-r1")
+    (releases / "previous").symlink_to("pilot0-20261225-r1")
+
+    for short in (lock_cur[:12], lock_prev[:12], lock_old[:12]):
+        (venvs / short).mkdir()
+
+    rel_classified = {d.name: d for d in cleanup.classify_staged_releases(releases, [], [])}
+    assert rel_classified["pilot0-20261226-r1"].protected
+    assert rel_classified["pilot0-20261225-r1"].protected
+    assert not rel_classified["pilot0-20261224-r1"].protected
+    assert not rel_classified[".staging-orphan"].protected
+
+    venv_classified = {d.name: d for d in cleanup.classify_venvs(venvs, releases, [], [])}
+    assert venv_classified[lock_cur[:12]].protected
+    assert venv_classified[lock_prev[:12]].protected
+    assert not venv_classified[lock_old[:12]].protected
+
+    # Running process referencing old venv protects it
+    procs = [(Path("/proc/42/exe"), f"{venvs}/{lock_old[:12]}/bin/python".encode())]
+    venv_with_proc = {d.name: d for d in cleanup.classify_venvs(venvs, releases, [], procs)}
+    assert venv_with_proc[lock_old[:12]].protected
+
+    # Pointer file protects both its release_tag and lock venv before symlink swap
+    pointer = tmp_path / "current-release.json"
+    pointer.write_text(
+        '{"release_tag": "pilot0-20261224-r1", '
+        f'"host_bundle": {{"python_lock_sha256": "{lock_old}"}}}}',
+        encoding="utf-8",
+    )
+    opts = cleanup.ReleaseScanOptions(pointer_files=(pointer,))
+    rel_with_ptr = {
+        d.name: d for d in cleanup.classify_staged_releases(releases, [], [], options=opts)
+    }
+    assert rel_with_ptr["pilot0-20261224-r1"].protected
+    venv_with_ptr = {
+        d.name: d for d in cleanup.classify_venvs(venvs, releases, [], [], options=opts)
+    }
+    assert venv_with_ptr[lock_old[:12]].protected
+
+    # Non-symlink file at releases/current fails closed
+    bad_releases = tmp_path / "bad-releases"
+    bad_releases.mkdir()
+    (bad_releases / "current").write_text("not-a-symlink", encoding="utf-8")
+    with pytest.raises(ValueError, match="Expected symlink"):
+        cleanup.classify_staged_releases(bad_releases, [], [])
+
+
+def _seed_release_and_venv_tree(tmp_path: Path) -> tuple[Path, Path, str, str]:
+    releases = tmp_path / "releases"
+    venvs = tmp_path / "venvs"
+    releases.mkdir()
+    venvs.mkdir()
+    lock_cur = "a" * 64
+    lock_old = "b" * 64
+    for tag, lock in (("pilot0-20261226-r1", lock_cur), ("pilot0-20261224-r1", lock_old)):
+        d = releases / tag
+        d.mkdir()
+        (d / "bundle-manifest.json").write_text(
+            f'{{"python_lock_sha256": "{lock}"}}', encoding="utf-8"
+        )
+    (releases / ".staging-pilot0-20261227-r1-xyz").mkdir()
+    (releases / ".staging-orphan-old").mkdir()
+    (releases / "current").symlink_to("pilot0-20261226-r1")
+    for short in (lock_cur[:12], lock_old[:12]):
+        (venvs / short).mkdir()
+    return releases, venvs, lock_cur, lock_old
+
+
+def test_cleanup_staging_process_protection_and_fail_closed_checks(tmp_path: Path) -> None:
+    releases, venvs, _lock_cur, _lock_old = _seed_release_and_venv_tree(tmp_path)
+    active_staging = releases / ".staging-pilot0-20261227-r1-xyz"
+    orphan_staging = releases / ".staging-orphan-old"
+
+    procs = [
+        (Path("/proc/100/cmdline"), f"python {active_staging}/gcp/run_identity.py".encode()),
+        (Path("/proc/101/environ"), f"PYTHONPATH={releases}/pilot0-20261224-r1\x00".encode()),
+    ]
+    rel_map = {d.name: d for d in cleanup.classify_staged_releases(releases, [], procs)}
+    assert rel_map[active_staging.name].protected
+    assert rel_map["pilot0-20261224-r1"].protected
+    assert not rel_map[orphan_staging.name].protected
+
+    rel_link = tmp_path / "releases-link"
+    rel_link.symlink_to(releases)
+    with pytest.raises(ValueError, match="Symlink"):
+        cleanup.classify_venvs(venvs, rel_link, [], [])
+
+    bad_rel = tmp_path / "bad-rel"
+    bad_rel.mkdir()
+    (bad_rel / "pilot0-20261226-r1").mkdir()
+    (bad_rel / "current").symlink_to("pilot0-20261226-r1")
+    with pytest.raises(ValueError, match="missing bundle-manifest.json"):
+        cleanup.classify_venvs(venvs, bad_rel, [], [])
+    (bad_rel / "pilot0-20261226-r1" / "bundle-manifest.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed bundle-manifest.json"):
+        cleanup.classify_venvs(venvs, bad_rel, [], [])
+
+    bad_ptr = tmp_path / "bad-pointer.json"
+    bad_ptr.write_text('{"release_tag": "current"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid release_tag"):
+        cleanup.classify_staged_releases(
+            releases, [], [], options=cleanup.ReleaseScanOptions(pointer_files=(bad_ptr,))
+        )
+
+
+def test_cleanup_inspect_json_and_remove_releases_and_venvs_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    releases, venvs, lock_cur, lock_old = _seed_release_and_venv_tree(tmp_path)
+    orphan_staging = releases / ".staging-orphan-old"
+
+    state = cleanup.HostState(
+        containers=[],
+        images=[],
+        opt_dirs=[],
+        staged_releases=cleanup.classify_staged_releases(releases, [], []),
+        venvs=cleanup.classify_venvs(venvs, releases, [], []),
+    )
+    cleanup.print_inspect(state, as_json=True)
+    rendered = json.loads(capsys.readouterr().out)
+    assert [r["name"] for r in rendered["protected_releases"]] == ["pilot0-20261226-r1"]
+    assert "pilot0-20261224-r1" in [r["name"] for r in rendered["removable_releases"]]
+    assert [v["name"] for v in rendered["protected_venvs"]] == [lock_cur[:12]]
+    assert [v["name"] for v in rendered["removable_venvs"]] == [lock_old[:12]]
+
+    monkeypatch.setattr(cleanup, "RELEASES_ROOT", releases)
+    monkeypatch.setattr(cleanup, "VENVS_ROOT", venvs)
+    monkeypatch.setattr(cleanup, "OPT_REFERENCE_ROOTS", ())
+    monkeypatch.setattr(cleanup, "CURRENT_RELEASE_FILE", tmp_path / "missing-cur.json")
+    monkeypatch.setattr(cleanup, "PREVIOUS_RELEASE_FILE", tmp_path / "missing-prev.json")
+    monkeypatch.setattr(cleanup, "process_references", lambda: [])
+    monkeypatch.setattr(cleanup, "query_opt_sizes", lambda _root: {})
+    monkeypatch.setattr(cleanup, "_safe_remove_subdirs", _remove_subdirs_without_root_uid)
+
+    with pytest.raises(ValueError, match="Refusing to remove protected release"):
+        cleanup.action_remove_releases(["pilot0-20261226-r1"], all_unreferenced=False)
+    with pytest.raises(ValueError, match="Refusing to remove protected venv"):
+        cleanup.action_remove_venvs([lock_cur[:12]], all_unreferenced=False)
+
+    cleanup.action_remove_releases([], all_unreferenced=True)
+    assert not (releases / "pilot0-20261224-r1").exists()
+    assert not orphan_staging.exists()
+    assert (releases / "pilot0-20261226-r1").is_dir()
+
+    cleanup.action_remove_venvs([], all_unreferenced=True)
+    assert not (venvs / lock_old[:12]).exists()
+    assert (venvs / lock_cur[:12]).is_dir()
+
+
+def _remove_subdirs_without_root_uid(root: Path, targets: list[str], label: str) -> None:
+    del label
+    for name in targets:
+        shutil.rmtree(root / name)

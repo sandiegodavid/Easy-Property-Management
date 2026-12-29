@@ -1,6 +1,6 @@
 # Hosted MVP Qualification & Evidence
 
-**Status:** Pilot 0 (`H01–H06`) **GO — 6/6 live GCP launch-day gates complete** (2026-11-24). H07 is implemented and deployed; Demo C was admitted with a fresh empty workspace. The live `SMOKE-01`–`SMOKE-05` gate was skipped and remains unverified, and live transactional email is disabled. H08–H12 remain gated on the 4-week Pilot 0 repeat-use evaluation. See [H07 status and pins](../design/mvp/h07-8-checkpoint.md) and [remaining rollout gates](../../active/h07-8-qualification.md).
+**Status:** Pilot 0 (`H01–H06`) **GO — 6/6 live GCP launch-day gates complete** · **H07** deployed on candidate & Pilot 0 (`demo-a` provisioned/claimed 2026-12-24; live `SMOKE-01`–`SMOKE-05` & transactional email pending) · **`STORAGE-001` & `SUB-001`–`SUB-003`** implemented & locally verified (live Worker/GCP rollout & hosted qualification pending) · remaining **`H08` (`SUB-004`–`SUB-008`) and `H09–H12`** gated on the 4-week Pilot 0 repeat-use evaluation. See [H07 status and pins](../design/mvp/h07-8-checkpoint.md), [STORAGE-001 checkpoint](../design/mvp/storage-001-checkpoint.md), and [remaining rollout gates](../../active/h07-8-qualification.md).
 
 | Area | Path | Purpose |
 | --- | --- | --- |

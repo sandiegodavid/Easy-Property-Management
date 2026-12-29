@@ -75,26 +75,30 @@ class SQLiteCoverageRecoveryReader:
         }
 
 
+def validate_coverage_recovery_row(connection, row) -> None:
+    if row["status"] == "quarantined":
+        return
+    if any(row[key] is not None for key in ("source_kind", "source_id", "base_source_revision")):
+        raise ValueError("Invalid coverage recovery identity.")
+    if row["attempt_key"] is None:
+        return
+    digest = SQLiteCoverageRecoveryReader.fingerprint(
+        json.loads(row["payload_json"]), row["attempt_key"]
+    )
+    if digest != row["request_fingerprint"]:
+        raise ValueError("Invalid coverage recovery fingerprint.")
+    if row["receipt_json"] is not None and json.loads(
+        row["receipt_json"]
+    ) != SQLiteCoverageRecoveryReader.outcome(connection, row["attempt_key"], digest):
+        raise ValueError("Coverage recovery lost its owning receipt.")
+
+
 def validate_coverage_recovery(connection):
     table = OperatorRecoveryModel.__table__
     try:
         for row in connection.execute(
             select(table).where(table.c.form_key == "coverage.review")
         ).mappings():
-            if any(
-                row[key] is not None for key in ("source_kind", "source_id", "base_source_revision")
-            ):
-                raise ValueError("Invalid coverage recovery identity.")
-            if row["attempt_key"] is None:
-                continue
-            digest = SQLiteCoverageRecoveryReader.fingerprint(
-                json.loads(row["payload_json"]), row["attempt_key"]
-            )
-            if digest != row["request_fingerprint"]:
-                raise ValueError("Invalid coverage recovery fingerprint.")
-            if row["receipt_json"] is not None and json.loads(
-                row["receipt_json"]
-            ) != SQLiteCoverageRecoveryReader.outcome(connection, row["attempt_key"], digest):
-                raise ValueError("Coverage recovery lost its owning receipt.")
+            validate_coverage_recovery_row(connection, row)
     except (ValueError, TypeError, KeyError, OperatorError) as error:
         raise MigrationSchemaError("Retained coverage recovery is invalid.") from error

@@ -1,5 +1,7 @@
 # Logical usage and admission proof — H04, with H02
 
+> **Historical H04 baseline note:** This proof specification covers the original H04 logical-byte accounting harness (`usage_accounting.json`, loaded by `hosted_proofs` tests). For current hosted production, user-facing `50,000,000`-byte quotas are retired by `STORAGE-001` (`storage_mode = "unmetered_fair_use"`, `usable_bytes = NULL`, flat `r2-sqlite-v1` `ext4 prjquota`) and commercial capacity is governed by `SUB-002`/`SUB-003` active-unit counting and enforcement.
+
 Case authority: [usage_accounting.json](usage_accounting.json); apply the
 [common invocation/safety rules](README.md). H02 supplies the qualified physical
 boundary; H04 supplies logical source accounting and crash-safe reservations.

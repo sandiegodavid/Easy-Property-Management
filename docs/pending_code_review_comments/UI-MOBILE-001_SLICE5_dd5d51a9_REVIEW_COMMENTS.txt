@@ -1,0 +1,67 @@
+Code Review & Re-Review — UI-MOBILE-001 Slice 5 (Commit dd5d51a9 -> c1bc19ce)
+Branch: ai_reset_random_add
+Reviewed against:
+  - docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md (Slice 5 specification; Design Decisions D4.1–D4.4, D5; Section 4 Validation & Test Matrix)
+  - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID principles, WCAG 2.2 AA, zero lint suppressions, regression safety)
+Initial review date: 2026-12-26 (commit dd5d51a9)
+Re-review Round 1 date: 2026-12-26 (commit c1bc19ce — 7 of 7 resolved)
+
+Re-review Round 1 summary:
+  - Verdict: ALL_RESOLVED_NO_REGRESSION (Slice 5 approved to proceed)
+  - 7 of 7 findings: resolved (all moved to end with review date 2026-12-26)
+  - 0 still open findings
+  - 0 regressed findings
+  - Static checks verified independently on c1bc19ce:
+    * `npm run lint`: PASSED (0 errors, 0 warnings)
+    * `npm run format:check`: PASSED
+    * `npm run typecheck`: PASSED (290 source files)
+    * Zero lint/type suppressions in commit diff: VERIFIED
+
+================================================================================
+OPEN / REGRESSED FINDINGS
+================================================================================
+
+None. Zero actionable findings remain.
+
+================================================================================
+RESOLVED FINDINGS (Review Date: 2026-12-26 — Remove after 2027-01-25)
+================================================================================
+
+1. [P1] [resolved — 2026-12-26] (Original Finding 1) `intake.source.import` draft clear immediate submit & empty-attachment resumed draft dead-end
+   - Resolved in c1bc19ce:
+     * `application/apps/web/src/workflows/command.tsx:2128-2142` gates `requiresOriginalManifest` and `canClearDraftIntake` on `hasRecoveredIntakeAttachments` (`Array.isArray(recovered?.payload.attachments) && recovered.payload.attachments.length > 0`), eliminating the dead-end on resumed drafts saved with 0 attachments.
+     * `application/apps/web/src/workflows/command.tsx:1847-1860` enforces `state.record?.payload.attachments` / `recovered.payload.attachments` in `onSubmit` only when `hasRecoveredAttachments && !clearedRecoveredIntake`, otherwise validating `intakeFiles` against `currentValues.attachments` before `controller.submit(dispatch)` flushes and `dispatch(saved)` performs strict SHA-256 verification (`command.tsx:1037-1047`). `outcome_unknown` replay remains strictly verified against immutable `saved.payload.attachments`.
+     * Verified in `application/apps/web/tests/intake.spec.ts:477-527`.
+
+2. [P2] [resolved — 2026-12-26] (Original Finding 2) Dual-input `<EvidenceFilePicker>` stale sibling filename & rejection input clearing
+   - Resolved in c1bc19ce:
+     * `application/apps/web/src/shared/evidence-file-picker.tsx:25, 38, 52` passes `source: "file" | "camera"` to `onFiles` without breaking existing single-argument callers (`inspection-evidence.tsx:411`).
+     * `application/apps/web/src/workflows/command.tsx:2013-2046, 2143-2213` clears the sibling `<input type="file">` ref on selection and clears both refs on early size/count rejection and `.catch` errors.
+     * Verified in `application/apps/web/tests/leasing-inspections.spec.ts:2846, 2856`.
+
+3. [P1] [resolved — 2026-12-26] (Original Finding 3) Tasks `Clear filters` omitting `entityType`/`entityId`/`reminderPage`, and `hasTaskFilters` omitting `entityId`
+   - Resolved in c1bc19ce:
+     * `application/apps/web/src/workflows/work.tsx:571-574` deletes `"reminderPage"` alongside `"entityType"` and `"entityId"` in `removeWorkFilter("entityId")`.
+     * `application/apps/web/src/workflows/work.tsx:610-632` includes `entityId` in `hasTaskFilters` and deletes `"entityType"`, `"entityId"`, and `"reminderPage"` inside `clearTaskFilters` while preserving `followUps`.
+     * Verified in `application/apps/web/tests/work.spec.ts:4538-4550`.
+
+4. [P2] [resolved — 2026-12-26] (Original Finding 4) Open-sheet focus loss from value-keyed controls inside `<FilterBarSheet>` (Maintenance, Owner Concerns, Conversations)
+   - Resolved in c1bc19ce:
+     * `application/apps/web/src/workflows/maintenance-context.tsx:67, 85-88, 309` removes `key={`${selectedReporterPartyId}:${reporterOptions.length}`}` and synchronizes `reporterSelectRef.current.value` in `useLayoutEffect`.
+     * `application/apps/web/src/workflows/concern-filters.tsx:28-39, 154-155, 220-226, 451, 457, 492-494, 604` replaces value-based keys on `Suite` (`key={propertyId}`) and `Lease period` (`key={`${propertyId}:${spaceId}`}`) with `useLayoutEffect` ref sync, and removes value-keys from `NameFilter` (`ownerId`, `tenantPartyId`) using derived-state prop synchronization without remounting on selection.
+     * `application/apps/web/src/workflows/work.tsx:793` removes `key={params.get("partyId") ?? ""}` from `ConversationParticipantFilter`.
+     * Verified in `application/apps/web/tests/work.spec.ts:4521-4527, 4552-4575`.
+
+5. [P2] [resolved — 2026-12-26] (Original Finding 5) `ConcernFilters.removeConcernFilter` stale pagination cursors & `LeaseDirectory.clearLeaseFilters` updater parity
+   - Resolved in c1bc19ce:
+     * `application/apps/web/src/workflows/concern-filters.tsx:313-314` deletes `"cursor"` and `"previousCursor"` in `removeConcernFilter`.
+     * `application/apps/web/src/workflows/leasing.tsx:170-186` updates `clearLeaseFilters` to use a functional `setParams((current) => ..., { replace: true, preventScrollReset: true, flushSync: true })` updater matching `setFilter`.
+
+6. [P2] [resolved — 2026-12-26] (Original Finding 6) Double-wrapped `.receipt-allocation-scroll` in `InspectionComparisonPanel`
+   - Resolved in c1bc19ce: `application/apps/web/src/workflows/inspection-summary.tsx:331` removes the redundant outer `<div className="receipt-allocation-scroll">` so `<ResponsiveTable className="receipt-allocation-scroll">` is the sole horizontal scroll container.
+
+7. [P2] [resolved — 2026-12-26] (Original Finding 7) Slice 5 Playwright regression coverage
+   - Resolved in c1bc19ce:
+     * `application/apps/web/tests/intake.spec.ts:477-527` covers empty-attachment draft resume and `"Clear saved files and choose others"` -> immediate replacement submit.
+     * `application/apps/web/tests/leasing-inspections.spec.ts:2804-2856` covers `Purpose (required)` preservation across clear, rejected-file input clear, and sibling picker clear.
+     * `application/apps/web/tests/work.spec.ts:4521-4624` covers Tasks `Related record` `Clear filters` + focus restore, Concerns `Suite` and Maintenance `Reporter contact` open-sheet focus retention, and desktop full-width `.task-scope-filter`.

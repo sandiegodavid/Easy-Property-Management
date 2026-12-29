@@ -4,13 +4,13 @@
 
 ## Appearance and navigation
 
-Open **Settings → Appearance and navigation**. Use system appearance follows your device by default. Choose Light or Dark to override it. Appearance changes are saved automatically for this browser. Choose which destinations appear and use Up/Down to reorder; Home/Settings stay fixed. **Restore defaults** resets the editable choices. Choose **Save preferences** to persist navigation changes.
+Open **Settings → Appearance and navigation**. Use system appearance follows your device by default. Choose Light or Dark to override it. Appearance changes are saved automatically for this browser. Choose which destinations appear and use Up/Down to reorder; Home/Settings stay fixed. On phones, the bottom navigation bar shows **Home**, **Properties**, **Money**, **Maintenance**, and **More** by default (if you hide one of those three without reordering, the next visible destination backfills its slot). Once you reorder destinations and save, the first three visible destinations after **Home** fill those three bottom-bar slots and the rest remain under **More**; the live **Phone bottom bar preview** in the Navigation card shows your resulting 5-slot phone bar before you save. **Restore defaults** resets the editable choices. Choose **Save preferences** to persist navigation changes.
 
 Hidden destinations remain under More and contextual links. Hiding Owners can simplify a self-owned portfolio without deleting owners/relationships or suppressing obligations. If preferences changed in another window, **Load current preferences**, review your retained choices and save deliberately.
 
 **Provider categories** manages the provider catalog, not Maintenance or expense categories. **Unfinished forms** in the header opens saved-input/recovery; see [daily operation](daily-operation.md#save-resume-and-correct).
 
-Workspace backup/location administration uses installer commands; there is no Workspace Settings page.
+In **hosted workspaces**, **Settings** also includes workspace plan and unit capacity (**View unit breakdown**, **Refresh workspace status**), **Files and storage → Fair use and upload limits**, **Protection and recovery** (**Backup protection** and **Restored evidence status → Verify pending evidence**), and **Data and backup** self-service restore (see [daily operation](daily-operation.md#check-workspace-capacity)).
 
 ## Product feedback
 

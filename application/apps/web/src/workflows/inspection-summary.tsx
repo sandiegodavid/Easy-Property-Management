@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
+import { ResponsiveTable } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { formatDate } from "../shared/presentation";
@@ -218,10 +219,15 @@ export function InspectionComparisonPanel({
   });
   const item = query.data;
   const history = item?.previousComparisons ?? [];
-  function observationCell(report: InspectionReport | null, id: string | null, print: boolean) {
+  function observationCell(
+    report: InspectionReport | null,
+    id: string | null,
+    print: boolean,
+    label: string,
+  ) {
     const { title, item: observation } = comparisonObservation(report, id);
     return (
-      <td>
+      <td data-label={label}>
         <strong>{title}</strong>
         {observation && (
           <p>
@@ -245,7 +251,7 @@ export function InspectionComparisonPanel({
     );
   }
   function table(rows: ComparisonRow[], print = false) {
-    return (
+    const content = (
       <table className="receipt-allocation-table">
         <thead>
           <tr>
@@ -258,14 +264,24 @@ export function InspectionComparisonPanel({
         <tbody>
           {rows.map((row) => (
             <tr key={row.id}>
-              {observationCell(item?.preReport ?? null, row.preObservationId, print)}
-              {observationCell(item?.postReport ?? null, row.postObservationId, print)}
-              <td>
+              {observationCell(
+                item?.preReport ?? null,
+                row.preObservationId,
+                print,
+                "Move-in observation",
+              )}
+              {observationCell(
+                item?.postReport ?? null,
+                row.postObservationId,
+                print,
+                "Move-out observation",
+              )}
+              <td data-label="Result">
                 {enumLabel(row.comparisonState)}
                 {(!print || notes) && row.operatorNotes && <p>{row.operatorNotes}</p>}
               </td>
               {!print && scope.canWrite && (
-                <td>
+                <td data-label="Follow-up">
                   <InspectionHandoff leaseId={leaseId} id={row.id} kind="inspection_comparison" />
                 </td>
               )}
@@ -273,6 +289,17 @@ export function InspectionComparisonPanel({
           ))}
         </tbody>
       </table>
+    );
+    if (print) return content;
+    return (
+      <ResponsiveTable
+        label="Condition comparison table"
+        stickyFirstColumn
+        stackOnMobile
+        className="receipt-allocation-scroll"
+      >
+        {content}
+      </ResponsiveTable>
     );
   }
 
@@ -317,7 +344,7 @@ export function InspectionComparisonPanel({
           )}
           {item.comparisons.length > 0 && (
             <>
-              <div className="receipt-allocation-scroll">{table(item.comparisons)}</div>
+              {table(item.comparisons)}
               <details>
                 <summary>Printable comparison</summary>
                 <label>

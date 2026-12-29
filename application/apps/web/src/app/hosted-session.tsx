@@ -3,6 +3,7 @@ import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { Page } from "@epm/ui";
 import { StedanaBrand } from "./stedana-brand";
+import { HostedSessionActionsProvider } from "./hosted-session-actions";
 import {
   admitHostedSession,
   hostedMode,
@@ -167,61 +168,94 @@ function SessionGate({ children }: { children: ReactNode }) {
     }
   }
 
+  const demoReadOnly = Boolean(session && !session.capabilities.includes("records.write"));
+  const demoSessionActions = session
+    ? {
+        mode: "demo" as const,
+        workspaceHost: window.location.hostname,
+        readOnly: demoReadOnly,
+        expiresAtIso: session.demoExpiresAt,
+        supportContact: session.administratorContact,
+        busy,
+        pendingSignOut: false,
+        requestSignOut: (scope: "current" | "all") => {
+          void signOut(scope === "all");
+        },
+      }
+    : null;
+
   return (
     <>
-      {session && (
+      {session && demoSessionActions && (
         <div key={identity(session)} hidden={!ready} inert={!ready}>
-          <header className="hosted-session-banner" aria-label="Demo session">
-            <p>Demo workspace — your changes are saved. Synthetic data only.</p>
-            <p>
-              Assigned workspace: {window.location.hostname}. Session active
-              {session.capabilities.includes("records.write") ? "." : " — read-only."}
-            </p>
-            <p>
-              Demo expires{" "}
-              <time dateTime={session.demoExpiresAt}>
-                {new Date(session.demoExpiresAt).toLocaleString()}
-              </time>
-              .
-            </p>
-            <button disabled={busy} onClick={() => void signOut(false)}>
-              Sign out this device
-            </button>
-            <button disabled={busy} onClick={() => void signOut(true)}>
-              Sign out all devices
-            </button>
-            <p>
-              Administrator:{" "}
-              <a href={`mailto:${session.administratorContact}`}>{session.administratorContact}</a>
-            </p>
+          <header
+            className="hosted-session-banner"
+            aria-label="Demo session"
+            data-has-notice={demoReadOnly ? "true" : undefined}
+          >
+            {demoReadOnly && (
+              <p className="hosted-session-status" role="status">
+                Demo workspace session is read-only.
+              </p>
+            )}
+            <div className="hosted-session-routine">
+              <p>Demo workspace — your changes are saved. Synthetic data only.</p>
+              <p>
+                Assigned workspace: {window.location.hostname}. Session active
+                {session.capabilities.includes("records.write") ? "." : " — read-only."}
+              </p>
+              <p>
+                Demo expires{" "}
+                <time dateTime={session.demoExpiresAt}>
+                  {new Date(session.demoExpiresAt).toLocaleString()}
+                </time>
+                .
+              </p>
+              <button disabled={busy} onClick={() => void signOut(false)}>
+                Sign out this device
+              </button>
+              <button disabled={busy} onClick={() => void signOut(true)}>
+                Sign out all devices
+              </button>
+              <p>
+                Administrator:{" "}
+                <a href={`mailto:${session.administratorContact}`}>
+                  {session.administratorContact}
+                </a>
+              </p>
+            </div>
           </header>
-          {children}
+          <HostedSessionActionsProvider value={demoSessionActions}>
+            {children}
+          </HostedSessionActionsProvider>
         </div>
       )}
       {!ready && (
         <Page title="Stedana" brand={<StedanaBrand variant="login" />}>
-          <h2 ref={heading} tabIndex={-1}>
-            Sign in to your demo workspace
-          </h2>
-          <p>
-            Use the Cloudflare email sign-in for your assigned link. This demo accepts synthetic
-            data only.
-          </p>
-          <p>Editing is paused. Nothing is automatically resubmitted after sign-in.</p>
-          {message && <p role="alert">{message}</p>}
-          <button disabled={busy} onClick={() => void signIn()}>
-            {busy ? "Checking sign-in…" : "Continue to workspace"}
-          </button>
-          <p>
-            <a href="/cdn-cgi/access/logout">
-              Renew Cloudflare sign-in (signs out broader Access sessions)
-            </a>
-          </p>
-          {contact && (
+          <div className="hosted-demo-sign-in">
+            <h2 ref={heading} tabIndex={-1}>
+              Sign in to your demo workspace
+            </h2>
             <p>
-              Contact the administrator: <a href={`mailto:${contact}`}>{contact}</a>
+              Use the Cloudflare email sign-in for your assigned link. This demo accepts synthetic
+              data only.
             </p>
-          )}
+            <p>Editing is paused. Nothing is automatically resubmitted after sign-in.</p>
+            {message && <p role="alert">{message}</p>}
+            <button type="button" disabled={busy} onClick={() => void signIn()}>
+              {busy ? "Checking sign-in…" : "Continue to workspace"}
+            </button>
+            <p>
+              <a href="/cdn-cgi/access/logout">
+                Renew Cloudflare sign-in (signs out broader Access sessions)
+              </a>
+            </p>
+            {contact && (
+              <p>
+                Contact the administrator: <a href={`mailto:${contact}`}>{contact}</a>
+              </p>
+            )}
+          </div>
         </Page>
       )}
     </>

@@ -185,6 +185,15 @@ export function NewTenantDialog({
     >
       <div className="new-tenant-dialog-header">
         <h2 id="new-tenant-dialog-title">New tenant</h2>
+        <button
+          type="button"
+          className="new-tenant-dialog-close"
+          aria-label="Close new tenant dialog"
+          disabled={busy}
+          onClick={close}
+        >
+          Close
+        </button>
       </div>
       <form onSubmit={submit} onChange={(event) => event.stopPropagation()}>
         <TenantCreateFields

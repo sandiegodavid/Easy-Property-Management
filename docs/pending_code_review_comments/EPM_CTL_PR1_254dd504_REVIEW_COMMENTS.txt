@@ -1,0 +1,122 @@
+Code Review & Re-Review — Commit 254dd504 -> 441ae7e7 -> 3df49a65 (epm-ctl PR 1: host inventories, release pointer authority, and wizard fixes)
+Branch: ai_reset_random_add
+Reviewed against:
+  - docs/active/EPM_CTL_DECLARATIVE_HOST_RECONCILER_DESIGN.md (§1.1, §3.1, §3.2, §4 PR 1, §5 Validation Test Matrix)
+  - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID, host invariants, security/fail-closed boundaries, backup-before-restart, testing)
+Initial review date: 2026-12-25 (commit 254dd504)
+Re-review Round 1 date: 2026-12-25 (commit 441ae7e7)
+Re-review Round 2 date: 2026-12-25 (commit 3df49a65)
+
+Re-review Round 2 summary:
+  - 13 of 13 findings: resolved (all moved to end with review date 2026-12-25)
+  - 0 still open findings
+  - 0 regressed findings
+  - Static & focused test checks on 3df49a65: ruff check PASSED, ruff format --check PASSED,
+    check_module_complexity.py PASSED (0 findings), bash -n + nested shell/PYINV AST parse PASSED,
+    python3 -I - --help < pilot0_release_cleanup.py PASSED, focused pytest
+    (test_release_manifest.py, test_pilot0_release_cleanup_wizard.py,
+    test_pilot0_rollout_wizard.py, test_operator_backup_runner.py): 100 passed.
+
+================================================================================
+OPEN / REGRESSED FINDINGS
+================================================================================
+
+None. Zero actionable findings remain.
+
+================================================================================
+RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
+================================================================================
+
+1. [P0] [resolved — 2026-12-25] Deploying run_identity.py crashed epm-h03-identity.service with ModuleNotFoundError on pre-PR3 identity venvs & left stale h07-onboarding copy
+   - Resolved in 441ae7e7: `run_identity.py:39-112` wraps the `release_manifest` import in
+     `try ... except ModuleNotFoundError` with a stdlib-only fail-closed `resolve_admin_release`
+     enforcing ancestor/file symlink checks, `O_NOFOLLOW` + `S_ISREG`, digest/release_ref
+     validation, and fail-closed refusal when absent; `epm-hosted-add-operator.sh:315` removes
+     `/opt/epm/h07-onboarding/run_identity.py` after `install`; verified by
+     `test_run_identity_active_admin_release_primary_and_stdlib_fallback`.
+
+2. [P1] [resolved — 2026-12-25] Incomplete symlink protection, TOCTOU reads, missing O_DIRECTORY|O_NOFOLLOW / fchmod, and fail-open digest collection in release_manifest.py
+   - Resolved in 441ae7e7: `release_manifest.py:189-243, 249, 260, 299, 334` walks target and all
+     ancestor components in `_assert_not_symlinked` without gating on `.exists()`, reads via
+     `_read_text_nofollow` (`O_RDONLY | O_NOFOLLOW` + `S_ISREG`), fsyncs directories with
+     `O_DIRECTORY | O_NOFOLLOW`, sets permissions via `os.fchmod`, and calls `_assert_not_symlinked`
+     unconditionally in `resolve_admin_release` and `_digests_from_release_file`; verified by
+     `test_rejects_file_parent_ancestor_and_dangling_symlinks`.
+
+3. [P1] [resolved — 2026-12-25] write_release_manifest and CLI retries clobbered previous-release.json due to created_at comparison
+   - Resolved in 441ae7e7: `release_manifest.py:173-177, 275-291` adds `ReleaseManifest.pin_identity()`
+     excluding `created_at` and compares `prior.pin_identity() == manifest.pin_identity()` before
+     rotating `current -> previous`; verified by
+     `test_atomic_write_pointer_preserves_previous_across_timestamp_retries` and
+     `test_cli_write_pointer_seed_from_live_and_aliases`.
+
+4. [P2] [resolved — 2026-12-25] collect_protected_release_digests omitted systemd .d/*.conf drop-ins by default and used case-sensitive regex
+   - Resolved in 441ae7e7: `release_manifest.py:29, 38, 345-377` defaults
+     `identity_dropin_dir = DEFAULT_IDENTITY_DROPIN_DIR`, compiles `ENV_ADMIN_SHA_RE` with
+     `re.IGNORECASE` + `.lower()`, and skips `#`/`;` comments; verified by
+     `test_collect_protected_release_digests_unions_dropins_and_ignores_comments`.
+
+5. [P3] [resolved — 2026-12-25] Schema validation and CLI contract nits in release_manifest.py
+   - Resolved in 441ae7e7: `release_manifest.py:35, 99-115, 314-318, 494-498` rejects `..` in all
+     `HostPathsSpec` path fields, tightens `REF_RE` to `^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$`,
+     validates `EPM_ADMIN_RELEASE_REF`, and adds `print-target-env` alias alongside `show-target`.
+
+6. [P1] [resolved — 2026-12-25] pilot0_release_cleanup.py _digests_in_release_json failed open on symlinks or malformed release pointers
+   - Resolved in 441ae7e7: `pilot0_release_cleanup.py:62, 331-395` adds `_assert_not_symlinked`,
+     `_read_regular_nofollow` (`O_NOFOLLOW` + `S_ISREG`), and `_parse_image_digest`, failing closed
+     (`ValueError`) on symlinks, non-dict JSON, missing/invalid `admin_image.digest`, or invalid
+     non-null `operator_image.digest`, with case-insensitive `ENV_ADMIN_SHA_RE` and comment skipping;
+     verified by `test_read_release_pointer_digests_fails_closed_on_symlinks_and_malformed_json`
+     and standalone `python3 -I`.
+
+7. [P0] [resolved — 2026-12-25] epm-hosted-redeploy.sh HOST_INVENTORY reset failed silently on BEFORE DELETE trigger and then hit HostedSchemaError on 0750 backup-proxy dir
+   - Resolved in 441ae7e7 + 3df49a65: `epm-hosted-redeploy.sh:235-236, 288-343, 405` stops
+     `epm-h07-*` and `epm-backup-proxy.service`, resolves `schema_root` across
+     `(application_root(), /opt/epm/h07-onboarding/schema-lib, /opt/epm/host-agent/lib)` failing
+     closed if absent, seeds a fresh `HostedStore.HOST_INVENTORY` DB in a private `0700`
+     same-filesystem temp dir (`tempfile.mkdtemp(..., dir=dst_path.parent)` + `os.chmod(..., 0o700)`),
+     copies `host_identity`, verifies `operator_principals == 0`, applies original UID/GID/mode,
+     and only then moves the live DB (+ `-wal`/`-shm`) to `.pre-redeploy-$STAMP` and atomically
+     replaces `dst_path` (cleaning up `seed_dir` in `finally`); verified by
+     `test_redeploy_pyinv_resets_populated_host_inventory_in_0750_dir` (`test_release_manifest.py:446-508`).
+
+8. [P1] [resolved — 2026-12-25] epm-hosted-redeploy.sh redeploy_admin unconditionally clobbered previous-release.json on retry and lacked symlink/fsync guards
+   - Resolved in 441ae7e7: `epm-hosted-redeploy.sh:419-477` enforces ancestor/file symlink checks,
+     `O_NOFOLLOW` reads, `os.fchmod`, temp-file + directory `fsync`, and `pin_identity` comparison
+     preserving `previous-release.json` on retry.
+
+9. [P0] [resolved — 2026-12-25] epm-pilot0-rollout.sh roll_admin_service wrote stale operator_image, unconditionally clobbered previous-release.json, and lacked symlink/fsync guards
+   - Resolved in 441ae7e7: `epm-pilot0-rollout.sh:728-840, 1085-1122, 1228` threads `operator_spec`
+     from both `action_rollout` and `action_rollback` into `roll_admin_service`, resolves its digest,
+     enforces ancestor/file symlink checks, `O_NOFOLLOW`, `os.fchmod`, file+dir `fsync`, and
+     `pin_identity` retry preservation; verified by
+     `test_roll_admin_inline_python_updates_operator_pin_and_preserves_previous_on_retry`.
+
+10. [P1] [resolved — 2026-12-25] epm-pilot0-rollout.sh resolved epm-export-spool after stopping/deleting the live container and ignored host-services.json
+    - Resolved in 441ae7e7: `epm-pilot0-rollout.sh:608-634` resolves `spool_path` and `spool_gid`
+      from `/etc/epm/host-services.json` (fallback `/srv/epm/export-spool` + `grp.getgrnam`) and
+      asserts `spool_path.is_dir()` before stopping or removing any container; verified by
+      `test_recreate_operator_containers_never_passes_health_cmd`.
+
+11. [P1] [resolved — 2026-12-25] epm-pilot0-rollout.sh omitted epm-h07-* from HOST_SERVICES, inverted systemd drop-in precedence, and silently ignored missing pilot0.json
+    - Resolved in 441ae7e7: `epm-pilot0-rollout.sh:196-250, 518-538, 945-966` adds all 4 `epm-h07-*`
+      units to `HOST_SERVICES`, uses last-wins case-insensitive non-comment matching across base unit
+      + sorted `.d/*.conf` drop-ins in snapshot and inspect, and fails closed in
+      `load_pilot0_host_defaults` via `release_manifest show-target`; verified by
+      `test_roll_admin_service_validates_target_and_checks_all_ten_services`,
+      `test_load_pilot0_host_defaults_loads_valid_and_fails_closed`, and
+      `test_capture_pre_rollout_snapshot_uses_systemd_dropin_last_wins_precedence`.
+
+12. [P2] [resolved — 2026-12-25] epm-hosted-add-operator.sh allowed --target path traversal and duplicated unvalidated host spec parsing
+    - Resolved in 441ae7e7: `epm-hosted-add-operator.sh:165-215` (and `epm-hosted-redeploy.sh:34-77`)
+      enforces `^[a-z0-9][a-z0-9-]*$` on `TARGET`, rejects symlinked `HOST_SPEC`, and validates via
+      `release_manifest show-target` when `.venv/bin/python` is available (with target-match check
+      on fallback); verified by `test_wizards_host_specs_traversal_guard_and_redeploy_inventory_reset`.
+
+13. [P2] [resolved — 2026-12-25] Missing focused tests for PR 1 security, idempotency, and wizard contracts
+    - Resolved in 441ae7e7: expanded `test_release_manifest.py`, `test_pilot0_release_cleanup_wizard.py`,
+      and `test_pilot0_rollout_wizard.py` to cover parent/ancestor/dangling symlinks, repeated
+      `write-pointer`/`seed-from-live` idempotency, `print-target-env`, `..` traversal & `REF_RE`,
+      drop-in/comment parsing, primary + stdlib fallback `run_identity._active_admin_release()`,
+      malformed/symlinked release pointers in cleanup, `load_pilot0_host_defaults`, all 10
+      `HOST_SERVICES`, and inline execution of `roll_admin_service` & `capture_pre_rollout_snapshot`.

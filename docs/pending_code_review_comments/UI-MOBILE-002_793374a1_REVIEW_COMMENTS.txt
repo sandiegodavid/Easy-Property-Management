@@ -1,0 +1,67 @@
+Code Review & Re-Review — UI-MOBILE-002 & Hosted Onboarding Sync (Commits 282ace8a, 9316c963, 793374a1 -> 66cf1765)
+Branch: ai_reset_random_add
+Reviewed against:
+  - docs/active/OPERATOR_MOBILE_UX_POLISH_DESIGN.md (UI-MOBILE-002; Design Decisions P1–P7; Slices 1–2; Section 4 Validation & Test Matrix)
+  - docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md (UI-MOBILE-001 invariants: canonical px breakpoints, mounted-state continuity across resize/rotation, WCAG 2.2 AA / SC 2.4.11 / SC 2.5.8, feature parity)
+  - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID principles, documentation & manual accuracy, zero lint/type suppressions)
+Initial review date: 2026-12-26 (commits 282ace8a, 9316c963, 793374a1 / review d1bbab6b)
+Re-review Round 1 date: 2026-12-26 (commit 66cf1765 — 7 of 7 resolved)
+
+Re-review Round 1 summary:
+  - Verdict: ALL_RESOLVED_NO_REGRESSION (UI-MOBILE-002 & hosted sync fix approved)
+  - 7 of 7 findings: resolved (all moved to end with review date 2026-12-26)
+  - 0 still open findings
+  - 0 regressed findings
+  - Independent verification on 66cf1765:
+    * `cd application && .venv/bin/pytest apps/server/app/modules/host_agent/tests/test_release_manifest.py -q`: PASSED (12 passed)
+    * `cd application && .venv/bin/ruff check apps/server/app/modules/host_agent/tests/test_release_manifest.py`: PASSED (0 errors)
+    * `cd application && .venv/bin/ruff format --check apps/server/app/modules/host_agent/tests/test_release_manifest.py`: PASSED
+    * `cd application && .venv/bin/python scripts/check_module_complexity.py`: PASSED (Module findings `{}`)
+    * `cd application && npm run lint` (`eslint . --max-warnings 0`): PASSED (0 errors, 0 warnings)
+    * `cd application && npm run format:check`: PASSED
+    * `cd application && npm run typecheck`: PASSED (291 source files)
+    * Zero lint/type suppressions in commit diff: VERIFIED
+
+================================================================================
+OPEN / REGRESSED FINDINGS
+================================================================================
+
+None. Zero actionable findings remain.
+
+================================================================================
+RESOLVED FINDINGS (Review Date: 2026-12-26 — Remove after 2027-01-25)
+================================================================================
+
+1. [P1] [resolved — 2026-12-26] (Original Finding 1) Failing unit test after keeping `/opt/epm/h07-onboarding/run_identity.py` on sync
+   - Resolved in 66cf1765:
+     * `application/apps/server/app/modules/host_agent/tests/test_release_manifest.py:426-430` updates `test_wizards_host_specs_traversal_guard_and_redeploy_inventory_reset` to assert `chown root:root /opt/epm/h07-onboarding/run_identity.py`, `chmod 0644 /opt/epm/h07-onboarding/run_identity.py`, and `"rm -f /opt/epm/h07-onboarding/run_identity.py" not in add_op`.
+     * Independently verified with `pytest` (12 passed), `ruff check`, `ruff format --check`, and `check_module_complexity.py`.
+
+2. [P1] [resolved — 2026-12-26] (Original Finding 2) Resizing/rotating from desktop or tablet page > 1 to mobile empties the Home work queue ("Showing 0 of N items.") and hides recovery controls
+   - Resolved in 66cf1765:
+     * `application/apps/web/src/shared/home-card-items.ts:129` gates returned `index` on `visible` (`index: visible ? index : 0`), and `application/apps/web/src/shared/home-sections.tsx:310` guards `extra.index` with `allItems` (`allItems && extra.index ? [] : collection.items`).
+     * Rotating from tablet page 2 back to mobile displays page 1's top 6 preview items while preserving pagination state if rotated back to tablet; covered by regression assertions in `application/apps/web/tests/home-layout.spec.ts:895-916`.
+
+3. [P3] [resolved — 2026-12-26] (Original Finding 3) `#needs-review` jump target inside Home still uses hardcoded `1.5rem` `scroll-margin-top` instead of `var(--scroll-pad-top)`
+   - Resolved in 66cf1765:
+     * `application/apps/web/src/style.css:897` updates `.home-sublist-heading` to `scroll-margin-top: var(--scroll-pad-top);` so `#needs-review` clears `.mobile-top-bar` on mobile (SC 2.4.11).
+
+4. [P2] [resolved — 2026-12-26] (Original Finding 4) Rigid mobile grids and unguarded stacked quote cells overflow or overlap under 200% font-size zoom and long unbroken content
+   - Resolved in 66cf1765:
+     * `application/apps/web/src/style.css:5897-5915` updates `.home-grid .home-rent-balances dl` to `repeat(auto-fit, minmax(min(100%, 5.25rem), 1fr))` (removing the rigid `repeat(3, ...)` and `max-width: 359px` override), adds `min-width: 0` on `dl > div`, and adds `overflow-wrap: anywhere` on `dt`/`dd`.
+     * `application/apps/web/src/style.css:6461-6473, 6543-6545` adds `min-width: 0` on `.issue-detail-facts > div`, `overflow-wrap: anywhere` on `.issue-detail-facts dd`, and switches `@media (min-width: 360px) and (max-width: 767px)` to `repeat(auto-fit, minmax(min(100%, 8rem), 1fr))`.
+     * `application/apps/web/src/style.css:6806-6809` adds `min-width: 0; overflow-wrap: anywhere;` to `.maintenance-quote-scroll[data-stack-mobile="true"] tbody :is(th, td)`.
+
+5. [P2] [resolved — 2026-12-26] (Original Finding 5) Vacuous mobile eager-prefetch assertion in `home-layout.spec.ts` intercepts a non-existent API path
+   - Resolved in 66cf1765:
+     * `application/apps/web/tests/home-layout.spec.ts:756-782, 795, 916` intercepts the real `**/api/operator/home/items*` continuation endpoint (`Boolean(cursor) || reportStale === "true"` for `needs_action`, `waiting`, `upcoming`), actively fulfills tablet pagination requests (proving the matcher hits real traffic), and asserts `mobileWorkQueueItemFetches === 0` on mobile load and post-rotation.
+
+6. [P2] [resolved — 2026-12-26] (Original Finding 6) Missing Section 4 test-matrix coverage for rotation continuity, mobile boundary counts (`0` / `1–6`), and `200%` font-size zoom reflow
+   - Resolved in 66cf1765:
+     * `application/apps/web/tests/home-layout.spec.ts:868-935` adds `200%` font-size zoom zero-overflow checks at `390×844` and `320×568`, `390×844 <-> 768×1024` rotation continuity (open filters, restored `Tasks`, hidden jump strip, tablet page-2 → mobile top-6 recovery), and mobile boundary counts (`0` and `4` items with zero `.home-view-all-cta`).
+     * `application/apps/web/tests/work.spec.ts:4644-4834` adds `RecordDisclosure(count > 0)` alongside `count === 0`, archived provider + withdrawn/replacement quote badges, long unbroken token/URL wrapping, `390×844 <-> 768×1024` rotation preserving open `RecordDisclosure` and quote `<details>`, and `200%` font-size zoom zero-overflow checks at `390×844` and `320×568`.
+
+7. [P3] [resolved — 2026-12-26] (Original Finding 7) Minor drift between `OPERATOR_MOBILE_UX_POLISH_DESIGN.md` / `OPERATOR_MOBILE_UX_POLISH_CHECKPOINT.md` and shipped code
+   - Resolved in 66cf1765:
+     * `docs/active/OPERATOR_MOBILE_UX_POLISH_DESIGN.md:39, 70, 89-92, 104, 125, 137` aligns jump-strip label (`Work queue`), primary action class (`.issue-primary-action`), and Slice 1/2 file lists (`home-card-items.ts`, `command.tsx`).
+     * `docs/active/OPERATOR_MOBILE_UX_POLISH_CHECKPOINT.md:11, 56-65` records Slice 2 commit `793374a1` and documents the review remediation and validation results.

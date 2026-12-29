@@ -473,3 +473,55 @@ test("source directory continuation preserves filters without gaps or detail req
     ),
   ).toBe(true);
 });
+
+test("multipart import draft clear permits immediate replacement submit and empty-attachment resume", async ({
+  page,
+}) => {
+  // 1. Resume draft saved with 0 attachments: picking a file succeeds without dead-end
+  await page.goto("/conversations?workflow=intake.source.import");
+  await input(page, "Empty attachment draft body");
+  await page.getByRole("button", { name: "Save and close", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/recovery/);
+  await page
+    .getByRole("link", { name: "Continue editing: Import source evidence", exact: true })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Clear saved files and choose others", exact: true }),
+  ).toHaveCount(0);
+  await page.getByLabel("Source attachment files", { exact: true }).setInputFiles([
+    {
+      name: "first-pick.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("First pick after empty draft resume"),
+    },
+  ]);
+  await expect(page.getByLabel("Attachment 1 role")).toBeVisible();
+
+  // 2. Save draft with file, resume, click Clear saved files and choose others, pick replacement & submit immediately
+  await page.getByRole("button", { name: "Save and close", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/recovery/);
+  await page
+    .getByRole("link", { name: "Continue editing: Import source evidence", exact: true })
+    .first()
+    .click();
+  const clearFiles = page.getByRole("button", {
+    name: "Clear saved files and choose others",
+    exact: true,
+  });
+  await expect(clearFiles).toBeVisible();
+  await clearFiles.click();
+  await expect(clearFiles).toHaveCount(0);
+  await page.getByLabel("Source attachment files", { exact: true }).setInputFiles([
+    {
+      name: "replacement.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("Replacement attachment bytes"),
+    },
+  ]);
+  await save(page, "import source evidence");
+  await page.getByRole("link", { name: "Back to retained source", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Retained source detail" })).toContainText(
+    "Empty attachment draft body",
+  );
+});

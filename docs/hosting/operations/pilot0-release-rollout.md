@@ -28,20 +28,18 @@ recovery and smoke gates.
 
 ## Choose the rollout path
 
-- For a schema-compatible Operator release that interoperates with the running shared
-  identity service, the interactive macOS wizard offers `rollout`, `inspect`,
-  `smoke`, `rollback` and `cleanup`. Review the maintenance and recovery gates
-  below before selecting rollout. Skip the optional Admin restart on this path.
-  The wizard records previous image IDs and the
-  Admin `MANIFEST` in a private snapshot under
-  `~/Library/Application Support/EPM/pilot0-rollout/snapshots/`.
-- Use the manual sequence for shared Admin/Central, handoff or relay protocol
-  changes. The wizard's full path runs its initial canary gate before its optional
-  Admin deployment. A coupled release must pass with the new shared service already
-  active while the remaining Operator containers are on their previous images.
-- Confirm schema compatibility before rollout. The wizard preserves existing
-  workspaces. Stop for incompatible changes and qualify a data-preserving
-  upgrade first. See the
+- **Recommended declarative path (`epm-ctl`):** See the dedicated [`epm-ctl` runbook](epm-ctl-runbook.md) for one-time Artifact Registry + `/opt/epm/releases/current` cutover and full day-2 operations. Build immutable Linux AMD64 images + pre-merged host bundle via `.github/workflows/build-hosted-release.yml` (or `application/scripts/build_hosted_release.py`), then inspect, plan, apply (with enforced pre-restart Admin/Operator backup gates and automatic `SMOKE-01`–`SMOKE-05` canary gating before cohort rollout), verify zero drift, or roll back:
+  ```bash
+  application/scripts/epm-ctl inspect --target pilot0
+  application/scripts/epm-ctl plan --target pilot0 --release release-<tag>.json
+  application/scripts/epm-ctl apply --target pilot0 --release release-<tag>.json \
+    --smoke-storage-state /path/to/demo-a-storage-state.json
+  application/scripts/epm-ctl verify --target pilot0
+  application/scripts/epm-ctl rollback --target pilot0
+  ```
+- **Legacy interactive macOS wizard (`epm-pilot0-rollout.sh`):** Retained for break-glass/offline macOS-packaged rollouts. Reads host defaults from `application/deploy/hosts/pilot0.json` and writes `/etc/epm/current-release.json` + `/etc/epm/previous-release.json`. Review the maintenance and recovery gates below before selecting rollout.
+- Confirm schema compatibility before rollout. Both `epm-ctl` and the wizard preserve existing
+  workspaces and refuse incompatible `schema_compat` transitions while live operators exist. See the
   [schema upgrade design](../research/SQLITE_SCHEMA_UPGRADE_WORKFLOW_2026-10-31.md).
 
 ```bash
@@ -185,7 +183,7 @@ EPM_SMOKE_STORAGE_STATE=/private/path/to/canary-state.json \
 npm run test:smoke
 ```
 
-All [SMOKE-01 through SMOKE-05 checks](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md#5-rollout-integration--passfail-gate)
+All [SMOKE-01 through SMOKE-05 checks](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md)
 must pass. On failure, halt expansion, collect sanitized traces and HTTP/console
 evidence, clean up any canary fixtures and restore the previous compatible image
 pins for a release-induced defect. Preserve all committed writes after ingress
@@ -195,7 +193,7 @@ reopens. Verify readiness and rerun the live gate after rollback.
 
 ## 4. Roll Live Pilot 0 Admin (`epm-h03-identity.service`)
 
-`epm-h03-identity.service` runs `/opt/epm/h0312/run_identity.py`, which pins the Admin container image via the top-level `MANIFEST` constant (64-hex `sha256` without the `sha256:` prefix).
+> **Important (2026-12-24 alignment note):** Both `epm-h02-host` and `epm-h07-candidate` now select the Admin image via `Environment="EPM_ADMIN_IMAGE_SHA=<digest>"` inside `epm-h03-identity.service` (used by `epm-hosted-redeploy.sh`; see [hosted-redeploy.md](hosted-redeploy.md)). Note that legacy in-place helpers (`epm-pilot0-rollout.sh` and `pilot0_release_cleanup.py`) still expect a top-level `MANIFEST = "..."` line in `/opt/epm/h0312/run_identity.py` — verify which selector is active on the VM before running an in-place Admin roll, or update `EPM_ADMIN_IMAGE_SHA` in the systemd unit and `daemon-reload` directly.
 
 1. Back up `/opt/epm/h0312/run_identity.py`, set the verified Admin image ID and restart `epm-h03-identity.service`. Run this only inside the approved maintenance sequence.
    ```bash
@@ -249,7 +247,7 @@ reopens. Verify readiness and rerun the live gate after rollback.
 
 ### Admin source inspection
 
-The private Host Agent identity relay reads effective access and logical usage from the bound Operator. Verify **Refresh source** on Demo A and check **Source access** and **Free usage** against the source. For protocol changes, follow the coordinated [canary sequence](#3-canary-and-cohort-rollout).
+The private Host Agent identity relay reads effective access, subscription/active-unit usage (`SUB-002`), and internal SQLite/R2 storage diagnostics (`STORAGE-001.5`) from the bound Operator. Verify **Refresh source** on Demo A and check **Source access** and usage readings against the source. For protocol changes, follow the coordinated [canary sequence](#3-canary-and-cohort-rollout).
 
 ---
 

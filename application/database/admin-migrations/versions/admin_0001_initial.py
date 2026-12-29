@@ -484,7 +484,7 @@ def _operations():
         c(
             "kind",
             "provision repair_runtime disable enable rebind retire maintenance_release "
-            "reissue_invitation refresh_source apply_policy",
+            "reissue_invitation refresh_source apply_policy check_integrity remediate_integrity",
         ),
         c("state", "pending running needs_attention unknown succeeded failed"),
         sa.UniqueConstraint("kind", "idempotency_key"),
@@ -574,6 +574,13 @@ def _operations():
         f("sqlite_bytes", "COUNT", nullable=True),
         f("r2_dedup_bytes", "COUNT", nullable=True),
         f("r2_object_count", "COUNT", nullable=True),
+        sa.Column("degraded_modules_json", sa.Text(), nullable=True),
+        sa.CheckConstraint(
+            "degraded_modules_json IS NULL OR ("
+            "json_valid(degraded_modules_json) AND json_type(degraded_modules_json) = 'array' "
+            "AND length(degraded_modules_json) <= 2048)",
+            name="ck_source_obs_degraded_modules",
+        ),
         f("source_revision", "REV", nullable=True),
         f("observed_at", "TIME", nullable=True),
         f("checked_at", "TIME"),

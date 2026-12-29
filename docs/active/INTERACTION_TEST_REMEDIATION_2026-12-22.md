@@ -1,9 +1,9 @@
 # UI Interaction Test Remediation Plan — 2026-12-22
 
 **Source Findings Report:** [Live UI Interaction Test Results — 2026-12-22](../ui/live-interaction-test-results-2026-12-22.md)  
-**Target Tested:** `https://demo-a.epmdemo.xyz/` (Live Hosted Pilot 0 Operator Workspace)  
+**Target Tested:** `https://demo-a.epmdemo.xyz/` (Live Hosted Operator Workspace)  
 **Plan Executed:** [Comprehensive UI Interaction Test Plan](../ui/interaction-test-plan.md)  
-**Status:** Open — ready for prioritized implementation batches.
+**Status:** Code & test-plan fixes implemented in `e7ae0391` — awaiting live hosted revalidation on `https://demo-a.stedana.com/` before closing.
 
 ---
 

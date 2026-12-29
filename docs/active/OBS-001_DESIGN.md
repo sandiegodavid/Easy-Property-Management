@@ -1,5 +1,7 @@
 # OBS-001 — MVP observability
 
+[Hosted AI operations](ai/observability-and-economics.md) belong to HOSTED-001. Reuse these measurement conventions. Optional quality reporting requires separate consent and allowlisted aggregates. Security incidents and required run accounting never depend on analytics opt-in.
+
 ## Outcome and boundary
 
 > **Hosted-first update (2026-12-11):** Stedana is hosted-first. Production operational observability, redacted structured logging, alerting, and `$250/mo` budget tracking are owned by `HOSTED-001` (see [Observability and budgets](../hosting/operations/observability-and-budgets.md)). This October 2026 design retains local-dev diagnostics and Home performance measurement guidance; any hosted product-analytics extension requires its own explicit design.

@@ -1,0 +1,51 @@
+Operator Mobile & Tablet UI Design (UI-MOBILE-001) review
+Reviewed December 25, 2026.
+Re-reviewed December 25, 2026. All eight findings are resolved (0 open, 0 regressed).
+
+App shell, navigation, and hosted chrome
+
+1. [P1] [resolved 2026-12-25] Reconcile ManagedSecurity/SessionGate outer headers, Unfinished forms, feedback links, and brand visibility with the mobile chrome.
+   References: docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md:48-56, :82-87, :100-117, :217-230
+   References: application/apps/web/src/app/shell.tsx:666-757; application/apps/web/src/app/managed-security.tsx:640-690; application/apps/web/src/app/hosted-session.tsx:167-189; application/apps/web/tests/shell.spec.ts:1-46, :86-109
+   Resolution verified (2026-12-25): D2.1, D2.3, D2.5, and Slice 2 now keep StedanaBrand visible in the Mobile Top Bar across all routes (preserving shell.spec.ts:86-109), surface Unfinished forms (+ live count badge when > 0, and always in More), add HostedSessionActionsContext so ManagedSecurity/SessionGate retain confirmation and revocation ownership while collapsing routine outer banner controls on < 768px, specify non-sticky banner stacking order + local backup-attention alerts, and document the matching Slice 2 update to shell.spec.ts for feedback/invite links.
+
+2. [P1] [resolved 2026-12-25] Define single ownership for the context-aware Back link so mobile does not render duplicates or lose return state and unsaved-form guards.
+   References: docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md:58-63, :220, :259
+   References: docs/ui/operator-experience.md:20; application/apps/web/src/app/shell.tsx:764-769; application/apps/web/src/shared/home-navigation.tsx:480-590
+   Resolution verified (2026-12-25): D2.2 keeps the single context-aware "<- Back to ..." link owned inside #workspace-content above the page heading on all form factors, with zero duplicate back controls in the 52px Mobile Top Bar, preserving route fallbacks, focus/scroll restoration, and RecoveryNavigation unsaved-draft guards.
+
+3. [P2] [resolved 2026-12-25] Resolve the default bottom-tab destination order contradiction and specify how full-page forms signal the bottom tab bar to hide.
+   References: docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md:65-81, :89-98, :222-228
+   References: application/apps/web/src/app/destinations.ts:1-60; application/apps/web/src/app/shell.tsx:588-599
+   Resolution verified (2026-12-25): D2.3 keeps desktop defaultOrder unchanged while defining MOBILE_DEFAULT_PINNED_IDS = ["properties", "money", "maintenance"] for uncustomized order (with backfill if hidden) and switching to saved operator order once customized, plus fixing/avoiding the shell.tsx:591 "/renters" typo. D2.4 replaces pathname heuristics with a ref-counted MobileFormChromeContext registered exclusively by full-page <StickyActionBar scope="page"> instances.
+
+Dense data views and shared UI primitives
+
+4. [P1] [resolved 2026-12-25] Align D3 and Slices 1/3/4/5 with the actual DOM: directories and operational queues are DisclosureList/DisclosureRow, not HTML tables.
+   References: docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md:14, :129-149, :210-211, :232-249
+   References: application/packages/ui/src/disclosure.tsx:1-137; application/apps/web/src/workflows/money-reporting.tsx:630; application/apps/web/src/workflows/money-outstanding-balances.tsx:194; application/apps/web/src/workflows/quote-context.tsx:260; application/apps/web/src/workflows/concern-context.tsx:149; application/apps/web/src/workflows/expense-detail.tsx:156, :249; application/apps/web/src/workflows/rent-receipt-detail.tsx:266; application/apps/web/src/workflows/rent-context.tsx:114; application/apps/web/src/workflows/inspection-summary.tsx:249; application/apps/web/src/workflows/command.tsx:2424
+   Resolution verified (2026-12-25): <ResponsiveDataView> was removed and replaced with (1) direct mobile card-layout and >= 44px tap upgrades on DisclosureRow / .ui-summary preserving D35 lazy mounting and dirty-panel retention, and (2) targeted <ResponsiveTable> scoped to the 9 actual <table> surfaces, with Slice 3-5 file lists aligned to the split workflow modules.
+
+Forms, filter sheets, and field evidence capture
+
+5. [P1] [resolved 2026-12-25] Preserve DynamicFilterForm's single-form FormData contract and InstantFilter validation inside <FilterBarSheet>.
+   References: docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md:153-166, :209, :262
+   References: application/apps/web/src/shared/dynamic-filter-form.tsx:7-82; application/apps/web/src/shared/instant-filter.tsx:10-65
+   Resolution verified (2026-12-25): D4.1 specifies a single-<DynamicFilterForm> DOM tree keeping strip and sheet inputs mounted in the same <form> (display: none / inert when closed, preserving new FormData(form), InstantFilter, and key={navigation.reset}), blocks Done from closing when filterError(form) is active while focusing role="alert", and wires Clear filters through the form's reset/URL clear flow.
+
+6. [P1] [resolved 2026-12-25] Consolidate existing inspection camera capture, resolve OPS-001 SHA-256 recovery dead-ends for ephemeral camera photos, and cover HEIC preview fallback.
+   References: docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md:187-204, :247, :264, :276
+   References: application/apps/web/src/workflows/inspection-evidence.tsx:13, :141, :381-410; application/apps/web/src/workflows/command.tsx:1977-2120; application/apps/web/src/shared/upload-validation.ts:74-89
+   Resolution verified (2026-12-25): D4.4 and Slice 5 extract a shared <EvidenceFilePicker> from inspection-evidence.tsx across Inspections, Maintenance, Expenses, Receipts, Concerns, Leasing, and intake.source.import; distinguish draft recovery (explicit "Clear saved file and choose another" + mobile hint) from outcome_unknown replay (strict byte-exact SHA-256 verification + "Discard & start new upload" guidance); and add a labeled HEIC non-previewable fallback with Open/Download link in InspectionPhoto.
+
+7. [P2] [resolved 2026-12-25] Specify <StickyActionBar> behavior under locked/outcome_unknown/conflict states, short viewports, and 200% zoom, and unify CSS/JS breakpoint units.
+   References: docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md:27-43, :168-178, :208, :212, :263, :272-275
+   References: application/apps/web/src/workflows/command.tsx:2378-2460; application/apps/web/src/style.css:282, :356, :912; application/apps/web/tests/acceptance.spec.ts:62-68
+   Resolution verified (2026-12-25): D4.2 scopes <StickyActionBar> to !locked and non-conflicted/non-review editing states, falls back to static flow on @media (max-height: 520px) and zoom-induced tall bars, and sets scroll-padding-top / scroll-padding-bottom. D1 standardizes all CSS @media rules (replacing 48rem, 40rem, fragmented px widths, and min-height: 650px) and useFormFactor() matchMedia queries onto px viewport units with explicit 200% zoom behavior.
+
+Validation, accessibility, and test matrix
+
+8. [P2] [resolved 2026-12-25] Close WCAG 2.2 AA and hosted/tablet verification gaps in Section 4.
+   References: docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md:180-186, :255-266
+   References: application/apps/web/src/app/shell.tsx:621-624; application/apps/web/tests/acceptance.spec.ts:52-59; application/apps/web/tests-hosted/operator-smoke.spec.ts
+   Resolution verified (2026-12-25): Section 4 and D4.3 add wcag22aa axe tags, bounding-box SC 2.4.11 Focus Not Obscured assertions across Tab navigation and #workspace-content route focus, label-based >= 44x44px hit areas for checkboxes/radios with explicit SC 2.5.8 exemptions, hosted-mode mobile/tablet chrome checks, tablet portrait overlay vs landscape docked rail persistence checks, and regression gates for shell.spec.ts, acceptance.spec.ts, and operator-smoke.spec.ts.

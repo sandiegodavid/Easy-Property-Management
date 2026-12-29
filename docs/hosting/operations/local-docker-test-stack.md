@@ -107,13 +107,19 @@ curl -s -X POST http://localhost:18802/__local__/test/state \
   -d '{"preferencesUnavailable":true}'
 ```
 
-### `S-05` & `S-06` — Hosted Storage, Protection & Self-Service Recovery
+### `S-05` & `S-06` — Hosted Settings, Protection, Degraded Modules & Self-Service Recovery
 
 ```bash
-# >= 90% storage warning and Degraded / Unavailable protection
+# Degraded / Unavailable protection (note: STORAGE-001.5 retired the 50 MB Operator quota bar;
+# storageUsageOverride remains accepted by test_controls.py only for legacy/internal usage fixtures)
 curl -s -X POST http://localhost:18802/__local__/test/state \
   -H 'content-type: application/json' \
-  -d '{"storageUsageOverride":{"usedPercent":93},"protectionOverride":{"status":"degraded"}}'
+  -d '{"protectionOverride":{"status":"degraded"}}'
+
+# Tier 2 module-scoped degradation (e.g. blocked financial module or read-only module)
+curl -s -X POST http://localhost:18802/__local__/test/state \
+  -H 'content-type: application/json' \
+  -d '{"degradedModules":[{"module":"finance","label":"Finance","accessMode":"blocked"}]}'
 
 # Capture a real local backup point, insert an incompatible-schema point, or clear local catalog
 curl -s -X POST http://localhost:18802/__local__/test/backups/capture -d '{}'
@@ -126,6 +132,8 @@ curl -s -X POST http://localhost:18802/__local__/test/backups/capture \
 curl -s -X POST http://localhost:18802/__local__/test/state \
   -H 'content-type: application/json' -d '{"recoveryMode":true}'
 ```
+
+For local `STORAGE-001` R2 blob-proxy / credential-issuer / Create-Only Worker integration tests, see `application/deploy/hosted-mvp/local-test/local_blob_storage.py` (`start_local_blob_storage_harness`).
 
 ### `S-01` — Preference Save Unknown-Outcome Retry
 

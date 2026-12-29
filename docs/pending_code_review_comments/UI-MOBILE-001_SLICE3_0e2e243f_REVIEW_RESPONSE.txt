@@ -1,0 +1,34 @@
+UI-MOBILE-001 Slice 3 review response for 0e2e243f
+Response date: 2026-12-25
+Original review: docs/pending_code_review_comments/UI-MOBILE-001_SLICE3_0e2e243f_REVIEW_COMMENTS.txt
+
+Summary of changes
+
+1. [P1] FilterBarSheet inline children wrapper display: contents
+   - Assigned className="ui-filter-sheet-inline-body" when !sheetOpen in application/packages/ui/src/filter-bar-sheet.tsx:212-218 and added .ui-filter-sheet-inline-body and .ui-filter-reset-group to the display: contents rule in application/packages/ui/src/components.css:324-330.
+   - Desktop and tablet flex/grid layouts across Properties/Owners (.read-filters), Tenants (.tenant-directory-filters), and Providers (.provider-directory-filters + full-width .provider-more-filters) now remain intact.
+
+2. [P2] Scoped HTML5 validation inside FilterBarSheet.handleDone()
+   - Updated handleDone() in application/packages/ui/src/filter-bar-sheet.tsx:96-135 to scope HTML5 checkValidity()/reportValidity() to controls inside panelRef.current so an invalid primary-slot input outside the dialog (e.g., 1-char Search tenants minLength=2) never traps the user inside the Filters sheet; form.requestSubmit() runs after closing only when form.checkValidity() passes.
+
+3. [P1] Keep DynamicFilterForm & FilterBarSheet mounted on Clear filters so focus restores to Filters button
+   - Removed resetCount key remounting from <DynamicFilterForm> in application/apps/web/src/workflows/tenant-directory.tsx:76-127, keyed only the checkbox input (archived-on/archived-off), and unified clearTenantFilters.
+   - Removed reset key remounting from <DynamicFilterForm> in application/apps/web/src/workflows/providers.tsx:1254-1420, moved key={reset} to an inner .ui-filter-reset-group wrapper, cleared the search input via searchInputRef inside unified clearProviderFilters, and preserved FilterBarSheet's triggerRef focus restoration on Clear.
+
+4. [P2] Removable active-filter chips (D4.1) & visible mobile propertyId notice in ProviderDirectory
+   - Added reusable <FilterChip> component in application/packages/ui/src/filter-bar-sheet.tsx:5-17 (styled in components.css:355-372) and gated {isMobile && activeChips && ...} in filter-bar-sheet.tsx:242.
+   - Wired removable secondary active-filter chips across Properties & Owners (application/apps/web/src/shared/context-reads.tsx:785-866), Tenants (tenant-directory.tsx:90-103), and Providers (providers.tsx:1214-1290).
+   - Moved the params.has("propertyId") notice in providers.tsx:1426-1431 outside <FilterBarSheet> so it stays visible on mobile when the sheet is closed.
+
+5. [P2] Constrained directory select widths and coarse-pointer tablet Home filter font size
+   - Added grid-template-columns: minmax(0, 1fr) to .maintenance-property-filter (style.css:3320), constrained .read-filters :is(input, select) and .ui-filter-sheet-body :is(input, select) to max-width: 100%; box-sizing: border-box; (width: 100% on mobile/sheet), and expanded Home filters >= 16px input/select override to @media (max-width: 767px), (pointer: coarse) (style.css:5755-5760).
+
+6. [P2] Expanded Slice 3 Playwright verification
+   - Expanded application/apps/web/tests/home-layout.spec.ts:530-640 to verify tablet 2-column Home geometry without clipping, desktop inline directory select alignment and full-width .provider-more-filters, 320x568 zero horizontal overflow with a long property name, Property .page-tabs >= 44px height, 1-char primary input non-trapping on /tenants, removable FilterChip rendering, and Clear filters focus restoration to the Filters button on /tenants and /providers.
+   - Updated application/apps/web/tests/tenant-directory.spec.ts:80-88 to measure card bounding rects atomically in one animation frame across viewport transitions.
+
+Validation results
+- npm run lint, npm run format:check, npm run typecheck (289 source files), npm run package:web: all passed.
+- npx playwright test --config playwright.config.ts apps/web/tests/home-layout.spec.ts: 12 passed (24.7s).
+- npx playwright test --config playwright.config.ts apps/web/tests/tenant-directory.spec.ts apps/web/tests/page-tabs.spec.ts: 6 passed (19.3s).
+- npx playwright test --config playwright.components.config.ts apps/web/component-tests/responsive-primitives.spec.ts: 6 passed (3.5s).

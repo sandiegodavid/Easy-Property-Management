@@ -148,7 +148,9 @@ class RecoveryMetadata(Contract):
     formKey: str
     schemaVersion: StrictInt
     revision: StrictInt
-    status: Literal["active", "outcome_unknown", "reconciled", "discarded", "expired"]
+    status: Literal[
+        "active", "outcome_unknown", "reconciled", "discarded", "expired", "quarantined"
+    ]
     savedAt: AwareDatetime
     expiresAt: AwareDatetime
     sourceKind: str | None
@@ -250,6 +252,10 @@ def build_router(service, *optional_services, **options):
     def bootstrap():
         return invoke(service.bootstrap)
 
+    @router.get("/changes", response_model=ChangeResponse, operation_id="getOperatorChanges")
+    def changes():
+        return invoke(service.changes)
+
     @router.get(
         "/preferences", response_model=PreferenceResponse, operation_id="getOperatorPreferences"
     )
@@ -294,10 +300,6 @@ def _register_recovery_collection_routes(router, service):
                 idempotency_key=str(data.idempotencyKey),
             )
         )
-
-    @router.get("/changes", response_model=ChangeResponse, operation_id="getOperatorChanges")
-    def changes():
-        return invoke(service.changes)
 
     @router.get("/recovery", response_model=RecoveryPage, operation_id="listOperatorRecovery")
     def recovery_records(

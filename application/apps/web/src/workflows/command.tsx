@@ -24,7 +24,9 @@ import {
   useSourceNavigationState,
 } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
+import { ResponsiveTable, StickyActionBar } from "@epm/ui";
 import { formatUploadResponseError, validateUploadFile } from "../shared/upload-validation";
+import { CAMERA_DRAFT_HINT, EvidenceFilePicker } from "../shared/evidence-file-picker";
 import {
   workflows,
   dispatchWorkflow,
@@ -432,6 +434,7 @@ export function CommandLinks({
             <button
               key={key}
               type="button"
+              data-workflow={key}
               id={restoreContactFocus ? `action-${key}-${child ?? target}` : undefined}
               data-restore-record-focus={restoreContactFocus ? true : undefined}
               onClick={(event) => {
@@ -705,6 +708,12 @@ function CommandEditor({
   );
   const [attachment, setAttachment] = useState<File>();
   const [intakeFiles, setIntakeFiles] = useState<File[]>([]);
+  const [clearedRecoveredFile, setClearedRecoveredFile] = useState(false);
+  const [clearedRecoveredIntake, setClearedRecoveredIntake] = useState(false);
+  const evidenceFileInputRef = useRef<HTMLInputElement>(null);
+  const evidenceCameraInputRef = useRef<HTMLInputElement>(null);
+  const intakeFileInputRef = useRef<HTMLInputElement>(null);
+  const intakeCameraInputRef = useRef<HTMLInputElement>(null);
   const [selecting, setSelecting] = useState(false);
   const [addingOwner, setAddingOwner] = useState(false);
   const [ownershipReviewRequired, setOwnershipReviewRequired] = useState(
@@ -1539,6 +1548,13 @@ function CommandEditor({
             Your submitted information is saved and protected. Check the result before changing it
             or trying again.
           </p>
+          {(evidence || definition.formKey === "intake.source.import") && (
+            <p className="field-hint">
+              If the original photo came from your camera and cannot be reselected, check the owning
+              record to confirm whether the upload committed. If it did not commit, discard this
+              unfinished submission and start a new upload.
+            </p>
+          )}
           <div className="result-card-actions">
             <button
               type="button"
@@ -1829,11 +1845,17 @@ function CommandEditor({
             if (definition.formKey === "intake.source.import") {
               if (intakeFiles.length === 0)
                 throw new Error("Select at least one file before importing.");
+              const hasRecoveredAttachments =
+                Array.isArray(recovered?.payload.attachments) &&
+                recovered.payload.attachments.length > 0;
               const savedManifest = (
-                Array.isArray(state.record?.payload.attachments)
-                  ? state.record.payload.attachments
-                  : Array.isArray(values.attachments)
-                    ? values.attachments
+                hasRecoveredAttachments && !clearedRecoveredIntake
+                  ? Array.isArray(state.record?.payload.attachments) &&
+                    state.record.payload.attachments.length > 0
+                    ? state.record.payload.attachments
+                    : recovered.payload.attachments
+                  : Array.isArray(currentValues.attachments)
+                    ? currentValues.attachments
                     : []
               ) as { role: string; contentSha256: string }[];
               if (savedManifest.length > 0) {
@@ -1977,47 +1999,100 @@ function CommandEditor({
               )}
               {evidence && (
                 <>
-                  <p>
-                    {leasingEvidence || concernAttachment
-                      ? recovered?.payload.contentSha256
-                        ? "Reselect the original file to continue."
-                        : "Keep the original file so you can reselect it if you resume this form."
-                      : "Files are never saved in unfinished forms. After restart, reselect the original file; its name, size and SHA-256 must match before replay."}
-                  </p>
-                  <label>
-                    Evidence file (required)
-                    <input
-                      type="file"
-                      disabled={selecting}
-                      onChange={(event) => {
-                        const file = event.target.files?.[0];
-                        setAttachment(undefined);
-                        if (!file) return;
-                        setSelecting(true);
-                        void evidenceMetadata(file)
-                          .then((metadata) => {
-                            if (
-                              recovered?.payload.contentSha256 &&
-                              Object.entries(metadata).some(
-                                ([key, value]) =>
-                                  (definition.formKey !== "file.upload" || key !== "sizeBytes") &&
-                                  recovered.payload[key] !== value,
-                              )
+                  {(() => {
+                    const requiresOriginalMatch = Boolean(
+                      recovered?.payload.contentSha256 &&
+                      (!clearedRecoveredFile || state.command === "outcome_unknown"),
+                    );
+                    const canClearDraftFile = Boolean(
+                      recovered?.payload.contentSha256 &&
+                      state.command !== "outcome_unknown" &&
+                      !locked &&
+                      !clearedRecoveredFile &&
+                      values.contentSha256,
+                    );
+                    const handleEvidenceFiles = (selected: File[], source: "file" | "camera") => {
+                      const sibling =
+                        source === "file"
+                          ? evidenceCameraInputRef.current
+                          : evidenceFileInputRef.current;
+                      if (sibling) sibling.value = "";
+                      const file = selected[0];
+                      setAttachment(undefined);
+                      if (!file) return;
+                      setSelecting(true);
+                      void evidenceMetadata(file)
+                        .then((metadata) => {
+                          if (
+                            requiresOriginalMatch &&
+                            Object.entries(metadata).some(
+                              ([key, value]) =>
+                                (definition.formKey !== "file.upload" || key !== "sizeBytes") &&
+                                recovered?.payload[key] !== value,
                             )
-                              throw new Error("Selected evidence does not match the saved file.");
-                            form.setValue("data", { ...form.getValues("data"), ...metadata });
-                            setAttachment(file);
-                            setError(undefined);
-                          })
-                          .catch((cause: unknown) =>
-                            setError(
-                              cause instanceof Error ? cause.message : "Could not read evidence.",
-                            ),
                           )
-                          .finally(() => setSelecting(false));
-                      }}
-                    />
-                  </label>
+                            throw new Error("Selected evidence does not match the saved file.");
+                          form.setValue("data", { ...form.getValues("data"), ...metadata });
+                          setAttachment(file);
+                          setError(undefined);
+                        })
+                        .catch((cause: unknown) => {
+                          if (evidenceFileInputRef.current) evidenceFileInputRef.current.value = "";
+                          if (evidenceCameraInputRef.current)
+                            evidenceCameraInputRef.current.value = "";
+                          setError(
+                            cause instanceof Error ? cause.message : "Could not read evidence.",
+                          );
+                        })
+                        .finally(() => setSelecting(false));
+                    };
+                    return (
+                      <>
+                        <p>
+                          {leasingEvidence || concernAttachment
+                            ? requiresOriginalMatch
+                              ? "Reselect the original file to continue."
+                              : "Keep the original file so you can reselect it if you resume this form."
+                            : "Files are never saved in unfinished forms. After restart, reselect the original file; its name, size and SHA-256 must match before replay."}
+                        </p>
+                        {canClearDraftFile && (
+                          <p>
+                            <button
+                              type="button"
+                              className="secondary-button"
+                              disabled={selecting}
+                              onClick={() => {
+                                setClearedRecoveredFile(true);
+                                setAttachment(undefined);
+                                setError(undefined);
+                                const nextData = { ...form.getValues("data") };
+                                delete nextData.originalName;
+                                delete nextData.mediaType;
+                                delete nextData.sizeBytes;
+                                delete nextData.contentSha256;
+                                form.setValue("data", nextData);
+                                if (evidenceFileInputRef.current)
+                                  evidenceFileInputRef.current.value = "";
+                                if (evidenceCameraInputRef.current)
+                                  evidenceCameraInputRef.current.value = "";
+                              }}
+                            >
+                              Clear saved file and choose another
+                            </button>
+                          </p>
+                        )}
+                        <EvidenceFilePicker
+                          fileLabel="Evidence file (required)"
+                          cameraLabel="Take a photo"
+                          fileInputRef={evidenceFileInputRef}
+                          cameraInputRef={evidenceCameraInputRef}
+                          disabled={selecting}
+                          cameraHint={!locked ? CAMERA_DRAFT_HINT : undefined}
+                          onFiles={handleEvidenceFiles}
+                        />
+                      </>
+                    );
+                  })()}
                   {definition.formKey === "file.upload" &&
                   (values.entityType === "maintenance_issue" || concernAttachment) ? (
                     values.originalName && (
@@ -2050,78 +2125,137 @@ function CommandEditor({
               )}
               {definition.formKey === "intake.source.import" && (
                 <>
-                  <p>
-                    Files are not saved in unfinished forms. Reselect the original bytes in the same
-                    order after restart. Choose the role for each attachment below.
-                  </p>
-                  <label>
-                    Source attachment files
-                    <input
-                      type="file"
-                      multiple
-                      disabled={selecting}
-                      onChange={(event) => {
-                        const selected = Array.from(event.target.files ?? []);
-                        setIntakeFiles([]);
-                        if (
-                          selected.length > 20 ||
-                          selected.some((file) => file.size > 50 * 1024 * 1024) ||
-                          selected.reduce((sum, file) => sum + file.size, 0) > 100 * 1024 * 1024
-                        ) {
-                          setError(
-                            "Select at most 20 files, each at most 50 MiB, totaling at most 100 MiB.",
-                          );
-                          return;
-                        }
-                        setSelecting(true);
-                        void Promise.all(selected.map(evidenceMetadata))
-                          .then((metadata) => {
-                            if (
-                              selected.length > 20 ||
-                              selected.reduce((sum, file) => sum + file.size, 0) > 100 * 1024 * 1024
-                            )
-                              throw new Error("Select at most 20 files totaling at most 100 MiB.");
-                            const previous = (
-                              Array.isArray(state.record?.payload.attachments) &&
-                              state.record.payload.attachments.length > 0
-                                ? state.record.payload.attachments
-                                : (form.getValues("data").attachments ?? [])
-                            ) as {
-                              role: string;
-                              contentSha256: string;
-                            }[];
-                            if (
-                              recovered &&
-                              (previous.length !== metadata.length ||
-                                previous.some(
-                                  (entry, index) =>
-                                    entry.contentSha256 !== metadata[index].contentSha256,
-                                ))
-                            )
-                              throw new Error(
-                                "Selected evidence does not match the saved attachment manifest.",
-                              );
-                            form.setValue("data", {
-                              ...form.getValues("data"),
-                              attachments: metadata.map((item, index) => ({
-                                role: previous[index]?.role ?? "source_attachment",
-                                contentSha256: item.contentSha256,
-                              })),
-                            });
-                            setIntakeFiles(selected);
-                            setError(undefined);
-                          })
-                          .catch((cause: unknown) =>
-                            setError(
-                              cause instanceof Error
-                                ? cause.message
-                                : "Could not read source attachments.",
-                            ),
+                  {(() => {
+                    const hasRecoveredIntakeAttachments =
+                      Array.isArray(recovered?.payload.attachments) &&
+                      recovered.payload.attachments.length > 0;
+                    const requiresOriginalManifest = Boolean(
+                      hasRecoveredIntakeAttachments &&
+                      (!clearedRecoveredIntake || state.command === "outcome_unknown"),
+                    );
+                    const canClearDraftIntake = Boolean(
+                      hasRecoveredIntakeAttachments &&
+                      state.command !== "outcome_unknown" &&
+                      !locked &&
+                      !clearedRecoveredIntake &&
+                      Array.isArray(values.attachments) &&
+                      values.attachments.length > 0,
+                    );
+                    const clearIntakeRefs = () => {
+                      if (intakeFileInputRef.current) intakeFileInputRef.current.value = "";
+                      if (intakeCameraInputRef.current) intakeCameraInputRef.current.value = "";
+                    };
+                    const handleIntakeFiles = (selected: File[], source: "file" | "camera") => {
+                      const sibling =
+                        source === "file"
+                          ? intakeCameraInputRef.current
+                          : intakeFileInputRef.current;
+                      if (sibling) sibling.value = "";
+                      setIntakeFiles([]);
+                      if (!selected.length) return;
+                      if (
+                        selected.length > 20 ||
+                        selected.some((file) => file.size > 50 * 1024 * 1024) ||
+                        selected.reduce((sum, file) => sum + file.size, 0) > 100 * 1024 * 1024
+                      ) {
+                        clearIntakeRefs();
+                        setError(
+                          "Select at most 20 files, each at most 50 MiB, totaling at most 100 MiB.",
+                        );
+                        return;
+                      }
+                      setSelecting(true);
+                      void Promise.all(selected.map(evidenceMetadata))
+                        .then((metadata) => {
+                          if (
+                            selected.length > 20 ||
+                            selected.reduce((sum, file) => sum + file.size, 0) > 100 * 1024 * 1024
                           )
-                          .finally(() => setSelecting(false));
-                      }}
-                    />
-                  </label>
+                            throw new Error("Select at most 20 files totaling at most 100 MiB.");
+                          const previous = (
+                            requiresOriginalManifest &&
+                            Array.isArray(state.record?.payload.attachments) &&
+                            state.record.payload.attachments.length > 0
+                              ? state.record.payload.attachments
+                              : (form.getValues("data").attachments ?? [])
+                          ) as {
+                            role: string;
+                            contentSha256: string;
+                          }[];
+                          if (
+                            requiresOriginalManifest &&
+                            (previous.length !== metadata.length ||
+                              previous.some(
+                                (entry, index) =>
+                                  entry.contentSha256 !== metadata[index].contentSha256,
+                              ))
+                          )
+                            throw new Error(
+                              "Selected evidence does not match the saved attachment manifest.",
+                            );
+                          form.setValue("data", {
+                            ...form.getValues("data"),
+                            attachments: metadata.map((item, index) => ({
+                              role: previous[index]?.role ?? "source_attachment",
+                              contentSha256: item.contentSha256,
+                            })),
+                          });
+                          setIntakeFiles(selected);
+                          setError(undefined);
+                        })
+                        .catch((cause: unknown) => {
+                          clearIntakeRefs();
+                          setError(
+                            cause instanceof Error
+                              ? cause.message
+                              : "Could not read source attachments.",
+                          );
+                        })
+                        .finally(() => setSelecting(false));
+                    };
+                    return (
+                      <>
+                        <p>
+                          Files are not saved in unfinished forms. Reselect the original bytes in
+                          the same order after restart. Choose the role for each attachment below.
+                        </p>
+                        {canClearDraftIntake && (
+                          <p>
+                            <button
+                              type="button"
+                              className="secondary-button"
+                              disabled={selecting}
+                              onClick={() => {
+                                setClearedRecoveredIntake(true);
+                                setIntakeFiles([]);
+                                setError(undefined);
+                                form.setValue("data", {
+                                  ...form.getValues("data"),
+                                  attachments: [],
+                                });
+                                if (intakeFileInputRef.current)
+                                  intakeFileInputRef.current.value = "";
+                                if (intakeCameraInputRef.current)
+                                  intakeCameraInputRef.current.value = "";
+                              }}
+                            >
+                              Clear saved files and choose others
+                            </button>
+                          </p>
+                        )}
+                        <EvidenceFilePicker
+                          fileLabel="Source attachment files"
+                          cameraLabel="Take a photo"
+                          multiple
+                          fileInputRef={intakeFileInputRef}
+                          cameraInputRef={intakeCameraInputRef}
+                          disabled={selecting}
+                          cameraHint={!locked ? CAMERA_DRAFT_HINT : undefined}
+                          onFiles={handleIntakeFiles}
+                        />
+                      </>
+                    );
+                  })()}
                   {(Array.isArray(values.attachments) ? values.attachments : []).map(
                     (entry, index) => (
                       <label key={index}>
@@ -2377,7 +2511,12 @@ function CommandEditor({
         })()}
         {renderContext?.(values, locked, (next) => form.setValue("data", next), openRelatedSetup)}
         {!locked && (
-          <div className="command-form-actions" role="group" aria-label="Form actions">
+          <StickyActionBar
+            scope={embedded ? "inline" : "page"}
+            disabled={locked || state.draft === "conflicted" || Boolean(review)}
+            ariaLabel="Form actions"
+            className="command-form-actions"
+          >
             {saveActions}
             <DraftSaveStatus
               draft={state.draft}
@@ -2385,7 +2524,7 @@ function CommandEditor({
               savedAt={state.record?.savedAt}
               pristine={controller.isPristine}
             />
-          </div>
+          </StickyActionBar>
         )}
         {locked && state.command !== "outcome_unknown" && (
           <DraftSaveStatus
@@ -2420,7 +2559,11 @@ function CommandEditor({
           </h3>
           {review.approvalChanges &&
             (review.approvalChanges.length ? (
-              <div className="deposit-approval-comparison">
+              <ResponsiveTable
+                label="Settlement changes comparison"
+                stackOnMobile
+                className="deposit-approval-comparison"
+              >
                 <table>
                   <thead>
                     <tr>
@@ -2433,13 +2576,13 @@ function CommandEditor({
                     {review.approvalChanges.map(({ field, before, after }, index) => (
                       <tr key={index}>
                         <th scope="row">{field}</th>
-                        <td>{before}</td>
-                        <td>{after}</td>
+                        <td data-label="When opened or last reviewed">{before}</td>
+                        <td data-label="Latest">{after}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </ResponsiveTable>
             ) : (
               <p>The latest review found no changes to the displayed settlement details.</p>
             ))}

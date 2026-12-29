@@ -395,6 +395,8 @@ test("maintenance directory organizes issues, named property choices and seconda
     );
     expect(violations).toEqual([]);
   }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(page.locator(".shell--desktop")).toBeVisible();
   const statuses = workspace.getByRole("group", { name: "Issue status", exact: true });
   for (const label of ["Open", "In progress", "Cancelled"]) {
     const box = statuses.getByRole("checkbox", { name: label, exact: true });
@@ -472,8 +474,13 @@ test("issue details prioritize description, named property and grouped actions",
   await expect(
     detail
       .getByRole("region", { name: "Appointments", exact: true })
-      .getByRole("button", { name: "None recorded", exact: true }),
+      .getByText("None recorded.", { exact: true }),
   ).toBeVisible();
+  await expect(
+    detail
+      .getByRole("region", { name: "Appointments", exact: true })
+      .getByRole("button", { name: /^None recorded/ }),
+  ).toHaveCount(0);
   await expect(detail.getByText(f.issue.id, { exact: true })).toHaveCount(0);
   for (const theme of ["light", "dark"]) {
     for (const width of [1280, 390]) {
@@ -2438,10 +2445,18 @@ test("concern filter order and conditional suite and lease controls follow the s
   await expect(page).toHaveURL(new RegExp(`spaceId=${office.spaces[1].id}`));
   const type = form.getByRole("combobox", { name: "Concern type", exact: true });
   for (const value of ["lease", "tenant"]) {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(page.locator(".shell--desktop")).toBeVisible();
     await type.selectOption(value);
     await expect(period).toBeVisible();
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
+      await expect(
+        page.locator(width === 1280 ? ".shell--desktop" : ".shell--mobile"),
+      ).toBeVisible();
+      if (width === 390) {
+        await form.getByRole("button", { name: /^Concern filters/ }).click();
+      }
       const propertyBox = await form.getByLabel("Property", { exact: true }).boundingBox();
       const suiteBox = await suite.boundingBox();
       const typeBox = await type.boundingBox();
@@ -2457,8 +2472,13 @@ test("concern filter order and conditional suite and lease controls follow the s
       if (value === "lease") {
         await form.screenshot({ path: testInfo.outputPath(`conditional-filters-${width}.png`) });
       }
+      if (width === 390) {
+        await form.getByRole("button", { name: "Close Concern filters", exact: true }).click();
+      }
     }
   }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(page.locator(".shell--desktop")).toBeVisible();
   for (const value of ["vacancy", "general_rental", ""]) {
     await type.selectOption(value);
     await expect(period).toHaveCount(0);
@@ -2567,6 +2587,8 @@ test("concern filters use names and bounded owner-property lease periods", async
       ).violations.map((item) => item.id),
     ),
   ).toEqual([]);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(page.locator(".shell--desktop")).toBeVisible();
   await expect(periods).not.toContainText("2027-02-01 – 2027-03-01");
   await filters.getByRole("button", { name: "More lease periods", exact: true }).click();
   await expect(periods.locator("option")).toHaveCount(2);
@@ -4479,3 +4501,335 @@ for (const status of ["active", "outcome_unknown"]) {
     expect(writes).toBe(0);
   });
 }
+
+test("Maintenance, Conversations, Tasks, Concerns, and Intake adapt cleanly on mobile, tablet, and desktop", async ({
+  page,
+  request,
+}) => {
+  const f = await issue(request);
+
+  // 1. Mobile Maintenance filter sheet + chips + Clear focus restore + 0px overflow
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/maintenance");
+  const maintTrigger = page.getByRole("button", { name: "Maintenance filters", exact: true });
+  await expect(maintTrigger).toBeVisible();
+  await maintTrigger.click();
+  const maintDialog = page.getByRole("dialog", { name: "Maintenance filters" });
+  const maintProperty = maintDialog.getByRole("combobox", { name: "Property", exact: true });
+  await expect(maintProperty.locator("option").nth(1)).toBeAttached();
+  const selectedPropertyId = await maintProperty
+    .locator("option")
+    .evaluateAll((opts) => opts.map((opt) => (opt as HTMLOptionElement).value).find(Boolean) ?? "");
+  expect(selectedPropertyId).toBeTruthy();
+  await maintProperty.focus();
+  await maintProperty.selectOption(selectedPropertyId);
+  await expect(page).toHaveURL(new RegExp(`propertyId=${selectedPropertyId}`));
+  await expect(maintProperty).toBeFocused();
+  await maintDialog
+    .getByRole("combobox", { name: "Issue priority", exact: true })
+    .selectOption("high");
+  await maintDialog.getByText("More filters", { exact: true }).click();
+  const reporterSelect = maintDialog.getByRole("combobox", {
+    name: "Reporter contact",
+    exact: true,
+  });
+  await reporterSelect.focus();
+  await expect(reporterSelect).toBeFocused();
+  await maintDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(maintDialog).toBeHidden();
+  await expect(page.getByRole("button", { name: "Remove Property filter" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove Priority: High filter" })).toBeVisible();
+  await page.getByRole("button", { name: "Maintenance filters (2)", exact: true }).click();
+  await maintDialog.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expect(maintDialog).toBeHidden();
+  await expect(page).not.toHaveURL(/propertyId=|priority=/);
+  await expect(maintTrigger).toBeFocused();
+
+  // 1b. Tasks Related record filter: Clear filters removes entityType, entityId, and reminderPage
+  await page.goto(`/tasks?entityType=maintenance_issue&entityId=${f.issue.id}&reminderPage=2`);
+  const taskTrigger = page.getByRole("button", { name: "Task filters (1)", exact: true });
+  await expect(taskTrigger).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove Related record filter" })).toBeVisible();
+  await taskTrigger.click();
+  const taskDialog = page.getByRole("dialog", { name: "Task filters" });
+  const taskClear = taskDialog.getByRole("button", { name: "Clear filters", exact: true });
+  await expect(taskClear).toBeVisible();
+  await taskClear.click();
+  await expect(taskDialog).toBeHidden();
+  await expect(page).not.toHaveURL(/entityType=|entityId=|reminderPage=/);
+  await expect(page.getByRole("button", { name: "Task filters", exact: true })).toBeFocused();
+
+  // 1c. Concerns open-sheet focus retention on Suite select
+  const office = await post<Schemas["PropertyMutationResponse"]>(request, "/api/properties", {
+    displayName: `Mobile Concern Office ${crypto.randomUUID()}`,
+    addressLine1: "50 Suite Way",
+    city: "Portland",
+    region: "OR",
+    postalCode: "97201",
+    countryCode: "US",
+    propertyType: "office",
+    inventoryLayout: "office_suites",
+    spaces: [{ displayName: "Suite 101" }, { displayName: "Suite 102" }],
+    ownerships: [{ ownerKind: "local_operator" }],
+    expectedPropertyRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  await page.goto(`/maintenance?tab=concerns&propertyId=${office.id}`);
+  await page.getByRole("button", { name: /^Concern filters/ }).click();
+  const concernDialog = page.getByRole("dialog", { name: "Concern filters" });
+  const suiteSelect = concernDialog.getByRole("combobox", { name: "Suite", exact: true });
+  await suiteSelect.focus();
+  await suiteSelect.selectOption(office.spaces[1].id);
+  await expect(page).toHaveURL(new RegExp(`spaceId=${office.spaces[1].id}`));
+  await expect(suiteSelect).toBeFocused();
+  await concernDialog.getByRole("button", { name: "Done", exact: true }).click();
+
+  // 2. Conversations, Tasks, Concerns, and Intake at 320x568 with 0px overflow + mobile filter triggers
+  await page.setViewportSize({ width: 320, height: 568 });
+  for (const [url, triggerName] of [
+    ["/conversations", "Conversation filters"],
+    ["/tasks", "Task filters"],
+    ["/maintenance?tab=concerns", "Concern filters"],
+    ["/conversations?intake=true", "Source filters"],
+  ] as const) {
+    await page.goto(url);
+    await expect(page.getByRole("button", { name: triggerName, exact: true })).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+  }
+
+  // 3. Shared EvidenceFilePicker on Maintenance upload and Intake import
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(
+    `/money?workflow=file.upload&entityType=maintenance_issue&entityId=${f.issue.id}`,
+  );
+  await expect(page.getByLabel("Evidence file (required)", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Take a photo", { exact: true })).toHaveAttribute(
+    "capture",
+    "environment",
+  );
+  await page.goto("/conversations?workflow=intake.source.import");
+  await expect(page.getByLabel("Source attachment files", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Take a photo", { exact: true })).toHaveAttribute(
+    "capture",
+    "environment",
+  );
+
+  // 4. Desktop (1440x900): More filters & task-scope-filter span full width of .maintenance-directory-filters
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const [url, selector] of [
+    ["/maintenance", ".maintenance-more-filters"],
+    ["/conversations", ".maintenance-more-filters"],
+    ["/maintenance?tab=concerns", ".maintenance-more-filters"],
+    ["/conversations?intake=true", ".maintenance-more-filters"],
+    ["/tasks", ".task-scope-filter"],
+  ] as const) {
+    await page.goto(url);
+    const filtersBox = (await page.locator(".maintenance-directory-filters").boundingBox())!;
+    const disclosureBox = (await page
+      .locator(`.maintenance-directory-filters ${selector}`)
+      .boundingBox())!;
+    expect(disclosureBox.width).toBeGreaterThan(filtersBox.width - 64);
+  }
+});
+
+test("UI-MOBILE-002 Slice 2: mobile Issue Detail renders stacked quote cards with visible totals, quiet empty states, primary action styling, 2-col facts, and uniform section headers", async ({
+  page,
+  request,
+}) => {
+  const f = await issue(request);
+  let revision = f.issue.revision;
+
+  // Create 1 appointment so Appointments exercises RecordDisclosure(count > 0) while Assignments/Cost/Expenses stay count === 0.
+  const appt = await post<Schemas["AppointmentCommandResponse"]>(
+    request,
+    `/api/maintenance-issues/${f.issue.id}/appointments`,
+    {
+      startsAtUtc: new Date(Date.now() + 3_600_000).toISOString(),
+      endsAtUtc: new Date(Date.now() + 7_200_000).toISOString(),
+      purpose: "Inspect furnace igniter",
+      expectedRevision: revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  );
+  revision = appt.revision;
+
+  // Create two providers: archive the first after quoting & replacing so mobile quote cards exercise
+  // Provider archived, Replaces an earlier quote, and long unbroken token wrapping.
+  const provider1 = await post<Schemas["ProviderMutationResponse"]>(request, "/api/providers", {
+    party: {
+      partyKind: "organization",
+      displayName: `Cascade Climate ${crypto.randomUUID().slice(0, 6)}`,
+    },
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  const quote1 = await post<Schemas["QuoteCommandResponse"]>(
+    request,
+    `/api/maintenance-issues/${f.issue.id}/quotes`,
+    {
+      providerPartyId: provider1.party.id,
+      label: "Option 1",
+      scopeSummary: "Inspect furnace igniter and restore heat.",
+      amount: "320.00",
+      receivedOn: f.property.effectiveLocalDate,
+      termsNotes: "Includes diagnostic fee",
+      expectedRevision: revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  );
+  revision = quote1.revision;
+
+  const withdrawn = await post<Schemas["QuoteCommandResponse"]>(
+    request,
+    `/api/maintenance-quotes/${quote1.id}/withdraw`,
+    {
+      reason: "Updated parts pricing",
+      expectedRevision: revision,
+      idempotencyKey: crypto.randomUUID(),
+      confirmed: true,
+    },
+  );
+  revision = withdrawn.revision;
+
+  const quote2 = await post<Schemas["QuoteCommandResponse"]>(
+    request,
+    `/api/maintenance-issues/${f.issue.id}/quotes`,
+    {
+      providerPartyId: provider1.party.id,
+      label: "Option 2",
+      scopeSummary:
+        "Replace igniter reference-token-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      amount: "485.00",
+      receivedOn: f.property.effectiveLocalDate,
+      termsNotes:
+        "Warranty certificate: https://example.invalid/very-long-unbroken-warranty-reference-path-0001",
+      replacesQuoteId: quote1.id,
+      expectedRevision: revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  );
+  revision = quote2.revision;
+
+  const archivedProvider = await request.post(`/api/providers/${provider1.party.id}/archive`, {
+    data: {
+      confirmed: true,
+      expectedRevision: provider1.profile.revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(archivedProvider.ok(), await archivedProvider.text()).toBe(true);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/maintenance?record=issue&id=${f.issue.id}`, { waitUntil: "networkidle" });
+  const detail = page.getByRole("region", { name: "Work record", exact: true });
+
+  // 1. Quiet empty states: zero bordered "None recorded" buttons when count === 0; interactive toggle preserved when count > 0.
+  await expect(detail.getByRole("button", { name: /^None recorded/ })).toHaveCount(0);
+  await expect(
+    detail
+      .getByRole("region", { name: "Provider assignments", exact: true })
+      .getByText("None recorded.", { exact: true }),
+  ).toBeVisible();
+  const apptToggle = detail
+    .getByRole("region", { name: "Appointments", exact: true })
+    .getByRole("button", { name: "1 recorded", exact: true });
+  await expect(apptToggle).toHaveAttribute("aria-expanded", "true");
+
+  // 2. Primary action styling on Start work & destructive styling on Cancel issue.
+  const startWork = detail.getByRole("button", { name: "Start work", exact: true });
+  await expect(startWork).toHaveClass(/issue-primary-action/);
+  const cancelIssue = detail.getByRole("button", { name: "Cancel issue", exact: true });
+  await expect(cancelIssue).toHaveAttribute("data-workflow", "maintenance.issue.cancel");
+
+  // 3. Compact 2-column .issue-detail-facts (Category & Reported by on row 1, Recorded full width on row 2).
+  const factBoxes = await detail
+    .locator(".issue-detail-facts > div")
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+  expect(factBoxes).toHaveLength(3);
+  expect(Math.abs(factBoxes[0].top - factBoxes[1].top)).toBeLessThanOrEqual(2);
+  expect(factBoxes[2].top).toBeGreaterThan(factBoxes[0].bottom - 1);
+
+  // 4. Stacked mobile Provider quote comparison cards: unclipped subtitle, Quoted total visible without horizontal scroll,
+  //    archived provider & replaced quote metadata visible, and long unbroken tokens never overflow.
+  const comparison = detail.getByRole("region", { name: "Quote comparison", exact: true });
+  const subtitle = comparison.locator(".quote-comparison-caption");
+  await expect(subtitle).toBeVisible();
+  const subtitleBox = (await subtitle.boundingBox())!;
+  expect(subtitleBox.x + subtitleBox.width).toBeLessThanOrEqual(390);
+  const totalBoxes = await comparison
+    .locator("td.quote-total")
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+  expect(totalBoxes).toHaveLength(2);
+  for (const box of totalBoxes) {
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  }
+  const providerBoxes = await comparison
+    .locator("th.quote-provider-cell")
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+  expect(Math.abs(providerBoxes[0].top - totalBoxes[0].top)).toBeLessThanOrEqual(4);
+  await expect(comparison).toContainText("Provider archived");
+
+  const option2Details = comparison.locator("tr", { hasText: "Option 2" }).locator("details");
+  await option2Details.locator("summary").click();
+  await expect(option2Details).toHaveAttribute("open", "");
+  await expect(option2Details).toContainText("Replaces an earlier quote");
+
+  // 5. Uniform section headers: Photos and documents & Conversations use right-aligned .button-link with >= 44px height.
+  const attachLink = detail
+    .getByRole("region", { name: "Issue evidence", exact: true })
+    .getByRole("link", { name: "Attach issue evidence", exact: true });
+  await expect(attachLink).toHaveClass(/button-link/);
+  expect((await attachLink.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  const recordConvLink = detail
+    .getByRole("region", { name: "Linked conversations", exact: true })
+    .getByRole("link", { name: "Record linked conversation", exact: true });
+  await expect(recordConvLink).toHaveClass(/button-link/);
+  expect((await recordConvLink.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+  // 6. Rotation continuity (390x844 <-> 768x1024): open RecordDisclosure and quote <details> stay mounted and open.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(page.locator(".shell.shell--tablet")).toBeVisible();
+  await expect(apptToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(option2Details).toHaveAttribute("open", "");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator(".shell.shell--mobile")).toBeVisible();
+  await expect(apptToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(option2Details).toHaveAttribute("open", "");
+
+  // 7. WCAG 2.2 AA in Light and Dark themes + 200% font-size zoom & 320px zero horizontal overflow.
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate((value) => {
+      document.documentElement.dataset.theme = value;
+    }, theme);
+    await page.evaluate(axe.source);
+    const violations = await page.evaluate(async () =>
+      (
+        await window.axe.run(".issue-detail", {
+          runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] },
+        })
+      ).violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target) })),
+    );
+    expect(violations, `Issue Detail WCAG 2.2 AA (${theme})`).toEqual([]);
+  }
+  try {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "200%";
+    });
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 320, height: 568 },
+    ]) {
+      await page.setViewportSize(vp);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        `Issue Detail 200% zoom overflow @ ${vp.width}x${vp.height}`,
+      ).toBe(true);
+    }
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "";
+    });
+  }
+});

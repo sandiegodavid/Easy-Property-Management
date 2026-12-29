@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useState,
   type ReactNode,
@@ -13,7 +14,13 @@ import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "./workspace-gate";
 import { hostedMode, managedHostedMode } from "./hosted-session-state";
 import { HostedSettings } from "./hosted-settings";
-import { defaultOrder, destination } from "./destinations";
+import { LocalWorkspaceIntegrity } from "./local-integrity";
+import {
+  defaultOrder,
+  destination,
+  orderedNavigationDestinations,
+  selectMobileNavigationDestinations,
+} from "./destinations";
 import { mutation, MutationFailure } from "../shared/mutations";
 import {
   appearanceKey,
@@ -195,6 +202,8 @@ export function usePreferences() {
 }
 
 export function PreferenceSettings() {
+  const { bootstrap } = useWorkspace();
+  const previewTitleId = useId();
   const {
     draft,
     setDraft,
@@ -215,6 +224,11 @@ export function PreferenceSettings() {
   } = usePreferences();
   const editable = writable && !pending && !attempt;
   const middle = draft.destinationOrder.filter((id) => !destination(id)?.fixed);
+  const mobilePreview = selectMobileNavigationDestinations(
+    orderedNavigationDestinations(draft.destinationOrder, bootstrap.capabilities),
+    draft.hiddenDestinationIds,
+    draft.destinationOrder,
+  );
   function move(index: number, delta: number) {
     const order = [...middle];
     const item = order.splice(index, 1)[0];
@@ -241,6 +255,7 @@ export function PreferenceSettings() {
       </header>
       {managedHostedMode() && <HostedSettings />}
       {!hostedMode() && <LocalPlan />}
+      {!hostedMode() && <LocalWorkspaceIntegrity />}
       {!writable && (
         <p className="settings-notice" role="status">
           Preference editing requires available preferences and workspace write access.
@@ -302,8 +317,27 @@ export function PreferenceSettings() {
         <legend>Navigation</legend>
         <p className="ui-muted">
           Home and Settings stay accessible. Hidden destinations remain in More and contextual
-          links; hiding them does not hide obligations.
+          links; hiding them does not hide obligations. On phones, the bottom bar pins Home plus
+          Properties, Money, and Maintenance by default, or your first three visible destinations
+          once reordered.
         </p>
+        <div className="settings-mobile-preview">
+          <p id={previewTitleId} className="settings-mobile-preview-title">
+            Phone bottom bar preview
+          </p>
+          <div
+            className="settings-mobile-preview-slots"
+            role="group"
+            aria-labelledby={previewTitleId}
+          >
+            {mobilePreview.pinned.map((item) => (
+              <span key={item.id} className="settings-mobile-preview-slot">
+                {item.label}
+              </span>
+            ))}
+            <span className="settings-mobile-preview-slot settings-mobile-preview-more">More</span>
+          </div>
+        </div>
         <ol className="settings-nav-list">
           {middle.map((id, index) => (
             <li key={id} className="settings-nav-item">

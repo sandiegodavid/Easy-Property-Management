@@ -1,0 +1,118 @@
+Consolidated AI architecture | Re-review 2026-12-27
+Original 3d91723a | Revised 51747268 | Findings 01–18 only
+All 18 resolved in design. None still open or regressed.
+AI paths below are relative to docs/active/ai/. Backlog refers to docs/FEATURE_BACKLOG.md.
+Original findings and implementation references remain in commit 5e9fe8a6.
+
+STANDARDS AND IMPLEMENTATION BOUNDARIES
+Resolved 2026-12-27
+
+Hosted access and authority
+
+01  P1  resolved  Managed Operator routes
+architecture.md:54-67 | Backlog:165-168
+Both admission paths use an explicit method policy. Managed Settings and
+history are separated from credentials, probes and local configuration.
+
+02  P1  resolved  Unattended job commits
+runtime-and-execution.md:41-47 | Backlog:166,169
+A service actor, bounded reservations and commit-time authority checks
+replace dependence on a browser session. Jobs cannot approve proposals.
+
+03  P1  resolved  Dispatch during restore or cancellation
+model-gateway.md:29-41 | runtime-and-execution.md:88
+The host checks the claim and restore generations at send initiation.
+Restore requires proof that old attempts can no longer start sending.
+
+Governance, persistence and release
+
+04  P1  resolved  Temporary results and multiple item drafts
+runtime-and-execution.md:57-63 | docs/active/INGEST-002_DESIGN.md:183-188
+Staging is outside durable snapshots. The original result manifest supports
+zero or many drafts, independent decisions and replay after purge.
+
+05  P1  resolved  Validation of historical definitions
+model-gateway.md:23-25 | evaluation-and-release.md:60
+Retained definitions have read-only validators. Release, rollback and
+restore must prove compatibility without reauthorizing retired models.
+
+06  P1  resolved  Retry and charge authority
+model-gateway.md:35-41 | runtime-and-execution.md:67-82
+observability-and-economics.md:20-24 | docs/active/AI-DRAFT-001_DESIGN.md:68
+The host ledger distinguishes sealed unsent attempts from uncertain sends.
+Interactive restart, job reclaim and validation-only recovery are distinct.
+
+07  P2  resolved  First action identifier
+model-gateway.md:25 | docs/active/AI-DRAFT-001_DESIGN.md:15,110 | Backlog:168
+maintenance_follow_up_draft matches the existing action registry grammar.
+
+SPEC AND BACKLOG
+Resolved 2026-12-27
+
+Intake, consent and review
+
+08  P1  resolved  Manual triage and assessment grants
+security-and-privacy.md:7-17 | Backlog:171,174,187,190
+Manual triage needs no mailbox grant. Capture, inference, assessment and
+photo release have separate scopes and withdrawal behavior.
+
+09  P1  resolved  Source-level commands and sibling attention
+docs/active/INGEST-002_DESIGN.md:190-212,239-247 | Backlog:170
+The coordinator owns aggregate attention after set creation. Generic
+bypasses are rejected and attention changes preserve evidence identity.
+
+10  P1  resolved  Warnings and bulk disposal
+maintenance-intake.md:75,90-92 | Backlog:173
+Warnings exclude the whole message from bulk disposal. Acknowledgement
+only stops repeats. A sanitized unresolved warning survives forced purge.
+
+11  P2  resolved  Intake prerequisites
+docs/active/INGEST-002_DESIGN.md:326-349 | Backlog:48,170
+The readiness list distinguishes existing interfaces from composition
+tests, decision handlers and new receipts still owned by INGEST-002.
+
+12  P2  resolved  Channel-specific limits
+maintenance-intake.md:47-57 | Backlog:171,174
+Hosted manual import accounts for the complete multipart body. Recovery
+preserves the manifest. Gmail and forwarding have distinct limits.
+
+13  P2  resolved  Missed requests after purge
+maintenance-intake.md:79-86 | Backlog:173-176
+Corrections link the original disposition to authorized refetch or manual
+resubmission and protect approved siblings when evidence is recovered.
+
+Lifecycle and documents
+
+14  P1  resolved  Liability across replacement assignments
+maintenance-lifecycle.md:66-76 | Backlog:186
+Direct and quoted commitments share a repair ceiling. Replacement alone
+releases no liability. Documented reductions preserve incurred costs.
+
+15  P1  resolved  Lease creation and evidence links
+document-intelligence.md:48-54 | Backlog:180
+One Lease transaction covers the draft, reviewed links, fact decisions,
+audit and receipt. The second-link failure must roll back every effect.
+
+16  P2  resolved  Priority and finish targets
+maintenance-lifecycle.md:28-43 | Backlog:178
+All four priorities, local cutoffs, missing dates, calendar transitions
+and recalculation after priority changes have explicit rules.
+
+17  P2  resolved  Additional draft recipients
+maintenance-lifecycle.md:53-62 | Backlog:178,188
+HOA and prospective-provider drafts require separate qualification and
+recipient-specific projections. Manual composition remains available.
+
+Conditional external access
+
+18  P2  resolved  Propose-only grants
+external-agents.md:29-39 | Backlog:192
+Operator-issued handles bind one effect and target without read access.
+Authenticated receipt recovery precedes handle freshness checks.
+
+Validation on 2026-12-27
+Compared revised contracts and backlog with the existing implementation.
+git diff --check passed for 3d91723a...51747268. Verified all 42 response
+reference ranges and the three action identifiers against the registry grammar.
+Only documentation changed. No runtime or browser tests were run. The failure
+exercises in delivery-plan.md:60-70 remain implementation acceptance criteria.

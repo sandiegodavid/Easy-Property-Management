@@ -1,0 +1,25 @@
+Operator Mobile Experience Deep Improvements (UI-MOBILE-003) — Slice 3 Review Response
+Addressing review file: docs/pending_code_review_comments/UI-MOBILE-003_SLICE3_301b6eac_REVIEW_COMMENTS.txt
+Reviewed commit: 301b6eac (branch mobile_ui_improve)
+Date: December 28, 2026
+
+Summary of Changes
+------------------
+Both P2 findings (2/2) have been addressed:
+
+1. [P2] `Save` vs `Save and next` CTA hierarchy & sticky media-query scoping (`inspections.tsx`, `style.css`)
+   - Added `button.button-secondary` and `button.button-secondary:hover:not(:disabled)` in `application/apps/web/src/style.css:4812-4824` (overriding global `button[type="submit"]` cleanly with `background: var(--surface); border-color: var(--control-border); color: var(--text);` and `--accent-soft` hover without box-shadow).
+   - Updated `application/apps/web/src/workflows/inspections.tsx:1156` to use `className={onNext && !draft.key ? "button-secondary" : "button-primary"}` on the `Save` submit button so `Save and next` stands out as the sole solid accent CTA when present while `Save` remains primary when `Save and next` is absent.
+   - Replaced `@media (max-height: 520px) { position: static !important; }` in `application/apps/web/src/style.css:3824-3831` by gating sticky positioning on `@media (max-width: 767px) and (min-height: 521px)` (matching `StickyActionBar`, zero `!important`).
+   - Added computed background-color assertions verifying `Save` (`button-secondary`) and `Save and next` (`button-primary`) render with distinct styles in `application/apps/web/tests/responsive-mobile-tablet.spec.ts:1261-1267`.
+
+2. [P2] SC 2.4.11 focus-not-obscured bounding-box assertion (`responsive-mobile-tablet.spec.ts`)
+   - Added a direct SC 2.4.11 bounding-box assertion in `application/apps/web/tests/responsive-mobile-tablet.spec.ts:1208-1219` that scrolls down at `390x844`, focuses `#observation-*` (`Sink faucet`), and verifies `cardBox.y >= walkthroughBox.y + walkthroughBox.height - 1`.
+
+Validation Results
+------------------
+- `npm run format:check`: PASSED
+- `npm run lint` (`eslint . --max-warnings 0`): PASSED
+- `npm run typecheck`: PASSED (292 source files)
+- `npm run package:web`: PASSED
+- `npm run test:web -- apps/web/tests/responsive-mobile-tablet.spec.ts`: PASSED (10/10, including Slice 3 SC 2.4.11 bounding-box and button-hierarchy checks)

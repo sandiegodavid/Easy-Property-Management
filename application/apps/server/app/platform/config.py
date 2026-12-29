@@ -13,8 +13,12 @@ class LocalConfigError(ValueError):
 
 
 def application_root() -> Path:
-    """Return the repository's application directory, independent of the current shell directory."""
-    return Path(__file__).resolve().parents[4]
+    """Return the repository or staged-release application directory, independent of cwd."""
+    resolved = Path(__file__).resolve()
+    staged_root = resolved.parents[2]
+    if (staged_root / "database").is_dir() and (staged_root / "alembic.ini").is_file():
+        return staged_root
+    return resolved.parents[4]
 
 
 def repository_root() -> Path:

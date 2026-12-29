@@ -2,7 +2,7 @@
 
 Status: planned for implementation after HOSTED-001; not delivered. This plan expands
 PORTAL-001/002 in the [backlog](../FEATURE_BACKLOG.md). It does not add either portal
-to the capacity-qualified Free-only Pilot 0. Use the [hosted foundation](../hosting/design/HOSTED_MVP_DESIGN.md),
+to the capacity-qualified Pilot 0 cohort. Use the [hosted foundation](../hosting/design/HOSTED_MVP_DESIGN.md),
 [current module ownership](../ARCHITECTURE.md) and [payment design](PAY-001_DESIGN.md).
 
 ## Development and deployment

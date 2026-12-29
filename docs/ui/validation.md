@@ -8,7 +8,7 @@ TASK-001 completion on October 12, 2026 passed twelve focused Task browser cases
 
 ## Current Playwright coverage inventory
 
-Inventory captured **December 14, 2026**, using test discovery for all seven configurations below. Counts include parameterized cases, not just handwritten `test()` declarations. **Discovery is not execution:** these totals do not establish a current full-suite pass. The delivery evidence elsewhere on this page retains its original validation dates.
+Inventory baseline captured **December 14, 2026** (since expanded by `STORAGE-001.5` `storage-001-5.spec.ts` and `SUB-002`/`SUB-003` cases in `hosted-settings.spec.ts`, `admin-lite.spec.ts`, and `portfolio-status.spec.ts`, bringing total discovered spec files to **71** — 15 in `playwright.components.config.ts` + 1 in `playwright.recovery.config.ts`). Counts in the table below reflect the Dec 14 baseline discovery snapshot. **Discovery is not execution:** these totals do not establish a current full-suite pass. The delivery evidence elsewhere on this page retains its original validation dates.
 
 There is no configured Playwright line/branch or CSS coverage measurement, so no code-coverage percentage is available. Test counts also do not measure the percentage of backend API operations exercised.
 

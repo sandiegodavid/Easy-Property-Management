@@ -65,7 +65,7 @@ Attach case documents from the termination context. History retains proposals an
 1. Open **Leasing → Inspection templates** to find, create, duplicate, or archive a reusable checklist. Changes to a template apply to future reports. Existing reports keep their checklist.
 2. From the lease’s **Inspections** section, start or continue the move-in or move-out inspection. You can also find open work in Leasing, Property → Leases, and Home → Needs action.
 3. Preview a compatible template or choose **Start blank**. You can add rooms and items to either. On a draft, renaming or reordering an item keeps its files attached. Keep any item that has active or archived evidence. You can still edit or reorder it.
-4. Choose a room or show only unfinished observations. Record condition, cleanliness and notes, attach photos or files to the item, and use **Save and next** to move through the checklist.
+4. Use the walkthrough progress bar and room jump pills (or the **Room** selector) to switch rooms or show only unfinished observations. Record condition (via quick-tap condition chips or dropdown), cleanliness and notes, attach photos or files to the item, and use **Mark completed** or **Save and next** to move through the checklist.
 5. Record acknowledgments for the participants active on the walkthrough date. Attendance and acknowledgment are separate. Check for responses that need to be recorded again after changes to the report.
 6. Review the finalization checklist. It links to unfinished items, lists pending acknowledgments, and explains occupancy date requirements. Confirm finalization to lock the report.
 
@@ -85,7 +85,7 @@ Use a finalized observation or reviewed comparison to open the deposit workflow 
 
 Attach files from the Lease, termination case or Inspection observation so the association is correct. Unavailable content remains visible as metadata/history without an enabled download. Archive an evidence link only with the required confirmation/reason; this removes the active association, not necessarily the underlying retained file. Archiving draft observation evidence resets the report acknowledgments. Review the revised report and record the decisions again before finalizing.
 
-If a file response was interrupted, check the original result and reselect the same file when prompted. If an inline observation save was interrupted, reopen that item from the same browser tab to recover your edits.
+If a file response was interrupted, check the original result and reselect the same file when prompted; on an unfinished draft (before submission), you can use **Clear saved file and choose another** if a mobile camera photo is no longer available locally. Non-previewable HEIC/HEIF inspection photos remain accessible through a labeled fallback card and download link. If an inline observation save was interrupted, reopen that item from the same browser tab to recover your edits.
 
 ## Signed clauses and operating notes
 

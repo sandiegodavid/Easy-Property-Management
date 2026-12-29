@@ -68,6 +68,7 @@ class OperatorSummary(Contract):
     access: Section[Access]
     usage: Section[StorageUsage]
     protection: Section[Protection]
+    degraded_modules: tuple[StrictStr, ...] | None = None
     release_id: CanonicalId
     binding_id: CanonicalId | None = None
     resource_generation: Revision | None = None

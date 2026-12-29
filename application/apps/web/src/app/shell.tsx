@@ -16,11 +16,27 @@ import {
   useParams,
   useSearchParams,
 } from "react-router-dom";
+import {
+  FORM_FACTOR_QUERIES,
+  MobileFormChromeProvider,
+  ScrollStrip,
+  useFormFactor,
+  useMediaQuery,
+  useMobileFormChrome,
+} from "@epm/ui";
 import { useWorkspace } from "./workspace-gate";
+import {
+  MobileBottomBar,
+  MobileTopBar,
+  NavigationIcon,
+  TabletRail,
+  WorkspaceStatusBlock,
+} from "./mobile-navigation";
 import { PageAsOfProvider } from "../shared/page-as-of";
 import {
   destinations,
   destination,
+  orderedNavigationDestinations,
   ownerSections,
   propertySections,
   contextSectionLabels,
@@ -52,7 +68,7 @@ import {
 import { readResult } from "../workflows/reads";
 import { ContactList } from "../workflows/identity-detail";
 import { HostedMaintenanceBanner } from "./hosted-settings";
-import { hostedMode } from "./hosted-session-state";
+import { hostedMode, supportContact } from "./hosted-session-state";
 import { useFeedbackAvailability } from "./product-feedback";
 
 const IdentityWorkspace = lazy(() =>
@@ -79,43 +95,6 @@ const AiDraftReview = lazy(() =>
 const AiGovernanceSettings = lazy(() =>
   import("../workflows/ai-governance").then((view) => ({ default: view.AiGovernanceSettings })),
 );
-
-function NavigationIcon({
-  kind,
-}: {
-  kind: (typeof destinations)[number]["icon"] | "feedback" | "invite";
-}) {
-  const paths = {
-    home: "m3 10 9-7 9 7v10H3Zm6 10v-8h6v8",
-    building: "M4 21V3h12v18M16 9h4v12M8 7h4M8 11h4M8 15h4M8 21v-3h4v3",
-    people:
-      "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.87M16 3a4 4 0 0 1 0 8M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
-    key: "M15 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M11 11v10M11 17h4M11 21h3",
-    wallet: "M20 8V4H4v16h16v-5M4 8h18v8h-7V8",
-    tools: "m14 6 4 4M4 20l8-8M14 3l-3 3 7 7 3-3M3 15l6 6",
-    settings:
-      "M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
-    feedback: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 9h8M8 13h5",
-    invite:
-      "M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M12.5 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M20 8v6M17 11h6",
-  };
-  return (
-    <svg
-      className="navigation-icon"
-      viewBox="0 0 24 24"
-      width="17"
-      height="17"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d={paths[kind]} />
-    </svg>
-  );
-}
 
 function SidebarNavigation({
   items,
@@ -482,13 +461,17 @@ function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
             )}
           </div>
         </div>
-        <nav className="page-tabs" aria-label={`${kind} sections`}>
+        <ScrollStrip
+          className="page-tabs"
+          aria-label={`${kind} sections`}
+          activeKey={location.pathname}
+        >
           {sections.map((section) => (
             <NavLink key={section} state={navigationState} to={`${section}?${params.toString()}`}>
               {contextSectionLabels[section]}
             </NavLink>
           ))}
-        </nav>
+        </ScrollStrip>
       </div>
       {kind === "property" ? (
         <div className="property-workspace-content" role="region" aria-label="Property content">
@@ -500,7 +483,39 @@ function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
     </section>
   );
 }
+const ROUTE_DEGRADED_MODULES: ReadonlyArray<{ prefix: string; modules: readonly string[] }> = [
+  { prefix: "/money", modules: ["finance", "owner_accounting"] },
+  { prefix: "/properties", modules: ["portfolio"] },
+  { prefix: "/owners", modules: ["owner_management", "parties"] },
+  { prefix: "/tenants", modules: ["tenants", "parties"] },
+  { prefix: "/parties", modules: ["tenants", "parties"] },
+  { prefix: "/leasing", modules: ["leases"] },
+  { prefix: "/maintenance", modules: ["maintenance"] },
+  { prefix: "/providers", modules: ["vendors"] },
+  { prefix: "/settings/recovery", modules: ["operator_recovery"] },
+  { prefix: "/coverage", modules: ["operator_coverage"] },
+];
+
+function degradedForRoute(
+  pathname: string,
+  degraded: ReadonlyArray<{
+    module: string;
+    label: string;
+    accessMode: string;
+    supportReference: string;
+  }>,
+) {
+  const entry = ROUTE_DEGRADED_MODULES.find(
+    (item) => pathname === item.prefix || pathname.startsWith(`${item.prefix}/`),
+  );
+  if (!entry) return null;
+  return degraded.find((item) => entry.modules.includes(item.module)) ?? null;
+}
+
 function Layout() {
+  const formFactor = useFormFactor();
+  const tabletDocked = useMediaQuery(FORM_FACTOR_QUERIES.tabletDocked);
+  const { hasFullPageForm } = useMobileFormChrome();
   const feedback = useFeedbackAvailability();
   useParentScroll();
   const { bootstrap, scope } = useWorkspace();
@@ -519,10 +534,8 @@ function Layout() {
   });
   const { draft } = usePreferences();
   const location = useLocation();
-  const drawer = useRef<HTMLDetailsElement>(null);
   const content = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (drawer.current) drawer.current.open = false;
     const searchInput =
       location.pathname === "/search"
         ? content.current?.querySelector<HTMLInputElement>("[data-workspace-search]")
@@ -556,104 +569,98 @@ function Layout() {
     document.addEventListener("keydown", shortcut);
     return () => document.removeEventListener("keydown", shortcut);
   }, [location.pathname, shellNavigate]);
-  const ordered = draft.destinationOrder.flatMap((id) => {
-    const item = destination(id);
-    return item &&
-      item.id !== "settings" &&
-      (!item.capability || bootstrap.capabilities.includes(item.capability))
-      ? [item]
-      : [];
-  });
+  const ordered = orderedNavigationDestinations(draft.destinationOrder, bootstrap.capabilities);
+  const recoveryDegraded = (bootstrap.degradedModules ?? []).some(
+    (item) => item.module === "operator_recovery",
+  );
   const recoverySummary = useQuery({
     queryKey: scope.key("recovery-list", undefined),
-    enabled: scope.canWrite,
+    enabled: scope.canWrite && !recoveryDegraded,
     retry: false,
     staleTime: 30_000,
     queryFn: ({ signal }) => fetchRecoveryPage(signal, undefined),
     select: (data) => data.matchingTotal,
   });
   const unfinishedCount = recoverySummary.data ?? 0;
+  const contact = hostedMode() ? supportContact() : null;
+  const routeDegraded = degradedForRoute(location.pathname, bootstrap.degradedModules ?? []);
+  const backupAttention = !hostedMode() && (backup.isError || Boolean(backup.data?.needsAttention));
+  const showMobileBottomBar = formFactor === "mobile" && !hasFullPageForm;
+
   return (
-    <div className="shell">
+    <div
+      className={`shell shell--${formFactor}`}
+      data-has-bottom-bar={showMobileBottomBar ? "true" : undefined}
+    >
       <a className="skip-link" href="#workspace-content">
         Skip to content
       </a>
-      <aside>
-        <div className="wide-nav">
-          <SidebarNavigation items={ordered} hiddenIds={draft.hiddenDestinationIds} bounded />
-        </div>
-        <details className="narrow-nav" ref={drawer}>
-          <summary>Navigation</summary>
-          <SidebarNavigation items={ordered} hiddenIds={draft.hiddenDestinationIds} />
-        </details>
-        <div className="sidebar-footer">
-          <NavLink to="/settings">
-            <NavigationIcon kind="settings" />
-            Settings
-          </NavLink>
-          {feedback.data?.feedbackFormUrl && (
-            <a href={feedback.data.feedbackFormUrl} target="_blank" rel="noopener noreferrer">
-              <NavigationIcon kind="feedback" />
-              Send feedback
-            </a>
-          )}
-          {feedback.data?.inviteRequestUrl && (
-            <a href={feedback.data.inviteRequestUrl} target="_blank" rel="noopener noreferrer">
-              <NavigationIcon kind="invite" />
-              Request invite
-            </a>
-          )}
-          <div className="sidebar-status" aria-label="Workspace and backup status">
-            <p role="status">
-              {hostedMode() ? "Demo workspace connected." : "Local workspace connected."}
-            </p>
-            {hostedMode() ? (
-              <p>Backups are managed by the administrator.</p>
-            ) : (
-              <p role="status">
-                {backup.isError
-                  ? "Backup status unavailable"
-                  : !backup.data
-                    ? "Checking backup status…"
-                    : backup.data.needsAttention
-                      ? "Backup needs attention"
-                      : !backup.data.lastSuccessAt
-                        ? "No successful backup yet"
-                        : "Last backup"}
-                {backup.data?.lastSuccessAt && !backup.isError && (
-                  <>
-                    {" · "}
-                    <time dateTime={backup.data.lastSuccessAt}>
-                      {new Date(backup.data.lastSuccessAt).toLocaleString(undefined, {
-                        dateStyle: "short",
-                        timeStyle: "short",
-                      })}
-                    </time>
-                  </>
-                )}
-              </p>
-            )}
+
+      {formFactor === "desktop" && (
+        <aside>
+          <div className="wide-nav">
+            <SidebarNavigation items={ordered} hiddenIds={draft.hiddenDestinationIds} bounded />
           </div>
-        </div>
-      </aside>
-      <section className="workspace-body">
-        <header className="workspace-toolbar">
-          <Link id="search-entry" to="/search">
-            Search (Ctrl/⌘ K)
-          </Link>
-          <Link to="/settings/recovery">
-            Unfinished forms
-            {unfinishedCount > 0 && (
-              <span
-                className="record-pill"
-                aria-label={`${unfinishedCount} unfinished ${unfinishedCount === 1 ? "form" : "forms"}`}
-              >
-                {unfinishedCount}
-              </span>
+          <div className="sidebar-footer">
+            <NavLink to="/settings">
+              <NavigationIcon kind="settings" />
+              Settings
+            </NavLink>
+            {feedback.data?.feedbackFormUrl && (
+              <a href={feedback.data.feedbackFormUrl} target="_blank" rel="noopener noreferrer">
+                <NavigationIcon kind="feedback" />
+                Send feedback
+              </a>
             )}
-          </Link>
-          <HomeReturn />
-        </header>
+            {feedback.data?.inviteRequestUrl && (
+              <a href={feedback.data.inviteRequestUrl} target="_blank" rel="noopener noreferrer">
+                <NavigationIcon kind="invite" />
+                Request invite
+              </a>
+            )}
+            <WorkspaceStatusBlock backup={backup} />
+          </div>
+        </aside>
+      )}
+
+      {formFactor === "tablet" && (
+        <TabletRail
+          ordered={ordered}
+          hiddenIds={draft.hiddenDestinationIds}
+          docked={tabletDocked}
+          feedback={feedback.data}
+          backup={backup}
+        />
+      )}
+
+      {formFactor === "mobile" && <MobileTopBar unfinishedCount={unfinishedCount} />}
+
+      <section className="workspace-body">
+        {formFactor !== "mobile" && (
+          <header className="workspace-toolbar">
+            <Link id="search-entry" to="/search">
+              Search (Ctrl/⌘ K)
+            </Link>
+            <Link to="/settings/recovery">
+              Unfinished forms
+              {unfinishedCount > 0 && (
+                <span
+                  className="record-pill"
+                  aria-label={`${unfinishedCount} unfinished ${unfinishedCount === 1 ? "form" : "forms"}`}
+                >
+                  {unfinishedCount}
+                </span>
+              )}
+            </Link>
+            <HomeReturn />
+          </header>
+        )}
+        {formFactor !== "desktop" && backupAttention && (
+          <p role="status" className="mobile-backup-alert">
+            {backup.isError ? "Backup status unavailable." : "Backup needs attention."}{" "}
+            <Link to="/settings">Open Settings</Link>
+          </p>
+        )}
         <HostedMaintenanceBanner />
         <CapacityDraftReturn />
         {(bootstrap.degradedModules?.length ?? 0) > 0 && (
@@ -667,7 +674,8 @@ function Layout() {
                 Other workspace areas remain available.{" "}
                 {hostedMode() ? (
                   <>
-                    Reference: <code>{item.supportReference}</code>.
+                    Reference: <code>{item.supportReference}</code>
+                    {contact ? ` · Support: ${contact}` : ""}.
                   </>
                 ) : (
                   <>
@@ -685,18 +693,69 @@ function Layout() {
         )}
         <section id="workspace-content" tabIndex={-1} ref={content}>
           <PageAsOfProvider key={location.pathname}>
+            {formFactor === "mobile" && (
+              <div className="mobile-home-return">
+                <HomeReturn />
+              </div>
+            )}
             <DirectoryParentReturn />
             {location.pathname.startsWith("/settings/") &&
               !new URLSearchParams(location.search).has("workflow") && (
                 <ParentBackLink to="/settings">← Back to Settings</ParentBackLink>
               )}
             {location.pathname === "/search" && <ParentBackLink to="/home" />}
-            <Suspense fallback={<p role="status">Loading page…</p>}>
-              <Outlet />
-            </Suspense>
+            {routeDegraded?.accessMode === "blocked" ? (
+              <section
+                className="settings-card"
+                aria-label={`${routeDegraded.label} temporarily unavailable`}
+                data-testid="degraded-module-blocked-card"
+              >
+                <h2>{routeDegraded.label} is temporarily unavailable</h2>
+                <p>
+                  This workspace area is paused while a data consistency check is reviewed. Other
+                  workspace areas remain available.
+                </p>
+                <p>
+                  Reference: <code>{routeDegraded.supportReference}</code>
+                  {contact ? ` · Support: ${contact}` : ""}
+                </p>
+                <p>
+                  <Link to="/home">← Back to Home</Link>
+                  {!hostedMode() && (
+                    <>
+                      {" · "}
+                      <Link to="/settings">Open Settings</Link>
+                    </>
+                  )}
+                </p>
+              </section>
+            ) : (
+              <>
+                {routeDegraded?.accessMode === "read_only" && (
+                  <p role="status" data-testid="degraded-module-readonly-notice">
+                    <strong>{routeDegraded.label}</strong> is read-only while consistency check is
+                    under review (Reference: <code>{routeDegraded.supportReference}</code>).
+                  </p>
+                )}
+                <Suspense fallback={<p role="status">Loading page…</p>}>
+                  <Outlet />
+                </Suspense>
+              </>
+            )}
           </PageAsOfProvider>
         </section>
       </section>
+
+      {formFactor === "mobile" && (
+        <MobileBottomBar
+          ordered={ordered}
+          hiddenIds={draft.hiddenDestinationIds}
+          destinationOrder={draft.destinationOrder}
+          unfinishedCount={unfinishedCount}
+          feedback={feedback.data}
+          backup={backup}
+        />
+      )}
     </div>
   );
 }
@@ -850,7 +909,9 @@ export function ApplicationShell() {
   );
   return (
     <PreferencesProvider>
-      <RouterProvider router={router} />
+      <MobileFormChromeProvider>
+        <RouterProvider router={router} />
+      </MobileFormChromeProvider>
     </PreferencesProvider>
   );
 }

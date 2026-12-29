@@ -1,5 +1,6 @@
 import { record, scalar } from "@epm/contracts/workflows";
 import { api } from "@epm/contracts";
+import { ResponsiveTable } from "@epm/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useWorkspace } from "../app/workspace-gate";
 import { usePropertyRecord } from "../shared/use-property-record";
@@ -146,32 +147,36 @@ export function ConcernContext({
             Record a replacement when the owner, property, or other context was wrong. The original
             evidence stays with the dismissed concern.
           </p>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Context</th>
-                <th scope="col">Original</th>
-                <th scope="col">Replacement</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map(([title, key, before, after]) => (
-                <tr key={key}>
-                  <th scope="row">{title}</th>
-                  <td>
-                    {key === "originatingCommunicationId" && prior[key] ? (
-                      <SourceWorkflowLink to={workUrl("communication", scalar(prior[key]))}>
-                        View original conversation
-                      </SourceWorkflowLink>
-                    ) : (
-                      scalar(before, "None")
-                    )}
-                  </td>
-                  <td>{scalar(after, values[key] ? "Name unavailable" : "None")}</td>
+          <ResponsiveTable label="Owner concern context comparison" stackOnMobile>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Context</th>
+                  <th scope="col">Original</th>
+                  <th scope="col">Replacement</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map(([title, key, before, after]) => (
+                  <tr key={key}>
+                    <th scope="row">{title}</th>
+                    <td data-label="Original">
+                      {key === "originatingCommunicationId" && prior[key] ? (
+                        <SourceWorkflowLink to={workUrl("communication", scalar(prior[key]))}>
+                          View original conversation
+                        </SourceWorkflowLink>
+                      ) : (
+                        scalar(before, "None")
+                      )}
+                    </td>
+                    <td data-label="Replacement">
+                      {scalar(after, values[key] ? "Name unavailable" : "None")}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </ResponsiveTable>
           {!changed && (
             <p>
               Choose the context that needs correcting, or reopen the original concern to continue

@@ -29,6 +29,20 @@
   --type-small: 0.75rem;
   --type-body: 0.875rem;
   --motion: 120ms;
+  --tap-min: 2.75rem;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --mobile-topbar-height: 3.25rem;
+  --mobile-tabbar-height: 4rem;
+  --tablet-rail-collapsed: 4rem;
+  --tablet-rail-expanded: 13.75rem;
+  --z-sticky: 20;
+  --z-chrome: 30;
+  --z-sheet: 50;
+  --scroll-pad-top: 0.75rem;
+  --scroll-pad-bottom: 0.75rem;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;

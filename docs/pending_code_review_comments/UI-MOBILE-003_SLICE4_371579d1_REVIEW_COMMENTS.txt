@@ -1,0 +1,16 @@
+Operator Mobile Experience Deep Improvements (UI-MOBILE-003) — Slice 4 Code Review
+Commit reviewed: 371579d1 (branch mobile_ui_improve)
+Reviewed December 28, 2026.
+Re-reviewed December 28, 2026 on follow-up commit 4d425ff5. Both findings are resolved (0 open, 0 regressed).
+
+Home Collection filter sheet input focus stability (home-collection-page.tsx)
+
+1. [P2] [resolved 2026-12-28] Keying `Page size` `<input type="number">` directly on `limit` unmounts the input and drops keyboard focus on debounced typing or spinner edits.
+   References: application/apps/web/src/shared/home-collection-page.tsx:31-33, :134-156; application/apps/web/tests/responsive-mobile-tablet.spec.ts:1425-1430
+   Resolution verified (2026-12-28 on 4d425ff5): Replaced remounting `key` props with controlled `value={filters.horizonDays}` (`onChange` calling `updateFilterParams`) and render-synced controlled `limitEntry` state (`{ synced: limit, value: String(limit) }`), preserving keyboard focus across debounced URL updates while syncing chip removal, Clear, and Back/Forward immediately (verified in `responsive-mobile-tablet.spec.ts` 11/11 and `home-collections.spec.ts`).
+
+Settings mobile bottom-bar preview ARIA hygiene (preferences.tsx)
+
+2. [P2] [resolved 2026-12-28] Outer preview `<div>` sets `aria-label` on a generic element (prohibited under ARIA 1.2).
+   References: application/apps/web/src/app/preferences.tsx:206, :324-331
+   Resolution verified (2026-12-28 on 4d425ff5): Removed `aria-label` from the outer generic `<div className="settings-mobile-preview">` and wired `aria-labelledby={previewTitleId}` on the inner `<div role="group">` referencing `<p id={previewTitleId}>Phone bottom bar preview</p>`.

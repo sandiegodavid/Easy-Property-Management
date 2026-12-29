@@ -53,7 +53,7 @@ class OperatorRecoveryModel(LocalBase):
             "json_valid(payload_json) AND json_type(payload_json) = 'object' AND length(cast(payload_json AS BLOB)) <= 65536"
         ),
         CheckConstraint(
-            "status IN ('active','outcome_unknown','reconciled','discarded','expired')"
+            "status IN ('active','outcome_unknown','reconciled','discarded','expired','quarantined')"
         ),
         CheckConstraint(
             "(source_kind IS NULL AND source_id IS NULL AND base_source_revision IS NULL) OR (source_kind IS NOT NULL AND source_id IS NOT NULL)"
@@ -92,7 +92,9 @@ class OperatorOperationModel(LocalBase):
             "length(id) = 36 AND length(idempotency_key) = 36 AND length(correlation_id) = 36"
         ),
         CheckConstraint("entity_type IN ('operator_preferences','operator_recovery')"),
-        CheckConstraint("action IN ('updated','saved','discarded','expired','reconciled')"),
+        CheckConstraint(
+            "action IN ('updated','saved','discarded','expired','reconciled','quarantined')"
+        ),
         CheckConstraint(
             "length(request_fingerprint) = 64 AND request_fingerprint NOT GLOB '*[^0-9a-f]*'"
         ),

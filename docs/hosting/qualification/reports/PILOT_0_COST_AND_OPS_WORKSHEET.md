@@ -2,7 +2,7 @@
 
 **Owner:** `DC Technology`  
 **Support Contact (`EPM_SUPPORT_CONTACT`):** `dctech92130@gmail.com`  
-**Deployment:** `epm-h02-host` (`project-47b72bb7-ba90-42c9-910` / Project Number `732190125040`, Billing Account `0129C0-EFF863-71F114`, `us-west1-b`, `epmdemo.xyz`)  
+**Deployment:** `epm-h02-host` (`project-47b72bb7-ba90-42c9-910` / Project Number `732190125040`, Billing Account `0129C0-EFF863-71F114`, `us-west1-b`, live domain `stedana.com`; Nov 24 rehearsal domain `epmdemo.xyz`)  
 **Gross Monthly Launch Budget Target (Before Credits):** `$250.00 / month` (`250_000_000` USD micros)  
 **GCP Credits Expiry Date (D9):** `January 22, 2027`
 

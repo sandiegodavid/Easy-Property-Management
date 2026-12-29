@@ -1,0 +1,25 @@
+Operator Mobile Experience Deep Improvements (UI-MOBILE-003) — Slice 4 Review Response
+Addressing review file: docs/pending_code_review_comments/UI-MOBILE-003_SLICE4_371579d1_REVIEW_COMMENTS.txt
+Reviewed commit: 371579d1 (branch mobile_ui_improve)
+Date: December 28, 2026
+
+Summary of Changes
+------------------
+Both P2 findings (2/2) have been addressed:
+
+1. [P2] Home Collection `Page size` focus stability & chip/Clear synchronization (`home-collection-page.tsx`)
+   - Removed the remounting `key` props on `Upcoming horizon` and `Page size` in `application/apps/web/src/shared/home-collection-page.tsx:28-31,134-156`.
+   - Made `Upcoming horizon` a controlled `<select>` bound directly to `filters.horizonDays` with `onChange={(event) => { event.stopPropagation(); updateFilterParams({ horizonDays: event.target.value }); }}`, and replaced `Page size`'s `defaultValue` + remounting key with a render-synced controlled `limitEntry` state (`{ synced: limit, value: String(limit) }`, matching `search.tsx`). Direct typing/stepping never unmounts `<input name="limit">` or drops keyboard focus across debounced submits, while chip removal, `Clear filters`, and browser Back/Forward immediately update both controls in the mounted sheet DOM with zero batching race.
+   - Added a Playwright assertion in `application/apps/web/tests/responsive-mobile-tablet.spec.ts:1425-1430` confirming that editing `Page size` directly retains keyboard focus across the debounced URL update while chip removal syncs `Upcoming horizon` to `"7"`.
+
+2. [P2] Prohibited `aria-label` on generic preview `<div>` (`preferences.tsx`)
+   - Removed `aria-label="Mobile bottom bar preview"` from the outer plain `<div className="settings-mobile-preview">` in `application/apps/web/src/app/preferences.tsx:323-336`, assigned `id={previewTitleId}` to `<p className="settings-mobile-preview-title">Phone bottom bar preview</p>`, and linked the inner `<div role="group">` via `aria-labelledby={previewTitleId}` for strict ARIA 1.2 compliance.
+
+Validation Results
+------------------
+- `npm run format:check`: PASSED
+- `npm run lint` (`eslint . --max-warnings 0`): PASSED
+- `npm run typecheck`: PASSED (292 source files)
+- `npm run package:web`: PASSED
+- `npm run test:web -- apps/web/tests/responsive-mobile-tablet.spec.ts`: PASSED (11/11, including Slice 4 `Page size` focus-retention and chip-sync checks)
+- `npm run test:web -- apps/web/tests/home-collections.spec.ts apps/web/tests/shell.spec.ts`: PASSED (22/22)

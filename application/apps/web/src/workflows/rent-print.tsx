@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
+import { ResponsiveTable } from "@epm/ui";
 import { scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { formatDate, formatUsd } from "../shared/presentation";
@@ -96,70 +97,78 @@ export function LeaseRentStatement({
             Rent due {formatDate(range.dueFrom)} through {formatDate(range.dueTo)}. Balances reflect
             current adjustments and payments as of printing. Late fees and deposits are separate.
           </p>
-          <table className="receipt-allocation-table">
-            <thead>
-              <tr>
-                <th scope="col">Rent period</th>
-                <th scope="col">Due</th>
-                <th scope="col">Expected</th>
-                <th scope="col">Payments applied</th>
-                <th scope="col">Still due</th>
-              </tr>
-            </thead>
-            <tbody>
-              {statement.data.items.map((period) => (
-                <tr key={period.id}>
-                  <th scope="row">{rentPeriodLabel(period)}</th>
-                  <td>{formatDate(period.dueOn)}</td>
-                  <td>
-                    {period.chargeBreakdown?.length ? (
-                      period.chargeBreakdown.map((line, index) => (
-                        <div key={index}>
-                          {line.label} {formatUsd(cents(line.billedAmountMinor))}
-                        </div>
-                      ))
-                    ) : (
-                      <div>Original rent {formatUsd(cents(period.expectedAmountMinor))}</div>
-                    )}
-                    {period.adjustments?.map((adjustment) => (
-                      <div key={adjustment.id}>
-                        {adjustment.adjustmentKind === "credit" ? "Credit" : "Charge"}{" "}
-                        {formatUsd(cents(adjustment.amountMinor))} ·{" "}
-                        {formatDate(adjustment.effectiveOn)}
-                        {adjustment.voidedAt && " · Voided"}
-                      </div>
-                    ))}
-                    <strong>
-                      Net rent{" "}
-                      {formatUsd(
-                        cents(period.netExpectedAmountMinor ?? period.expectedAmountMinor),
-                      )}
-                    </strong>
-                    {period.voidedAt && " · Voided"}
-                  </td>
-                  <td>
-                    {period.allocationSummaries.map((entry) => (
-                      <div key={entry.allocationId}>
-                        Received {formatDate(entry.receivedOn)} ·{" "}
-                        {formatUsd(cents(entry.amountMinor))}
-                        {entry.appliedAsCredit &&
-                          entry.appliedOn &&
-                          " · Credit applied " + formatDate(entry.appliedOn)}
-                        {entry.reversalKind === "nsf_returned"
-                          ? " · Returned (NSF)" +
-                            (entry.returnedOn ? " " + formatDate(entry.returnedOn) : "")
-                          : entry.receiptLifecycleStatus === "voided" && " · Voided"}
-                      </div>
-                    ))}
-                    <strong>Active payments {formatUsd(cents(period.receivedAmountMinor))}</strong>
-                  </td>
-                  <td>
-                    {period.voidedAt ? "Voided" : formatUsd(cents(period.outstandingAmountMinor))}
-                  </td>
+          <ResponsiveTable
+            label="Statement periods"
+            stickyFirstColumn
+            className="receipt-allocation-scroll"
+          >
+            <table className="receipt-allocation-table">
+              <thead>
+                <tr>
+                  <th scope="col">Rent period</th>
+                  <th scope="col">Due</th>
+                  <th scope="col">Expected</th>
+                  <th scope="col">Payments applied</th>
+                  <th scope="col">Still due</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {statement.data.items.map((period) => (
+                  <tr key={period.id}>
+                    <th scope="row">{rentPeriodLabel(period)}</th>
+                    <td>{formatDate(period.dueOn)}</td>
+                    <td>
+                      {period.chargeBreakdown?.length ? (
+                        period.chargeBreakdown.map((line, index) => (
+                          <div key={index}>
+                            {line.label} {formatUsd(cents(line.billedAmountMinor))}
+                          </div>
+                        ))
+                      ) : (
+                        <div>Original rent {formatUsd(cents(period.expectedAmountMinor))}</div>
+                      )}
+                      {period.adjustments?.map((adjustment) => (
+                        <div key={adjustment.id}>
+                          {adjustment.adjustmentKind === "credit" ? "Credit" : "Charge"}{" "}
+                          {formatUsd(cents(adjustment.amountMinor))} ·{" "}
+                          {formatDate(adjustment.effectiveOn)}
+                          {adjustment.voidedAt && " · Voided"}
+                        </div>
+                      ))}
+                      <strong>
+                        Net rent{" "}
+                        {formatUsd(
+                          cents(period.netExpectedAmountMinor ?? period.expectedAmountMinor),
+                        )}
+                      </strong>
+                      {period.voidedAt && " · Voided"}
+                    </td>
+                    <td>
+                      {period.allocationSummaries.map((entry) => (
+                        <div key={entry.allocationId}>
+                          Received {formatDate(entry.receivedOn)} ·{" "}
+                          {formatUsd(cents(entry.amountMinor))}
+                          {entry.appliedAsCredit &&
+                            entry.appliedOn &&
+                            " · Credit applied " + formatDate(entry.appliedOn)}
+                          {entry.reversalKind === "nsf_returned"
+                            ? " · Returned (NSF)" +
+                              (entry.returnedOn ? " " + formatDate(entry.returnedOn) : "")
+                            : entry.receiptLifecycleStatus === "voided" && " · Voided"}
+                        </div>
+                      ))}
+                      <strong>
+                        Active payments {formatUsd(cents(period.receivedAmountMinor))}
+                      </strong>
+                    </td>
+                    <td>
+                      {period.voidedAt ? "Voided" : formatUsd(cents(period.outstandingAmountMinor))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </ResponsiveTable>
           {!statement.data.items.length && <p>No recorded rent periods in this range.</p>}
         </RentPrintSheet>
       )}

@@ -1,9 +1,13 @@
 """OPS-owned persistence on a caller-owned source snapshot."""
 
-import json
 from dataclasses import dataclass
+from datetime import timedelta
+import hashlib
+import json
+import re
+from uuid import uuid4
 
-from sqlalchemy import func, select, update, literal_column
+from sqlalchemy import column, func, literal_column, select, table, update
 from sqlalchemy.exc import DBAPIError
 
 from app.modules.finance.application.money_ports import MoneyContextReader
@@ -18,18 +22,32 @@ from app.modules.operator.application.search_ports import MetadataSearchRegistry
 from app.modules.operator.application.coverage_sources import CoverageSources
 from app.modules.operator.infrastructure.sqlalchemy_models import OperatorCoverageReviewModel
 
+from app.modules.operator.application.recovery_results import receipt_projection
+from app.modules.operator.application.recovery_schemas import validate_payload
 from app.modules.operator.domain.models import (
-    Preferences,
+    OperatorConflict,
+    OperatorError,
+    OperatorSectionUnavailable,
     OperatorStorageFailure,
     OperatorUnavailable,
-    OperatorSectionUnavailable,
+    Preferences,
     canonical,
+    identifier,
+    source_identifier,
+    utc,
+)
+from app.modules.operator.infrastructure.schema_validation import (
+    RECOVERY_FIELDS,
+    _validate_command_identity,
+    portable_json,
 )
 from app.modules.operator.infrastructure.sqlalchemy_models import (
+    OperatorOperationModel,
     OperatorPreferenceModel,
     OperatorRecoveryModel,
-    OperatorOperationModel,
 )
+from app.platform.attempt_fences import CommandAttemptFenceModel
+from app.platform.sqlalchemy_models import LocalBase
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 from app.platform.coverage import CoverageSubject
 from app.platform.context_reads import ReadPage
@@ -491,9 +509,156 @@ class SQLiteOperatorTransaction:
             self.connection, value["form_key"], value["attempt_key"], value["request_fingerprint"]
         )
 
+    def _latest_recovery_operation(self, record_id: str):
+        op_table = OperatorOperationModel.__table__
+        return (
+            self.connection.execute(
+                select(op_table)
+                .where(
+                    op_table.c.entity_type == "operator_recovery",
+                    op_table.c.entity_id == record_id,
+                )
+                .order_by(op_table.c.resulting_revision.desc())
+                .limit(1)
+            )
+            .mappings()
+            .first()
+        )
+
+    def _preserved_fields_match_latest(self, value, payload) -> bool:
+        latest = self._latest_recovery_operation(value["id"])
+        if latest is None or latest["resulting_revision"] != value["revision"]:
+            return False
+        prior = json.loads(latest["result_json"])
+        preserved = {
+            api: stored
+            for api, stored in RECOVERY_FIELDS.items()
+            if api not in {"requestFingerprint"}
+        }
+        return (
+            all(prior.get(api) == value[stored] for api, stored in preserved.items())
+            and prior.get("payload") == payload
+        )
+
+    def resolve_remediation_outcome(self, value):
+        """Return (receipt_dict, authoritative_fingerprint) if a matching committed outcome exists."""
+        if value.get("status") not in {"outcome_unknown", "reconciled"}:
+            return None
+        attempt_key = value.get("attempt_key")
+        if attempt_key is None:
+            return None
+        try:
+            identifier(attempt_key)
+            payload = portable_json(value["payload_json"])
+            if validate_payload(value["form_key"], value["schema_version"], payload) != payload:
+                return None
+            if value["source_id"] is not None:
+                source_identifier(value["source_kind"], value["source_id"])
+            if utc(value["expires_at"]) != utc(value["saved_at"]) + timedelta(days=30):
+                return None
+            if self.attempt_closed(value, attempt_key):
+                return None
+            if not self._preserved_fields_match_latest(value, payload):
+                return None
+        except ValueError, TypeError, KeyError, AttributeError:
+            return None
+
+        binding = self.references.commands.get(value["form_key"])
+        if binding is not None:
+            return self._resolve_bound_remediation_outcome(value, payload, binding)
+        return self._resolve_legacy_remediation_outcome(value, payload)
+
+    def _resolve_bound_remediation_outcome(self, value, payload, binding):
+        try:
+            _validate_command_identity(value, binding)
+            outcome = binding.reader.outcome(
+                self.connection, value["attempt_key"], family=binding.family
+            )
+            if outcome is None or outcome.action != binding.receipt_action:
+                return None
+            if binding.source_kind is not None and outcome.source_id != value["source_id"]:
+                return None
+            fp_payload = (
+                binding.fingerprint_payload(self.connection, value["source_id"], payload)
+                if binding.fingerprint_payload is not None
+                else payload
+            )
+            calculated = binding.fingerprint(value["source_id"], fp_payload, value["attempt_key"])
+            if outcome.request_fingerprint != calculated:
+                return None
+            receipt = receipt_projection(outcome, binding.result_kind, value["attempt_key"])
+            return receipt, outcome.request_fingerprint
+        except ValueError, TypeError, KeyError, AttributeError:
+            return None
+
+    def _resolve_legacy_remediation_outcome(self, value, payload):
+        form_key = value["form_key"]
+        attempt_key = value["attempt_key"]
+        recomputed = None
+        if hasattr(self.references, "_standalone_fingerprint"):
+            try:
+                recomputed = self.references._standalone_fingerprint(form_key, payload, attempt_key)
+            except OperatorError, ValueError, TypeError, KeyError:
+                return None
+        req_fp = recomputed if recomputed is not None else value.get("request_fingerprint")
+        if not isinstance(req_fp, str) or not re.fullmatch("[0-9a-f]{64}", req_fp):
+            return None
+        try:
+            receipt = self.references.resolve_attempt(
+                self.connection, form_key, attempt_key, req_fp
+            )
+        except OperatorConflict, ValueError, TypeError, KeyError:
+            return None
+        return (receipt, req_fp) if receipt is not None else None
+
+    def close_attempt_for_quarantine(self, value, instant):
+        """Close an uncommitted open attempt fence when quarantining a recovery record."""
+        attempt_key = value.get("attempt_key")
+        if not isinstance(attempt_key, str):
+            return None
+        try:
+            identifier(attempt_key)
+        except ValueError:
+            return None
+        raw_fp = value.get("request_fingerprint")
+        req_fp = (
+            raw_fp
+            if isinstance(raw_fp, str) and re.fullmatch("[0-9a-f]{64}", raw_fp)
+            else hashlib.sha256(
+                f"quarantined:{value['id']}:{attempt_key}:{raw_fp or ''}".encode()
+            ).hexdigest()
+        )
+        try:
+            receipt_table = self.references.attempt_namespace(value["form_key"])
+        except KeyError:
+            return None
+        if self.attempt_closed(value, attempt_key):
+            return None
+        owner = LocalBase.metadata.tables.get(receipt_table)
+        if owner is None:
+            owner = table(receipt_table, column("idempotency_key"))
+        committed = self.connection.execute(
+            select(owner.c.idempotency_key).where(owner.c.idempotency_key == attempt_key).limit(1)
+        ).first()
+        if committed is not None:
+            return None
+        self.connection.execute(
+            CommandAttemptFenceModel.__table__.insert().values(
+                id=str(uuid4()),
+                attempt_key=attempt_key,
+                receipt_table=receipt_table,
+                recovery_id=value["id"],
+                form_key=value["form_key"],
+                request_fingerprint=req_fp,
+                created_at=instant.isoformat(),
+            )
+        )
+        return attempt_key, req_fp
+
     def record_change(self, **change):
+        reason = change.pop("reason", "Operator support record changed.")
         self.recorder.record_change(
             self.connection.connection.driver_connection,
-            reason="Operator support record changed.",
+            reason=reason,
             **change,
         )

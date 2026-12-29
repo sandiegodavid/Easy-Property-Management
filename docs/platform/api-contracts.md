@@ -10,11 +10,15 @@ FastAPI composition is in [bootstrap/api.py](../../application/apps/server/app/b
 
 | Status | Meaning |
 | --- | --- |
-| 413 | Request content exceeds a declared size/count/text bound |
-| 422 | Malformed typed input, including other schema validation failures |
+| 403 | Authorization, CSRF/origin/route denial, or `subscription_restricted` |
 | 404 | Requested record/operation is absent |
-| 409 | Revision, lifecycle, evidence, changed-key or view-continuation conflict |
-| 503 | Workspace/provider/capability unavailable or busy |
+| 409 | Revision, lifecycle, evidence, changed-key, `submission_closed`, `unit_limit_exceeded`, or view-continuation conflict |
+| 413 | Request content exceeds a declared size/count/text bound |
+| 415 | Disallowed uploaded media type/extension (`file_type_not_allowed`) |
+| 416 | Unsatisfiable byte range on R2 content playback (`Content-Range: bytes */<size>`) |
+| 422 | Malformed typed input, including file type mismatch (`file_type_mismatch`) and schema validation failures |
+| 429 | File upload or blob-proxy rate limiting (`file_rate_limited`, with `Retry-After`) |
+| 503 | Workspace/provider/entitlement (`hosted_entitlement_unavailable`) unavailable/busy, or Tier 2 `module_degraded` (`module`, `accessMode`, `diagnosticCode`, `supportReference`; degraded read-only `200` GET responses include `X-EPM-Module-Degraded: <module>`) |
 | 500 | Safe internal/integrity failure when the owning boundary cannot provide a valid result |
 
 The global request-validation handler maps declared size violations to 413 and other request-schema failures to 422. Domain-specific exceptions still use their owning router mappings; the global handler does not infer every domain failure from text.

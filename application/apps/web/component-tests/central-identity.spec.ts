@@ -1,4 +1,11 @@
 import { expect, test } from "@playwright/test";
+import axe from "axe-core";
+
+declare global {
+  interface Window {
+    axe: typeof axe;
+  }
+}
 
 const flow = "00000000-0000-4000-8000-000000000099";
 
@@ -184,3 +191,65 @@ test("missing source flow offers a safe sign-in instruction", async ({ page }) =
   await expect(page.getByText("Open Sign in from your workspace")).toBeVisible();
   await expect(page.getByRole("button", { name: "Continue with Google" })).toHaveCount(0);
 });
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`central sign-in renders framed mobile card with >=44px full-width actions and 0px overflow (${scheme})`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.route("**/central/index.html?*", async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        body: (await response.text()).replace(
+          "<head>",
+          '<head><meta name="epm-operator-email-link" content="enabled">',
+        ),
+      });
+    });
+
+    for (const vp of [
+      { width: 320, height: 568 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto("/central/index.html?flow=" + flow);
+
+      const viewportMeta = await page.locator('meta[name="viewport"]').getAttribute("content");
+      expect(viewportMeta ?? "").toContain("viewport-fit=cover");
+
+      const card = page.locator("section.operator-sign-in");
+      await expect(card).toBeVisible();
+      const cardBorder = await card.evaluate((el) => getComputedStyle(el).borderTopStyle);
+      expect(cardBorder).toBe("solid");
+
+      const googleBtn = page.getByRole("button", { name: "Continue with Google" });
+      const btnBox = await googleBtn.boundingBox();
+      const cardBox = await card.boundingBox();
+      expect(btnBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+      expect(btnBox?.width ?? 0).toBeGreaterThan((cardBox?.width ?? 0) * 0.7);
+
+      const emailInput = page.getByLabel("Email address (required)");
+      const fontSize = await emailInput.evaluate((el) =>
+        Number.parseFloat(getComputedStyle(el).fontSize),
+      );
+      expect(fontSize).toBeGreaterThanOrEqual(16);
+
+      const noOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      );
+      expect(noOverflow).toBe(true);
+
+      await page.addScriptTag({ content: axe.source });
+      const audit = await page.evaluate(async () =>
+        window.axe.run(document, {
+          runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] },
+        }),
+      );
+      expect(
+        audit.violations,
+        `WCAG 2.2 AA violations on Central sign-in (${scheme}, ${vp.width}x${vp.height})`,
+      ).toEqual([]);
+    }
+  });
+}

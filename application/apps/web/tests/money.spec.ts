@@ -942,12 +942,20 @@ test("paid Expense creation selects Property Space Provider and a Party payer wi
   await expense(request, f, "Unlinked merchant");
   await page.setViewportSize({ width: 390, height: 900 });
   await page.goto(`/money?tab=expenses&propertyId=${f.property.id}`);
-  const moreFilters = page.getByText(/^More filters/, { exact: false });
-  const providerFilter = page.getByRole("combobox", { name: "Provider", exact: true });
-  const categoryFilter = page.getByRole("combobox", { name: "Category", exact: true });
-  const spaceFilter = page.getByRole("combobox", { name: "Home, unit or suite", exact: true });
-  const payerFilter = page.getByRole("combobox", { name: "Payer", exact: true });
-  const paidBy = page.getByRole("combobox", { name: "Paid by", exact: true });
+  const expenseFiltersButton = page.getByRole("button", { name: /^Expense filters/ });
+  await expect(expenseFiltersButton).toHaveText("Expense filters (1)");
+  await expect(page.getByRole("button", { name: "Remove Property filter" })).toBeVisible();
+  await expenseFiltersButton.click();
+  const expenseDialog = page.getByRole("dialog", { name: "Expense filters" });
+  const moreFilters = expenseDialog.getByText(/^More filters/, { exact: false });
+  const providerFilter = expenseDialog.getByRole("combobox", { name: "Provider", exact: true });
+  const categoryFilter = expenseDialog.getByRole("combobox", { name: "Category", exact: true });
+  const spaceFilter = expenseDialog.getByRole("combobox", {
+    name: "Home, unit or suite",
+    exact: true,
+  });
+  const payerFilter = expenseDialog.getByRole("combobox", { name: "Payer", exact: true });
+  const paidBy = expenseDialog.getByRole("combobox", { name: "Paid by", exact: true });
   const directory = page.getByRole("region", { name: "Expenses records", exact: true });
   await expect(providerFilter).toBeHidden();
   await moreFilters.focus();
@@ -975,12 +983,16 @@ test("paid Expense creation selects Property Space Provider and a Party payer wi
   await expect(directory.getByText("No records match these filters.")).toBeVisible();
   await categoryFilter.selectOption({ label: categories[0].displayName });
   await expect(directory).toContainText("USD 101.03");
-  await page.getByLabel("Date paid from", { exact: true }).fill(f.today);
-  await page.getByLabel("Date paid to", { exact: true }).fill(f.today);
-  await page.getByRole("combobox", { name: "Evidence", exact: true }).selectOption("false");
+  await expenseDialog.getByLabel("Date paid from", { exact: true }).fill(f.today);
+  await expenseDialog.getByLabel("Date paid to", { exact: true }).fill(f.today);
+  await expenseDialog
+    .getByRole("combobox", { name: "Evidence", exact: true })
+    .selectOption("false");
   await expect(moreFilters).toHaveText("More filters · 4 active");
   await moreFilters.click();
   await expect(providerFilter).toBeHidden();
+  await expenseDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(expenseDialog).toBeHidden();
   await expect(page).toHaveURL(/hasEvidence=false/);
   await expect(page).toHaveURL(new RegExp(`providerPartyId=${provider.party.id}`));
   await expect(page).toHaveURL(new RegExp(`categoryId=${categories[0].id}`));
@@ -988,15 +1000,17 @@ test("paid Expense creation selects Property Space Provider and a Party payer wi
   await expect(directory).toContainText("USD 101.03");
   await expect(directory).toContainText(f.property.displayName);
   await page.reload();
+  await page.getByRole("button", { name: /^Expense filters/ }).click();
   await expect(moreFilters).toHaveText("More filters · 4 active");
   if (!(await spaceFilter.isVisible())) await moreFilters.click();
   await expect(spaceFilter.locator("option:checked")).toHaveText(f.property.spaces[0].displayName);
   await expect(payerFilter.locator("option:checked")).toHaveText(owner.displayName);
-  await page
+  await expenseDialog
     .getByRole("combobox", { name: "Property", exact: true })
     .selectOption(second.property.id);
   await expect(page).not.toHaveURL(/spaceId=/);
   await expect(page).toHaveURL(new RegExp(`categoryId=${categories[0].id}`));
+  await expenseDialog.getByRole("button", { name: "Done", exact: true }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
@@ -6020,4 +6034,223 @@ test("Deposit choices require all pages before assuming a single lease", async (
     "href",
     `/owners/${f.owner}/properties`,
   );
+});
+
+test("Money queues, reports, tables, and full-page forms adapt cleanly on mobile and tablet", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  await schedule(request, f);
+  await expense(request, f);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  // 1. Rent queue filter sheet: open-sheet focus retention, Clear filters focus restoration, removable chip & decimal lookup input
+  await page.goto("/money?tab=rent");
+  const rentTrigger = page.getByRole("button", { name: "Rent filters", exact: true });
+  await expect(rentTrigger).toBeVisible();
+  await rentTrigger.click();
+  const rentDialog = page.getByRole("dialog", { name: "Rent filters" });
+  const dueStatusSelect = rentDialog.getByRole("combobox", { name: "Due status", exact: true });
+  await dueStatusSelect.focus();
+  await dueStatusSelect.selectOption("overdue");
+  await expect(page).toHaveURL(/dueBand=overdue/);
+  await expect(dueStatusSelect).toBeFocused();
+  await rentDialog.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expect(rentDialog).toBeHidden();
+  await expect(page).not.toHaveURL(/dueBand=/);
+  await expect(rentTrigger).toBeFocused();
+
+  await rentTrigger.click();
+  await rentDialog
+    .getByRole("combobox", { name: "Payment status", exact: true })
+    .selectOption("unpaid");
+  await rentDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(rentDialog).toBeHidden();
+  await expect(page).toHaveURL(/status=unpaid/);
+  const statusChip = page.getByRole("button", { name: "Remove Status: Unpaid filter" });
+  await expect(statusChip).toBeVisible();
+  await statusChip.click();
+  await expect(page).not.toHaveURL(/status=unpaid/);
+
+  // 1b. Expenses open-sheet focus retention & More filters stability when switching Property
+  await page.goto("/money?tab=expenses");
+  await page.getByRole("button", { name: "Expense filters", exact: true }).click();
+  const expDialog = page.getByRole("dialog", { name: "Expense filters" });
+  await expDialog.getByText(/^More filters/).click();
+  const expProvider = expDialog.getByRole("combobox", { name: "Provider", exact: true });
+  await expect(expProvider).toBeVisible();
+  const expProperty = expDialog.getByRole("combobox", { name: "Property", exact: true });
+  await expProperty.focus();
+  await expProperty.selectOption(f.property.id);
+  await expect(page).toHaveURL(new RegExp(`propertyId=${f.property.id}`));
+  await expect(expProperty).toBeFocused();
+  await expect(expProvider).toBeVisible();
+  await expDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Remove Property filter" })).toBeVisible();
+
+  // 1c. Workspace-level Deposits filter sheet: Clear filters clears Property, resets count to 0, and restores focus
+  await page.goto("/money?tab=deposits");
+  const depTrigger = page.getByRole("button", { name: "Deposit filters", exact: true });
+  await depTrigger.click();
+  const depDialog = page.getByRole("dialog", { name: "Deposit filters" });
+  await expect(depDialog.getByRole("button", { name: "Clear filters", exact: true })).toHaveCount(
+    0,
+  );
+  await depDialog
+    .getByRole("combobox", { name: "Property", exact: true })
+    .selectOption(f.property.id);
+  await depDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Deposit filters (1)", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove Property filter" })).toBeVisible();
+  await page.getByRole("button", { name: "Deposit filters (1)", exact: true }).click();
+  await depDialog.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expect(depDialog).toBeHidden();
+  await expect(page).not.toHaveURL(/propertyId=/);
+  await expect(depTrigger).toBeVisible();
+  await expect(depTrigger).toBeFocused();
+
+  await page.goto("/money?tab=rent");
+  await page.getByText("Find a payment", { exact: true }).click();
+  await expect(page.getByLabel("Amount (USD)", { exact: true })).toHaveAttribute(
+    "inputmode",
+    "decimal",
+  );
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  // 2. Reports filter sheet validation (invalid date range blocks Done) + ResponsiveTable sticky first col
+  await page.goto("/money?tab=reporting");
+  const byPropertyTable = page.getByRole("region", { name: "By property operating report" });
+  await expect(byPropertyTable).toBeVisible();
+  await expect(byPropertyTable).toHaveAttribute("data-sticky-col", "true");
+  await page.getByRole("button", { name: /^Report filters/ }).click();
+  const reportDialog = page.getByRole("dialog", { name: "Report filters" });
+  await reportDialog.getByRole("combobox", { name: "Period", exact: true }).selectOption("custom");
+  await reportDialog.getByLabel("Reporting from (required)").fill("2026-04-10");
+  await reportDialog.getByLabel("Reporting through (required)").fill("2026-04-01");
+  await reportDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(reportDialog).toBeVisible();
+  await expect(reportDialog.getByRole("alert")).toContainText(
+    "The start date must be on or before the end date.",
+  );
+  await reportDialog.getByLabel("Reporting through (required)").fill("2026-04-20");
+  await reportDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(reportDialog).toBeHidden();
+  await expect(page).toHaveURL(/fromOn=2026-04-10&throughOn=2026-04-20/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  // 3. Outstanding balances ResponsiveTable + 320px overflow check across Money tabs
+  await page.setViewportSize({ width: 320, height: 568 });
+  for (const tab of [
+    "rent",
+    "late_fees",
+    "expenses",
+    "deposits",
+    "checks",
+    "reports",
+    "reporting",
+  ]) {
+    await page.goto(`/money?tab=${tab}`);
+    await expect(page.getByRole("heading", { name: "Money", exact: true })).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+  }
+  await page.goto("/money?tab=reporting&report=outstanding");
+  const rentDueRegion = page.getByRole("region", { name: "Rent due" });
+  await expect(rentDueRegion).toBeVisible();
+  await expect(rentDueRegion).toHaveAttribute("data-sticky-col", "true");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  // 4. Full-page Money command form: StickyActionBar suppresses mobile bottom tab bar and degrades on short viewport
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/money?workflow=finance.expense.create&propertyId=${f.property.id}`);
+  const actionBar = page.getByRole("group", { name: "Form actions" });
+  await expect(actionBar).toBeVisible();
+  await expect(actionBar).toHaveAttribute("data-sticky-scope", "page");
+  await expect(actionBar).not.toHaveAttribute("data-sticky-static", "true");
+  await expect(page.locator("nav.mobile-bottom-bar")).toHaveCount(0);
+  await expect(page.getByLabel("Amount (USD) (required)")).toHaveAttribute("inputmode", "decimal");
+
+  await page.setViewportSize({ width: 390, height: 480 });
+  await expect(actionBar).toHaveAttribute("data-sticky-static", "true");
+
+  // 4b. CombinedReceiptForm StickyActionBar suppresses mobile bottom tab bar & degrades on short viewport
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/money?workflow=finance.rent_receipt.create&target=${f.lease.id}`);
+  await page.getByRole("checkbox", { name: /Include assessed late fees/ }).check();
+  const combinedBar = page.getByRole("group", { name: "Combined payment actions" });
+  await expect(combinedBar).toBeVisible();
+  await expect(combinedBar).toHaveAttribute("data-sticky-scope", "page");
+  await expect(combinedBar).not.toHaveAttribute("data-sticky-static", "true");
+  await expect(page.locator("nav.mobile-bottom-bar")).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 480 });
+  await expect(combinedBar).toHaveAttribute("data-sticky-static", "true");
+
+  // 4c. CommandEditor StickyActionBar releases bottom bar on 409 conflict & source review, then restores sticky mode after review confirmation
+  await page.setViewportSize({ width: 390, height: 844 });
+  const cat = await post<{ id: string; revision: number }>(request, "/api/expense-categories", {
+    expectedRevision: 0,
+    displayName: `Sticky Conflict ${Date.now()}`,
+    description: null,
+    displayOrder: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  await page.goto(`/money?workflow=finance.expense_category.patch&target=${cat.id}`);
+  const catBar = page.getByRole("group", { name: "Form actions" });
+  await expect(catBar).toHaveAttribute("data-sticky-scope", "page");
+  await expect(catBar).not.toHaveAttribute("data-sticky-static", "true");
+  await expect(page.locator("nav.mobile-bottom-bar")).toHaveCount(0);
+  const bump = await request.patch(`/api/expense-categories/${cat.id}`, {
+    data: {
+      expectedRevision: cat.revision,
+      displayName: `Updated Elsewhere ${Date.now()}`,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(bump.ok()).toBe(true);
+  await page.getByLabel("Display name", { exact: true }).fill("Local mobile edit");
+  await catBar.locator('button[type="submit"]').click();
+  await expect(catBar).toHaveCount(0);
+  await expect(page.locator("nav.mobile-bottom-bar")).toBeVisible();
+  await page.getByRole("button", { name: "Refresh latest record", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Current source review" })).toBeVisible();
+  await expect(page.locator("nav.mobile-bottom-bar")).toBeVisible();
+  await page
+    .getByRole("button", { name: "Keep my edits with this reviewed revision", exact: true })
+    .click();
+  await expect(catBar).toBeVisible();
+  await expect(catBar).not.toHaveAttribute("data-sticky-static", "true");
+  await expect(page.locator("nav.mobile-bottom-bar")).toHaveCount(0);
+
+  // 5. Tablet viewport (768x1024): inline filters, zero horizontal overflow
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto("/money?tab=reporting");
+  await expect(page.getByRole("button", { name: /^Report filters/ })).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Period", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  // 6. Desktop viewport (1440x900): More filters spans full width of .money-directory-filters
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const url of ["/money?tab=rent", "/money?tab=reporting"]) {
+    await page.goto(url);
+    const filtersBox = (await page
+      .locator(".money-directory-filters:has(.money-more-filters)")
+      .boundingBox())!;
+    const moreBox = (await page
+      .locator(".money-directory-filters .money-more-filters")
+      .boundingBox())!;
+    expect(moreBox.width).toBeGreaterThan(filtersBox.width - 64);
+  }
 });

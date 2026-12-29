@@ -1,0 +1,62 @@
+Code Review & Re-Review — UI-MOBILE-001 Slice 6 (Commit ee4f9cb5 -> 60c463c8)
+Branch: ai_reset_random_add
+Reviewed against:
+  - docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md (Slice 6; Design Decisions D1–D5; Section 4 Validation & Test Matrix)
+  - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID principles, documentation & manual accuracy, zero lint/type suppressions)
+Initial review date: 2026-12-26 (commit ee4f9cb5 / review 54e35090)
+Re-review Round 1 date: 2026-12-26 (commit 60c463c8 — 6 of 6 resolved)
+
+Re-review Round 1 summary:
+  - Verdict: ALL_RESOLVED_NO_REGRESSION (Slice 6 approved)
+  - 6 of 6 findings: resolved (all moved to end with review date 2026-12-26)
+  - 0 still open findings
+  - 0 regressed findings
+  - Static checks verified independently on 60c463c8:
+    * `npm run lint` (`eslint . --max-warnings 0`): PASSED (0 errors, 0 warnings)
+    * `npm run format:check`: PASSED
+    * `npm run typecheck`: PASSED (291 source files)
+    * Zero lint/type suppressions in commit diff: VERIFIED
+
+================================================================================
+OPEN / REGRESSED FINDINGS
+================================================================================
+
+None. Zero actionable findings remain.
+
+================================================================================
+RESOLVED FINDINGS (Review Date: 2026-12-26 — Remove after 2027-01-25)
+================================================================================
+
+1. [P1] [resolved — 2026-12-26] (Original Finding 1) False-positive `Escape` dismiss assertion after `Clear filters` already closed `<FilterBarSheet>`, plus missing backdrop-dismiss focus-restore test
+   - Resolved in 60c463c8:
+     * `application/apps/web/tests/responsive-mobile-tablet.spec.ts:793-815` asserts `expect(sheet).toHaveCount(0)`, `expect(filterTrigger).toBeFocused()`, and URL clearance of `search=`, `status=`, `paidFrom=`, and `paidTo=` immediately after clicking `Clear filters`.
+     * Reopens `Expense filters`, verifies initial focus moved inside the open sheet, presses `Escape`, and asserts dismissal + focus restore to `filterTrigger`.
+     * Reopens `Expense filters` again, clicks `.ui-bottom-sheet-scrim` at `{ position: { x: 10, y: 10 } }`, and asserts dismissal + focus restore to `filterTrigger`.
+
+2. [P2] [resolved — 2026-12-26] (Original Finding 2) Wrong `localStorage` key (`"epm.tablet-rail.expanded"`) fails to reset persisted tablet-rail state
+   - Resolved in 60c463c8:
+     * `application/apps/web/tests/responsive-mobile-tablet.spec.ts:573-601` removes `"epm.tablet.rail.expanded"` (matching `TABLET_RAIL_KEY` in `mobile-navigation.tsx:349`) and explicitly asserts `localStorage.getItem("epm.tablet.rail.expanded")` transitions to `"true"` on expand and `"false"` on collapse.
+
+3. [P2] [resolved — 2026-12-26] (Original Finding 3) Incomplete 200% zoom WCAG 2.2 AA / SC 2.4.11 verification, unreset `320×568` Tab traversal, and dead `.ui-sticky-action-bar--static` selector
+   - Resolved in 60c463c8:
+     * `application/apps/web/tests/responsive-mobile-tablet.spec.ts:225` replaces `.ui-sticky-action-bar:not(.ui-sticky-action-bar--static)` with `.ui-sticky-action-bar:not([data-sticky-static="true"])`.
+     * `application/apps/web/tests/responsive-mobile-tablet.spec.ts:368-402` navigates fresh to `/tasks?workflow=task.create` and verifies `#workspace-content` focus before walking 10 Tabs at both `390×844` and `320×568`, then wraps 200% root font-size zoom in `try / finally` with `assertNoHorizontalOverflow`, `runWcag22Audit`, and Tab-based `assertFocusNotObscured` at both viewports.
+
+4. [P2] [resolved — 2026-12-26] (Original Finding 4) Section 4 matrix gaps in `responsive-mobile-tablet.spec.ts` (hosted top bar + both sign-out flows, sticky `locked`/`outcome_unknown`/`conflicted` states, field photo recovery/HEIC)
+   - Resolved in 60c463c8:
+     * `application/apps/web/tests/responsive-mobile-tablet.spec.ts:704-760` verifies `.mobile-top-bar` clearance (`topBarBox.y + topBarBox.height <= mBox.y + 1`) on `390×844` and exercises both `Sign out this device` and `Sign out all devices` opening `Confirm sign-out` from the `More` sheet.
+     * `application/apps/web/tests/responsive-mobile-tablet.spec.ts:849-874, 993-1009` verifies `<StickyActionBar>` release and `.mobile-bottom-bar` restoration across `committed` (locked), 409 stale-revision `conflicted` (`Review current task`), and `outcome_unknown` (`Submission needs checking`) states.
+     * `application/apps/web/tests/responsive-mobile-tablet.spec.ts:888-1010` adds dedicated mobile (`390×844`) proof for inspection `<EvidenceFilePicker>` rear-camera markup + HEIC fallback card (`"HEIC photo — browser preview unavailable"`) & accessible download link, OPS-001 resumable draft `"Clear saved file and choose another"` (preserving `Purpose` and accepting camera replacement), and `outcome_unknown` strict SHA-256 enforcement.
+
+5. [P3] [resolved — 2026-12-26] (Original Finding 5) Mobile `--scroll-pad-bottom` double-counting `var(--safe-bottom)` & missing cleanup assertion in component tests
+   - Resolved in 60c463c8:
+     * `application/apps/web/src/style.css:1849-1852` updates mobile `--scroll-pad-bottom` to `calc(var(--active-sticky-bar-height, 0px) + 0.75rem)` so `var(--safe-bottom)` already inside `.ui-sticky-action-bar` (`components.css:418`) is not double-counted.
+     * `application/apps/web/component-tests/responsive-primitives.spec.ts:178-255` verifies `--active-sticky-bar-height` clears to `""` on `844×390` (short/non-mobile viewport), tracks cleanly across page-bar disable with remaining inline bar active, and clears to `""` on desktop width after page-bar unmount.
+
+6. [P2] [resolved — 2026-12-26] (Original Finding 6) Factual mismatches between updated docs/manual text and shipped UI implementation
+   - Resolved in 60c463c8:
+     * `docs/ui/frontend-architecture.md:15` updated to `epm.tablet.rail.expanded`.
+     * `docs/ui/operator-experience.md:78` updated to `11.25rem` / `180px`.
+     * `manual/daily-operation.md:35` qualified the mobile top-bar **Unfinished forms** count badge as shown when `> 0`, with **Unfinished forms** always reachable under **More**.
+     * `manual/settings-and-ai.md:7` aligned mobile bottom-bar slot ordering with `destinations.ts:70-108` (hiding one of the 3 default slots without reordering backfills that slot; reordering switches Slots 2–4 to the first three visible destinations after Home).
+     * `manual/tasks-and-evidence.md:68` scoped the labeled HEIC/HEIF inline-preview fallback card specifically to inspection photos while noting other attachment lists show file metadata with a direct download link.

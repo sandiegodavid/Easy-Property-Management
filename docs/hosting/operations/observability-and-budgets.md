@@ -1,5 +1,7 @@
 # Observability, Redacted Logging, Alerts & `$250/mo` Budget
 
+> [Planned AI operations](../../active/ai/observability-and-economics.md) reuse HOSTED-001 logging and alerts. Track inference, evaluation and incremental capacity separately. The proposed additional envelope is not spending authority or a change to the current $250 budget.
+
 This guide documents the live GCP Cloud Logging, Cloud Monitoring, Ops Agent, alerting, and `$250/month` before-credit budget configuration for `project-47b72bb7-ba90-42c9-910` (`epm-h02-host`).
 
 See [README.md](README.md) for environment variables (`$PROJECT_ID`, `$PROJECT_NUMBER`, `$BILLING_ACCOUNT`, `$SUPPORT_EMAIL`).
@@ -89,6 +91,9 @@ gcloud monitoring uptime create epm-pilot0-host-heartbeat \
   --protocol=https --path=/ --period=5 --timeout=10
 
 # 3. $250/mo before-credit Billing Budget (live ID: 7b2ec8a9-1f99-4e31-a74b-040623e8d33a)
+#    Note: once STORAGE-001.4 R2 Worker is live, Pilot 0 reserves $10/mo for Cloudflare
+#    (adjusting the GCP sub-budget to $240/mo) and surfaces combined GCP + Cloudflare gross
+#    spend badges via /api/admin/storage-budget and epm-storage-alerts.{service,timer}.
 gcloud billing budgets create \
   --billing-account="$BILLING_ACCOUNT" \
   --billing-project="$PROJECT_ID" \

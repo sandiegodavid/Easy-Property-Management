@@ -46,9 +46,9 @@ metadata. Such projections report status; they never become access authority.
 | `workspace_id` | `ID` | No | — | Stable business workspace identity. UNIQUE. |
 | `binding_id` | `ID` | No | — | Registered resource binding identity. |
 | `resource_generation` | `REV` | No | — | Generation distinguishing resource incarnations. |
+| `claim_assignment_revision` | `REV` | Yes | — | H07.7 development. Positive assignment revision acknowledged by the source during claim and enable. Null before claim and for static bindings. |
 | `issuer` | `REF` | No | — | Verified identity provider issuer. |
 | `subject` | `TEXT` | Yes | — | Provider subject bound to the identity. |
-| `claim_assignment_revision` | `REV` | Yes | — | H07.7 development. Positive assignment revision acknowledged by the source during claim and enable. Null before claim and for static bindings. |
 | `email_key` | `TEXT` | No | — | Provider-qualified normalized email used for matching. |
 | `effective_access` | `TEXT` | No | — | Verified source access state, independent of central desired state. (`disabled`, `enabled`). |
 | `access_epoch` | `REV` | No | — | Access authority fence; stale operations must not override it. |
@@ -59,7 +59,7 @@ metadata. Such projections report status; they never become access authority.
 | `policy_version` | `POSITIVE` | No | — | Applied catalog policy version (> 0). |
 | `max_units` | `POSITIVE` | Yes | — | Applied active-unit cap (`NULL` iff `plan_code = 'pilot'`, positive otherwise). |
 | `storage_mode` | `CODE` | No | — | Applied fair-use storage mode (`unmetered_fair_use`). |
-| `usable_bytes` | `BYTES` | Yes | — | Reserved nullable byte allowance; CHECK enforces `NULL` when `storage_mode = 'unmetered_fair_use'`. |
+| `usable_bytes` | `POSITIVE` | Yes | — | Reserved nullable byte allowance; CHECK enforces `NULL` when `storage_mode = 'unmetered_fair_use'`. |
 | `subscription_lifecycle` | `CODE` | No | — | Applied subscription lifecycle (`active`, `trial`, `grace`, `expired`, `cancelled`). |
 | `subscription_effective_at` | `TIME` | No | — | UTC epoch ms when the applied subscription assignment takes effect. |
 | `subscription_expires_at` | `TIME` | Yes | — | Optional UTC epoch ms expiry; CHECK `> subscription_effective_at` when set. |
@@ -68,7 +68,7 @@ metadata. Such projections report status; they never become access authority.
 | `restore_generation` | `REV` | No | — | Generation advanced for restored source authority. |
 | `revision` | `REV` | No | — | Optimistic concurrency revision. |
 
-Initialize disabled, subject null, fixed Free policy/allowance, no session, epoch pinned
+Initialize disabled, subject null, admitted workspace policy (for example Pilot v1 under `unmetered_fair_use` with `usable_bytes IS NULL`), no session, epoch pinned
 to the admitted registry assignment. Enable only with current readiness/off-host point,
 verified claim and exact resource identity; compare source fence in the same transaction.
 Subject rebinding invalidates generations. CHECK enabled requires subject and an admitted binding; freshness/readiness proofs
@@ -76,7 +76,9 @@ are service invariants checked under the source fence, not expressible as cross-
 SQL CHECKs. No account-expiry field or wall-clock auto-disable.
 Policy references are logical; source checks command proof, never opens the Admin DB.
 
-`effective_policy_id`, `usable_bytes` and `policy_revision` are internal applied state,
+`effective_policy_id`, `plan_code`, `policy_version`, `max_units`, `storage_mode`,
+`usable_bytes`, `subscription_lifecycle`, `subscription_effective_at`,
+`subscription_expires_at`, and `policy_revision` are internal applied state,
 not caller-editable entitlement fields. Change them only through the owning authenticated
 `apply_policy` command with admitted policy/version, original operation identity,
 current fences and verified application evidence. Browser requests cannot select an

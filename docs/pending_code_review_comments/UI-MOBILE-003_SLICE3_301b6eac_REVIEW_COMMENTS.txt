@@ -1,0 +1,16 @@
+Operator Mobile Experience Deep Improvements (UI-MOBILE-003) — Slice 3 Code Review
+Commit reviewed: 301b6eac (branch mobile_ui_improve)
+Reviewed December 28, 2026.
+Re-reviewed December 28, 2026 on follow-up commit b8f94a12. Both findings are resolved (0 open, 0 regressed).
+
+Inspection walkthrough CTA hierarchy & CSS layering (inspections.tsx, style.css)
+
+1. [P2] [resolved 2026-12-28] `Save` and `Save and next` in `InspectionObservationCard` both render as solid accent primary buttons because global `button[type="submit"]` overrides the unstyled fallback.
+   References: application/apps/web/src/workflows/inspections.tsx:1154-1171; application/apps/web/src/style.css:3822-3829, :4802-4813; application/apps/web/tests/responsive-mobile-tablet.spec.ts:1260-1266
+   Resolution verified (2026-12-28 on b8f94a12): Added `button.button-secondary` / `:hover:not(:disabled)` and applied `className={onNext && !draft.key ? "button-secondary" : "button-primary"}` on `Save` (verified with computed background-color distinction against `Save and next`), and replaced the `!important` height override by gating sticky positioning on `@media (max-width: 767px) and (min-height: 521px)`.
+
+Slice 3 SC 2.4.11 focus-visibility test coverage (responsive-mobile-tablet.spec.ts)
+
+2. [P2] [resolved 2026-12-28] Slice 3 Playwright test does not assert SC 2.4.11 unobscured bounding-box position when focusing an observation card beneath the sticky walkthrough bar.
+   References: docs/active/OPERATOR_MOBILE_EXPERIENCE_DEEP_IMPROVEMENTS_DESIGN.md:233; application/apps/web/tests/responsive-mobile-tablet.spec.ts:1208-1219
+   Resolution verified (2026-12-28 on b8f94a12): Added a direct SC 2.4.11 bounding-box assertion scrolling down at `390x844`, focusing `#observation-*`, and verifying `cardBox.y >= walkthroughBox.y + walkthroughBox.height - 1` (passing 10/10 in `responsive-mobile-tablet.spec.ts`).

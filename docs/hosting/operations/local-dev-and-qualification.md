@@ -9,26 +9,37 @@ Mac Docker Desktop (emulated AMD64), native ARM64 Lima, and native AMD64 GCP (`e
 Run from `application/`:
 
 ```bash
-# Frontend lint, format, typecheck & Playwright Pilot 0 component/recovery suites
+# Frontend lint, format, typecheck & Playwright hosted component/recovery suites
 npm run lint && npm run format:check && npm run typecheck
 npx playwright test --config playwright.components.config.ts \
   admin-identity.spec.ts central-identity.spec.ts managed-security.spec.ts \
-  hosted-session.spec.ts hosted-recovery.spec.ts hosted-settings.spec.ts admin-lite.spec.ts
+  hosted-session.spec.ts hosted-recovery.spec.ts hosted-settings.spec.ts \
+  admin-lite.spec.ts storage-001-5.spec.ts
 npm run test:recovery
 # Optional smoke suite against a running target:
 # npm run test:smoke
 
-# Core hosted Python proofs & contracts
+# Core hosted Python proofs, contracts, STORAGE-001 & SUB-001–003 suites
 .venv/bin/python -m pytest \
   apps/server/app/platform/tests/test_hosted_artifacts.py \
   apps/server/app/platform/tests/test_hosted_proofs.py \
   apps/server/app/platform/tests/test_hosted_ui_contracts.py \
   apps/server/app/platform/tests/test_schema_resources.py \
   apps/server/app/platform/tests/test_hosted_schema.py \
+  apps/server/app/modules/host_agent/tests/test_blob_storage_001_1.py \
+  apps/server/app/modules/files/tests/test_storage_001_2.py \
+  apps/server/app/modules/hosted_recovery/tests/test_storage_001_3.py \
+  apps/server/app/modules/host_agent/tests/test_storage_001_4.py \
+  apps/server/app/modules/hosted_admin/tests/test_sub_001_slice1.py \
+  apps/server/app/modules/hosted_admin/tests/test_sub_001_slice2.py \
+  apps/server/app/modules/hosted_admin/tests/test_sub_002_observations.py \
+  apps/server/app/modules/hosted_access/tests/test_unit_capacity.py \
   scripts/tests/test_hosted_packaging.py \
   scripts/tests/test_h06_image_schema_qualification.py \
   scripts/tests/test_h06_observability_and_budgets.py \
-  scripts/tests/test_h06_pilot0_operations_economics.py -q
+  scripts/tests/test_h06_pilot0_operations_economics.py \
+  scripts/tests/test_h07_preflight.py \
+  scripts/tests/test_local_docker_fault_controls.py -q
 ```
 
 ---
@@ -58,8 +69,8 @@ Self-contained local dev stack — no pre-built OCI image IDs required. Runs int
    docker compose -f deploy/hosted-mvp/local-test/compose.yaml down -v
    ```
 2. **Local URLs:**
-   - **Admin** (`epm-local-admin`): `http://localhost:18801` — Real Admin-lite UI & APIs backed by `admin.sqlite` (Free v1 policy, capacity snapshot, seeded `demo` operator)
-   - **Operator** (`epm-local-operator`): `http://localhost:18802` — Real Operator UI & APIs backed by `hosted-access.sqlite` + synthetic `demo/seed.py` business workspace
+   - **Admin** (`epm-local-admin`): `http://localhost:18801` — Real Admin UI & APIs backed by `admin.sqlite` (Pilot v1 workspace policy, capacity snapshot, seeded `demo` operator)
+   - **Operator** (`epm-local-operator`): `http://localhost:18802` — Real Operator UI & APIs backed by `hosted-access.sqlite` + synthetic `demo/seed.py` business workspace (for local `STORAGE-001` R2 proxy/Worker integration tests, see `local-test/local_blob_storage.py`)
 3. **Local auth & health helper routes:**
    - By default (`EPM_LOCAL_AUTO_LOGIN=1`), visiting `/` automatically mints a real SQLite-backed session cookie and loads the authenticated UI. Set `EPM_LOCAL_AUTO_LOGIN=0` to start unauthenticated and sign in manually via `/__local__/sign-in`.
    - `GET /__local__/sign-in` — Mint a fresh real session cookie and redirect to `/`.
@@ -160,10 +171,11 @@ Always upload clean macOS-safe tarballs (`COPYFILE_DISABLE=1 tar --no-xattrs --e
 | **Identity proof & validator** | `identity/qualify_identity_proof.py` + `python -m app.platform.hosted_proofs validate --spec <spec.json> --report <report.json>` |
 | **Observability & synthetic alerts** | `gcp/qualify_h06_observability.py <output.json>` |
 | **9-case `operations_economics.json`** | `gcp/qualify_h06_pilot0.py <output.json>` |
+| **`STORAGE-001` live R2/Worker, `r2-sqlite-v1` & export spool** | `gcp/qualify_storage_001_1_live.py`, `gcp/qualify_r2_sqlite_v1.py`, `gcp/qualify_export_spool.py` |
 
 ### Isolated H07 service and capacity checks
 
-Use the [candidate inventory and measured pins](../design/mvp/h07-8-checkpoint.md#isolated-gcp-replacement). For end-to-end Add Operator testing on `epm-h07-candidate` (`epmdemo.xyz`), run `application/scripts/epm-hosted-add-operator.sh --target candidate` (also supports `--target pilot0` for `epm-h02-host` once H07 is enabled). For isolated host/capacity qualification, keep ingress deny-only throughout and do not provision live destinations, email, backup credentials or DNS records.
+Use the [candidate inventory and measured pins](../design/mvp/h07-8-checkpoint.md#isolated-gcp-replacement). For end-to-end Add Operator testing on `epm-h07-candidate` (`epmdemo.xyz`), run `application/scripts/epm-hosted-add-operator.sh --target candidate` (and `--target pilot0` for `epm-h02-host`). For isolated host/capacity qualification, keep ingress deny-only throughout and do not provision live destinations, email, backup credentials or DNS records.
 
 1. On a fresh candidate verify OS Login, the mounted project-quota disk, the installed host agent, the signed-off local Linux AMD64 Operator image ID and the runtime profile. Install verified Caddy and cloudflared binaries under `/opt/epm/tools`. Stage only the dedicated candidate tunnel credential as root with mode 0600 via `publish_credential`. Never pass a tunnel secret as a command argument.
 2. On first installation only, use `EPM_H02_QUALIFICATION=1 /opt/epm/host-agent/bin/python -B gcp/install_services.py --isolated --domain h07.invalid --tunnel-id <candidate UUID>` from the uploaded deployment directory. This mode requires a fresh host inventory and never fetches provider secrets. If setup is interrupted, inspect retained state. Do not delete the inventory to retry.
@@ -194,8 +206,7 @@ the same release images and a synthetic workspace:
 1. Complete a fresh invitation/direct Google sign-in and renew with unfinished
    input. The [sign-in contract](../design/mvp/operator-sign-in.md) defines expected
    navigation, popup fallback and recovery verification.
-2. Confirm **Settings → Workspace plan and storage** shows Pilot 0 limits and
-   support. Free Pilot 0 has no billing or upgrade controls.
+2. Confirm **Settings** shows Pilot plan / active unit count (`SUB-002`), fair-use evidence storage (no 50 MB quota bar), backup protection, and support contact, with no billing or upgrade controls.
 3. Sign in to Admin with Google and TOTP. Check Cohort Health, Headroom and
    Maintenance against the fixture, and test **Refresh source**.
 4. Rehearse announced, in-progress and cleared maintenance. Verify unfinished

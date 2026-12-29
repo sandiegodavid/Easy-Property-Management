@@ -1,0 +1,50 @@
+Code Review & Re-Review — UI-MOBILE-001 Slice 4 (Commit 6cfed633 -> 805983be)
+Branch: ai_reset_random_add
+Reviewed against:
+  - docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md (Slice 4 specification; Design Decisions D1–D4.3, D5; Section 4 Validation & Test Matrix)
+  - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID principles, WCAG 2.2 AA, zero lint suppressions, regression safety)
+Initial review date: 2026-12-26 (commit 6cfed633)
+Re-review Round 1 date: 2026-12-26 (commit 805983be — 6 of 6 resolved)
+
+Re-review Round 1 summary:
+  - Verdict: ALL_RESOLVED_NO_REGRESSION (Slice 4 approved to proceed)
+  - 6 of 6 findings: resolved (all moved to end with review date 2026-12-26)
+  - 0 still open findings
+  - 0 regressed findings
+  - Static checks verified independently on 805983be:
+    * `npm run lint`: PASSED (0 errors, 0 warnings)
+    * `npm run format:check`: PASSED
+    * `npm run typecheck`: PASSED (289 source files)
+    * Zero lint/type suppressions in commit diff: VERIFIED
+
+================================================================================
+OPEN / REGRESSED FINDINGS
+================================================================================
+
+None. Zero actionable findings remain.
+
+================================================================================
+RESOLVED FINDINGS (Review Date: 2026-12-26 — Remove after 2027-01-25)
+================================================================================
+
+1. [P1] [resolved — 2026-12-26] (Original Finding 1) Desktop & tablet layout regression on `.money-more-filters` and inline filter alerts
+   - Resolved in 805983be: `application/apps/web/src/style.css:2234-2239` extends the `grid-column: 1 / -1` rule to `.money-directory-filters .money-more-filters` and `.money-directory-filters :is(.ui-filter-sheet-inline-body, .ui-filter-reset-group) > p`, restoring full-row width across Rent, Expenses, Checks, Deposits, Owner Reports, and Reports on desktop/tablet. Verified by `1440×900` bounding-box assertions in `application/apps/web/tests/money.spec.ts:6244-6255`.
+
+2. [P2] [resolved — 2026-12-26] (Original Finding 2) Coarse-pointer tablet touch target gap on `.money-subtabs a`
+   - Resolved in 805983be: `application/apps/web/src/style.css:5800-5809` adds `.money-subtabs a` to the `@media (pointer: coarse)` `min-height: var(--tap-min)` rule so Money subtabs meet WCAG 2.2 SC 2.5.8 (`>= 44px`) on coarse-pointer tablets (`768×1024`) as well as mobile.
+
+3. [P1] [resolved — 2026-12-26] (Original Finding 3) Focus escape and unintended subtree remounting inside open mobile `<FilterBarSheet>` dialogs
+   - Resolved in 805983be:
+     * `application/apps/web/src/workflows/money.tsx:643-644, 1018-1025, 1103-1155` removes `propertyId`/`dueBand` from `.ui-filter-reset-group` keys and scopes dependent resets strictly to `<MoneySpaceFilter key={propertyId ?? "all"} />`, `<select key={statusReset} name="status">`, and `<select key={`${String(showingVoidedRent)}:${timelinessReset}`} name="timeliness">`.
+     * `application/apps/web/src/workflows/expense-context.tsx:317, 413` removes `propertyId` from `.ui-filter-reset-group` and scopes `key={propertyId || "all"}` exclusively to `<MoneySpaceFilter>`.
+     * `application/apps/web/src/workflows/owner-report-context.tsx:327-344` removes `propertyId`/`selectedOwnerId` from `.ui-filter-reset-group` and converts `Owner` `<select name="ownerId">` to a controlled select syncing directly to URL params while remaining inside `<DynamicFilterForm>` for `FormData`.
+     * Verified by open-sheet focus retention and `<MoneyMoreFilters>` stability assertions in `application/apps/web/tests/money.spec.ts:6055-6091`.
+
+4. [P1] [resolved — 2026-12-26] (Original Finding 4) `DepositFilters` `Clear filters` vs `Property` chip & `activeCount` contradiction
+   - Resolved in 805983be: `application/apps/web/src/workflows/deposit-context.tsx:1273-1344, 1429-1433` introduces `propertyLocked = Boolean(leaseId || ownerId)` so workspace-level `/money?tab=deposits` clears `propertyId` on `Clear filters` and counts/displays it as a removable chip, while owner/lease-scoped queues preserve `propertyId` without counting the locked scope as a clearable chip; both mobile `showClear` and inline `Clear filters` are gated on `hasClearableFilters`. Verified in `application/apps/web/tests/money.spec.ts:6093-6114` while preserving `money.spec.ts:3755-3778`.
+
+5. [P2] [resolved — 2026-12-26] (Original Finding 5) Redundant `"Remove ... filter filter"` accessible names + `ExpenseFilters` `paidByKind` chip removal side effect
+   - Resolved in 805983be: Removed the redundant `" filter"` suffix from `<FilterChip>` labels in `check-context.tsx:666, 673-675`, `expense-context.tsx:232, 252-253`, `deposit-context.tsx:1318, 1333`, `money.tsx:1039`, `late-fees.tsx:3999`, and `money-reporting.tsx:374` (and updated `money.spec.ts:947` to `"Remove Property filter"`); removed `if (key === "paidByKind") next.delete("paidByPartyId");` from `expense-context.tsx:220-230` to match `onSubmit` parity.
+
+6. [P2] [resolved — 2026-12-26] (Original Finding 6) Slice 4 Playwright verification coverage
+   - Resolved in 805983be: `application/apps/web/tests/money.spec.ts:6044-6255` now verifies desktop `1440×900` full-width `.money-more-filters`, mobile open-sheet focus retention (Rent `Due status`, Expenses `Property` + `<MoneyMoreFilters>` stability), mobile `Clear filters` focus restoration to trigger (Rent & workspace-level Deposits), `CombinedReceiptForm` `<StickyActionBar scope="page">` + short-viewport degradation, and `CommandEditor` `409` conflict / `Current source review` bottom-bar restoration (`nav.mobile-bottom-bar`), alongside desktop-shell transition sync in `application/apps/web/tests/late-fees.spec.ts:962, 1182`.

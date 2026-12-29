@@ -1,9 +1,10 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
+import { FilterBarSheet, FilterChip } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
-import { DynamicFilterForm } from "../shared/dynamic-filter-form";
+import { DynamicFilterForm, filterError } from "../shared/dynamic-filter-form";
 import { leaseLastCoveredOn } from "../shared/lease-dates";
 import { leaseStatusLabel } from "../shared/leasing-status";
 import { formatDate } from "../shared/presentation";
@@ -24,9 +25,18 @@ function NameFilter({
   const { scope } = useWorkspace();
   const inputId = useId();
   const [choice, setChoice] = useState({ id: selected, label: "" });
+  const [prevSelected, setPrevSelected] = useState(selected);
   const [text, setText] = useState("");
   const [search, setSearch] = useState("");
   const [looking, setLooking] = useState(false);
+  if (prevSelected !== selected) {
+    setPrevSelected(selected);
+    if (choice.id !== selected) {
+      setChoice({ id: selected, label: "" });
+      setText("");
+      setLooking(false);
+    }
+  }
   useEffect(() => {
     const timer = setTimeout(() => setSearch(text.trim()), 250);
     return () => clearTimeout(timer);
@@ -60,6 +70,7 @@ function NameFilter({
       <input
         id={inputId}
         type="search"
+        enterKeyHint="search"
         maxLength={240}
         autoComplete="off"
         placeholder={`Find ${label.toLowerCase()} by name`}
@@ -140,6 +151,9 @@ export function ConcernFilters() {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const [resetCount, setResetCount] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const suiteSelectRef = useRef<HTMLSelectElement>(null);
+  const leaseSelectRef = useRef<HTMLSelectElement>(null);
   const propertyId = params.get("propertyId") ?? "";
   const ownerId = params.get("ownerId") ?? "";
   const spaceId = params.get("spaceId") ?? "";
@@ -204,6 +218,13 @@ export function ConcernFilters() {
           ["executed", "ended", "terminated"].includes(item.status),
         )
       : [];
+  const spaceCount = property.data?.spaces.length ?? 0;
+  useLayoutEffect(() => {
+    if (suiteSelectRef.current) suiteSelectRef.current.value = spaceId;
+  }, [spaceId, propertyId, spaceCount]);
+  useLayoutEffect(() => {
+    if (leaseSelectRef.current) leaseSelectRef.current.value = leaseId;
+  }, [leaseId, propertyId, spaceId, periods.length]);
   const selectedLease = useQuery({
     queryKey: scope.key("concern-filter-selected-lease", leaseId),
     enabled: showLease && !!leaseId,
@@ -274,11 +295,73 @@ export function ConcernFilters() {
       flushSync: true,
       state: location.state as unknown,
     });
+    if (searchInputRef.current) searchInputRef.current.value = "";
     setResetCount((count) => count + 1);
   }
+  function removeConcernFilter(key: string) {
+    const next = new URLSearchParams(params);
+    next.delete(key);
+    if (key === "propertyId") {
+      next.delete("spaceId");
+      next.delete("leaseId");
+      next.delete("tenantPartyId");
+    }
+    if (key === "ownerId" || key === "spaceId" || key === "concernType") {
+      next.delete("leaseId");
+      next.delete("tenantPartyId");
+    }
+    if (key === "leaseId") next.delete("tenantPartyId");
+    next.delete("cursor");
+    next.delete("previousCursor");
+    setParams(next, {
+      replace: true,
+      preventScrollReset: true,
+      flushSync: true,
+      state: location.state as unknown,
+    });
+    setResetCount((count) => count + 1);
+  }
+  const concernChips: { key: string; label: string }[] = [];
+  if (params.get("queue")) concernChips.push({ key: "queue", label: queueLabel });
+  if (ownerId) concernChips.push({ key: "ownerId", label: "Owner" });
+  if (propertyId)
+    concernChips.push({
+      key: "propertyId",
+      label: property.data?.displayName ? `Property: ${property.data.displayName}` : "Property",
+    });
+  if (spaceId) concernChips.push({ key: "spaceId", label: "Suite" });
+  if (type)
+    concernChips.push({
+      key: "concernType",
+      label: `Type: ${type.replaceAll("_", " ")}`,
+    });
+  if (leaseId) concernChips.push({ key: "leaseId", label: "Lease period" });
+  const statusVal = params.get("status");
+  if (statusVal)
+    concernChips.push({
+      key: "status",
+      label: `Status: ${statusVal.replaceAll("_", " ")}`,
+    });
+  if (params.get("tenantPartyId")) concernChips.push({ key: "tenantPartyId", label: "Tenant" });
+  if (params.get("priority"))
+    concernChips.push({ key: "priority", label: `Priority: ${params.get("priority")}` });
+  if (from) concernChips.push({ key: "raisedLocalOnOrAfter", label: `From: ${from}` });
+  if (through) concernChips.push({ key: "raisedLocalOnOrBefore", label: `Through: ${through}` });
+  if (params.get("activeTask"))
+    concernChips.push({
+      key: "activeTask",
+      label: params.get("activeTask") === "true" ? "Has active task" : "No active task",
+    });
+  if (params.get("linkedCommunication"))
+    concernChips.push({
+      key: "linkedCommunication",
+      label:
+        params.get("linkedCommunication") === "true"
+          ? "Has linked conversation"
+          : "No linked conversation",
+    });
   return (
     <DynamicFilterForm
-      key={resetCount}
       className="maintenance-directory-filters"
       aria-label="Owner concern filters"
       onSubmit={(event) => {
@@ -320,195 +403,165 @@ export function ConcernFilters() {
         Showing {queueLabel.toLowerCase()}
         {hasActiveFilters ? " with the selected filters" : ""}.
       </p>
-      <label>
-        Search concern subjects
-        <input type="search" name="q" maxLength={240} defaultValue={params.get("q") ?? ""} />
-      </label>
-      <label>
-        Show
-        <select
-          name="queue"
-          defaultValue={params.get("queue") ?? (params.has("status") ? "all" : "")}
-        >
-          <option value="">Active concerns</option>
-          <option value="needs_action">Needs action</option>
-          <option value="waiting">Waiting</option>
-          <option value="closed">Closed concerns</option>
-          <option value="all">All concerns</option>
-        </select>
-      </label>
-      <NameFilter
-        key={`owner:${ownerId}`}
-        name="ownerId"
-        label="Owner"
-        group="owners"
-        selected={ownerId}
-      />
-      <div className="concern-filter-group">
-        <MaintenancePropertyFilter key={`property:${propertyId}`} />
-        {showSuite && (
+      <FilterBarSheet
+        title="Concern filters"
+        activeCount={concernChips.length}
+        onBeforeClose={filterError}
+        onClear={() => resetFilters(false)}
+        showClear={hasActiveFilters}
+        primarySlot={
           <label>
-            Suite
-            <select name="spaceId" key={`${propertyId}:${spaceId}`} defaultValue={spaceId}>
-              <option value="">All suites</option>
-              {property.data?.spaces.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.displayName}
-                  {item.status === "archived" ? " · Archived" : ""}
-                </option>
+            Search concern subjects
+            <input
+              ref={searchInputRef}
+              type="search"
+              enterKeyHint="search"
+              name="q"
+              maxLength={240}
+              defaultValue={params.get("q") ?? ""}
+            />
+          </label>
+        }
+        activeChips={
+          concernChips.length > 0 ? (
+            <>
+              {concernChips.map((chip) => (
+                <FilterChip
+                  key={chip.key}
+                  label={chip.label}
+                  onRemove={() => removeConcernFilter(chip.key)}
+                />
               ))}
+            </>
+          ) : undefined
+        }
+      >
+        <div className="ui-filter-reset-group" key={resetCount}>
+          <label>
+            Show
+            <select
+              name="queue"
+              defaultValue={params.get("queue") ?? (params.has("status") ? "all" : "")}
+            >
+              <option value="">Active concerns</option>
+              <option value="needs_action">Needs action</option>
+              <option value="waiting">Waiting</option>
+              <option value="closed">Closed concerns</option>
+              <option value="all">All concerns</option>
             </select>
           </label>
-        )}
-        {property.error && <p role="alert">Property details are unavailable. Try again.</p>}
-      </div>
-      <div className="concern-filter-group">
-        <label>
-          Concern type
-          <select name="concernType" defaultValue={type}>
-            <option value="">Any type</option>
-            {[
-              ["general_rental", "General rental"],
-              ["lease", "Lease"],
-              ["tenant", "Tenant"],
-              ["vacancy", "Vacancy"],
-            ].map(([value, title]) => (
-              <option key={value} value={value}>
-                {title}
-              </option>
-            ))}
-          </select>
-        </label>
-        {showLease && (
-          <div>
-            <label>
-              Lease period
-              <select
-                name="leaseId"
-                key={`${propertyId}:${spaceId}:${leaseId}`}
-                defaultValue={leaseId}
-                disabled={!propertyId}
-              >
-                <option value="">All lease periods</option>
-                {leaseId && !periods.some((item) => item.id === leaseId) && (
-                  <option value={leaseId}>
-                    {selectedLease.data ? periodLabel(selectedLease.data) : "Selected lease period"}
-                  </option>
-                )}
-                {periods.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {periodLabel(item)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {!propertyId ? (
-              <p>Select a property to see lease periods.</p>
-            ) : leases.isFetching || membership.isFetching ? (
-              <p role="status">Loading lease periods…</p>
-            ) : leases.error || membership.error ? (
-              <p role="alert">Lease periods are unavailable. Try again.</p>
-            ) : (
-              !periods.length && <p>No matching lease periods on this page.</p>
-            )}
-            {!!leases.data?.nextCursor && (
-              <button
-                type="button"
-                onClick={() =>
-                  setLeasePage({ key: contextKey, cursor: leases.data?.nextCursor ?? undefined })
-                }
-              >
-                More lease periods
-              </button>
-            )}
-            {!!cursor && (
-              <button type="button" onClick={() => setLeasePage({ key: contextKey })}>
-                First lease periods
-              </button>
-            )}
-            {(leases.error || membership.error) && (
-              <button
-                type="button"
-                onClick={() => void (membership.error ? membership.refetch() : leases.refetch())}
-              >
-                Retry lease periods
-              </button>
-            )}
-            {selectedLease.error && <p role="alert">Selected lease details are unavailable.</p>}
-          </div>
-        )}
-      </div>
-      <label>
-        Status
-        <select
-          name="status"
-          key={params.get("status") ?? ""}
-          defaultValue={params.get("status") ?? ""}
-        >
-          <option value="">All statuses</option>
-          {[
-            ["open", "Open"],
-            ["in_progress", "In progress"],
-            ["resolved", "Resolved"],
-            ["dismissed", "Dismissed"],
-          ].map(([value, title]) => (
-            <option key={value} value={value}>
-              {title}
-            </option>
-          ))}
-        </select>
-      </label>
-      <details className="maintenance-more-filters" open={advancedCount > 0 || undefined}>
-        <summary>More filters{advancedCount ? ` (${advancedCount})` : ""}</summary>
-        <div className="maintenance-filter-details">
-          {leaseId ? (
-            <div>
+          <NameFilter name="ownerId" label="Owner" group="owners" selected={ownerId} />
+          <div className="concern-filter-group">
+            <MaintenancePropertyFilter />
+            {showSuite && (
               <label>
-                Tenant
-                <select
-                  name="tenantPartyId"
-                  key={leaseId}
-                  value={params.get("tenantPartyId") ?? ""}
-                  onChange={(event) => {
-                    event.stopPropagation();
-                    event.currentTarget.form?.requestSubmit();
-                  }}
-                >
-                  <option value="">All lease participants</option>
-                  {!!params.get("tenantPartyId") &&
-                    !participants.data?.some((item) => item.id === params.get("tenantPartyId")) && (
-                      <option value={params.get("tenantPartyId")!}>Selected tenant</option>
-                    )}
-                  {participants.data?.map((item) => (
+                Suite
+                <select ref={suiteSelectRef} name="spaceId" key={propertyId} defaultValue={spaceId}>
+                  <option value="">All suites</option>
+                  {property.data?.spaces.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.displayName}
+                      {item.status === "archived" ? " · Archived" : ""}
                     </option>
                   ))}
                 </select>
               </label>
-              {participants.isFetching && <p role="status">Loading lease participants…</p>}
-              {(selectedLease.error || participants.error) && (
-                <p role="alert">Lease participants unavailable.</p>
-              )}
-            </div>
-          ) : (
-            <NameFilter
-              key={`tenant:${params.get("tenantPartyId") ?? ""}`}
-              name="tenantPartyId"
-              label="Tenant"
-              group="tenants"
-              selected={params.get("tenantPartyId") ?? ""}
-            />
-          )}
+            )}
+            {property.error && <p role="alert">Property details are unavailable. Try again.</p>}
+          </div>
+          <div className="concern-filter-group">
+            <label>
+              Concern type
+              <select name="concernType" defaultValue={type}>
+                <option value="">Any type</option>
+                {[
+                  ["general_rental", "General rental"],
+                  ["lease", "Lease"],
+                  ["tenant", "Tenant"],
+                  ["vacancy", "Vacancy"],
+                ].map(([value, title]) => (
+                  <option key={value} value={value}>
+                    {title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {showLease && (
+              <div>
+                <label>
+                  Lease period
+                  <select
+                    ref={leaseSelectRef}
+                    name="leaseId"
+                    key={`${propertyId}:${spaceId}`}
+                    defaultValue={leaseId}
+                    disabled={!propertyId}
+                  >
+                    <option value="">All lease periods</option>
+                    {leaseId && !periods.some((item) => item.id === leaseId) && (
+                      <option value={leaseId}>
+                        {selectedLease.data
+                          ? periodLabel(selectedLease.data)
+                          : "Selected lease period"}
+                      </option>
+                    )}
+                    {periods.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {periodLabel(item)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!propertyId ? (
+                  <p>Select a property to see lease periods.</p>
+                ) : leases.isFetching || membership.isFetching ? (
+                  <p role="status">Loading lease periods…</p>
+                ) : leases.error || membership.error ? (
+                  <p role="alert">Lease periods are unavailable. Try again.</p>
+                ) : (
+                  !periods.length && <p>No matching lease periods on this page.</p>
+                )}
+                {!!leases.data?.nextCursor && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLeasePage({
+                        key: contextKey,
+                        cursor: leases.data?.nextCursor ?? undefined,
+                      })
+                    }
+                  >
+                    More lease periods
+                  </button>
+                )}
+                {!!cursor && (
+                  <button type="button" onClick={() => setLeasePage({ key: contextKey })}>
+                    First lease periods
+                  </button>
+                )}
+                {(leases.error || membership.error) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void (membership.error ? membership.refetch() : leases.refetch())
+                    }
+                  >
+                    Retry lease periods
+                  </button>
+                )}
+                {selectedLease.error && <p role="alert">Selected lease details are unavailable.</p>}
+              </div>
+            )}
+          </div>
           <label>
-            Priority
-            <select name="priority" defaultValue={params.get("priority") ?? ""}>
-              <option value="">Any priority</option>
+            Status
+            <select name="status" defaultValue={params.get("status") ?? ""}>
+              <option value="">All statuses</option>
               {[
-                ["low", "Low"],
-                ["normal", "Normal"],
-                ["high", "High"],
-                ["urgent", "Urgent"],
+                ["open", "Open"],
+                ["in_progress", "In progress"],
+                ["resolved", "Resolved"],
+                ["dismissed", "Dismissed"],
               ].map(([value, title]) => (
                 <option key={value} value={value}>
                   {title}
@@ -516,41 +569,104 @@ export function ConcernFilters() {
               ))}
             </select>
           </label>
-          <label>
-            Recorded from
-            <input
-              type="date"
-              name="raisedLocalOnOrAfter"
-              defaultValue={params.get("raisedLocalOnOrAfter") ?? ""}
-            />
-          </label>
-          <label>
-            Recorded through
-            <input
-              type="date"
-              name="raisedLocalOnOrBefore"
-              defaultValue={params.get("raisedLocalOnOrBefore") ?? ""}
-            />
-          </label>
-          {[
-            ["activeTask", "Active follow-up tasks"],
-            ["linkedCommunication", "Linked conversations"],
-          ].map(([key, label]) => (
-            <label key={key}>
-              {label}
-              <select name={key} defaultValue={params.get(key) ?? ""}>
-                <option value="">Any</option>
-                <option value="true">Present</option>
-                <option value="false">None</option>
-              </select>
-            </label>
-          ))}
+          <details className="maintenance-more-filters" open={advancedCount > 0 || undefined}>
+            <summary>More filters{advancedCount ? ` (${advancedCount})` : ""}</summary>
+            <div className="maintenance-filter-details">
+              {leaseId ? (
+                <div>
+                  <label>
+                    Tenant
+                    <select
+                      name="tenantPartyId"
+                      key={leaseId}
+                      value={params.get("tenantPartyId") ?? ""}
+                      onChange={(event) => {
+                        event.stopPropagation();
+                        event.currentTarget.form?.requestSubmit();
+                      }}
+                    >
+                      <option value="">All lease participants</option>
+                      {!!params.get("tenantPartyId") &&
+                        !participants.data?.some(
+                          (item) => item.id === params.get("tenantPartyId"),
+                        ) && <option value={params.get("tenantPartyId")!}>Selected tenant</option>}
+                      {participants.data?.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.displayName}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {participants.isFetching && <p role="status">Loading lease participants…</p>}
+                  {(selectedLease.error || participants.error) && (
+                    <p role="alert">Lease participants unavailable.</p>
+                  )}
+                </div>
+              ) : (
+                <NameFilter
+                  name="tenantPartyId"
+                  label="Tenant"
+                  group="tenants"
+                  selected={params.get("tenantPartyId") ?? ""}
+                />
+              )}
+              <label>
+                Priority
+                <select name="priority" defaultValue={params.get("priority") ?? ""}>
+                  <option value="">Any priority</option>
+                  {[
+                    ["low", "Low"],
+                    ["normal", "Normal"],
+                    ["high", "High"],
+                    ["urgent", "Urgent"],
+                  ].map(([value, title]) => (
+                    <option key={value} value={value}>
+                      {title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Recorded from
+                <input
+                  type="date"
+                  name="raisedLocalOnOrAfter"
+                  defaultValue={params.get("raisedLocalOnOrAfter") ?? ""}
+                />
+              </label>
+              <label>
+                Recorded through
+                <input
+                  type="date"
+                  name="raisedLocalOnOrBefore"
+                  defaultValue={params.get("raisedLocalOnOrBefore") ?? ""}
+                />
+              </label>
+              {[
+                ["activeTask", "Active follow-up tasks"],
+                ["linkedCommunication", "Linked conversations"],
+              ].map(([key, label]) => (
+                <label key={key}>
+                  {label}
+                  <select name={key} defaultValue={params.get(key) ?? ""}>
+                    <option value="">Any</option>
+                    <option value="true">Present</option>
+                    <option value="false">None</option>
+                  </select>
+                </label>
+              ))}
+            </div>
+            {invalidDates && (
+              <p role="alert">The end of the date range must be on or after the start.</p>
+            )}
+          </details>
         </div>
-        {invalidDates && (
-          <p role="alert">The end of the date range must be on or after the start.</p>
-        )}
-      </details>
-      {hasActiveFilters && <button type="reset">Clear filters</button>}
+      </FilterBarSheet>
+      {hasActiveFilters && (
+        <button type="reset" className="ui-filter-inline-clear">
+          Clear filters
+        </button>
+      )}
       {(ownerId || propertyId) &&
       (advancedCount ||
         params.has("q") ||

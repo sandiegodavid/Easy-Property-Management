@@ -133,6 +133,14 @@ class ManagedDraftLeases:
             finally:
                 self.current_recovery.reset(token)
 
+    def release_for_remediation(self, record_id: str) -> None:
+        """Clear any stale draft edit lease row when support remediates a recovery record."""
+        with self.lock, self.owner.mutation() as connection:
+            connection.execute(
+                text("DELETE FROM draft_leases WHERE record_id = :id"),
+                {"id": record_id},
+            )
+
     def verify(self, record_id, actor):
         if actor is None or not actor.session_reference or not actor.edit_lease:
             raise conflict()

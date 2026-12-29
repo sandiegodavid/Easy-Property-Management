@@ -54,7 +54,7 @@ backlog. Do not advertise unimplemented imports as available. Tenant access/paym
 are intended future paid benefits, but are deferred and cannot be sold as currently
 available. [Unit pricing](workspace-subscriptions.md) includes core features on all paid plans and eligible trials once qualified.
 
-The standalone local edition is free and unlimited, with self-managed storage. Hosted identity, provisioning, managed recovery and billing remain separate. No local/cloud sync. Local testing of hosted portals remains isolated from the standalone product.
+Commercial delivery is hosted only. Local operation supports engineering, tests and demos. [SUB-011](../../../active/SUB-011_DESIGN.md) is a separate planned offline reader with no hosted access or synchronization.
 
 Delivery begins with [Pilot 0](delivery-plan.md#pilot-0--capacity-qualified-free-operators), before paid
 plans and broader automation. Its explicit operating rules override the later billing,
@@ -71,7 +71,7 @@ before learning from the pilot.
 | Tenant | Supported | Supported after PORTAL-001 qualification | Not supported |
 | Owner | Supported | Supported after PORTAL-002 qualification | Not supported |
 
-All four portals are **hosted-only in production** (hosted-first decision, December 11, 2026). Local launch of Admin, Operator, Tenant, and Owner is for development, testing, and synthetic demos — separate from the free standalone business application. Retain separate actors, stores, and authorization boundaries in the development composition. Use isolated synthetic workspaces, local test origins, and explicit development configuration; any test identity/provider/mail/payment adapters must be development-only, with no production credentials, real payment dispatch, or connection to production stores. Local dev Operator mode must not register Admin/Tenant/Owner APIs when launched in standalone dev mode.
+All four portals are **hosted-only in production** (hosted-first decision, December 11, 2026). Local launch of Admin, Operator, Tenant, and Owner is for development, testing, and synthetic demos. Retain separate actors, stores, and authorization boundaries in the development composition. Use isolated synthetic workspaces, local test origins, and explicit development configuration; any test identity/provider/mail/payment adapters must be development-only, with no production credentials, real payment dispatch, or connection to production stores. Local dev Operator mode must not register Admin/Tenant/Owner APIs when launched in standalone dev mode.
 Hosted deployment serves the respective portals under their existing origin/identity boundaries; development does not weaken production login, MFA, or grants.
 
 H02/H03 and each portal's detailed design must specify local launch/configuration,

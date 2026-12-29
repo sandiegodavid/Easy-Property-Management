@@ -526,3 +526,411 @@ test("invalid stored Home refresh intervals fall back to five minutes", async ({
     "5",
   );
 });
+
+test("Home stacks cleanly on mobile, balances two columns on tablet without clipping, and directories use FilterBarSheet on mobile", async ({
+  page,
+  request,
+}) => {
+  // Create a property with a very long display name to prove 320px/390px select width never overflows.
+  const longPropResp = await request.post("/api/properties", {
+    headers: { Origin: "http://127.0.0.1:18744" },
+    data: {
+      displayName: "Grandview Metropolitan Mixed-Use Residential & Commercial Plaza Building",
+      addressLine1: "4500 North Industrial Parkway Suite 200",
+      city: "Portland",
+      region: "OR",
+      postalCode: "97201",
+      countryCode: "US",
+      propertyType: "single_family_home",
+      ownerships: [{ ownerKind: "local_operator" }],
+      expectedPropertyRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(longPropResp.ok(), await longPropResp.text()).toBe(true);
+  const longProp = (await longPropResp.json()) as { id: string };
+
+  // Tablet (768x1024): Home work queue spans full width, side sections sit side-by-side in 2 columns without clipping.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto("/home");
+  await expect(page.getByRole("heading", { name: "Your day, in view", exact: true })).toBeVisible();
+  const homeWorkMaxHeight = await page
+    .locator(".home-work")
+    .evaluate((el) => getComputedStyle(el).maxHeight);
+  expect(homeWorkMaxHeight).toBe("none");
+  const sideBoxes = await page
+    .locator(".home-side > .home-section")
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+  expect(sideBoxes).toHaveLength(2);
+  expect(Math.abs(sideBoxes[0].top - sideBoxes[1].top)).toBeLessThanOrEqual(4);
+  expect(sideBoxes[1].left).toBeGreaterThan(sideBoxes[0].left + 100);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  // Desktop (1440x900): Directory filter controls remain inline siblings (not stacked in a block wrapper).
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/properties");
+  await expect(page.locator(".read-filters select").first()).toBeVisible();
+  const propSelectBoxes = await page
+    .locator(".read-filters select")
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+  expect(propSelectBoxes.length).toBeGreaterThanOrEqual(3);
+  expect(Math.abs(propSelectBoxes[0].top - propSelectBoxes[1].top)).toBeLessThanOrEqual(8);
+
+  await page.goto("/providers");
+  const providerFormWidth = (await page.locator(".provider-directory-filters").boundingBox())!
+    .width;
+  const moreFiltersWidth = (await page.locator(".provider-more-filters").boundingBox())!.width;
+  expect(moreFiltersWidth).toBeGreaterThan(providerFormWidth * 0.8);
+
+  // Mobile (320x568): Long property name causes 0px overflow on /properties and Property .page-tabs meet >= 44px height.
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("/properties");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.goto(`/properties/${longProp.id}/overview`);
+  const tabHeight = (await page.locator(".page-tabs a").first().boundingBox())!.height;
+  expect(tabHeight).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  // Mobile (390x844): FilterBarSheet applies secondary filters, renders removable chips, and restores focus on Clear.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/tenants");
+  // Typing 1 invalid char in Search tenants must not trap the user inside the Filters sheet.
+  await page.getByLabel("Search tenants").fill("a");
+  const tenantTrigger = page.getByRole("button", { name: "Filters", exact: true });
+  await tenantTrigger.click();
+  const tenantDialog = page.getByRole("dialog", { name: "Filters" });
+  await tenantDialog.getByLabel("Include archived tenants").check();
+  await tenantDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(tenantDialog).toHaveCount(0);
+  await expect(tenantTrigger).toBeFocused();
+  await page.getByLabel("Search tenants").fill("");
+
+  await page.goto("/tenants?archived=true");
+  await expect(page.getByRole("button", { name: "Filters (1)", exact: true })).toBeVisible();
+  const archivedChip = page.getByRole("button", {
+    name: "Remove Include archived tenants filter",
+    exact: true,
+  });
+  await expect(archivedChip).toBeVisible();
+  await page.getByRole("button", { name: "Filters (1)", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Filters" })
+    .getByRole("button", { name: "Clear filters", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/tenants$/);
+  await expect(page.getByRole("button", { name: "Filters", exact: true })).toBeFocused();
+
+  await page.goto("/providers");
+  const providerTrigger = page.getByRole("button", { name: "Filters", exact: true });
+  await providerTrigger.click();
+  const providerDialog = page.getByRole("dialog", { name: "Filters" });
+  await providerDialog.getByLabel("Preference").selectOption("preferred");
+  await providerDialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page).toHaveURL(/selectionStatus=preferred/);
+  await expect(
+    page.getByRole("button", { name: "Remove Preference: Preferred filter", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Filters (1)", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Filters" })
+    .getByRole("button", { name: "Clear filters", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/providers$/);
+  await expect(page.getByRole("button", { name: "Filters", exact: true })).toBeFocused();
+});
+
+test("UI-MOBILE-002 Slice 1: mobile Home bounds preview to 6 items, adds quick-jump strip, deduplicates Urgent & Tasks, and uses 3-column Rent KPIs", async ({
+  page,
+  request,
+}) => {
+  const seedTask = await createTask(request, `Slice1 mobile home seed ${crypto.randomUUID()}`);
+  const data = await fixtures(request);
+  if (data.live.needsAction.status !== "available") throw new Error("Live fixture unavailable");
+  const baseItem = data.live.needsAction.items.find((entry) => entry.source.id === seedTask.id);
+  if (!baseItem) throw new Error("Seed task missing from live fixture");
+
+  const capture = data.live.needsAction.capture;
+  const urgentSource = {
+    kind: "maintenance_issue" as const,
+    id: "00000000-0000-4000-8000-000000000101",
+  };
+  const urgentItem: Schema["HomeItem"] = {
+    ...structuredClone(baseItem),
+    key: "urgent-heat-1",
+    collection: "needs_action",
+    title: "Urgent loss of heating",
+    propertyId: "00000000-0000-4000-8000-000000000001",
+    propertyName: "Spruce House",
+    spaceName: "Whole Home",
+    propertyArchived: false,
+    source: urgentSource,
+    reasons: [{ code: "urgent", priority: "urgent", on: null, source: urgentSource }],
+    childCount: 0,
+    children: [],
+  };
+  const rentSource = {
+    kind: "rent_expectation" as const,
+    id: "00000000-0000-4000-8000-000000000102",
+  };
+  const rentItem: Schema["HomeItem"] = {
+    ...structuredClone(baseItem),
+    key: "rent-overdue-1",
+    collection: "needs_action",
+    title: "Rent 2026-11-01 – 2026-11-30",
+    propertyId: "00000000-0000-4000-8000-000000000001",
+    propertyName: "Spruce House",
+    spaceName: "Whole Home",
+    propertyArchived: false,
+    source: rentSource,
+    reasons: [{ code: "overdue", priority: "overdue", on: "2026-11-01", source: rentSource }],
+    outstandingMinor: 220000,
+    lateFees: {
+      remainingMinor: 2500,
+      matchingTotal: 1,
+      preview: [
+        {
+          id: "00000000-0000-4000-8000-000000000103",
+          assessedOn: "2026-11-10",
+        },
+      ],
+    },
+    childCount: 0,
+    children: [],
+  };
+  const fillerItems: Schema["HomeItem"][] = Array.from({ length: 10 }, (_, idx) => {
+    const taskSource = {
+      kind: "task" as const,
+      id: `00000000-0000-4000-8000-0000000002${String(idx).padStart(2, "0")}`,
+    };
+    return {
+      ...structuredClone(baseItem),
+      key: `filler-task-${idx + 1}`,
+      collection: "needs_action",
+      title: `Inspection item ${idx + 1}`,
+      propertyId: "00000000-0000-4000-8000-000000000001",
+      propertyName: "Spruce House",
+      spaceName: "Whole Home",
+      propertyArchived: false,
+      source: taskSource,
+      reasons: [{ code: "due_today", priority: "today", on: "2026-12-26", source: taskSource }],
+      childCount: 0,
+      children: [],
+    };
+  });
+
+  const mockLive = structuredClone(data.live);
+  if (mockLive.needsAction.status !== "available") throw new Error("Live fixture unavailable");
+  mockLive.needsAction.items = [urgentItem, rentItem, ...fillerItems];
+  mockLive.needsAction.matchingTotal = 14;
+  mockLive.needsAction.nextCursor = "cursor-page-2";
+  mockLive.needsAction.capture = capture;
+  mockLive.priorityTotals = { urgent: 1, overdue: 1, today: 12, review: 0 };
+
+  const page2Items: Schema["HomeItem"][] = [11, 12].map((num) => {
+    const taskSource = {
+      kind: "task" as const,
+      id: `00000000-0000-4000-8000-0000000003${String(num).padStart(2, "0")}`,
+    };
+    return {
+      ...structuredClone(baseItem),
+      key: `page2-task-${num}`,
+      collection: "needs_action",
+      title: `Page 2 inspection item ${num}`,
+      propertyId: "00000000-0000-4000-8000-000000000001",
+      propertyName: "Spruce House",
+      spaceName: "Whole Home",
+      propertyArchived: false,
+      source: taskSource,
+      reasons: [{ code: "due_today", priority: "today", on: "2026-12-26", source: taskSource }],
+      childCount: 0,
+      children: [],
+    };
+  });
+
+  let mobileWorkQueueItemFetches = 0;
+  await page.route("**/api/operator/home/items*", async (route) => {
+    const url = new URL(route.request().url());
+    const col = url.searchParams.get("collection");
+    const cursor = url.searchParams.get("cursor");
+    const isContinuation = Boolean(cursor) || url.searchParams.get("reportStale") === "true";
+    if (isContinuation && (col === "needs_action" || col === "waiting" || col === "upcoming")) {
+      if ((page.viewportSize()?.width ?? 1280) < 768) {
+        mobileWorkQueueItemFetches += 1;
+      }
+      if (col === "needs_action") {
+        await route.fulfill({
+          json: {
+            workspaceId: mockLive.workspaceId,
+            runtimeEpoch: mockLive.runtimeEpoch,
+            scope: mockLive.scope,
+            result: {
+              ...mockLive.needsAction,
+              items: cursor === "cursor-page-2" ? page2Items : [page2Items[1]],
+              nextCursor: cursor === "cursor-page-2" ? "cursor-page-3" : null,
+            },
+          },
+        });
+        return;
+      }
+    }
+    await route.continue();
+  });
+  await page.route("**/api/operator/home/attention*", (route) => route.fulfill({ json: mockLive }));
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/home?${period}`, { waitUntil: "networkidle" });
+
+  // 1. Bounded 6-item preview + prominent View all CTA + zero eager /api/operator/home/items prefetch on mobile.
+  const actionRegion = page.getByRole("region", { name: "Needs action", exact: true });
+  await expect(actionRegion.locator(".home-item-list > li")).toHaveCount(6);
+  const viewAllCta = actionRegion.getByRole("link", { name: "View all Needs action (14 items)" });
+  await expect(viewAllCta).toHaveCount(1);
+  await expect(viewAllCta).toHaveClass(/home-view-all-cta/);
+  expect(mobileWorkQueueItemFetches).toBe(0);
+
+  // 2. Quick-jump strip is visible on mobile with >= 44px height links and clean anchor scroll.
+  const jumpStrip = page.getByRole("navigation", { name: "Jump to Home section", exact: true });
+  await expect(jumpStrip).toBeVisible();
+  await expect(jumpStrip.getByRole("link")).toHaveText([
+    "Work queue",
+    "Money",
+    "Calendar",
+    "Review",
+    "Inventory",
+  ]);
+  expect((await jumpStrip.getByRole("link").first().boundingBox())!.height).toBeGreaterThanOrEqual(
+    44,
+  );
+
+  // 3. Duplicate Tasks shortcut inside queue header hidden on mobile; Conversations left-aligned.
+  const queueLinks = page.locator(".home-queue-links");
+  await expect(queueLinks.getByRole("link", { name: "Tasks", exact: true })).toBeHidden();
+  const convBox = (await queueLinks
+    .getByRole("link", { name: "Conversations", exact: true })
+    .boundingBox())!;
+  expect(convBox.x).toBeLessThan(80);
+
+  // 4. Urgent card renders exactly ONE Urgent indicator (no duplicate badge).
+  const urgentCard = actionRegion.locator(".home-item-card", { hasText: "Urgent loss of heating" });
+  await expect(urgentCard.getByText("Urgent", { exact: true })).toHaveCount(1);
+
+  // 5. Rent card renders 3 KPI columns on one horizontal row at 390px.
+  const rentCard = actionRegion.locator(".home-rent-balances").first();
+  const kpiBoxes = await rentCard
+    .locator("dl > div")
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+  expect(kpiBoxes).toHaveLength(3);
+  expect(Math.abs(kpiBoxes[0].top - kpiBoxes[1].top)).toBeLessThanOrEqual(2);
+  expect(Math.abs(kpiBoxes[1].top - kpiBoxes[2].top)).toBeLessThanOrEqual(2);
+
+  // 6. Quick-jump Money anchor scrolls Money snapshot cleanly below .mobile-top-bar (SC 2.4.11).
+  await jumpStrip.getByRole("link", { name: "Money", exact: true }).click();
+  await expect(page).toHaveURL(/#home-section-money$/);
+  const topBarBox = (await page.locator(".mobile-top-bar").boundingBox())!;
+  const moneyHeadingBox = (await page
+    .getByRole("region", { name: "Money snapshot", exact: true })
+    .getByRole("heading", { name: "Money snapshot", exact: true })
+    .boundingBox())!;
+  expect(moneyHeadingBox.y).toBeGreaterThanOrEqual(topBarBox.y + topBarBox.height - 1);
+
+  // 7. WCAG 2.2 AA contrast in both Light and Dark themes (including .home-urgent-callout).
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate(async (value) => {
+      document.documentElement.dataset.theme = value;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      await Promise.allSettled(
+        document
+          .getAnimations()
+          .filter((animation) => animation instanceof CSSTransition)
+          .map((transition) => transition.finished),
+      );
+    }, theme);
+    await page.evaluate(axe.source);
+    const violations = await page.evaluate(async () =>
+      (
+        await window.axe.run(
+          document.querySelector('section[aria-label="Home"]') ?? document.body,
+          {
+            runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] },
+          },
+        )
+      ).violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target) })),
+    );
+    expect(violations, `Home WCAG 2.2 AA (${theme})`).toEqual([]);
+  }
+
+  // 8. 200% root font-size zoom reflow + zero overflow at 390x844 and 320x568.
+  try {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "200%";
+    });
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 320, height: 568 },
+    ]) {
+      await page.setViewportSize(vp);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        `Home 200% zoom overflow @ ${vp.width}x${vp.height}`,
+      ).toBe(true);
+    }
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "";
+    });
+  }
+
+  // 9. Rotation continuity (390x844 <-> 768x1024): tablet shows uncapped items, restores Tasks, hides jump strip,
+  //    preserves open filters, and rotating back from tablet page > 1 to mobile cleanly shows top 6 items (never 0).
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await expect(page.locator("#home-filters")).toBeVisible();
+
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(page.locator(".shell.shell--tablet")).toBeVisible();
+  await expect(jumpStrip).toHaveCount(0);
+  await expect(queueLinks.getByRole("link", { name: "Tasks", exact: true })).toBeVisible();
+  await expect(page.locator("#home-filters")).toBeVisible();
+  await expect(actionRegion.locator(".home-item-list > li")).toHaveCount(12);
+  const moreItemsBtn = actionRegion.getByRole("button", { name: "More items", exact: true });
+  await expect(moreItemsBtn).toBeVisible();
+  await moreItemsBtn.scrollIntoViewIfNeeded();
+  await expect(actionRegion.locator(".home-item-list > li")).toHaveCount(14);
+  await moreItemsBtn.click();
+  await expect(
+    actionRegion.getByRole("button", { name: "Previous items", exact: true }),
+  ).toBeVisible();
+
+  // Rotate from tablet page 2 back to mobile: must show 6 preview items, never 0!
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator(".shell.shell--mobile")).toBeVisible();
+  await expect(page.locator("#home-filters")).toBeVisible();
+  await expect(actionRegion.locator(".home-item-list > li")).toHaveCount(6);
+  await expect(actionRegion).not.toContainText("Showing 0 of");
+  expect(mobileWorkQueueItemFetches).toBe(0);
+
+  // 10. Boundary counts on mobile (0 items and 4 items <= 6): no .home-view-all-cta truncation.
+  await page.unroute("**/api/operator/home/attention*");
+  for (const count of [0, 4] as const) {
+    const boundaryLive = structuredClone(mockLive);
+    if (boundaryLive.needsAction.status !== "available")
+      throw new Error("Live fixture unavailable");
+    boundaryLive.needsAction.items = fillerItems.slice(0, count);
+    boundaryLive.needsAction.matchingTotal = count;
+    boundaryLive.needsAction.nextCursor = null;
+    boundaryLive.priorityTotals = { urgent: 0, overdue: 0, today: count, review: 0 };
+    await page.route("**/api/operator/home/attention*", (route) =>
+      route.fulfill({ json: boundaryLive }),
+    );
+    await page.goto(`/home?${period}`, { waitUntil: "networkidle" });
+    await expect(actionRegion.locator(".home-item-list > li")).toHaveCount(count);
+    await expect(actionRegion.locator(".home-view-all-cta")).toHaveCount(0);
+    await page.unroute("**/api/operator/home/attention*");
+  }
+});

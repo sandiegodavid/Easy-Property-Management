@@ -5929,6 +5929,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/integrity/backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Pre Remediation Backup */
+        post: operations["createLocalPreRemediationBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/integrity/check": {
         parameters: {
             query?: never;
@@ -16524,6 +16541,20 @@ export interface components {
             /** Propertytimezonesnapshot */
             propertyTimezoneSnapshot?: string | null;
         };
+        /** LocalBackupCaptureInput */
+        LocalBackupCaptureInput: {
+            /** Passphrase */
+            passphrase: string;
+        };
+        /** LocalBackupCaptureResponse */
+        LocalBackupCaptureResponse: {
+            /** Archivepath */
+            archivePath: string;
+            /** Createdat */
+            createdAt: string;
+            /** Degradedmodules */
+            degradedModules: string[];
+        };
         /** LocalRemediationInput */
         LocalRemediationInput: {
             /** Actionid */
@@ -19850,7 +19881,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "active" | "outcome_unknown" | "reconciled" | "discarded" | "expired";
+            status: "active" | "outcome_unknown" | "reconciled" | "discarded" | "expired" | "quarantined";
         };
         /** RecoveryPage */
         RecoveryPage: {
@@ -19886,6 +19917,53 @@ export interface components {
             sourceId: string | "1";
             /** Sourcekind */
             sourceKind: string;
+        };
+        /**
+         * RecoveryRemediationResult
+         * @description Typed receipt for operator.reconcile_or_quarantine_recovery_record.
+         */
+        RecoveryRemediationResult: {
+            /** Asof */
+            asOf: string;
+            /** Attemptkey */
+            attemptKey?: string | null;
+            /** Basesourcerevision */
+            baseSourceRevision?: string | null;
+            /** Expiresat */
+            expiresAt: string;
+            /** Formkey */
+            formKey: string;
+            /** Id */
+            id: string;
+            /** Operationid */
+            operationId: string;
+            /** Payload */
+            payload: {
+                [key: string]: unknown;
+            };
+            /** Receipt */
+            receipt?: {
+                [key: string]: unknown;
+            } | null;
+            /** Requestfingerprint */
+            requestFingerprint?: string | null;
+            /** Reusestate */
+            reuseState: string;
+            /** Revision */
+            revision: number;
+            /** Savedat */
+            savedAt: string;
+            /** Schemaversion */
+            schemaVersion: number;
+            /** Sourceid */
+            sourceId?: string | null;
+            /** Sourcekind */
+            sourceKind?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "outcome_unknown" | "reconciled" | "discarded" | "expired" | "quarantined";
         };
         /** RecoveryResponse */
         RecoveryResponse: {
@@ -19940,7 +20018,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "active" | "outcome_unknown" | "reconciled" | "discarded" | "expired";
+            status: "active" | "outcome_unknown" | "reconciled" | "discarded" | "expired" | "quarantined";
         };
         /** RecurringChargeRequest */
         RecurringChargeRequest: {
@@ -25225,7 +25303,8 @@ export interface components {
             remainingDegradedModules: components["schemas"]["IntegrityModuleResponse"][];
             /** Replayed */
             replayed: boolean;
-            result: components["schemas"]["PrepaidCheckMutationResponse"];
+            /** Result */
+            result: components["schemas"]["PrepaidCheckMutationResponse"] | components["schemas"]["RecoveryRemediationResult"];
             /** Targetid */
             targetId: string;
         };
@@ -47424,6 +47503,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+        };
+    };
+    createLocalPreRemediationBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocalBackupCaptureInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalBackupCaptureResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

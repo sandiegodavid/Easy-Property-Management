@@ -681,12 +681,18 @@ export function Fields({
                           ? "number"
                           : childShape.format === "date"
                             ? "date"
-                            : "text"
+                            : key === "value" && values.methodKind === "phone"
+                              ? "tel"
+                              : key === "value" && values.methodKind === "email"
+                                ? "email"
+                                : "text"
                       }
                       inputMode={
-                        childShape.type === "string" && DOLLAR_STRING_FIELDS.has(key)
-                          ? "decimal"
-                          : undefined
+                        childShape.type === "integer"
+                          ? "numeric"
+                          : childShape.type === "string" && DOLLAR_STRING_FIELDS.has(key)
+                            ? "decimal"
+                            : undefined
                       }
                       required={
                         key === "availableOn" && values.availabilityStatus === "available_on"

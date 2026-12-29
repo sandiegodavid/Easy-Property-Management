@@ -1,0 +1,46 @@
+Code Review & Re-Review — UI-MOBILE-001 Slice 2 (Commit 44aa2f39 -> 60930b2b)
+Branch: ai_reset_random_add
+Reviewed against:
+  - docs/active/OPERATOR_MOBILE_TABLET_UI_DESIGN.md (Slice 2 specification; Design Decisions D2.1–D2.6, D5; Validation Matrix)
+  - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID principles, WCAG 2.2 AA, edge cases, zero lint suppressions, regression safety)
+Initial review date: 2026-12-25 (commit 44aa2f39)
+Re-review Round 1 date: 2026-12-25 (commit 60930b2b — 6 of 6 resolved)
+
+Re-review Round 1 summary:
+  - Verdict: ALL_RESOLVED_NO_REGRESSION (Slice 2 approved to proceed)
+  - 6 of 6 findings: resolved (all moved to end with review date 2026-12-25)
+  - 0 still open findings
+  - 0 regressed findings
+  - Static checks verified on 60930b2b:
+    * `npm run lint`: PASSED (0 errors, 0 warnings)
+    * `npm run format:check`: PASSED
+    * `npm run typecheck`: PASSED (289 source files)
+    * Zero lint/type suppressions in commit diff: VERIFIED
+
+================================================================================
+OPEN / REGRESSED FINDINGS
+================================================================================
+
+None. Zero actionable findings remain.
+
+================================================================================
+RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
+================================================================================
+
+1. [P1] [resolved — 2026-12-25] (Original Finding 1) Mobile "Security & devices" panel close control and focus transfer
+   - Resolved in 60930b2b: `application/apps/web/src/app/managed-security.tsx:582-626, 722-725` adds an explicit `Close security` button inside `<section ref={securitySectionRef} aria-label="Security">` and uses a `requestAnimationFrame` effect when opened via `openSecurityPanel()` to scroll the section into view and focus `Close security` after `<BottomSheet>` closes. Verified by mobile open -> visible & focused -> close assertions in `application/apps/web/tests/shell.spec.ts:58-69`.
+
+2. [P1] [resolved — 2026-12-25] (Original Finding 2) Portrait tablet (`768px–1023px`) expanded overlay `.workspace-body` grid placement and `top: 0` anchor
+   - Resolved in 60930b2b: `application/apps/web/src/style.css:1611-1616, 1631-1640` assigns `.shell--tablet > .tablet-rail { grid-column: 1; }` and `.shell--tablet > .workspace-body { grid-column: 2; }` so `.workspace-body` never collapses into the `64px` column 1 when the overlay switches to `position: fixed`, and anchors `.tablet-rail[data-overlay="true"][data-expanded="true"]` at `top: 0` with `100vh`/`100dvh` height matching the full-viewport scrim. Verified by portrait `768×1024` `.workspace-body` width invariance assertions in `application/apps/web/tests/shell.spec.ts:440-449`.
+
+3. [P2] [resolved — 2026-12-25] (Original Finding 3) `TabletRail` focus tooltips, overlay Tab trap, `More`/Escape focus management, and backup-attention visibility
+   - Resolved in 60930b2b: `application/apps/web/src/style.css:1624-1626, 1705-1725` reveals `.tablet-rail-label` as a positioned tooltip on both `:hover` and `:focus-visible` when collapsed; `application/apps/web/src/app/mobile-navigation.tsx:383-458, 508-529` wires `trapSheetTabKey` during portrait overlay mode, opens `<details className="more-destinations" open>` and focuses `<summary>` on `.tablet-rail-more-trigger` click, and restores focus to the rail toggle on Escape/scrim dismissal (verified in `shell.spec.ts:446`); `mobile-navigation.tsx:396, 474-487`, `application/apps/web/src/app/shell.tsx:659`, and `style.css:1752-1769` surface backup-attention indicator and banner on collapsed tablet rail as well as mobile.
+
+4. [P1] [resolved — 2026-12-25] (Original Finding 4) 200% root font-size zoom reflow on `320px–390px` mobile top/bottom bars
+   - Resolved in 60930b2b: `application/apps/web/src/style.css:1832-1895` switches `.mobile-bottom-tab` to `min-width: 0; min-height: 44px;`, `.mobile-top-bar-action` to `min-width: 44px; min-height: 44px; padding: 0 0.25rem;`, and `.mobile-top-bar-brand img.workspace-brand` to `max-height: 28px; height: auto; width: auto; max-width: 100%; object-fit: contain;`, plus `flex-wrap: wrap` on `.settings-nav-item` and `fieldset { min-width: 0; }` (`style.css:1523, 1571`). Verified by `320×568` at 200% font-size zoom zero-overflow and non-overlapping 44px bottom-tab bounding-box assertions in `application/apps/web/tests/shell.spec.ts:493-513`.
+
+5. [P2] [resolved — 2026-12-25] (Original Finding 5) Dynamic bottom-bar columns, `"settings"` guard, demo expiry label, and orphaned `.narrow-nav` cleanup
+   - Resolved in 60930b2b: `application/apps/web/src/style.css:1872-1873` uses `grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);` on `.mobile-bottom-bar`; `application/apps/web/src/app/destinations.ts:82-87` excludes `"settings"` directly inside `selectMobileNavigationDestinations`; `application/apps/web/src/app/mobile-navigation.tsx:282` labels demo expiry `"Demo expires"` when `sessionActions.mode === "demo"`; and the orphaned `.narrow-nav` rule is removed from `style.css`.
+
+6. [P2] [resolved — 2026-12-25] (Original Finding 6) Mobile `<HomeReturn />` placement inside `#workspace-content`
+   - Resolved in 60930b2b: `application/apps/web/src/app/shell.tsx:695-701` renders mobile `<div className="mobile-home-return"><HomeReturn /></div>` inside `#workspace-content` -> `<PageAsOfProvider>` immediately before `<DirectoryParentReturn />`, matching D2.2 and preserving forward Tab order after route focus while keeping `<Outlet />` at a stable React tree position across form factors.

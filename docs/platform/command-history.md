@@ -53,4 +53,3 @@ Receipt tables are brownfield persisted data; no SQLite DDL or wire-format unifi
 - [Command-history package](../../application/apps/server/app/platform/command_history/__init__.py) (`envelope.py`, `spec.py`, `runner.py`, `validator.py`).
 - [Kit unit and integration tests](../../application/apps/server/app/platform/tests/test_command_history.py) and [envelope/schema tests](../../application/apps/server/app/platform/tests/test_command_validation.py).
 - [Persistence and transactions guide](persistence.md).
-- [Redesign record](../active/COMMAND_HISTORY_REDESIGN.md).

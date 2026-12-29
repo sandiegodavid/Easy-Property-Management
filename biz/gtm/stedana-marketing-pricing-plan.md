@@ -110,7 +110,7 @@ The [subscription design](../../docs/hosting/design/mvp/workspace-subscriptions.
 | Business | 100 | $129 | $1,290 |
 | Custom | Negotiated | Quote | Quote |
 
-One workspace covers all its units. Count each active home or suite once, including vacancies. No automatic overages or upgrades. Free standalone local edition. Unlimited invited Pilot 0. Commercial trial for 30 days from first claim, up to 100 units without a card. No permanent free hosted plan.
+One workspace covers all its units. Count each active home or suite once, including vacancies. No automatic overages or upgrades. Commercial delivery is hosted only. Independent read-only recovery is planned separately. Unlimited invited Pilot 0. Commercial trial for 30 days from first claim, up to 100 units without a card. No permanent free hosted plan.
 
 Include the same core records, owner tools, fair-use storage and recovery across tiers. Include email and basic hosted portals when qualified. Offer managed AI, SMS and agent access separately after validation. Disclose processor and screening fees before use. Manual commercial administration precedes automated billing.
 

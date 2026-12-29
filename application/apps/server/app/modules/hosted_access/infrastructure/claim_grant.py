@@ -84,6 +84,10 @@ class GrantOwner:
         )
 
 
+class _BindingChanged(Exception):
+    pass
+
+
 def execute_grant(lifecycle, inputs, actor, call):
     current = lifecycle.binding()
     command = call.command
@@ -98,7 +102,7 @@ def execute_grant(lifecycle, inputs, actor, call):
 
     def binding():
         if lifecycle.binding() != current:
-            raise ProviderDenied()
+            raise _BindingChanged()
         return projected
 
     scoped = SourceLifecycle(
@@ -108,4 +112,10 @@ def execute_grant(lifecycle, inputs, actor, call):
         clock=inputs.clock,
         proof_owner=GrantOwner(data, inputs.engine),
     )
-    return scoped.execute(actor, command)
+    try:
+        return scoped.execute(actor, command)
+    except _BindingChanged:
+        previous = lifecycle.original(actor, command.reference())
+        if previous is not None:
+            return previous
+        raise ProviderDenied() from None

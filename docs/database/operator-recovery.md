@@ -21,6 +21,8 @@ uses its loopback/OS-owner boundary without hosted login.
 ```mermaid
 erDiagram
     RECOVERY_META
+    EVIDENCE_KEYS
+    EVIDENCE_REF_PUBLICATION_STATE
     RECOVERY_OPERATIONS ||--o{ RECOVERY_POINTS : publishes
     RECOVERY_OPERATIONS ||--o| RESTORE_OPERATIONS : specializes
     RECOVERY_POINTS ||--o{ RESTORE_OPERATIONS : selected_point
@@ -28,7 +30,7 @@ erDiagram
     RECOVERY_OPERATIONS o|--o{ RECOVERY_AUDIT : attributes
 ```
 
-`recovery_meta` is a standalone singleton table (`id = 1`, no foreign keys).
+`recovery_meta` (`id = 1`), `evidence_keys`, and `evidence_ref_publication_state` (`id = 1`) are standalone tables in `recovery.sqlite` with no foreign keys.
 
 ### `recovery_meta` — H05
 

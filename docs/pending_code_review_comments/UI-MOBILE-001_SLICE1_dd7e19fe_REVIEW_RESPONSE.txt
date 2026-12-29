@@ -1,0 +1,50 @@
+UI-MOBILE-001 Slice 1 review response for dd7e19fe
+Response date: 2026-12-25
+Original review: docs/pending_code_review_comments/UI-MOBILE-001_SLICE1_dd7e19fe_REVIEW_COMMENTS.txt
+
+Summary of changes
+
+1. [P1] FilterBarSheet stable React tree across 767px <-> 768px
+   - Updated application/packages/ui/src/filter-bar-sheet.tsx:136-214 and application/packages/ui/src/components.css:323-358 to keep primarySlot (.ui-filter-primary), secondary filter children, and activeChips (.ui-filter-chips) at single stable React tree positions across mobile/tablet/desktop transitions (using display: contents on inline mode).
+   - Added regression test in application/apps/web/component-tests/responsive-primitives.spec.ts verifying uncontrolled primarySlot search text persists across 390x844 -> 844x390 -> 390x844 resizes.
+
+2. [P1] FilterBarSheet validation race, Clear button fallback, and rotation reset
+   - Updated application/packages/ui/src/filter-bar-sheet.tsx:52-58 to reset open and localError when leaving mobile so portrait -> landscape -> portrait never unexpectedly reopens the sheet.
+   - Updated handleDone() (filter-bar-sheet.tsx:82-112) so onBeforeClose is authoritative when provided (never blocked by a stale debounced error prop), falling back to error only when onBeforeClose is omitted.
+   - Added explicit showClear prop (defaulting to Boolean(onClear)) at filter-bar-sheet.tsx:33, :62, :204 so <form onReset> callers can trigger the form.reset() fallback cleanly.
+   - Added regression assertions in responsive-primitives.spec.ts for stale-error valid Done and portrait -> landscape -> portrait non-reopen.
+
+3. [P1] StickyActionBar ResizeObserver stability, CSS specificity, and bleed token
+   - Updated application/packages/ui/src/components.css:371-395 to keep vertical padding and border-top invariant across sticky vs. static states on < 768px so ResizeObserver never oscillates when toggling data-sticky-static.
+   - Scoped sticky positioning directly to @media (max-width: 767px) and (min-height: 521px) (removing the lower-specificity @media (max-height: 520px) override).
+   - Replaced hardcoded margin-inline: -1rem with configurable --sticky-bar-bleed / --sticky-bar-pad-x tokens defaulting to 0.
+   - Added a deadband stability regression test (320x568 with bar height slightly above 25% of viewport height) confirming 0 data-sticky-static attribute mutations over 250ms and 0px horizontal overflow.
+
+4. [P1] Hover specificity on .ui-bottom-sheet-scrim and .ui-filter-done (WCAG 2.2 AA SC 1.4.3)
+   - Added explicit button.ui-bottom-sheet-scrim:hover:not(:disabled) { background: transparent; } and button.ui-filter-done:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--canvas); } in application/packages/ui/src/components.css:235-237, :365-369.
+   - Added hover color assertions for both controls in responsive-primitives.spec.ts.
+
+5. [P2] Shared useSheetDialog hook, FOCUSABLE_SELECTOR, named BottomSheet union, and 85vh fallback
+   - Updated FOCUSABLE_SELECTOR in application/packages/ui/src/bottom-sheet.tsx:3-11 to include summary:not([tabindex="-1"]) and use :not(:disabled) (excluding ancestor <fieldset disabled> controls).
+   - Extracted shared useSheetDialog hook in bottom-sheet.tsx:46-102 and reused it in both BottomSheet and FilterBarSheet.
+   - Enforced title or ariaLabel via BottomSheetLabelProps discriminated union in bottom-sheet.tsx:104-106.
+   - Added max-height: 85vh fallback before max-height: 85dvh in components.css:248-249.
+   - Added component test verifying Tab reaches <summary> and skips <fieldset disabled> controls inside BottomSheet.
+
+6. [P2] DisclosureRow mobile card vertical alignment without phantom row gaps
+   - Wrapped .ui-summary-main, .ui-summary-status, and .ui-summary-action inside <span className="ui-summary-content"> in application/packages/ui/src/disclosure.tsx:79-103.
+   - Replaced grid-row: 1 / span 3 in application/packages/ui/src/components.css:172-212 with flex column (.ui-summary-content) beside centered .ui-chevron (using display: contents on >= 768px).
+
+7. [P2] ResponsiveTable delayed-child observation and sticky/stack conflict
+   - Added MutationObserver({ childList: true }) in application/packages/ui/src/responsive-table.tsx:40-63 to observe delayed or replaced table children dynamically.
+   - Added mobile override in application/packages/ui/src/components.css:435-439 disabling sticky first-column styling when data-stack-mobile="true" is active on < 768px.
+   - Added delayed-table regression test in responsive-primitives.spec.ts.
+
+8. [P2] Active index doc sync
+   - Updated docs/active/README.md:28 to reflect Slice 1 implementation status and link to OPERATOR_MOBILE_TABLET_UI_CHECKPOINT.md.
+
+Validation results
+- npm run lint: passed (0 errors, 0 warnings)
+- npm run format:check: passed
+- npm run typecheck: passed (287 source files)
+- npx playwright test --config playwright.components.config.ts apps/web/component-tests/responsive-primitives.spec.ts apps/web/component-tests/components.spec.ts: 11 passed (3.9s)

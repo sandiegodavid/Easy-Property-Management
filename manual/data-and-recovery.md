@@ -30,7 +30,7 @@ docker run --rm --network none --read-only \
   -B -m app.workspace_audit /snapshot --json
 ```
 
-A workspace directory contains `workspace.json`, `files/` and either `database/property-management.sqlite` or a single top-level `property-management.sqlite`. The audit checks SQLite integrity, foreign keys, current schema, metadata and registered module rules including financial and lease consistency. With a directory it also compares the manifest and checks local managed content for missing, orphaned, unsafe or altered objects. A database-only run skips the external manifest and file bytes.
+A workspace directory contains `workspace.json`, `files/` and either `database/property-management.sqlite` or a single top-level `property-management.sqlite`. The audit checks SQLite integrity, foreign keys, current schema, metadata and registered module rules including financial and lease consistency. With a directory it also compares the manifest and checks local managed content for missing, orphaned, unsafe or altered objects. A database-only run skips the external manifest and file bytes. For offline snapshots containing hosted Cloudflare R2 evidence records, the audit explicitly reports `r2_content` as `skipped` (`offline_r2_unverified`), because R2 bytes live off-host and must be verified live in hosted **Settings → Protection and recovery → Restored evidence status**.
 
 | Exit | Meaning | Next step |
 | --- | --- | --- |
@@ -72,6 +72,26 @@ A manual alternate output is supported with `python -m app backup --output /abso
 ## Back up before a local integrity repair
 
 For an approved local repair, provide the file name or recorded absolute path of an encrypted backup that this workspace previously created and verified. The repair checks the file against that workspace’s backup inventory and rejects missing, modified, or foreign archives. Use the most recent verified backup available.
+
+To inspect a Tier 2 module integrity notice locally without modifying the database, run:
+
+```bash
+python -m app.platform.diagnose_workspace /absolute/path/to/property-management.sqlite
+```
+
+After capturing a verified backup, apply an allowlisted repair (`finance.void_superseded_prepaid_check` or `operator.reconcile_or_quarantine_recovery_record`) with the inspected target ID, expected revision, and finding digest:
+
+```bash
+python -m app.platform.remediate_workspace \
+  --action-id operator.reconcile_or_quarantine_recovery_record \
+  --target-id <record-uuid> \
+  --expected-revision <revision> \
+  --finding-digest <64-hex-digest> \
+  --reason "<approval reason>" \
+  --backup-ref /absolute/path/to/verified-archive.epm-backup
+```
+
+Quarantining a corrupt unfinished-form recovery record reconciles it to an existing committed domain receipt if one matches, or transitions the record to terminal `quarantined` status while closing any open uncommitted attempt fence and preserving audit history.
 
 ## Export
 
@@ -123,7 +143,8 @@ For a safe move, use the backup/restore sequence above into the new folder, vali
 
 ## Managed files
 
-Managed photos, attachments and evidence files are stored locally under `files/` in the external workspace (`fileStorageProvider` set to `"local"`). AWS S3 file storage is not supported; remote photo, attachment and evidence blob storage will migrate to Cloudflare R2.
+- **Local workspaces** store managed photos, attachments, and evidence files locally under `files/managed/` in the external workspace (`fileStorageProvider: "local"`, 50 MiB upload limit).
+- **Hosted workspaces** store evidence files encrypted in Cloudflare R2 (`epm-evidence-cse-v1`), use reference-only off-host R2 backups, enforce fair-use upload allowlist and category limits (**25 MB** email; **50 MB** images, documents, and audio; **100 MB** video; raw archives, executables, `.svg`, and `.html` rejected), and display **Files and storage → Fair use and upload limits** plus **Protection and recovery → Restored evidence status** (**Verify pending evidence**) in hosted **Settings**. AWS S3 file storage is not supported.
 
 ## Setup completion check
 

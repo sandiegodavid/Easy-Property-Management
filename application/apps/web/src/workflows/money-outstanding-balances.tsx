@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
+import { ResponsiveTable } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { formatHomeTime } from "../shared/home-time";
@@ -190,7 +191,12 @@ export function OutstandingBalances({ propertyId }: { propertyId?: string }) {
                 {rows.length === 0 ? (
                   <p>No {name.toLowerCase()} found.</p>
                 ) : (
-                  <div className="reporting-table-scroll" role="region" aria-labelledby={key}>
+                  <ResponsiveTable
+                    label={name}
+                    stickyFirstColumn
+                    stackOnMobile
+                    className="reporting-table-scroll"
+                  >
                     <table className="reporting-table">
                       <thead>
                         <tr>
@@ -206,11 +212,11 @@ export function OutstandingBalances({ propertyId }: { propertyId?: string }) {
                             <th scope="row">
                               {[row.property, row.unit].filter(Boolean).join(" · ") || "See lease"}
                             </th>
-                            <td>
+                            <td data-label="Lease">
                               <Link to={`/leases/${row.leaseId}`}>View lease</Link>
                             </td>
-                            <td>{row.timing}</td>
-                            <td>
+                            <td data-label="Timing">{row.timing}</td>
+                            <td data-label="Balance" className="ui-stacked-amount">
                               <Link
                                 to={row.url}
                                 id={`report-balance-${key}-${row.id}`}
@@ -223,7 +229,7 @@ export function OutstandingBalances({ propertyId }: { propertyId?: string }) {
                         ))}
                       </tbody>
                     </table>
-                  </div>
+                  </ResponsiveTable>
                 )}
                 {params.has(key) && (
                   <button type="button" onClick={() => changePage(key)}>

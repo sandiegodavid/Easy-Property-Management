@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
+import { ResponsiveTable } from "@epm/ui";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
@@ -262,9 +263,16 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
             : "This payment was applied to the following rent periods."}
         </p>
         {allocations.length ? (
-          <div className="receipt-allocation-scroll">
+          <ResponsiveTable
+            label={item.voidedAt ? "Original rent allocations" : "Rent allocations"}
+            stickyFirstColumn
+            stackOnMobile
+            className="receipt-allocation-scroll"
+          >
             <table className="receipt-allocation-table">
-              <caption>{item.voidedAt ? "Original rent allocations" : "Rent allocations"}</caption>
+              <caption className="ui-sr-only">
+                {item.voidedAt ? "Original rent allocations" : "Rent allocations"}
+              </caption>
               <thead>
                 <tr>
                   <th scope="col">Rental period</th>
@@ -282,9 +290,14 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
                         {formatDate(scalar(allocation.expectationPeriodEndsOn))}
                       </Link>
                     </th>
-                    <td>{formatDate(scalar(allocation.expectationDueOn))}</td>
-                    <td>{formatDate(scalar(allocation.appliedOn ?? item.receivedOn))}</td>
-                    <td>
+                    <td data-label="Due date">{formatDate(scalar(allocation.expectationDueOn))}</td>
+                    <td data-label="Applied on">
+                      {formatDate(scalar(allocation.appliedOn ?? item.receivedOn))}
+                    </td>
+                    <td
+                      data-label={item.voidedAt ? "Originally applied" : "Amount applied"}
+                      className="ui-stacked-amount"
+                    >
                       {typeof allocation.amountMinor === "number"
                         ? formatUsd(cents(allocation.amountMinor))
                         : "Amount unavailable"}
@@ -293,7 +306,7 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ResponsiveTable>
         ) : (
           <p>No rent allocations recorded.</p>
         )}

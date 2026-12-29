@@ -1497,6 +1497,7 @@ export function AdminWorkspace({
                 <th>Active units</th>
                 <th>Internal storage</th>
                 <th>Protection</th>
+                <th>Integrity</th>
                 <th>Action</th>
               </tr>
             </thead>
@@ -1581,6 +1582,13 @@ export function AdminWorkspace({
                         </>
                       );
                     })()}
+                  </td>
+                  <td>
+                    {item.degraded_modules == null
+                      ? "Unknown"
+                      : item.degraded_modules.length === 0
+                        ? "Healthy"
+                        : `Degraded (${item.degraded_modules.length})`}
                   </td>
                   <td>
                     <button

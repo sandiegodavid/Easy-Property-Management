@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
+import { ScrollStrip } from "@epm/ui";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "../app/workspace-gate";
@@ -76,8 +77,20 @@ function SearchGroup({ initial, q, archived }: { initial: Group; q: string; arch
   });
   const staleCursor = cursor !== undefined && result.error instanceof SearchConflictError;
   const group = cursor === undefined && !refreshed ? initial : result.data?.groups[initial.kind];
+  const compactEmpty = Boolean(
+    group &&
+    !result.error &&
+    group.availability !== "unavailable" &&
+    group.matchingTotal === 0 &&
+    !group.items?.length &&
+    !cursor,
+  );
   return (
-    <section aria-label={`${searchGroupLabels[initial.kind]} search results`}>
+    <section
+      id={`search-group-${initial.kind}`}
+      className={compactEmpty ? "search-group search-group--empty" : "search-group"}
+      aria-label={`${searchGroupLabels[initial.kind]} search results`}
+    >
       <h3>{searchGroupLabels[initial.kind]}</h3>
       {result.error ? (
         <>
@@ -193,29 +206,46 @@ export function MetadataSearch() {
   return (
     <>
       <h2>Search</h2>
-      <label htmlFor={searchId}>
-        Search records
-        <input
-          id={searchId}
-          data-workspace-search
-          value={input}
-          maxLength={240}
-          onChange={(event) => setEntry({ query: q, value: event.target.value })}
-        />
-      </label>
-      <label>
-        <input
-          type="checkbox"
-          checked={archived}
-          onChange={(event) =>
-            setParams(
-              { q: input, includeArchived: String(event.target.checked) },
-              { replace: true, preventScrollReset: true },
-            )
-          }
-        />
-        Include archived records
-      </label>
+      <search aria-label="Search workspace records">
+        <form
+          className="search-controls"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (input !== q) {
+              setParams(
+                { q: input, includeArchived: String(archived) },
+                { replace: true, preventScrollReset: true },
+              );
+            }
+          }}
+        >
+          <label className="search-query-field" htmlFor={searchId}>
+            Search records
+            <input
+              id={searchId}
+              type="search"
+              enterKeyHint="search"
+              data-workspace-search
+              value={input}
+              maxLength={240}
+              onChange={(event) => setEntry({ query: q, value: event.target.value })}
+            />
+          </label>
+          <label className="search-archived-toggle">
+            <input
+              type="checkbox"
+              checked={archived}
+              onChange={(event) =>
+                setParams(
+                  { q: input, includeArchived: String(event.target.checked) },
+                  { replace: true, preventScrollReset: true },
+                )
+              }
+            />
+            Include archived records
+          </label>
+        </form>
+      </search>
       <p>Searches names and record details. Message text and file contents are not searched.</p>
       <SourceDetail />
       {q.trim().length < 2 ? (
@@ -226,14 +256,43 @@ export function MetadataSearch() {
           <button onClick={() => void result.refetch()}>Retry search</button>
         </>
       ) : result.data ? (
-        Object.values(result.data.groups).map((group) => (
-          <SearchGroup
-            key={`${q}:${archived}:${group.kind}`}
-            initial={group}
-            q={q}
-            archived={archived}
-          />
-        ))
+        (() => {
+          const allGroups = Object.values(result.data.groups);
+          const jumpGroups = allGroups.filter(
+            (group) => group.availability === "unavailable" || (group.matchingTotal ?? 0) > 0,
+          );
+          return (
+            <>
+              {jumpGroups.length > 0 && (
+                <ScrollStrip
+                  aria-label="Jump to matching search groups"
+                  className="search-jump-strip"
+                  activeKey={`${q}:${archived}`}
+                >
+                  {jumpGroups.map((group) => (
+                    <a
+                      key={group.kind}
+                      className="search-jump-pill"
+                      href={`#search-group-${group.kind}`}
+                    >
+                      {group.availability === "unavailable"
+                        ? `${searchGroupLabels[group.kind]} (Unavailable)`
+                        : `${searchGroupLabels[group.kind]} (${group.matchingTotal})`}
+                    </a>
+                  ))}
+                </ScrollStrip>
+              )}
+              {allGroups.map((group) => (
+                <SearchGroup
+                  key={`${q}:${archived}:${group.kind}`}
+                  initial={group}
+                  q={q}
+                  archived={archived}
+                />
+              ))}
+            </>
+          );
+        })()
       ) : (
         <p role="status">Searching…</p>
       )}

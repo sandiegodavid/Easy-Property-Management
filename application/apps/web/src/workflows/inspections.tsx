@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { FORM_FACTOR_QUERIES, ScrollStrip, useMediaQuery } from "@epm/ui";
 import { partyNames } from "../shared/party-names";
 import { formatDate } from "../shared/presentation";
 import { formatHomeTime } from "../shared/home-time";
@@ -598,38 +599,19 @@ function ReportRecord({ id }: { id: string }) {
         <InspectionPrint report={item} participants={participants.data} />
       )}
       {item.areas.length > 0 && item.status === "draft" && (
-        <section aria-label="Walkthrough controls" className="record-detail-panel">
-          <div className="form-actions">
-            <label>
-              Room
-              <select
-                value={chosenArea ?? ""}
-                onChange={(event) => navigateRoom(event.target.value)}
-              >
-                <option value="">All rooms</option>
-                {item.areas.map((area) => (
-                  <option key={area.id} value={area.id}>
-                    {area.displayName} ({area.observations.filter((row) => row.isCompleted).length}/
-                    {area.observations.length} complete)
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={unfinishedOnly}
-                onChange={(event) => {
-                  const next = new URLSearchParams(params);
-                  if (event.target.checked) next.set("unfinished", "yes");
-                  else next.delete("unfinished");
-                  setParams(next, { replace: true, preventScrollReset: true });
-                }}
-              />{" "}
-              Show unfinished observations
-            </label>
-          </div>
-        </section>
+        <InspectionWalkthroughBar
+          areas={item.areas}
+          chosenArea={chosenArea}
+          unfinishedOnly={unfinishedOnly}
+          hasActiveEditor={unsaved.length > 0}
+          onSelectRoom={(areaId) => navigateRoom(areaId)}
+          onToggleUnfinished={(checked) => {
+            const next = new URLSearchParams(params);
+            if (checked) next.set("unfinished", "yes");
+            else next.delete("unfinished");
+            setParams(next, { replace: true, preventScrollReset: true });
+          }}
+        />
       )}
       {staleSelection && (
         <p role="status">That room or observation is no longer available. Showing all rooms.</p>
@@ -695,6 +677,157 @@ function ReportRecord({ id }: { id: string }) {
 type Observation = Report["areas"][number]["observations"][number];
 type ConditionState = Observation["conditionState"];
 type CleanlinessState = NonNullable<Observation["cleanlinessState"]>;
+
+function InspectionWalkthroughBar({
+  areas,
+  chosenArea,
+  unfinishedOnly,
+  hasActiveEditor,
+  onSelectRoom,
+  onToggleUnfinished,
+}: {
+  areas: Report["areas"];
+  chosenArea: string | undefined;
+  unfinishedOnly: boolean;
+  hasActiveEditor: boolean;
+  onSelectRoom: (areaId: string) => void;
+  onToggleUnfinished: (checked: boolean) => void;
+}) {
+  const isMobile = useMediaQuery(FORM_FACTOR_QUERIES.mobile);
+  const shortViewport = useMediaQuery(FORM_FACTOR_QUERIES.shortViewport);
+  const barRef = useRef<HTMLElement>(null);
+  const progressLabelId = useId();
+  const [tooTall, setTooTall] = useState(false);
+  const [measuredHeight, setMeasuredHeight] = useState(0);
+
+  useEffect(() => {
+    const element = barRef.current;
+    if (!element || !isMobile || shortViewport || hasActiveEditor) return undefined;
+
+    function measure() {
+      if (!element) return;
+      const vv = window.visualViewport;
+      const viewportHeight = vv?.height ?? window.innerHeight ?? 0;
+      const keyboardActive =
+        vv != null && window.innerHeight > 0 && vv.height < window.innerHeight - 100;
+      const topBarHeight =
+        document.querySelector(".mobile-top-bar")?.getBoundingClientRect().height ?? 52;
+      const barHeight = element.getBoundingClientRect().height;
+      setTooTall(
+        keyboardActive || viewportHeight <= 0 || topBarHeight + barHeight > viewportHeight * 0.25,
+      );
+      setMeasuredHeight(Math.ceil(barHeight));
+    }
+
+    measure();
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(element);
+    const topBar = document.querySelector(".mobile-top-bar");
+    if (topBar) observer?.observe(topBar);
+    window.addEventListener("resize", measure);
+    window.visualViewport?.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+      window.visualViewport?.removeEventListener("resize", measure);
+    };
+  }, [isMobile, shortViewport, hasActiveEditor]);
+
+  const isStatic = !isMobile || shortViewport || hasActiveEditor || tooTall;
+
+  useEffect(() => {
+    if (typeof document === "undefined") return undefined;
+    if (!isStatic && measuredHeight > 0) {
+      document.documentElement.style.setProperty(
+        "--inspection-walkthrough-bar-height",
+        `${measuredHeight}px`,
+      );
+    } else {
+      document.documentElement.style.removeProperty("--inspection-walkthrough-bar-height");
+    }
+    return () => {
+      document.documentElement.style.removeProperty("--inspection-walkthrough-bar-height");
+    };
+  }, [isStatic, measuredHeight]);
+
+  const totalObservations = areas.reduce((sum, area) => sum + area.observations.length, 0);
+  const completedObservations = areas.reduce(
+    (sum, area) => sum + area.observations.filter((row) => row.isCompleted).length,
+    0,
+  );
+
+  return (
+    <section
+      ref={barRef}
+      aria-label="Walkthrough controls"
+      className="record-detail-panel inspection-walkthrough-bar"
+      data-sticky-static={isStatic ? "true" : undefined}
+    >
+      <div className="inspection-walkthrough-progress">
+        <span id={progressLabelId} className="inspection-walkthrough-progress-label">
+          {completedObservations} of {totalObservations} observations complete
+        </span>
+        <progress
+          value={completedObservations}
+          max={Math.max(1, totalObservations)}
+          aria-labelledby={progressLabelId}
+        />
+      </div>
+      <ScrollStrip
+        as="div"
+        role="group"
+        aria-label="Jump to room"
+        className="inspection-room-pills"
+        activeKey={chosenArea ?? ""}
+      >
+        <button
+          type="button"
+          className="inspection-room-pill"
+          aria-pressed={!chosenArea}
+          onClick={() => onSelectRoom("")}
+        >
+          All rooms
+        </button>
+        {areas.map((area) => {
+          const done = area.observations.filter((row) => row.isCompleted).length;
+          return (
+            <button
+              key={area.id}
+              type="button"
+              className="inspection-room-pill"
+              aria-pressed={chosenArea === area.id}
+              onClick={() => onSelectRoom(area.id)}
+            >
+              {area.displayName} ({done}/{area.observations.length})
+            </button>
+          );
+        })}
+      </ScrollStrip>
+      <div className="form-actions inspection-walkthrough-filters">
+        <label className="inspection-walkthrough-room-select">
+          <span>Room</span>
+          <select value={chosenArea ?? ""} onChange={(event) => onSelectRoom(event.target.value)}>
+            <option value="">All rooms</option>
+            {areas.map((area) => (
+              <option key={area.id} value={area.id}>
+                {area.displayName} ({area.observations.filter((row) => row.isCompleted).length}/
+                {area.observations.length} complete)
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="inspection-walkthrough-unfinished">
+          <input
+            type="checkbox"
+            checked={unfinishedOnly}
+            onChange={(event) => onToggleUnfinished(event.target.checked)}
+          />{" "}
+          <span>Show unfinished observations</span>
+        </label>
+      </div>
+    </section>
+  );
+}
 
 const conditionOptions: { value: ConditionState; label: string }[] = [
   { value: "good", label: "Good" },
@@ -971,6 +1104,20 @@ function InspectionObservationCard({
               />
             </label>
           </div>
+          <div className="observation-condition-chips" role="group" aria-label="Quick condition">
+            {conditionOptions.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                className="observation-condition-chip"
+                aria-pressed={(state.conditionState ?? "not_tested") === option.value}
+                disabled={patch.isPending || Boolean(draft.key)}
+                onClick={() => change({ conditionState: option.value })}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
           <label>
             Notes
             <textarea
@@ -1006,6 +1153,7 @@ function InspectionObservationCard({
           <div className="observation-card-actions">
             <button
               type="submit"
+              className={onNext && !draft.key ? "button-secondary" : "button-primary"}
               disabled={
                 patch.isPending || Boolean(draft.key && !retryOriginal) || !!draft.conflicts?.length
               }
@@ -1015,6 +1163,7 @@ function InspectionObservationCard({
             {onNext && !draft.key && (
               <button
                 type="button"
+                className="button-primary"
                 disabled={patch.isPending || !!draft.conflicts?.length}
                 onClick={() => submit({ ...draft.values, isCompleted: true }, true)}
               >
@@ -1050,6 +1199,7 @@ function InspectionObservationCard({
             <div className="observation-card-actions">
               <button
                 type="button"
+                className={observation.isCompleted ? undefined : "button-primary"}
                 disabled={patch.isPending}
                 onClick={() => submit({ isCompleted: !observation.isCompleted })}
               >

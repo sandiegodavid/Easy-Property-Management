@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from app.modules.operator.application.ports import OperatorUnitOfWork, RecoveryEditAuthority
 from app.modules.operator.application.cursors import ReadCursor, decode_cursor, read_revision
 from app.modules.operator.application.recovery_schemas import validate_payload
+from app.platform.actor_context import current_support_actor
 from app.modules.operator.domain.models import (
     MAX_ACTIVE_RECOVERY,
     OperatorConflict,
@@ -318,8 +319,16 @@ class OperatorService:
 
         def read(tx):
             value = require_recovery(tx, record_id)
+            if value["status"] == "quarantined":
+                raise OperatorConflict(
+                    "This unfinished form was quarantined during workspace remediation "
+                    "and cannot be resumed."
+                )
             compatible = value["schema_version"] == 1
-            state = tx.validate_recovery(value) if compatible else "schema_incompatible"
+            if value["status"] == "active":
+                state = tx.validate_recovery(value) if compatible else "schema_incompatible"
+            else:
+                state = "not_reusable"
             return recovery_view(value, instant, state)
 
         return self.unit_of_work.read(read)
@@ -514,6 +523,60 @@ class OperatorService:
 
         return self._write_recovery(record_id, write)
 
+    def remediate_corrupt_recovery(
+        self,
+        record_id,
+        *,
+        expected_revision,
+        idempotency_key,
+        reason=None,
+        on_remediated=None,
+    ):
+        """Reconcile a corrupt recovery record to its owning committed receipt or quarantine it."""
+        self.ready(True)
+        identifier(record_id)
+        concurrency(expected_revision, idempotency_key)
+        instant = self.instant()
+
+        def write(tx):
+            existing = tx.operation(idempotency_key)
+            if existing is not None:
+                return _replay_remediated_recovery(existing, record_id, expected_revision)
+            current = require_recovery(tx, record_id)
+            check_revision(current["revision"], expected_revision)
+            if current["status"] == "quarantined":
+                raise OperatorConflict("This recovery record is already quarantined.")
+            value, action, request = _build_remediated_recovery(
+                tx, current, expected_revision, instant
+            )
+            tx.save_recovery(value)
+            return record_operation(
+                tx,
+                idempotency_key,
+                request,
+                "operator_recovery",
+                record_id,
+                action,
+                expected_revision,
+                recovery_view(value, instant, "not_reusable"),
+                recovery_metadata(current),
+                instant,
+                reason=reason,
+                on_recorded=on_remediated,
+            )
+
+        if current_support_actor() is not None:
+            result = self.unit_of_work.write(write)
+            authority = self.recovery_authority
+            if (
+                result.get("status") == "quarantined"
+                and authority is not None
+                and hasattr(authority, "release_for_remediation")
+            ):
+                authority.release_for_remediation(record_id)
+            return result
+        return self._write_recovery(record_id, write)
+
     def _recovery_transition(self, record_id, action, expected_revision, idempotency_key):
         self.ready(True)
         identifier(record_id)
@@ -531,7 +594,7 @@ class OperatorService:
                 return replay
             current = require_recovery(tx, record_id)
             check_revision(current["revision"], expected_revision)
-            if current["status"] in {"discarded", "expired"}:
+            if current["status"] in {"discarded", "expired", "quarantined"}:
                 raise OperatorConflict("This recovery record is terminal.")
             value = dict(current)
             if action == "reconciled":
@@ -628,11 +691,60 @@ def replay_operation(tx, key, request):
     return json.loads(operation["result_json"])
 
 
-def record_operation(tx, key, request, *details):
+def _replay_remediated_recovery(existing, record_id, expected_revision):
+    original = json.loads(existing["request_json"])
+    if (
+        existing["entity_type"] != "operator_recovery"
+        or existing["entity_id"] != record_id
+        or existing["expected_revision"] != expected_revision
+        or original.get("remediated") is not True
+        or original.get("kind") not in {"recovery_reconciled", "recovery_quarantined"}
+    ):
+        raise OperatorConflict("This idempotency key was used for a different request.")
+    return json.loads(existing["result_json"])
+
+
+def _build_remediated_recovery(tx, current, expected_revision, instant):
+    matched = tx.resolve_remediation_outcome(current)
+    if matched is not None:
+        receipt, authoritative_fp = matched
+        request = {
+            "kind": "recovery_reconciled",
+            "id": current["id"],
+            "expectedRevision": expected_revision,
+            "remediated": True,
+        }
+        value = {
+            **current,
+            "revision": expected_revision + 1,
+            "status": "reconciled",
+            "request_fingerprint": authoritative_fp,
+            "receipt_json": canonical(receipt),
+        }
+        return value, "reconciled", request
+    closed = tx.close_attempt_for_quarantine(current, instant)
+    request = {
+        "kind": "recovery_quarantined",
+        "id": current["id"],
+        "expectedRevision": expected_revision,
+        "remediated": True,
+        "closedAttemptKey": closed[0] if closed is not None else None,
+        "closedRequestFingerprint": closed[1] if closed is not None else None,
+    }
+    value = {
+        **current,
+        "revision": expected_revision + 1,
+        "status": "quarantined",
+    }
+    return value, "quarantined", request
+
+
+def record_operation(tx, key, request, *details, reason=None, on_recorded=None):
     entity_type, entity_id, action, expected, result, before, instant = details
     operation_id, correlation = str(uuid4()), str(uuid4())
     result = {**result, "operationId": operation_id}
     metadata = audit_metadata(result)
+    change_args = {"reason": reason} if reason is not None else {}
     tx.record_change(
         entity_type=entity_type,
         entity_id=entity_id,
@@ -641,6 +753,7 @@ def record_operation(tx, key, request, *details):
         after=metadata,
         correlation_id=correlation,
         occurred_at=instant,
+        **change_args,
     )
     operation = {
         "id": operation_id,
@@ -671,5 +784,8 @@ def record_operation(tx, key, request, *details):
         },
         correlation_id=correlation,
         occurred_at=instant,
+        **change_args,
     )
+    if on_recorded is not None:
+        on_recorded(tx, correlation, instant)
     return result

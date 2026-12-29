@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Page } from "@epm/ui";
 import { StedanaBrand } from "./stedana-brand";
+import { HostedSessionActionsProvider } from "./hosted-session-actions";
 import {
   admitHostedSession,
   pauseHostedSession,
@@ -182,6 +183,9 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [devicesError, setDevicesError] = useState("");
   const [open, setOpen] = useState(false);
+  const securitySectionRef = useRef<HTMLElement>(null);
+  const securityCloseRef = useRef<HTMLButtonElement>(null);
+  const securityOpenedFromMenu = useRef(false);
   const [confirmation, setConfirmation] = useState<{
     selection: SignOut["selection"];
     device?: Device;
@@ -574,26 +578,52 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
   const support =
     session?.supportContact ??
     document.querySelector('meta[name="epm-administrator-contact"]')?.getAttribute("content");
+  const hasBannerNotice = Boolean(open || (active && (fallback || renewal || message || pending)));
+  useEffect(() => {
+    if (!open || !securityOpenedFromMenu.current) return undefined;
+    securityOpenedFromMenu.current = false;
+    const frame = window.requestAnimationFrame(() => {
+      securitySectionRef.current?.scrollIntoView({ block: "start" });
+      securityCloseRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open]);
   return (
     <>
       {session && (
         <div key={session.identity} hidden={!active} inert={!active}>
-          <header className="hosted-session-banner" aria-label="Workspace security">
-            <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
-              Security
-            </button>
-            <button type="button" disabled={renewal} onClick={() => renew()}>
-              Renew sign-in
-            </button>
+          <header
+            className="hosted-session-banner"
+            aria-label="Workspace security"
+            data-has-notice={hasBannerNotice ? "true" : undefined}
+          >
+            <div className="hosted-session-routine">
+              <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+                Security
+              </button>
+              <button type="button" disabled={renewal} onClick={() => renew()}>
+                Renew sign-in
+              </button>
+            </div>
             {open && (
-              <section aria-label="Security">
-                <p>
-                  Sign-in expires{" "}
-                  <time dateTime={new Date(session.expiresAt).toISOString()}>
-                    {new Date(session.expiresAt).toLocaleString()}
-                  </time>
-                  .
-                </p>
+              <section ref={securitySectionRef} aria-label="Security" tabIndex={-1}>
+                <div className="hosted-security-header">
+                  <p>
+                    Sign-in expires{" "}
+                    <time dateTime={new Date(session.expiresAt).toISOString()}>
+                      {new Date(session.expiresAt).toLocaleString()}
+                    </time>
+                    .
+                  </p>
+                  <button
+                    ref={securityCloseRef}
+                    type="button"
+                    className="hosted-security-close"
+                    onClick={() => setOpen(false)}
+                  >
+                    Close security
+                  </button>
+                </div>
                 <h2>Signed-in devices</h2>
                 {devicesError ? (
                   <p role="alert">
@@ -687,7 +717,26 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
             )}
           </header>
           {session.capabilities.includes("records.read") ? (
-            children
+            <HostedSessionActionsProvider
+              value={{
+                mode: "managed",
+                workspaceHost: window.location.hostname,
+                readOnly: !session.capabilities.includes("records.write"),
+                expiresAtIso: new Date(session.expiresAt).toISOString(),
+                supportContact: support ?? null,
+                busy,
+                pendingSignOut: pending !== null,
+                requestSignOut: (scope) => setConfirmation({ selection: scope }),
+                openSecurityPanel: () => {
+                  securityOpenedFromMenu.current = true;
+                  setOpen(true);
+                },
+                renewSignIn: () => renew(),
+                renewalActive: renewal,
+              }}
+            >
+              {children}
+            </HostedSessionActionsProvider>
           ) : (
             <Page title="Workspace access">
               <p>Your sign-in is verified. Workspace features are not available yet.</p>

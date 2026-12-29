@@ -1,5 +1,7 @@
 # Stedana / EPM AI roadmap (ranked, 2026-12-11)
 
+> Historical discussion and initial estimates. The [accepted AI design](../docs/active/ai/README.md) and [phased estimates](../docs/active/ai/delivery-plan.md) supersede this planning baseline.
+
 Status: discussion roadmap, not a build commitment. EPM remains in maintenance mode (one capped session per week, interview prep is the main job, no new features until an offer) unless David consciously reclassifies specific items as portfolio or pilot work. Nothing here starts without his go-ahead.
 
 Context: primary customer is the small third-party property manager (about 10–100 units, multiple owners), secondary is the landlord with 5–50 units. Positioning is owner trust and audit-ready records, not another all-in-one. Existing assets this roadmap builds on: the agent-triage design (October 2026, with a 2026-12-11 hosted-first addendum superseding its local-first deployment assumptions) and its proposal schema, review queue, and "AI drafts, human decides, app remembers" lifecycle; the synthetic demo workspace with known-correct data; real test suites.

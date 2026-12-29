@@ -1,0 +1,39 @@
+UI-MOBILE-001 Slice 2 review response for 44aa2f39
+Response date: 2026-12-25
+Original review: docs/pending_code_review_comments/UI-MOBILE-001_SLICE2_44aa2f39_REVIEW_COMMENTS.txt
+
+Summary of changes
+
+1. [P1] Mobile "Security & devices" panel close control and focus transfer
+   - Added an explicit "Close security" button inside <section aria-label="Security"> in application/apps/web/src/app/managed-security.tsx:598-615 so it can always be dismissed on mobile when .hosted-session-routine is hidden.
+   - Added scrollIntoView + requestAnimationFrame focus transfer to "Close security" when opened via openSecurityPanel() from the mobile More sheet (managed-security.tsx:583-591, :723-726).
+   - Added mobile open -> visible & focused -> close verification in application/apps/web/tests/shell.spec.ts:57-68.
+
+2. [P1] Portrait tablet expanded overlay grid placement and top: 0 anchor
+   - Assigned .shell--tablet > .tablet-rail { grid-column: 1; } and .shell--tablet > .workspace-body { grid-column: 2; } in application/apps/web/src/style.css:1615-1620 so .workspace-body never shifts into the 64px column 1 when the overlay opens.
+   - Anchored .tablet-rail[data-overlay="true"][data-expanded="true"] at top: 0 with 100vh / 100dvh height (style.css:1636-1645) matching the full-viewport scrim.
+   - Added portrait 768x1024 .workspace-body width invariance assertion in shell.spec.ts:440-450.
+
+3. [P2] TabletRail focus tooltips, overlay Tab trap, More/Escape focus management, and backup attention
+   - Added CSS hover and :focus-visible tooltips for collapsed .tablet-rail items (style.css:1628-1630, :1699-1716).
+   - Wired trapSheetTabKey (from @epm/ui) into TabletRail portrait overlay keydown handling, restored focus to the rail toggle on Escape/scrim close, and moved focus to <summary>More</summary> (with <details open>) when expanding via .tablet-rail-more-trigger (application/apps/web/src/app/mobile-navigation.tsx:375-443, :494-516).
+   - Surfaced backup-attention indicator on the collapsed tablet rail toggle (mobile-navigation.tsx:464-478) and rendered .mobile-backup-alert whenever formFactor !== "desktop" && backupAttention (shell.tsx:726-731; moved .mobile-backup-alert and .mobile-attention-dot rules outside mobile-only media query in style.css:1744-1763).
+
+4. [P1] 200% root font-size zoom reflow on 320px-390px mobile top/bottom bars
+   - Updated .mobile-bottom-tab to min-width: 0; min-height: 44px; and .mobile-top-bar-action to min-width: 44px; min-height: 44px; padding: 0 0.25rem; and bounded .mobile-top-bar-brand img.workspace-brand to max-height: 28px; height: auto; width: auto; max-width: 100%; object-fit: contain; (style.css:1803-1865).
+   - Added fieldset { min-width: 0; } and flex-wrap: wrap on .settings-nav-item (style.css:1524-1531, :1572-1575) so Settings reflows cleanly at 320x568 under 200% zoom.
+   - Added 320x568 200%-zoom overflow and non-overlapping 44px bottom-tab assertions in shell.spec.ts:493-511.
+
+5. [P2] Dynamic bottom-bar columns, "settings" guard, demo expiry wording, and orphaned .narrow-nav removal
+   - Switched .mobile-bottom-bar to grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); (style.css:1834-1835).
+   - Excluded "settings" inside selectMobileNavigationDestinations() (application/apps/web/src/app/destinations.ts:81-87).
+   - Labeled demo expiry "Demo expires" when sessionActions.mode === "demo" (mobile-navigation.tsx:276).
+   - Removed orphaned .narrow-nav CSS rule from style.css.
+
+6. [P2] Mobile <HomeReturn /> placement inside #workspace-content
+   - Moved mobile <div className="mobile-home-return"><HomeReturn /></div> inside #workspace-content -> <PageAsOfProvider> immediately before <DirectoryParentReturn /> (application/apps/web/src/app/shell.tsx:755-760) so it stays directly above the page heading and in forward Tab order after route focus.
+
+Validation results
+- npm run lint, npm run format:check, npm run typecheck (289 source files), npm run package:web: all passed.
+- npx playwright test --config playwright.config.ts apps/web/tests/shell.spec.ts apps/web/tests/acceptance.spec.ts: 22 passed (22.6s).
+- npx playwright test --config playwright.components.config.ts apps/web/component-tests/managed-security.spec.ts apps/web/component-tests/hosted-session.spec.ts: 12 passed (5.5s).

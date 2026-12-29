@@ -1,0 +1,108 @@
+Code Review & Re-Review — Commit ca768b54 -> e9d6ad54 -> 13f04627 (Slice 6: operator_recovery Quarantine Remediation & Design Completeness)
+Branch: ai_reset_random_add
+Reviewed against:
+  - docs/active/MODULE_SCOPED_INTEGRITY_AND_SUPPORT_REMEDIATION_DESIGN.md
+  - AGENTS.md (Re-reviews and Follow-up code reviews, Clean Code & SOLID, greenfield schema & docs/database parity, workspace audit & shared validator registry, security/auth/trust boundaries, idempotency, rollback, attempt fences, audit attribution, lint/complexity, docs/manual)
+Initial review date: 2026-12-25 (commit ca768b54)
+Re-review Round 1 date: 2026-12-25 (commit e9d6ad54)
+Re-review Round 2 date: 2026-12-25 (commit 13f04627)
+
+Re-review Round 2 summary:
+  - 13 of 13 findings: resolved (all moved to end with review date 2026-12-25)
+  - 0 still open findings
+  - 0 regressed findings
+  - Static & focused test checks on 13f04627: ruff check PASSED, ruff format --check PASSED,
+    check_module_complexity.py PASSED (0 findings), focused pytest
+    (test_hosted_integrity_relay.py, test_admin_control.py): 19 passed.
+
+================================================================================
+OPEN / REGRESSED FINDINGS
+================================================================================
+
+None. Zero actionable findings remain.
+
+================================================================================
+RESOLVED FINDINGS (Review Date: 2026-12-25 — Remove after 2027-01-24)
+================================================================================
+
+1. [P0] [resolved — 2026-12-25] Hosted operator.reconcile_or_quarantine_recovery_record failed with unhandled HostedAccessError (hosted_draft_lease_conflict)
+   - Resolved in e9d6ad54: `OperatorService.remediate_corrupt_recovery` (`service.py:568-577`)
+     bypasses interactive draft-lease verification under `support_actor_scope` and invokes
+     `ManagedDraftLeases.release_for_remediation` (`managed_draft_leases.py:136-142`) on quarantine;
+     verified by `test_slice6_hosted_draft_lease_bypass_and_changes_polling_and_quarantined_get`.
+
+2. [P1] [resolved — 2026-12-25] Hosted remediate_integrity bypassed workspace_mutation_scope and checked maintenance_active() outside the lock
+   - Resolved in e9d6ad54: `operator_identity_runtime.py:553-695` acquires `with ctx.lock:` before
+     binding and `maintenance_active()` checks and wraps `execute_remediation` in
+     `workspace_mutation_scope` backed by an `access.sqlite` `immediate_transaction` guard verifying
+     `access_epoch` and `maintenance_operation_id IS NULL`.
+
+3. [P0] [resolved — 2026-12-25] Quarantining a record whose historical recovery_save fails tightened validate_payload left operator_recovery permanently degraded
+   - Resolved in e9d6ad54: `schema_validation.py:393-400, 469, 488, 794-800` threads
+     `is_quarantined` into `_validate_recovery_save`, skipping `validate_payload(...)` for
+     quarantined records while retaining canonical/field/timestamp checks; verified by
+     `test_slice6_tightened_payload_validation_and_local_http_backup_and_branch_a_drift`.
+
+4. [P0] [resolved — 2026-12-25] validate_coverage_recovery did not skip 'quarantined' rows; quarantining coverage.review left operator_coverage permanently degraded
+   - Resolved in e9d6ad54: `coverage_recovery.py:78-80` skips quarantined rows in shared
+     `validate_coverage_recovery_row`; `module_integrity.py:176-206, 305-340` diagnoses and suggests
+     repairs for `operator_coverage`; `remediation_registry.py:356` rechecks both
+     `operator_recovery` and `operator_coverage`; verified by
+     `test_slice6_coverage_review_quarantine_clears_operator_coverage`.
+
+5. [P0] [resolved — 2026-12-25] Branch A (reconciled) could commit an illegal or history-breaking operator_operations row
+   - Resolved in e9d6ad54: `unit_of_work.py:512-612` gates Branch A on
+     `status in {"outcome_unknown", "reconciled"}` plus `_preserved_fields_match_latest`, and
+     recomputes `_standalone_fingerprint` for standalone forms in `_resolve_legacy_remediation_outcome`.
+
+6. [P1] [resolved — 2026-12-25] GET /api/operator/recovery/{record_id} could crash with HTTP 500 on quarantined records
+   - Resolved in e9d6ad54: `service.py:322-331` returns 409 `OperatorConflict` for quarantined rows
+     and skips `tx.validate_recovery(value)` for non-`active` statuses.
+
+7. [P1] [resolved — 2026-12-25] GET /api/operator/changes was gated by operator_recovery degradation
+   - Resolved in e9d6ad54: `operator/api/router.py:255-257` registers `GET /changes` on the main
+     operator router outside `recovery_dependencies`, and `shell.tsx:591-598` disables background
+     `recoverySummary` polling while `operator_recovery` is degraded.
+
+8. [P1] [resolved — 2026-12-25] diagnose_command_recovery duplicated schema_validation.py and close_attempt_for_quarantine silently skipped non-hex fingerprints
+   - Resolved in e9d6ad54: `module_integrity.py:163-173` reuses shared
+     `validate_recovery_row_invariants`, `validate_command_recovery_row`, and
+     `validate_coverage_recovery_row` and flags `latest is None`; `unit_of_work.py:623-630` derives
+     a deterministic 64-hex SHA-256 hash when `request_fingerprint` is non-hex so uncommitted
+     attempt fences are never silently skipped.
+
+9. [P0] [resolved — 2026-12-25] Typo `record_integrityrecord_audit` crashed hosted Admin integrity re-check and remediation
+   - Resolved in e9d6ad54: renamed to `record_integrity_audit` (`admin_control.py:418`) and covered
+     by `test_admin_api_integrity_endpoints_persist_operations_retry_and_list_projection`.
+
+10. [P1] [resolved — 2026-12-25] Local-only Settings integrity diagnostics & backup-first repair UI was missing
+    - Resolved in e9d6ad54: added `POST /api/workspace/integrity/backup` in
+      `local_integrity_router.py:165-171`, wired `backups=backups` in `bootstrap/api.py:994`,
+      implemented `LocalWorkspaceIntegrity` (`apps/web/src/app/local-integrity.tsx`), and mounted
+      it in `apps/web/src/app/preferences.tsx:245`.
+
+11. [P2] [resolved — 2026-12-25] Unfinished Slice 4 / Slice 5 items & doc drift vs. "Slices 1-6 Implemented & Verified"
+    - Resolved in e9d6ad54: `operator_identity_runtime.py:700-750` stages drift snapshots in
+      configured scratch with disk headroom gating and alert/summary notification;
+      `admin_0001_initial.py`, `admin_control.py`, and `AdminWorkspace.tsx:1500, 1586-1592` project
+      and render the O(1) Integrity column; `shell.tsx` surfaces `supportContact` and dedicated
+      blocked/read-only route views; design and `docs/database/` files aligned.
+
+12. [P2] [resolved — 2026-12-25] Inline imports, SQL f-string interpolation, untyped OpenAPI result, and SRP overload in remediation_registry.py
+    - Resolved in e9d6ad54: `unit_of_work.py` moved imports to module top and replaced f-string SQL
+      with SQLAlchemy table metadata; `local_integrity_router.py` split local HTTP routes/DTOs with
+      typed `PrepaidCheckMutationResponse | RecoveryRemediationResult`; `remediation_registry.py`
+      refactored to Open/Closed `REMEDIATION_SPECS` dispatch.
+
+13. [P0] [resolved — 2026-12-25] Hosted Admin remediation relay timeout/disconnect did not catch ProviderUnavailable / ProviderDenied + stale completion audit guard
+    - Resolved in e9d6ad54 + 13f04627: `hosted_admin/api/router.py:19-22, 671-698, 794-958` scopes
+      `ProviderUnavailable` (`503`) and `ProviderDenied` (`409`) around `inspect_integrity`,
+      `recheck_integrity`, and `execute_integrity_remediation` (leaving `_authenticate` errors
+      untouched), transitions relay timeouts/`ProviderUnavailable` to `operations.state = 'unknown'`
+      and `ProviderDenied` to terminal `'failed'` with replayable reply, and always short-circuits
+      terminal `succeeded`/`failed` retries without re-dispatch.
+      `admin_control.py:626-683` (`complete_integrity_remediation`) checks `updated.rowcount == 0`
+      and returns `False` before calling `record_audit` or `record_integrity_observation`.
+      Verified by `test_admin_api_integrity_endpoints_persist_operations_retry_and_list_projection`
+      and `test_admin_api_integrity_relay_faults_and_stale_completion_guard` in
+      `test_hosted_integrity_relay.py`.

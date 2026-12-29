@@ -959,6 +959,7 @@ test("late fees void flow, responsive reflow (390/900/1440), light/dark themes, 
     expect(value.y).toBeGreaterThanOrEqual(label.y + label.height);
   }
   await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(page.locator(".shell--desktop")).toBeVisible();
   for (const facts of [days, cap]) {
     const label = (await facts.locator("dt").first().boundingBox())!;
     const value = (await facts.locator("dd").first().boundingBox())!;
@@ -1178,6 +1179,7 @@ test("late fees review regressions: lost assessment void recovery, replacement h
   expect(narrowAmount.y).toBeGreaterThanOrEqual(narrowDate.y + narrowDate.height);
   expect(narrowMethod.y).toBeGreaterThanOrEqual(narrowAmount.y + narrowAmount.height);
   await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(page.locator(".shell--desktop")).toBeVisible();
   const [wideDate, wideAmount, wideMethod] = await Promise.all(
     paymentFields.map(async (field) => (await field.boundingBox())!),
   );

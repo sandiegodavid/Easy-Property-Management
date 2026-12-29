@@ -62,7 +62,7 @@ A suggested but unexposed “Computer Use” approval gate remains unverified an
 
 ## Proposed file exchange adapter
 
-File exchange is the candidate transport for the personal Muse Agent because the supplied session reports file commands but no local MCP or HTTP client. It is separate from MCP. The adapter must reuse the application-owned authorization, source admission, proposal, receipt, and review contracts in [MCP-001](../active/MCP-001_DESIGN.md#shared-application-boundary); it must not introduce another way to write official records. These are proposed requirements, not verified Muse capabilities or a delivered integration.
+File exchange is the candidate transport for the personal Muse Agent because the supplied session reports file commands but no local MCP or HTTP client. It is separate from MCP. The adapter must reuse the application-owned authorization, source admission, proposal, receipt, and review contracts in [MCP-001](../archive/designs/MCP-001_DESIGN.md); it must not introduce another way to write official records. These are proposed requirements, not verified Muse capabilities or a delivered integration.
 
 ### Exchange directory and access
 
@@ -161,7 +161,7 @@ The recommended architecture is **app-controlled, reviewable model assistance pl
 
 ## Relationship to the current repository decisions
 
-[UI-001 D46](../ui/workflows.md), [AI-GOV-001](../modules/ai-governance.md), and [MCP-001](../active/MCP-001_DESIGN.md) define this application's intended behavior. Meta Model API is one registered-provider candidate; personal-agent access is independent and capability-gated. The app’s decision to use authorized assistants or manual entry for inbound evidence, retain submitted evidence, monitor heartbeats, and leave outbound sending manual is a **repository decision**, not independently verified Meta product support. Likewise, proposed setup bundles, ingestion schedules, token rotation, and retry behavior remain application integration requirements until proven against a supported personal-agent interface.
+[UI-001 D46](../ui/workflows.md), [AI-GOV-001](../modules/ai-governance.md), and [MCP-001](../archive/designs/MCP-001_DESIGN.md) define this application's intended behavior. Meta Model API is one registered-provider candidate; personal-agent access is independent and capability-gated. The app’s decision to use authorized assistants or manual entry for inbound evidence, retain submitted evidence, monitor heartbeats, and leave outbound sending manual is a **repository decision**, not independently verified Meta product support. Likewise, proposed setup bundles, ingestion schedules, token rotation, and retry behavior remain application integration requirements until proven against a supported personal-agent interface.
 
 ## Proposed operator experience
 
