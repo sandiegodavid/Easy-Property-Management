@@ -125,6 +125,7 @@ class ReconcilePlan(_ContractModel):
     canary_slug: str | None = None
     canary_present: bool = False
     cohort_slugs: tuple[str, ...] = ()
+    catalog_sync_slugs: tuple[str, ...] = ()
     backup_gates: tuple[str, ...] = ()
     zero_changes: bool = False
 

@@ -1,6 +1,6 @@
 # Admin Portal Operator Release Visibility Design
 
-- **Status:** Design Approved; Slice 1 Implemented (pending Slice 1 review) (2026-12-29)
+- **Status:** Design & Slice 1 Approved; Slice 2 Implemented (pending Slice 2 review) (2026-12-29)
 - **Branch:** `feat/admin-operator-release-visibility`
 - **Scope:** Hosted Admin API (`hosted_admin`), Host Reconciler (`host_agent` / `epm-ctl`), and Admin Web UI (`apps/web/src/admin/`). Standalone local/demo mode and Operator app UI are unaffected.
 - **Owning & Related Documents:**
@@ -161,6 +161,6 @@ This design introduces **zero changes** to any SQLite database schema or workspa
 ## 6. Slice Progress & Checkpoints
 
 - **Design Review:** Approved (`0 open, 0 regressed`; 2026-12-29, `fa88d9f3`)
-- **Slice 1 (`hosted_admin` read model):** Implemented & locally verified (`21 passed`, `ruff`/`format`/`complexity`/`contracts:check` clean); sent for Review
-- **Slice 2 (`epm-ctl` `component_deployments` sync):** Pending
+- **Slice 1 (`hosted_admin` read model):** Approved (`0 open, 0 regressed`; 2026-12-29, `c3fbc132`)
+- **Slice 2 (`epm-ctl` `component_deployments` sync):** Implemented & locally verified (`11 passed`, `ruff`/`format`/`complexity` clean); sent for Review
 - **Slice 3 (Admin UI release visibility):** Pending

@@ -78,6 +78,8 @@ class FakeHostOps:
     loaded_archives: list[Path] = field(default_factory=list)
     backed_up_slugs: list[str] = field(default_factory=list)
     rolled_slugs: list[tuple[str, str]] = field(default_factory=list)
+    catalog_drift_slugs: set[str] = field(default_factory=set)
+    recorded_deployments: list[tuple[str, str | None, str, str]] = field(default_factory=list)
     qualified_ids: dict[str, str] = field(default_factory=dict)
     zero_op_calls: int = 0
     cleanup_calls: list[bool] = field(default_factory=list)
@@ -179,6 +181,32 @@ class FakeHostOps:
         rid = f"rel-id-{manifest.release_tag}"
         self.qualified_ids[manifest.release_tag] = rid
         return rid, True
+
+    def find_operator_catalog_drift_slugs(
+        self,
+        admin_db: Path,
+        running_in_sync_slugs: tuple[str, ...],
+        target_digest: str | None,
+    ) -> tuple[str, ...]:
+        del admin_db, target_digest
+        return tuple(sorted(s for s in running_in_sync_slugs if s in self.catalog_drift_slugs))
+
+    def record_operator_deployment_release(
+        self,
+        admin_db: Path,
+        slug: str,
+        release_id: str | None,
+        release_tag: str,
+        image_digest: str,
+    ) -> bool:
+        del admin_db
+        if not release_id:
+            return False
+        self.recorded_deployments.append((slug, release_id, release_tag, image_digest))
+        if slug in self.catalog_drift_slugs:
+            self.catalog_drift_slugs.remove(slug)
+            return True
+        return True
 
     def count_live_operators(self, admin_db: Path) -> int:
         del admin_db
@@ -920,3 +948,230 @@ def test_epm_ctl_cli_preflight_smoke_state_halt_and_audit(tmp_path: Path, capsys
         == EXIT_ERROR
     )
     assert "sudo env PYTHONPATH=/opt/epm/releases/current" in epm_ctl_cli.HOST_RECONCILER_CMD
+
+
+def _seed_admin_with_operator(
+    adm_db: Path,
+    *,
+    now_ms: int,
+    slug: str = "demo-a",
+    setup_state: str = "active",
+    desired_access: str = "enabled",
+    deploy_state: str = "applied",
+) -> tuple[str, str, str]:
+    initialize_store(HostedStore.ADMIN, adm_db, application_directory=APP_ROOT)
+    dep_id = "00000000-0000-4000-8000-000000000001"
+    pol_id = "00000000-0000-4000-8000-000000000002"
+    rel_old = "00000000-0000-4000-8000-000000000010"
+    rel_withdrawn = "00000000-0000-4000-8000-000000000011"
+    op_id = "00000000-0000-4000-8000-000000000020"
+    ws_id = "00000000-0000-4000-8000-000000000021"
+    cd_id = "00000000-0000-4000-8000-000000000030"
+    conn = sqlite3.connect(str(adm_db))
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute(
+        "INSERT INTO control_meta VALUES (1, ?, 'stedana.com', 'https://login.stedana.com', 1, ?)",
+        (dep_id, now_ms),
+    )
+    conn.execute(
+        "INSERT INTO workspace_policies VALUES "
+        "(?, 'pilot', 1, NULL, 'unmetered_fair_use', NULL, 86400, 7, 1, 0, ?)",
+        (pol_id, now_ms),
+    )
+    conn.execute(
+        "INSERT INTO qualified_releases VALUES "
+        "(?,'operator','oci_image',?,'epm-pilot0-operator:old','ref:compat',?,"
+        "'0001_initial_schema','access_0001_initial',NULL,NULL,NULL,"
+        "'recovery_0001_initial','pilot0:old','qualified',?,1)",
+        (rel_old, "1" * 64, "c" * 64, now_ms - 100_000),
+    )
+    conn.execute(
+        "INSERT INTO qualified_releases VALUES "
+        "(?,'operator','oci_image',?,'epm-pilot0-operator:withdrawn','ref:compat',?,"
+        "'0001_initial_schema','access_0001_initial',NULL,NULL,NULL,"
+        "'recovery_0001_initial','pilot0:withdrawn','withdrawn',?,1)",
+        (rel_withdrawn, "9" * 64, "c" * 64, now_ms - 50_000),
+    )
+    conn.execute(
+        "INSERT INTO operators VALUES "
+        "(?, ?, 'Demo A', 'demoa@example.com', 'iss:demoa@example.com', ?, 'iss', 'sub-1', "
+        "?, ?, ?, 'dctech92130@gmail.com', 1, 1, ?, ?, NULL)",
+        (op_id, ws_id, slug, pol_id, desired_access, setup_state, now_ms, now_ms),
+    )
+    obs_rel = rel_old if deploy_state == "applied" else None
+    obs_ref = "seed:initial" if deploy_state == "applied" else None
+    obs_at = now_ms if deploy_state == "applied" else None
+    conn.execute(
+        "INSERT INTO component_deployments VALUES "
+        "(?, ?, 'operator', 'workspace', ?, ?, ?, ?, NULL, ?, ?, ?, 1)",
+        (cd_id, dep_id, op_id, ws_id, rel_old, obs_rel, deploy_state, obs_ref, obs_at),
+    )
+    conn.commit()
+    conn.close()
+    return rel_old, rel_withdrawn, op_id
+
+
+def test_real_admin_sqlite_catalog_drift_sync_and_guards(tmp_path: Path) -> None:
+    now_ms = int(time.time() * 1000)
+    adm_db = tmp_path / "admin.sqlite"
+    rel_old, rel_withdrawn, op_id = _seed_admin_with_operator(adm_db, now_ms=now_ms)
+    spec = load_target_host("pilot0", hosts_dir=APP_ROOT / "deploy" / "hosts")
+    rel_new, _ = _make_release(tmp_path, "pilot0-20261229-r5", "a" * 64, "b" * 64)
+    sys_ops = SystemHostOperations()
+
+    # Register new operator release -> drift detected for already-in-sync container on "b"*64
+    new_rid, inserted = sys_ops.register_qualified_release(adm_db, rel_new, spec)
+    assert new_rid is not None and inserted is True
+    assert sys_ops.find_operator_catalog_drift_slugs(adm_db, ("demo-a",), "sha256:" + "b" * 64) == (
+        "demo-a",
+    )
+
+    # Unknown or withdrawn release_id fails closed under PRAGMA foreign_keys = ON + state check
+    with pytest.raises(HostOperationError, match="not qualified"):
+        sys_ops.record_operator_deployment_release(
+            adm_db, "demo-a", "00000000-0000-4000-8000-000000009999", "r5", "sha256:" + "b" * 64
+        )
+    with pytest.raises(HostOperationError, match="not qualified"):
+        sys_ops.record_operator_deployment_release(
+            adm_db, "demo-a", rel_withdrawn, "r5", "sha256:" + "9" * 64
+        )
+
+    # Valid update sets desired/observed, strips sha256: prefix, increments revision
+    updated = sys_ops.record_operator_deployment_release(
+        adm_db, "demo-a", new_rid, "pilot0-20261229-r5", "sha256:" + "b" * 64
+    )
+    assert updated is True
+    conn = sqlite3.connect(str(adm_db))
+    row = conn.execute(
+        "SELECT desired_release_id, observed_release_id, state, observation_ref, observed_at, revision "
+        "FROM component_deployments WHERE operator_id = ?",
+        (op_id,),
+    ).fetchone()
+    assert row[:3] == (new_rid, new_rid, "applied")
+    assert row[3] == f"epm-ctl:pilot0-20261229-r5:{'b' * 12}"
+    assert isinstance(row[4], int) and row[5] == 2
+
+    # Idempotent repeat returns False and does not bump revision
+    assert (
+        sys_ops.record_operator_deployment_release(
+            adm_db, "demo-a", new_rid, "pilot0-20261229-r5", "sha256:" + "b" * 64
+        )
+        is False
+    )
+    assert conn.execute("SELECT revision FROM component_deployments").fetchone()[0] == 2
+    assert (
+        sys_ops.find_operator_catalog_drift_slugs(adm_db, ("demo-a",), "sha256:" + "b" * 64) == ()
+    )
+
+    # Rollback to rel_old updates cleanly
+    assert (
+        sys_ops.record_operator_deployment_release(
+            adm_db, "demo-a", rel_old, "old", "sha256:" + "1" * 64
+        )
+        is True
+    )
+    assert conn.execute(
+        "SELECT desired_release_id, observed_release_id, revision FROM component_deployments"
+    ).fetchone() == (rel_old, rel_old, 3)
+
+    # Pending/preparing operator or retired operator or missing DB returns False safely
+    conn.execute("UPDATE operators SET setup_state = 'preparing' WHERE operator_id = ?", (op_id,))
+    conn.commit()
+    assert (
+        sys_ops.find_operator_catalog_drift_slugs(adm_db, ("demo-a",), "sha256:" + "b" * 64) == ()
+    )
+    assert (
+        sys_ops.record_operator_deployment_release(
+            adm_db, "demo-a", new_rid, "r5", "sha256:" + "b" * 64
+        )
+        is False
+    )
+    conn.execute(
+        "UPDATE operators SET setup_state = 'active', desired_access = 'retired' WHERE operator_id = ?",
+        (op_id,),
+    )
+    conn.commit()
+    assert (
+        sys_ops.record_operator_deployment_release(
+            adm_db, "demo-a", new_rid, "r5", "sha256:" + "b" * 64
+        )
+        is False
+    )
+    conn.close()
+    assert (
+        sys_ops.record_operator_deployment_release(
+            tmp_path / "missing.sqlite", "demo-a", new_rid, "r5", "sha256:" + "b" * 64
+        )
+        is False
+    )
+
+
+def test_reconciler_apply_catchup_and_rollback_sync_catalog(tmp_path: Path) -> None:
+    spec = _make_target_spec(tmp_path)
+    paths = _make_paths(tmp_path)
+    rel1, arch1 = _make_release(tmp_path, "pilot0-20261229-r1", "a" * 64, "b" * 64)
+    rel2, arch2 = _make_release(tmp_path, "pilot0-20261229-r2", "c" * 64, "d" * 64)
+    ops = FakeHostOps(
+        disk_uuid=spec.host.data_disk_uuid,
+        images={
+            rel1.admin_image.digest: rel1.admin_image.digest,
+            rel1.operator_image.digest: rel1.operator_image.digest,
+            f"registry:{rel2.admin_image.ref}": rel2.admin_image.digest,
+            f"registry:{rel2.operator_image.ref}": rel2.operator_image.digest,
+        },
+        containers=[
+            LiveContainer(
+                name="epm-admin",
+                container_id="adm1",
+                image_id=rel1.admin_image.digest,
+                running=True,
+                role_hint="admin",
+            ),
+            LiveContainer(
+                name="epm-op-demo-a",
+                container_id="op1",
+                image_id=rel1.operator_image.digest,
+                running=True,
+            ),
+        ],
+        bundle_archives={rel1.release_tag: arch1, rel2.release_tag: arch2},
+    )
+    rec = HostReconciler(ops, paths=paths)
+    # 1. Converge on rel1 with already-in-sync demo-a having catalog drift
+    ops.catalog_drift_slugs.add("demo-a")
+    plan1 = rec.execute(HostReconcileRequest(verb="plan", target_spec=spec, release=rel1))
+    assert plan1.plan is not None
+    assert plan1.plan.catalog_sync_slugs == ("demo-a",)
+    assert plan1.plan.canary_slug is None
+    assert plan1.plan.zero_changes is False
+
+    res1 = rec.execute(HostReconcileRequest(verb="apply", target_spec=spec, release=rel1))
+    assert res1.ok and "catalog:demo-a" in res1.changed_items
+    assert ops.rolled_slugs == []  # no container restart needed for catch-up
+    assert ops.recorded_deployments[-1][0] == "demo-a"
+
+    # Subsequent plan is now zero_changes=True
+    plan1_after = rec.execute(HostReconcileRequest(verb="plan", target_spec=spec, release=rel1))
+    assert plan1_after.plan is not None and plan1_after.plan.zero_changes is True
+
+    # 2. Roll out rel2 -> rolls demo-a and records rel2 release_id
+    ops.images["active_admin_after_restart"] = rel2.admin_image.digest
+    res2 = rec.execute(HostReconcileRequest(verb="apply", target_spec=spec, release=rel2))
+    assert res2.ok and res2.canary_rolled == "demo-a"
+    assert ops.recorded_deployments[-1] == (
+        "demo-a",
+        "rel-id-pilot0-20261229-r2",
+        "pilot0-20261229-r2",
+        rel2.operator_image.digest,
+    )
+
+    # 3. Rollback to rel1 -> rolls back demo-a and records rel1 release_id
+    ops.images["active_admin_after_restart"] = rel1.admin_image.digest
+    rb = rec.execute(HostReconcileRequest(verb="rollback", target_spec=spec))
+    assert rb.ok
+    assert ops.recorded_deployments[-1] == (
+        "demo-a",
+        "rel-id-pilot0-20261229-r1",
+        "pilot0-20261229-r1",
+        rel1.operator_image.digest,
+    )
