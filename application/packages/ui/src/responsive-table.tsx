@@ -61,7 +61,12 @@ export function ResponsiveTable({
   children: ReactNode;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [edges, setEdges] = useState({ left: false, right: false, scrollable: false });
+  const [edges, setEdges] = useState({
+    left: false,
+    right: false,
+    scrollable: false,
+    stacked: false,
+  });
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -75,21 +80,29 @@ export function ResponsiveTable({
 
     function updateEdges() {
       if (!element) return;
+      const table = element.querySelector<HTMLTableElement>("table");
+      const stacked = Boolean(
+        stackOnMobile && table && getComputedStyle(table).display === "block",
+      );
+      if (stacked) {
+        syncStackedTableRoles(element);
+      }
       const maxScroll = element.scrollWidth - element.clientWidth;
-      const scrollable = maxScroll > 1;
+      const scrollable = !stacked && maxScroll > 1;
       if (scrollable) {
         element.setAttribute("tabindex", "0");
       } else {
         element.removeAttribute("tabindex");
       }
-      const nextLeft = element.scrollLeft > 1;
+      const nextLeft = scrollable && element.scrollLeft > 1;
       const nextRight = scrollable && element.scrollLeft < maxScroll - 1;
       setEdges((current) =>
         current.left === nextLeft &&
         current.right === nextRight &&
-        current.scrollable === scrollable
+        current.scrollable === scrollable &&
+        current.stacked === stacked
           ? current
-          : { left: nextLeft, right: nextRight, scrollable },
+          : { left: nextLeft, right: nextRight, scrollable, stacked },
       );
     }
 
@@ -131,7 +144,7 @@ export function ResponsiveTable({
   }, [stackOnMobile]);
 
   const classes = ["ui-table-scroll", className].filter(Boolean).join(" ");
-  const showHint = Boolean(scrollHint && edges.scrollable && !stackOnMobile);
+  const showHint = Boolean(scrollHint && edges.scrollable && !edges.stacked);
 
   return (
     <>

@@ -694,6 +694,8 @@ function InspectionWalkthroughBar({
   onToggleUnfinished: (checked: boolean) => void;
 }) {
   const isMobile = useMediaQuery(FORM_FACTOR_QUERIES.mobile);
+  const isTablet = useMediaQuery(FORM_FACTOR_QUERIES.tablet);
+  const isCompact = isMobile || isTablet;
   const shortViewport = useMediaQuery(FORM_FACTOR_QUERIES.shortViewport);
   const barRef = useRef<HTMLElement>(null);
   const progressLabelId = useId();
@@ -702,7 +704,7 @@ function InspectionWalkthroughBar({
 
   useEffect(() => {
     const element = barRef.current;
-    if (!element || !isMobile || shortViewport || hasActiveEditor) return undefined;
+    if (!element || !isCompact || shortViewport || hasActiveEditor) return undefined;
 
     function measure() {
       if (!element) return;
@@ -710,8 +712,9 @@ function InspectionWalkthroughBar({
       const viewportHeight = vv?.height ?? window.innerHeight ?? 0;
       const keyboardActive =
         vv != null && window.innerHeight > 0 && vv.height < window.innerHeight - 100;
-      const topBarHeight =
-        document.querySelector(".mobile-top-bar")?.getBoundingClientRect().height ?? 52;
+      const topBarHeight = isMobile
+        ? (document.querySelector(".mobile-top-bar")?.getBoundingClientRect().height ?? 52)
+        : 0;
       const barHeight = element.getBoundingClientRect().height;
       setTooTall(
         keyboardActive || viewportHeight <= 0 || topBarHeight + barHeight > viewportHeight * 0.25,
@@ -722,7 +725,7 @@ function InspectionWalkthroughBar({
     measure();
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
     observer?.observe(element);
-    const topBar = document.querySelector(".mobile-top-bar");
+    const topBar = isMobile ? document.querySelector(".mobile-top-bar") : null;
     if (topBar) observer?.observe(topBar);
     window.addEventListener("resize", measure);
     window.visualViewport?.addEventListener("resize", measure);
@@ -731,9 +734,9 @@ function InspectionWalkthroughBar({
       window.removeEventListener("resize", measure);
       window.visualViewport?.removeEventListener("resize", measure);
     };
-  }, [isMobile, shortViewport, hasActiveEditor]);
+  }, [isCompact, isMobile, shortViewport, hasActiveEditor]);
 
-  const isStatic = !isMobile || shortViewport || hasActiveEditor || tooTall;
+  const isStatic = !isCompact || shortViewport || hasActiveEditor || tooTall;
 
   useEffect(() => {
     if (typeof document === "undefined") return undefined;

@@ -1,0 +1,19 @@
+Operator Tablet Experience Improvements (UI-TABLET-001) Slice 1 Review
+Reviewed December 29, 2026 (commit de023ac4).
+Re-reviewed December 29, 2026 (commit 6ca24623). All 3 findings are resolved (0 open, 0 regressed).
+
+TabletRail overlay swipe gesture & scroll layout (mobile-navigation.tsx, style.css)
+
+1. [P1] [resolved 2026-12-29] Clear or overwrite stale unengaged `swipeRef.current` on new primary `pointerdown` so swipe-left-to-close cannot permanently deadlock.
+   References: application/apps/web/src/app/mobile-navigation.tsx:534-546
+   Resolution verified (2026-12-29): `handleSwipePointerDown` (`mobile-navigation.tsx:535`) now guards on `swipeRef.current?.engaged` so any new primary `pointerdown` cleanly replaces stale unengaged state, covered by the new unengaged `pointerdown` + `pointermove` without `pointerup` regression test in `responsive-mobile-tablet.spec.ts:1701-1725`.
+
+2. [P2] [resolved 2026-12-29] Use `flex: 1 0 auto;` (without `min-height: 0;`) on `.tablet-rail-inner` so overflowing expanded rail content retains bottom safe-area padding inside `aside.tablet-rail`.
+   References: application/apps/web/src/style.css:1981-1987
+   Resolution verified (2026-12-29): `.tablet-rail-inner` (`style.css:1981-1986`) now uses `flex: 1 0 auto;` without `min-height: 0;`.
+
+Slice 1 Playwright verification (responsive-mobile-tablet.spec.ts)
+
+3. [P2] [resolved 2026-12-29] Assert that collapsed-rail `:focus-visible` actually reveals `.tablet-rail-label` instead of leaving lines 1750-1754 unasserted.
+   References: application/apps/web/tests/responsive-mobile-tablet.spec.ts:1749-1782
+   Resolution verified (2026-12-29): `responsive-mobile-tablet.spec.ts:1787-1796` now asserts `railToggle` is focused and `railToggle.locator(".tablet-rail-label")` has `clipPath === "none"` and `width > 1`.

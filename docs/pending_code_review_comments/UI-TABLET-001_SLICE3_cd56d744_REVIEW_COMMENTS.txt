@@ -1,0 +1,15 @@
+Operator Tablet Experience Improvements (UI-TABLET-001) Slice 3 Review
+Reviewed December 29, 2026 (commit cd56d744).
+Re-reviewed December 29, 2026 (commit ff178a4e). All 2 findings are resolved (0 open, 0 regressed).
+
+Touch-ready DisclosureHelp state machine (home-disclosure-help.tsx, responsive-mobile-tablet.spec.ts)
+
+1. [P1] [resolved 2026-12-29] Fix `onBlur` typo (`event.target` instead of `event.relatedTarget`) in `DisclosureHelp` so tabbing or moving focus to another focusable control closes the tooltip.
+   References: application/apps/web/src/shared/home-disclosure-help.tsx:79-87; application/apps/web/tests/responsive-mobile-tablet.spec.ts:2128-2135
+   Resolution verified (2026-12-29): `home-disclosure-help.tsx:80` now assigns `event.relatedTarget` and clears `setHovered(false)` during blur teardown, and `responsive-mobile-tablet.spec.ts:2128-2135` asserts that pressing `Tab` away from `helpBtn` sets `aria-expanded="false"` and hides the tooltip.
+
+Slice 3 Playwright verification (responsive-mobile-tablet.spec.ts)
+
+2. [P2] [resolved 2026-12-29] Add the missing 200% zoom assertion on the tablet `task.create` `StickyActionBar` check (promised by comment at line 2025 and Slice 3 Acceptance Criteria).
+   References: application/apps/web/tests/responsive-mobile-tablet.spec.ts:2072-2081; docs/active/OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md:166
+   Resolution verified (2026-12-29): `responsive-mobile-tablet.spec.ts:2072-2081` now applies `fontSize = "200%"` on `/tasks?workflow=task.create` at `768x1024`, asserts `0px` horizontal overflow, and resets `fontSize` in `finally`.

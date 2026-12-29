@@ -222,6 +222,7 @@ async function assertFocusNotObscured(page: Page, contextLabel: string) {
     const chromeSelectors = [
       ".mobile-top-bar",
       ".mobile-bottom-bar",
+      '.inspection-walkthrough-bar:not([data-sticky-static="true"])',
       '.ui-sticky-action-bar:not([data-sticky-static="true"])',
     ];
     for (const selector of chromeSelectors) {
@@ -1520,4 +1521,766 @@ test("UI-MOBILE-003 Slice 4: Home collection FilterBarSheet, Search jump strip, 
   await assertNoHorizontalOverflow(page, "Settings mobile preview Dark @ 390x844");
   await runWcag22Audit(page, "Settings mobile preview Dark @ 390x844");
   await page.getByLabel("Use system appearance", { exact: true }).check();
+});
+
+test("UI-TABLET-001 Slice 1: unified tablet top bar, overlay drawer ergonomics, and Property Workspace space recovery", async ({
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "tablet-s1");
+
+  // 1. Unified .tablet-top-bar at 768x1024 and 1024x768: compact height <= 68px, single brand, no nested <header>, >=44px links.
+  for (const vp of [
+    { width: 768, height: 1024 },
+    { width: 1024, height: 768 },
+  ]) {
+    await page.setViewportSize(vp);
+    await page.goto(`/properties/${f.property.id}/overview`, { waitUntil: "networkidle" });
+    await expect(page.locator(".shell.shell--tablet")).toBeVisible();
+    await expect(page.locator("#main-content > .ui-brand")).toBeHidden();
+    await expect(page.locator("img.workspace-brand:visible")).toHaveCount(1);
+
+    const topBar = page.locator("header.tablet-top-bar");
+    await expect(topBar).toBeVisible();
+    // No nested <header> inside .tablet-top-bar.
+    await expect(topBar.locator("header")).toHaveCount(0);
+    await expect(topBar.locator("div.workspace-toolbar")).toBeVisible();
+
+    const barBox = await topBar.boundingBox();
+    expect(
+      barBox?.height ?? 999,
+      `tablet-top-bar height @ ${vp.width}x${vp.height}`,
+    ).toBeLessThanOrEqual(68);
+
+    for (const [label, matcher] of [
+      ["Search (Ctrl/⌘ K)", /^Search \(Ctrl\/⌘ K\)$/],
+      ["Tasks", /^Tasks$/],
+      ["Unfinished forms", /^Unfinished forms/],
+    ] as const) {
+      const link = topBar.getByRole("link", { name: matcher });
+      await expect(link).toBeVisible();
+      const box = await link.boundingBox();
+      expect(
+        box?.height ?? 0,
+        `${label} tap height @ ${vp.width}x${vp.height}`,
+      ).toBeGreaterThanOrEqual(44);
+    }
+
+    // Property Workspace space recovery: visible content height is generous and has overscroll-behavior: contain.
+    const propMetrics = await page.evaluate(() => {
+      const content = document.querySelector<HTMLElement>(".property-workspace-content");
+      const rect = content?.getBoundingClientRect();
+      return {
+        height: rect?.height ?? 0,
+        overscroll: content ? getComputedStyle(content).overscrollBehavior : "",
+      };
+    });
+    expect(propMetrics.overscroll).toBe("contain");
+    expect(
+      propMetrics.height,
+      `Property Workspace visible content height @ ${vp.width}x${vp.height}`,
+    ).toBeGreaterThanOrEqual(vp.height === 768 ? 460 : 715);
+    await assertNoHorizontalOverflow(page, `Property Workspace @ ${vp.width}x${vp.height}`);
+    await runWcag22Audit(page, `Property Workspace @ ${vp.width}x${vp.height}`);
+  }
+
+  // 2. 200% zoom reflow in .tablet-top-bar at 768x1024 and 1024x768: zero overlap and zero horizontal overflow.
+  try {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "200%";
+    });
+    for (const vp of [
+      { width: 768, height: 1024 },
+      { width: 1024, height: 768 },
+    ]) {
+      await page.setViewportSize(vp);
+      await assertNoHorizontalOverflow(page, `Tablet 200% zoom @ ${vp.width}x${vp.height}`);
+      const overlap = await page.evaluate(() => {
+        const brand = document.querySelector(".tablet-top-bar-brand")?.getBoundingClientRect();
+        const toolbar = document
+          .querySelector(".tablet-top-bar .workspace-toolbar")
+          ?.getBoundingClientRect();
+        if (!brand || !toolbar) return true;
+        const horizOverlap = brand.right > toolbar.left + 1 && toolbar.right > brand.left + 1;
+        const vertOverlap = brand.bottom > toolbar.top + 1 && toolbar.bottom > brand.top + 1;
+        return horizOverlap && vertOverlap;
+      });
+      expect(overlap, `tablet-top-bar brand/toolbar overlap @ 200% ${vp.width}x${vp.height}`).toBe(
+        false,
+      );
+    }
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "";
+    });
+  }
+
+  // 3. Short tablet landscape (1024x600) releases Property Workspace 100dvh lock cleanly.
+  await page.setViewportSize({ width: 1024, height: 600 });
+  const shortOverflow = await page.evaluate(() => {
+    const main = document.getElementById("main-content");
+    return main ? getComputedStyle(main).overflow : "";
+  });
+  expect(shortOverflow).not.toBe("hidden");
+
+  // 4. Overlay rail ARIA, inert coverage, body scroll lock, guarded swipe-left, pointercancel snap-back, and nav tap.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto("/home", { waitUntil: "networkidle" });
+  // Navigating from Home via a HomeSourceLink surfaces ← Back to Home inside .tablet-top-bar at >=44px height.
+  await page.getByRole("link", { name: "View reports", exact: true }).click();
+  const homeReturnLink = page
+    .locator("header.tablet-top-bar")
+    .getByRole("link", { name: "← Back to Home", exact: true });
+  await expect(homeReturnLink).toBeVisible();
+  expect((await homeReturnLink.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(
+    (await page.locator("header.tablet-top-bar").boundingBox())?.height ?? 999,
+  ).toBeLessThanOrEqual(68);
+  await homeReturnLink.click();
+  await expect(page).toHaveURL(/\/home/);
+  const rail = page.locator("aside.tablet-rail");
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+  await rail.getByRole("button", { name: "Expand navigation" }).click();
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+  await expect(rail).toHaveAttribute("role", "none");
+  await expect(rail).not.toHaveAttribute("aria-label");
+  const drawerDialog = rail.locator(".tablet-rail-inner");
+  await expect(drawerDialog).toHaveAttribute("role", "dialog");
+  await expect(drawerDialog).toHaveAttribute("aria-modal", "true");
+  await expect(drawerDialog).toHaveAttribute("aria-label", "Workspace navigation");
+
+  const openModalState = await page.evaluate(() => ({
+    skipInert: document.querySelector<HTMLElement>(".skip-link")?.inert ?? false,
+    topBarInert: document.querySelector<HTMLElement>(".tablet-top-bar")?.inert ?? false,
+    bodyInert: document.querySelector<HTMLElement>(".workspace-body")?.inert ?? false,
+    overflow: document.body.style.overflow,
+  }));
+  expect(openModalState).toEqual({
+    skipInert: true,
+    topBarInert: true,
+    bodyInert: true,
+    overflow: "hidden",
+  });
+  await runWcag22Audit(page, "Tablet overlay rail open @ 768x1024");
+
+  // pointercancel mid-swipe snaps back and clears inline transform without closing.
+  await rail.evaluate((el) => {
+    el.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 7,
+        pointerType: "touch",
+        clientX: 180,
+        clientY: 220,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 7,
+        pointerType: "touch",
+        clientX: 100,
+        clientY: 222,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent("pointercancel", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 7,
+        pointerType: "touch",
+        clientX: 100,
+        clientY: 222,
+      }),
+    );
+  });
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+  expect(await rail.evaluate((el) => (el as HTMLElement).style.transform)).toBe("");
+
+  // Unengaged pointerdown (e.g. pointer released outside rail before -12px threshold) must never deadlock future swipes.
+  await rail.evaluate((el) => {
+    el.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 9,
+        pointerType: "touch",
+        clientX: 180,
+        clientY: 220,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 9,
+        pointerType: "touch",
+        clientX: 176,
+        clientY: 245,
+      }),
+    );
+  });
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+
+  // Guarded swipe-left >= 56px closes overlay rail, clears transform/inert/scroll-lock, and restores focus.
+  await rail.evaluate((el) => {
+    el.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 8,
+        pointerType: "touch",
+        clientX: 180,
+        clientY: 220,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 8,
+        pointerType: "touch",
+        clientX: 90,
+        clientY: 224,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent("pointerup", {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 8,
+        pointerType: "touch",
+        clientX: 90,
+        clientY: 224,
+      }),
+    );
+  });
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+  await expect(rail.getByRole("button", { name: "Expand navigation" })).toBeFocused();
+  const closedModalState = await page.evaluate(() => ({
+    skipInert: document.querySelector<HTMLElement>(".skip-link")?.inert ?? false,
+    topBarInert: document.querySelector<HTMLElement>(".tablet-top-bar")?.inert ?? false,
+    bodyInert: document.querySelector<HTMLElement>(".workspace-body")?.inert ?? false,
+    overflow: document.body.style.overflow,
+  }));
+  expect(closedModalState).toEqual({
+    skipInert: false,
+    topBarInert: false,
+    bodyInert: false,
+    overflow: "",
+  });
+
+  // Tapping a NavLink inside the open overlay rail still navigates cleanly (pointer capture not hijacked).
+  await rail.getByRole("button", { name: "Expand navigation" }).click();
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+  await rail.getByRole("link", { name: "Properties", exact: true }).click();
+  await expect(page).toHaveURL(/\/properties$/);
+  await expect(page.getByRole("heading", { name: "Properties", exact: true })).toBeVisible();
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+
+  // Collapsed rail focus-visible reveals tooltip, while hover tooltip CSS is strictly gated on @media (hover: hover).
+  const railToggle = rail.getByRole("button", { name: "Expand navigation" });
+  const lastTopBarLink = page.locator("header.tablet-top-bar a").last();
+  await lastTopBarLink.focus();
+  await page.keyboard.press("Tab");
+  await expect(railToggle).toBeFocused();
+  const focusTooltip = await railToggle.locator(".tablet-rail-label").evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      clipPath: style.clipPath,
+      width: el.getBoundingClientRect().width,
+    };
+  });
+  expect(focusTooltip.clipPath).toBe("none");
+  expect(focusTooltip.width).toBeGreaterThan(1);
+  const hasHoverGate = await page.evaluate(() => {
+    for (const sheet of Array.from(document.styleSheets)) {
+      let rules: CSSRuleList;
+      try {
+        rules = sheet.cssRules;
+      } catch {
+        continue;
+      }
+      for (const rule of Array.from(rules)) {
+        if (
+          rule instanceof CSSMediaRule &&
+          rule.conditionText.includes("hover: hover") &&
+          rule.cssText.includes("tablet-rail-label")
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  });
+  expect(hasHoverGate).toBe(true);
+});
+
+test("UI-TABLET-001 Slice 2: @container workspace adaptive grids, stacked tablet quote cards, and tablet data table ergonomics", async ({
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "tablet-s2");
+  const provider = await post<Schemas["ProviderMutationResponse"]>(request, "/api/providers", {
+    party: {
+      partyKind: "organization",
+      displayName: `Tablet Quote Plumbing ${crypto.randomUUID().slice(0, 6)}`,
+    },
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  await post<Schemas["QuoteCommandResponse"]>(
+    request,
+    `/api/maintenance-issues/${f.issue.id}/quotes`,
+    {
+      providerPartyId: provider.party.id,
+      label: "Tablet comparison offer",
+      scopeSummary: "Replace valve assembly and pressure test supply line",
+      amount: "325.00",
+      receivedOn: f.today,
+      termsNotes: "Parts and labor included",
+      earliestWorkStartOn: f.today,
+      estimatedWorkFinishOn: f.today,
+      expectedRevision: f.issue.revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  );
+
+  // 1. Mobile < 768px keeps #workspace-content container-type: normal so FilterBarSheet stays above mobile top/bottom bars.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/properties", { waitUntil: "networkidle" });
+  const mobileContainerType = await page.evaluate(() => {
+    const content = document.getElementById("workspace-content");
+    return content ? getComputedStyle(content).containerType : "";
+  });
+  expect(mobileContainerType).toBe("normal");
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await expect(page.getByRole("dialog", { name: /filters/i })).toBeVisible();
+  const topHit = await page.evaluate(() => {
+    const dialog = document.querySelector<HTMLElement>(
+      '.ui-filter-sheet-host--open [role="dialog"]',
+    );
+    if (!dialog) return false;
+    const rect = dialog.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + 16);
+    return Boolean(hit && dialog.contains(hit));
+  });
+  expect(topHit).toBe(true);
+  await page.keyboard.press("Escape");
+
+  // 2. Maintenance issue detail + quote comparison adapts via @container workspace across portrait, docked-expanded, and collapsed landscape.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto(`/maintenance?record=issue&id=${f.issue.id}`, { waitUntil: "networkidle" });
+  const issueGrid = page.locator(".issue-detail-grid");
+  await expect(issueGrid).toBeVisible();
+  const cols768 = await issueGrid.evaluate(
+    (el) => getComputedStyle(el).gridTemplateColumns.split(" ").length,
+  );
+  expect(cols768).toBe(1);
+
+  const quoteRegion = page.locator(".maintenance-quote-scroll[data-stack-mobile='true']");
+  await expect(quoteRegion).toBeVisible();
+  const quoteTable = quoteRegion.getByRole("table");
+  await expect(quoteTable).toBeVisible();
+  await expect(quoteTable).toHaveCSS("display", "block");
+  await expect(quoteTable.getByRole("row")).toHaveCount(2);
+  await expect(quoteTable.getByRole("rowheader")).toHaveCount(1);
+  expect(await quoteRegion.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  const quoteDetails768 = await quoteRegion.evaluate((el) => {
+    const thead = el.querySelector("thead");
+    const firstHeader = el.querySelector("tbody th.quote-provider-cell");
+    const workIncludedCell = el.querySelector("tbody td[data-label='Work included']");
+    const totalCell = el.querySelector("tbody td.quote-total");
+    const statusCell = el.querySelector("tbody td.quote-status-cell");
+    return {
+      theadWidth: thead?.getBoundingClientRect().width ?? 999,
+      firstColPos: firstHeader ? getComputedStyle(firstHeader).position : "",
+      beforeContent: workIncludedCell ? getComputedStyle(workIncludedCell, "::before").content : "",
+      totalBefore: totalCell ? getComputedStyle(totalCell, "::before").content : "",
+      statusBefore: statusCell ? getComputedStyle(statusCell, "::before").content : "",
+    };
+  });
+  expect(quoteDetails768.theadWidth).toBeLessThanOrEqual(2);
+  expect(quoteDetails768.firstColPos).toBe("static");
+  expect(quoteDetails768.beforeContent).toContain("Work included");
+  expect(quoteDetails768.totalBefore).toBe("none");
+  expect(quoteDetails768.statusBefore).toBe("none");
+  await assertNoHorizontalOverflow(page, "Maintenance issue & quotes @ 768x1024");
+  await runWcag22Audit(page, "Maintenance issue & quotes @ 768x1024");
+
+  // Print media restores native table layout on tablet.
+  await page.emulateMedia({ media: "print" });
+  await expect(quoteTable).toHaveCSS("display", "table");
+  await page.emulateMedia({ media: "screen" });
+
+  // 1024x768 with docked rail expanded (< 48rem / < 52rem container) stays 1-col & stacked; collapsing rail expands to 2-col & native table!
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const rail = page.locator("aside.tablet-rail");
+  if ((await rail.getAttribute("data-expanded")) !== "true") {
+    await rail.getByRole("button", { name: "Expand navigation" }).click();
+  }
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+  expect(
+    await issueGrid.evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length),
+  ).toBe(1);
+  await expect(quoteTable).toHaveCSS("display", "block");
+
+  await rail.getByRole("button", { name: "Collapse navigation" }).click();
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+  expect(
+    await issueGrid.evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length),
+  ).toBe(2);
+  await expect(quoteTable).toHaveCSS("display", "table");
+  await assertNoHorizontalOverflow(page, "Maintenance issue & quotes @ 1024x768 collapsed");
+
+  // 3. By property operating report at 768x1024 caps sticky first column <= 34% of visible container width and shows scroll hint when overflowing.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto("/money?tab=reporting", { waitUntil: "networkidle" });
+  const byPropertyRegion = page.getByRole("region", {
+    name: "By property operating report",
+    exact: true,
+  });
+  await expect(byPropertyRegion).toBeVisible();
+  const reportMetrics = await byPropertyRegion.evaluate((el) => {
+    const th = el.querySelector("tbody th");
+    return {
+      containerWidth: el.clientWidth,
+      colWidth: th?.getBoundingClientRect().width ?? 999,
+      scrollable: el.getAttribute("data-scrollable") === "true",
+    };
+  });
+  expect(reportMetrics.colWidth).toBeLessThanOrEqual(reportMetrics.containerWidth * 0.34 + 2);
+  if (reportMetrics.scrollable) {
+    await expect(page.locator(".ui-table-scroll-hint").first()).toBeVisible();
+  }
+  await assertNoHorizontalOverflow(page, "Money reporting @ 768x1024");
+});
+
+test("UI-TABLET-001 Slice 3: tablet sticky InspectionWalkthroughBar, 2-col landscape observation cards, tablet StickyActionBar, and touch DisclosureHelp", async ({
+  browser,
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "tablet-s3");
+  const draft = await post<Schemas["ReportCommandResponse"]>(
+    request,
+    `/api/leases/${f.lease.id}/condition-reports`,
+    {
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+      reportKind: "pre_move_in",
+      walkthroughOn: f.today,
+      conductedBy: "Operator",
+      areas: [
+        {
+          displayName: "Kitchen",
+          observations: [
+            { itemName: "Sink faucet", conditionState: "not_tested", isCompleted: false },
+            { itemName: "Range hood", conditionState: "not_tested", isCompleted: false },
+          ],
+        },
+        {
+          displayName: "Living Room",
+          observations: [
+            { itemName: "Window blinds", conditionState: "not_tested", isCompleted: false },
+          ],
+        },
+      ],
+    },
+  );
+
+  // 1. Draft inspection on portrait 768x1024: sticky walkthrough bar within 25% budget (topBarHeight=0), SC 2.4.11 focus-not-obscured.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto(`/inspections/${draft.id}`, { waitUntil: "networkidle" });
+  const walkthrough = page.getByRole("region", { name: "Walkthrough controls", exact: true });
+  await expect(walkthrough).toBeVisible();
+  await expect(walkthrough).not.toHaveAttribute("data-sticky-static", "true");
+  await expect(walkthrough).toHaveCSS("position", "sticky");
+  const barMetrics768 = await page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>(".inspection-walkthrough-bar");
+    return {
+      height: bar?.getBoundingClientRect().height ?? 999,
+      cssVar: document.documentElement.style
+        .getPropertyValue("--inspection-walkthrough-bar-height")
+        .trim(),
+    };
+  });
+  expect(barMetrics768.height).toBeLessThanOrEqual(1024 * 0.25 + 1);
+  expect(barMetrics768.cssVar).toMatch(/^\d+px$/);
+  await assertNoHorizontalOverflow(page, "Tablet inspection walkthrough @ 768x1024");
+  await runWcag22Audit(page, "Tablet inspection walkthrough @ 768x1024");
+
+  const firstObservation = page.getByRole("region", { name: "Sink faucet", exact: true });
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await firstObservation.focus();
+  await assertFocusNotObscured(page, "Tablet inspection observation focus @ 768x1024");
+
+  // 2. Landscape 1024x768 with docked rail expanded still renders 2 observation columns, and inline Edit degrades walkthrough bar to static.
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const rail = page.locator("aside.tablet-rail");
+  if ((await rail.getAttribute("data-expanded")) !== "true") {
+    await rail.getByRole("button", { name: "Expand navigation" }).click();
+  }
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+  const obsGridCols = await page
+    .locator(".inspection-observation-grid")
+    .first()
+    .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length);
+  expect(obsGridCols).toBe(2);
+
+  await firstObservation.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(walkthrough).toHaveAttribute("data-sticky-static", "true");
+  await expect(walkthrough).toHaveCSS("position", "static");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style
+          .getPropertyValue("--inspection-walkthrough-bar-height")
+          .trim(),
+      ),
+    )
+    .toBe("");
+  await firstObservation.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(walkthrough).not.toHaveAttribute("data-sticky-static", "true");
+
+  // Short tablet viewport (1024x500) degrades walkthrough bar cleanly to static.
+  await page.setViewportSize({ width: 1024, height: 500 });
+  await expect(walkthrough).toHaveAttribute("data-sticky-static", "true");
+
+  // 3. Full-page form StickyActionBar at 768x1024: sticky, publishes --active-sticky-bar-height, SC 2.4.11 Tab check, 200% zoom 0px overflow.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto("/tasks?workflow=task.create", { waitUntil: "networkidle" });
+  const stickyBar = page.locator('.ui-sticky-action-bar[data-sticky-scope="page"]').first();
+  await expect(stickyBar).toBeVisible();
+  await expect(stickyBar).not.toHaveAttribute("data-sticky-static", "true");
+  await expect(stickyBar).toHaveCSS("position", "sticky");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style.getPropertyValue("--active-sticky-bar-height").trim(),
+      ),
+    )
+    .toMatch(/^\d+px$/);
+  for (let step = 0; step < 8; step += 1) {
+    await page.keyboard.press("Tab");
+    await assertFocusNotObscured(page, `Tablet task.create Tab #${step + 1} @ 768x1024`);
+  }
+  await assertNoHorizontalOverflow(page, "Tablet task.create form @ 768x1024");
+  await runWcag22Audit(page, "Tablet task.create form @ 768x1024");
+  try {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "200%";
+    });
+    await assertNoHorizontalOverflow(page, "Tablet task.create form @ 200% zoom 768x1024");
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "";
+    });
+  }
+
+  // 4. Touch-enabled tablet context (hasTouch: true): DisclosureHelp tap-to-open, tap-to-close, outside tap, Escape, >=44x44px, no left-edge clip.
+  const touchContext = await browser.newContext({
+    viewport: { width: 768, height: 1024 },
+    hasTouch: true,
+    extraHTTPHeaders: { Origin: ORIGIN },
+  });
+  try {
+    const touchPage = await touchContext.newPage();
+    await touchPage.goto(`${ORIGIN}/properties`, { waitUntil: "networkidle" });
+    const helpWrapper = touchPage.locator(".filter-label > .home-disclosure-help").first();
+    const helpBtn = helpWrapper.locator("button");
+    const tooltip = helpWrapper.getByRole("tooltip");
+    await expect(helpBtn).toBeVisible();
+
+    const btnBox = await helpBtn.boundingBox();
+    expect(btnBox?.width ?? 0).toBeGreaterThanOrEqual(44);
+    expect(btnBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+    // Tap 1 opens tooltip without clipping off the left edge.
+    await helpBtn.tap();
+    await expect(helpBtn).toHaveAttribute("aria-expanded", "true");
+    await expect(tooltip).toBeVisible();
+    const tipBox = await tooltip.boundingBox();
+    expect(tipBox?.x ?? -1).toBeGreaterThanOrEqual(0);
+    expect((tipBox?.x ?? 0) + (tipBox?.width ?? 0)).toBeLessThanOrEqual(768);
+
+    // Tap 2 closes tooltip immediately even while button stays focused.
+    await helpBtn.tap();
+    await expect(helpBtn).toHaveAttribute("aria-expanded", "false");
+    await expect(tooltip).toBeHidden();
+
+    // Tap 3 reopens cleanly, then outside tap dismisses.
+    await helpBtn.tap();
+    await expect(tooltip).toBeVisible();
+    await touchPage.getByRole("heading", { name: "Properties", exact: true }).tap();
+    await expect(helpBtn).toHaveAttribute("aria-expanded", "false");
+    await expect(tooltip).toBeHidden();
+
+    // Tap opens, Escape closes cleanly.
+    await helpBtn.tap();
+    await expect(tooltip).toBeVisible();
+    await touchPage.keyboard.press("Escape");
+    await expect(helpBtn).toHaveAttribute("aria-expanded", "false");
+    await expect(tooltip).toBeHidden();
+
+    // Tap opens, keyboard Tab moving focus to another control closes tooltip and resets aria-expanded.
+    await helpBtn.tap();
+    await expect(helpBtn).toHaveAttribute("aria-expanded", "true");
+    await expect(tooltip).toBeVisible();
+    await touchPage.keyboard.press("Tab");
+    await expect(helpBtn).not.toBeFocused();
+    await expect(helpBtn).toHaveAttribute("aria-expanded", "false");
+    await expect(tooltip).toBeHidden();
+  } finally {
+    await touchContext.close();
+  }
+});
+
+test("UI-TABLET-001 Slice 4: orientation-aware tablet Home split, balanced filter grids, and full tablet device matrix in Light & Dark themes", async ({
+  page,
+  request,
+}) => {
+  await seedPortfolioData(request, "tablet-s4");
+
+  // 1. Portrait tablet (768x1024 and 820x1180): quick-jump strip visible (>=44px), uncapped full-width work queue, 2-col filter grid.
+  for (const vp of [
+    { width: 768, height: 1024 },
+    { width: 820, height: 1180 },
+  ]) {
+    await page.setViewportSize(vp);
+    await page.goto("/home", { waitUntil: "networkidle" });
+    const jumpStrip = page.getByRole("navigation", { name: "Jump to Home section", exact: true });
+    await expect(jumpStrip).toBeVisible();
+    const firstJumpBox = await jumpStrip.getByRole("link").first().boundingBox();
+    expect(firstJumpBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+    const workMaxH = await page
+      .locator(".home-work")
+      .evaluate((el) => getComputedStyle(el).maxHeight);
+    expect(workMaxH).toBe("none");
+
+    await page.getByRole("button", { name: /^Filters/ }).click();
+    const filterCols = await page
+      .locator(".home-filter-fields")
+      .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length);
+    expect(filterCols).toBe(2);
+    await assertNoHorizontalOverflow(page, `Tablet portrait Home @ ${vp.width}x${vp.height}`);
+    await runWcag22Audit(page, `Tablet portrait Home @ ${vp.width}x${vp.height}`);
+  }
+
+  // 2. Landscape wide tablet (1024x768 rail collapsed & 1180x820 rail expanded): asymmetric 2-col split, capped scrollable .home-work, jump strip hidden.
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto("/home", { waitUntil: "networkidle" });
+  const rail = page.locator("aside.tablet-rail");
+  if ((await rail.getAttribute("data-expanded")) === "true") {
+    await rail.getByRole("button", { name: "Collapse navigation" }).click();
+  }
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+  for (const cfg of [
+    { width: 1024, height: 768, expanded: false },
+    { width: 1180, height: 820, expanded: true },
+  ]) {
+    await page.setViewportSize({ width: cfg.width, height: cfg.height });
+    const curExpanded = (await rail.getAttribute("data-expanded")) === "true";
+    if (curExpanded !== cfg.expanded) {
+      await rail
+        .getByRole("button", { name: cfg.expanded ? "Expand navigation" : "Collapse navigation" })
+        .click();
+    }
+    await expect(rail).toHaveAttribute("data-expanded", cfg.expanded ? "true" : "false");
+    await expect(
+      page.getByRole("navigation", { name: "Jump to Home section", exact: true }),
+    ).toBeHidden();
+
+    const splitMetrics = await page.evaluate(() => {
+      const work = document.querySelector<HTMLElement>(".home-work");
+      const side = document.querySelector<HTMLElement>(".home-side");
+      const scrollList = document.querySelector<HTMLElement>(
+        ".home-work .ui-region > div[aria-busy]",
+      );
+      if (!work || !side) return null;
+      const wr = work.getBoundingClientRect();
+      const sr = side.getBoundingClientRect();
+      return {
+        workLeft: wr.left,
+        sideLeft: sr.left,
+        topDelta: Math.abs(wr.top - sr.top),
+        workMaxHeight: getComputedStyle(work).maxHeight,
+        sideDisplay: getComputedStyle(side).display,
+        listOverflowY: scrollList ? getComputedStyle(scrollList).overflowY : "",
+      };
+    });
+    expect(splitMetrics).not.toBeNull();
+    expect(splitMetrics!.sideLeft).toBeGreaterThan(splitMetrics!.workLeft + 200);
+    expect(splitMetrics!.topDelta).toBeLessThanOrEqual(4);
+    expect(splitMetrics!.workMaxHeight).not.toBe("none");
+    expect(splitMetrics!.sideDisplay).toBe("flex");
+    expect(splitMetrics!.listOverflowY).toBe("auto");
+    await assertNoHorizontalOverflow(page, `Tablet landscape Home @ ${cfg.width}x${cfg.height}`);
+    await runWcag22Audit(page, `Tablet landscape Home @ ${cfg.width}x${cfg.height}`);
+  }
+
+  // Collapse the rail cleanly before testing portrait rotation continuity so overlay scrim is closed.
+  if ((await rail.getAttribute("data-expanded")) === "true") {
+    await rail.getByRole("button", { name: "Collapse navigation" }).click();
+  }
+  await expect(rail).toHaveAttribute("data-expanded", "false");
+
+  // Dark theme WCAG 2.2 AA & 0px overflow check at 1024x768 and 768x1024.
+  await page.evaluate(async () => {
+    document.documentElement.dataset.theme = "dark";
+    await Promise.all(
+      document
+        .getAnimations()
+        .filter((animation) => animation instanceof CSSTransition)
+        .map((transition) => transition.finished),
+    );
+  });
+  for (const vp of [
+    { width: 768, height: 1024 },
+    { width: 1024, height: 768 },
+  ]) {
+    await page.setViewportSize(vp);
+    await assertNoHorizontalOverflow(page, `Tablet Home Dark @ ${vp.width}x${vp.height}`);
+    await runWcag22Audit(page, `Tablet Home Dark @ ${vp.width}x${vp.height}`);
+  }
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.theme;
+  });
+
+  // 3. Rotation continuity: opening Home filters and changing Upcoming horizon preserves open state across 768x1024 <-> 1024x768.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await expect(page.locator("#home-filters")).toBeVisible();
+  await page.getByRole("combobox", { name: "Upcoming horizon", exact: true }).selectOption("30");
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect(page.locator("#home-filters")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Upcoming horizon", exact: true })).toHaveValue(
+    "30",
+  );
+
+  // 4. Balanced tablet directory & collection filter grids on /properties, /leasing, /home/collections/waiting (preserving checkboxes & zero overflow).
+  for (const route of [
+    { url: "/properties", selector: ".read-filters:not(.money-period-filter)" },
+    { url: "/leasing", selector: ".lease-directory-filters" },
+    { url: "/home/collections/waiting", selector: ".home-collection-filters" },
+  ]) {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await page.goto(route.url, { waitUntil: "networkidle" });
+    const filterDisplay = await page
+      .locator(route.selector)
+      .first()
+      .evaluate((el) => getComputedStyle(el).display);
+    expect(filterDisplay, `${route.url} filter display @ 768x1024`).toBe("grid");
+    const checkboxWidths = await page
+      .locator(`${route.selector} input[type="checkbox"]`)
+      .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
+    for (const w of checkboxWidths) {
+      expect(w, `${route.url} checkbox must not stretch to 100%`).toBeLessThanOrEqual(48);
+    }
+    await assertNoHorizontalOverflow(page, `${route.url} @ 768x1024`);
+    await runWcag22Audit(page, `${route.url} @ 768x1024`);
+  }
 });

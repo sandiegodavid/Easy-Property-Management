@@ -1,0 +1,9 @@
+Operator Tablet Experience Improvements (UI-TABLET-001) Slice 2 Review
+Reviewed December 29, 2026 (commit 23645ddd).
+Re-reviewed December 29, 2026 (commit 62ab3371). All 1 finding is resolved (0 open, 0 regressed).
+
+Container-aware Maintenance Quote comparison cards (style.css, responsive-mobile-tablet.spec.ts)
+
+1. [P1] [resolved 2026-12-29] Move `tbody td[data-label]::before` ahead of `tbody td.quote-total::before, tbody td.quote-status-cell::before { content: none; }` inside `@container workspace (inline-size < 52rem)` so suppressed quote labels do not reappear on tablet.
+   References: application/apps/web/src/style.css:7539-7556; application/apps/web/src/workflows/quote-context.tsx:297, :340; application/apps/web/tests/responsive-mobile-tablet.spec.ts:1891-1915
+   Resolution verified (2026-12-29): `tbody td[data-label]::before` now precedes `tbody td.quote-total::before, tbody td.quote-status-cell::before { content: none; }` in `style.css:7539-7550`, `responsive-mobile-tablet.spec.ts:1894-1908` asserts `content === "none"` on both cells, and `responsive-mobile-tablet.spec.ts` + `work.spec.ts` passed (92/92).

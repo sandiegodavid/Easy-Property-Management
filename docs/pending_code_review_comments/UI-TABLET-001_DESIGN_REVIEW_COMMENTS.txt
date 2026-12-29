@@ -1,0 +1,61 @@
+Operator Tablet Experience Improvements (UI-TABLET-001) Design Review
+Reviewed December 29, 2026 (commit 106255af).
+Re-reviewed December 29, 2026 (commit 4b43c347). All 10 findings are resolved (0 open, 0 regressed).
+
+Unified Tablet Top Chrome, Overlay Drawer Ergonomics & Property Workspace (Slice 1)
+
+1. [P0] [resolved 2026-12-29] Fix `.shell--tablet` grid-row/height math, avoid nested `<header>` landmarks, and reset tablet `.workspace-toolbar` margins/border inside `.tablet-top-bar`.
+   References: docs/active/OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md:58-62, :76
+   References: application/apps/web/src/app/shell.tsx:588-650; application/apps/web/src/style.css:364-403, :1341-1390, :1430-1439, :1793-1812; application/apps/web/tests/home-workflows.spec.ts:474; application/apps/web/tests/home-drilldowns.spec.ts:176, :261; application/apps/web/tests/home-collections.spec.ts:144
+   Resolution verified (2026-12-29): Slice 1 Deliverable 1 now specifies `.shell--tablet { min-height: 100dvh; grid-template-rows: auto minmax(0, 1fr); }` with explicit `grid-row: 2;` on `.tablet-rail` and `.workspace-body` (`min-height: 0;`), uses `<div className="workspace-toolbar">` inside `<header className="tablet-top-bar">` with reset spacing/border (`padding-bottom: 0; margin-bottom: 0; border-bottom: 0;`), and explicitly retains `.home-tasks-desktop-only` on tablet to preserve `home-layout.spec.ts:886`.
+
+2. [P0] [resolved 2026-12-29] Do not assign `role="dialog"` directly to `<aside className="tablet-rail">`, and widen overlay `inert` + scroll-lock coverage beyond `.tablet-top-bar` and `.workspace-body`.
+   References: docs/active/OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md:64-65, :77
+   References: application/apps/web/src/app/mobile-navigation.tsx:440-446; application/apps/web/src/app/shell.tsx:591-627; application/apps/web/src/app/hosted-session.tsx:192; application/apps/web/src/app/managed-security.tsx:596; application/apps/web/tests/shell.spec.ts:429
+   Resolution verified (2026-12-29): Slice 1 Deliverable 2 preserves `<aside className="tablet-rail">` with `role="none"` (omitting `aria-label`) while `isOverlayOpen` and puts `role="dialog" aria-modal="true" aria-label="Workspace navigation"` on inner `.tablet-rail-inner`, widens `inert` to `.skip-link`, `.tablet-top-bar`, `.workspace-body`, and outer `.hosted-session-banner`, and locks `document.body.style.overflow = "hidden"` with full cleanup.
+
+3. [P1] [resolved 2026-12-29] Guard the `TabletRail` horizontal swipe-left gesture so pointer capture never hijacks clicks/taps on rail links and buttons.
+   References: docs/active/OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md:66, :77
+   References: application/apps/web/src/app/mobile-navigation.tsx:440-568; application/packages/ui/src/bottom-sheet.tsx:166-175
+   Resolution verified (2026-12-29): Slice 1 Deliverable 2 defers `setPointerCapture` and inline `transform` strictly until `dx <= -12px && |dx| > |dy|`, aborts if vertical scroll dominates (`|dy| >= 12px && |dy| >= |dx|`), ignores non-primary pointers/buttons, suppresses only a trailing synthetic `click` after an actual drag, and cleans up on `pointerup`/`pointercancel`/`lostpointercapture`/close/dock/unmount.
+
+Container-Query Adaptive Grids & Tablet Data Table Ergonomics (Slice 2)
+
+4. [P0] [resolved 2026-12-29] Scope `container: workspace / inline-size` on `#workspace-content` to `@media (min-width: 768px)` so its stacking context does not trap mobile `FilterBarSheet` behind `.mobile-top-bar` and `.mobile-bottom-bar`.
+   References: docs/active/OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md:36, :97, :113, :194
+   References: application/apps/web/src/style.css:1391-1396, :2073-2142; application/packages/ui/src/components.css:235-244, :344-346; application/packages/ui/src/filter-bar-sheet.tsx:164-179; application/apps/web/component-tests/responsive-primitives-fixture.tsx:47
+   Resolution verified (2026-12-29): Section 2, Slice 2 Deliverable 1, Acceptance Criteria, and Section 4 scope `#workspace-content { container: workspace / inline-size; }` strictly to `@media (min-width: 768px)` and retain existing `@media (max-width: 767px)` collapse rules as baseline.
+
+5. [P1] [resolved 2026-12-29] Supply the missing base stacked-table rules for `.maintenance-quote-scroll` at `768-1199px`, fix the `max-width: min(15rem, 34%)` sticky-column cap math, and reconcile `rent-print.tsx` / `:not([data-stack-mobile="true"])`.
+   References: docs/active/OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md:22-24, :91, :105-116
+   References: application/packages/ui/src/components.css:495-599; application/packages/ui/src/responsive-table.tsx:135; application/apps/web/src/style.css:7177-7242; application/apps/web/src/workflows/rent-print.tsx:100-104; application/apps/web/src/workflows/money-outstanding-balances.tsx:194-200
+   Resolution verified (2026-12-29): Slice 2 Deliverable 2 supplies the full base stacked-table rules alongside quote overrides inside `@media screen and (min-width: 768px) { @container workspace (inline-size < 52rem) { ... } }` and syncs ARIA roles via computed layout in `syncStackedTableRoles`; Deliverable 3 switches to definite `max-width: min(14rem, 28vw); max-width: min(14rem, 34cqi);` on `.ui-table-scroll[data-sticky-col="true"]` (removing `:not([data-stack-mobile="true"])`) and adds `rent-print.tsx` (`scrollHint`) to Target files and Deliverable 3.
+
+Tablet Field Inspection Walkthrough, StickyActionBar & Touch Controls (Slice 3)
+
+6. [P1] [resolved 2026-12-29] Add `visualViewport` keyboard-shrink detection and tablet spacing tokens to `StickyActionBar`, and fix `InspectionWalkthroughBar`'s tablet `topBarHeight` fallback + SC 2.4.11 test selector.
+   References: docs/active/OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md:133-142, :150-155, :194-195
+   References: application/packages/ui/src/sticky-action-bar.tsx:96-140; application/packages/ui/src/components.css:435-465; application/apps/web/src/workflows/inspections.tsx:704-738; application/apps/web/src/style.css:3910-3947, :7826-7830; application/apps/web/tests/responsive-mobile-tablet.spec.ts:219-224
+   Resolution verified (2026-12-29): Slice 3 Deliverable 1 sets `topBarHeight = isMobile ? (... ?? 52) : 0`; Deliverable 2 adds `window.visualViewport` keyboard-shrink subscription, `(isMobile || (isTablet && scope === "page"))` height-var gating, and tablet invariant padding/border + `--sticky-bar-pad-x` to `StickyActionBar`; Deliverable 4 adds `.inspection-walkthrough-bar:not([data-sticky-static="true"])` to `assertFocusNotObscured`.
+
+7. [P1] [resolved 2026-12-29] Reconcile `DisclosureHelp` tap-toggle state with keyboard `.focus()` contracts (`portfolio-status.spec.ts:112, :1368`), coarse-pointer `min-width`, and left-edge clipping.
+   References: docs/active/OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md:27, :144-149, :155
+   References: application/apps/web/src/shared/home-disclosure-help.tsx:1-32; application/apps/web/src/style.css:997-1035, :3434-3442, :6297-6306; application/apps/web/tests/portfolio-status.spec.ts:112-116, :1368-1369
+   Resolution verified (2026-12-29): Slice 3 Deliverable 3 specifies the full `open` + `dismissed` state machine (`data-open`, `aria-expanded`, `data-dismissed`, `@media (hover: hover)`, `:not([data-dismissed="true"]):focus-within`, tap-to-close setting `open=false, dismissed=true`, `Escape`/outside `pointerdown`, `onBlur` reset), adds coarse-pointer `min-width: var(--tap-min)`, and aligns `.filter-label > .home-disclosure-help > p` to `inset-inline-start: 0; inset-inline-end: auto; max-width: min(20rem, calc(100vw - 2rem));`.
+
+Tablet Home, Directory Filter Grids, Admin/Central Polish & Validation Matrix (Slice 4 & Section 4)
+
+8. [P0] [resolved 2026-12-29] Reconcile Tablet Home split with `.home-grid`'s actual DOM (`.home-side` does not contain Money/Inventory), port scroll rules for capped `.home-work`, and resolve `home-layout.spec.ts:885` conflict on `.home-jump-strip`.
+   References: docs/active/OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md:28, :167, :174-179, :188
+   References: application/apps/web/src/shared/home.tsx:195-325; application/apps/web/src/shared/home-sections.tsx:582-699; application/apps/web/src/style.css:1035-1116; application/apps/web/tests/home-layout.spec.ts:555-568, :878-895
+   Resolution verified (2026-12-29): Slice 4 accurately maps Row 1 (`.home-work` + `.home-side` (`Calendar` + `Information review`)) and Row 2 (`<HomeSummaries />`), restores `.home-side` to flex column, caps `.home-work` to `max-height: clamp(24rem, 58dvh, 38rem)` with ported desktop internal-scroll rules under `@container workspace (inline-size >= 50rem)`, preserves `< 50rem` portrait behavior, and adds `home-layout.spec.ts` to Target files with the updated `.home-jump-strip` assertion.
+
+9. [P2] [resolved 2026-12-29] Tighten Slice 4 filter-grid targets (avoid degrading `.tenant-directory-filters` or checkboxes) and correct Central portal / audit line-reference inaccuracies.
+   References: docs/active/OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md:27, :29-31, :180-183
+   References: application/apps/web/src/style.css:2333-2353, :3599-3650, :3951, :4829-4842, :5281-5315, :5536-5572, :6297-6306, :7038-7060, :7305; application/apps/web/src/shared/context-reads.tsx:2307; application/apps/web/central/index.html:5; application/apps/web/src/central/style.css:1-4
+   Resolution verified (2026-12-29): Slice 4 Deliverable 2 scopes CSS Grid strictly to `.read-filters:not(.money-period-filter)`, `.lease-directory-filters`, and `.home-collection-filters`, excludes checkboxes/radios from `width: 100%`, preserves `.tenant-directory-filters` (`minmax(0, 1fr) auto`), and aligns `.ui-filter-inline-clear`; Deliverable 3 and Audit Findings #7/#9/#10 correct the Central portal notes and chip line references (`style.css:7305`, `:3951`).
+
+10. [P2] [resolved 2026-12-29] Add missing impacted Playwright suites to Section 4 validation gates.
+    References: docs/active/OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md:200
+    References: application/apps/web/tests/portfolio-status.spec.ts; application/apps/web/tests/work.spec.ts; application/apps/web/tests/home-workflows.spec.ts; application/apps/web/tests/home-drilldowns.spec.ts
+    Resolution verified (2026-12-29): Section 4 validation gates (and Slice 1/4 acceptance criteria) now include `portfolio-status.spec.ts`, `work.spec.ts`, `home-workflows.spec.ts`, and `home-drilldowns.spec.ts`.

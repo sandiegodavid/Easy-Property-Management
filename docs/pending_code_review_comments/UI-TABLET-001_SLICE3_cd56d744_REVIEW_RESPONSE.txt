@@ -1,0 +1,20 @@
+Operator Tablet Experience Improvements (UI-TABLET-001) Slice 3 Review Response
+Date: 2026-12-29
+Responding to: docs/pending_code_review_comments/UI-TABLET-001_SLICE3_cd56d744_REVIEW_COMMENTS.txt (commit cd56d744)
+
+Summary of Changes:
+
+1. [P1] Fix `onBlur` `event.relatedTarget` typo in `DisclosureHelp`
+   - `application/apps/web/src/shared/home-disclosure-help.tsx:79-87`: Fixed `event.relatedTarget instanceof Node ? event.relatedTarget : null` (previously `event.target`) and added `setHovered(false)` during blur teardown so moving focus away via keyboard `Tab` or clicking another control reliably closes the tooltip and resets `aria-expanded="false"`.
+   - `application/apps/web/tests/responsive-mobile-tablet.spec.ts:2120-2129`: Added keyboard `Tab`-away regression check verifying `helpBtn` loses focus, `aria-expanded="false"`, and the tooltip hides cleanly.
+
+2. [P2] Add missing `200%` zoom overflow assertion on tablet `task.create` `StickyActionBar` test
+   - `application/apps/web/tests/responsive-mobile-tablet.spec.ts:2044-2054`: Added `document.documentElement.style.fontSize = "200%"` horizontal-overflow verification on `/tasks?workflow=task.create` at `768x1024` with `finally` reset.
+
+Validation:
+- `npm run format:check` (passed)
+- `npm run lint` (`--max-warnings 0`, passed)
+- `npm run typecheck` (292 source files, passed)
+- `npm run package:web` (passed)
+- `npm run test:web -- apps/web/tests/responsive-mobile-tablet.spec.ts` (14/14 passed)
+- `npm run test:web -- apps/web/tests/portfolio-status.spec.ts` (46/46 passed)

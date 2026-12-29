@@ -21,6 +21,7 @@ Start with the [accepted AI architecture](ai/README.md), [phased delivery gates]
 
 Each functional backlog includes its own UI and browser acceptance. Completed mobile/tablet UI work (`UI-MOBILE-001`–`UI-MOBILE-003`) is documented directly in [operator-experience.md](../ui/operator-experience.md) and [frontend-architecture.md](../ui/frontend-architecture.md); product feedback & invite forms are documented in [google-forms-setup.md](../hosting/operations/google-forms-setup.md).
 
+- [Operator tablet experience improvements (`UI-TABLET-001`)](OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_DESIGN.md) ([checkpoint](OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_CHECKPOINT.md)): **Completed (Slices 1–4 Approved, 0 open / 0 regressed)** — 4-slice delivery upgrading the `768px–1199px` tablet experience with a unified compact top bar, accessible overlay drawer (`inert` + swipe-left + `hover: hover` tooltip gating + safe-area insets), `@container workspace` adaptive detail/form/quote layouts, tablet table scroll hints & definite `<= 34%` sticky-column caps, sticky tablet field inspection walkthrough bar & full-page `StickyActionBar`, touch-ready viewport-clamped `DisclosureHelp`, orientation/container-aware tablet Home split, balanced filter grids, and Admin/Central tablet polish.
 - [Money snapshot, Reports, and OWNER-005](OWNER-005_AND_MONEY_REPORTS_DESIGN.md): delivered Home/Reports foundation plus the planned `OWNER-005` management fee collection workflows.
 
 ## Proposed domain and integration changes

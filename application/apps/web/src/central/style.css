@@ -59,6 +59,13 @@ section.operator-sign-in {
   }
 }
 
+@media (min-width: 768px) and (max-width: 1199px) {
+  section.operator-sign-in {
+    max-width: 34rem;
+    padding: 2.25rem;
+  }
+}
+
 @media (prefers-color-scheme: dark) {
   section.operator-sign-in {
     background: #25332c;

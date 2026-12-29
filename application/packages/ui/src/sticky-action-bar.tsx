@@ -69,11 +69,13 @@ function syncActiveStickyBarHeightVar() {
 }
 
 /**
- * Sticky bottom form action bar for mobile (< 768px).
+ * Sticky bottom form action bar for mobile (< 768px) and full-page forms on tablet (768-1199px).
  * - Only scope="page" registers with MobileFormChromeContext so the mobile bottom tab bar
- *   yields on dedicated full-page forms (never on inline DisclosureRow forms).
+ *   yields on dedicated full-page forms (never on inline DisclosureRow forms), and only
+ *   scope="page" sticks on tablet.
  * - Degrades automatically to static document flow when disabled (locked/outcome_unknown/conflict),
- *   on short viewports (<= 520px height), or when zoom wraps the bar beyond 25% of viewport height.
+ *   on short viewports (<= 520px height), when the virtual keyboard shrinks visualViewport, or
+ *   when zoom wraps the bar beyond 25% of viewport height.
  */
 export function StickyActionBar({
   scope = "inline",
@@ -90,6 +92,8 @@ export function StickyActionBar({
 }) {
   const { registerFullPageForm } = useMobileFormChrome();
   const isMobile = useMediaQuery(FORM_FACTOR_QUERIES.mobile);
+  const isTablet = useMediaQuery(FORM_FACTOR_QUERIES.tablet);
+  const stickySupported = isMobile || (isTablet && scope === "page");
   const shortViewport = useMediaQuery(FORM_FACTOR_QUERIES.shortViewport);
   const barRef = useRef<HTMLDivElement>(null);
   const barId = useId();
@@ -103,14 +107,17 @@ export function StickyActionBar({
 
   useEffect(() => {
     const element = barRef.current;
-    if (!element || disabled || shortViewport) return undefined;
+    if (!element || !stickySupported || disabled || shortViewport) return undefined;
 
     function measure() {
       if (!element) return;
-      const viewportHeight = window.innerHeight || 0;
+      const vv = window.visualViewport;
+      const viewportHeight = vv?.height ?? window.innerHeight ?? 0;
+      const keyboardActive =
+        vv != null && window.innerHeight > 0 && vv.height < window.innerHeight - 100;
       if (viewportHeight <= 0) return;
       const barHeight = element.getBoundingClientRect().height;
-      setTooTall(barHeight > viewportHeight * 0.25);
+      setTooTall(keyboardActive || barHeight > viewportHeight * 0.25);
       setMeasuredHeight(Math.ceil(barHeight));
     }
 
@@ -118,16 +125,18 @@ export function StickyActionBar({
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
     observer?.observe(element);
     window.addEventListener("resize", measure);
+    window.visualViewport?.addEventListener("resize", measure);
     return () => {
       observer?.disconnect();
       window.removeEventListener("resize", measure);
+      window.visualViewport?.removeEventListener("resize", measure);
     };
-  }, [disabled, shortViewport]);
+  }, [stickySupported, disabled, shortViewport]);
 
-  const isStatic = disabled || shortViewport || tooTall;
+  const isStatic = !stickySupported || disabled || shortViewport || tooTall;
 
   useEffect(() => {
-    if (!isMobile || isStatic || measuredHeight <= 0) {
+    if (!stickySupported || isStatic || measuredHeight <= 0) {
       activeStickyBarHeights.delete(barId);
     } else {
       activeStickyBarHeights.set(barId, measuredHeight);
@@ -137,7 +146,7 @@ export function StickyActionBar({
       activeStickyBarHeights.delete(barId);
       syncActiveStickyBarHeightVar();
     };
-  }, [barId, isMobile, isStatic, measuredHeight]);
+  }, [barId, stickySupported, isStatic, measuredHeight]);
 
   const classes = ["ui-sticky-action-bar", className].filter(Boolean).join(" ");
 
