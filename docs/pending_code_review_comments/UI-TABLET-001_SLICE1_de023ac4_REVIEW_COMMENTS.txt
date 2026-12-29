@@ -1,25 +1,19 @@
 Operator Tablet Experience Improvements (UI-TABLET-001) Slice 1 Review
 Reviewed December 29, 2026 (commit de023ac4).
-Status: Changes requested (3 open findings: 0 P0, 1 P1, 2 P2; 0 regressed).
+Re-reviewed December 29, 2026 (commit 6ca24623). All 3 findings are resolved (0 open, 0 regressed).
 
 TabletRail overlay swipe gesture & scroll layout (mobile-navigation.tsx, style.css)
 
-1. [P1] Clear or overwrite stale unengaged `swipeRef.current` on new primary `pointerdown` so swipe-left-to-close cannot permanently deadlock.
+1. [P1] [resolved 2026-12-29] Clear or overwrite stale unengaged `swipeRef.current` on new primary `pointerdown` so swipe-left-to-close cannot permanently deadlock.
    References: application/apps/web/src/app/mobile-navigation.tsx:534-546
-   Details:
-   - Because `setPointerCapture` is intentionally deferred until horizontal swipe-left intent engages (`dx <= -12px`), if a primary pointer presses down inside `aside.tablet-rail` and moves outside the 220px drawer (e.g., onto `.tablet-rail-scrim` or after a vertical scroll abort) before releasing, `onPointerUp` never fires on `aside.tablet-rail` and `swipeRef.current` remains non-null (`engaged: false`).
-   - On any subsequent swipe-left attempt while the drawer stays open, `if (!isOverlayOpen || swipeRef.current !== null || !event.isPrimary) return;` rejects the new primary `pointerdown`, permanently disabling swipe-left dismissal until the drawer is closed by another method.
-   - Change the guard to `if (!isOverlayOpen || swipeRef.current?.engaged || !event.isPrimary) return;` so a new primary `pointerdown` cleanly replaces any stale unengaged gesture state. Add a regression case in `responsive-mobile-tablet.spec.ts` (unengaged `pointerdown` without `pointerup`, followed by a valid swipe-left dismiss).
+   Resolution verified (2026-12-29): `handleSwipePointerDown` (`mobile-navigation.tsx:535`) now guards on `swipeRef.current?.engaged` so any new primary `pointerdown` cleanly replaces stale unengaged state, covered by the new unengaged `pointerdown` + `pointermove` without `pointerup` regression test in `responsive-mobile-tablet.spec.ts:1701-1725`.
 
-2. [P2] Use `flex: 1 0 auto;` (without `min-height: 0;`) on `.tablet-rail-inner` so overflowing expanded rail content retains bottom safe-area padding inside `aside.tablet-rail`.
+2. [P2] [resolved 2026-12-29] Use `flex: 1 0 auto;` (without `min-height: 0;`) on `.tablet-rail-inner` so overflowing expanded rail content retains bottom safe-area padding inside `aside.tablet-rail`.
    References: application/apps/web/src/style.css:1981-1987
-   Details:
-   - With `flex: 1 1 auto; min-height: 0;`, when expanded rail items exceed `aside.tablet-rail`'s height (e.g., `1024x600` or with hidden destinations / feedback / status expanded), `.tablet-rail-inner` shrinks to the parent height while `.sidebar-footer` overflows `.tablet-rail-inner`'s box, dropping `aside.tablet-rail`'s bottom safe-area padding below scrolled overflow.
-   - Switching `.tablet-rail-inner` to `flex: 1 0 auto;` (removing `min-height: 0;`) keeps `.sidebar-footer { margin-top: auto }` pinned to the bottom when short while expanding cleanly around tall content so `aside.tablet-rail`'s bottom padding is always preserved.
+   Resolution verified (2026-12-29): `.tablet-rail-inner` (`style.css:1981-1986`) now uses `flex: 1 0 auto;` without `min-height: 0;`.
 
 Slice 1 Playwright verification (responsive-mobile-tablet.spec.ts)
 
-3. [P2] Assert that collapsed-rail `:focus-visible` actually reveals `.tablet-rail-label` instead of leaving lines 1750-1754 unasserted.
+3. [P2] [resolved 2026-12-29] Assert that collapsed-rail `:focus-visible` actually reveals `.tablet-rail-label` instead of leaving lines 1750-1754 unasserted.
    References: application/apps/web/tests/responsive-mobile-tablet.spec.ts:1749-1782
-   Details:
-   - Lines 1750-1754 focus `railToggle` and press `Shift+Tab` / `Tab` under the comment "Collapsed rail focus-visible reveals tooltip", but never assert the tooltip's computed visibility (`clip-path: none`, `width > 1px`) before running the stylesheet `@media (hover: hover)` check. Assert that `railToggle.locator(".tablet-rail-label")` is unclipped and visible when focused via keyboard.
+   Resolution verified (2026-12-29): `responsive-mobile-tablet.spec.ts:1787-1796` now asserts `railToggle` is focused and `railToggle.locator(".tablet-rail-label")` has `clipPath === "none"` and `width > 1`.

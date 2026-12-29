@@ -1,6 +1,6 @@
 # Operator Tablet Experience Improvements (`UI-TABLET-001`)
 
-- **Status:** Approved — Implementing Slice 1
+- **Status:** Approved — Implementing Slice 2
 - **Date:** 2026-12-29
 - **Follows:** Completed `UI-MOBILE-001`–`UI-MOBILE-003` (documented in [Operator experience](../ui/operator-experience.md) and [Frontend architecture](../ui/frontend-architecture.md))
 - **Owning docs:** [Operator experience](../ui/operator-experience.md) · [Frontend architecture](../ui/frontend-architecture.md) · [Product brief](../PRODUCT_BRIEF.md) · [Architecture](../ARCHITECTURE.md) · [Feature backlog](../FEATURE_BACKLOG.md) · [Active index](README.md)
@@ -66,7 +66,7 @@ Specifically, the codebase audit confirmed **10 concrete, high-impact tablet UX 
 
 ### Slice 1 — Unified Tablet Top Chrome, Overlay Drawer Ergonomics & Property Workspace Space Recovery
 
-- **Status:** Implemented — Pending Review ([Checkpoint](OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_CHECKPOINT.md#slice-1--unified-tablet-top-chrome-overlay-drawer-ergonomics--property-workspace-space-recovery))
+- **Status:** Completed — Approved (`6ca24623`, 0 open / 0 regressed) ([Checkpoint](OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_CHECKPOINT.md#slice-1--unified-tablet-top-chrome-overlay-drawer-ergonomics--property-workspace-space-recovery))
 - **Target files:**
   - `application/apps/web/src/app/shell.tsx`
   - `application/apps/web/src/app/mobile-navigation.tsx`
@@ -98,7 +98,7 @@ Specifically, the codebase audit confirmed **10 concrete, high-impact tablet UX 
 
 ### Slice 2 — Container-Query Adaptive Grids (`@container workspace`) & Tablet Data Table Ergonomics
 
-- **Status:** Planned
+- **Status:** In Progress
 - **Target files:**
   - `application/packages/ui/src/components.css`
   - `application/packages/ui/src/responsive-table.tsx`
@@ -230,7 +230,7 @@ Specifically, the codebase audit confirmed **10 concrete, high-impact tablet UX 
 | Slice | Scope | Status | Review | Checkpoint |
 | --- | --- | --- | --- | --- |
 | **Design** | `UI-TABLET-001` audit & 4-slice plan | Approved | Approved (`4b43c347`, 0 open / 0 regressed) | — |
-| **Slice 1** | Unified tablet top chrome, overlay drawer ergonomics, Property Workspace space recovery | Implemented | Pending Review | [Checkpoint](OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_CHECKPOINT.md#slice-1--unified-tablet-top-chrome-overlay-drawer-ergonomics--property-workspace-space-recovery) |
-| **Slice 2** | `@container workspace` (`>= 768px`) adaptive grids, tablet quote cards, table scroll hints & definite sticky-col cap | Planned | Pending | — |
+| **Slice 1** | Unified tablet top chrome, overlay drawer ergonomics, Property Workspace space recovery | Completed | Approved (`6ca24623`, 0 open / 0 regressed) | [Checkpoint](OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_CHECKPOINT.md#slice-1--unified-tablet-top-chrome-overlay-drawer-ergonomics--property-workspace-space-recovery) |
+| **Slice 2** | `@container workspace` (`>= 768px`) adaptive grids, tablet quote cards, table scroll hints & definite sticky-col cap | In Progress | Pending | — |
 | **Slice 3** | Tablet sticky inspection walkthrough bar, tablet `StickyActionBar` (`visualViewport`), tap-toggle `DisclosureHelp` & touch chips | Planned | Pending | — |
 | **Slice 4** | Tablet Home landscape/portrait split, balanced filter grids, Admin/Central polish & final verification | Planned | Pending | — |

@@ -17,8 +17,8 @@
 
 ## Slice 1 — Unified Tablet Top Chrome, Overlay Drawer Ergonomics & Property Workspace Space Recovery
 
-- **Status:** Review Fixes Committed — Pending Focused Re-Review
-- **Initial commit:** `de023ac4`
+- **Status:** Completed — Approved (`6ca24623`, 0 open / 0 regressed)
+- **Initial commit:** `de023ac4` · **Approved commit:** `6ca24623`
 - **Review record:** [UI-TABLET-001_SLICE1_de023ac4_REVIEW_COMMENTS.txt](../pending_code_review_comments/UI-TABLET-001_SLICE1_de023ac4_REVIEW_COMMENTS.txt) · [UI-TABLET-001_SLICE1_de023ac4_REVIEW_RESPONSE.txt](../pending_code_review_comments/UI-TABLET-001_SLICE1_de023ac4_REVIEW_RESPONSE.txt)
 - **Changed files:**
   - `application/packages/ui/src/tokens.css` (`--tablet-topbar-height: 3.5rem`)
