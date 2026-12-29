@@ -1,6 +1,6 @@
 # Operator Tablet Experience Improvements (`UI-TABLET-001`)
 
-- **Status:** Approved — Implementing Slice 3
+- **Status:** Approved — Implementing Slice 4
 - **Date:** 2026-12-29
 - **Follows:** Completed `UI-MOBILE-001`–`UI-MOBILE-003` (documented in [Operator experience](../ui/operator-experience.md) and [Frontend architecture](../ui/frontend-architecture.md))
 - **Owning docs:** [Operator experience](../ui/operator-experience.md) · [Frontend architecture](../ui/frontend-architecture.md) · [Product brief](../PRODUCT_BRIEF.md) · [Architecture](../ARCHITECTURE.md) · [Feature backlog](../FEATURE_BACKLOG.md) · [Active index](README.md)
@@ -135,7 +135,7 @@ Specifically, the codebase audit confirmed **10 concrete, high-impact tablet UX 
 
 ### Slice 3 — Tablet Field Inspection Walkthrough, Tablet Sticky Form Actions & Touch Controls
 
-- **Status:** Implemented — Pending Review ([Checkpoint](OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_CHECKPOINT.md#slice-3--tablet-field-inspection-walkthrough-tablet-sticky-form-actions--touch-controls))
+- **Status:** Completed — Approved (`ff178a4e`, 0 open / 0 regressed) ([Checkpoint](OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_CHECKPOINT.md#slice-3--tablet-field-inspection-walkthrough-tablet-sticky-form-actions--touch-controls))
 - **Target files:**
   - `application/apps/web/src/workflows/inspections.tsx`
   - `application/apps/web/src/shared/home-disclosure-help.tsx`
@@ -174,7 +174,7 @@ Specifically, the codebase audit confirmed **10 concrete, high-impact tablet UX 
 
 ### Slice 4 — Tablet Home Landscape/Portrait Split, Balanced Filter Grids, Admin/Central Tablet Polish & Final Acceptance
 
-- **Status:** Planned
+- **Status:** In Progress
 - **Target files:**
   - `application/apps/web/src/shared/home.tsx`
   - `application/apps/web/src/style.css`
@@ -232,5 +232,5 @@ Specifically, the codebase audit confirmed **10 concrete, high-impact tablet UX 
 | **Design** | `UI-TABLET-001` audit & 4-slice plan | Approved | Approved (`4b43c347`, 0 open / 0 regressed) | — |
 | **Slice 1** | Unified tablet top chrome, overlay drawer ergonomics, Property Workspace space recovery | Completed | Approved (`6ca24623`, 0 open / 0 regressed) | [Checkpoint](OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_CHECKPOINT.md#slice-1--unified-tablet-top-chrome-overlay-drawer-ergonomics--property-workspace-space-recovery) |
 | **Slice 2** | `@container workspace` (`>= 768px`) adaptive grids, tablet quote cards, table scroll hints & definite sticky-col cap | Completed | Approved (`62ab3371`, 0 open / 0 regressed) | [Checkpoint](OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_CHECKPOINT.md#slice-2--container-query-adaptive-grids-container-workspace--tablet-data-table-ergonomics) |
-| **Slice 3** | Tablet sticky inspection walkthrough bar, tablet `StickyActionBar` (`visualViewport`), tap-toggle `DisclosureHelp` & touch chips | Implemented | Pending Review | [Checkpoint](OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_CHECKPOINT.md#slice-3--tablet-field-inspection-walkthrough-tablet-sticky-form-actions--touch-controls) |
-| **Slice 4** | Tablet Home landscape/portrait split, balanced filter grids, Admin/Central polish & final verification | Planned | Pending | — |
+| **Slice 3** | Tablet sticky inspection walkthrough bar, tablet `StickyActionBar` (`visualViewport`), tap-toggle `DisclosureHelp` & touch chips | Completed | Approved (`ff178a4e`, 0 open / 0 regressed) | [Checkpoint](OPERATOR_TABLET_EXPERIENCE_IMPROVEMENTS_CHECKPOINT.md#slice-3--tablet-field-inspection-walkthrough-tablet-sticky-form-actions--touch-controls) |
+| **Slice 4** | Tablet Home landscape/portrait split, balanced filter grids, Admin/Central polish & final verification | In Progress | Pending | — |

@@ -53,8 +53,8 @@
 
 ## Slice 3 — Tablet Field Inspection Walkthrough, Tablet Sticky Form Actions & Touch Controls
 
-- **Status:** Review Fixes Committed — Pending Focused Re-Review
-- **Initial commit:** `cd56d744`
+- **Status:** Completed — Approved (`ff178a4e`, 0 open / 0 regressed)
+- **Initial commit:** `cd56d744` · **Approved commit:** `ff178a4e`
 - **Review record:** [UI-TABLET-001_SLICE3_cd56d744_REVIEW_COMMENTS.txt](../pending_code_review_comments/UI-TABLET-001_SLICE3_cd56d744_REVIEW_COMMENTS.txt) · [UI-TABLET-001_SLICE3_cd56d744_REVIEW_RESPONSE.txt](../pending_code_review_comments/UI-TABLET-001_SLICE3_cd56d744_REVIEW_RESPONSE.txt)
 - **Changed files:**
   - `application/apps/web/src/workflows/inspections.tsx` (`InspectionWalkthroughBar` extended to `isCompact = isMobile || isTablet`, `topBarHeight = isMobile ? (... ?? 52) : 0`, SC 2.4.11 budget & `visualViewport` shrink degradation, clean `--inspection-walkthrough-bar-height` teardown)
