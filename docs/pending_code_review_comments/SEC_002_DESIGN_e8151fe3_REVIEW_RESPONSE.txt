@@ -72,3 +72,19 @@ All 16 actionable findings (4 P0, 9 P1, 3 P2) have been addressed in `docs/activ
 Validation:
 - Design-only review round (zero code files modified).
 - Checked Markdown formatting, Mermaid quoted labels, and internal consistency across D1–D20, Sections 3–9.
+
+================================================================================
+Round 2 Addendum — Addressing Remaining 2 Still-Open Findings (F-05, F-14)
+Date: 2026-12-29
+================================================================================
+
+1. [F-05] [P1] Exact SECURITY_ROUTES paths & ManagedBusiness draft-lease placement
+   - Updated: Section 3.2 (`SEC-002_DESIGN.md:74`), Section 3.3 (`SEC-002_DESIGN.md:87-99`), Slice 2 (`SEC-002_DESIGN.md:490`)
+   - Change: Replaced nonexistent `/api/hosted/security/*` references with the live `SECURITY_ROUTES` paths (`/api/hosted/session`, `/api/hosted/session/refresh`, `/api/hosted/session/logout`, `/api/hosted/session/logout/check`, `/api/hosted/sessions`). Moved `POST /api/hosted/drafts/{record_id}/lease` out of `DestinationHTTP` into Section 3.3.2 (`ManagedBusiness` + `build_draft_lease_router` / `ManagedDraftLeases.claim()`) to match live dispatch in `operator_identity_runtime.py` and `managed_business.py`.
+
+2. [F-14] [P2] Exact frontend file path for checkHostedResponse()
+   - Updated: Section 7.1 (`SEC-002_DESIGN.md:447`), Slice 5 (`SEC-002_DESIGN.md:493`)
+   - Change: Updated `checkHostedResponse()` reference to `application/apps/web/src/app/hosted-session-state.ts` (coordinated with `managed-security.tsx`).
+
+Validation:
+- Design-only revision (zero code files modified).
