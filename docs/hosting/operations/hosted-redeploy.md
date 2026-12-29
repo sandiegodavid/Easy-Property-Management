@@ -2,7 +2,7 @@
 
 Canonical greenfield zero-operator redeploy runbook for both **`epm-h07-candidate`** (`epmdemo.xyz`) and **Pilot 0 (`epm-h02-host`, `stedana.com`)**, verified live on both hosts (2026-12-24).
 
-For declarative release inspection, planning, convergence, zero-drift verification, and rollback, use **`application/scripts/epm-ctl`** (backed by `application/deploy/hosts/{candidate,pilot0}.json` and `/etc/epm/current-release.json`):
+For declarative release inspection, planning, convergence, zero-drift verification, and rollback (including one-time host cutover to `/opt/epm/releases/current`), see the [`epm-ctl` runbook](epm-ctl-runbook.md) and use **`application/scripts/epm-ctl`** (backed by `application/deploy/hosts/{candidate,pilot0}.json` and `/etc/epm/current-release.json`):
 
 ```bash
 # Read-only inspection, diff plan, and zero-drift verification

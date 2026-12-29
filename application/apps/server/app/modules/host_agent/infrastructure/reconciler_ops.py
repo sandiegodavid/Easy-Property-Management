@@ -37,6 +37,7 @@ DEFAULT_LOCK_PATH = Path("/run/epm/reconcile.lock")
 DEFAULT_HISTORY_PATH = Path("/var/lib/epm/release-history.jsonl")
 DEFAULT_SHARED_SERVICES_CONFIG = Path("/run/epm-h0312-identity/host/services.json")
 DEFAULT_SHARED_REGISTRATION = Path("/run/epm-h0312-identity/host/registration.json")
+DEFAULT_PILOT0_REGISTRY = Path("/etc/epm/pilot0-operators/registry.json")
 DEFAULT_ONBOARDING_PYTHON = Path("/opt/epm/host-agent-onboarding/bin/python")
 CENTRAL_UID = 65532
 EXPORT_SPOOL_GROUP = "epm-export-spool"
@@ -214,10 +215,14 @@ def append_audit_event(history_path: Path, event: AuditHistoryEvent) -> None:
 
 
 def _run_cmd(
-    args: list[str], *, timeout: int = 180, env: dict[str, str] | None = None
+    args: list[str],
+    *,
+    timeout: int = 180,
+    env: dict[str, str] | None = None,
+    cwd: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        args, capture_output=True, text=True, timeout=timeout, env=env, check=False
+        args, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd, check=False
     )
 
 
@@ -576,9 +581,12 @@ class SystemHostOperations:
         artifact_ref = f"{host_spec.host.image_prefix}-operator:{manifest.release_tag}"
         qualification_ref = f"{host_spec.target}:{manifest.release_tag}"
         if os.geteuid() == 0:
-            return _register_qualified_release_as_central_uid(
-                self._python_bin, admin_db, digest_hex, artifact_ref, qualification_ref
-            )
+            try:
+                return _register_qualified_release_sqlite(
+                    admin_db, digest_hex, artifact_ref, qualification_ref
+                )
+            finally:
+                _restore_central_sqlite_ownership(admin_db)
         return _register_qualified_release_sqlite(
             admin_db, digest_hex, artifact_ref, qualification_ref
         )
@@ -625,9 +633,30 @@ class SystemHostOperations:
             timeout=60,
             env=env,
         )
-        if proc.returncode != 0:
-            return False, proc.stderr.strip() or proc.stdout.strip() or "verify-shared failed"
-        return True, "ok"
+        if proc.returncode == 0:
+            return True, "ok"
+        if DEFAULT_PILOT0_REGISTRY.is_file():
+            fallback = _run_cmd(
+                [
+                    str(self._python_bin),
+                    "-B",
+                    "-m",
+                    "app.modules.host_agent.infrastructure.pilot0_shared_verify",
+                    "--config",
+                    str(DEFAULT_SHARED_SERVICES_CONFIG),
+                    "--registry",
+                    str(DEFAULT_PILOT0_REGISTRY),
+                ],
+                timeout=60,
+                env=env,
+            )
+            if fallback.returncode == 0:
+                return True, "ok (pilot0 operator rules verified)"
+            return (
+                False,
+                fallback.stderr.strip() or fallback.stdout.strip() or "verify-shared failed",
+            )
+        return False, proc.stderr.strip() or proc.stdout.strip() or "verify-shared failed"
 
     def run_cleanup(self, *, apply: bool, extra_keep: tuple[str, ...]) -> str:
         script = self._cleanup_script
@@ -747,45 +776,19 @@ class SystemHostOperations:
                 )
 
 
-def _register_qualified_release_as_central_uid(
-    python_bin: Path,
-    admin_db: Path,
-    digest_hex: str,
-    artifact_ref: str,
-    qualification_ref: str,
-) -> tuple[str | None, bool]:
-    snippet = (
-        "import json, sys\n"
-        "from pathlib import Path\n"
-        "from app.modules.host_agent.infrastructure.reconciler_ops import "
-        "_register_qualified_release_sqlite\n"
-        "rid, inserted = _register_qualified_release_sqlite("
-        "Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4])\n"
-        "print(json.dumps({'release_id': rid, 'inserted': inserted}))\n"
-    )
-    proc = _run_cmd(
-        [
-            "setpriv",
-            f"--reuid={CENTRAL_UID}",
-            f"--regid={CENTRAL_UID}",
-            "--clear-groups",
-            str(python_bin),
-            "-B",
-            "-c",
-            snippet,
-            str(admin_db),
-            digest_hex,
-            artifact_ref,
-            qualification_ref,
-        ],
-        timeout=30,
-    )
-    if proc.returncode != 0 or not proc.stdout.strip():
-        raise HostOperationError(
-            f"Failed to register qualified release under UID {CENTRAL_UID}: {proc.stderr.strip()}"
-        )
-    data = json.loads(proc.stdout.strip().splitlines()[-1])
-    return str(data["release_id"]), bool(data["inserted"])
+def _restore_central_sqlite_ownership(admin_db: Path) -> None:
+    """Keep admin.sqlite and any SQLite sidecar files owned by CENTRAL_UID (65532:65532).
+
+    `/srv/epm/data/host` is `0700 root:root`, so UID 65532 cannot traverse it from the host
+    namespace (SQLite's unixFullPathname walks every ancestor). Performing the short
+    BEGIN IMMEDIATE write as root and restoring 65532:65532 ownership preserves the
+    0700 host/ directory boundary without leaving root-owned WAL/SHM sidecars.
+    """
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        candidate = Path(f"{admin_db}{suffix}")
+        if candidate.exists() and not candidate.is_symlink():
+            os.chown(candidate, CENTRAL_UID, CENTRAL_UID)
+            os.chmod(candidate, 0o600)
 
 
 def _parse_batched_container_inspect(

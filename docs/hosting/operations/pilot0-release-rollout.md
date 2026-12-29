@@ -28,7 +28,7 @@ recovery and smoke gates.
 
 ## Choose the rollout path
 
-- **Recommended declarative path (`epm-ctl`):** Build immutable Linux AMD64 images + pre-merged host bundle via `.github/workflows/build-hosted-release.yml` (or `application/scripts/build_hosted_release.py`), then inspect, plan, apply (with enforced pre-restart Admin/Operator backup gates and automatic `SMOKE-01`–`SMOKE-05` canary gating before cohort rollout), verify zero drift, or roll back:
+- **Recommended declarative path (`epm-ctl`):** See the dedicated [`epm-ctl` runbook](epm-ctl-runbook.md) for one-time Artifact Registry + `/opt/epm/releases/current` cutover and full day-2 operations. Build immutable Linux AMD64 images + pre-merged host bundle via `.github/workflows/build-hosted-release.yml` (or `application/scripts/build_hosted_release.py`), then inspect, plan, apply (with enforced pre-restart Admin/Operator backup gates and automatic `SMOKE-01`–`SMOKE-05` canary gating before cohort rollout), verify zero drift, or roll back:
   ```bash
   application/scripts/epm-ctl inspect --target pilot0
   application/scripts/epm-ctl plan --target pilot0 --release release-<tag>.json

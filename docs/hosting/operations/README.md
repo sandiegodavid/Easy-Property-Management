@@ -14,6 +14,7 @@ This directory is the runbook for provisioning, deploying, monitoring and recove
 | [backup-restore-and-maintenance.md](backup-restore-and-maintenance.md) | Host and Operator backup paths, nightly assessment qualification, `recovery-status.sock` relay, Operator restore & Minimal Recovery Mode, Admin `repair_runtime`, whole-host control loss reconstruction, 4-phase announced maintenance windows, and production `workspace_invalid` remediation. |
 | [observability-and-budgets.md](observability-and-budgets.md) | Structured redacted JSON logging, negative secret-leak audit, GCP Ops Agent, 3 log-based metrics, 7 Cloud Monitoring alert policies, external uptime check, and `$250/mo` before-credit budget. |
 | [pilot0-admission-and-incidents.md](pilot0-admission-and-incidents.md) | H07 Admin Add Operator admission, capacity snapshot refresh, safe retry/seed failure handling, alert triage matrix, runtime repair, audited break-glass policy, and 7-day retirement window. |
+| [epm-ctl-runbook.md](epm-ctl-runbook.md) | One-time Artifact Registry / GitHub WIF / `/opt/epm/releases/current` host cutover and day-2 `epm-ctl` (`inspect`, `plan`, `apply`, `verify`, `rollback`, `cleanup`) operations, exit codes, and troubleshooting for `candidate` and `pilot0`. |
 | [pilot0-release-rollout.md](pilot0-release-rollout.md) | Interactive rollout wizard & command-by-command cross-host macOS → VM offline packaging, immutable AMD64 OCI image builds, live Pilot 0 Operator rollout (canary-first + `SMOKE-01`..`05` gate + schema compatibility checks), Admin (`epm-h03-identity.service`) rollout, and release cleanup. |
 | [hosted-redeploy.md](hosted-redeploy.md) | Canonical zero-operator hosted redeploy runbook (`epm-hosted-redeploy.sh`) for both `epm-h07-candidate` (`epmdemo.xyz`) and Pilot 0 (`epm-h02-host` / `stedana.com`), including venv/schema sync, fresh `admin.sqlite` seeding, R2 bucket wipe, `EPM_ADMIN_IMAGE_SHA` rollout, and post-redeploy `Add operator` checks. |
 | [local-dev-and-qualification.md](local-dev-and-qualification.md) | Local pre-release gates, Mac Docker Desktop lab & interactive local test stack, Lima native Linux qualification, native GCP qualification runners, and post-deploy smoke gate ([HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md)). |
@@ -60,6 +61,9 @@ for a fresh verified point on the active binding.
 Run from the repository root (or `application/` for `npm`):
 
 ```bash
+# Declarative host release inspection, planning, rollout, rollback, and cleanup (see epm-ctl-runbook.md)
+application/scripts/epm-ctl inspect|plan|apply|verify|rollback|cleanup --target candidate|pilot0
+
 # Inspect or run a zero-operator redeploy (candidate or pilot0; greenfield reset)
 bash application/scripts/epm-hosted-redeploy.sh --target candidate|pilot0 [inspect]
 

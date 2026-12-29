@@ -72,7 +72,7 @@ Use this for [checkout-based serving](../../manual/installation.md), not release
 
 ### Declarative host release CLI (`epm-ctl`) & release builder (`build_hosted_release.py`)
 
-[CLI wrapper](../../application/scripts/epm-ctl) · [Driver](../../application/scripts/epm_ctl.py) · [Release builder](../../application/scripts/build_hosted_release.py).
+[CLI wrapper](../../application/scripts/epm-ctl) · [Driver](../../application/scripts/epm_ctl.py) · [Release builder](../../application/scripts/build_hosted_release.py) · [Operations & cutover runbook](../hosting/operations/epm-ctl-runbook.md).
 Declarative, idempotent host release and configuration reconciler for hosted GCE targets (`application/deploy/hosts/{candidate,pilot0}.json`). Verifies GCP VM instance ID and `/srv/epm/data` disk UUID, enforces exclusive `/run/epm/reconcile.lock`, requires fresh verified off-host backups before any Admin or Operator restart, stages immutable `/opt/epm/releases/<tag>` bundles with atomic `current` symlink activation, renders systemd units with conditional `daemon-reload`, gates cohort rollout on `SMOKE-01`–`SMOKE-05`, and appends `0600` JSONL audit records to `/var/lib/epm/release-history.jsonl`.
 
 ```bash
