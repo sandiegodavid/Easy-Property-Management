@@ -574,3 +574,60 @@ test("UI-TABLET-001 Slice 2: tablet ResponsiveTable displays scroll hint and cap
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect(page.locator(".ui-table-scroll-hint")).toBeHidden();
 });
+
+test("UI-TABLET-001 Slice 3: StickyActionBar sticks scope=page only on tablet, publishes height var, and degrades cleanly on short/disabled/desktop", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  const pageBar = page.getByRole("group", { name: "Page form actions" });
+  const inlineBar = page.getByRole("group", { name: "Inline actions" });
+
+  // scope="page" sticks on tablet; scope="inline" stays static and never registers.
+  await expect(pageBar).not.toHaveAttribute("data-sticky-static", "true");
+  await expect(pageBar).toHaveCSS("position", "sticky");
+  await expect(inlineBar).toHaveAttribute("data-sticky-static", "true");
+  await expect(inlineBar).toHaveCSS("position", "static");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style.getPropertyValue("--active-sticky-bar-height").trim(),
+      ),
+    )
+    .toMatch(/^\d+px$/);
+
+  // Disabled full-page form degrades to static and clears --active-sticky-bar-height (inline bar does not keep it set).
+  await page.getByTestId("toggle-disabled").click();
+  await expect(pageBar).toHaveAttribute("data-sticky-static", "true");
+  await expect(pageBar).toHaveCSS("position", "static");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style.getPropertyValue("--active-sticky-bar-height").trim(),
+      ),
+    )
+    .toBe("");
+  await page.getByTestId("toggle-disabled").click();
+  await expect(pageBar).not.toHaveAttribute("data-sticky-static", "true");
+
+  // Short tablet landscape (<= 520px height) degrades to static and clears --active-sticky-bar-height.
+  await page.setViewportSize({ width: 1024, height: 500 });
+  await expect(pageBar).toHaveAttribute("data-sticky-static", "true");
+  await expect(pageBar).toHaveCSS("position", "static");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style.getPropertyValue("--active-sticky-bar-height").trim(),
+      ),
+    )
+    .toBe("");
+
+  // Desktop >= 1200px degrades cleanly to static and keeps --active-sticky-bar-height cleared.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(pageBar).toHaveAttribute("data-sticky-static", "true");
+  await expect(pageBar).toHaveCSS("position", "static");
+  expect(
+    await page.evaluate(() =>
+      document.documentElement.style.getPropertyValue("--active-sticky-bar-height").trim(),
+    ),
+  ).toBe("");
+});

@@ -222,6 +222,7 @@ async function assertFocusNotObscured(page: Page, contextLabel: string) {
     const chromeSelectors = [
       ".mobile-top-bar",
       ".mobile-bottom-bar",
+      '.inspection-walkthrough-bar:not([data-sticky-static="true"])',
       '.ui-sticky-action-bar:not([data-sticky-static="true"])',
     ];
     for (const selector of chromeSelectors) {
@@ -1955,4 +1956,165 @@ test("UI-TABLET-001 Slice 2: @container workspace adaptive grids, stacked tablet
     await expect(page.locator(".ui-table-scroll-hint").first()).toBeVisible();
   }
   await assertNoHorizontalOverflow(page, "Money reporting @ 768x1024");
+});
+
+test("UI-TABLET-001 Slice 3: tablet sticky InspectionWalkthroughBar, 2-col landscape observation cards, tablet StickyActionBar, and touch DisclosureHelp", async ({
+  browser,
+  page,
+  request,
+}) => {
+  const f = await seedPortfolioData(request, "tablet-s3");
+  const draft = await post<Schemas["ReportCommandResponse"]>(
+    request,
+    `/api/leases/${f.lease.id}/condition-reports`,
+    {
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+      reportKind: "pre_move_in",
+      walkthroughOn: f.today,
+      conductedBy: "Operator",
+      areas: [
+        {
+          displayName: "Kitchen",
+          observations: [
+            { itemName: "Sink faucet", conditionState: "not_tested", isCompleted: false },
+            { itemName: "Range hood", conditionState: "not_tested", isCompleted: false },
+          ],
+        },
+        {
+          displayName: "Living Room",
+          observations: [
+            { itemName: "Window blinds", conditionState: "not_tested", isCompleted: false },
+          ],
+        },
+      ],
+    },
+  );
+
+  // 1. Draft inspection on portrait 768x1024: sticky walkthrough bar within 25% budget (topBarHeight=0), SC 2.4.11 focus-not-obscured.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto(`/inspections/${draft.id}`, { waitUntil: "networkidle" });
+  const walkthrough = page.getByRole("region", { name: "Walkthrough controls", exact: true });
+  await expect(walkthrough).toBeVisible();
+  await expect(walkthrough).not.toHaveAttribute("data-sticky-static", "true");
+  await expect(walkthrough).toHaveCSS("position", "sticky");
+  const barMetrics768 = await page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>(".inspection-walkthrough-bar");
+    return {
+      height: bar?.getBoundingClientRect().height ?? 999,
+      cssVar: document.documentElement.style
+        .getPropertyValue("--inspection-walkthrough-bar-height")
+        .trim(),
+    };
+  });
+  expect(barMetrics768.height).toBeLessThanOrEqual(1024 * 0.25 + 1);
+  expect(barMetrics768.cssVar).toMatch(/^\d+px$/);
+  await assertNoHorizontalOverflow(page, "Tablet inspection walkthrough @ 768x1024");
+  await runWcag22Audit(page, "Tablet inspection walkthrough @ 768x1024");
+
+  const firstObservation = page.getByRole("region", { name: "Sink faucet", exact: true });
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await firstObservation.focus();
+  await assertFocusNotObscured(page, "Tablet inspection observation focus @ 768x1024");
+
+  // 2. Landscape 1024x768 with docked rail expanded still renders 2 observation columns, and inline Edit degrades walkthrough bar to static.
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const rail = page.locator("aside.tablet-rail");
+  if ((await rail.getAttribute("data-expanded")) !== "true") {
+    await rail.getByRole("button", { name: "Expand navigation" }).click();
+  }
+  await expect(rail).toHaveAttribute("data-expanded", "true");
+  const obsGridCols = await page
+    .locator(".inspection-observation-grid")
+    .first()
+    .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length);
+  expect(obsGridCols).toBe(2);
+
+  await firstObservation.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(walkthrough).toHaveAttribute("data-sticky-static", "true");
+  await expect(walkthrough).toHaveCSS("position", "static");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style
+          .getPropertyValue("--inspection-walkthrough-bar-height")
+          .trim(),
+      ),
+    )
+    .toBe("");
+  await firstObservation.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(walkthrough).not.toHaveAttribute("data-sticky-static", "true");
+
+  // Short tablet viewport (1024x500) degrades walkthrough bar cleanly to static.
+  await page.setViewportSize({ width: 1024, height: 500 });
+  await expect(walkthrough).toHaveAttribute("data-sticky-static", "true");
+
+  // 3. Full-page form StickyActionBar at 768x1024: sticky, publishes --active-sticky-bar-height, SC 2.4.11 Tab check, 200% zoom 0px overflow.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.goto("/tasks?workflow=task.create", { waitUntil: "networkidle" });
+  const stickyBar = page.locator('.ui-sticky-action-bar[data-sticky-scope="page"]').first();
+  await expect(stickyBar).toBeVisible();
+  await expect(stickyBar).not.toHaveAttribute("data-sticky-static", "true");
+  await expect(stickyBar).toHaveCSS("position", "sticky");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        document.documentElement.style.getPropertyValue("--active-sticky-bar-height").trim(),
+      ),
+    )
+    .toMatch(/^\d+px$/);
+  for (let step = 0; step < 8; step += 1) {
+    await page.keyboard.press("Tab");
+    await assertFocusNotObscured(page, `Tablet task.create Tab #${step + 1} @ 768x1024`);
+  }
+  await assertNoHorizontalOverflow(page, "Tablet task.create form @ 768x1024");
+  await runWcag22Audit(page, "Tablet task.create form @ 768x1024");
+
+  // 4. Touch-enabled tablet context (hasTouch: true): DisclosureHelp tap-to-open, tap-to-close, outside tap, Escape, >=44x44px, no left-edge clip.
+  const touchContext = await browser.newContext({
+    viewport: { width: 768, height: 1024 },
+    hasTouch: true,
+    extraHTTPHeaders: { Origin: ORIGIN },
+  });
+  try {
+    const touchPage = await touchContext.newPage();
+    await touchPage.goto(`${ORIGIN}/properties`, { waitUntil: "networkidle" });
+    const helpWrapper = touchPage.locator(".filter-label > .home-disclosure-help").first();
+    const helpBtn = helpWrapper.locator("button");
+    const tooltip = helpWrapper.getByRole("tooltip");
+    await expect(helpBtn).toBeVisible();
+
+    const btnBox = await helpBtn.boundingBox();
+    expect(btnBox?.width ?? 0).toBeGreaterThanOrEqual(44);
+    expect(btnBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+    // Tap 1 opens tooltip without clipping off the left edge.
+    await helpBtn.tap();
+    await expect(helpBtn).toHaveAttribute("aria-expanded", "true");
+    await expect(tooltip).toBeVisible();
+    const tipBox = await tooltip.boundingBox();
+    expect(tipBox?.x ?? -1).toBeGreaterThanOrEqual(0);
+    expect((tipBox?.x ?? 0) + (tipBox?.width ?? 0)).toBeLessThanOrEqual(768);
+
+    // Tap 2 closes tooltip immediately even while button stays focused.
+    await helpBtn.tap();
+    await expect(helpBtn).toHaveAttribute("aria-expanded", "false");
+    await expect(tooltip).toBeHidden();
+
+    // Tap 3 reopens cleanly, then outside tap dismisses.
+    await helpBtn.tap();
+    await expect(tooltip).toBeVisible();
+    await touchPage.getByRole("heading", { name: "Properties", exact: true }).tap();
+    await expect(helpBtn).toHaveAttribute("aria-expanded", "false");
+    await expect(tooltip).toBeHidden();
+
+    // Tap opens, Escape closes cleanly.
+    await helpBtn.tap();
+    await expect(tooltip).toBeVisible();
+    await touchPage.keyboard.press("Escape");
+    await expect(helpBtn).toHaveAttribute("aria-expanded", "false");
+    await expect(tooltip).toBeHidden();
+  } finally {
+    await touchContext.close();
+  }
 });

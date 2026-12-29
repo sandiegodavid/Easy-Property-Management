@@ -1108,8 +1108,14 @@ a.home-item-card:hover {
   background: var(--surface);
   font-size: var(--type-small);
 }
-.home-disclosure-help:not([data-dismissed="true"]):is(:hover, :focus-within) > p {
+.home-disclosure-help[data-open="true"] > p,
+.home-disclosure-help:not([data-dismissed="true"]):focus-within > p {
   display: block;
+}
+@media (hover: hover) {
+  .home-disclosure-help:not([data-dismissed="true"]):hover > p {
+    display: block;
+  }
 }
 
 @media (min-width: 768px) and (max-width: 1199px) {
@@ -1888,6 +1894,13 @@ li {
 @media (min-width: 768px) and (max-width: 1199px) {
   :root {
     --workspace-header-height: calc(var(--tablet-topbar-height) + var(--safe-top));
+    --scroll-pad-top: calc(var(--inspection-walkthrough-bar-height, 0px) + 0.75rem);
+    --scroll-pad-bottom: calc(var(--active-sticky-bar-height, 0px) + 0.75rem);
+  }
+  .ui-sticky-action-bar[data-sticky-scope="page"].command-form-actions,
+  .ui-sticky-action-bar[data-sticky-scope="page"].form-actions {
+    --sticky-bar-pad-x: 0.75rem;
+    --sticky-bar-bleed: 0;
   }
   #main-content:has(.shell--tablet) > .ui-brand {
     display: none;
@@ -4016,7 +4029,7 @@ a.directory-coverage-card:focus-visible {
 }
 .inspection-observation-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20.5rem), 1fr));
   gap: 1rem;
   align-items: start;
 }
@@ -4137,6 +4150,22 @@ button.inspection-room-pill[aria-pressed="true"]:hover:not(:disabled) {
   .record-detail-panel.inspection-walkthrough-bar:not([data-sticky-static="true"]) {
     position: sticky;
     top: calc(var(--mobile-topbar-height) + var(--safe-top));
+    z-index: var(--z-sticky);
+    box-shadow: var(--shadow);
+  }
+}
+@media (min-width: 768px) and (max-width: 1199px) {
+  .record-detail-panel.inspection-walkthrough-bar {
+    background: var(--surface);
+  }
+  .record-detail-panel.inspection-walkthrough-bar[data-sticky-static="true"] {
+    position: static;
+  }
+}
+@media (min-width: 768px) and (max-width: 1199px) and (min-height: 521px) {
+  .record-detail-panel.inspection-walkthrough-bar:not([data-sticky-static="true"]) {
+    position: sticky;
+    top: 0;
     z-index: var(--z-sticky);
     box-shadow: var(--shadow);
   }
@@ -6513,6 +6542,18 @@ form[aria-label="Home filters"] select {
   .property-status-tabs > a,
   .money-subtabs a {
     min-height: var(--tap-min);
+  }
+  .home-disclosure-help > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--tap-min);
+    min-height: var(--tap-min);
+  }
+  .task-filter-chip,
+  .observation-condition-chip {
+    min-height: var(--tap-min);
+    padding-inline: 0.875rem;
   }
   label:has(> input[type="checkbox"]),
   label:has(> input[type="radio"]) {

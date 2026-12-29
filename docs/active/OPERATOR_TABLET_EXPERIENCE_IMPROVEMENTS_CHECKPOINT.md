@@ -48,3 +48,23 @@
   - `npm run format:check`, `npm run lint` (`--max-warnings 0`), `npm run typecheck` (292 files), `npm run package:web`
   - `npm run test:components -- apps/web/component-tests/responsive-primitives.spec.ts` (10/10 passed)
   - `npm run test:web -- apps/web/tests/responsive-mobile-tablet.spec.ts apps/web/tests/work.spec.ts` (92/92 passed)
+
+---
+
+## Slice 3 — Tablet Field Inspection Walkthrough, Tablet Sticky Form Actions & Touch Controls
+
+- **Status:** Implemented — Pending Review
+- **Changed files:**
+  - `application/apps/web/src/workflows/inspections.tsx` (`InspectionWalkthroughBar` extended to `isCompact = isMobile || isTablet`, `topBarHeight = isMobile ? (... ?? 52) : 0`, SC 2.4.11 budget & `visualViewport` shrink degradation, clean `--inspection-walkthrough-bar-height` teardown)
+  - `application/packages/ui/src/sticky-action-bar.tsx` (tablet `scope="page"` sticky support, `window.visualViewport` keyboard-shrink detection, `stickySupported = isMobile || (isTablet && scope === "page")` height-var gating)
+  - `application/packages/ui/src/components.css` (tablet `scope="page"` invariant padding/border & sticky rules)
+  - `application/apps/web/src/shared/home-disclosure-help.tsx` (explicit `open` + `dismissed` + `focused`/`hovered` state machine with `aria-expanded`, outside `pointerdown`, `Escape`, and dynamic viewport-clamping tooltip alignment preventing both left- and right-edge clipping)
+  - `application/apps/web/src/style.css` (tablet `--scroll-pad-top`/`--scroll-pad-bottom` syncing, `20.5rem` `.inspection-observation-grid`, tablet walkthrough bar sticky/static rules, tablet `--sticky-bar-pad-x`, `@media (hover: hover)` `DisclosureHelp` hover gate, coarse-pointer `>= 44×44px` `DisclosureHelp` button & chip comfort sizing)
+  - `application/apps/web/component-tests/responsive-primitives.spec.ts` (tablet `StickyActionBar` `scope="page"` vs `scope="inline"` + short/disabled/desktop degradation)
+  - `application/apps/web/tests/responsive-mobile-tablet.spec.ts` (`assertFocusNotObscured` `.inspection-walkthrough-bar` selector + `UI-TABLET-001 Slice 3` end-to-end verification)
+- **Validation:**
+  - `npm run format:check`, `npm run lint` (`--max-warnings 0`), `npm run typecheck` (292 files), `npm run package:web`
+  - `npm run test:components -- apps/web/component-tests/responsive-primitives.spec.ts` (11/11 passed)
+  - `npm run test:web -- apps/web/tests/responsive-mobile-tablet.spec.ts` (14/14 passed)
+  - `npm run test:web -- apps/web/tests/leasing-inspections.spec.ts` (54/54 passed)
+  - `npm run test:web -- apps/web/tests/portfolio-status.spec.ts` (46/46 passed)
