@@ -871,4 +871,108 @@ test.describe("Admin snapshot consistency", () => {
       "Usage unavailable",
     ]);
   });
+
+  test("Operators table and detail card display human-readable release status across states", async ({
+    page,
+  }) => {
+    const appliedOp = {
+      ...READY_OPERATOR,
+      operator_id: "00000000-0000-4000-8000-000000000801",
+      display_name: "Oak Ridge",
+      slug: "oak-ridge",
+      release_id: RELEASE_ID,
+      release_artifact_ref: "epm-h07-operator:h07-20261229-r5",
+      release_artifact_digest: "b".repeat(64),
+      observed_release_id: RELEASE_ID,
+      observed_release_artifact_ref: "epm-h07-operator:h07-20261229-r5",
+      observed_release_artifact_digest: "b".repeat(64),
+      release_observed_at: 1_700_000_005_000,
+      deployment_state: "applied",
+    };
+    const applyingOp = {
+      ...READY_OPERATOR,
+      operator_id: "00000000-0000-4000-8000-000000000802",
+      display_name: "Birch Lane",
+      slug: "birch-lane",
+      release_id: "00000000-0000-4000-8000-000000000899",
+      release_artifact_ref: "epm-h07-operator:h07-20261229-r6",
+      release_artifact_digest: "c".repeat(64),
+      observed_release_id: RELEASE_ID,
+      observed_release_artifact_ref: "epm-h07-operator:h07-20261229-r5",
+      observed_release_artifact_digest: "b".repeat(64),
+      release_observed_at: 1_700_000_005_000,
+      deployment_state: "applying",
+    };
+    const pendingOp = {
+      ...READY_OPERATOR,
+      operator_id: "00000000-0000-4000-8000-000000000803",
+      display_name: "Elm Court",
+      slug: "elm-court",
+      release_id: RELEASE_ID,
+      release_artifact_ref: "epm-h07-operator:h07-20261229-r5",
+      release_artifact_digest: "b".repeat(64),
+      observed_release_id: null,
+      observed_release_artifact_ref: null,
+      observed_release_artifact_digest: null,
+      release_observed_at: null,
+      deployment_state: "pending",
+    };
+    const attentionOp = {
+      ...READY_OPERATOR,
+      operator_id: "00000000-0000-4000-8000-000000000804",
+      display_name: "Pine View",
+      slug: "pine-view",
+      release_id: RELEASE_ID,
+      release_artifact_ref: "epm-h07-operator:h07-20261229-r5",
+      release_artifact_digest: "b".repeat(64),
+      observed_release_id: RELEASE_ID,
+      observed_release_artifact_ref: "epm-h07-operator:h07-20261229-r5",
+      observed_release_artifact_digest: "b".repeat(64),
+      release_observed_at: 1_700_000_005_000,
+      deployment_state: "needs_attention",
+    };
+    const items = [appliedOp, applyingOp, pendingOp, attentionOp];
+
+    await page.route("**/api/admin/operators?*", (route) =>
+      route.fulfill({
+        json: { directory: { state: "ready", data: { items, matching_total: items.length } } },
+      }),
+    );
+    await page.route(`**/api/admin/operators/${applyingOp.operator_id}`, (route) =>
+      route.fulfill({
+        json: {
+          operator: applyingOp,
+          readiness: { state: "ready", data: { state: "pending", checks: [] } },
+          operatorRevision: 2,
+          actions: [],
+        },
+      }),
+    );
+
+    await page.goto("/admin/index.html");
+    await expect(page.getByRole("columnheader", { name: "Release" })).toBeVisible();
+    await expect(page.getByRole("row", { name: /Oak Ridge/ })).toContainText(
+      "epm-h07-operator:h07-20261229-r5",
+    );
+    await expect(page.getByRole("row", { name: /Oak Ridge/ })).toContainText("bbbbbbbbbbbb");
+    await expect(page.getByRole("row", { name: /Birch Lane/ })).toContainText("Updating");
+    await expect(page.getByRole("row", { name: /Elm Court/ })).toContainText("Pending");
+    await expect(page.getByRole("row", { name: /Pine View/ })).toContainText("Needs attention");
+
+    // Inspect Birch Lane to verify detail card shows running release, deployment status, target, and UUID
+    await page
+      .getByRole("row", { name: /Birch Lane/ })
+      .getByRole("button", { name: "Inspect" })
+      .click();
+    await expect(page.locator("p", { hasText: "Running release:" })).toContainText(
+      "epm-h07-operator:h07-20261229-r5",
+    );
+    await expect(page.locator("p", { hasText: "Deployment status:" })).toContainText("Updating");
+    await expect(page.locator("p", { hasText: "Target release:" })).toContainText(
+      "epm-h07-operator:h07-20261229-r6",
+    );
+    await expect(page.locator("p", { hasText: "Release ID:" })).toContainText(
+      applyingOp.release_id,
+    );
+  });
 });

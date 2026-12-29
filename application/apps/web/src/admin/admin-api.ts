@@ -68,6 +68,13 @@ export interface OperatorSummary {
   }>;
   degraded_modules?: string[] | null;
   release_id: string;
+  release_artifact_ref?: string | null;
+  release_artifact_digest?: string | null;
+  observed_release_id?: string | null;
+  observed_release_artifact_ref?: string | null;
+  observed_release_artifact_digest?: string | null;
+  release_observed_at?: number | null;
+  deployment_state?: "pending" | "applying" | "applied" | "needs_attention" | "unknown" | null;
   binding_id?: string | null;
   resource_generation?: number | null;
   operation?: OperationOutcome | null;
