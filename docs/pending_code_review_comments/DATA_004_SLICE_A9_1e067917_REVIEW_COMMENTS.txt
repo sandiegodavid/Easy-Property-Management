@@ -1,68 +1,33 @@
-DATA-004 Slice A9 Code Review — Commit 1e067917 (branch: CSV-export)
-Review Date: 2026-12-30
+DATA-004 Slice A9 Code Review — Commit 1e067917 -> Re-review Commit 7f78a73d (branch: CSV-export)
+Initial Review Date: 2026-12-30
+Re-Review Date: 2026-12-30
 Reviewer: Persistent Independent Review Subagent
-Scope: Leases, participants, terms, charges, renewal and termination (DATA-004_DESIGN.md Sections 3, 4, 8; DATA-004_CSV_CONTRACT.md Sections 2, 3, 7; docs/modules/leases.md; AGENTS.md)
+Scope: Focused re-review of findings A9-01 through A9-04
 
-Verdict: CHANGES REQUESTED (4 open: 1 P0, 2 P1, 1 P2; 0 regressed)
-
-================================================================================
-MODULE / BOUNDARY: Export Package Dependency Resolution & Lease Operating Notes
-(application/apps/server/app/modules/exports/application/package_executor.py,
- application/apps/server/app/modules/leases/infrastructure/export_readers.py)
-================================================================================
-
-[A9-01] [P0] [OPEN] Valid leases/lease_operating_notes (all blank recorded_by_member_id) and empty leaf datasets fail with dependency_failed when their REQUIRED parent is skipped as dependency_unneeded
-- File/Lines:
-  - application/apps/server/app/modules/exports/application/package_executor.py:297-311
-  - application/apps/server/app/modules/leases/infrastructure/export_readers.py:640-656
-- Problem:
-  Empirically reproduced end-to-end: when `leases/lease_operating_notes` is selected on a workspace whose notes are all `local_operator` or `system` (so `recorded_by_member_id` is blank for every row and `LeaseOperatingNotesExportReader._extract_refs` emits no `people/workspace_members` keys), or when any leaf dataset (e.g. `leases/renewal_options`) has 0 rows:
-  1. `ExportPackageExecutor._execute_dataset_step` skips the unreferenced `REQUIRED` parent (`people/workspace_members` or `leases/leases`) with `reason_code="dependency_unneeded"` (`package_executor.py:428-436`), omitting it from `state.included_stats`.
-  2. `_find_missing_parent_reference` (`package_executor.py:299-302`) then checks `if dep in pending_keys and dep not in state.included_stats: return ("dependency_failed", dep)` without checking whether `dep` was skipped strictly as `dependency_unneeded` with zero demanded keys.
-  3. Consequently, `leases/lease_operating_notes` is discarded as `SKIPPED (dependency_failed: missing_people_workspace_members)` and the export fails with `no_included_selected_datasets` (likewise breaking standalone/self-owned `portfolio/property_ownerships` and all zero-row leaf datasets, violating `DATA-004_DESIGN.md` Section 4: "Selected dataset valid with zero rows -> Header-only file, count 0").
-- Required Fix:
-  In `ExportPackageExecutor._find_missing_parent_reference`, when `dep in pending_keys and dep not in state.included_stats`, allow `dep` to be absent if `not demanded` AND `state.dataset_outcomes.get(dep)` has `reason_code == "dependency_unneeded"`; still return `("dependency_failed", dep)` whenever `dep` failed/blocked or had demanded references.
+Verdict: APPROVED (0 open, 0 regressed; 4 resolved)
 
 ================================================================================
-MODULE / BOUNDARY: Leases Export Readers
-(application/apps/server/app/modules/leases/infrastructure/export_readers.py)
+OPEN FINDINGS
 ================================================================================
 
-[A9-02] [P1] [OPEN] _load_eligible_terms_for_leases runs two queries per chunk and RecurringChargesExportReader scans all historical superseded charges without SQL pruning
-- File/Lines:
-  - application/apps/server/app/modules/leases/infrastructure/export_readers.py:101-156
-  - application/apps/server/app/modules/leases/infrastructure/export_readers.py:456-520
-- Problem:
-  1. `_load_eligible_terms_for_leases` runs two separate SQL queries per chunk (`_load_lease_meta_map` joining `leases/spaces/properties`, then `SELECT ... FROM lease_term_versions WHERE lease_id IN :lids`) when a single joined query (`FROM lease_term_versions t JOIN leases l ON l.id = t.lease_id JOIN spaces s ON s.id = l.space_id JOIN properties p ON p.id = s.property_id WHERE t.lease_id IN :lids`) fetches both in one query (`EXPLAIN QUERY PLAN` confirms indexed `SEARCH` on all four tables).
-  2. `RecurringChargesExportReader` paginates across every historical `lease_term_recurring_charges` row in SQL without pruning charges belonging to strictly superseded historical terms. Because rows are ordered by `c.lease_term_id` (scattered across leases), pages repeatedly discover new `unseen_leases`, amplifying query count (3+ queries per page) and risking `ExportQueryBudgetExceededError` (100 queries/dataset) when workspaces accumulate historical term renewals.
-- Required Fix:
-  1. Merge `_load_lease_meta_map` into `_load_eligible_terms_for_leases` as a single joined query.
-  2. In `RecurringChargesExportReader`, join `leases l ON l.id = t.lease_id` and push a conservative timezone-safe SQL filter using `min_possible_local_day(as_of_dt)` to exclude charges for strictly superseded historical executed-lease terms:
-     `WHERE NOT (l.status = 'executed' AND t.ends_on IS NOT NULL AND t.ends_on <= :min_local_day AND EXISTS (SELECT 1 FROM lease_term_versions later WHERE later.lease_id = t.lease_id AND later.effective_on <= :min_local_day AND (later.effective_on > t.effective_on OR (later.effective_on = t.effective_on AND later.id > t.id))))`
-     while retaining the exact per-lease Python eligibility check.
-
-[A9-03] [P1] [OPEN] _classify_one_lease_terms drops the operative holdover term when an executed lease has a gap before a future scheduled term
-- File/Lines:
-  - application/apps/server/app/modules/leases/infrastructure/export_readers.py:84-98
-- Problem:
-  For an `executed` lease, `_classify_one_lease_terms` collects `current` and `scheduled` terms and only falls back to `[(terms[-1], "final")]` when `selected` is completely empty. If an executed lease has an expired prior term (`ends_on <= local_day`, currently in holdover) AND a future scheduled term (`effective_on > local_day`), `selected` contains only the future `scheduled` term and silently drops the operative holdover term governing the lease on `local_day`.
-- Required Fix:
-  Partition an executed lease's terms into `current` (`eff <= local_day` and `(ends is None or ends > local_day)`), `scheduled` (`eff > local_day`), and `past` (`eff <= local_day` and `ends is not None and ends <= local_day`). If `current` is non-empty, return `current + scheduled`; else if `past` is non-empty, return `[(past[-1], "final"), *scheduled]` (preserving `(effective_on, id)` order); else return `scheduled`.
+(None)
 
 ================================================================================
-MODULE / BOUNDARY: Slice A9 Tests
-(application/apps/server/app/modules/exports/tests/test_a9_leases_projections.py)
+RESOLVED FINDINGS (remove 30 days after review date: 2026-12-30)
 ================================================================================
 
-[A9-04] [P2] [OPEN] Missing targeted regression tests for blank-member operating notes, zero-row leaf datasets, holdover+scheduled term gaps, void/rescinded edge cases, recurring-charge query budgets, and direct REQUIRED reader minimization
-- File/Lines:
-  - application/apps/server/app/modules/exports/tests/test_a9_leases_projections.py:390-839
-- Problem:
-  Add focused assertions/tests covering:
-  1. End-to-end export of `leases/lease_operating_notes` with only `local_operator`/`system` notes (zero `hosted_operator` refs -> `people/workspace_members` skipped as `dependency_unneeded`, `leases/lease_operating_notes` succeeds) AND a zero-row leaf dataset (e.g. `leases/renewal_options` with 0 rows -> header-only CSV with `row_count == "0"`).
-  2. Executed holdover lease that also has a future scheduled term (retains both holdover `final` term and `scheduled` term).
-  3. `void` lease terms (`state_at_export == "final"`) and a rescinded termination agreement (`withdrawn_unsigned`).
-  4. `RecurringChargesExportReader` under `QueryBudgetTracker` with extensive historical superseded terms' charges confirming bounded query counts.
-  5. Direct `SelectionOrigin.REQUIRED` calls to `LeasesExportReader`, `LeaseTermsExportReader`, and `TerminationCasesExportReader` verifying non-parent columns are `None` at the reader boundary.
-- Required Fix:
-  Add targeted test cases covering items 1–5 alongside fixes for A9-01 through A9-03.
+[A9-01] [P0] [RESOLVED 2026-12-30] Valid leases/lease_operating_notes (all blank recorded_by_member_id) and empty leaf datasets fail with dependency_failed when their REQUIRED parent is skipped as dependency_unneeded
+- Resolution verified on commit 7f78a73d:
+  `ExportPackageExecutor._find_missing_parent_reference` (`package_executor.py:302-320`) now allows an absent `pending_keys` dependency only when `not demanded` and `state.dataset_outcomes[dep].reason_code == "dependency_unneeded"`. Verified end-to-end for `local_operator`/`system`-only `leases/lease_operating_notes` and zero-row leaf `leases/renewal_options` (`row_count == "0"`).
+
+[A9-02] [P1] [RESOLVED 2026-12-30] _load_eligible_terms_for_leases runs two queries per chunk and RecurringChargesExportReader scans all historical superseded charges without SQL pruning
+- Resolution verified on commit 7f78a73d:
+  `_load_eligible_terms_for_leases` (`leases/infrastructure/export_readers.py:103-147`) now uses a single joined query (`lease_term_versions JOIN leases JOIN spaces JOIN properties`), and `RecurringChargesExportReader` (`lines 495-538`) pushes a conservative timezone-safe SQL filter using `min_possible_local_day(as_of_dt)` with `later.effective_on <= :min_local_day`. Verified with 80 historical recurring charges finishing in `<= 5` total SQL queries under `QueryBudgetTracker`.
+
+[A9-03] [P1] [RESOLVED 2026-12-30] _classify_one_lease_terms drops the operative holdover term when an executed lease has a gap before a future scheduled term
+- Resolution verified on commit 7f78a73d:
+  `_classify_one_lease_terms` (`leases/infrastructure/export_readers.py:86-104`) now partitions executed-lease terms into `current`, `scheduled`, and `past`, returning `[(past[-1], "final"), *scheduled]` when `current` is empty and `past` is non-empty.
+
+[A9-04] [P2] [RESOLVED 2026-12-30] Missing targeted regression tests for blank-member operating notes, zero-row leaf datasets, holdover+scheduled term gaps, void/rescinded edge cases, recurring-charge query budgets, and direct REQUIRED reader minimization
+- Resolution verified on commit 7f78a73d:
+  `test_a9_leases_projections.py` now covers all requested regression cases and passes cleanly (`83 passed`).
