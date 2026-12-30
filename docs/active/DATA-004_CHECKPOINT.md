@@ -174,8 +174,9 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
   - `application/apps/server/app/modules/finance/infrastructure/export_reconciliation.py`: independent same-snapshot reconciler invoking Finance's `SQLiteMoneyReadTransaction` + `summary_on_snapshot` + `outstanding_totals` partitioned into disjoint <=3,660-day inclusive local-date windows and <=100 explicit property batches (including archived properties), deduplicating point-in-time balances once per property batch, verifying transfer cancellation, per-account positive/negative obligations, unapplied credits, scheduled rent & checks, and building `FinancialSummarySection` only when every check matches in exact cents.
   - `application/apps/server/app/modules/finance/infrastructure/export_readers.py`: `MoneyExportCoordinator` (with `weakref.finalize` cleanup), `FinancialActivityExportReader`, `MoneyReconciliationValidator`, and `build_finance_export_components`.
   - `application/apps/server/app/modules/exports/tests/test_a10_money_projections.py`.
+- **Review trail:** [DATA_004_SLICE_A10_85185650_REVIEW_COMMENTS.txt](../pending_code_review_comments/DATA_004_SLICE_A10_85185650_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/DATA_004_SLICE_A10_85185650_REVIEW_RESPONSE.txt)
 - **Workspace audit impact:** No database schema or runtime persistence validation rules changed in Slice A10; `workspace_audit` requires no change in this slice.
 - **Validation:**
   - `.venv/bin/ruff check` & `ruff format --check` on all 4 changed Python files — passed (`4 files already formatted`, `0` errors)
   - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
-  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q` — passed (`87 passed`)
+  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q` — passed (`88 passed`)

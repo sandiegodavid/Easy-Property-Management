@@ -40,8 +40,12 @@ from app.modules.exports.infrastructure.snapshot_runner import (
     SQLiteSnapshotPort,
 )
 from app.modules.exports.infrastructure.store import ExportsStore
+from app.modules.finance.infrastructure.export_money_rows import extract_financial_activity_rows
 from app.modules.finance.infrastructure.export_readers import build_finance_export_components
-from app.modules.finance.infrastructure.export_reconciliation import build_date_windows
+from app.modules.finance.infrastructure.export_reconciliation import (
+    build_date_windows,
+    reconcile_money_export,
+)
 from app.modules.leases.infrastructure.export_readers import build_leases_export_readers
 from app.modules.operator.infrastructure.export_readers import build_operator_export_readers
 from app.modules.parties.infrastructure.export_readers import build_parties_export_readers
@@ -1027,3 +1031,195 @@ def test_money_negative_obligation_voided_settlement_refund_real_mismatch_and_pa
             assert "Rent received:" not in zf2.read("README.txt").decode("utf-8")
     finally:
         store2.close()
+
+
+def test_money_inconsistent_funding_per_account_mismatch_orphans_private_notes_and_coverage(
+    tmp_path: Path,
+) -> None:
+    """Verify A10-01/A10-02/A10-04: funding defects, per-account mismatch, non-USD/orphans, private notes & coverage."""
+    biz_db = tmp_path / "a10_controls.sqlite"
+    _seed_acceptance_fixtures_db(biz_db)
+    # Add an operator_coverage_reviews row for SPACE_1 rent!
+    engine = create_sqlite_engine(biz_db)
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO operator_coverage_reviews ("
+                "id, subject_kind, subject_id, area, time_zone, evidence_revision, basis, reason, "
+                "idempotency_key, request_fingerprint, request_json, result_json, correlation_id, created_at) "
+                "VALUES ('98000000-0000-4000-8000-000000000001', 'space', ?, 'rent', 'America/Los_Angeles', "
+                "?, 'acknowledged', 'Historical gap reviewed', '98000000-0000-4000-8000-000000000002', "
+                "?, '{}', '{}', '98000000-0000-4000-8000-000000000003', '2026-03-01T00:00:00Z')",
+                (SPACE_1, FP64, FP64),
+            )
+    finally:
+        engine.dispose()
+
+    # 1. include_private_notes=True exposes † description/notes across Money rows + coverage_status + caveat!
+    store, spool, cap, registry, executor, snap_port = _make_harness(tmp_path / "priv_cov", biz_db)
+    try:
+        plan = registry.plan_selection(
+            ["money/financial_activity"],
+            disclosures=DisclosureOptions(include_private_notes=True),
+        )
+        op_id = store.admit_operation(
+            AdmitOperationRequest(
+                workspace_id=WS_ID,
+                workspace_generation=1,
+                initiating_member_id=MEMBER_A,
+                authority_revision=1,
+                raw_request_key="a10-priv-and-cov",
+                plan=plan,
+                reserved_bytes=65_536,
+                actor_kind=ExportActorKind.PRIMARY,
+            ),
+            now_ms=BASE_MS,
+        ).operation.operation_id
+        worker = SupervisedExportWorker(
+            ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + 50),
+            ExportWorkerDeps(store=store, snapshot_port=snap_port, capacity=cap, executor=executor),
+        )
+        assert worker.execute_operation(op_id).final_state == ExportJobState.COMPLETE
+        rec = store.get_operation(WS_ID, op_id, now_ms=BASE_MS + 100)
+        assert rec is not None and rec.artifact_handle is not None
+        with zipfile.ZipFile(
+            io.BytesIO(b"".join(spool.iter_artifact_chunks(op_id, rec.artifact_handle))), "r"
+        ) as zf:
+            rows = {
+                (r["record_type"], r["record_id"], r["activity_type"]): r
+                for r in _parse_csv(zf, "money/financial_activity.csv")
+            }
+            assert (
+                rows[("expense", EXPENSE_300, "expense_paid")]["description"] == "Sink leak repair"
+            )
+            assert rows[("expense", EXPENSE_300, "expense_paid")]["notes"] == "Private exp note"
+            assert (
+                rows[("late_fee_assessment", LF_ASSESS_1, "fee_assessed")]["notes"]
+                == "Private fee note"
+            )
+            assert rows[("rent_receipt", RR_1000, "rent_received")]["notes"] == "Private rent note"
+            assert (
+                rows[("rent_receipt", RR_1000, "rent_received")]["coverage_status"]
+                == "acknowledged"
+            )
+            assert (
+                rows[("security_deposit_credit", DEP_CRED_10, "deposit_credit")]["description"]
+                == "Statutory deposit interest"
+            )
+            assert (
+                rows[("security_deposit_deduction", DEP_DED_RENT, "deposit_deduction")][
+                    "description"
+                ]
+                == "Applied to Jan rent"
+            )
+            assert (
+                rows[("security_deposit_deduction", DEP_DED_RENT, "deposit_deduction")]["notes"]
+                == "Lease clause 5"
+            )
+            assert (
+                rows[("security_deposit_transfer", DEP_TR_400, "deposit_transfer")]["notes"]
+                == "Renewal carryover"
+            )
+            readme = zf.read("README.txt").decode("utf-8")
+            assert "operator coverage review notes" in readme
+    finally:
+        store.close()
+
+    # 2. Per-account reconciliation catches offsetting cross-account discrepancies!
+    ctx = SnapshotContext(
+        workspace_id=WS_ID,
+        workspace_generation="1",
+        as_of_utc="2026-03-15T18:00:00Z",
+        format_version="1.0",
+        disclosures=DisclosureOptions(),
+        read_blocked_modules=frozenset(),
+    )
+    ro = create_sqlite_engine(biz_db, read_only=True)
+    try:
+        with ro.connect() as conn:
+            _, _, acc = extract_financial_activity_rows(conn, ctx)
+            # Offset DEP_ACC_1 (+$100) and DEP_ACC_2 (-$100) so portfolio positive/net stay identical!
+            acc.account_totals[DEP_ACC_1].obligation += 10_000
+            acc.account_totals[DEP_ACC_2].obligation -= 10_000
+            with pytest.raises(ExportSerializationError) as exc:
+                reconcile_money_export(conn, ctx, acc)
+            assert exc.value.code == "money_reconciliation_failed"
+    finally:
+        ro.dispose()
+
+    # 3. Inconsistent deposit funding (a): approved settlement deduction pointing to voided late_fee_receipt!
+    bad_funding_a = tmp_path / "bad_funding_a.sqlite"
+    _seed_acceptance_fixtures_db(bad_funding_a)
+    raw = sqlite3.connect(bad_funding_a)
+    try:
+        raw.execute(
+            "UPDATE late_fee_receipts SET voided_at='2026-03-02T00:00:00Z', void_reason='Voided' WHERE id=?",
+            (LF_REC_INT,),
+        )
+        raw.commit()
+    finally:
+        raw.close()
+    ro = create_sqlite_engine(bad_funding_a, read_only=True)
+    try:
+        with ro.connect() as conn:
+            _, _, acc = extract_financial_activity_rows(conn, ctx)
+            with pytest.raises(ExportSerializationError) as exc:
+                reconcile_money_export(conn, ctx, acc)
+            assert exc.value.code == "money_reconciliation_failed"
+    finally:
+        ro.dispose()
+
+    # 4. Inconsistent deposit funding (b): voided settlement pointing to an active late_fee_receipt!
+    bad_funding_b = tmp_path / "bad_funding_b.sqlite"
+    _seed_acceptance_fixtures_db(bad_funding_b)
+    raw = sqlite3.connect(bad_funding_b)
+    try:
+        raw.execute(
+            "UPDATE security_deposit_settlements "
+            "SET status='voided', voided_at='2026-03-02T00:00:00Z', void_reason='Voided' WHERE id=?",
+            (DEP_SET_1,),
+        )
+        raw.commit()
+    finally:
+        raw.close()
+    ro = create_sqlite_engine(bad_funding_b, read_only=True)
+    try:
+        with ro.connect() as conn:
+            _, _, acc = extract_financial_activity_rows(conn, ctx)
+            with pytest.raises(ExportSerializationError) as exc:
+                reconcile_money_export(conn, ctx, acc)
+            assert exc.value.code == "money_reconciliation_failed"
+    finally:
+        ro.dispose()
+
+    # 5. Non-USD currency / orphan reference on rent_expectations, prepaid_checks, and security_deposit_transfers!
+    for table, sql in (
+        (
+            "rent_expectations",
+            f"UPDATE rent_expectations SET currency_code='CAD' WHERE id='{EXP_JAN}'",
+        ),
+        ("prepaid_checks", f"UPDATE prepaid_checks SET currency_code='EUR' WHERE id='{CHK_SCHED}'"),
+        (
+            "security_deposit_transfers",
+            f"UPDATE security_deposit_transfers SET from_account_id='90000000-0000-4000-8000-000000000999' WHERE id='{DEP_TR_400}'",
+        ),
+    ):
+        tampered = tmp_path / f"tampered_{table}.sqlite"
+        _seed_acceptance_fixtures_db(tampered)
+        raw = sqlite3.connect(tampered)
+        try:
+            raw.execute("PRAGMA foreign_keys=OFF")
+            raw.execute("PRAGMA ignore_check_constraints=ON")
+            raw.execute(sql)
+            raw.commit()
+        finally:
+            raw.close()
+        ro = create_sqlite_engine(tampered, read_only=True)
+        try:
+            with ro.connect() as conn:
+                _, _, acc = extract_financial_activity_rows(conn, ctx)
+                with pytest.raises(ExportSerializationError) as exc:
+                    reconcile_money_export(conn, ctx, acc)
+                assert exc.value.code == "money_reconciliation_failed"
+        finally:
+            ro.dispose()

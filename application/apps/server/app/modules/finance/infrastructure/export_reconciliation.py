@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.modules.audit.infrastructure.read_marker import SQLiteAuditReadMarker
 from app.modules.exports.application.ports import SnapshotContext
@@ -20,7 +20,10 @@ from app.modules.exports.domain.formatting import ExportSerializationError, form
 from app.modules.exports.domain.package_docs import FinancialSummarySection
 from app.modules.finance.application.money_models import Metric, MoneyQuery
 from app.modules.finance.application.money_snapshot import summary_on_snapshot
-from app.modules.finance.infrastructure.export_money_rows import MoneyExportAccumulator
+from app.modules.finance.infrastructure.export_money_rows import (
+    AccountDepositTotals,
+    MoneyExportAccumulator,
+)
 from app.modules.finance.infrastructure.money_unit_of_work import (
     SQLiteMoneyReadTransaction,
     _local_date,
@@ -103,6 +106,7 @@ class _FinanceTotals:
     outstanding_rent_count: int = 0
     outstanding_fees_cents: int = 0
     outstanding_fees_count: int = 0
+    accounts: dict[str, AccountDepositTotals] = field(default_factory=dict)
 
 
 def _accumulate_period_summary(target: _FinanceTotals, summary) -> None:
@@ -161,6 +165,26 @@ def _accumulate_point_in_time(
     target.outstanding_fees_cents += out["fees"].amount_minor
     target.outstanding_fees_count += out["fees"].record_count
 
+    acct_cte = tx._accounts(batch_query)
+    acct_rows = tx.connection.execute(
+        select(
+            acct_cte.c.account_id,
+            acct_cte.c.receipts,
+            acct_cte.c.refunds,
+            acct_cte.c.credits,
+            acct_cte.c.deductions,
+            acct_cte.c.obligation,
+        )
+    ).mappings()
+    for row in acct_rows:
+        target.accounts[str(row["account_id"])] = AccountDepositTotals(
+            receipts=int(row["receipts"] or 0),
+            refunds=int(row["refunds"] or 0),
+            credits=int(row["credits"] or 0),
+            deductions=int(row["deductions"] or 0),
+            obligation=int(row["obligation"] or 0),
+        )
+
 
 def _discover_retained_date_bounds(connection) -> tuple[str | None, str | None]:
     row = connection.execute(
@@ -186,6 +210,86 @@ def _discover_retained_date_bounds(connection) -> tuple[str | None, str | None]:
         str(row[0]) if row[0] is not None else None,
         str(row[1]) if row[1] is not None else None,
     )
+
+
+def _assert_extended_financial_integrity(connection) -> None:
+    """Fail closed on orphan/non-USD sources outside MoneySummaryService and inconsistent deposit funding."""
+    orphan_or_currency = connection.execute(
+        text(
+            "SELECT id FROM ("
+            "SELECT e.id FROM rent_expectations e "
+            "LEFT JOIN leases l ON l.id = e.lease_id "
+            "LEFT JOIN spaces s ON s.id = l.space_id "
+            "LEFT JOIN properties p ON p.id = s.property_id "
+            "WHERE e.voided_at IS NULL AND (p.id IS NULL OR e.currency_code != 'USD') "
+            "UNION ALL "
+            "SELECT a.id FROM late_fee_assessments a "
+            "LEFT JOIN rent_expectations e ON e.id = a.rent_expectation_id "
+            "LEFT JOIN leases l ON l.id = a.lease_id "
+            "LEFT JOIN spaces s ON s.id = l.space_id "
+            "LEFT JOIN properties p ON p.id = s.property_id "
+            "WHERE a.voided_at IS NULL AND (p.id IS NULL OR e.id IS NULL OR a.currency_code != 'USD') "
+            "UNION ALL "
+            "SELECT c.id FROM prepaid_checks c "
+            "LEFT JOIN rent_expectations e ON e.id = c.expectation_id "
+            "LEFT JOIN leases l ON l.id = c.lease_id "
+            "LEFT JOIN spaces s ON s.id = l.space_id "
+            "LEFT JOIN properties p ON p.id = s.property_id "
+            "WHERE c.status = 'scheduled' AND (p.id IS NULL OR e.id IS NULL OR c.currency_code != 'USD') "
+            "UNION ALL "
+            "SELECT tr.id FROM security_deposit_transfers tr "
+            "LEFT JOIN security_deposit_accounts fa ON fa.id = tr.from_account_id "
+            "LEFT JOIN properties fp ON fp.id = fa.property_id "
+            "LEFT JOIN security_deposit_accounts ta ON ta.id = tr.to_account_id "
+            "LEFT JOIN properties tp ON tp.id = ta.property_id "
+            "WHERE tr.voided_at IS NULL AND ("
+            "fp.id IS NULL OR tp.id IS NULL OR tr.from_account_id = tr.to_account_id "
+            "OR tr.currency_code != 'USD')"
+            ") LIMIT 1"
+        )
+    ).first()
+    if orphan_or_currency is not None:
+        raise ExportSerializationError(
+            "money_reconciliation_failed",
+            "Active financial source has an orphan reference or unsupported currency.",
+        )
+
+    funding_defect = connection.execute(
+        text(
+            "SELECT id FROM ("
+            "SELECT sds.id FROM security_deposit_deduction_sources sds "
+            "JOIN security_deposit_deductions dd ON dd.id = sds.deduction_id "
+            "JOIN security_deposit_settlements st ON st.id = dd.settlement_id "
+            "LEFT JOIN late_fee_receipts r ON r.id = sds.applied_late_fee_receipt_id "
+            "WHERE sds.applied_late_fee_receipt_id IS NOT NULL AND ("
+            "(st.status IN ('approved', 'completed') AND sds.application_status = 'applied' "
+            "AND (r.id IS NULL OR r.voided_at IS NOT NULL OR r.amount_minor > dd.amount_minor)) "
+            "OR (st.status IN ('draft', 'voided') AND r.id IS NOT NULL AND r.voided_at IS NULL)) "
+            "UNION ALL "
+            "SELECT sds.id FROM security_deposit_deduction_sources sds "
+            "JOIN security_deposit_deductions dd ON dd.id = sds.deduction_id "
+            "JOIN security_deposit_settlements st ON st.id = dd.settlement_id "
+            "LEFT JOIN rent_expectation_adjustments adj ON adj.id = sds.applied_rent_adjustment_id "
+            "WHERE sds.applied_rent_adjustment_id IS NOT NULL AND ("
+            "(st.status IN ('approved', 'completed') AND sds.application_status = 'applied' "
+            "AND (adj.id IS NULL OR adj.voided_at IS NOT NULL OR adj.amount_minor > dd.amount_minor)) "
+            "OR (st.status IN ('draft', 'voided') AND adj.id IS NOT NULL AND adj.voided_at IS NULL)) "
+            "UNION ALL "
+            "SELECT MIN(id) AS id FROM security_deposit_deduction_sources "
+            "WHERE applied_late_fee_receipt_id IS NOT NULL "
+            "GROUP BY applied_late_fee_receipt_id HAVING COUNT(*) > 1 "
+            "UNION ALL "
+            "SELECT MIN(id) AS id FROM security_deposit_deduction_sources "
+            "WHERE applied_rent_adjustment_id IS NOT NULL "
+            "GROUP BY applied_rent_adjustment_id HAVING COUNT(*) > 1"
+            ") LIMIT 1"
+        )
+    ).first()
+    if funding_defect is not None:
+        raise ExportSerializationError(
+            "money_reconciliation_failed",
+            "Inconsistent security deposit ledger funding detected.",
+        )
 
 
 def _independent_auxiliary_checks(
@@ -444,12 +548,28 @@ def _verify_all_invariants(
         exported.transfer_source_obligation_cents + exported.transfer_dest_obligation_cents,
         0,
     )
-    pos_exported = sum(v for v in exported.account_obligations.values() if v > 0)
-    neg_exported = sum(v for v in exported.account_obligations.values() if v < 0)
-    net_exported = sum(exported.account_obligations.values())
+    _verify_per_account_deposits(exported, finance)
+    pos_exported = sum(v.obligation for v in exported.account_totals.values() if v.obligation > 0)
+    neg_exported = sum(v.obligation for v in exported.account_totals.values() if v.obligation < 0)
+    net_exported = sum(v.obligation for v in exported.account_totals.values())
     _assert_eq("deposit_positive_obligations", pos_exported, finance.positive_obligations_cents)
     _assert_eq("deposit_negative_obligations", neg_exported, finance.negative_obligations_cents)
     _assert_eq("deposit_net_obligation", net_exported, finance.net_obligation_cents)
+
+
+def _verify_per_account_deposits(
+    exported: MoneyExportAccumulator,
+    finance: _FinanceTotals,
+) -> None:
+    zero = AccountDepositTotals()
+    for account_id in sorted(set(exported.account_totals) | set(finance.accounts)):
+        exp_acct = exported.account_totals.get(account_id, zero)
+        fin_acct = finance.accounts.get(account_id, zero)
+        _assert_eq("account_deposit_receipts", exp_acct.receipts, fin_acct.receipts)
+        _assert_eq("account_deposit_refunds", exp_acct.refunds, fin_acct.refunds)
+        _assert_eq("account_deposit_credits", exp_acct.credits, fin_acct.credits)
+        _assert_eq("account_deposit_deductions", exp_acct.deductions, fin_acct.deductions)
+        _assert_eq("account_deposit_obligation", exp_acct.obligation, fin_acct.obligation)
 
 
 def _build_financial_summary(
@@ -570,6 +690,7 @@ def reconcile_money_export(
             "Finance same-snapshot reconciliation failed integrity or summary checks.",
         ) from exc
 
+    _assert_extended_financial_integrity(connection)
     aux = _independent_auxiliary_checks(connection, as_of_dt)
     _verify_all_invariants(exported, finance, aux)
     return _build_financial_summary(

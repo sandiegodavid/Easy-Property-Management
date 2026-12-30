@@ -21,6 +21,17 @@ from app.modules.exports.domain.formatting import (
 
 
 @dataclass
+class AccountDepositTotals:
+    """Per-account security deposit totals reconciled individually against Finance."""
+
+    receipts: int = 0
+    refunds: int = 0
+    credits: int = 0
+    deductions: int = 0
+    obligation: int = 0
+
+
+@dataclass
 class MoneyExportAccumulator:
     """Exact-cents totals and structural invariants collected from exported Money rows."""
 
@@ -60,7 +71,7 @@ class MoneyExportAccumulator:
     deposit_deductions_count: int = 0
     transfer_source_obligation_cents: int = 0
     transfer_dest_obligation_cents: int = 0
-    account_obligations: dict[str, int] = field(default_factory=dict)
+    account_totals: dict[str, AccountDepositTotals] = field(default_factory=dict)
 
     total_money_in_cents: int = 0
     total_money_out_cents: int = 0
@@ -88,10 +99,38 @@ class MoneyExportAccumulator:
         self.total_money_out_cents += money_out
         self.total_net_movement_cents += money_in - money_out
 
-    def add_account_delta(self, account_id: str, delta_cents: int) -> None:
-        self.account_obligations[account_id] = (
-            self.account_obligations.get(account_id, 0) + delta_cents
-        )
+    def _account(self, account_id: str) -> AccountDepositTotals:
+        acct = self.account_totals.get(account_id)
+        if acct is None:
+            acct = AccountDepositTotals()
+            self.account_totals[account_id] = acct
+        return acct
+
+    def add_deposit_receipt(self, account_id: str, amount_cents: int) -> None:
+        acct = self._account(account_id)
+        acct.receipts += amount_cents
+        acct.obligation += amount_cents
+
+    def add_deposit_refund(self, account_id: str, amount_cents: int) -> None:
+        acct = self._account(account_id)
+        acct.refunds += amount_cents
+        acct.obligation -= amount_cents
+
+    def add_deposit_credit(self, account_id: str, amount_cents: int) -> None:
+        acct = self._account(account_id)
+        acct.credits += amount_cents
+        acct.obligation += amount_cents
+
+    def add_deposit_deduction(self, account_id: str, amount_cents: int) -> None:
+        acct = self._account(account_id)
+        acct.deductions += amount_cents
+        acct.obligation -= amount_cents
+
+    def add_deposit_transfer(
+        self, from_account_id: str, to_account_id: str, amount_cents: int
+    ) -> None:
+        self._account(from_account_id).obligation -= amount_cents
+        self._account(to_account_id).obligation += amount_cents
 
 
 def _blank_row() -> dict[str, object]:
@@ -153,7 +192,6 @@ def _blank_row() -> dict[str, object]:
 class _ContextMaps:
     as_of_dt: datetime
     parties_blocked: bool
-    party_names: Mapping[str, str]
     coverage_by_space_area: Mapping[tuple[str, str], str]
     local_days: dict[str, str]
     warning_row_ids: set[tuple[str, str, str]]
@@ -165,18 +203,21 @@ class _ContextMaps:
             self.local_days[time_zone] = cached
         return cached
 
-    def party_label(
+    def resolve_party_name(
         self,
         party_id: str | None,
+        joined_name: object,
         row_key: tuple[str, str, str],
-        fallback: str | None = None,
+        fallback: object = None,
     ) -> str | None:
         if party_id is None:
             return None
         if self.parties_blocked:
             self.warning_row_ids.add(row_key)
             return None
-        return self.party_names.get(party_id) or fallback
+        if joined_name is not None:
+            return str(joined_name)
+        return str(fallback) if fallback is not None else None
 
     def coverage_for(self, space_id: str | None, area: str) -> str | None:
         if space_id is None:
@@ -193,10 +234,6 @@ def _lease_label(space_name: object, contract_starts_on: object) -> str | None:
 def _load_context_maps(connection, context: SnapshotContext) -> _ContextMaps:
     as_of_dt = parse_as_of_utc(context.as_of_utc)
     parties_blocked = "parties" in context.read_blocked_modules
-    party_names: dict[str, str] = {}
-    if not parties_blocked:
-        for row in connection.execute(text("SELECT id, display_name FROM parties")).all():
-            party_names[str(row[0])] = str(row[1])
     coverage: dict[tuple[str, str], str] = {}
     if (
         "operator" not in context.read_blocked_modules
@@ -214,7 +251,6 @@ def _load_context_maps(connection, context: SnapshotContext) -> _ContextMaps:
     return _ContextMaps(
         as_of_dt=as_of_dt,
         parties_blocked=parties_blocked,
-        party_names=party_names,
         coverage_by_space_area=coverage,
         local_days={},
         warning_row_ids=set(),
@@ -388,10 +424,16 @@ def _extract_fee_assessed(
 def _extract_rent_received(
     connection, ctx: _ContextMaps, acc: MoneyExportAccumulator
 ) -> list[dict[str, object]]:
+    rp_col = (
+        "NULL AS recipient_name" if ctx.parties_blocked else "rp.display_name AS recipient_name"
+    )
+    rp_join = (
+        "" if ctx.parties_blocked else " LEFT JOIN parties rp ON rp.id = r.received_by_party_id"
+    )
     stmt = text(
-        "SELECT r.id, r.lease_id, r.payment_batch_id, r.received_on, r.amount_minor, "
-        "r.currency_code, r.payment_method_kind, r.masked_reference, r.received_by_party_id, "
-        "r.notes, COALESCE(al.allocated_minor, 0) AS allocated_minor, "
+        f"SELECT r.id, r.lease_id, r.payment_batch_id, r.received_on, r.amount_minor, "
+        f"r.currency_code, r.payment_method_kind, r.masked_reference, r.received_by_party_id, "
+        f"{rp_col}, r.notes, COALESCE(al.allocated_minor, 0) AS allocated_minor, "
         "orr.id AS owner_report_id, orr.owner_party_id AS reported_by_owner_party_id, "
         "pc.id AS prepaid_check_id, "
         "l.space_id, l.contract_starts_on, s.display_name AS space_name, "
@@ -399,7 +441,8 @@ def _extract_rent_received(
         "FROM rent_receipts r "
         "JOIN leases l ON l.id = r.lease_id "
         "JOIN spaces s ON s.id = l.space_id "
-        "JOIN properties p ON p.id = s.property_id "
+        "JOIN properties p ON p.id = s.property_id"
+        f"{rp_join} "
         "LEFT JOIN ("
         "SELECT receipt_id, SUM(amount_minor) AS allocated_minor "
         "FROM rent_receipt_allocations GROUP BY receipt_id"
@@ -445,7 +488,7 @@ def _extract_rent_received(
                 "lease_label": _lease_label(row["space_name"], row["contract_starts_on"]),
                 "recipient_kind": "party" if recip_id is not None else None,
                 "recipient_party_id": recip_id,
-                "recipient_name": ctx.party_label(recip_id, row_key),
+                "recipient_name": ctx.resolve_party_name(recip_id, row["recipient_name"], row_key),
                 "reported_by_owner_party_id": row["reported_by_owner_party_id"],
                 "source_kind": source_kind,
                 "source_id": source_id,
@@ -475,17 +518,24 @@ def _extract_rent_received(
 def _extract_fee_received(
     connection, ctx: _ContextMaps, acc: MoneyExportAccumulator
 ) -> list[dict[str, object]]:
+    rp_col = (
+        "NULL AS recipient_name" if ctx.parties_blocked else "rp.display_name AS recipient_name"
+    )
+    rp_join = (
+        "" if ctx.parties_blocked else " LEFT JOIN parties rp ON rp.id = r.received_by_party_id"
+    )
     stmt = text(
-        "SELECT r.id, r.lease_id, r.payment_batch_id, r.received_on, r.amount_minor, "
-        "r.currency_code, r.payment_method_kind, r.masked_reference, r.received_by_party_id, "
-        "r.notes, COALESCE(al.allocated_minor, 0) AS allocated_minor, "
+        f"SELECT r.id, r.lease_id, r.payment_batch_id, r.received_on, r.amount_minor, "
+        f"r.currency_code, r.payment_method_kind, r.masked_reference, r.received_by_party_id, "
+        f"{rp_col}, r.notes, COALESCE(al.allocated_minor, 0) AS allocated_minor, "
         "dep.deduction_id, dep.account_id AS deposit_account_id, "
         "l.space_id, l.contract_starts_on, s.display_name AS space_name, "
         "s.property_id, p.display_name AS property_name, p.time_zone "
         "FROM late_fee_receipts r "
         "JOIN leases l ON l.id = r.lease_id "
         "JOIN spaces s ON s.id = l.space_id "
-        "JOIN properties p ON p.id = s.property_id "
+        "JOIN properties p ON p.id = s.property_id"
+        f"{rp_join} "
         "LEFT JOIN ("
         "SELECT receipt_id, SUM(amount_minor) AS allocated_minor "
         "FROM late_fee_receipt_allocations GROUP BY receipt_id"
@@ -533,7 +583,7 @@ def _extract_fee_received(
                 "lease_label": _lease_label(row["space_name"], row["contract_starts_on"]),
                 "recipient_kind": "party" if recip_id is not None else None,
                 "recipient_party_id": recip_id,
-                "recipient_name": ctx.party_label(recip_id, row_key),
+                "recipient_name": ctx.resolve_party_name(recip_id, row["recipient_name"], row_key),
                 "source_kind": "security_deposit_deduction" if is_internal else None,
                 "source_id": str(row["deduction_id"]) if is_internal else None,
                 "funding_source": "deposit_deduction" if is_internal else "external",
@@ -567,15 +617,18 @@ def _extract_fee_received(
 def _extract_scheduled_checks(
     connection, ctx: _ContextMaps, acc: MoneyExportAccumulator
 ) -> list[dict[str, object]]:
+    pp_col = "NULL AS payer_name" if ctx.parties_blocked else "pp.display_name AS payer_name"
+    pp_join = "" if ctx.parties_blocked else " LEFT JOIN parties pp ON pp.id = c.payer_party_id"
     stmt = text(
-        "SELECT c.id, c.expectation_id, c.lease_id, c.payer_party_id, c.received_on, "
+        f"SELECT c.id, c.expectation_id, c.lease_id, c.payer_party_id, {pp_col}, c.received_on, "
         "c.check_dated_on, c.amount_minor, c.currency_code, c.masked_reference, "
         "l.space_id, l.contract_starts_on, s.display_name AS space_name, "
         "s.property_id, p.display_name AS property_name, p.time_zone "
         "FROM prepaid_checks c "
         "JOIN leases l ON l.id = c.lease_id "
         "JOIN spaces s ON s.id = l.space_id "
-        "JOIN properties p ON p.id = s.property_id "
+        "JOIN properties p ON p.id = s.property_id"
+        f"{pp_join} "
         "WHERE c.status = 'scheduled'"
     )
     out: list[dict[str, object]] = []
@@ -604,7 +657,7 @@ def _extract_scheduled_checks(
                 "lease_label": _lease_label(row["space_name"], row["contract_starts_on"]),
                 "payer_kind": "party",
                 "payer_party_id": payer_id,
-                "payer_name": ctx.party_label(payer_id, row_key),
+                "payer_name": ctx.resolve_party_name(payer_id, row["payer_name"], row_key),
                 "source_kind": "rent_expectation",
                 "source_id": str(row["expectation_id"]),
                 "payment_method": "check",
@@ -623,16 +676,30 @@ def _extract_expenses_and_refunds(
     connection, ctx: _ContextMaps, acc: MoneyExportAccumulator
 ) -> list[dict[str, object]]:
     out: list[dict[str, object]] = []
+    party_cols = (
+        "NULL AS payer_name, NULL AS provider_name"
+        if ctx.parties_blocked
+        else "payp.display_name AS payer_name, provp.display_name AS provider_name"
+    )
+    party_joins = (
+        ""
+        if ctx.parties_blocked
+        else (
+            " LEFT JOIN parties payp ON payp.id = e.paid_by_party_id"
+            " LEFT JOIN parties provp ON provp.id = e.provider_party_id"
+        )
+    )
     exp_stmt = text(
         "SELECT e.id, e.property_id, p.display_name AS property_name, p.time_zone, "
         "e.space_id, s.display_name AS space_name, e.category_id, "
         "ec.display_name AS category_name, e.provider_party_id, e.payee_name, "
-        "e.paid_by_kind, e.paid_by_party_id, e.paid_on, e.amount_minor, "
+        f"e.paid_by_kind, e.paid_by_party_id, {party_cols}, e.paid_on, e.amount_minor, "
         "e.currency_code, e.description, e.notes "
         "FROM expenses e "
         "JOIN properties p ON p.id = e.property_id "
         "JOIN expense_categories ec ON ec.id = e.category_id "
-        "LEFT JOIN spaces s ON s.id = e.space_id "
+        "LEFT JOIN spaces s ON s.id = e.space_id"
+        f"{party_joins} "
         "WHERE e.voided_at IS NULL"
     )
     for row in connection.execute(exp_stmt).mappings().all():
@@ -661,11 +728,11 @@ def _extract_expenses_and_refunds(
                 "description": row["description"],
                 "payer_kind": str(row["paid_by_kind"]),
                 "payer_party_id": payer_id,
-                "payer_name": ctx.party_label(payer_id, row_key),
+                "payer_name": ctx.resolve_party_name(payer_id, row["payer_name"], row_key),
                 "recipient_kind": "provider" if prov_id is not None else "payee",
                 "recipient_name": str(row["payee_name"]),
                 "provider_party_id": prov_id,
-                "provider_name": ctx.party_label(prov_id, row_key),
+                "provider_name": ctx.resolve_party_name(prov_id, row["provider_name"], row_key),
                 "funding_source": str(row["paid_by_kind"]),
                 "currency_code": str(row["currency_code"]),
                 "money_out": format_usd_cents(amount),
@@ -680,16 +747,23 @@ def _extract_expenses_and_refunds(
         acc.add_cash_movement(money_out=amount)
         out.append(item)
 
+    ref_prov_col = (
+        "NULL AS provider_name" if ctx.parties_blocked else "provp.display_name AS provider_name"
+    )
+    ref_prov_join = (
+        "" if ctx.parties_blocked else " LEFT JOIN parties provp ON provp.id = e.provider_party_id"
+    )
     ref_stmt = text(
         "SELECT f.id, f.expense_id, f.received_on, f.amount_minor, f.currency_code, f.notes, "
         "e.property_id, p.display_name AS property_name, p.time_zone, "
         "e.space_id, s.display_name AS space_name, e.category_id, "
-        "ec.display_name AS category_name, e.provider_party_id "
+        f"ec.display_name AS category_name, e.provider_party_id, {ref_prov_col} "
         "FROM expense_refunds f "
         "JOIN expenses e ON e.id = f.expense_id "
         "JOIN properties p ON p.id = e.property_id "
         "JOIN expense_categories ec ON ec.id = e.category_id "
-        "LEFT JOIN spaces s ON s.id = e.space_id "
+        "LEFT JOIN spaces s ON s.id = e.space_id"
+        f"{ref_prov_join} "
         "WHERE f.voided_at IS NULL AND e.voided_at IS NULL"
     )
     for row in connection.execute(ref_stmt).mappings().all():
@@ -715,7 +789,7 @@ def _extract_expenses_and_refunds(
                 "category_id": str(row["category_id"]),
                 "category_name": str(row["category_name"]),
                 "provider_party_id": prov_id,
-                "provider_name": ctx.party_label(prov_id, row_key),
+                "provider_name": ctx.resolve_party_name(prov_id, row["provider_name"], row_key),
                 "source_kind": "expense",
                 "source_id": str(row["expense_id"]),
                 "funding_source": "external",
@@ -738,17 +812,31 @@ def _extract_deposit_cash_events(
     connection, ctx: _ContextMaps, acc: MoneyExportAccumulator
 ) -> list[dict[str, object]]:
     out: list[dict[str, object]] = []
+    rec_party_cols = (
+        "NULL AS payer_party_name, NULL AS recip_party_name"
+        if ctx.parties_blocked
+        else "fp.display_name AS payer_party_name, rp.display_name AS recip_party_name"
+    )
+    rec_party_joins = (
+        ""
+        if ctx.parties_blocked
+        else (
+            " LEFT JOIN parties fp ON fp.id = dr.received_from_party_id"
+            " LEFT JOIN parties rp ON rp.id = dr.received_by_party_id"
+        )
+    )
     rec_stmt = text(
         "SELECT dr.id, dr.account_id, dr.received_on, dr.amount_minor, dr.currency_code, "
         "dr.received_from_party_id, dr.received_from_name, dr.received_by_kind, "
-        "dr.received_by_party_id, dr.received_by_name, dr.notes, "
+        f"dr.received_by_party_id, dr.received_by_name, {rec_party_cols}, dr.notes, "
         "a.lease_id, a.property_id, a.space_id, l.contract_starts_on, "
         "s.display_name AS space_name, p.display_name AS property_name, p.time_zone "
         "FROM security_deposit_receipts dr "
         "JOIN security_deposit_accounts a ON a.id = dr.account_id "
         "JOIN leases l ON l.id = a.lease_id "
         "JOIN spaces s ON s.id = a.space_id "
-        "JOIN properties p ON p.id = a.property_id "
+        "JOIN properties p ON p.id = a.property_id"
+        f"{rec_party_joins} "
         "WHERE dr.voided_at IS NULL"
     )
     for row in connection.execute(rec_stmt).mappings().all():
@@ -779,13 +867,13 @@ def _extract_deposit_cash_events(
                 "lease_label": _lease_label(row["space_name"], row["contract_starts_on"]),
                 "payer_kind": "party" if payer_id is not None else None,
                 "payer_party_id": payer_id,
-                "payer_name": ctx.party_label(
-                    payer_id, row_key, fallback=row["received_from_name"]
+                "payer_name": ctx.resolve_party_name(
+                    payer_id, row["payer_party_name"], row_key, fallback=row["received_from_name"]
                 ),
                 "recipient_kind": str(row["received_by_kind"]),
                 "recipient_party_id": recip_id,
-                "recipient_name": ctx.party_label(
-                    recip_id, row_key, fallback=row["received_by_name"]
+                "recipient_name": ctx.resolve_party_name(
+                    recip_id, row["recip_party_name"], row_key, fallback=row["received_by_name"]
                 ),
                 "funding_source": "external",
                 "deposit_account_id": str(row["account_id"]),
@@ -802,19 +890,26 @@ def _extract_deposit_cash_events(
         acc.deposit_receipts_cents += amount
         acc.deposit_receipts_count += 1
         acc.add_cash_movement(money_in=amount)
-        acc.add_account_delta(str(row["account_id"]), amount)
+        acc.add_deposit_receipt(str(row["account_id"]), amount)
         out.append(item)
 
+    ref_rp_col = (
+        "NULL AS recip_party_name" if ctx.parties_blocked else "rp.display_name AS recip_party_name"
+    )
+    ref_rp_join = (
+        "" if ctx.parties_blocked else " LEFT JOIN parties rp ON rp.id = df.recipient_party_id"
+    )
     ref_stmt = text(
         "SELECT df.id, df.account_id, df.authorized_by_settlement_id, df.recipient_party_id, "
-        "df.recipient_name, df.paid_on, df.amount_minor, df.currency_code, df.delivery_status, "
-        "df.notes, a.lease_id, a.property_id, a.space_id, l.contract_starts_on, "
+        f"df.recipient_name, {ref_rp_col}, df.paid_on, df.amount_minor, df.currency_code, "
+        "df.delivery_status, df.notes, a.lease_id, a.property_id, a.space_id, l.contract_starts_on, "
         "s.display_name AS space_name, p.display_name AS property_name, p.time_zone "
         "FROM security_deposit_refunds df "
         "JOIN security_deposit_accounts a ON a.id = df.account_id "
         "JOIN leases l ON l.id = a.lease_id "
         "JOIN spaces s ON s.id = a.space_id "
-        "JOIN properties p ON p.id = a.property_id "
+        "JOIN properties p ON p.id = a.property_id"
+        f"{ref_rp_join} "
         "WHERE df.voided_at IS NULL"
     )
     for row in connection.execute(ref_stmt).mappings().all():
@@ -844,8 +939,8 @@ def _extract_deposit_cash_events(
                 "lease_label": _lease_label(row["space_name"], row["contract_starts_on"]),
                 "recipient_kind": "party",
                 "recipient_party_id": recip_id,
-                "recipient_name": ctx.party_label(
-                    recip_id, row_key, fallback=row["recipient_name"]
+                "recipient_name": ctx.resolve_party_name(
+                    recip_id, row["recip_party_name"], row_key, fallback=row["recipient_name"]
                 ),
                 "source_kind": "security_deposit_settlement",
                 "source_id": str(row["authorized_by_settlement_id"]),
@@ -864,7 +959,7 @@ def _extract_deposit_cash_events(
         acc.deposit_refunds_cents += amount
         acc.deposit_refunds_count += 1
         acc.add_cash_movement(money_out=amount)
-        acc.add_account_delta(str(row["account_id"]), -amount)
+        acc.add_deposit_refund(str(row["account_id"]), amount)
         out.append(item)
     return out
 
@@ -929,7 +1024,7 @@ def _extract_deposit_settlement_and_transfers(
         acc.note_date(approved_day)
         acc.deposit_credits_cents += amount
         acc.deposit_credits_count += 1
-        acc.add_account_delta(str(row["account_id"]), amount)
+        acc.add_deposit_credit(str(row["account_id"]), amount)
         out.append(item)
 
     ded_stmt = text(
@@ -986,7 +1081,7 @@ def _extract_deposit_settlement_and_transfers(
         acc.note_date(approved_day)
         acc.deposit_deductions_cents += amount
         acc.deposit_deductions_count += 1
-        acc.add_account_delta(str(row["account_id"]), -amount)
+        acc.add_deposit_deduction(str(row["account_id"]), amount)
         out.append(item)
 
     tr_stmt = text(
@@ -1040,8 +1135,7 @@ def _extract_deposit_settlement_and_transfers(
         acc.note_date(str(row["transferred_on"]))
         acc.transfer_source_obligation_cents -= amount
         acc.transfer_dest_obligation_cents += amount
-        acc.add_account_delta(str(row["from_account_id"]), -amount)
-        acc.add_account_delta(str(row["to_account_id"]), amount)
+        acc.add_deposit_transfer(str(row["from_account_id"]), str(row["to_account_id"]), amount)
         out.append(item)
     return out
 
