@@ -2,7 +2,8 @@ DATA-004 Slice B1 Code Review (Maintenance Projections & Settings Coverage)
 Commit: 96f67b71 (branch CSV-export)
 Reviewed: 2026-12-30
 Reviewer: Independent Review Subagent
-Verdict: CHANGES REQUESTED (2 open: 0 P0, 1 P1, 1 P2; 0 regressed)
+Focused re-review: 2026-12-30 against 690ef475
+Verdict: APPROVED (0 open, 0 regressed)
 
 Scope reviewed:
 - DATA-004 Slice B1 ("Maintenance, costs, quotes, assignments, appointments, journal and
@@ -11,10 +12,14 @@ Scope reviewed:
   docs/database/operator-business/operations-and-communications.md, and AGENTS.md.
 
 ================================================================================
-1. Maintenance Export Readers (modules/maintenance/infrastructure/export_readers.py)
+Resolved findings — Maintenance export readers and package coverage
 ================================================================================
 
-[B1-01] [P1] MaintenanceQuotesExportReader silently drops orphan quotes via INNER JOIN
+[B1-01] [P1] resolved — 2026-12-30
+At 690ef475, maintenance/infrastructure/export_readers.py:332-346,391-399 retains
+orphan quotes and raises missing_required_reference. Lines 43-57,381-387,417-436
+warn when expiration depends on the reported time zone.
+Original finding: MaintenanceQuotesExportReader silently drops orphan quotes via INNER JOIN
 maintenance_issues and silently falls back to reported_timezone when portfolio is read-blocked
 - Files:
   - application/apps/server/app/modules/maintenance/infrastructure/export_readers.py:39-48 (_quote_status)
@@ -39,7 +44,12 @@ maintenance_issues and silently falls back to reported_timezone when portfolio i
     `p.time_zone` is unavailable) and a non-withdrawn, non-declined quote evaluates
     `valid_through` via the fallback `reported_timezone`.
 
-[B1-02] [P2] MaintenanceIssueExpensesExportReader does not verify expense_id existence in
+[B1-02] [P2] resolved — 2026-12-30
+At 690ef475, maintenance/infrastructure/export_readers.py:682-703,715-737 rejects
+missing expenses when Finance is readable and omits the join when blocked.
+exports/domain/package_docs.py:278-286 matches the partial Milestone B label in
+application/apps/web/src/app/csv-export.tsx:1556-1560.
+Original finding: MaintenanceIssueExpensesExportReader does not verify expense_id existence in
 expenses when finance is readable, and README.txt still prints "Core records (Release A)"
 when Milestone B categories are partially active
 - Files:
