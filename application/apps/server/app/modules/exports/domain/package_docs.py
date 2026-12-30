@@ -17,6 +17,7 @@ from app.modules.exports.domain.models import (
     DatasetOutcomeStatus,
     DisclosureOptions,
     ExportDatasetDescriptor,
+    Milestone,
     SelectionOrigin,
 )
 
@@ -274,11 +275,13 @@ def render_readme_txt(data: ReadmeBuildInput) -> bytes:
     money_requested = money_row is not None and money_row.selection != SelectionOrigin.EXCLUDED
     money_included = money_row is not None and money_row.status == DatasetOutcomeStatus.INCLUDED
     status_header = "PARTIAL" if data.is_partial else "COMPLETE"
-    scope_label = (
-        "Core records (Release A)"
-        if data.coverage_scope == CoverageScope.CORE_RECORDS
-        else "Full records (Release B)"
-    )
+    has_active_milestone_b = any(desc.milestone == Milestone.B for desc in data.descriptors)
+    if data.coverage_scope == CoverageScope.FULL_RECORDS:
+        scope_label = "Full records (Release B)"
+    elif has_active_milestone_b:
+        scope_label = "Core records + available operational records"
+    else:
+        scope_label = "Core records (Release A)"
 
     lines: list[str] = [
         f"{status_header} — Stedana Workspace CSV Export",

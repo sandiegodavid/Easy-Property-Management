@@ -29,6 +29,7 @@ from app.modules.exports.application.worker import (
     ExportWorkerDeps,
     SupervisedExportWorker,
 )
+from app.modules.exports.domain.formatting import ExportSerializationError
 from app.modules.exports.domain.lifecycle import ExportActorKind, ExportJobState
 from app.modules.exports.domain.models import (
     DatasetOutcomeStatus,
@@ -773,7 +774,152 @@ def test_b1_settings_http_catalog_preview_estimates_and_end_to_end_zip(tmp_path:
             for key in maint_keys:
                 assert f"{key}.csv" in names
             readme = zf.read("README.txt").decode("utf-8")
+            assert "Coverage scope: Core records + available operational records" in readme
             assert "inspections, tasks, communications, owners, reviews, documents" in readme
+
+
+def test_b1_orphan_quote_and_expense_link_validation_and_quote_tz_fallback_warning(
+    tmp_path: Path,
+) -> None:
+    db_path = _init_business_db(tmp_path)
+    _seed_maintenance_fixture(db_path)
+
+    # 1. Portfolio read-blocked (parties readable): quote with valid_through emits
+    #    optional_enrichment_unavailable when falling back to reported_timezone.
+    readers = build_maintenance_export_readers()
+    engine = create_engine(f"sqlite:///{db_path}")
+    ctx_port_blocked = SnapshotContext(
+        workspace_id=_WS_ID,
+        workspace_generation=1,
+        as_of_utc=_AS_OF,
+        format_version="1.0",
+        disclosures=DisclosureOptions(),
+        read_blocked_modules=frozenset({"portfolio"}),
+    )
+    try:
+        with engine.connect() as conn:
+            quote_warnings: list[str] = []
+            for batch in readers["maintenance/quotes"].read_batches(
+                conn,
+                ctx_port_blocked,
+                DatasetReadScope(
+                    dataset_key="maintenance/quotes",
+                    selection_origin=SelectionOrigin.SELECTED,
+                ),
+            ):
+                quote_warnings.extend(batch.warnings)
+    finally:
+        engine.dispose()
+    # 2 active/expired quotes have valid_through IS NOT NULL -> 2 fallback warnings!
+    assert quote_warnings == [
+        "optional_enrichment_unavailable",
+        "optional_enrichment_unavailable",
+    ]
+
+    # 2. Finance read-blocked: MaintenanceIssueExpensesExportReader never opens `expenses` table.
+    touched_expenses: list[str] = []
+    raw_conn = sqlite3.connect(db_path)
+
+    def _deny_expenses(action, arg1, _arg2, _dbname, _source):
+        if action == sqlite3.SQLITE_READ and arg1 == "expenses":
+            touched_expenses.append(str(arg1))
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    raw_conn.set_authorizer(_deny_expenses)
+    fin_blocked_engine = create_engine("sqlite://", creator=lambda: raw_conn)
+    ctx_fin_blocked = SnapshotContext(
+        workspace_id=_WS_ID,
+        workspace_generation=1,
+        as_of_utc=_AS_OF,
+        format_version="1.0",
+        disclosures=DisclosureOptions(),
+        read_blocked_modules=frozenset({"finance"}),
+    )
+    try:
+        with fin_blocked_engine.connect() as conn:
+            link_rows = [
+                row
+                for batch in readers["maintenance/issue_expenses"].read_batches(
+                    conn,
+                    ctx_fin_blocked,
+                    DatasetReadScope(
+                        dataset_key="maintenance/issue_expenses",
+                        selection_origin=SelectionOrigin.SELECTED,
+                    ),
+                )
+                for row in batch.rows
+            ]
+    finally:
+        fin_blocked_engine.dispose()
+    assert touched_expenses == []
+    assert len(link_rows) == 2
+
+    # 3. Orphan quote (missing maintenance_issues row) fails explicitly instead of silently dropping.
+    corrupt_conn = sqlite3.connect(db_path)
+    corrupt_conn.execute("PRAGMA foreign_keys = OFF")
+    corrupt_conn.execute(
+        "INSERT INTO maintenance_quotes "
+        "(id, issue_id, provider_party_id, provider_display_name_snapshot, label, scope_summary, "
+        "amount_minor, currency_code, received_on, idempotency_key, request_fingerprint, created_at) "
+        "VALUES ('b1000000-0000-4000-8000-000000000499', 'b1000000-0000-4000-8000-999999999999', "
+        "?, 'Apex Old', 'Orphan Q', 'ORPHAN', 10000, 'USD', '2026-06-15', 'ik-q99', ?, ?)",
+        (_PROV_A_ID, "e" * 64, _TS),
+    )
+    # 4. Orphan expense link (missing expenses row) fails explicitly when finance is readable.
+    corrupt_conn.execute(
+        "INSERT INTO maintenance_issue_expense_links "
+        "(id, issue_id, expense_id, idempotency_key, request_fingerprint, created_at) "
+        "VALUES ('b1000000-0000-4000-8000-000000000899', ?, "
+        "'b1000000-0000-4000-8000-888888888888', 'ik-l99', ?, ?)",
+        (_ISSUE_1, "4" * 64, _TS),
+    )
+    corrupt_conn.commit()
+    corrupt_conn.close()
+
+    engine2 = create_engine(f"sqlite:///{db_path}")
+    ctx_clean = SnapshotContext(
+        workspace_id=_WS_ID,
+        workspace_generation=1,
+        as_of_utc=_AS_OF,
+        format_version="1.0",
+        disclosures=DisclosureOptions(),
+    )
+    try:
+        with engine2.connect() as conn:
+            try:
+                list(
+                    readers["maintenance/quotes"].read_batches(
+                        conn,
+                        ctx_clean,
+                        DatasetReadScope(
+                            dataset_key="maintenance/quotes",
+                            selection_origin=SelectionOrigin.SELECTED,
+                        ),
+                    )
+                )
+            except ExportSerializationError as exc:
+                assert exc.code == "missing_required_reference"
+            else:
+                raise AssertionError("Expected missing_required_reference for orphan quote")
+
+            try:
+                list(
+                    readers["maintenance/issue_expenses"].read_batches(
+                        conn,
+                        ctx_clean,
+                        DatasetReadScope(
+                            dataset_key="maintenance/issue_expenses",
+                            selection_origin=SelectionOrigin.SELECTED,
+                        ),
+                    )
+                )
+            except ExportSerializationError as exc:
+                assert exc.code == "missing_required_reference"
+            else:
+                raise AssertionError("Expected missing_required_reference for orphan expense link")
+    finally:
+        engine2.dispose()
 
 
 def test_b1_registry_rejects_unknown_active_category() -> None:

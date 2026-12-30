@@ -22,6 +22,7 @@ from app.modules.exports.application.reader_helpers import (
     yield_byte_bounded_batches,
 )
 from app.modules.exports.domain.formatting import (
+    ExportSerializationError,
     format_local_datetime_from_utc,
     format_usd_cents,
 )
@@ -39,17 +40,21 @@ def _provider_enrichment_warnings(batch: Sequence[Mapping[str, object]]) -> tupl
     )
 
 
-def _quote_status(row: Mapping[str, object], as_of_dt: datetime) -> str:
+def _quote_status(row: Mapping[str, object], as_of_dt: datetime) -> tuple[str, bool]:
     if row["withdrawn_at"] is not None:
-        return "withdrawn"
+        return "withdrawn", False
     if row["declined_at"] is not None:
-        return "declined"
+        return "declined", False
     valid_through = row["valid_through"]
     if valid_through is not None:
-        local_day = local_day_iso(as_of_dt, str(row["effective_time_zone"]))
+        prop_tz = row["property_time_zone"]
+        used_fallback = prop_tz is None
+        tz = str(prop_tz) if prop_tz is not None else str(row["reported_time_zone"])
+        local_day = local_day_iso(as_of_dt, tz)
         if str(valid_through) < local_day:
-            return "expired"
-    return "active"
+            return "expired", used_fallback
+        return "active", used_fallback
+    return "active", False
 
 
 def _portfolio_issue_joins(portfolio_blocked: bool) -> tuple[str, str]:
@@ -324,6 +329,44 @@ class MaintenanceQuotesExportReader:
     def owning_module(self) -> str:
         return "maintenance"
 
+    @staticmethod
+    def _project_quote_rows(
+        rows: Sequence[Mapping[str, object]],
+        as_of_dt: datetime,
+    ) -> tuple[list[dict[str, object]], frozenset[str]]:
+        projected: list[dict[str, object]] = []
+        tz_fallback_ids: set[str] = set()
+        for row in rows:
+            if row["matched_issue_id"] is None:
+                raise ExportSerializationError(
+                    "missing_required_reference",
+                    "Maintenance quote references a missing maintenance issue.",
+                    field_name="issue_id",
+                )
+            status, used_fallback = _quote_status(row, as_of_dt)
+            quote_id = str(row["id"])
+            if used_fallback:
+                tz_fallback_ids.add(quote_id)
+            projected.append(
+                {
+                    "quote_id": quote_id,
+                    "issue_id": str(row["issue_id"]),
+                    "provider_party_id": str(row["provider_party_id"]),
+                    "provider_name": row["provider_name"],
+                    "label": str(row["label"]),
+                    "scope_summary": row["scope_summary"],
+                    "amount": format_usd_cents(int(row["amount_minor"])),
+                    "currency_code": str(row["currency_code"]),
+                    "received_on": str(row["received_on"]),
+                    "valid_through": row["valid_through"],
+                    "earliest_work_start_on": row["earliest_work_start_on"],
+                    "estimated_work_finish_on": row["estimated_work_finish_on"],
+                    "status": status,
+                    "terms_notes": row["terms_notes"],
+                }
+            )
+        return projected, frozenset(tz_fallback_ids)
+
     def read_batches(
         self,
         connection,
@@ -336,22 +379,23 @@ class MaintenanceQuotesExportReader:
         batch_limit = max(1, context.max_batch_rows)
         portfolio_blocked = "portfolio" in context.read_blocked_modules
         parties_blocked = "parties" in context.read_blocked_modules
-        tz_col = (
-            "i.reported_timezone AS effective_time_zone"
+        prop_tz_col = (
+            "NULL AS property_time_zone"
             if portfolio_blocked
-            else "COALESCE(p.time_zone, i.reported_timezone) AS effective_time_zone"
+            else "p.time_zone AS property_time_zone"
         )
         prop_join = "" if portfolio_blocked else " LEFT JOIN properties p ON p.id = i.property_id"
         party_col, party_join = _parties_join(
             parties_blocked, "q.provider_party_id", "provider_name"
         )
         base_sql = (
-            f"SELECT q.id, q.issue_id, q.provider_party_id, {party_col}, q.label, "
-            "q.scope_summary, q.amount_minor, q.currency_code, q.received_on, q.valid_through, "
-            "q.earliest_work_start_on, q.estimated_work_finish_on, q.withdrawn_at, q.declined_at, "
-            f"q.terms_notes, {tz_col} "
+            f"SELECT q.id, q.issue_id, i.id AS matched_issue_id, q.provider_party_id, {party_col}, "
+            "q.label, q.scope_summary, q.amount_minor, q.currency_code, q.received_on, "
+            "q.valid_through, q.earliest_work_start_on, q.estimated_work_finish_on, "
+            f"q.withdrawn_at, q.declined_at, q.terms_notes, {prop_tz_col}, "
+            "i.reported_timezone AS reported_time_zone "
             "FROM maintenance_quotes q "
-            f"JOIN maintenance_issues i ON i.id = q.issue_id{prop_join}{party_join} "
+            f"LEFT JOIN maintenance_issues i ON i.id = q.issue_id{prop_join}{party_join} "
             "WHERE NOT EXISTS ("
             "SELECT 1 FROM maintenance_quotes newer WHERE newer.replaces_quote_id = q.id)"
         )
@@ -370,30 +414,26 @@ class MaintenanceQuotesExportReader:
             if not rows:
                 break
             cursor = (str(rows[-1]["issue_id"]), str(rows[-1]["id"]))
-            projected = [
-                {
-                    "quote_id": str(row["id"]),
-                    "issue_id": str(row["issue_id"]),
-                    "provider_party_id": str(row["provider_party_id"]),
-                    "provider_name": row["provider_name"],
-                    "label": str(row["label"]),
-                    "scope_summary": row["scope_summary"],
-                    "amount": format_usd_cents(int(row["amount_minor"])),
-                    "currency_code": str(row["currency_code"]),
-                    "received_on": str(row["received_on"]),
-                    "valid_through": row["valid_through"],
-                    "earliest_work_start_on": row["earliest_work_start_on"],
-                    "estimated_work_finish_on": row["estimated_work_finish_on"],
-                    "status": _quote_status(row, as_of_dt),
-                    "terms_notes": row["terms_notes"],
-                }
-                for row in rows
-            ]
+            projected, tz_fallback_ids = self._project_quote_rows(rows, as_of_dt)
+
+            def _quote_warnings(
+                batch: Sequence[Mapping[str, object]],
+                fallback_ids: frozenset[str] = tz_fallback_ids,
+            ) -> tuple[str, ...]:
+                return tuple(
+                    "optional_enrichment_unavailable"
+                    for item in batch
+                    if (
+                        (item["provider_party_id"] is not None and item["provider_name"] is None)
+                        or str(item["quote_id"]) in fallback_ids
+                    )
+                )
+
             yield from yield_byte_bounded_batches(
                 projected,
                 max_batch_bytes=context.max_batch_bytes,
                 ref_extractor=_issue_refs,
-                warning_extractor=_provider_enrichment_warnings,
+                warning_extractor=_quote_warnings,
             )
 
 
@@ -639,6 +679,30 @@ class MaintenanceIssueExpensesExportReader:
     def owning_module(self) -> str:
         return "maintenance"
 
+    @staticmethod
+    def _project_rows(
+        rows: Sequence[Mapping[str, object]],
+        *,
+        validate_expense: bool,
+    ) -> list[dict[str, object]]:
+        projected: list[dict[str, object]] = []
+        for row in rows:
+            if validate_expense and row["matched_expense_id"] is None:
+                raise ExportSerializationError(
+                    "missing_required_reference",
+                    "Maintenance expense link references a missing expense.",
+                    field_name="expense_id",
+                )
+            projected.append(
+                {
+                    "link_id": str(row["id"]),
+                    "issue_id": str(row["issue_id"]),
+                    "expense_id": str(row["expense_id"]),
+                    "archived_at_utc": row["archived_at"],
+                }
+            )
+        return projected
+
     def read_batches(
         self,
         connection,
@@ -648,9 +712,12 @@ class MaintenanceIssueExpensesExportReader:
         _ = scope
         assert_modules_readable(context, ("maintenance",))
         batch_limit = max(1, context.max_batch_rows)
+        finance_blocked = "finance" in context.read_blocked_modules
+        exp_col = "" if finance_blocked else ", e.id AS matched_expense_id"
+        exp_join = "" if finance_blocked else " LEFT JOIN expenses e ON e.id = l.expense_id"
         base_sql = (
-            "SELECT l.id, l.issue_id, l.expense_id, l.archived_at "
-            "FROM maintenance_issue_expense_links l"
+            f"SELECT l.id, l.issue_id, l.expense_id, l.archived_at{exp_col} "
+            f"FROM maintenance_issue_expense_links l{exp_join}"
         )
         cursor: tuple[str, str] | None = None
         while True:
@@ -667,15 +734,7 @@ class MaintenanceIssueExpensesExportReader:
             if not rows:
                 break
             cursor = (str(rows[-1]["issue_id"]), str(rows[-1]["id"]))
-            projected = [
-                {
-                    "link_id": str(row["id"]),
-                    "issue_id": str(row["issue_id"]),
-                    "expense_id": str(row["expense_id"]),
-                    "archived_at_utc": row["archived_at"],
-                }
-                for row in rows
-            ]
+            projected = self._project_rows(rows, validate_expense=not finance_blocked)
             yield from yield_byte_bounded_batches(
                 projected,
                 max_batch_bytes=context.max_batch_bytes,
