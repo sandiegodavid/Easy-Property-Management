@@ -1,0 +1,100 @@
+DATA-004 Slice A1 Code Review Response
+======================================
+Original review: docs/pending_code_review_comments/DATA_004_SLICE_A1_d6a2b1dd_REVIEW_COMMENTS.txt
+Initial commit: d6a2b1dd (branch: CSV-export)
+Response date: 2026-12-29
+
+Summary of Changes
+------------------
+
+[A1-04] [P0] Fixed routing/account false positives and expanded official-ID detection
+- application/apps/server/app/modules/exports/domain/privacy.py:61-82, 134-152:
+  - Replaced broad _ROUTING_ACCOUNT_PATTERN with structured _ROUTING_OR_ACCOUNT_PATTERN
+    (requiring numeric or masked-numeric sequences, never matching plain English words),
+    structured _IBAN_PATTERN / _LABELED_IBAN_PATTERN, and _LABELED_BIC_PATTERN
+    (requiring explicit delimiter + 8/11-char BIC).
+  - Added _LABELED_OFFICIAL_ID_PATTERN and tightened _MASKED_OFFICIAL_ID_PATTERN to catch
+    space-separated/unhyphenated labeled SSNs, EINs (12-3456789), and multi-group masked
+    values including XXX-XX-6789 / xxx-xx-6789 / **-***6789.
+- application/apps/server/app/modules/exports/tests/test_a1_selection_and_privacy.py:293-336:
+  - Added ordinary-English non-match assertions ("Routing plumber to unit 2B",
+    "Swift response from tenant regarding leak", "Bank account closed by owner last month",
+    etc.) and masked/unmasked SSN/EIN/IBAN/SWIFT regression fixtures.
+
+[A1-05] [P1] Hardened validate_public_url against malformed URLs, fragments, shorthand/CGNAT hosts & control chars
+- application/apps/server/app/modules/exports/domain/privacy.py:16-51, 155-204:
+  - Rejects ASCII control characters and internal whitespace with "prohibited_invalid_url".
+  - Wraps urlsplit and parsed.port access in try/except ValueError -> "prohibited_invalid_url".
+  - Inspects both parsed.query and parsed.fragment with normalized parameter keys
+    (lowercased, `-` -> `_`) covering auth_token, api_key, access_token, client_secret,
+    bearer, x_amz_algorithm, googleaccessid, etc.
+  - Enforces `not ip.is_global` (including IPv4-mapped IPv6) covering CGNAT 100.64.0.0/10,
+    and rejects dotted numeric/octal/hex IPv4 shorthand hosts (127.1, 0177.0.0.1).
+- application/apps/server/app/modules/exports/tests/test_a1_selection_and_privacy.py:239-277:
+  - Added regression assertions for malformed IPv6, newlines, shorthand loopback, octal IPv4,
+    CGNAT, secret fragments (#access_token=...), and hyphenated/cloud query params.
+
+[A1-06] [P1] Tightened validate_masked_payment_reference and removed dead ternary
+- application/apps/server/app/modules/exports/domain/privacy.py:92-95, 207-222, 260:
+  - Enforces max 6 total digits (_MAX_MASKED_REF_DIGITS) and rejects separator-grouped
+    all-digit sequences (_UNMASKED_DIGIT_GROUPS_PATTERN) so 1234-5678-9012, 021-000-021,
+    123 456 789 012 and 123-456 are rejected while ****1234, ••••4242, ACH ****4242 and
+    Check #1042 remain allowed.
+  - Simplified sanitized_value=None at line 260.
+- application/apps/server/app/modules/exports/tests/test_a1_selection_and_privacy.py:279-291:
+  - Added regression assertions for multi-group numeric references and ACH ****4242.
+
+[A1-01] [P1] Bound requested_datasets and blocked_datasets into selection_digest
+- application/apps/server/app/modules/exports/domain/selection.py:34-66, 250-264:
+  - Introduced SelectionDigestInputs and included canonical requested_datasets and
+    blocked_datasets (dataset_key, reason_code, blocked_by_module, blocked_by_dependency)
+    in compute_selection_digest.
+- application/apps/server/app/modules/exports/tests/test_a1_selection_and_privacy.py:165-172:
+  - Verified distinct digests between partial-blocked plans and unblocked subsets, and
+    between distinct all-blocked selections.
+
+[A1-02] [P1] Resolved Tier 2 read_blocked withholding before computing/validating disclosures
+- application/apps/server/app/modules/exports/domain/selection.py:222-246:
+  - Moved _resolve_blocked_datasets ahead of applicable_disclosures_for_selection and
+    _validate_disclosures so blocked datasets never advertise or accept inapplicable
+    disclosures.
+- application/apps/server/app/modules/exports/tests/test_a1_selection_and_privacy.py:174-200:
+  - Added tests verifying blocked Money and blocked Communications drop inapplicable
+    disclosures and reject enabled switches.
+
+[A1-03] [P1] Scoped PROVIDER_REFERENCES applicability strictly to opt-in provider datasets
+- application/apps/server/app/modules/exports/domain/selection.py:83-98:
+  - Removed `or item.key == "people/providers"` from applicable_disclosures_for_selection.
+- application/apps/server/app/modules/exports/tests/test_a1_selection_and_privacy.py:124-132:
+  - Verified selecting people/providers alone with include_provider_references=True raises
+    ExportPlanError("inapplicable_disclosure") and omits PROVIDER_REFERENCES from
+    applicable_disclosures.
+
+[A1-07] [P1] Aligned contract field nullability with live SQLite schema
+- application/apps/server/app/modules/exports/domain/contract_v1_core.py:486:
+  - Set people/provider_references.reference_name nullable=True.
+- application/apps/server/app/modules/exports/domain/contract_v1_operations.py:345-346, 592-595:
+  - Set maintenance/work_journal.follow_up_required, operator_verified, and
+    communications/communications.recorded_at_utc nullable=True; marked
+    communications/communications.occurred_at_utc nullable=False (NOT NULL in DB).
+- application/apps/server/app/modules/exports/tests/test_a1_contract_and_registry.py:567-598:
+  - Added test_single_table_contract_descriptors_align_with_live_sqlite_nullability checking
+    every single-table dataset against live initialize_latest_schema() metadata.
+
+[A1-08] [P2] Closed ExportRegistry build-time invariants and transitive execution_order
+- application/apps/server/app/modules/exports/application/registry.py:88-267, 456-487:
+  - Enforced non-empty required_modules, source_tables, order_by; row_key subset of
+    order_by; parent row_key subset of required_when_parent; active-milestone dependency
+    closure; opt-in dependency leak rejection; cross-milestone expected_references check.
+  - Updated execution_order() to validate unknown keys with ExportPlanError and sort
+    children before transitive ancestors across arbitrary subsets.
+- application/apps/server/app/modules/exports/tests/test_a1_contract_and_registry.py:678-738
+  and test_a1_selection_and_privacy.py:63-68:
+  - Added unit tests for every new build-time rejection code and non-closed execution_order.
+
+Validation Results
+------------------
+- `.venv/bin/ruff check apps/server/app/modules/exports` -> All checks passed!
+- `.venv/bin/ruff format --check apps/server/app/modules/exports` -> 17 files already formatted
+- `.venv/bin/python scripts/check_module_complexity.py` -> Module findings {}
+- `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` -> 14 passed in 0.98s

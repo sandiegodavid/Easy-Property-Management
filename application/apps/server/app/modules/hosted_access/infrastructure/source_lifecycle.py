@@ -67,6 +67,7 @@ class LifecycleOptions(TypedDict, total=False):
     workspace_guard: WorkspaceGuard | None
     active_unit_count: Callable[[], int] | None
     on_break_glass_committed: Callable[[str], None] | None
+    on_lifecycle_revocation: Callable[[str, object], None] | None
 
 
 class LifecycleAuthorization(TypedDict, total=False):
@@ -130,6 +131,7 @@ class SourceLifecycle:
         self.workspace_guard = options.get("workspace_guard")
         self.active_unit_count = options.get("active_unit_count")
         self.on_break_glass_committed = options.get("on_break_glass_committed")
+        self.on_lifecycle_revocation = options.get("on_lifecycle_revocation")
 
     @staticmethod
     def _scope(meta, actor, ref):
@@ -285,6 +287,15 @@ class SourceLifecycle:
             self.on_break_glass_committed is not None
         ):
             self.on_break_glass_committed(intent.kind)
+        if self.on_lifecycle_revocation is not None and intent.kind in {
+            "revoke",
+            "disable",
+            "rebind",
+            "drain",
+            "verify_restore_binding",
+            "break_glass_primary_transfer",
+        }:
+            self.on_lifecycle_revocation(intent.kind, revocation)
         return outcome
 
     def _dispatch_intent(self, connection, ctx: _IntentDispatch):
@@ -307,6 +318,8 @@ class SourceLifecycle:
         if kind in _BREAK_GLASS_KINDS:
             return self._break_glass(connection, ctx.meta, ctx.intent, ctx.binding, ctx.now)
         mutation = self._changes(ctx.meta, ctx.intent, ctx.binding, ctx.now)
+        if kind in {"disable", "rebind"}:
+            _revoke_workspace_export_tokens(connection, ctx.now)
         _apply_proof(mutation, ctx.proof, kind)
         return mutation, None
 
@@ -566,6 +579,20 @@ class SourceLifecycle:
                 "epoch": meta["access_epoch"],
             },
         )
+        connection.execute(
+            text(
+                "UPDATE main.export_download_grants SET revoked_at=MAX(:now, verified_at) "
+                "WHERE revoked_at IS NULL"
+            ),
+            {"now": now},
+        )
+        connection.execute(
+            text(
+                "UPDATE main.export_admission_receipts SET revoked_at=MAX(:now, verified_at) "
+                "WHERE revoked_at IS NULL"
+            ),
+            {"now": now},
+        )
 
     def _drain(self, connection, meta, intent, binding, now):
         same_resource = (meta["binding_id"], meta["resource_generation"], meta["issuer"]) == (
@@ -698,6 +725,20 @@ class SourceLifecycle:
                     ),
                     {"mid": target_member_id},
                 )
+            connection.execute(
+                text(
+                    "UPDATE main.export_download_grants SET revoked_at=MAX(:now, verified_at) "
+                    "WHERE member_id=:mid AND revoked_at IS NULL"
+                ),
+                {"mid": target_member_id, "now": now},
+            )
+            connection.execute(
+                text(
+                    "UPDATE main.export_admission_receipts SET revoked_at=MAX(:now, verified_at) "
+                    "WHERE member_id=:mid AND revoked_at IS NULL"
+                ),
+                {"mid": target_member_id, "now": now},
+            )
             return {}, SourceRevocation(
                 managed_session_id=None,
                 not_before=now + 1,
@@ -722,6 +763,20 @@ class SourceLifecycle:
         ).scalar_one_or_none()
         if managed is None:
             raise ProviderDenied()
+        connection.execute(
+            text(
+                "UPDATE main.export_download_grants SET revoked_at=MAX(:now, verified_at) "
+                "WHERE session_id=:sid AND revoked_at IS NULL"
+            ),
+            {"sid": session_id, "now": now},
+        )
+        connection.execute(
+            text(
+                "UPDATE main.export_admission_receipts SET revoked_at=MAX(:now, verified_at) "
+                "WHERE session_id=:sid AND revoked_at IS NULL"
+            ),
+            {"sid": session_id, "now": now},
+        )
         return {}, SourceRevocation(
             session_id=session_id,
             managed_session_id=managed,
@@ -755,6 +810,20 @@ class SourceLifecycle:
         managed = matched.scalar_one_or_none()
         if managed is None:
             raise ProviderDenied()
+        connection.execute(
+            text(
+                "UPDATE main.export_download_grants SET revoked_at=MAX(:now, verified_at) "
+                "WHERE session_id=:sid AND revoked_at IS NULL"
+            ),
+            {"sid": session_id, "now": now},
+        )
+        connection.execute(
+            text(
+                "UPDATE main.export_admission_receipts SET revoked_at=MAX(:now, verified_at) "
+                "WHERE session_id=:sid AND revoked_at IS NULL"
+            ),
+            {"sid": session_id, "now": now},
+        )
         return {}, SourceRevocation(
             session_id=session_id, managed_session_id=managed, not_before=None
         )
@@ -1077,6 +1146,7 @@ def _execute_promote_admin_break_glass(connection, op_id: str, payload, now: int
             ),
             {"mid": old_primary["member_id"]},
         )
+        _revoke_member_export_tokens(connection, old_primary["member_id"], now)
         revocation = SourceRevocation(
             managed_session_id=None,
             not_before=now + 1,
@@ -1099,6 +1169,40 @@ def _execute_promote_admin_break_glass(connection, op_id: str, payload, now: int
         {"now": now, "bg": payload.break_glass_id},
     )
     return {"email_key": target["email_key"], "subject": target["subject"]}, revocation
+
+
+def _revoke_workspace_export_tokens(connection, now: int) -> None:
+    connection.execute(
+        text(
+            "UPDATE main.export_download_grants SET revoked_at=MAX(:now, verified_at) "
+            "WHERE revoked_at IS NULL"
+        ),
+        {"now": now},
+    )
+    connection.execute(
+        text(
+            "UPDATE main.export_admission_receipts SET revoked_at=MAX(:now, verified_at) "
+            "WHERE revoked_at IS NULL"
+        ),
+        {"now": now},
+    )
+
+
+def _revoke_member_export_tokens(connection, member_id: str, now: int) -> None:
+    connection.execute(
+        text(
+            "UPDATE main.export_download_grants SET revoked_at=MAX(:now, verified_at) "
+            "WHERE member_id=:mid AND revoked_at IS NULL"
+        ),
+        {"mid": member_id, "now": now},
+    )
+    connection.execute(
+        text(
+            "UPDATE main.export_admission_receipts SET revoked_at=MAX(:now, verified_at) "
+            "WHERE member_id=:mid AND revoked_at IS NULL"
+        ),
+        {"mid": member_id, "now": now},
+    )
 
 
 def _revoke_removed_member_sessions(connection, operator_id: str, now: int) -> None:

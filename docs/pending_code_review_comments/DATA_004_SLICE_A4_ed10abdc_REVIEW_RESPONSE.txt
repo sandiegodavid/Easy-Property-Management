@@ -1,0 +1,43 @@
+DATA-004 Slice A4 Code Review Response
+======================================
+Original review: DATA_004_SLICE_A4_ed10abdc_REVIEW_COMMENTS.txt (commit ed10abdc)
+Response date: 2026-12-29
+
+Summary of changes addressing all 6 findings (A4-01 through A4-06)
+------------------------------------------------------------------
+
+- [A4-01] [P0] Non-operator aborts & pre-start cancel race:
+  - Added `ExportInterruptedError` in `application/apps/server/app/modules/exports/application/worker_ports.py` (lines 48-55) and `finalize_interrupted()` on `WorkerStorePort` (lines 323-332) and `ExportsStore` (`application/apps/server/app/modules/exports/infrastructure/store.py`, lines 668-714), transitioning any pending state cleanly to `interrupted` with `OPERATION_INTERRUPTED` audit and verified reservation release.
+  - Updated `SupervisedExportWorker` (`application/apps/server/app/modules/exports/application/worker.py`, lines 236-277, 309-379, 444-478) to route `worker_shutdown`, `stale_workspace_generation`, `operation_interrupted`, and `ExportAuthError` to `_finalize_interrupted()`, and inspect current store state in `_handle_store_error()` so pre-`mark_started()`/`mark_validating()` operator cancel races finalize as `CANCELED` rather than `FAILED`.
+  - Regression test: `test_a4_01_non_operator_interrupts_and_pre_start_cancel_race_never_wedge` in `application/apps/server/app/modules/exports/tests/test_a4_worker_snapshot_capacity.py` (lines 629-706).
+
+- [A4-02] [P0] Strict read-only SQL allowlist:
+  - Replaced substring prefix checks in `_assert_read_only_statement()` (`application/apps/server/app/modules/exports/infrastructure/snapshot_runner.py`, lines 30-33, 79-97) with regex leading-keyword extraction (`re.match(r"^[A-Z]+", ...)`) and a strict allowlist (`SELECT`, `WITH`, `VALUES`, `EXPLAIN`, with `EXPLAIN [QUERY PLAN]` inner-statement validation), blocking `"PRAGMA\nquery_only = OFF"`, `"DELETE\nFROM ..."`, and `"EXPLAIN\nDELETE ..."`.
+  - Regression test: `test_a4_02_read_only_sql_allowlist_blocks_newline_pragma_and_dml` in `test_a4_worker_snapshot_capacity.py` (lines 709-755).
+
+- [A4-03] [P0] SQLite progress-handler I/O throttling & exact exception preservation:
+  - Added `SnapshotOpenRequest` (`worker_ports.py`, lines 242-252) with separate boundary (`check_cancel`) and throttled progress (`check_progress`) guards, plus `guard_io_poll_interval_s` (`worker.py`, line 53) and `progress_io_interval_s` (`snapshot_runner.py`, line 41) defaulting to `0.25s`.
+  - Split fast in-memory checks (`_stop_event` + `DeadlineBudget`) from throttled cross-DB/filesystem checks in `_make_guards()` (`worker.py`, lines 247-277) and `_make_snapshot_guards()` (`snapshot_runner.py`, lines 149-181).
+  - Captured any exception raised inside `_sqlite_check()` into `captured_exc` before raising `TimeoutError` and re-raised it verbatim in `except TimeoutError` (`snapshot_runner.py`, lines 166-179, 224-228).
+  - Regression test: `test_a4_03_progress_handler_throttles_io_and_preserves_authority_error` in `test_a4_worker_snapshot_capacity.py` (lines 758-827).
+
+- [A4-04] [P1] Post-seal orphan artifact sweep & host/DB reservation synchronization:
+  - Added `cleanup_artifact(operation_id, artifact_handle) -> bool` on `ExportJobExecutorPort` (`worker_ports.py`, line 284), tracked `run.sealed_handle`, and required BOTH staging and unpublished artifact cleanup to return `True` before releasing host/DB reservations (`worker.py`, lines 279-289, 395-430).
+  - Added `retain_peak_reservation: bool = False` on `PublishOperationRequest` (`store_ports.py`, line 69) and `reduce_reserved_bytes()` on `ExportsStore` (`store.py`, lines 849-870) and `WorkerStorePort` (`worker_ports.py`, lines 342-349); `SupervisedExportWorker` publishes with `retain_peak_reservation=True` and reduces both host and DB reservations only after `cleanup_staging()` returns `True` (guarded so post-publish cleanup errors never roll back a published archive).
+  - Regression test: `test_a4_04_and_a4_05_orphan_sweep_reservation_sync_and_dataset_failure_recording` in `test_a4_worker_snapshot_capacity.py` (lines 830-926).
+
+- [A4-05] [P1] Persist dataset failure updates when `has_runnable_output=False`:
+  - Forwarded `dataset_updates=staged.dataset_updates` through `_finalize_failure()` into `FailOperationRequest` (`worker.py`, lines 341-355, 405-410).
+  - Regression test: `test_a4_04_and_a4_05_orphan_sweep_reservation_sync_and_dataset_failure_recording` in `test_a4_worker_snapshot_capacity.py` (lines 836-864).
+
+- [A4-06] [P2] Non-blocking queue, shutdown drain, temp-file cleanup & accurate reservation updates:
+  - Changed `enqueue()` to non-blocking `put_nowait()` raising `ExportCapacityExhaustedError("worker_queue_full")` when full, and added `_drain_queued_on_shutdown()` invoked on `_run_loop()` exit and `shutdown()` to finalize queued operations and wake `wait_for_operation()` (`worker.py`, lines 123-180).
+  - Added `tmp_path.unlink(missing_ok=True)` rollback in `_atomic_write_json()` and updated `reduce_reservation()` to write exact `actual_bytes` with `spool_budget_bytes` enforcement when `actual_bytes > current` (`application/apps/server/app/modules/exports/infrastructure/host_capacity.py`, lines 82-99, 217-232).
+  - Regression test: `test_a4_06_queue_full_shutdown_drain_and_capacity_reservation_growth` in `test_a4_worker_snapshot_capacity.py` (lines 929-971).
+
+Validation Results
+------------------
+- `.venv/bin/ruff check apps/server/app/modules/exports` — passed (`0` errors)
+- `.venv/bin/ruff format --check apps/server/app/modules/exports` — passed (`34 files already formatted`)
+- `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
+- `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` — passed (`40 passed`)

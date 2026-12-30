@@ -17,7 +17,7 @@ Stedana is **hosted-first**: production customers run in isolated hosted workspa
 Deliver complete, understandable workflows for:
 
 - One verified operator per isolated hosted workspace with managed sign-in, off-host encrypted recovery, and portable encrypted export (with local external-workspace mode retained for development, testing, and demos).
-- Planned [DATA-004 workspace CSV export](active/DATA-004_DESIGN.md) gives the Primary a current spreadsheet snapshot. Qualify core records and consolidated Money first, then operational records and document metadata.
+- [DATA-004 workspace CSV export](active/DATA-004_DESIGN.md) gives the Primary a current spreadsheet snapshot. Core records, Money, operational records and document metadata are implemented. See the [qualification checkpoint](active/DATA-004_CHECKPOINT.md) before rollout.
 - Portfolio setup for self-owned and client-managed properties.
 - [Hosted onboarding](active/onboarding/README.md) starts with hosted team qualification and a manual assistance pilot. Follow with address paste, approved CSV/XLSX portfolio intake, existing lease recording and forward rent tracking. Qualify opening positions and owner statements separately.
 - The confirmed [operator experience](ui/operator-experience.md): configurable navigation, property/owner directories, Providers, system-default appearance with Light/Dark override in Settings, full-summary-bar inline expansion, drafts, information reviews, and visible waiting/follow-up work.

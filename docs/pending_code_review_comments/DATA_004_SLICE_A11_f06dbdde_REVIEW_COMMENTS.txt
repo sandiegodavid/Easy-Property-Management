@@ -1,0 +1,119 @@
+DATA-004 Slice A11 Code Review
+Commit: f06dbdde (branch CSV-export, parent 399eea51)
+Re-reviewed Commit: 45022069
+Reviewed: 2026-12-30
+Re-reviewed: 2026-12-30
+Reviewer: Independent Review Subagent
+Verdict: APPROVED (0 open, 0 regressed; 7 resolved on 2026-12-30)
+
+Scope reviewed:
+- Focused re-review of findings A11-01 through A11-07 from commit f06dbdde against
+  commit 45022069 and docs/pending_code_review_comments/DATA_004_SLICE_A11_f06dbdde_REVIEW_RESPONSE.txt.
+
+================================================================================
+OPEN FINDINGS
+================================================================================
+
+None (0 open, 0 regressed).
+
+================================================================================
+RESOLVED FINDINGS (review date: 2026-12-30; eligible for removal after 30 days)
+================================================================================
+
+--- 1. Frontend — Selection, Disclosures & Hosted Step-Up (apps/web/src/app/csv-export.tsx) ---
+
+[A11-01] [P0] [resolved 2026-12-30] Provider opt-in datasets are permanently disabled and
+toggling the provider references switch causes a guaranteed 422 preview error
+- Files:
+  - application/apps/web/src/app/csv-export.tsx:203-295, 420-465, 540-645
+- Verification (commit 45022069):
+  - Provider opt-in toggle (`#csv-opt-provider-refs`) is gated under People only when
+    `people/providers` is selected.
+  - Enabling it expands People, unlocks `people/provider_references` and
+    `people/provider_reputation_links` as individual checkboxes, and selects available opt-in
+    files; clearing the opt-in (or deselecting `people/providers`, clearing People, or reusing
+    last selection) removes both keys and resets `includeProviderReferences` to `false`.
+  - `effectiveDisclosures.includeProviderReferences` is `true` only when `people/providers`
+    is selected, the opt-in is enabled, and at least one opt-in dataset is checked, eliminating
+    the 422 `inapplicable_disclosure` failure.
+  - Draft restoration in `applyCatalogPayload` preserves selected opt-in keys when active.
+
+[A11-02] [P0] [resolved 2026-12-30] Hosted step-up completion breaks on same-tab redirect,
+rel="noopener" fallback link, and post-redirect reload
+- Files:
+  - application/apps/web/src/app/csv-export.tsx:122-140, 445-465, 798-865, 1388-1408
+- Verification (commit 45022069):
+  - `readInitialStepUpReturn` distinguishes popup return (`window.opener && !window.opener.closed`)
+    from same-tab redirect return, capturing `sameTabGrant` and stripping the URL fragment
+    without stranding the page on `popupBanner`.
+  - `applyCatalogPayload` + `pendingResume` effect re-fetch `/preview`, validate the restored
+    `expectedSelectionDigest`, and either submit `admitCsvExport` automatically with `sameTabGrant`
+    or re-enable `awaitingStepUp` and BroadcastChannel/postMessage listeners on reload.
+  - Replaced `rel="noopener noreferrer"` with a popup button (`window.open`) preserving
+    `window.opener` alongside an explicit same-tab link.
+
+--- 2. Backend Application Service & Security (modules/exports/application/service.py) ---
+
+[A11-03] [P0] [resolved 2026-12-30] begin_generate_challenge and admit_export run planning,
+digest checks, and worker startup before authenticating the caller
+- Files:
+  - application/apps/server/app/modules/exports/application/service.py:381-440
+  - application/apps/server/app/modules/exports/tests/test_a11_api_and_contracts.py:534-598
+- Verification (commit 45022069):
+  - Both `begin_generate_challenge` and `admit_export` call
+    `self._auth.authenticate_primary(credentials, require_csrf=True, now_ms=now_ms)` first,
+    before `_plan()`, digest checks, or disclosure acknowledgement checks.
+  - `self.ensure_started()` in `admit_export` now runs only after `admit_verified_export`
+    succeeds.
+  - Covered by real-hosted regression tests proving unauthenticated (401) and non-Primary (403)
+    callers with stale versions/digests cannot bypass auth or start the worker.
+
+--- 3. Runtime Composition & Hosted Lifecycle (runtime_factory.py, operator_identity_runtime.py) ---
+
+[A11-04] [P1] [resolved 2026-12-30] Startup reconciliation does not run before read, status,
+cancel, download, or delete requests after restart
+- Files:
+  - application/apps/server/app/modules/exports/infrastructure/runtime_factory.py:227-326
+  - application/apps/server/app/bootstrap/api.py:630-632
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:812-820
+- Verification (commit 45022069):
+  - `_reconcile_startup_state` runs `store.reconcile_on_startup(...)`, orphan spool cleanup,
+    terminal artifact cleanup, and stale reservation release inside
+    `LazyWorkspaceExportsRuntime.get_service()` before serving any request, plus eager
+    `reconcile_if_existing()` on app lifespan startup when `exports.sqlite` already exists.
+  - Covered by `test_startup_reconciliation_runs_before_reads_and_cleans_orphans`.
+
+[A11-05] [P1] [resolved 2026-12-30] ExportPackageExecutor freezes source_read_only_warning and
+workspace_display_name at lazy initialization instead of reading live state
+- Files:
+  - application/apps/server/app/modules/exports/application/package_executor.py:82-83, 602-629
+  - application/apps/server/app/modules/exports/infrastructure/runtime_factory.py:340-341
+- Verification (commit 45022069):
+  - `PackageExecutorConfig` accepts dynamic `workspace_display_name_reader` and
+    `source_read_only_warning_reader` callables evaluated per export execution in
+    `_render_package_docs`, wired from `LazyWorkspaceExportsRuntime.get_service()`.
+  - Covered by `test_package_executor_reads_live_read_only_and_display_name_state`.
+
+[A11-06] [P2] [resolved 2026-12-30] Hosted recovery_mode returns bare 404 without security
+headers for /api/hosted/exports/* instead of 503 recovery_mode_active
+- Files:
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:261-267
+  - application/apps/server/app/modules/exports/tests/test_a11_api_and_contracts.py:710-723
+- Verification (commit 45022069):
+  - `DestinationHTTP.__call__` gates `EXPORTS_ROUTE_PREFIX` on `not self.recovery_mode`,
+    returning `503 recovery_mode_active` with `API_SECURITY_HEADERS`.
+  - Covered by `test_hosted_recovery_mode_returns_503_with_security_headers`.
+
+--- 4. Test Coverage — Real Hosted Destination Wiring (test_a11_api_and_contracts.py) ---
+
+[A11-07] [P1] [resolved 2026-12-30] No integration test exercises the real hosted destination wiring
+- Files:
+  - application/apps/server/app/modules/exports/tests/test_a11_api_and_contracts.py:520-723
+  - application/apps/server/app/modules/exports/infrastructure/runtime_factory.py:121, 350, 367
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:1481
+- Verification (commit 45022069):
+  - Added real hosted integration tests mounting `compose_operator_identity` + `DestinationHTTP`
+    + `LazyWorkspaceExportsRuntime(mode="hosted")` + `HostedExportAuthAdapter` against real
+    `access.sqlite` and Ed25519 `RecentAuthGrant` (covering Primary full flow, non-Primary 403,
+    unauthenticated 401, wrong-Origin/missing-CSRF 403, recovery-mode 503, and shutdown), and
+    wired `inputs.clock` into `ExportsRuntimeConfig.now_ms`.

@@ -1,0 +1,80 @@
+DATA-004 Slice A6 Code Review Comments
+======================================
+Initial commit reviewed: dd480af6 (branch: CSV-export)
+Re-review commit: 1dce06a7 (branch: CSV-export)
+Re-review date: 2026-12-29
+Verdict: APPROVED (0 open, 0 regressed; 6 resolved)
+
+Open Findings
+-------------
+(none)
+
+Resolved Findings (remove after 30 days)
+----------------------------------------
+
+Boundary 1: Package Executor, Dependency Closure & Byte Budget
+(application/package_executor.py)
+
+[A6-01] [P0] [resolved - 2026-12-29] dependency_reason_code="missing_<dataset_key>"
+contains '/', violating exports.sqlite CODE CHECK constraint and crashing partial exports
+File: application/apps/server/app/modules/exports/application/package_executor.py:121-125, 341
+Resolution verified on commit 1dce06a7: `_safe_dependency_reason_code()` emits a
+valid `CODE` token (`[a-z0-9_]`, `<= 80` chars); regression test confirms parent
+failure + surviving sibling publishes cleanly as `PARTIAL`.
+
+[A6-04] [P1] [resolved - 2026-12-29] Missing required-parent reference check,
+single-pass orphan pruning, discarded-dataset budget/warning leaks, unbounded
+summary warnings, missing read_blocked_modules propagation & unclassified seal size error
+Files:
+- application/apps/server/app/modules/exports/domain/csv_serializer.py:52-55
+- application/apps/server/app/modules/exports/application/package_executor.py:63, 82-84, 143-200, 250-366, 390-405, 590-635
+Resolution verified on commit 1dce06a7: verifies child `referenced_keys_by_dataset`
+against parent `seen_keys_by_dataset` (`missing_required_reference`), runs
+fixed-point `while pruned:` for multi-level `REQUIRED` chains, refunds discarded
+bytes via `PackageByteBudget.release()`, tracks/deduplicates/caps surviving
+warnings (`MAX_SUMMARY_WARNINGS = 64`), propagates `read_blocked_modules` into
+`SnapshotContext`, and translates `ExportSerializationError` in
+`_render_package_docs()` to `ExportExecutionError`; regression tests pass.
+
+Boundary 2: Authorized Streaming Delivery & Cleanup Retry Scheduler
+(application/delivery.py)
+
+[A6-02] [P0] [resolved - 2026-12-29] Unstarted PreparedDownloadStream leaks
+workspace download slots permanently, and open_download_stream ignores _revoked_operations
+File: application/apps/server/app/modules/exports/application/delivery.py:48-105, 288-296, 424-431
+Resolution verified on commit 1dce06a7: `ManagedDownloadIterator` idempotently
+releases the acquired download slot in `close()` / `__del__` even when zero
+chunks are iterated, and `_validate_artifact_ready()` rejects revoked operations
+with 410 `artifact_unavailable` before acquiring a slot; regression tests pass.
+
+[A6-05] [P1] [resolved - 2026-12-29] CleanupRetryScheduler never audits
+CLEANUP_FAILED, resets backoff on duplicate schedule(), and does not guard
+against cleaning live AVAILABLE files
+File: application/apps/server/app/modules/exports/application/delivery.py:490-573
+Resolution verified on commit 1dce06a7: emits `ExportEventType.CLEANUP_FAILED`
+on failed cleanup, preserves existing `attempts`/`next_retry_ms` (merging
+handles/tokens) on duplicate `schedule()`, and checks `_can_remove_artifact()`
+before unlinking; regression tests pass.
+
+Boundary 3: Encrypted Spool Post-Seal ZIP Verification
+(infrastructure/encrypted_spool.py)
+
+[A6-03] [P1] [resolved - 2026-12-29] _verify_sealed_zip crashes on valid >128 KiB
+cells due to Python's default csv.field_size_limit()
+File: application/apps/server/app/modules/exports/infrastructure/encrypted_spool.py:322-458
+Resolution verified on commit 1dce06a7: replaced `csv.reader` with O(1)-memory
+streaming `_CsvHeaderRowCounter` verifying BOM, frozen header, quote balance,
+CRLF endings, and exact data row count with zero per-field byte cap; 157 KiB
+oversized-cell regression test passes.
+
+Boundary 4: README Reason Explanations & Zero-Row Presentation
+(domain/package_docs.py)
+
+[A6-06] [P2] [resolved - 2026-12-29] _SAFE_REASON_EXPLANATIONS codes diverge
+from selection.py and dependency_unneeded is listed under "Omitted / failed datasets"
+on COMPLETE runs
+File: application/apps/server/app/modules/exports/domain/package_docs.py:25-48, 190-216
+Resolution verified on commit 1dce06a7: aligned `_SAFE_REASON_EXPLANATIONS` with
+`source_module_read_blocked`, `required_dependency_blocked`, `dependency_unneeded`,
+and `uncompressed_size_limit_exceeded`, and separated `dependency_unneeded` under
+`"Unneeded required parent datasets (no referencing rows)"`.

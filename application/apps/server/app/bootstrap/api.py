@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
@@ -48,6 +49,11 @@ from app.modules.communications.application.service import CommunicationService
 from app.modules.communications.domain.audit_policy import COMMUNICATION_ACTIVITY_POLICY
 from app.modules.communications.infrastructure.link_reader import SQLiteCommunicationLinkReader
 from app.modules.communications.infrastructure.unit_of_work import SQLiteCommunicationUnitOfWork
+from app.modules.exports.api.router import build_exports_router
+from app.modules.exports.infrastructure.runtime_factory import (
+    ExportsRuntimeConfig,
+    LazyWorkspaceExportsRuntime,
+)
 from app.modules.files.api.router import build_router as build_files_router
 from app.modules.files.application.service import FileService
 from app.modules.files.application.verification import FileStorageVerificationService
@@ -257,6 +263,16 @@ def _ai_governance_capability(request: Request) -> None:
         assert_actor_capability("ai.review")
         return
     assert_actor_capability("settings.ai_config.write")
+
+
+def _reconcile_standalone_exports(app: FastAPI) -> None:
+    standalone_exports = getattr(app.state, "standalone_exports_runtime", None)
+    if standalone_exports is None:
+        return
+    try:
+        standalone_exports.reconcile_if_existing()
+    except Exception:
+        logger.warning("Startup CSV exports reconciliation deferred.")
 
 
 def _include_guarded_router(
@@ -621,6 +637,8 @@ def create_app(  # noqa: C901, PLR0915
                         logger.exception(
                             "Operator identity runtime startup failed; continuing in degraded mode."
                         )
+                elif runtime.ready:
+                    await stack.enter_async_context(_standalone_exports_lifespan(app, runtime))
                 yield
         finally:
             try:
@@ -635,6 +653,9 @@ def create_app(  # noqa: C901, PLR0915
                             "Automatic backup scheduler stopped unexpectedly during shutdown."
                         )
             finally:
+                standalone_exports = getattr(app.state, "standalone_exports_runtime", None)
+                if standalone_exports is not None:
+                    standalone_exports.shutdown()
                 runtime.stop()
                 if hosted is not None:
                     hosted_store.engine.dispose()
@@ -1127,6 +1148,18 @@ def create_app(  # noqa: C901, PLR0915
         )
         app.include_router(build_session_router())
         app.include_router(build_draft_lease_router())
+        standalone_exports = LazyWorkspaceExportsRuntime(
+            ExportsRuntimeConfig(
+                mode="standalone",
+                business_database_path=service.paths.database,
+                exports_root=service.paths.root / ".csv-exports",
+                runtime=runtime,
+                workspace_display_name_reader=lambda: service.paths.root.name or "Workspace",
+                application_directory=service.application_directory,
+            )
+        )
+        app.state.standalone_exports_runtime = standalone_exports
+        app.include_router(build_exports_router(standalone_exports.get_service, mode="standalone"))
     if operator_identity_inputs is not None:
         if hosted is not None or transport_policy is not None:
             raise HostedConfigurationError("Managed and legacy hosted identity cannot be combined.")
@@ -1164,3 +1197,45 @@ async def _automatic_backup_scheduler(backups: BackupService, runtime: Workspace
             logger.exception("Automatic backup worker crashed; recording failure before retrying.")
             backups.record_scheduler_failure(error)
         await asyncio.sleep(60)
+
+
+@asynccontextmanager
+async def _standalone_exports_lifespan(app: FastAPI, runtime: WorkspaceRuntime):
+    _reconcile_standalone_exports(app)
+    standalone_rt = getattr(app.state, "standalone_exports_runtime", None)
+    if standalone_rt is None:
+        yield
+        return
+    stop_event = asyncio.Event()
+    sweeper = asyncio.create_task(_standalone_exports_sweeper(standalone_rt, runtime, stop_event))
+    try:
+        yield
+    finally:
+        stop_event.set()
+        try:
+            await sweeper
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            logger.exception("Standalone CSV exports sweeper stopped unexpectedly.")
+
+
+async def _standalone_exports_sweeper(
+    exports_runtime: LazyWorkspaceExportsRuntime,
+    runtime: WorkspaceRuntime,
+    stop_event: asyncio.Event,
+) -> None:
+    """Periodically expire due CSV artifacts and retry cleanup (~60s ±10s jitter)."""
+    while not stop_event.is_set() and runtime.writer_lock_acquired:
+        delay = 60.0 + random.uniform(-10.0, 10.0)
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=max(1.0, delay))
+            return
+        except TimeoutError:
+            pass
+        if not runtime.ready:
+            continue
+        try:
+            await asyncio.to_thread(exports_runtime.run_periodic_sweep_if_existing)
+        except Exception:
+            logger.warning("Standalone CSV exports periodic sweep deferred.")

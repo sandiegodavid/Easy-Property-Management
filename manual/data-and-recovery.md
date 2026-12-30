@@ -101,7 +101,30 @@ python -m app export /absolute/path/to/portable-export
 
 Export is also passphrase-encrypted. It does not mean an unencrypted spreadsheet/report or automatic cloud migration. Inspect the command's reported result/path and keep the necessary passphrase.
 
-In **hosted workspaces**, the **Primary** owner can also download a passphrase-encrypted portable export (`.epmb`) directly from **Settings → Portable workspace export** (**Administrator**, **Editor**, and **Reader** members cannot run full workspace exports). Hosted portable exports include `workspace_member_profiles` (sanitized display names and active/former/legacy status labels so record **History** remains readable after offline restore) while excluding all hosted auth/control stores, emails, subjects, sessions, and invitations.
+In **hosted workspaces**, the **Primary** owner can also download a passphrase-encrypted portable export (`.epmb`) directly from **Settings → Data & Backup** (**Administrator**, **Editor**, and **Reader** members cannot run full workspace exports). Hosted portable exports include `workspace_member_profiles` (sanitized display names and active/former/legacy status labels so record **History** remains readable after offline restore) while excluding all hosted auth/control stores, emails, subjects, sessions, and invitations.
+
+## Export CSV (spreadsheet copy)
+
+Open **Settings → Data & Backup → Export CSV** (`/settings/data/export`) to download a spreadsheet-readable ZIP of selected current business records for portfolio review, accountant handoff, or migration.
+
+| | Export CSV (`.zip`) | Encrypted backup / portable export (`.epmb`) |
+| --- | --- | --- |
+| **Purpose** | Human-readable spreadsheets for Excel or Google Sheets. | Full workspace disaster recovery and relocation. |
+| **Encryption** | **Unencrypted** ZIP once downloaded to your device. | Passphrase-encrypted archive. |
+| **What is included** | Selected current business records (including retained archived records and recorded future schedules) plus `README.txt` and `export_summary.csv`. | Complete SQLite business database and managed evidence files. |
+| **What is omitted** | Photos/attachments/evidence bytes, edit history, audit logs, unfinished forms, and system/auth tables. | Auth/control stores and temporary export files. |
+
+> **Important:** A CSV export cannot restore a workspace and does not satisfy a recovery backup or full-export requirement. Always keep verified encrypted backups (or hosted off-host recovery points) separately.
+
+- **Who can export:** In **hosted workspaces**, only the **Primary** owner can preview, generate, inspect, download, or delete CSV exports (**Administrator** sees an explanation that only the Primary can export; **Editor** and **Reader** do not have access). In **local / standalone mode**, the local workspace owner uses the same workflow with local confirmation.
+- **Full records** describes the available categories. You can choose Portfolio, People, Leases, Money, Maintenance, Inspections, Tasks, Communications, Owner concerns, Information reviews and Document metadata. Money exports one reconciled financial activity file. Information reviews include only the latest review when the evidence still matches and the review date has not arrived.
+- **Choose records.** All ordinary types start selected. Expand a category to narrow the selection. Choosing just reminders includes the referenced tasks with basic identifying fields. Choose Tasks too for their full details. Archived records and scheduled commitments can appear. Deleted work and superseded revisions stay out.
+- **Check private options.** All start off. Private notes can include original filenames when you choose document metadata. Provider references have their own switch. Choose message subjects and bodies to read recorded messages. Choose unsent drafts separately. You need both switches to see draft text. Confirm the sensitive selection before preparing. **Reuse last selection** restores non-sensitive choices for up to 30 days and resets these switches.
+- **Document metadata** lists logical files, their last recorded availability and permitted links. Two files with identical content can have separate rows. A file used only by an excluded source stays out. The export does not open attachments, verify their integrity or include their contents.
+- **Read the ZIP.** Start with `README.txt` and `export_summary.csv` to see what was included, required, omitted or unavailable. Import the CSV files as UTF-8 with comma separators. Set ID and postal code columns to text to preserve leading zeros. Keep formula-like values as text. Use IDs to join related sheets. Store extracted files as carefully as the ZIP.
+- **Verification, progress & partial results:** In hosted workspaces, each new export requires fresh Google verification (5-minute validity) bound to your exact selection and acknowledgements. Preparation runs asynchronously — closing the tab or navigating away is safe, and a quiet status link in the navigation shell lets the initiating Primary return at any time. If Money cannot be verified while other categories succeed, you receive a **Partial** export warning with **Download partial export**, **Retry failed categories**, and **Export everything again**.
+- **Downloading, expiry & deleting the server copy:** Downloads require an explicit click on **Download export ZIP** (or **Download partial export** for partial results, plus fresh verification if more than 5 minutes have passed since verification or on another device). Each prepared archive expires **15 minutes** after publication and is deleted automatically. You can also choose **Delete server copy** immediately after verifying your local copy. **Recent exports** keeps your last 10 sanitized operation records (without financial totals or CSV contents); a new Primary never inherits a previous Primary's archives.
+- **Support requests:** Never email or attach your CSV export ZIP to a support request. Share only the safe **Support reference** shown in **Recent exports**.
 
 ## Optional automatic daily backups
 

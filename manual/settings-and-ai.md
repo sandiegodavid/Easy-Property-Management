@@ -10,7 +10,7 @@ Hidden destinations remain under More and contextual links. Hiding Owners can si
 
 **Provider categories** manages the provider catalog, not Maintenance or expense categories. **Unfinished forms** in the header opens saved-input/recovery; see [daily operation](daily-operation.md#save-resume-and-correct).
 
-In **hosted workspaces**, **Settings** also includes workspace plan and unit capacity (**View unit breakdown**, **Refresh workspace status**), **Team** (**Settings → Team** for multi-user roles, invitations, and Primary ownership custody), **Files and storage → Fair use and upload limits**, **Protection and recovery** (**Backup protection** and **Restored evidence status → Verify pending evidence**), **Portable workspace export** (`Primary` only), and **Data and backup** self-service restore (`Primary` only; see [daily operation](daily-operation.md#check-workspace-capacity)).
+In **hosted workspaces**, **Settings** also includes workspace plan and unit capacity (**View unit breakdown**, **Refresh workspace status**), **Team** (**Settings → Team** for multi-user roles, invitations, and Primary ownership custody), **Files and storage → Fair use and upload limits**, **Protection and recovery** (**Backup protection** and **Restored evidence status → Verify pending evidence**), **Portable workspace export** (`Primary` only), **Data & Backup → Export CSV** (`Primary` only; see [Export CSV](data-and-recovery.md#export-csv-spreadsheet-copy)), and **Data and backup** self-service restore (`Primary` only; see [daily operation](daily-operation.md#check-workspace-capacity)).
 
 ## Team and roles (hosted workspaces)
 
@@ -18,7 +18,7 @@ Open **Settings → Team** to view workspace members and manage multi-user acces
 
 | Role | What they can do | What stays restricted |
 | --- | --- | --- |
-| **Primary** | Full portfolio access, team administration (including **Administrator** members), two-step Primary ownership transfer, break-glass transfer veto, hosted self-service restore, and **Portable workspace export**. | Cannot remove themselves or leave without transferring Primary ownership first. |
+| **Primary** | Full portfolio access, team administration (including **Administrator** members), two-step Primary ownership transfer, break-glass transfer veto, hosted self-service restore, **Export CSV**, and **Portable workspace export**. | Cannot remove themselves or leave without transferring Primary ownership first. |
 | **Administrator** | Full portfolio writes, provider category management, AI/operational settings, orphaned pending submission reconciliation, and inviting/updating/removing **Editor** and **Reader** members. | Cannot manage other **Administrator** members or **Primary**, and cannot run hosted restore, full workspace export, billing, or Primary transfer. |
 | **Editor** | Full portfolio reads and writes (properties, leases, money, maintenance, inspections, tasks, files, and personal unfinished forms). | Cannot manage team members, provider categories, or workspace custody/protection settings. |
 | **Reader** | Read-only browsing across the workspace, reports, record history, attachment downloads, and personal navigation/appearance preferences. | Cannot create, edit, upload, verify evidence, or save unfinished forms. A **Read-only (Reader)** indicator stays visible in the header. |

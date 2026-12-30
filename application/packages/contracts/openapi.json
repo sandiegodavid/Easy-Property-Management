@@ -19122,6 +19122,1120 @@
         "title": "ExpenseVoidInput",
         "type": "object"
       },
+      "ExportBlockedItem": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "datasetKey": {
+            "title": "Datasetkey",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "reasonCode": {
+            "title": "Reasoncode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "datasetKey",
+          "category",
+          "label",
+          "reasonCode"
+        ],
+        "title": "ExportBlockedItem",
+        "type": "object"
+      },
+      "ExportCatalogResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "accessMode": {
+            "enum": [
+              "hosted",
+              "standalone"
+            ],
+            "title": "Accessmode",
+            "type": "string"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/ExportCategoryContract"
+            },
+            "title": "Categories",
+            "type": "array"
+          },
+          "coverageScope": {
+            "enum": [
+              "core_records",
+              "full_records"
+            ],
+            "title": "Coveragescope",
+            "type": "string"
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/ExportDatasetContract"
+            },
+            "title": "Datasets",
+            "type": "array"
+          },
+          "formatVersion": {
+            "title": "Formatversion",
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ExportLimitsContract"
+          },
+          "outstandingMilestoneBCategories": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Outstandingmilestonebcategories",
+            "type": "array"
+          },
+          "readBlockedModules": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Readblockedmodules",
+            "type": "array"
+          },
+          "reusableSelection": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reusableselection"
+          },
+          "sourceReadOnlyWarning": {
+            "title": "Sourcereadonlywarning",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "formatVersion",
+          "coverageScope",
+          "accessMode",
+          "outstandingMilestoneBCategories",
+          "readBlockedModules",
+          "sourceReadOnlyWarning",
+          "categories",
+          "datasets",
+          "limits"
+        ],
+        "title": "ExportCatalogResponse",
+        "type": "object"
+      },
+      "ExportCategoryContract": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "milestone": {
+            "title": "Milestone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "description",
+          "milestone",
+          "available"
+        ],
+        "title": "ExportCategoryContract",
+        "type": "object"
+      },
+      "ExportChallengeResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "challengeId": {
+            "title": "Challengeid",
+            "type": "string"
+          },
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "integer"
+          },
+          "reauthUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reauthurl"
+          },
+          "requestHash": {
+            "title": "Requesthash",
+            "type": "string"
+          },
+          "selectionDigest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selectiondigest"
+          }
+        },
+        "required": [
+          "challengeId",
+          "requestHash",
+          "expiresAt"
+        ],
+        "title": "ExportChallengeResponse",
+        "type": "object"
+      },
+      "ExportCreateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "datasets": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Datasets",
+            "type": "array"
+          },
+          "disclosures": {
+            "$ref": "#/components/schemas/ExportDisclosureOptionsBody"
+          },
+          "expectedSelectionDigest": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expectedselectiondigest"
+          },
+          "formatVersion": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Formatversion"
+          },
+          "localConfirmed": {
+            "default": false,
+            "title": "Localconfirmed",
+            "type": "boolean"
+          },
+          "recentAuthGrant": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "minLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recentauthgrant"
+          },
+          "requestKey": {
+            "maxLength": 128,
+            "minLength": 16,
+            "title": "Requestkey",
+            "type": "string"
+          },
+          "sensitiveAcknowledged": {
+            "default": false,
+            "title": "Sensitiveacknowledged",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requestKey",
+          "datasets"
+        ],
+        "title": "ExportCreateRequest",
+        "type": "object"
+      },
+      "ExportDatasetContract": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "hasPrivateFields": {
+            "title": "Hasprivatefields",
+            "type": "boolean"
+          },
+          "isFinancial": {
+            "title": "Isfinancial",
+            "type": "boolean"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "milestone": {
+            "title": "Milestone",
+            "type": "string"
+          },
+          "requiredDisclosure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requireddisclosure"
+          },
+          "selectable": {
+            "title": "Selectable",
+            "type": "boolean"
+          },
+          "unavailableReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailablereason"
+          }
+        },
+        "required": [
+          "key",
+          "category",
+          "label",
+          "description",
+          "milestone",
+          "selectable",
+          "dependencies",
+          "hasPrivateFields",
+          "isFinancial",
+          "available"
+        ],
+        "title": "ExportDatasetContract",
+        "type": "object"
+      },
+      "ExportDatasetOutcomeContract": {
+        "additionalProperties": false,
+        "properties": {
+          "datasetKey": {
+            "title": "Datasetkey",
+            "type": "string"
+          },
+          "dependencyReasonCode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dependencyreasoncode"
+          },
+          "outcomeStatus": {
+            "title": "Outcomestatus",
+            "type": "string"
+          },
+          "reasonCode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoncode"
+          },
+          "rowCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rowcount"
+          },
+          "selectionOrigin": {
+            "enum": [
+              "selected",
+              "required",
+              "excluded"
+            ],
+            "title": "Selectionorigin",
+            "type": "string"
+          },
+          "warningCount": {
+            "title": "Warningcount",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "datasetKey",
+          "selectionOrigin",
+          "outcomeStatus",
+          "warningCount"
+        ],
+        "title": "ExportDatasetOutcomeContract",
+        "type": "object"
+      },
+      "ExportDisclosureOptionsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "includeCommunicationContent": {
+            "default": false,
+            "title": "Includecommunicationcontent",
+            "type": "boolean"
+          },
+          "includePrivateNotes": {
+            "default": false,
+            "title": "Includeprivatenotes",
+            "type": "boolean"
+          },
+          "includeProviderReferences": {
+            "default": false,
+            "title": "Includeproviderreferences",
+            "type": "boolean"
+          },
+          "includeUnsentDrafts": {
+            "default": false,
+            "title": "Includeunsentdrafts",
+            "type": "boolean"
+          }
+        },
+        "title": "ExportDisclosureOptionsBody",
+        "type": "object"
+      },
+      "ExportDownloadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "localConfirmed": {
+            "default": false,
+            "title": "Localconfirmed",
+            "type": "boolean"
+          },
+          "recentAuthGrant": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "minLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recentauthgrant"
+          }
+        },
+        "title": "ExportDownloadRequest",
+        "type": "object"
+      },
+      "ExportFinancialSummaryContract": {
+        "additionalProperties": false,
+        "properties": {
+          "asOfUtc": {
+            "title": "Asofutc",
+            "type": "string"
+          },
+          "caveats": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Caveats",
+            "type": "array"
+          },
+          "dateCoverageEnd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Datecoverageend"
+          },
+          "dateCoverageStart": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Datecoveragestart"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Metrics",
+            "type": "object"
+          }
+        },
+        "required": [
+          "asOfUtc",
+          "metrics",
+          "caveats"
+        ],
+        "title": "ExportFinancialSummaryContract",
+        "type": "object"
+      },
+      "ExportGenerateChallengeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "datasets": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Datasets",
+            "type": "array"
+          },
+          "disclosures": {
+            "$ref": "#/components/schemas/ExportDisclosureOptionsBody"
+          },
+          "formatVersion": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Formatversion"
+          },
+          "requestKey": {
+            "maxLength": 128,
+            "minLength": 16,
+            "title": "Requestkey",
+            "type": "string"
+          },
+          "sensitiveAcknowledged": {
+            "default": false,
+            "title": "Sensitiveacknowledged",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requestKey",
+          "datasets"
+        ],
+        "title": "ExportGenerateChallengeRequest",
+        "type": "object"
+      },
+      "ExportLimitsContract": {
+        "additionalProperties": false,
+        "properties": {
+          "artifactLifetimeMinutes": {
+            "title": "Artifactlifetimeminutes",
+            "type": "integer"
+          },
+          "maxActiveGenerations": {
+            "title": "Maxactivegenerations",
+            "type": "integer"
+          },
+          "maxAvailableArchives": {
+            "title": "Maxavailablearchives",
+            "type": "integer"
+          },
+          "maxConcurrentDownloads": {
+            "title": "Maxconcurrentdownloads",
+            "type": "integer"
+          },
+          "maxCsvRows": {
+            "title": "Maxcsvrows",
+            "type": "integer"
+          },
+          "maxRollingDayGenerations": {
+            "title": "Maxrollingdaygenerations",
+            "type": "integer"
+          },
+          "maxRollingHourGenerations": {
+            "title": "Maxrollinghourgenerations",
+            "type": "integer"
+          },
+          "maxUncompressedMiB": {
+            "title": "Maxuncompressedmib",
+            "type": "integer"
+          },
+          "maxZipMiB": {
+            "title": "Maxzipmib",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "maxActiveGenerations",
+          "maxAvailableArchives",
+          "maxConcurrentDownloads",
+          "maxRollingHourGenerations",
+          "maxRollingDayGenerations",
+          "artifactLifetimeMinutes",
+          "maxCsvRows",
+          "maxUncompressedMiB",
+          "maxZipMiB"
+        ],
+        "title": "ExportLimitsContract",
+        "type": "object"
+      },
+      "ExportOperationListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExportOperationResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ExportOperationListResponse",
+        "type": "object"
+      },
+      "ExportOperationResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "acceptedVersion": {
+            "title": "Acceptedversion",
+            "type": "string"
+          },
+          "artifactState": {
+            "title": "Artifactstate",
+            "type": "string"
+          },
+          "completedAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completedat"
+          },
+          "coverageScope": {
+            "enum": [
+              "core_records",
+              "full_records"
+            ],
+            "title": "Coveragescope",
+            "type": "string"
+          },
+          "createdAt": {
+            "title": "Createdat",
+            "type": "integer"
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/ExportDatasetOutcomeContract"
+            },
+            "title": "Datasets",
+            "type": "array"
+          },
+          "disclosures": {
+            "$ref": "#/components/schemas/ExportDisclosureOptionsBody"
+          },
+          "expiresAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expiresat"
+          },
+          "failedDatasetCount": {
+            "title": "Faileddatasetcount",
+            "type": "integer"
+          },
+          "includedDatasetCount": {
+            "title": "Includeddatasetcount",
+            "type": "integer"
+          },
+          "lifecycleState": {
+            "title": "Lifecyclestate",
+            "type": "string"
+          },
+          "operationId": {
+            "title": "Operationid",
+            "type": "string"
+          },
+          "packageBytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Packagebytes"
+          },
+          "protectedSummary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExportProtectedSummaryContract"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reasonCode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoncode"
+          },
+          "selectedDatasetCount": {
+            "title": "Selecteddatasetcount",
+            "type": "integer"
+          },
+          "selectionDigest": {
+            "title": "Selectiondigest",
+            "type": "string"
+          },
+          "snapshotAtUtc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshotatutc"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "startedAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Startedat"
+          },
+          "statusUrl": {
+            "title": "Statusurl",
+            "type": "string"
+          },
+          "supportReference": {
+            "title": "Supportreference",
+            "type": "string"
+          },
+          "totalRowCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Totalrowcount"
+          }
+        },
+        "required": [
+          "operationId",
+          "supportReference",
+          "acceptedVersion",
+          "coverageScope",
+          "selectionDigest",
+          "lifecycleState",
+          "artifactState",
+          "disclosures",
+          "selectedDatasetCount",
+          "includedDatasetCount",
+          "failedDatasetCount",
+          "createdAt",
+          "statusUrl",
+          "datasets"
+        ],
+        "title": "ExportOperationResponse",
+        "type": "object"
+      },
+      "ExportPreviewItem": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "datasetKey": {
+            "title": "Datasetkey",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          },
+          "estimatedRows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimatedrows"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "selectionOrigin": {
+            "enum": [
+              "selected",
+              "required"
+            ],
+            "title": "Selectionorigin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "datasetKey",
+          "category",
+          "label",
+          "selectionOrigin",
+          "dependencies"
+        ],
+        "title": "ExportPreviewItem",
+        "type": "object"
+      },
+      "ExportPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "datasets": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Datasets",
+            "type": "array"
+          },
+          "disclosures": {
+            "$ref": "#/components/schemas/ExportDisclosureOptionsBody"
+          },
+          "formatVersion": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Formatversion"
+          }
+        },
+        "required": [
+          "datasets"
+        ],
+        "title": "ExportPreviewRequest",
+        "type": "object"
+      },
+      "ExportPreviewResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "blockedDatasets": {
+            "items": {
+              "$ref": "#/components/schemas/ExportBlockedItem"
+            },
+            "title": "Blockeddatasets",
+            "type": "array"
+          },
+          "coverageScope": {
+            "enum": [
+              "core_records",
+              "full_records"
+            ],
+            "title": "Coveragescope",
+            "type": "string"
+          },
+          "disclaimers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Disclaimers",
+            "type": "array"
+          },
+          "estimatedAtUtc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimatedatutc"
+          },
+          "estimatesAvailable": {
+            "title": "Estimatesavailable",
+            "type": "boolean"
+          },
+          "formatVersion": {
+            "title": "Formatversion",
+            "type": "string"
+          },
+          "requiredDependencies": {
+            "items": {
+              "$ref": "#/components/schemas/ExportPreviewItem"
+            },
+            "title": "Requireddependencies",
+            "type": "array"
+          },
+          "requiresSensitiveAcknowledgement": {
+            "title": "Requiressensitiveacknowledgement",
+            "type": "boolean"
+          },
+          "selectedDatasets": {
+            "items": {
+              "$ref": "#/components/schemas/ExportPreviewItem"
+            },
+            "title": "Selecteddatasets",
+            "type": "array"
+          },
+          "selectionDigest": {
+            "title": "Selectiondigest",
+            "type": "string"
+          },
+          "showCommunicationContent": {
+            "title": "Showcommunicationcontent",
+            "type": "boolean"
+          },
+          "showPrivateNotes": {
+            "title": "Showprivatenotes",
+            "type": "boolean"
+          },
+          "showProviderReferences": {
+            "title": "Showproviderreferences",
+            "type": "boolean"
+          },
+          "showUnsentDrafts": {
+            "title": "Showunsentdrafts",
+            "type": "boolean"
+          },
+          "sourceReadOnlyWarning": {
+            "title": "Sourcereadonlywarning",
+            "type": "boolean"
+          },
+          "verificationBinding": {
+            "$ref": "#/components/schemas/ExportVerificationBinding"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "formatVersion",
+          "coverageScope",
+          "selectionDigest",
+          "selectedDatasets",
+          "requiredDependencies",
+          "blockedDatasets",
+          "estimatesAvailable",
+          "showPrivateNotes",
+          "showProviderReferences",
+          "showCommunicationContent",
+          "showUnsentDrafts",
+          "requiresSensitiveAcknowledgement",
+          "disclaimers",
+          "warnings",
+          "sourceReadOnlyWarning",
+          "verificationBinding"
+        ],
+        "title": "ExportPreviewResponse",
+        "type": "object"
+      },
+      "ExportProtectedSummaryContract": {
+        "additionalProperties": false,
+        "properties": {
+          "completedAtUtc": {
+            "title": "Completedatutc",
+            "type": "string"
+          },
+          "coverageScope": {
+            "title": "Coveragescope",
+            "type": "string"
+          },
+          "extraNotes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Extranotes",
+            "type": "array"
+          },
+          "financialSummary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExportFinancialSummaryContract"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "formatVersion": {
+            "title": "Formatversion",
+            "type": "string"
+          },
+          "isPartial": {
+            "title": "Ispartial",
+            "type": "boolean"
+          },
+          "snapshotAtUtc": {
+            "title": "Snapshotatutc",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "isPartial",
+          "snapshotAtUtc",
+          "completedAtUtc",
+          "coverageScope",
+          "formatVersion",
+          "warnings"
+        ],
+        "title": "ExportProtectedSummaryContract",
+        "type": "object"
+      },
+      "ExportVerificationBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "formatVersion": {
+            "title": "Formatversion",
+            "type": "string"
+          },
+          "requiresSensitiveAcknowledgement": {
+            "title": "Requiressensitiveacknowledgement",
+            "type": "boolean"
+          },
+          "selectionDigest": {
+            "title": "Selectiondigest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "formatVersion",
+          "selectionDigest",
+          "requiresSensitiveAcknowledgement"
+        ],
+        "title": "ExportVerificationBinding",
+        "type": "object"
+      },
       "ExternalAbandonedResult": {
         "additionalProperties": false,
         "properties": {
@@ -67560,6 +68674,546 @@
           }
         },
         "summary": "Claim"
+      }
+    },
+    "/api/hosted/exports": {
+      "get": {
+        "operationId": "exports_list_recent",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportOperationListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          }
+        },
+        "summary": "List Recent",
+        "tags": [
+          "exports"
+        ]
+      },
+      "post": {
+        "operationId": "exports_admit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportOperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Admit Export",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/hosted/exports/by-key/{request_key}": {
+      "get": {
+        "operationId": "exports_get_by_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_key",
+            "required": true,
+            "schema": {
+              "title": "Request Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportOperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get By Request Key",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/hosted/exports/catalog": {
+      "get": {
+        "operationId": "exports_catalog",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportCatalogResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          }
+        },
+        "summary": "Get Catalog",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/hosted/exports/challenges/generate": {
+      "post": {
+        "operationId": "exports_begin_generate_challenge",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportGenerateChallengeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportChallengeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Begin Generate Challenge",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/hosted/exports/preview": {
+      "post": {
+        "operationId": "exports_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportPreviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Export",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/hosted/exports/{operation_id}": {
+      "get": {
+        "operationId": "exports_get_operation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportOperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Operation",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/hosted/exports/{operation_id}/artifact": {
+      "delete": {
+        "operationId": "exports_delete_artifact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportOperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Artifact",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/hosted/exports/{operation_id}/cancel": {
+      "post": {
+        "operationId": "exports_cancel_operation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportOperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Operation",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/hosted/exports/{operation_id}/challenges/download": {
+      "post": {
+        "operationId": "exports_begin_download_challenge",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportChallengeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Begin Download Challenge",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/hosted/exports/{operation_id}/download": {
+      "post": {
+        "operationId": "exports_download_artifact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ExportDownloadRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Artifact",
+        "tags": [
+          "exports"
+        ]
       }
     },
     "/api/hosted/session": {

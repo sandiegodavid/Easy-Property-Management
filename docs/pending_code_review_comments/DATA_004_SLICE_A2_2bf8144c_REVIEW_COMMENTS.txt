@@ -1,0 +1,107 @@
+DATA-004 Slice A2 Code Review Comments
+======================================
+Initial commit reviewed: 2bf8144c (branch: CSV-export)
+Re-review commit: 3685ef0c (branch: CSV-export)
+Re-review date: 2026-12-29
+Verdict: APPROVED (0 open, 0 regressed; 8 resolved)
+
+Open Findings
+-------------
+(none)
+
+Resolved Findings (remove after 30 days)
+----------------------------------------
+
+Boundary 1: Operational Store State Machine, Cancellation & Publication
+(infrastructure/store.py, infrastructure/store_maintenance.py)
+
+[A2-01] [P0] [resolved - 2026-12-29] request_cancel() crashes unconditionally
+with SQLite binding error and publish_result() still publishes after cancellation
+Files:
+- application/apps/server/app/modules/exports/infrastructure/store.py:250-264, 566-604
+- application/database/exports-migrations/versions/exports_0001_initial.py:324-334
+Resolution verified on commit 3685ef0c: fixed request_cancel() bindings to
+`(now_ms, operation_id)` with ExportActor, restricted publish_result() strictly
+to ExportJobState.VALIDATING (raising `operation_canceled` on CANCELING), and
+removed `'complete','partial'` from the `canceling` transition branch in DDL;
+covered by cancel, idempotent retry, cancel-wins-race, and publish-wins-race tests.
+
+[A2-02] [P1] [resolved - 2026-12-29] publish_result() misses stale
+op.workspace_generation, un-updated pending datasets, zero included selected
+datasets, and complete-vs-partial coherence
+File: application/apps/server/app/modules/exports/infrastructure/store.py:187-305
+Resolution verified on commit 3685ef0c: `_validate_publish_preconditions` checks
+both `meta.workspace_generation` and `op.workspace_generation`;
+`_apply_dataset_updates` rejects duplicates and verifies `rowcount == 1` against
+`outcome_status='pending'`; `_validate_publish_dataset_stats` enforces zero
+pending rows, >= 1 selected+included dataset, and exact `is_partial` coherence.
+
+[A2-03] [P1] [resolved - 2026-12-29] Disk reservations (reserved_bytes) are
+zeroed before verified physical file cleanup, and mark_artifact_cleaned() is not
+idempotent
+Files:
+- application/apps/server/app/modules/exports/infrastructure/store_maintenance.py:52-58
+- application/apps/server/app/modules/exports/infrastructure/store.py:609-710, 804-882
+Resolution verified on commit 3685ef0c: `_interrupt_matching_pending()` preserves
+`reserved_bytes`, `delete_artifact()`, `finalize_canceled()`, and
+`FailOperationRequest` default `release_reservation: bool = False`, and
+`mark_artifact_cleaned()` guards pending/available states and is idempotent when
+already cleaned.
+
+[A2-04] [P1] [resolved - 2026-12-29] set_legal_hold() mutates retention
+protection silently without actor, reason, or ADMIN_INTERVENTION audit event
+Files:
+- application/apps/server/app/modules/exports/infrastructure/store_models.py:93-99
+- application/apps/server/app/modules/exports/infrastructure/store.py:932-971
+Resolution verified on commit 3685ef0c: `set_legal_hold()` takes
+`LegalHoldRequest` requiring non-empty `actor_id` and `reason_code` and
+atomically records `ExportEventType.ADMIN_INTERVENTION` with
+`measurements={"legal_hold": request.legal_hold}`.
+
+[A2-05] [P2] [resolved - 2026-12-29] Opt-in-only export stores empty
+reusable_selection_json ({"datasets":[]}), making get_latest_reusable_selection()
+return invalid ()
+File: application/apps/server/app/modules/exports/infrastructure/store.py:424-425
+Resolution verified on commit 3685ef0c: stores `reusable_selection_json=None`
+when no non-sensitive datasets are selected; verified opt-in-only export does
+not shadow prior valid reusable selection.
+
+[A2-06] [P2] [resolved - 2026-12-29] Read-only status queries unconditionally
+open BEGIN IMMEDIATE write transactions on every call
+File: application/apps/server/app/modules/exports/infrastructure/store.py:323-333, 1074-1135
+Resolution verified on commit 3685ef0c: `_expire_if_due()` runs a read-only check
+and only opens `_write_tx()` when an available artifact is due for expiry;
+verified via SQLAlchemy statement listener test executing zero `BEGIN IMMEDIATE`
+on non-expired reads.
+
+Boundary 2: Database DDL & Immutability Triggers
+(application/database/exports-migrations/versions/exports_0001_initial.py,
+ docs/database/operator-exports.md)
+
+[A2-07] [P1] [resolved - 2026-12-29] Terminal export_operations outcome fields
+remain mutable, and export_datasets lacks INSERT OR REPLACE / terminal-INSERT /
+DELETE protection
+Files:
+- application/database/exports-migrations/versions/exports_0001_initial.py:303-322, 353-391
+- docs/database/operator-exports.md:18-19
+Resolution verified on commit 3685ef0c: extended
+`export_operations_terminal_immutable` to freeze all terminal outcome/identity
+columns; added `export_datasets_no_replace`,
+`export_datasets_no_insert_on_terminal`, and `export_datasets_protect_delete`
+triggers; synchronized `docs/database/operator-exports.md` and added direct
+SQLite bypass tests.
+
+Boundary 3: Shared Read-Only Record Validation & workspace_audit
+(infrastructure/schema_validation.py, app/workspace_audit.py)
+
+[A2-08] [P1] [resolved - 2026-12-29] validate_exports_records and
+_audit_exports_store miss unbound-meta data, export_events workspace/generation
+mismatches, sensitive reusable selections, and export_datasets coherence
+File: application/apps/server/app/modules/exports/infrastructure/schema_validation.py:1-217
+Resolution verified on commit 3685ef0c: rejects unbound `export_meta` when rows
+exist in `export_operations` or `export_events`, validates `export_events`
+workspace_id/workspace_generation against `export_meta`, validates
+`reusable_selection_json.datasets` against non-empty unique selectable non-opt-in
+keys in `DATASETS_V1`, and validates `export_datasets` coherence/counts against
+terminal `export_operations`, verified via both `validate_schema` and
+`workspace_audit.audit_hosted_assignment`.

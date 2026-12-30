@@ -1,0 +1,77 @@
+DATA-004 Slice B1 Code Review (Maintenance Projections & Settings Coverage)
+Commit: 96f67b71 (branch CSV-export)
+Reviewed: 2026-12-30
+Reviewer: Independent Review Subagent
+Focused re-review: 2026-12-30 against 690ef475
+Verdict: APPROVED (0 open, 0 regressed)
+
+Scope reviewed:
+- DATA-004 Slice B1 ("Maintenance, costs, quotes, assignments, appointments, journal and
+  expense links with Settings coverage") against docs/active/DATA-004_DESIGN.md (§8 Slice B1),
+  docs/active/DATA-004_CSV_CONTRACT.md (§2, §6 Maintenance, §7),
+  docs/database/operator-business/operations-and-communications.md, and AGENTS.md.
+
+================================================================================
+Resolved findings — Maintenance export readers and package coverage
+================================================================================
+
+[B1-01] [P1] resolved — 2026-12-30
+At 690ef475, maintenance/infrastructure/export_readers.py:332-346,391-399 retains
+orphan quotes and raises missing_required_reference. Lines 43-57,381-387,417-436
+warn when expiration depends on the reported time zone.
+Original finding: MaintenanceQuotesExportReader silently drops orphan quotes via INNER JOIN
+maintenance_issues and silently falls back to reported_timezone when portfolio is read-blocked
+- Files:
+  - application/apps/server/app/modules/maintenance/infrastructure/export_readers.py:39-48 (_quote_status)
+  - application/apps/server/app/modules/maintenance/infrastructure/export_readers.py:318-380 (MaintenanceQuotesExportReader.read_batches)
+- Details:
+  1. Line 336 uses `JOIN maintenance_issues i ON i.id = q.issue_id` (INNER JOIN). Unlike the
+     other five Maintenance child readers, an inner join silently drops any quote row whose
+     `issue_id` is missing instead of failing `maintenance/quotes` on missing required
+     reference (`DATA-004_CSV_CONTRACT.md` §2: "If a reference is required for meaning,
+     validate it in the source even when the target CSV is unselected. A missing required row
+     fails the dependent dataset.").
+  2. When `portfolio` is `read_blocked`, lines 322-326 fall back from the authoritative
+     `properties.time_zone` (`maintenance/infrastructure/unit_of_work.py:1045, 1343`) to
+     `i.reported_timezone` when computing `status` (`active` vs `expired` against
+     `valid_through`), without emitting a warning even though the two zones can differ
+     (`_provider_enrichment_warnings` checks only `provider_name`).
+- Required fix:
+  - Change `JOIN maintenance_issues i ON i.id = q.issue_id` to `LEFT JOIN` and fail
+    explicitly if `i.id IS NULL` (or emit the row safely for `expected_references` rejection)
+    so corrupt orphan quotes are never silently dropped.
+  - Emit an `optional_enrichment_unavailable` warning when `portfolio` is `read_blocked` (or
+    `p.time_zone` is unavailable) and a non-withdrawn, non-declined quote evaluates
+    `valid_through` via the fallback `reported_timezone`.
+
+[B1-02] [P2] resolved — 2026-12-30
+At 690ef475, maintenance/infrastructure/export_readers.py:682-703,715-737 rejects
+missing expenses when Finance is readable and omits the join when blocked.
+exports/domain/package_docs.py:278-286 matches the partial Milestone B label in
+application/apps/web/src/app/csv-export.tsx:1556-1560.
+Original finding: MaintenanceIssueExpensesExportReader does not verify expense_id existence in
+expenses when finance is readable, and README.txt still prints "Core records (Release A)"
+when Milestone B categories are partially active
+- Files:
+  - application/apps/server/app/modules/maintenance/infrastructure/export_readers.py:638-683 (MaintenanceIssueExpensesExportReader)
+  - application/apps/server/app/modules/exports/domain/package_docs.py:278-282 (render_readme_txt)
+- Details:
+  1. Per `DATA-004_CSV_CONTRACT.md` §6 ("Expense links carry IDs only and survive a failed
+     Money projection if their own references validate") and §2 ("If a reference is required
+     for meaning, validate it in the source even when the target CSV is unselected. A missing
+     required row fails the dependent dataset"), `maintenance/issue_expenses` validates
+     `issue_id` against `maintenance/issues`, but never checks whether `l.expense_id` exists
+     in `expenses` when `finance` is readable.
+  2. `package_docs.py:278-282` unconditionally prints `Coverage scope: Core records (Release A)`
+     whenever `coverage_scope == CORE_RECORDS`, whereas `csv-export.tsx:1556-1560` distinguishes
+     `"Core records + available operational records"` when Milestone B categories (such as
+     Maintenance) are enabled alongside remaining Milestone B categories.
+- Required fix:
+  - In `MaintenanceIssueExpensesExportReader`, when `"finance"` is not in
+    `context.read_blocked_modules`, verify `l.expense_id` exists via `LEFT JOIN expenses e
+    ON e.id = l.expense_id` and raise an error if `e.id IS NULL` (while never opening
+    `expenses` when `"finance"` is read-blocked, preserving survival on `finance` block or
+    Money reconciliation failure). Add a focused test covering both cases.
+  - Update `render_readme_txt` in `package_docs.py` to label partial Milestone B packages
+    consistently with Settings (`Core records + available operational records` when any
+    Milestone B dataset is active and outstanding Milestone B categories remain).

@@ -90,6 +90,7 @@ class Capability(StrEnum):
     WORKSPACE_SUBSCRIPTION_MANAGE = "workspace.subscription.manage"
     WORKSPACE_RECOVERY_RESTORE = "workspace.recovery.restore"
     WORKSPACE_EXPORT_FULL = "workspace.export.full"
+    WORKSPACE_EXPORT_CSV = "workspace.export.csv"
     WORKSPACE_ERASURE_REQUEST = "workspace.erasure.request"
 
 
@@ -173,6 +174,7 @@ _PRIMARY_CAPABILITIES: frozenset[Capability] = frozenset(
         Capability.WORKSPACE_SUBSCRIPTION_MANAGE,
         Capability.WORKSPACE_RECOVERY_RESTORE,
         Capability.WORKSPACE_EXPORT_FULL,
+        Capability.WORKSPACE_EXPORT_CSV,
         Capability.WORKSPACE_ERASURE_REQUEST,
     }
 )
@@ -198,6 +200,7 @@ LOCAL_CAPABILITIES: frozenset[Capability] = frozenset(
         Capability.SETTINGS_INTEGRATIONS_WRITE,
         Capability.PORTALS_GRANTS_MANAGE,
         Capability.WORKSPACE_EXPORT_FULL,
+        Capability.WORKSPACE_EXPORT_CSV,
     }
 )
 

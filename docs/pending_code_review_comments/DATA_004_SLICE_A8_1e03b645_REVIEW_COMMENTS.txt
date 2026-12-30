@@ -1,0 +1,33 @@
+DATA-004 Slice A8 Code Review — Commit 1e03b645 -> Re-review Commit 84e50cbc (branch: CSV-export)
+Initial Review Date: 2026-12-29
+Re-Review Date: 2026-12-30
+Reviewer: Persistent Independent Review Subagent
+Scope: Focused re-review of findings A8-01 through A8-04
+
+Verdict: APPROVED (0 open, 0 regressed; 4 resolved)
+
+================================================================================
+OPEN FINDINGS
+================================================================================
+
+(None)
+
+================================================================================
+RESOLVED FINDINGS (remove 30 days after review date: 2026-12-30)
+================================================================================
+
+[A8-01] [P1] [RESOLVED 2026-12-30] ProviderWorkHistoryExportReader omits property_name when portfolio is read-blocked without reporting an optional-enrichment warning
+- Resolution verified on commit 84e50cbc:
+  `yield_byte_bounded_batches` (`reader_helpers.py:64,74-88`) now accepts an optional `warning_extractor` callback, and `ProviderWorkHistoryExportReader._enrichment_warnings` (`vendors/infrastructure/export_readers.py:401-407,462`) emits `"optional_enrichment_unavailable"` for every row where `property_id is not None and property_name is None`. Verified end-to-end in `export_summary.csv` (`warning_count == "1"`) and `README.txt`.
+
+[A8-02] [P1] [RESOLVED 2026-12-30] Slice A8 readers do not enforce context.read_blocked_modules before executing SQL against required/joined modules
+- Resolution verified on commit 84e50cbc:
+  Added shared `assert_modules_readable(context, required_modules)` in `reader_helpers.py:15-25` raising `ExportSerializationError("source_module_read_blocked", ...)` and invoked it at the start of `read_batches` across all 13 Slice A8 readers (`parties`, `portfolio` owners, `tenants`, `vendors`, `operator`).
+
+[A8-03] [P2] [RESOLVED 2026-12-30] Opt-in provider readers raise PermissionError instead of ExportSerializationError, collapsing pipeline reason codes to generic reader_error
+- Resolution verified on commit 84e50cbc:
+  `ProviderReferencesExportReader` (`vendors/infrastructure/export_readers.py:481-485`) and `ProviderReputationLinksExportReader` (`lines 542-546`) now raise `ExportSerializationError("disclosure_required", ...)`.
+
+[A8-04] [P2] [RESOLVED 2026-12-30] Missing test assertions across provider_category_assignments, provider_services, unblocked/blocked work_history warnings, include_private_notes=True, multiline mailing addresses, and multi-owner timezone edge cases
+- Resolution verified on commit 84e50cbc:
+  `test_a8_people_projections.py` now asserts all requested outputs and boundary scenarios (`79 passed`).

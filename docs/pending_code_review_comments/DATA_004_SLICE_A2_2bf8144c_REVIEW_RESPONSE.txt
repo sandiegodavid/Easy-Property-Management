@@ -1,0 +1,102 @@
+DATA-004 Slice A2 Code Review Response
+======================================
+Original review: docs/pending_code_review_comments/DATA_004_SLICE_A2_2bf8144c_REVIEW_COMMENTS.txt
+Initial commit: 2bf8144c (branch: CSV-export)
+Response date: 2026-12-29
+
+Summary of Changes
+------------------
+
+[A2-01] [P0] Fixed request_cancel() SQL binding bug and fenced publish_result() against CANCELING
+- application/apps/server/app/modules/exports/infrastructure/store.py:530-563, 250-264:
+  - Fixed request_cancel() parameter tuple to `(now_ms, operation_id)` (matching the 2 placeholders)
+    and switched to `actor: ExportActor`.
+  - Restricted publish_result() strictly to `op.lifecycle_state == ExportJobState.VALIDATING`;
+    when `CANCELING`, raises `ExportStoreError("operation_canceled", ...)`.
+- application/database/exports-migrations/versions/exports_0001_initial.py:324-334:
+  - Removed `'complete','partial'` from the `OLD.lifecycle_state='canceling'` transition branch so
+    `canceling` can only terminate as `canceled`, `failed`, or `interrupted`.
+- application/apps/server/app/modules/exports/tests/test_a2_operational_store.py:242-312:
+  - Added tests for request_cancel(), idempotent retry, cancel-wins-race, publish-wins-race,
+    and finalize_canceled().
+
+[A2-02] [P1] Enforced generation, dataset-update, pending, selected-included and partial coherence on publish
+- application/apps/server/app/modules/exports/infrastructure/store.py:175-285:
+  - `_validate_publish_preconditions` checks BOTH `meta.workspace_generation != expected` AND
+    `op.workspace_generation != meta.workspace_generation`.
+  - `_apply_dataset_updates` rejects duplicate keys and verifies `rowcount == 1` against
+    `outcome_status='pending'` (raising `invalid_dataset_update` on unknown/non-pending keys).
+  - `_validate_publish_dataset_stats` enforces zero remaining `pending` rows, >= 1 `selected` +
+    `included` dataset, and exact `is_partial == (failed > 0 or selected_skipped > 0)` coherence.
+- application/apps/server/app/modules/exports/tests/test_a2_operational_store.py:314-420:
+  - Added negative tests for unknown dataset key, pending rows remaining, zero selected included,
+    incoherent is_partial=False with Tier 2 skipped selected dataset, plus valid partial publish.
+
+[A2-03] [P1] Retained disk reservations until verified cleanup and made mark_artifact_cleaned() idempotent
+- application/apps/server/app/modules/exports/infrastructure/store_maintenance.py:52-58:
+  - Removed `reserved_bytes=0` from `_interrupt_matching_pending()` so interrupted/fenced jobs keep
+    their disk reservation until physical cleanup is verified.
+- application/apps/server/app/modules/exports/infrastructure/store.py:565-670, 755-845:
+  - Defaulted `release_reservation: bool = False` on `delete_artifact()`, `finalize_canceled()`,
+    and `FailOperationRequest` (`finalize_failed()`).
+  - Made `mark_artifact_cleaned()` a no-op when `op.reserved_bytes == 0 and
+    op.artifact_cleaned_at is not None` (and guarded against pending/available operations).
+- application/apps/server/app/modules/exports/tests/test_a2_operational_store.py:288-295, 434-465, 578-585, 645-648:
+  - Verified reservations persist across cancel/fail/interrupt/delete until mark_artifact_cleaned(),
+    and retrying mark_artifact_cleaned() does not increment revision or append duplicate events.
+
+[A2-04] [P1] Audited set_legal_hold() with required actor, reason_code and ADMIN_INTERVENTION event
+- application/apps/server/app/modules/exports/infrastructure/store_models.py:85-92 and store.py:878-918:
+  - Updated `set_legal_hold(workspace_id, LegalHoldRequest(...), now_ms=...)` to require non-empty
+    `actor_id` and `reason_code` and atomically append `ExportEventType.ADMIN_INTERVENTION` with
+    `measurements={"legal_hold": request.legal_hold}`.
+- application/apps/server/app/modules/exports/tests/test_a2_operational_store.py:665-688:
+  - Verified empty reason_code is rejected (`reason_required`) and valid legal hold writes
+    attributed `ADMIN_INTERVENTION` event.
+
+[A2-05] [P2] Stored NULL reusable_selection_json for opt-in-only exports
+- application/apps/server/app/modules/exports/infrastructure/store.py:390-392:
+  - Persists `reusable_selection_json=None` when `_reusable_non_sensitive_datasets()` is empty.
+- application/apps/server/app/modules/exports/tests/test_a2_operational_store.py:587-600:
+  - Verified opt-in-only export stores `reusable_selected_datasets=None` and does not shadow prior
+    valid reusable selection.
+
+[A2-06] [P2] Avoided BEGIN IMMEDIATE write transactions on non-expired read queries
+- application/apps/server/app/modules/exports/infrastructure/store.py:310-322, 995-1065:
+  - Added `_expire_if_due()` read pre-check so `get_operation()`, `get_by_request_key()`, and
+    `list_recent_for_member()` only open `_write_tx()` when an available artifact is actually due.
+- application/apps/server/app/modules/exports/tests/test_a2_operational_store.py:210-226:
+  - Added SQLAlchemy statement listener test verifying non-expired reads execute zero
+    `BEGIN IMMEDIATE` statements.
+
+[A2-07] [P1] Extended terminal outcome freeze and added export_datasets INSERT/REPLACE/DELETE guards
+- application/database/exports-migrations/versions/exports_0001_initial.py:303-322, 349-384:
+  - Extended `export_operations_terminal_immutable` to freeze `lifecycle_state`, `started_at`,
+    `snapshot_at_utc`, `completed_at`, `package_bytes`, `total_rows`, `included_dataset_count`,
+    `failed_dataset_count`, `skipped_dataset_count`, `warning_count`, and `artifact_handle`.
+  - Added `export_datasets_no_replace`, `export_datasets_no_insert_on_terminal`, and
+    `export_datasets_protect_delete` triggers.
+- docs/database/operator-exports.md:18-19:
+  - Synchronized table/trigger documentation with executable DDL.
+- application/apps/server/app/modules/exports/tests/test_a2_operational_store.py:495-555:
+  - Added direct SQLite bypass tests proving terminal outcome edits, `INSERT OR REPLACE`,
+    terminal `INSERT`, and protected `DELETE` on `export_datasets` all abort with `IntegrityError`.
+
+[A2-08] [P1] Strengthened shared validate_exports_records and workspace_audit checks
+- application/apps/server/app/modules/exports/infrastructure/schema_validation.py:1-196:
+  - Rejects unbound `export_meta` when any row exists in `export_operations` or `export_events`.
+  - Checks `export_events.workspace_id` and `workspace_generation` against `export_meta`.
+  - Validates `reusable_selection_json.datasets` against non-empty unique selectable non-opt-in
+    keys from `DATASETS_V1`.
+  - Validates `export_datasets` coherence (zero pending rows, >= 1 selected included, exact
+    partial/complete flag and summary counts) against terminal `export_operations`.
+- application/apps/server/app/modules/exports/tests/test_a2_operational_store.py:725-818:
+  - Added negative tests confirming both `validate_schema(HostedStore.EXPORTS)` and
+    `workspace_audit.audit_hosted_assignment(..., exports_db=...)` reject unbound meta with rows,
+    foreign workspace events, opt-in reusable selection, and forbidden telemetry keys.
+
+Validation Results
+------------------
+- `.venv/bin/ruff check` + `ruff format --check` on all changed files -> All checks passed (`31 files already formatted`)
+- `.venv/bin/python scripts/check_module_complexity.py` -> `Module findings {}`
+- `.venv/bin/pytest apps/server/app/modules/exports/tests/ apps/server/app/platform/tests/test_schema_resources.py apps/server/app/platform/tests/test_workspace_audit.py -v` -> `56 passed, 13 skipped in 6.65s`

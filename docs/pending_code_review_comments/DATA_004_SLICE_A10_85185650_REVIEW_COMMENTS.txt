@@ -1,0 +1,33 @@
+DATA-004 Slice A10 Code Review — Commit 85185650 -> Re-review Commit 0f2fedd3 (branch: CSV-export)
+Initial Review Date: 2026-12-30
+Re-Review Date: 2026-12-30
+Reviewer: Persistent Independent Review Subagent
+Scope: Focused re-review of findings A10-01 through A10-04
+
+Verdict: APPROVED (0 open, 0 regressed; 4 resolved)
+
+================================================================================
+OPEN FINDINGS
+================================================================================
+
+(None)
+
+================================================================================
+RESOLVED FINDINGS (remove 30 days after review date: 2026-12-30)
+================================================================================
+
+[A10-01] [P0] [RESOLVED 2026-12-30] Reconciliation does not detect inconsistent deposit funding or orphan/non-USD rows on expectations, assessments, checks, and transfers
+- Resolution verified on commit 0f2fedd3:
+  `_assert_extended_financial_integrity(connection)` (`export_reconciliation.py:210-295, 693`) now fails closed with `money_reconciliation_failed` on orphan references, self-transfers, or non-USD currencies in active `rent_expectations`, `late_fee_assessments`, `prepaid_checks`, and `security_deposit_transfers`, as well as inconsistent deposit funding (approved/completed `applied` deduction pointing to missing/voided/excess receipt or adjustment, draft/voided settlement pointing to still-active receipt or adjustment, and duplicate deduction sources claiming the same applied receipt or adjustment).
+
+[A10-02] [P0] [RESOLVED 2026-12-30] Security deposit reconciliation checks only portfolio-wide sums instead of reconciling per deposit account
+- Resolution verified on commit 0f2fedd3:
+  `AccountDepositTotals` (`export_money_rows.py:23-32, 74, 102-133`) tracks per-account `(receipts, refunds, credits, deductions, obligation)`, and `export_reconciliation.py:167-186, 551-573` queries Finance's `tx._accounts(batch_query)` once per property batch and asserts exact per-account equality across all five components in `_verify_per_account_deposits`.
+
+[A10-03] [P1] [RESOLVED 2026-12-30] _load_context_maps materializes the entire parties table into Python memory unconditionally
+- Resolution verified on commit 0f2fedd3:
+  Removed full-table `SELECT id, display_name FROM parties` from `_load_context_maps` (`export_money_rows.py:190-258`) and replaced with guarded `LEFT JOIN parties` inside extractor queries, skipped completely when `parties` is read-blocked.
+
+[A10-04] [P2] [RESOLVED 2026-12-30] Missing regression tests for inconsistent deposit funding, per-account mismatch detection, orphan/non-USD source checks, coverage annotations, and private-notes disclosure across Money † fields
+- Resolution verified on commit 0f2fedd3:
+  `test_money_inconsistent_funding_per_account_mismatch_orphans_private_notes_and_coverage` (`test_a10_money_projections.py:1036-1225`) exercises all requested regression cases and passes cleanly (`88 passed`).

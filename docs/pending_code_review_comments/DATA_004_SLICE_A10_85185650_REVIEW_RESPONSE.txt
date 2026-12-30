@@ -1,0 +1,41 @@
+DATA-004 Slice A10 Review Response — Addressing Commit 85185650 Review Findings
+Date: 2026-12-30
+Review File: docs/pending_code_review_comments/DATA_004_SLICE_A10_85185650_REVIEW_COMMENTS.txt
+
+Summary of Changes
+==================
+
+[A10-01] [P0] Fail-closed integrity checks for inconsistent deposit funding & orphan/non-USD sources
+- `application/apps/server/app/modules/finance/infrastructure/export_reconciliation.py:210-289,472`:
+  Added `_assert_extended_financial_integrity(connection)` invoked inside `reconcile_money_export`:
+  1. Verifies zero active `rent_expectations`, `late_fee_assessments`, `prepaid_checks` (`status = 'scheduled'`), or `security_deposit_transfers` rows have orphan location/expectation/account references, self-transfers, or `currency_code != 'USD'`.
+  2. Verifies zero `security_deposit_deduction_sources` rows have inconsistent ledger funding:
+     - `approved`/`completed` settlement with `application_status = 'applied'` pointing to a missing/voided `late_fee_receipt` or `rent_expectation_adjustment` or exceeding the deduction amount;
+     - `draft`/`voided` settlement pointing to a still-active (`voided_at IS NULL`) `applied_late_fee_receipt_id` or `applied_rent_adjustment_id`;
+     - duplicate deduction sources claiming the same `applied_late_fee_receipt_id` or `applied_rent_adjustment_id`.
+  Raises `ExportSerializationError("money_reconciliation_failed", ...)` on any defect.
+
+[A10-02] [P0] Per-account security deposit reconciliation
+- `application/apps/server/app/modules/finance/infrastructure/export_money_rows.py:23-31,72,96-126`:
+  Added `AccountDepositTotals` (`receipts`, `refunds`, `credits`, `deductions`, `obligation`) and replaced scalar `account_obligations` with per-account `account_totals` updated by `add_deposit_receipt`, `add_deposit_refund`, `add_deposit_credit`, `add_deposit_deduction`, and `add_deposit_transfer`.
+- `application/apps/server/app/modules/finance/infrastructure/export_reconciliation.py:114,167-186,434-449`:
+  Queried Finance's per-account `tx._accounts(batch_query)` once per property batch (window index 0) and added `_verify_per_account_deposits(exported, finance)` asserting exact equality for every `account_id` across all five components (`receipts`, `refunds`, `credits`, `deductions`, `obligation`), catching offsetting cross-account discrepancies even when portfolio-wide positive/negative/net totals match.
+
+[A10-03] [P1] Eliminated full-table parties materialization in _load_context_maps
+- `application/apps/server/app/modules/finance/infrastructure/export_money_rows.py:173-224,334-670`:
+  Removed `SELECT id, display_name FROM parties` from `_load_context_maps`. Replaced it with guarded `LEFT JOIN parties` inside the specific extractor queries (`_extract_rent_received`, `_extract_fee_received`, `_extract_scheduled_checks`, `_extract_expenses_and_refunds`, `_extract_deposit_cash_events`) skipped completely when `parties` is in `context.read_blocked_modules`.
+
+[A10-04] [P2] Targeted Slice A10 regression tests
+- `application/apps/server/app/modules/exports/tests/test_a10_money_projections.py:988-1174`:
+  Added `test_money_inconsistent_funding_per_account_mismatch_orphans_private_notes_and_coverage` verifying:
+  1. `include_private_notes=True` exposing `†` `description` & `notes` across `expense_paid`, `fee_assessed`, `rent_received`, `deposit_credit`, `deposit_deduction`, and `deposit_transfer`, plus `operator_coverage_reviews` populating `coverage_status == "acknowledged"` and triggering the coverage caveat in `README.txt`.
+  2. Per-account reconciliation failing closed on offsetting `+$100 / -$100` cross-account obligation shifts even when portfolio-wide totals stay identical.
+  3. Inconsistent deposit funding failing closed on both (a) approved settlement deduction -> voided `late_fee_receipt` and (b) voided settlement -> live `late_fee_receipt`.
+  4. Non-USD currency / orphan account reference on active `rent_expectations`, `prepaid_checks`, and `security_deposit_transfers` failing closed with `money_reconciliation_failed`.
+
+Validation Results
+==================
+- `ruff format --check` on all 4 modified Python files: PASSED (`4 files already formatted`)
+- `ruff check` on all 4 modified Python files: PASSED (`All checks passed!`)
+- `.venv/bin/python scripts/check_module_complexity.py`: PASSED (`Module findings {}`)
+- `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q`: PASSED (`88 passed in 10.60s`)

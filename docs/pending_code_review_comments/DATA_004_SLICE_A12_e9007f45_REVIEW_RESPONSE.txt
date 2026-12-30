@@ -1,0 +1,44 @@
+DATA-004 Slice A12 Review Response
+Original Review: docs/pending_code_review_comments/DATA_004_SLICE_A12_e9007f45_REVIEW_COMMENTS.txt
+Branch: CSV-export
+Date: 2026-12-30
+
+Summary of changes addressing all 6 findings (A12-01 through A12-06):
+
+1. [A12-01] [P0] Explicit click for download step-up return, 403/410 cleanup & 5-minute challenge expiry validation
+   - Files: application/apps/web/src/app/csv-export-storage.ts (isChallengeValid, loadSessionDraft, loadDownloadStepUpDraft), application/apps/web/src/app/csv-export.tsx (executeDownload, same-tab download return effect, BroadcastChannel/postMessage listener), application/apps/web/src/app/csv-export-panels.tsx (`csv-verified-download-btn`)
+   - Changed both same-tab redirect return and popup/BroadcastChannel download grant receipt to hold the verified grant strictly in memory (`verifiedDownloadGrant`) and render an explicit primary click button ("Verification complete — Download export ZIP" / "Verification complete — Download partial export") that invokes `executeDownload(op, grant)` on click — zero automatic unsolicited downloads in `useEffect`.
+   - Updated `executeDownload` to always clear `verifiedDownloadGrant`, `downloadChallenge`, and `sessionStorage` download draft on terminal 403/410 errors, and refresh recent history on 410.
+   - Updated `loadSessionDraft` and `loadDownloadStepUpDraft` to reject and clear any persisted challenge whose `challenge.expiresAt <= Date.now()` instead of letting 5-minute challenges survive for 15 minutes.
+   - Verified in Playwright test 5 (`csv-export.spec.ts`): zero auto-downloads on mount, explicit click triggers download.
+
+2. [A12-02] [P1] Separate active pending operation from inspected historical operation & unconditional poll termination
+   - File: application/apps/web/src/app/csv-export.tsx (`activePendingOp`, `inspectedOp`, `inspectedOpIdRef`, `pollOnce` effect)
+   - Decoupled `activePendingOp` from `inspectedOp` so `ActiveExportProgressPanel` tracks the running job while clicking "Inspect" on an earlier completed/partial export in Recent exports keeps `ExportResultInspectionPanel` pinned across 1.5 s polling ticks.
+   - Moved `if (!isPendingExportState(latest.lifecycleState))` out of the `stageChanged` guard so polling unconditionally stops on any terminal state regardless of refresh races.
+   - Verified in Playwright test 5 across multiple polling ticks.
+
+3. [A12-03] [P1] Return focus after DeleteServerCopyDialog dismissal and post-deletion heading focus
+   - Files: application/apps/web/src/app/csv-export-panels.tsx (`DeleteServerCopyDialog`, `ExportResultInspectionPanel` `resultHeadingRef` / `focusHeadingToken`), application/apps/web/src/app/csv-export.tsx (`resultFocusToken`)
+   - Captured `document.activeElement` before opening `DeleteServerCopyDialog` and restored focus to the triggering button when dismissed via "Keep server copy" or Escape.
+   - Moved focus to the `tabIndex={-1}` result heading (`data-testid="csv-export-result-heading"`) after confirmed deletion removes the trigger button.
+   - Verified both cancel focus return and post-delete heading focus in Playwright test 1 (`csv-export.spec.ts`).
+
+4. [A12-04] [P1] Wrap response.blob() mid-stream abort in ExportApiError
+   - File: application/apps/web/src/app/csv-export-api.ts (`downloadCsvExportArtifact`)
+   - Wrapped `await response.blob()` in `try/catch` throwing `ExportApiError(0, "network_error", "Download interrupted before completing. You can try downloading again before the export expires.", null, true)`.
+
+5. [A12-05] [P1] Clear CsvExportShellStatus and stop polling on 401/403, and expire promptly at expiresAt
+   - File: application/apps/web/src/app/csv-export-shell-link.tsx (`CsvExportShellStatus`)
+   - On `ExportApiError` with status 401 or 403, immediately sets `highlightOp = null`, stops scheduling further polls, and ignores further BroadcastChannel nudges.
+   - Capped the next poll delay for ready archives to `Math.min(30_000, Math.max(1_000, picked.expiresAt - now))` and guarded render against `highlightOp.expiresAt <= nowMs`.
+   - Verified 401 clearing in Playwright test 5 (`csv-export.spec.ts`).
+
+6. [A12-06] [P2] Deduplicated uncertain-submission resolver, live catalog refresh on Retry failed categories & storage helper extraction
+   - Files: application/apps/web/src/app/csv-export-storage.ts (extracted all sessionStorage/draft/step-up return helpers), application/apps/web/src/app/csv-export.tsx (`inFlightUncertainKeyRef` + single `resolveUncertainSubmission`, async `handleRetryFailedCategories` refreshing `fetchExportCatalog()`)
+   - Deduplicated the uncertain-submission auto-resolve effect so it invokes `resolveUncertainSubmission` guarded by `inFlightUncertainKeyRef` and `resolvingUncertain`.
+   - Updated `handleRetryFailedCategories` to refresh `/catalog` first so previously Tier-2 read-blocked modules that recovered become immediately selectable to retry; verified in Playwright test 5.
+
+Validation Results:
+- `npm run contracts:check && npm run lint && npm run format:check && npm run typecheck && npm run build`: passed (305 source files, 0 errors, 0 warnings)
+- `npx playwright test --config playwright.components.config.ts apps/web/component-tests/csv-export.spec.ts`: `5 passed (8.0s)`

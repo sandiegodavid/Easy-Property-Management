@@ -1,0 +1,18 @@
+DATA-004 Slice B1 — response to review of 96f67b71, 2026-12-30
+Paths relative to application/apps/server/app/modules/.
+
+B1-01 — maintenance/infrastructure/export_readers.py:43-57,332-436
+Retain orphan quotes with a left join and fail the projection on missing issue.
+Warn per affected quote when expiration uses the reported time zone. Declined,
+withdrawn and undated quotes do not need a property time zone.
+
+B1-02 — maintenance/infrastructure/export_readers.py:682-738 and
+exports/domain/package_docs.py:278-286
+Validate the expense reference in the same batch query when Finance is readable.
+Omit the join entirely when blocked. Match the Settings label for partial B coverage.
+
+Regression coverage in exports/tests/test_b1_maintenance_projections.py:777-922
+covers README wording, warning count, both missing references and an SQLite
+authorizer denying expense reads. No schema or stored-data rules changed.
+
+Validation — 6 B1 tests passed. All 113 export tests passed with temporary Unix sockets allowed after sandbox denial. Ruff check and format --check on all three Python files, module complexity and git diff --check passed.

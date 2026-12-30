@@ -1,0 +1,66 @@
+DATA-004 Slice A14 Code Review (Release A Qualification Gate)
+Commit: cf8d12b4 (branch CSV-export, base 4c1a7d41)
+Re-reviewed Commit: 00e7276f
+Reviewed: 2026-12-30
+Re-reviewed: 2026-12-30
+Reviewer: Independent Review Subagent
+Verdict: APPROVED (0 open, 0 regressed; 3 resolved on 2026-12-30)
+
+Scope reviewed:
+- Focused re-review of findings A14-01 through A14-03 from commit cf8d12b4 against
+  commit 00e7276f and docs/pending_code_review_comments/DATA_004_SLICE_A14_cf8d12b4_REVIEW_RESPONSE.txt.
+
+================================================================================
+OPEN FINDINGS
+================================================================================
+
+None (0 open, 0 regressed).
+
+================================================================================
+RESOLVED FINDINGS (review date: 2026-12-30; eligible for removal after 30 days)
+================================================================================
+
+--- 1. Browser & Accessibility Qualification Test (apps/web/component-tests/csv-export.spec.ts) ---
+
+[A14-01] [P1] [resolved 2026-12-30] Reuse-selection sensitive-reset assertion is silently
+skipped because the label regex does not match the actual checkbox label
+- Files:
+  - application/apps/web/component-tests/csv-export.spec.ts:850-866
+- Verification (commit 00e7276f):
+  - Removed the `if (await privateNotesBox.count())` guard, matched `/Include private internal
+    notes/i`, asserted `toBeVisible()`, checked it, clicked **Reuse last selection**, and
+    asserted `not.toBeChecked()`.
+  - Also asserted that after **Review export** with `"Count unavailable"`, confirming the local
+    checkbox enables the visible **Prepare export** button.
+
+--- 2. Backend Qualification Suite (test_a14_release_a_qualification.py) ---
+
+[A14-02] [P1] [resolved 2026-12-30] Spreadsheet DST qualification is never asserted,
+single-type selection is omitted from the matrix test, and dead SQLiteSnapshotPort code remains
+in the scale test
+- Files:
+  - application/apps/server/app/modules/exports/tests/test_a14_release_a_qualification.py:163-165, 370-387, 572, 636-690
+- Verification (commit 00e7276f):
+  - Added single-type selection assertion (`["portfolio/properties"]`) verifying exact 3-entry
+    ZIP contents, deterministic ordering, and exact SQLite row-count reconciliation.
+  - Seeded DST boundary timestamp (`2026-03-08T07:30:00Z`), pinned clock to DST boundary, and
+    asserted `time_zone`, `archived_at_utc`, and exact `local_date_at_export` across
+    `America/New_York` and `America/Los_Angeles`.
+  - Removed dead `orig_port`, `orig_open`, and unused `SQLiteSnapshotConfig`/`SQLiteSnapshotPort`
+    imports from the scale test.
+
+--- 3. Operator Manual & Checkpoint Accuracy (manual/data-and-recovery.md, DATA-004_CHECKPOINT.md) ---
+
+[A14-03] [P2] [resolved 2026-12-30] Operator manual uses mismatched UI labels and
+DATA-004_CHECKPOINT.md retains stale Slice A13 details and conflates automated vs manual
+spreadsheet-client checks
+- Files:
+  - manual/data-and-recovery.md:104, 123
+  - docs/active/DATA-004_CHECKPOINT.md:218-256
+- Verification (commit 00e7276f):
+  - Updated `manual/data-and-recovery.md` to reference **Settings → Data & Backup** and
+    **Download export ZIP** (or **Download partial export**).
+  - Updated `docs/active/DATA-004_CHECKPOINT.md` Slice A13 details to `^[a-z][a-z0-9_]{2,63}$`
+    and `fence_workspace_operations()` / `sync_workspace_generation()`, and clearly separated
+    automated CI RFC 4180/stdlib verification from manual Excel/Google Sheets pre-rollout
+    sign-off.

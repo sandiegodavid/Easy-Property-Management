@@ -1,0 +1,93 @@
+DATA-004 Slice A4 Code Review Comments
+======================================
+Initial commit reviewed: ed10abdc (branch: CSV-export)
+Re-review commit: 015f7924 (branch: CSV-export)
+Re-review date: 2026-12-29
+Verdict: APPROVED (0 open, 0 regressed; 6 resolved)
+
+Open Findings
+-------------
+(none)
+
+Resolved Findings (remove after 30 days)
+----------------------------------------
+
+Boundary 1: Worker Lifecycle, Cancellation & Shutdown State Machine
+(application/worker.py, application/worker_ports.py)
+
+[A4-01] [P0] [resolved - 2026-12-29] Non-operator aborts (worker_shutdown,
+stale_workspace_generation) during generating/validating leave operations
+permanently wedged in pending state
+Files:
+- application/apps/server/app/modules/exports/application/worker_ports.py:48-55, 323-332
+- application/apps/server/app/modules/exports/infrastructure/store.py:668-714
+- application/apps/server/app/modules/exports/application/worker.py:236-277, 309-379, 444-478
+Resolution verified on commit 015f7924: added `ExportInterruptedError` and
+`finalize_interrupted()` on `WorkerStorePort` / `ExportsStore`; routed
+`worker_shutdown`, `stale_workspace_generation`, `operation_interrupted`, and
+`ExportAuthError` to `_finalize_interrupted()`; updated `_handle_store_error()`
+so pre-start/pre-validating operator cancel races finalize as `CANCELED`;
+regression test passes.
+
+[A4-04] [P1] [resolved - 2026-12-29] Post-seal publication failure orphans
+sealed artifacts on disk while releasing reservations, and failed staging
+cleanup desyncs DB reserved_bytes
+Files:
+- application/apps/server/app/modules/exports/application/worker_ports.py:284, 342-349
+- application/apps/server/app/modules/exports/infrastructure/store.py:775-800, 849-870
+- application/apps/server/app/modules/exports/application/worker.py:279-289, 395-430
+Resolution verified on commit 015f7924: added `cleanup_artifact()` on
+`ExportJobExecutorPort` and required both staging and unpublished sealed
+artifact cleanup before releasing host/DB reservations; added
+`retain_peak_reservation=True` and `reduce_reserved_bytes()` so host and DB
+reservations stay synchronized until verified staging cleanup; regression test
+passes.
+
+[A4-05] [P1] [resolved - 2026-12-29] has_runnable_output=False drops
+staged.dataset_updates, freezing export_datasets rows in pending
+File: application/apps/server/app/modules/exports/application/worker.py:341-355, 405-410
+Resolution verified on commit 015f7924: forwarded
+`dataset_updates=staged.dataset_updates` through `_finalize_failure()` into
+`FailOperationRequest`; regression test confirms failed dataset rows and reason
+codes are persisted.
+
+Boundary 2: Pinned Snapshot Safety, Progress Handler & Guard Performance
+(infrastructure/snapshot_runner.py, application/worker.py)
+
+[A4-02] [P0] [resolved - 2026-12-29] _assert_read_only_statement allows
+newline-delimited PRAGMA and DML statements, letting a reader execute
+`PRAGMA\nquery_only = OFF`
+File: application/apps/server/app/modules/exports/infrastructure/snapshot_runner.py:30-33, 79-97
+Resolution verified on commit 015f7924: replaced substring checks with regex
+leading-keyword extraction against strict allowlist (`SELECT`, `WITH`, `VALUES`,
+`EXPLAIN` + inner read-only validation); regression test confirms newline PRAGMA
+and DML statements are blocked with `snapshot_write_forbidden`.
+
+[A4-03] [P0] [resolved - 2026-12-29] SQLite progress handler runs full
+cross-DB/filesystem checks on every 1,000 VM opcodes and swallows
+non-allowlisted guard exceptions
+Files:
+- application/apps/server/app/modules/exports/application/worker_ports.py:242-252
+- application/apps/server/app/modules/exports/application/worker.py:53, 247-277
+- application/apps/server/app/modules/exports/infrastructure/snapshot_runner.py:41, 149-181, 224-228
+Resolution verified on commit 015f7924: separated fast in-memory checks from
+throttled I/O checks (`0.25s` interval) while keeping phase boundaries
+unthrottled; captured and re-raised exact exceptions from `_sqlite_check()`
+across `TimeoutError`; regression test verifies bounded `get_operation()` calls
+and preserved `ExportAuthError`.
+
+Boundary 3: Worker Queue Shutdown & Host Capacity Hygiene
+(application/worker.py, infrastructure/host_capacity.py)
+
+[A4-06] [P2] [resolved - 2026-12-29] Queued operations hang wait_for_operation
+on shutdown, and FileHostCapacityManager reduce_reservation / temp-file error
+cleanup edge cases
+Files:
+- application/apps/server/app/modules/exports/application/worker.py:123-180
+- application/apps/server/app/modules/exports/infrastructure/host_capacity.py:82-99, 217-232
+Resolution verified on commit 015f7924: `enqueue()` uses non-blocking
+`put_nowait()` raising `ExportCapacityExhaustedError("worker_queue_full")`,
+`_drain_queued_on_shutdown()` finalizes queued items and wakes waiters,
+`_atomic_write_json()` unlinks `tmp_path` on exception, and
+`reduce_reservation()` persists exact `actual_bytes` with `spool_budget_bytes`
+enforcement; regression test passes.

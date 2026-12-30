@@ -1,0 +1,106 @@
+DATA-004 Slice A13 Code Review
+Commit: ebf980b9 (branch CSV-export, base e09a8099)
+Re-reviewed Commit: 63844129
+Reviewed: 2026-12-30
+Re-reviewed: 2026-12-30
+Reviewer: Independent Review Subagent
+Verdict: APPROVED (0 open, 0 regressed; 5 resolved on 2026-12-30)
+
+Scope reviewed:
+- Focused re-review of findings A13-01 through A13-05 from commit ebf980b9 against
+  commit 63844129 and docs/pending_code_review_comments/DATA_004_SLICE_A13_ebf980b9_REVIEW_RESPONSE.txt.
+
+================================================================================
+OPEN FINDINGS
+================================================================================
+
+None (0 open, 0 regressed).
+
+================================================================================
+RESOLVED FINDINGS (review date: 2026-12-30; eligible for removal after 30 days)
+================================================================================
+
+--- 1. Workspace Generation & Lifecycle Fencing (runtime_factory.py, operator_identity_runtime.py) ---
+
+[A13-01] [P0] [resolved 2026-12-30] workspace_generation desynchronizes across
+access_meta.restore_generation, runtime_factory.py (resource_generation), and
+fence_workspace_generation—permanently breaking CSV exports after restore, disable/enable,
+drain, rebind, or break-glass transfer
+- Files:
+  - application/apps/server/app/modules/exports/infrastructure/runtime_factory.py:225-302, 434-496
+  - application/apps/server/app/modules/exports/infrastructure/store_maintenance.py:157-244
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:867-955
+- Verification (commit 63844129):
+  - Unified `_current_workspace_generation`, `_build_hosted_worker_authority_checker`, and
+    `_empty_exports_status` on `access_meta.restore_generation`.
+  - Separated `fence_workspace_operations` (current-generation fencing for `disable`, `rebind`,
+    `drain`, `break_glass_primary_transfer`, and workspace-wide `revoke`) from
+    `sync_workspace_generation` (`verify_restore_binding` syncing `export_meta.workspace_generation`
+    to `access_meta.restore_generation`).
+  - Covered by regression tests verifying both `disable` -> `enable` -> fresh export and
+    `verify_restore_binding` (`restore_generation=2, resource_generation=1`) -> restart
+    reconciliation -> fresh export.
+
+--- 2. Incident Reason Code Validation & SQLite DDL Alignment (incident_controls.py, router.py) ---
+
+[A13-02] [P0] [resolved 2026-12-30] validate_incident_reason and Admin router accept reasonCode
+characters (`:`, `-`, leading digits) that violate SQLite's CODE CHECK constraint and crash with
+IntegrityError
+- Files:
+  - application/apps/server/app/modules/exports/application/incident_controls.py:24-40
+  - application/apps/server/app/modules/hosted_admin/api/router.py:1291-1315
+  - docs/hosting/operations/csv-export-incidents.md:14
+- Verification (commit 63844129):
+  - Aligned `_REASON_CODE_RE`, `_EXPORT_REASON_CODE_RE`, and runbook documentation to
+    `^[a-z][a-z0-9_]{2,63}$` matching SQLite's `CODE` DDL CHECK constraint, verified by unit
+    and end-to-end store/relay tests.
+
+--- 3. Atomic Token Revocation & Lifecycle Hook Safety (source_lifecycle.py, runtime_factory.py) ---
+
+[A13-03] [P1] [resolved 2026-12-30] source_lifecycle.py does not revoke export_download_grants /
+export_admission_receipts atomically inside disable, rebind, and break-glass promote_admin,
+and post-commit hook errors can fail already-committed lifecycle commands
+- Files:
+  - application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:321-322, 1149, 1170-1185
+  - application/apps/server/app/modules/exports/infrastructure/runtime_factory.py:390-496
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:869-904
+- Verification (commit 63844129):
+  - Added atomic in-transaction `_revoke_workspace_export_tokens` for `disable` and `rebind` and
+    `_revoke_member_export_tokens` for `_execute_promote_admin_break_glass`.
+  - Passed `revoke_access_tokens=False` from post-commit hooks and wrapped
+    `_on_lifecycle_revocation` and `_on_member_authority_changed` in `try/except Exception` so
+    committed lifecycle/team mutations never fail if a post-commit export fence errors.
+  - Verified by regression test simulating a failing post-commit fence during `disable`.
+
+--- 4. Admin Inspection Query Hygiene & Exact Counts (store_admin.py, incident_controls.py) ---
+
+[A13-04] [P1] [resolved 2026-12-30] list_recent_admin_tx allows unescaped SQL LIKE wildcards in
+support_reference and inspect_status undercounts workspace-wide active/available operations
+beyond the newest 50 rows
+- Files:
+  - application/apps/server/app/modules/exports/application/incident_controls.py:25, 42-55, 326-355
+  - application/apps/server/app/modules/exports/infrastructure/store_admin.py:48-58, 97-119
+  - application/apps/server/app/modules/hosted_admin/api/router.py:1001-1010, 1292
+- Verification (commit 63844129):
+  - Added `validate_support_reference` / `_EXPORT_SUPPORT_REF_RE` (`^[0-9a-fA-F-]{1,36}$`, 400
+    on invalid characters/wildcards) and switched prefix matching to
+    `substr(lower(operation_id), 1, length(?)) = ?`.
+  - Added exact workspace-wide SQL `COUNT(*)` queries via `count_workspace_live_states_tx`,
+    verified with `?support_reference=%` (400) and >50 newer failed operations.
+
+--- 5. Admin Cancel / Invalidate Semantics (store_admin.py, incident_controls.py) ---
+
+[A13-05] [P2] [resolved 2026-12-30] Admin cancel leaves an unstarted queued job stuck in
+canceling without a running worker, and cancel/invalidate return applied=True even on no-op
+terminal operations
+- Files:
+  - application/apps/server/app/modules/exports/infrastructure/store_admin.py:137-262
+  - application/apps/server/app/modules/exports/application/incident_controls.py:392-468
+  - docs/hosting/operations/csv-export-incidents.md:62-63
+- Verification (commit 63844129):
+  - `admin_cancel_operation_tx` transitions unstarted `queued` jobs directly to `canceled`
+    (`stage='terminal'`, `reserved_bytes=0`, recording `OPERATION_CANCELED` +
+    `ADMIN_INTERVENTION`), and `_do_cancel` immediately releases the host capacity reservation.
+  - Both `cancel` and `invalidate` return `applied=False` (`operation_not_pending` /
+    `artifact_not_available`, HTTP 409) on no-op while preserving `ADMIN_INTERVENTION` audit,
+    documented in `csv-export-incidents.md` and verified in regression tests.

@@ -1,0 +1,111 @@
+DATA-004 Slice A3 Code Review Response
+======================================
+Original review: docs/pending_code_review_comments/DATA_004_SLICE_A3_80916bda_REVIEW_COMMENTS.txt
+Initial commit: 80916bda (branch: CSV-export)
+Response date: 2026-12-29
+
+Summary of Changes
+------------------
+
+[A3-01] [P0] Enforced session binding and sign-out revocation on admission receipt lookup/resume
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:293-348:
+  - Joined `access_sessions` in `find_admission_receipt()` (ordering latest `verified_at DESC`),
+    treating receipts whose session is revoked or expired (`sess_revoked_at IS NOT NULL` or
+    `now_ms >= sess_expires_at`) or whose security revision was superseded as revoked.
+- application/apps/server/app/modules/exports/application/authorization.py:224-252:
+  - `_can_resume_existing_receipt()` now requires `receipt.session_id == principal.session_id`
+    and `receipt.revoked_at is None and now_ms < receipt.expires_at` before resuming without fresh
+    verification.
+- application/apps/server/app/modules/exports/tests/test_a3_authorization.py:856-910:
+  - Added regression test proving a signed-out Session 1 unadmitted receipt cannot be resumed by
+    Session 2 without fresh verification.
+
+[A3-02] [P1] Allowed fresh step-up verification to supersede expired/revoked/other-session receipts
+- application/database/hosted-access-migrations/versions/access_0001_initial.py:486-511:
+  - Replaced table-level `uq_export_admission_receipt_key` with partial unique index
+    `export_admission_receipts_active_key` (`WHERE revoked_at IS NULL`) and updated
+    `docs/database/operator-access.md`.
+- application/apps/server/app/modules/exports/application/authorization.py:224-252, 336-375:
+  - `_can_resume_existing_receipt()` still raises `409 request_key_conflict` on input mismatch,
+    returns `False` when an expired/revoked/other-session receipt is accompanied by a fresh proof
+    (falling through to `verify_and_record_admission()`), and raises `403 verification_required`
+    when no fresh proof is provided.
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:350-387, 451-457:
+  - Added `_retire_prior_active_receipts()` inside `verify_and_record_admission()` to revoke any
+    superseded active receipt and its linked download grant before inserting the new receipt.
+- application/apps/server/app/modules/exports/tests/test_a3_authorization.py:912-932:
+  - Added test proving fresh step-up verification recovers an expired/revoked unadmitted receipt
+    on the same `raw_request_key`.
+
+[A3-03] [P0] Fixed commercial expiry window policy in _check_subscription_window
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:49-103:
+  - Evaluates `subscription_effective_at`, `subscription_expires_at`, and `subscription_lifecycle`
+    against `now_ms`:
+    - `now_ms < subscription_effective_at` or `cancelled` -> `403 subscription_export_denied`.
+    - Active/trial/grace before `subscription_expires_at` (or open-ended `NULL` expiry) -> allowed.
+    - Days 1-30 post-expiry (`0 <= elapsed < 30 * DAY`) -> self-service export allowed, capped at
+      `subscription_expires_at + 30 * DAY`.
+    - Days 31-90 post-expiry (`30 * DAY <= elapsed < 90 * DAY`, or `expired` with `NULL` expiry)
+      -> requires `reactivation_deadline_ms > now_ms`, capped at `min(reactivation_deadline_ms,
+      subscription_expires_at + 90 * DAY)`.
+    - Past Day 90 (`elapsed >= 90 * DAY`) -> denied even if `reactivation_deadline_ms` is set.
+- application/apps/server/app/modules/exports/tests/test_a3_authorization.py:1022-1091:
+  - Tested stale trial past Day 90 (denied), Days 1-30 self-service with Day-30 cap, Days 31-90
+    with and without reactivation cap, and Day 91+ denial.
+
+[A3-04] [P1] Emitted mandatory ACCESS_DENIED / VERIFICATION_SUCCEEDED audit & generation guard
+- application/apps/server/app/modules/exports/application/authorization.py:33-57, 255-316,
+  415-434, 488-568 and infrastructure/hosted_auth.py:124-243:
+  - Added `AuditDenialContext` on `ExportAuthError` for authenticated denials (`csrf_failed`,
+    `insufficient_role`, `subscription_export_denied`) and `_authenticate_primary_or_audit()` to
+    persist `ExportEventType.ACCESS_DENIED` before re-raising.
+  - Emits `ACCESS_DENIED` (`reason_code="foreign_operation"`) in `_require_owned_operation()` when
+    another Primary requests a foreign operation while still returning `404 operation_not_found`.
+  - Emits `VERIFICATION_SUCCEEDED` (`reason_code="download_verified"`) on `verify_download_step_up()`
+    success and `VERIFICATION_FAILED` on download step-up failure.
+  - Added `op.workspace_generation != principal.workspace_generation` guard (`410`) in
+    `begin_download_challenge()`.
+- application/apps/server/app/modules/exports/tests/test_a3_authorization.py:1005-1015, 1118-1169:
+  - Verified `ACCESS_DENIED` events for role denial and foreign-Primary access, `VERIFICATION_SUCCEEDED`
+    on download step-up, and `410` on stale-generation `begin_download_challenge()`.
+
+[A3-05] [P1] Reconciled unbound receipt-linked download grants on recovery and download checks
+- application/apps/server/app/modules/exports/application/authorization.py:446-467:
+  - `get_by_request_key()` lazily binds any matching admission receipt to `op.operation_id`.
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:604-678:
+  - `check_download_grant()` falls back to matching an active unrevoked receipt-linked grant
+    with `operation_id IS NULL` for the same `(operator_id, workspace_generation, member_id,
+    session_id, request_key_fingerprint)` and binds `operation_id`.
+- application/apps/server/app/modules/exports/tests/test_a3_authorization.py:935-991:
+  - Added cross-store crash simulation test proving `get_by_request_key()` + `authorize_download()`
+    within 5 minutes succeeds when a crash skips `bind_receipt_operation()`.
+
+[A3-06] [P1] Enforced UNIQUE(challenge_id) on export_download_grants & extended _source_relationships
+- application/database/hosted-access-migrations/versions/access_0001_initial.py:520:
+  - Added `unique=True` to `export_download_grants.challenge_id` and updated
+    `docs/database/operator-access.md`.
+- application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:229-275:
+  - Extended `_source_relationships()` with generation/epoch/session-expiry upper bounds against
+    `access_meta`, `workspace_members`, and `access_sessions`, plus cross-table consistency when
+    `export_download_grants.receipt_id IS NOT NULL`.
+- application/apps/server/app/modules/exports/tests/test_a3_authorization.py:1172-1275:
+  - Added tests asserting `IntegrityError` on duplicate `challenge_id` in `export_download_grants`
+    and `HostedSchemaError` from `validate_schema(HostedStore.HOSTED_ACCESS)` on out-of-bounds
+    `workspace_generation`.
+
+[A3-07] [P2] Capped challenge deadline, guarded revocation clock skew & rejected unrunnable plans early
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:268-291, 680-732:
+  - `begin_challenge()` caps returned `expires_at` at `principal.reactivation_deadline_ms` and
+    fails closed if `<= now_ms`.
+  - All three revocation methods use `SET revoked_at=MAX(:now, verified_at)`.
+- application/apps/server/app/modules/exports/application/authorization.py:201-215:
+  - `_require_runnable_and_acknowledged()` rejects `not plan.has_runnable_selection` with
+    `422 no_runnable_selected_datasets` before issuing a challenge or consuming verification.
+- application/apps/server/app/modules/exports/tests/test_a3_authorization.py:1017-1025, 1068-1074, 1115-1116:
+  - Verified early 422 on all-blocked plan, capped challenge deadline, and clock-skew revocation.
+
+Validation Results
+------------------
+- `.venv/bin/ruff check` + `ruff format --check` on all changed Python files -> All checks passed (`31 files already formatted`)
+- `.venv/bin/python scripts/check_module_complexity.py` -> `Module findings {}`
+- `.venv/bin/pytest apps/server/app/modules/exports/tests/ apps/server/app/platform/tests/test_access_schema.py apps/server/app/modules/hosted_access/tests/test_sec_002_slice1.py apps/server/app/platform/tests/test_workspace_audit.py -v` -> `93 passed in 16.43s`

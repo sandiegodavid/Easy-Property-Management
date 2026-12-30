@@ -1,0 +1,33 @@
+DATA-004 Slice A9 Code Review — Commit 1e067917 -> Re-review Commit 7f78a73d (branch: CSV-export)
+Initial Review Date: 2026-12-30
+Re-Review Date: 2026-12-30
+Reviewer: Persistent Independent Review Subagent
+Scope: Focused re-review of findings A9-01 through A9-04
+
+Verdict: APPROVED (0 open, 0 regressed; 4 resolved)
+
+================================================================================
+OPEN FINDINGS
+================================================================================
+
+(None)
+
+================================================================================
+RESOLVED FINDINGS (remove 30 days after review date: 2026-12-30)
+================================================================================
+
+[A9-01] [P0] [RESOLVED 2026-12-30] Valid leases/lease_operating_notes (all blank recorded_by_member_id) and empty leaf datasets fail with dependency_failed when their REQUIRED parent is skipped as dependency_unneeded
+- Resolution verified on commit 7f78a73d:
+  `ExportPackageExecutor._find_missing_parent_reference` (`package_executor.py:302-320`) now allows an absent `pending_keys` dependency only when `not demanded` and `state.dataset_outcomes[dep].reason_code == "dependency_unneeded"`. Verified end-to-end for `local_operator`/`system`-only `leases/lease_operating_notes` and zero-row leaf `leases/renewal_options` (`row_count == "0"`).
+
+[A9-02] [P1] [RESOLVED 2026-12-30] _load_eligible_terms_for_leases runs two queries per chunk and RecurringChargesExportReader scans all historical superseded charges without SQL pruning
+- Resolution verified on commit 7f78a73d:
+  `_load_eligible_terms_for_leases` (`leases/infrastructure/export_readers.py:103-147`) now uses a single joined query (`lease_term_versions JOIN leases JOIN spaces JOIN properties`), and `RecurringChargesExportReader` (`lines 495-538`) pushes a conservative timezone-safe SQL filter using `min_possible_local_day(as_of_dt)` with `later.effective_on <= :min_local_day`. Verified with 80 historical recurring charges finishing in `<= 5` total SQL queries under `QueryBudgetTracker`.
+
+[A9-03] [P1] [RESOLVED 2026-12-30] _classify_one_lease_terms drops the operative holdover term when an executed lease has a gap before a future scheduled term
+- Resolution verified on commit 7f78a73d:
+  `_classify_one_lease_terms` (`leases/infrastructure/export_readers.py:86-104`) now partitions executed-lease terms into `current`, `scheduled`, and `past`, returning `[(past[-1], "final"), *scheduled]` when `current` is empty and `past` is non-empty.
+
+[A9-04] [P2] [RESOLVED 2026-12-30] Missing targeted regression tests for blank-member operating notes, zero-row leaf datasets, holdover+scheduled term gaps, void/rescinded edge cases, recurring-charge query budgets, and direct REQUIRED reader minimization
+- Resolution verified on commit 7f78a73d:
+  `test_a9_leases_projections.py` now covers all requested regression cases and passes cleanly (`83 passed`).

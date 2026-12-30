@@ -1,0 +1,113 @@
+DATA-004 Slice A3 Code Review Comments
+======================================
+Initial commit reviewed: 80916bda (branch: CSV-export)
+Re-review commit: 952d5147 (branch: CSV-export)
+Re-review date: 2026-12-29
+Verdict: APPROVED (0 open, 0 regressed; 7 resolved)
+
+Open Findings
+-------------
+(none)
+
+Resolved Findings (remove after 30 days)
+----------------------------------------
+
+Boundary 1: Cross-Store Admission Receipt & Session Binding
+(application/authorization.py, infrastructure/hosted_auth.py,
+ database/hosted-access-migrations/versions/access_0001_initial.py)
+
+[A3-01] [P0] [resolved - 2026-12-29] Cross-session receipt resume bypasses
+session binding and signed-out session revocation
+Files:
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:293-348
+- application/apps/server/app/modules/exports/application/authorization.py:224-252
+Resolution verified on commit 952d5147: `find_admission_receipt()` joins
+`access_sessions` and treats revoked/expired sessions or superseded security
+revisions as revoked; `_can_resume_existing_receipt()` requires
+`receipt.session_id == principal.session_id` and active validity; regression
+test proves Session 2 cannot resume a signed-out Session 1 receipt.
+
+[A3-02] [P1] [resolved - 2026-12-29] Expired or revoked unadmitted receipt
+permanently blocks fresh verification on the same request key
+Files:
+- application/database/hosted-access-migrations/versions/access_0001_initial.py:486-511
+- application/apps/server/app/modules/exports/application/authorization.py:224-252, 336-375
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:350-387, 451-457
+Resolution verified on commit 952d5147: replaced table-level unique constraint
+with partial unique index `export_admission_receipts_active_key`
+(`WHERE revoked_at IS NULL`), updated `docs/database/operator-access.md`,
+allowed `_can_resume_existing_receipt()` to fall through to fresh verification
+when a fresh proof is provided (while preserving 409 on input conflict), and
+added `_retire_prior_active_receipts()`; regression test passes.
+
+[A3-05] [P1] [resolved - 2026-12-29] Cross-store crash between admit_operation
+and bind_receipt_operation orphans the 5-minute same-session download grant on
+GET /by-key recovery
+Files:
+- application/apps/server/app/modules/exports/application/authorization.py:446-467
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:604-712
+Resolution verified on commit 952d5147: `get_by_request_key()` lazily binds any
+matching receipt to `op.operation_id`, and `check_download_grant()` reconciles
+unbound receipt-linked grants matching `operation.request_key_fingerprint` for
+the same session/member/generation; cross-store crash simulation test passes.
+
+Boundary 2: Hosted Subscription Window & Commercial Expiry Policy
+(infrastructure/hosted_auth.py)
+
+[A3-03] [P0] [resolved - 2026-12-29] _check_subscription_window denies Days 1-30
+commercial expiry and allows active/trial/grace indefinitely past
+subscription_expires_at
+File: application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:49-103
+Resolution verified on commit 952d5147: evaluates `subscription_effective_at`,
+`subscription_expires_at`, and `subscription_lifecycle` across active/open-ended,
+Days 1-30 self-service (capped at Day 30), Days 31-90 reactivation-gated (capped
+at `min(reactivation_deadline_ms, Day 90)`), and Day 91+ / cancelled / pre-effective
+denials; verified by dedicated window tests.
+
+Boundary 3: Security Audit Completeness & Download Challenge Guard
+(application/authorization.py, infrastructure/hosted_auth.py)
+
+[A3-04] [P1] [resolved - 2026-12-29] Mandatory ACCESS_DENIED audit events are
+never emitted for role, subscription, or foreign-owner denials, and
+begin_download_challenge skips workspace_generation check
+Files:
+- application/apps/server/app/modules/exports/application/authorization.py:33-57, 255-316, 415-434, 488-568
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:124-243
+Resolution verified on commit 952d5147: `AuditDenialContext` +
+`_authenticate_primary_or_audit()` emit `ACCESS_DENIED` on authenticated role,
+CSRF, and subscription denials; `_require_owned_operation()` emits
+`ACCESS_DENIED` (`foreign_operation`) while returning 404; download step-up
+emits `VERIFICATION_SUCCEEDED`/`VERIFICATION_FAILED`; `begin_download_challenge()`
+enforces `op.workspace_generation != principal.workspace_generation` (410).
+
+Boundary 4: Hosted Access DDL & Shared Schema Validation
+(database/hosted-access-migrations/versions/access_0001_initial.py,
+ modules/hosted_access/infrastructure/schema_validation.py,
+ docs/database/operator-access.md)
+
+[A3-06] [P1] [resolved - 2026-12-29] export_download_grants.challenge_id lacks
+UNIQUE constraint and _source_relationships misses receipt-to-grant and
+generation/expiry invariants
+Files:
+- application/database/hosted-access-migrations/versions/access_0001_initial.py:527
+- application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:229-275
+- docs/database/operator-access.md:515
+Resolution verified on commit 952d5147: added `unique=True` on
+`export_download_grants.challenge_id`, updated `docs/database/operator-access.md`,
+and extended `_source_relationships()` with generation/epoch/session-expiry
+upper bounds and full receipt-to-grant cross-table consistency; verified with
+negative DB and `validate_schema` tests.
+
+Boundary 5: Challenge/Revocation Clock & Precondition Hygiene
+(application/authorization.py, infrastructure/hosted_auth.py)
+
+[A3-07] [P2] [resolved - 2026-12-29] Uncapped challenge deadline, clock-jitter
+revocation failure risk, and unrunnable-plan step-up burn
+Files:
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:268-291, 714-765
+- application/apps/server/app/modules/exports/application/authorization.py:201-215
+Resolution verified on commit 952d5147: `begin_challenge()` caps returned
+`expires_at` at `principal.reactivation_deadline_ms` and fails closed when
+`<= now_ms`; all three revocation methods use `MAX(:now, verified_at)`;
+`_require_runnable_and_acknowledged()` rejects `not plan.has_runnable_selection`
+with `422 no_runnable_selected_datasets` before issuing or consuming challenges.

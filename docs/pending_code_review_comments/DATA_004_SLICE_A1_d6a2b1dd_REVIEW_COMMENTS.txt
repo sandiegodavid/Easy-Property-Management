@@ -1,0 +1,91 @@
+DATA-004 Slice A1 Code Review Comments
+======================================
+Initial commit reviewed: d6a2b1dd (branch: CSV-export)
+Re-review commit: 27c578ca (branch: CSV-export)
+Re-review date: 2026-12-29
+Verdict: APPROVED (0 open, 0 regressed; 8 resolved)
+
+Open Findings
+-------------
+(none)
+
+Resolved Findings (remove after 30 days)
+----------------------------------------
+
+Boundary 1: Privacy & Sensitive-Value Policy (domain/privacy.py)
+
+[A1-04] [P0] [resolved - 2026-12-29] _ROUTING_ACCOUNT_PATTERN causes high-impact
+false positives on ordinary English text, while official-ID patterns miss common
+SSN/EIN formats
+File: application/apps/server/app/modules/exports/domain/privacy.py:61-82, 134-152
+Resolution verified on commit 27c578ca: replaced broad pattern with structured
+_ROUTING_OR_ACCOUNT_PATTERN, _IBAN_PATTERN, _LABELED_IBAN_PATTERN, and
+_LABELED_BIC_PATTERN; added _LABELED_OFFICIAL_ID_PATTERN and tightened
+_MASKED_OFFICIAL_ID_PATTERN; regression tests pass for ordinary English text and
+masked/unmasked SSN/EIN/IBAN/SWIFT fixtures.
+
+[A1-05] [P1] [resolved - 2026-12-29] validate_public_url crashes on malformed
+IPv6 URLs and allows secret fragments, common secret query keys, shorthand/CGNAT
+hosts, and control chars
+File: application/apps/server/app/modules/exports/domain/privacy.py:16-51, 155-204
+Resolution verified on commit 27c578ca: rejects control/whitespace chars, catches
+ValueError from urlsplit/port, checks both query and fragment with normalized
+secret keys, enforces `not ip.is_global` (including IPv4-mapped IPv6), and blocks
+dotted numeric/octal/hex shorthand hosts.
+
+[A1-06] [P1] [resolved - 2026-12-29] validate_masked_payment_reference allows
+unmasked multi-group numeric references (e.g., 1234-5678-9012, 021-000-021) and
+has dead code
+File: application/apps/server/app/modules/exports/domain/privacy.py:92-95, 207-222, 260
+Resolution verified on commit 27c578ca: enforces _MAX_MASKED_REF_DIGITS=6 and
+rejects separator-grouped all-digit sequences via _UNMASKED_DIGIT_GROUPS_PATTERN;
+simplified dead ternary to `sanitized_value=None`.
+
+Boundary 2: Selection Graph & Disclosure Planning (domain/selection.py)
+
+[A1-01] [P1] [resolved - 2026-12-29] selection_digest omits blocked/requested
+datasets, causing digest collisions under Tier 2 read_blocked
+File: application/apps/server/app/modules/exports/domain/selection.py:34-66, 250-264
+Resolution verified on commit 27c578ca: SelectionDigestInputs binds canonical
+requested_datasets and blocked_datasets (dataset_key, reason_code,
+blocked_by_module, blocked_by_dependency) into compute_selection_digest.
+
+[A1-02] [P1] [resolved - 2026-12-29] applicable_disclosures and disclosure
+validation run before Tier 2 read_blocked withholding
+File: application/apps/server/app/modules/exports/domain/selection.py:222-246
+Resolution verified on commit 27c578ca: _resolve_blocked_datasets runs before
+applicable_disclosures_for_selection(runnable_selected, ...) and
+_validate_disclosures, with regression tests for blocked Money and Communications.
+
+[A1-03] [P1] [resolved - 2026-12-29] include_provider_references is accepted
+when only people/providers is selected without either opt-in provider file
+File: application/apps/server/app/modules/exports/domain/selection.py:83-98
+Resolution verified on commit 27c578ca: removed `or item.key == "people/providers"`
+so PROVIDER_REFERENCES is applicable only when an opt-in provider dataset is
+selected.
+
+Boundary 3: Frozen v1.0 Contract Descriptors vs Live Schema
+(domain/contract_v1_core.py, domain/contract_v1_operations.py)
+
+[A1-07] [P1] [resolved - 2026-12-29] Four contract columns are marked
+nullable=False (req=True) despite being legitimately NULL in the live business
+SQLite schema
+Files: application/apps/server/app/modules/exports/domain/contract_v1_core.py:486,
+application/apps/server/app/modules/exports/domain/contract_v1_operations.py:313-314, 580-583
+Resolution verified on commit 27c578ca: aligned nullability on
+people/provider_references.reference_name, maintenance/work_journal.follow_up_required,
+maintenance/work_journal.operator_verified, and
+communications/communications.recorded_at_utc (plus occurred_at_utc NOT NULL),
+with automated live-schema nullability alignment test added.
+
+Boundary 4: Build-Time Registry Validation & Execution Ordering
+(application/registry.py)
+
+[A1-08] [P2] [resolved - 2026-12-29] Build-time ExportRegistry validation gaps
+and non-closed execution_order edge case
+File: application/apps/server/app/modules/exports/application/registry.py:92-279, 486-534
+Resolution verified on commit 27c578ca: enforces non-empty required_modules,
+source_tables, and order_by, row_key coverage in order_by and parent
+required_when_parent columns, active-milestone dependency closure, opt-in
+dependency leak rejection, cross-milestone expected_references check, and
+transitive children-before-parents ordering with ExportPlanError on unknown keys.

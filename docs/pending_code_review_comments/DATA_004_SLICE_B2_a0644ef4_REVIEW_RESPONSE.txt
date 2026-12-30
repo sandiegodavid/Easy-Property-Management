@@ -1,0 +1,10 @@
+DATA-004 B2 — 2026-12-30. Paths relative to application/apps/server/app/modules.
+
+B2-01 — operator/infrastructure/review_export_reader.py:22 and exports/infrastructure/runtime_factory.py:211
+Preview and generation check the newest review using batched coverage facts and the subject-local review trigger. No fallback to older submissions. Required source blocks withhold the dataset.
+B2-02 — exports/application/export_targets.py:19 and tasks/infrastructure/export_readers.py:14
+Retain readable, unreplaced prepaid checks without free-form payment labels.
+B2-03 — inspections/infrastructure/export_readers.py:19
+Validate participant and lease together, omitting the lookup entirely if Leases is blocked.
+Regression tests in exports/tests/test_b2_operations.py:92,159,193 exercise stale, due, replaced, historical, missing, mismatched and blocked cases. No workspace validation changes.
+Validation passed — 117 export tests, Ruff lint and format for seven files and zero module complexity findings.

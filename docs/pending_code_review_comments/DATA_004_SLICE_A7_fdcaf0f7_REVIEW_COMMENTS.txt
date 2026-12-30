@@ -1,0 +1,41 @@
+DATA-004 Slice A7 Code Review — Commit fdcaf0f7 -> Re-review Commit a7084c0a (branch: CSV-export)
+Initial Review Date: 2026-12-29
+Re-Review Date: 2026-12-29
+Reviewer: Persistent Independent Review Subagent
+Scope: Focused re-review of findings A7-01 through A7-06
+
+Verdict: APPROVED (0 open, 0 regressed; 6 resolved)
+
+================================================================================
+OPEN FINDINGS
+================================================================================
+
+(None)
+
+================================================================================
+RESOLVED FINDINGS (remove 30 days after review date: 2026-12-29)
+================================================================================
+
+[A7-01] [P1] [RESOLVED 2026-12-29] Unbounded historical row scans in PropertyOwnershipsExportReader and SpaceOccupancyExportReader can exhaust the per-dataset query budget
+- Resolution verified on commit a7084c0a:
+  `_min_possible_local_day(as_of_dt)` (`export_readers.py:32-34`) pushes `AND (o.ends_on IS NULL OR o.ends_on > :min_local_day)` into SQL for both `PropertyOwnershipsExportReader` (`line 369`) and `SpaceOccupancyExportReader` (`lines 458-459`), while preserving exact per-property local-day filtering in Python. Confirmed with 120 historical rows staying `<= 10` queries under `QueryBudgetTracker`.
+
+[A7-02] [P1] [RESOLVED 2026-12-29] Expanded 3-branch OR keyset predicates defeat SQLite index seeks on pagination
+- Resolution verified on commit a7084c0a:
+  Replaced expanded `OR` keyset clauses with SQLite row-value tuple comparisons `(s.property_id, s.id) > (:pid, :sid)` (`line 324`), `(o.property_id, o.starts_on, o.id) > (:pid, :st, :oid)` (`line 381`), and `(o.space_id, o.starts_on, o.id) > (:sid, :st, :oid)` (`line 471`). Verified indexed `SEARCH` via `EXPLAIN QUERY PLAN`.
+
+[A7-03] [P1] [RESOLVED 2026-12-29] SpacesExportReader._load_status_maps loads all historical and future occupancy periods without SQL date bounds or IN-clause chunking
+- Resolution verified on commit a7084c0a:
+  `SpacesExportReader._project_full_batch` (`lines 251-285`) precomputes per-space `effective_on`, derives exact `[min_day, max_day]` bounds, and `_load_status_maps` (`lines 198-226`) filters `starts_on <= :max_day AND (ends_on IS NULL OR ends_on > :min_day)` with `_chunked_ids(space_ids, _ID_CHUNK_SIZE)` chunking on both `space_occupancy_periods` and `space_availability`.
+
+[A7-04] [P2] [RESOLVED 2026-12-29] PropertiesExportReader and SpacesExportReader query and emit non-parent fields (including private notes and address PII) in required-only mode
+- Resolution verified on commit a7084c0a:
+  `PropertiesExportReader` (`lines 130-169`) and `SpacesExportReader` (`lines 229-248, 297-315`) now use minimal `SELECT` lists and dedicated `_project_required_parent` / `_project_required_parent_batch` helpers when `scope.is_required_only` is True, emitting only `required_when_parent=True` columns (`None` for all others) and skipping `_local_day_iso()`.
+
+[A7-05] [P2] [RESOLVED 2026-12-29] _parse_as_of_utc silently accepts naive timestamps and shifts them using host OS local timezone
+- Resolution verified on commit a7084c0a:
+  `_parse_as_of_utc` (`export_readers.py:24-29`) now raises `ValueError("as_of_utc must be timezone-aware.")` whenever `parsed.tzinfo is None or parsed.utcoffset() is None`.
+
+[A7-06] [P2] [RESOLVED 2026-12-29] Missing targeted regression tests for multi-space keyset tie-breaking, historical-row query budgets, required-only reader minimization, and remaining Portfolio boundary cases
+- Resolution verified on commit a7084c0a:
+  `test_a7_review_regressions_query_budget_seeks_minimization_and_boundaries` (`test_a7_portfolio_projections.py:481-695`) exercises all requested regression cases and passes cleanly (`77 passed`).

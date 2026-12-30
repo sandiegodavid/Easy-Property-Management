@@ -1,0 +1,56 @@
+DATA-004 Slice A5 Code Review Comments
+======================================
+Initial commit reviewed: 4cb9e72b (branch: CSV-export)
+Re-review commit: ed6d59a4 (branch: CSV-export)
+Re-review date: 2026-12-29
+Verdict: APPROVED (0 open, 0 regressed; 4 resolved)
+
+Open Findings
+-------------
+(none)
+
+Resolved Findings (remove after 30 days)
+----------------------------------------
+
+Boundary 1: Privacy Boundary Regression (domain/privacy.py)
+
+[A5-01] [P1] [resolved - 2026-12-29] Tightened _CARD_CANDIDATE_PATTERN allows
+real Luhn payment card numbers adjacent to hyphens or letters
+File: application/apps/server/app/modules/exports/domain/privacy.py:74-77, 141-159
+Resolution verified on commit ed6d59a4: restored digit-only boundaries on
+`_CARD_CANDIDATE_PATTERN`, stripped canonical UUID spans inside
+`_contains_payment_card_number()`, and checked contiguous digit-group spans via
+`_group_span_contains_luhn_card()`; regression test passes for all-digit UUIDs
+and hyphen/label-adjacent Luhn card numbers.
+
+Boundary 2: Typed Field Formatting & Formula Safety (domain/formatting.py)
+
+[A5-02] [P1] [resolved - 2026-12-29] _format_fixed_two_decimals raises uncaught
+decimal.InvalidOperation on large Decimals, and _to_exact_decimal accepts Python
+underscore literals
+File: application/apps/server/app/modules/exports/domain/formatting.py:36, 221-292
+Resolution verified on commit ed6d59a4: rejects `"_"` in decimal strings, bounds
+`abs(dec.adjusted()) <= 18`, and catches `InvalidOperation` around `normalize()`
+and `quantize()` to always raise non-PII `ExportSerializationError`; regression
+test passes.
+
+[A5-03] [P2] [resolved - 2026-12-29] Loose ISO date / local-datetime string
+parsing and Hangul-filler leading-control gap in neutralize_formula_cell
+File: application/apps/server/app/modules/exports/domain/formatting.py:37-38, 171-177, 303, 369
+Resolution verified on commit ed6d59a4: enforces `^\d{4}-\d{2}-\d{2}$` in
+`_parse_iso_date()`, enforces `^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$`
+in `_format_local_datetime()`, and switches `neutralize_formula_cell()`'s
+leading-control scan to `_is_ignorable_prefix_char()`; regression test passes.
+
+Boundary 3: Streaming Writer Poisoning & Inventory Contract Validation
+(domain/csv_serializer.py)
+
+[A5-04] [P2] [resolved - 2026-12-29] StreamingCsvDatasetWriter allows finish()
+after write_row() error, and serialize_inventory_csv omits export_summary.csv
+contract invariants
+File: application/apps/server/app/modules/exports/domain/csv_serializer.py:99-174, 191-283
+Resolution verified on commit ed6d59a4: added `self._failed` poisoning in
+`StreamingCsvDatasetWriter` so any header/row error fails closed on subsequent
+`write_row()`/`finish()` with `writer_failed`; added `_validate_inventory_row()`
+enforcing `selection`, `status`, non-negative `warning_count`, and
+`row_count`/`file` presence iff `status == "included"`; regression test passes.

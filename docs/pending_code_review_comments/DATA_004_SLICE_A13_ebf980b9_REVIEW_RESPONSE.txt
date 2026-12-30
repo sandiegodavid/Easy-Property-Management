@@ -1,0 +1,57 @@
+DATA-004 Slice A13 Review Response
+Review file: docs/pending_code_review_comments/DATA_004_SLICE_A13_ebf980b9_REVIEW_COMMENTS.txt
+Reviewed commit: ebf980b9 (branch CSV-export)
+Date: 2026-12-30
+
+Summary of resolutions (5/5 findings addressed):
+
+[A13-01] [P0] Unify workspace_generation to access_meta.restore_generation & separate current-generation fencing from generation sync
+- application/apps/server/app/modules/exports/infrastructure/runtime_factory.py:
+  - `_current_workspace_generation` now reads `access_meta.restore_generation` (matching `HostedExportAuthAdapter` and `schema_validation.py`) instead of `binding.resource_generation`.
+  - `_build_hosted_worker_authority_checker` now verifies `int(meta["restore_generation"]) != operation.workspace_generation`.
+  - Split `fence_workspace_operations(...)` (interrupts pending jobs & invalidates available artifacts at current generation without bumping `export_meta.workspace_generation`) from `sync_workspace_generation(...)` (syncs `export_meta.workspace_generation` to live `access_meta.restore_generation` when restore advances it).
+- application/apps/server/app/modules/exports/infrastructure/store_maintenance.py & store.py:
+  - Added `fence_workspace_operations_tx` / `fence_workspace_operations` and `sync_workspace_generation_tx` / `sync_workspace_generation`.
+- application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:
+  - `_empty_exports_status` now receives `_read_restore_generation(inputs.engine)` instead of `binding.resource_generation`.
+  - `_wire_exports_revocation` routes `verify_restore_binding` to `sync_workspace_generation`, and `disable`, `rebind`, `drain`, `break_glass_primary_transfer`, and workspace-wide `revoke` to `fence_workspace_operations`.
+- Regression tests in `test_a13_incidents_revocation_exclusions.py::test_revocation_matrix_single_session_vs_member_vs_transfer_vs_lifecycle` verify both: (a) `disable` -> `enable` -> fresh export succeeds without `stale_workspace_generation`, and (b) `maintenance_fence` -> `drain` -> `verify_restore_binding` (`restore_generation=2`, `resource_generation=1`) syncs `exports.sqlite` to 2, survives restart reconciliation (`shutdown()` + `reconcile_if_existing()`), and completes a subsequent export cleanly.
+
+[A13-02] [P0] Align reasonCode validation with SQLite CODE CHECK constraint
+- application/apps/server/app/modules/exports/application/incident_controls.py: tightened `_REASON_CODE_RE` and `validate_incident_reason` to `^[a-z][a-z0-9_]{2,63}$`.
+- application/apps/server/app/modules/hosted_admin/api/router.py: tightened `_parse_export_incident_action` to enforce `_EXPORT_REASON_CODE_RE = ^[a-z][a-z0-9_]{2,63}$` (returning 400 `reason_required`).
+- docs/hosting/operations/csv-export-incidents.md: updated documented `reasonCode` regex to `^[a-z][a-z0-9_]{2,63}$`.
+- Regression tests in `test_validate_incident_reason_rules` and `test_admin_http_router_and_unix_identity_relay_end_to_end` verify rejection of `"inc_2026_spool:1"`, `"inc-2026-dash"`, and leading digits, and store-backed acceptance of `"inc_2026_spool_1"`.
+
+[A13-03] [P1] Atomic in-transaction token revocation + post-commit hook isolation
+- application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:
+  - Added `_revoke_workspace_export_tokens` called inside the `access.sqlite` transaction for `disable` and `rebind` in `_dispatch_intent`.
+  - Added `_revoke_member_export_tokens` called inside `_execute_promote_admin_break_glass` for `old_primary["member_id"]`.
+- application/apps/server/app/modules/exports/infrastructure/runtime_factory.py:
+  - Added `revoke_access_tokens: bool = True` to `revoke_session`, `fence_member`, `fence_workspace_operations`, and `sync_workspace_generation` so post-commit hooks do not re-enter `self._sessions.mutation()` after atomic in-tx revocation.
+- application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:
+  - Wrapped `_on_lifecycle_revocation` and `_on_member_authority_changed` in `try/except Exception` logging structured warnings so post-commit export store/runtime errors never fail already-committed lifecycle or team mutations.
+- Regression test in `test_admin_cancel_unstarted_queued_and_exact_live_counts_beyond_50_rows` verifies `SourceLifecycle.disable` succeeds and atomically revokes tokens even when the post-commit export fence raises.
+
+[A13-04] [P1] Validate support_reference without LIKE wildcards & compute exact workspace-wide live counts
+- application/apps/server/app/modules/exports/application/incident_controls.py & hosted_admin/api/router.py: added `validate_support_reference` / `_EXPORT_SUPPORT_REF_RE` (`^[0-9a-fA-F-]{1,36}$`), returning 400 `invalid_support_reference` on wildcards (`%`, `_`) or invalid characters.
+- application/apps/server/app/modules/exports/infrastructure/store_admin.py & store.py:
+  - Replaced `LIKE ?` with exact prefix comparison `substr(lower(operation_id), 1, length(?)) = ?`.
+  - Added `count_workspace_live_states_tx` / `count_workspace_live_states` using exact workspace-wide SQL `COUNT(*)` queries; wired into `ExportIncidentControlService.inspect_status`.
+- Regression tests verify 400 on `?support_reference=%` and exact `availableArtifactCount == 1` even after 55 newer failed operations.
+
+[A13-05] [P2] Direct queued -> canceled transition & honest applied=False no-op semantics
+- application/apps/server/app/modules/exports/infrastructure/store_admin.py & store.py:
+  - `admin_cancel_operation_tx` now transitions unstarted `queued` jobs directly to `canceled` (`stage='terminal'`, `completed_at=max(now_ms, created_at)`, `reserved_bytes=0`, recording `OPERATION_CANCELED` + `ADMIN_INTERVENTION`) and returns `(updated, applied)` with `applied=False` for `canceling` or already-terminal jobs.
+  - `admin_invalidate_artifact_tx` returns `(updated, applied)` with `applied=False` when `artifact_state != 'available'`, still recording `ADMIN_INTERVENTION`.
+- application/apps/server/app/modules/exports/application/incident_controls.py:
+  - `_do_cancel` immediately releases the host capacity reservation when transitioning `queued -> canceled`, and returns `applied=False, error_code="operation_not_pending"` on no-op (mapped to HTTP 409 by Admin router).
+  - `_do_invalidate` only revokes/schedules cleanup when `applied=True`, and returns `applied=False, error_code="artifact_not_available"` on no-op (HTTP 409).
+- docs/hosting/operations/csv-export-incidents.md: documented direct `queued -> canceled` and `409` / `applied: false` no-op behavior.
+- Regression tests verify direct `queued -> canceled` freeing active slot & host bytes without a worker, and HTTP 409 `applied: false` on late `cancel` and repeat `invalidate`.
+
+Validation:
+- `.venv/bin/ruff check` & `.venv/bin/ruff format --check` on all 9 changed Python files: passed (`All checks passed!`, `9 files already formatted`)
+- `.venv/bin/python scripts/check_module_complexity.py`: passed (`Module findings {}`)
+- `PYTHONPATH=.:apps/server .venv/bin/pytest apps/server/app/modules/exports/tests/test_a13_incidents_revocation_exclusions.py -v`: passed (`7 passed`)
+- Full regression suite (`exports/tests/`, `test_identity_relay.py`, `test_sec_002_slice1.py`, `test_sec_002_slice2.py`, `test_admin_lite_http.py`): passed (`131 passed`)

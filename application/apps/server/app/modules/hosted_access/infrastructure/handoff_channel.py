@@ -18,8 +18,10 @@ from app.modules.hosted_access.application.handoff_channel import (
     AcknowledgeIssuance,
     ActivateMemberRouting,
     DestinationObservation,
+    ExecuteExportsIncidentAction,
     ExecuteIntegrityRemediation,
     HandoffAccepted,
+    InspectExports,
     InspectIntegrity,
     InspectSource,
     LookupIssuance,
@@ -49,6 +51,8 @@ class DestinationHandlers(TypedDict, total=False):
     integrity_inspector: object
     integrity_rechecker: object
     integrity_remediator: object
+    exports_inspector: object
+    exports_incident_executor: object
 
 
 def _check_deadline(deadline):
@@ -65,6 +69,8 @@ class DestinationDispatch:
         self.integrity_inspector = options.get("integrity_inspector")
         self.integrity_rechecker = options.get("integrity_rechecker")
         self.integrity_remediator = options.get("integrity_remediator")
+        self.exports_inspector = options.get("exports_inspector")
+        self.exports_incident_executor = options.get("exports_incident_executor")
 
     def __call__(self, request, *, deadline):
         _check_deadline(deadline)
@@ -72,19 +78,25 @@ class DestinationDispatch:
             raise ProviderUnavailable()
         if isinstance(request, IdentityRelayCall) and self.lifecycle is not None:
             return self.lifecycle(request, deadline=deadline)
-        if isinstance(request, InspectSource):
-            return self._inspect_source(request)
-        if isinstance(request, InspectIntegrity):
-            return self._inspect_integrity(request)
-        if isinstance(request, RecheckIntegrity):
-            return self._recheck_integrity(request)
-        if isinstance(request, ExecuteIntegrityRemediation):
-            return self._remediate_integrity(request)
+        handler = self._control_handler(request)
+        if handler is not None:
+            return handler(request)
         if not isinstance(request, (ObserveDestination, LookupIssuance, ObserveRecent)):
             raise ProviderDenied()
         if self.runtime.workspace_id != request.binding.scope.workspace_id:
             raise ProviderDenied()
         return self._dispatch_session(request)
+
+    def _control_handler(self, request):
+        table = {
+            InspectSource: self._inspect_source,
+            InspectIntegrity: self._inspect_integrity,
+            RecheckIntegrity: self._recheck_integrity,
+            ExecuteIntegrityRemediation: self._remediate_integrity,
+            InspectExports: self._inspect_exports,
+            ExecuteExportsIncidentAction: self._execute_exports_incident,
+        }
+        return table.get(type(request))
 
     def _inspect_source(self, request):
         if (
@@ -117,6 +129,22 @@ class DestinationDispatch:
         ):
             raise ProviderUnavailable()
         return self.integrity_remediator(request)
+
+    def _inspect_exports(self, request):
+        if (
+            self.exports_inspector is None
+            or self.runtime.workspace_id != request.binding.scope.workspace_id
+        ):
+            raise ProviderUnavailable()
+        return self.exports_inspector(request)
+
+    def _execute_exports_incident(self, request):
+        if (
+            self.exports_incident_executor is None
+            or self.runtime.workspace_id != request.binding.scope.workspace_id
+        ):
+            raise ProviderUnavailable()
+        return self.exports_incident_executor(request)
 
     def _dispatch_session(self, request):
         if isinstance(request, ObserveDestination):
@@ -323,6 +351,28 @@ class SourceBrowserDirectory:
             self.path,
             self.uid,
             ExecuteIntegrityRemediation(binding=binding, **command_fields),
+        )
+
+    def inspect_exports(self, operator_id, workspace_id, access_epoch, *, support_reference=None):
+        binding = self.registry.by_operator(operator_id)
+        if binding.scope.workspace_id != workspace_id or binding.access_epoch != access_epoch:
+            raise ProviderDenied()
+        return _private_call(
+            self.path,
+            self.uid,
+            InspectExports(binding=binding, support_reference=support_reference),
+        )
+
+    def execute_exports_incident_action(
+        self, operator_id, workspace_id, access_epoch, **command_fields
+    ):
+        binding = self.registry.by_operator(operator_id)
+        if binding.scope.workspace_id != workspace_id or binding.access_epoch != access_epoch:
+            raise ProviderDenied()
+        return _private_call(
+            self.path,
+            self.uid,
+            ExecuteExportsIncidentAction(binding=binding, **command_fields),
         )
 
     def observe_recent(self, binding, challenge_id):
