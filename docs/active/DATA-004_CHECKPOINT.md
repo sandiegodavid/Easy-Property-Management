@@ -12,7 +12,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 | A2 | Operational store, state transitions, audit, retention, lifecycle fences and startup reconciliation | `2bf8144c` → `3685ef0c` | **APPROVED** (`8/8` resolved, `0` open, `0` regressed) | `exports.sqlite` (`HostedStore.EXPORTS`, `exports_0001_initial`), 5 tables + terminal/dataset/audit triggers, `ExportsStore`, fences, reconciliation, retention + legal hold, shared `validate_exports_records` + `workspace_audit` coverage, schema docs; 56 tests green. |
 | A3 | Role, verification and admission receipt integration, standalone isolation, status and download authorization | `80916bda` → `952d5147` | **APPROVED** (`7/7` resolved, `0` open, `0` regressed) | `workspace.export.csv` Primary-only capability, `export_admission_receipts` & `export_download_grants` in `access.sqlite` (+ cleanup, portable exclusions, schema validation & docs), `ExportAuthorizationService`, `HostedExportAuthAdapter`, `StandaloneExportAuthAdapter`; 93 tests + frontend checks green. |
 | A4 | Worker, snapshot and deadline ports, host reservations, cancellation, shutdown and query budgets | `ed10abdc` → `015f7924` | **APPROVED** (`6/6` resolved, `0` open, `0` regressed) | `SupervisedExportWorker` (`ExportInterruptedError`/`finalize_interrupted`, post-seal orphan sweep, reservation sync, queue drain), `SQLiteSnapshotPort` (deferred query-only + strict read-only SQL allowlist + throttled progress handler), `FileHostCapacityManager`; 40 tests green. |
-| A5 | Streaming serializer, field policies, malicious cell fixtures and independent parser round trips | — | pending | — |
+| A5 | Streaming serializer, field policies, malicious cell fixtures and independent parser round trips | in review | in review | `formatting.py` (all 14 `FieldKind` policies, exact USD/percent/date/UTC/DST local time, formula neutralization, privacy/disclosure integration, binary/control rejection) & `csv_serializer.py` (UTF-8 BOM, CRLF, RFC 4180 streaming writer, row & uncompressed-byte caps, inventory CSV); 67 tests green. |
 | A6 | Encrypted staging, validation, README and inventory, atomic publication, authorized delivery and cleanup | — | pending | — |
 | A7 | Portfolio, ownership, occupancy and availability projections | — | pending | — |
 | A8 | Parties, contacts, owners, tenants, providers and referenced members | — | pending | — |
@@ -92,3 +92,17 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
   - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
   - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` — passed (`40 passed`)
 - **Review trail:** [DATA_004_SLICE_A4_ed10abdc_REVIEW_COMMENTS.txt](../pending_code_review_comments/DATA_004_SLICE_A4_ed10abdc_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/DATA_004_SLICE_A4_ed10abdc_REVIEW_RESPONSE.txt)
+
+## Slice A5 details
+
+- **Deliverables:**
+  - `application/apps/server/app/modules/exports/domain/formatting.py`: all 14 `FieldKind` formatters (`BOOL` `TRUE`/`FALSE`, exact `INT`/`DECIMAL`/`MONEY`/`PERCENT` rejecting float/NaN/>2dp, ISO `DATE` + inclusive `derive_last_included_on`, `UTC_TIMESTAMP` `Z`, `LOCAL_DATETIME` + IANA `TIMEZONE` + DST-safe `format_local_datetime_from_utc`), deterministic formula-injection neutralization (`neutralize_formula_cell` preserving original text with leading `'`, preserving negative typed money as numeric), invalid binary/control/surrogate rejection without echoing values, privacy & disclosure integration, and Excel 32,767-char `oversized_cell` warning without truncation.
+  - `application/apps/server/app/modules/exports/domain/csv_serializer.py`: streaming RFC 4180 `StreamingCsvDatasetWriter` (UTF-8 BOM, CRLF, header-only zero-row output, strict declared-column allowlist, 1,000,000-row per-CSV cap, cumulative `PackageByteBudget` 512 MiB cap) and `serialize_inventory_csv` for `export_summary.csv`.
+  - `application/apps/server/app/modules/exports/domain/privacy.py`: tightened `_CARD_CANDIDATE_PATTERN` boundary (`(?<![0-9A-Za-z-])\d(?:[ -]?\d){12,18}(?![0-9A-Za-z-])`) so all-digit canonical UUIDs never false-positive as Luhn payment cards while real card numbers remain blocked.
+  - `application/apps/server/app/modules/exports/tests/test_a5_serializer_and_roundtrip.py`: malicious formula/control/breakout fixtures, DST/money/percent/date tests, disclosure & privacy warning/failure tests, and independent RFC 4180 + stdlib `csv.reader` round trips.
+- **Workspace audit impact:** No database schema or runtime persistence validation rules changed in Slice A5; `workspace_audit` requires no change in this slice.
+- **Validation:**
+  - `.venv/bin/ruff check apps/server/app/modules/exports` — passed (`0` errors)
+  - `.venv/bin/ruff format --check apps/server/app/modules/exports` — passed (`37 files already formatted`)
+  - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
+  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` — passed (`67 passed`)

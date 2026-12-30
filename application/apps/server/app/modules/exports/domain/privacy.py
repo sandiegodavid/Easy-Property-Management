@@ -71,7 +71,7 @@ _MASKED_OFFICIAL_ID_PATTERN = re.compile(
     r"(?i)\b(?:ssn|sin|itin|ein|tax\s*id|social\s*security(?:\s*(?:number|num|no|#))?)\b"
     r"\s*[:#=-]?\s*(?:[*x•#]{2,3}[ -]?[*x•#]{2,3}[ -]?\d{4}|[*x•#]{2,}[ -]?\d{4})(?!\d)"
 )
-_CARD_CANDIDATE_PATTERN = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
+_CARD_CANDIDATE_PATTERN = re.compile(r"(?<![0-9A-Za-z-])\d(?:[ -]?\d){12,18}(?![0-9A-Za-z-])")
 _ROUTING_OR_ACCOUNT_PATTERN = re.compile(
     r"(?i)\b(?:(?:routing|aba|bank\s*account)(?:\s*(?:number|num|no|#))?"
     r"|account\s*(?:number|num|no|#))\b\s*[:#=-]?\s*"
