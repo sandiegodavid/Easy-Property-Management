@@ -13,7 +13,10 @@ from app.modules.hosted_access.application.identity_states import (
     check_continuation_pairing,
 )
 from app.modules.hosted_access.application.managed_provider import ProviderDenied
-from app.modules.hosted_access.infrastructure.central_attempts import digest
+from app.modules.hosted_access.infrastructure.central_attempts import (
+    digest,
+    member_identity_routed,
+)
 from app.platform.sqlite_engine import immediate_transaction
 
 
@@ -52,9 +55,16 @@ class CentralPairing:
                 or operator["access_epoch"] != row["access_epoch"]
                 or operator["desired_access"] == "retired"
                 or binding.issuer != managed["issuer"]
-                or binding.subject != managed["subject"]
                 or operator["issuer"] != managed["issuer"]
-                or operator["subject"] not in {None, managed["subject"]}
+                or (
+                    operator["subject"] not in {None, managed["subject"]}
+                    and not member_identity_routed(
+                        connection,
+                        row["operator_id"],
+                        (managed["issuer"], managed["subject"], managed["email_key"]),
+                        now,
+                    )
+                )
                 or grant.source_attempt_id != source.attempt_id
                 or grant.source_browser_hash != source.browser_challenge_hash
                 or binding.resource_generation != source.resource_generation

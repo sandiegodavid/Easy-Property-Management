@@ -110,7 +110,15 @@ export function WorkspaceStatusBlock({ backup }: { backup: BackupSummaryState })
   );
 }
 
-export function MobileTopBar({ unfinishedCount }: { unfinishedCount: number }) {
+export function MobileTopBar({
+  unfinishedCount,
+  showUnfinishedForms = true,
+  isReader = false,
+}: {
+  unfinishedCount: number;
+  showUnfinishedForms?: boolean;
+  isReader?: boolean;
+}) {
   return (
     <header className="mobile-top-bar" aria-label="Workspace bar">
       <h1 className="mobile-top-bar-brand">
@@ -119,10 +127,19 @@ export function MobileTopBar({ unfinishedCount }: { unfinishedCount: number }) {
         </Link>
       </h1>
       <div className="mobile-top-bar-actions">
+        {isReader && (
+          <span
+            className="record-pill role-reader-badge"
+            data-testid="reader-role-badge"
+            aria-label="Workspace role: Read-only (Reader)"
+          >
+            Read-only (Reader)
+          </span>
+        )}
         <Link id="search-entry" to="/search" className="mobile-top-bar-action" aria-label="Search">
           <NavigationIcon kind="search" />
         </Link>
-        {unfinishedCount > 0 && (
+        {showUnfinishedForms && unfinishedCount > 0 && (
           <Link
             to="/settings/recovery"
             className="mobile-top-bar-action mobile-top-bar-action--badge"
@@ -147,6 +164,7 @@ export function MobileBottomBar({
   hiddenIds,
   destinationOrder,
   unfinishedCount,
+  showUnfinishedForms = true,
   feedback,
   backup,
 }: {
@@ -154,6 +172,7 @@ export function MobileBottomBar({
   hiddenIds: readonly string[];
   destinationOrder: readonly string[];
   unfinishedCount: number;
+  showUnfinishedForms?: boolean;
   feedback?: FeedbackLinks | null;
   backup: BackupSummaryState;
 }) {
@@ -225,18 +244,20 @@ export function MobileBottomBar({
             <NavigationIcon kind="settings" />
             <span>Settings</span>
           </NavLink>
-          <NavLink to="/settings/recovery" onClick={() => setMoreOpen(false)}>
-            <NavigationIcon kind="forms" />
-            <span>Unfinished forms</span>
-            {unfinishedCount > 0 && (
-              <span
-                className="record-pill"
-                aria-label={`${unfinishedCount} unfinished ${unfinishedCount === 1 ? "form" : "forms"}`}
-              >
-                {unfinishedCount}
-              </span>
-            )}
-          </NavLink>
+          {showUnfinishedForms && (
+            <NavLink to="/settings/recovery" onClick={() => setMoreOpen(false)}>
+              <NavigationIcon kind="forms" />
+              <span>Unfinished forms</span>
+              {unfinishedCount > 0 && (
+                <span
+                  className="record-pill"
+                  aria-label={`${unfinishedCount} unfinished ${unfinishedCount === 1 ? "form" : "forms"}`}
+                >
+                  {unfinishedCount}
+                </span>
+              )}
+            </NavLink>
+          )}
           {feedback?.feedbackFormUrl && (
             <a
               href={feedback.feedbackFormUrl}
@@ -356,9 +377,13 @@ export function MobileBottomBar({
 
 export function TabletTopBar({
   unfinishedCount,
+  showUnfinishedForms = true,
+  isReader = false,
   homeReturn,
 }: {
   unfinishedCount: number;
+  showUnfinishedForms?: boolean;
+  isReader?: boolean;
   homeReturn: ReactNode;
 }) {
   return (
@@ -372,18 +397,29 @@ export function TabletTopBar({
         <Link id="search-entry" to="/search">
           Search (Ctrl/⌘ K)
         </Link>
+        {isReader && (
+          <span
+            className="record-pill role-reader-badge"
+            data-testid="reader-role-badge"
+            aria-label="Workspace role: Read-only (Reader)"
+          >
+            Read-only (Reader)
+          </span>
+        )}
         <Link to="/tasks">Tasks</Link>
-        <Link to="/settings/recovery">
-          Unfinished forms
-          {unfinishedCount > 0 && (
-            <span
-              className="record-pill"
-              aria-label={`${unfinishedCount} unfinished ${unfinishedCount === 1 ? "form" : "forms"}`}
-            >
-              {unfinishedCount}
-            </span>
-          )}
-        </Link>
+        {showUnfinishedForms && (
+          <Link to="/settings/recovery">
+            Unfinished forms
+            {unfinishedCount > 0 && (
+              <span
+                className="record-pill"
+                aria-label={`${unfinishedCount} unfinished ${unfinishedCount === 1 ? "form" : "forms"}`}
+              >
+                {unfinishedCount}
+              </span>
+            )}
+          </Link>
+        )}
         {homeReturn}
       </div>
     </header>

@@ -1,7 +1,8 @@
 import { Link, useLocation } from "react-router-dom";
 import type { components } from "@epm/contracts/hosted-usage";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { HostedRecovery } from "./hosted-recovery";
+import { useCapability } from "./capabilities";
 import { checkHostedResponse, hostedCsrfToken, managedHostedMode } from "./hosted-session-state";
 
 type SectionFreshness = {
@@ -27,6 +28,7 @@ type VerifyEvidenceResponse = {
   retryAfterSeconds?: number | null;
   complete: boolean;
   evidenceIntegrity?: EvidenceIntegritySummary | null;
+  canExportWorkspace?: boolean;
 };
 
 type ProtectionData = {
@@ -66,6 +68,7 @@ type HostedSettingsPayload = {
   };
 
   evidenceIntegrity?: EvidenceIntegritySummary | null;
+  canExportWorkspace?: boolean;
 };
 
 type LoadState =
@@ -294,10 +297,16 @@ function PlanUnits({ plan }: { plan: NonNullable<HostedSettingsPayload["subscrip
 
 export function HostedSettings() {
   const hosted = managedHostedMode();
+  const canRestore = useCapability("workspace.recovery.restore");
+  const canExport = useCapability("workspace.export.full");
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [refreshing, setRefreshing] = useState(false);
   const [verifyingEvidence, setVerifyingEvidence] = useState(false);
   const [verifyStatus, setVerifyStatus] = useState<string>("");
+  const [exportPassphrase, setExportPassphrase] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [exportStatus, setExportStatus] = useState("");
+  const [exportError, setExportError] = useState("");
 
   useEffect(() => {
     if (!hosted) return;
@@ -395,6 +404,57 @@ export function HostedSettings() {
       setVerifyingEvidence(false);
     }
   }, []);
+
+  const handleExportWorkspace = useCallback(
+    async (event: FormEvent) => {
+      event.preventDefault();
+      if (!exportPassphrase.trim()) return;
+      setExporting(true);
+      setExportError("");
+      setExportStatus("");
+      try {
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        const csrf = hostedCsrfToken();
+        if (csrf) headers["X-EPM-CSRF"] = csrf;
+        const response = await fetch("/api/hosted/settings/export", {
+          method: "POST",
+          credentials: "same-origin",
+          headers,
+          body: JSON.stringify({ passphrase: exportPassphrase }),
+        });
+        await checkHostedResponse(response);
+        if (!response.ok) {
+          const parsed = (await response.json().catch(() => null)) as {
+            error?: { message?: string };
+            detail?: { message?: string };
+          } | null;
+          throw new Error(
+            parsed?.error?.message ??
+              parsed?.detail?.message ??
+              "Workspace export could not be created right now.",
+          );
+        }
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = "epm-workspace-export.epmb";
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(url);
+        setExportPassphrase("");
+        setExportStatus("Encrypted workspace export downloaded.");
+      } catch (error) {
+        setExportError(
+          error instanceof Error ? error.message : "Workspace export could not be created.",
+        );
+      } finally {
+        setExporting(false);
+      }
+    },
+    [exportPassphrase],
+  );
 
   if (!hosted) return null;
 
@@ -562,7 +622,50 @@ export function HostedSettings() {
           </div>
         )}
       </section>
-      <HostedRecovery embedded />
+      {state.status === "ready" && state.payload.canExportWorkspace && canExport && (
+        <section
+          className="settings-card"
+          aria-labelledby="hosted-export-heading"
+          data-testid="hosted-export-section"
+        >
+          <h3 id="hosted-export-heading">Portable workspace export</h3>
+          <details>
+            <summary>Export encrypted workspace archive</summary>
+            <p className="ui-muted">
+              Primary owners can download an encrypted portable archive (.epmb) containing business
+              records and non-secret member display names. Authentication credentials, emails, and
+              sessions are never included.
+            </p>
+            <form onSubmit={(event) => void handleExportWorkspace(event)}>
+              <div className="settings-field-row">
+                <label htmlFor="hosted-export-passphrase">Export passphrase</label>
+                <input
+                  id="hosted-export-passphrase"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  required
+                  value={exportPassphrase}
+                  onChange={(event) => setExportPassphrase(event.target.value)}
+                  placeholder="At least 12 characters"
+                />
+              </div>
+              <div className="settings-card-actions">
+                <button
+                  type="submit"
+                  className="primary-action"
+                  disabled={exporting || exportPassphrase.length < 12}
+                >
+                  {exporting ? "Preparing export…" : "Download encrypted export"}
+                </button>
+              </div>
+            </form>
+            {exportStatus && <p role="status">{exportStatus}</p>}
+            {exportError && <p role="alert">{exportError}</p>}
+          </details>
+        </section>
+      )}
+      {canRestore && <HostedRecovery embedded />}
     </>
   );
 }

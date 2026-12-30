@@ -943,11 +943,11 @@ def test_operator_entry_r2_opt_in_and_zero_second_copy_staged_upload_source(tmp_
                 "(id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
                 "claim_assignment_revision, issuer, subject, email_key, effective_access, "
                 "access_epoch, session_generation, not_before, effective_policy_id, "
-                "plan_code, policy_version, max_units, storage_mode, usable_bytes, "
+                "plan_code, policy_version, max_units, max_members, storage_mode, usable_bytes, "
                 "subscription_lifecycle, subscription_effective_at, subscription_expires_at, "
                 "policy_revision, maintenance_operation_id, restore_generation, revision) "
                 "VALUES (1, :d, :o, :w, :b, 1, NULL, :i, NULL, :e, 'disabled', 1, 1, 0, :p, "
-                "'pilot', 1, NULL, 'unmetered_fair_use', NULL, 'active', 0, NULL, 1, NULL, 1, 1)"
+                "'pilot', 1, NULL, 1, 'unmetered_fair_use', NULL, 'active', 0, NULL, 1, NULL, 1, 1)"
             ),
             {
                 "d": dep_id,

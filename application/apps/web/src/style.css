@@ -362,42 +362,66 @@
   display: none;
 }
 @media (min-width: 1200px) and (min-height: 521px) {
-  .property-workspace-header {
+  #main-content:has(.property-workspace):not(
+      :has(.hosted-maintenance-banner, .workspace-degraded-banner)
+    )
+    .property-workspace-header {
     flex-shrink: 0;
     display: flow-root;
     background: var(--canvas);
   }
-  #main-content:has(.property-workspace) {
+  #main-content:has(.property-workspace):not(
+      :has(.hosted-maintenance-banner, .workspace-degraded-banner)
+    ) {
     display: flex;
     flex-direction: column;
     height: 100dvh;
     overflow: hidden;
   }
-  #main-content:has(.property-workspace) > .ui-brand {
+  #main-content:has(.property-workspace):not(
+      :has(.hosted-maintenance-banner, .workspace-degraded-banner)
+    )
+    > .ui-brand {
     flex-shrink: 0;
   }
-  .workspace-admitted:has(.property-workspace) {
+  #main-content:has(.property-workspace):not(
+      :has(.hosted-maintenance-banner, .workspace-degraded-banner)
+    )
+    .workspace-admitted:has(.property-workspace) {
     display: flex;
     flex-direction: column;
     flex: 1;
     min-height: 0;
   }
-  .shell:has(.property-workspace) {
+  #main-content:has(.property-workspace):not(
+      :has(.hosted-maintenance-banner, .workspace-degraded-banner)
+    )
+    .shell:has(.property-workspace) {
     flex: 1;
     min-height: 0;
   }
-  .workspace-body:has(.property-workspace),
-  #workspace-content:has(.property-workspace),
-  .property-workspace {
+  #main-content:has(.property-workspace):not(
+      :has(.hosted-maintenance-banner, .workspace-degraded-banner)
+    )
+    :is(
+      .workspace-body:has(.property-workspace),
+      #workspace-content:has(.property-workspace),
+      .property-workspace
+    ) {
     display: flex;
     flex-direction: column;
     min-height: 0;
   }
-  #workspace-content:has(.property-workspace),
-  .property-workspace {
+  #main-content:has(.property-workspace):not(
+      :has(.hosted-maintenance-banner, .workspace-degraded-banner)
+    )
+    :is(#workspace-content:has(.property-workspace), .property-workspace) {
     flex: 1;
   }
-  .property-workspace-content {
+  #main-content:has(.property-workspace):not(
+      :has(.hosted-maintenance-banner, .workspace-degraded-banner)
+    )
+    .property-workspace-content {
     min-height: 0;
     overflow-y: auto;
     scrollbar-gutter: stable;
@@ -7729,6 +7753,9 @@ details.issue-detail-section > summary {
   max-inline-size: min(36rem, calc(100% - 2rem));
   background: var(--surface);
   color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 1.25rem;
   overscroll-behavior: contain;
 }
 
@@ -7736,6 +7763,87 @@ details.issue-detail-section > summary {
   background: rgb(0 0 0 / 55%);
   overflow: hidden;
   overscroll-behavior: contain;
+}
+
+.role-reader-badge {
+  white-space: nowrap;
+}
+
+.team-dialog-body {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.team-dialog-title {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.team-member-list {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.team-member-row {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--surface);
+}
+
+.team-member-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  cursor: pointer;
+}
+
+.team-member-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.team-member-details {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.team-inline-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.team-invite-link-panel {
+  margin-top: 1rem;
+  padding: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.team-invite-link-panel code {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.team-checkbox-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin-block: 0.5rem;
+}
+
+.team-alert-card,
+.team-veto-shell-banner {
+  border-color: var(--danger, var(--accent));
 }
 
 .task-summary-bar {

@@ -975,7 +975,7 @@ def _seed_admin_with_operator(
     )
     conn.execute(
         "INSERT INTO workspace_policies VALUES "
-        "(?, 'pilot', 1, NULL, 'unmetered_fair_use', NULL, 86400, 7, 1, 0, ?)",
+        "(?, 'pilot', 1, NULL, 1, 'unmetered_fair_use', NULL, 86400, 7, 1, 0, ?)",
         (pol_id, now_ms),
     )
     conn.execute(

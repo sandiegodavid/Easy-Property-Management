@@ -71,6 +71,7 @@ from app.modules.operator.infrastructure.schema_validation import (
     validate_operator_preferences_data,
     validate_operator_recovery_data,
     validate_operator_structure,
+    validate_workspace_member_profiles_data,
 )
 from app.modules.operator.infrastructure.coverage_recovery import validate_coverage_recovery
 from app.bootstrap.operator_recovery_composition import (
@@ -160,6 +161,7 @@ def validate_tier1_structure(connection, *, application_directory: Path | None =
     )
     expected_tables = {
         "command_attempt_fences",
+        "workspace_member_profiles",
         "operator_preferences",
         "operator_recovery_records",
         "operator_operations",
@@ -302,6 +304,7 @@ def validate_tier1_structure(connection, *, application_directory: Path | None =
         validate_ai_governance_structure,
         validate_operator_structure,
         validate_operator_preferences_data,
+        validate_workspace_member_profiles_data,
     ):
         validator(connection)
 

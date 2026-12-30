@@ -5,7 +5,7 @@ import logging
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 
 from app.bootstrap.subscription import inventory_admission
 from app.bootstrap.communication_context import SQLiteCommunicationContextOperations
@@ -228,7 +228,14 @@ from app.modules.workspace.api.router import build_router
 from app.modules.workspace.application.backup_service import BackupError, BackupService
 from app.modules.workspace.application.runtime import WorkspaceRuntime
 from app.modules.workspace.application.service import WorkspaceService
+from app.platform.actor_context import (
+    SAFE_HTTP_METHODS,
+    assert_actor_capability,
+    require_capability,
+    route_capability_dependency,
+)
 from app.platform.api_errors import module_integrity_dependency, register_api_error_handlers
+from app.platform.conflict_attribution import conflict_database_scope
 from app.platform.browser_transport import (
     BrowserTransportMiddleware,
     BrowserTransportPolicy,
@@ -241,13 +248,31 @@ from app.platform.web_delivery import PACKAGED_WEB_ROOT, PackagedWebMiddleware
 logger = logging.getLogger(__name__)
 
 
+def _ai_governance_capability(request: Request) -> None:
+    if request.method.upper() in SAFE_HTTP_METHODS:
+        assert_actor_capability("audit.read")
+        return
+    path = request.url.path
+    if path.startswith("/api/ai/drafts") or path.startswith("/api/ai/runs"):
+        assert_actor_capability("ai.review")
+        return
+    assert_actor_capability("settings.ai_config.write")
+
+
 def _include_guarded_router(
-    app: FastAPI, router, runtime: WorkspaceRuntime, module_key: str
+    app: FastAPI,
+    router,
+    runtime: WorkspaceRuntime,
+    module_key: str,
+    *,
+    capabilities=None,
 ) -> None:
-    app.include_router(
-        router,
-        dependencies=[Depends(module_integrity_dependency(runtime, module_key))],
-    )
+    deps = [Depends(module_integrity_dependency(runtime, module_key))]
+    if callable(capabilities):
+        deps.append(Depends(capabilities))
+    elif isinstance(capabilities, tuple):
+        deps.append(Depends(route_capability_dependency(*capabilities)))
+    app.include_router(router, dependencies=deps)
 
 
 # Keep dependency wiring visible in one composition root; service behavior remains in modules.
@@ -643,6 +668,12 @@ def create_app(  # noqa: C901, PLR0915
             BrowserTransportMiddleware, policy=transport_policy or BrowserTransportPolicy()
         )
     register_api_error_handlers(app)
+
+    @app.middleware("http")
+    async def _bind_conflict_db(request, call_next):
+        with conflict_database_scope(service.paths.database, request_path=request.url.path):
+            return await call_next(request)
+
     app.state.backup_service = backups
     app.state.workspace_runtime = runtime
     app.state.audit_recorder = recorder
@@ -894,8 +925,17 @@ def create_app(  # noqa: C901, PLR0915
             ("ai_model_connection", 1): AI_ACTIVITY_POLICY,
         },
     )
-    app.include_router(build_audit_router(runtime, audit_repository, policies))
-    _include_guarded_router(app, build_files_router(files, runtime), runtime, "files")
+    app.include_router(
+        build_audit_router(runtime, audit_repository, policies),
+        dependencies=[Depends(require_capability("audit.read"))],
+    )
+    _include_guarded_router(
+        app,
+        build_files_router(files, runtime),
+        runtime,
+        "files",
+        capabilities=("files.read", "files.write"),
+    )
     _include_guarded_router(
         app,
         build_tasks_router(
@@ -903,11 +943,18 @@ def create_app(  # noqa: C901, PLR0915
         ),
         runtime,
         "tasks",
+        capabilities=("tasks.read", "tasks.write"),
     )
     app.state.active_unit_count = lambda: portfolio.unit_of_work.read(
         lambda tx: tx.active_unit_count()
     )
-    _include_guarded_router(app, build_portfolio_router(portfolio, runtime), runtime, "portfolio")
+    _include_guarded_router(
+        app,
+        build_portfolio_router(portfolio, runtime),
+        runtime,
+        "portfolio",
+        capabilities=("portfolio.read", "portfolio.write"),
+    )
     _include_guarded_router(
         app,
         capacity_router(
@@ -916,21 +963,70 @@ def create_app(  # noqa: C901, PLR0915
         ),
         runtime,
         "portfolio",
+        capabilities=("portfolio.read", "portfolio.write"),
     )
     _include_guarded_router(
-        app, build_party_router(party_identities, party_contacts, runtime), runtime, "parties"
+        app,
+        build_party_router(party_identities, party_contacts, runtime),
+        runtime,
+        "parties",
+        capabilities=("portfolio.read", "portfolio.write"),
     )
-    _include_guarded_router(app, build_provider_router(providers, runtime), runtime, "vendors")
-    _include_guarded_router(app, build_category_router(providers, runtime), runtime, "vendors")
-    _include_guarded_router(app, build_tenant_router(tenants, runtime), runtime, "tenants")
-    _include_guarded_router(app, build_lease_router(leases, runtime), runtime, "leases")
     _include_guarded_router(
-        app, build_inspection_router(inspections, runtime), runtime, "inspections"
+        app,
+        build_provider_router(providers, runtime),
+        runtime,
+        "vendors",
+        capabilities=("providers.read", "providers.write"),
     )
-    _include_guarded_router(app, build_finance_router(finance, runtime), runtime, "finance")
-    _include_guarded_router(app, build_money_router(money, runtime), runtime, "finance")
     _include_guarded_router(
-        app, build_prepaid_check_router(prepaid_checks, runtime), runtime, "finance"
+        app,
+        build_category_router(providers, runtime),
+        runtime,
+        "vendors",
+        capabilities=("providers.read", "settings.provider_categories.write"),
+    )
+    _include_guarded_router(
+        app,
+        build_tenant_router(tenants, runtime),
+        runtime,
+        "tenants",
+        capabilities=("portfolio.read", "portfolio.write"),
+    )
+    _include_guarded_router(
+        app,
+        build_lease_router(leases, runtime),
+        runtime,
+        "leases",
+        capabilities=("leases.read", "leases.write"),
+    )
+    _include_guarded_router(
+        app,
+        build_inspection_router(inspections, runtime),
+        runtime,
+        "inspections",
+        capabilities=("inspections.read", "inspections.write"),
+    )
+    _include_guarded_router(
+        app,
+        build_finance_router(finance, runtime),
+        runtime,
+        "finance",
+        capabilities=("finance.read", "finance.write"),
+    )
+    _include_guarded_router(
+        app,
+        build_money_router(money, runtime),
+        runtime,
+        "finance",
+        capabilities=("reports.read", "finance.write"),
+    )
+    _include_guarded_router(
+        app,
+        build_prepaid_check_router(prepaid_checks, runtime),
+        runtime,
+        "finance",
+        capabilities=("finance.read", "finance.write"),
     )
     _include_guarded_router(
         app,
@@ -945,8 +1041,15 @@ def create_app(  # noqa: C901, PLR0915
         ),
         runtime,
         "finance",
+        capabilities=("finance.read", "finance.write"),
     )
-    _include_guarded_router(app, build_expense_router(expenses, runtime, files), runtime, "finance")
+    _include_guarded_router(
+        app,
+        build_expense_router(expenses, runtime, files),
+        runtime,
+        "finance",
+        capabilities=("finance.read", "finance.write"),
+    )
     hosted_business_enabled = (
         operator_identity_inputs is not None and operator_identity_inputs.business is not None
     )
@@ -957,22 +1060,47 @@ def create_app(  # noqa: C901, PLR0915
             require_actor=hosted_business_enabled,
         )
     )
-    _include_guarded_router(app, build_deposit_router(deposits, runtime), runtime, "finance")
     _include_guarded_router(
-        app, build_communications_router(communications, runtime), runtime, "communications"
+        app,
+        build_deposit_router(deposits, runtime),
+        runtime,
+        "finance",
+        capabilities=("finance.read", "finance.write"),
     )
-    _include_guarded_router(app, build_intake_router(intake, runtime), runtime, "intake")
     _include_guarded_router(
-        app, build_maintenance_router(maintenance, work_journal, runtime), runtime, "maintenance"
+        app,
+        build_communications_router(communications, runtime),
+        runtime,
+        "communications",
+        capabilities=("communications.read", "communications.write"),
+    )
+    _include_guarded_router(
+        app,
+        build_intake_router(intake, runtime),
+        runtime,
+        "intake",
+        capabilities=("communications.read", "ai.review"),
+    )
+    _include_guarded_router(
+        app,
+        build_maintenance_router(maintenance, work_journal, runtime),
+        runtime,
+        "maintenance",
+        capabilities=("maintenance.read", "maintenance.write"),
     )
     _include_guarded_router(
         app,
         build_owner_rent_report_router(owner_rent_reports, runtime),
         runtime,
         "owner_accounting",
+        capabilities=("owners.read", "owners.write"),
     )
     _include_guarded_router(
-        app, build_owner_concern_router(owner_concerns, runtime), runtime, "owner_management"
+        app,
+        build_owner_concern_router(owner_concerns, runtime),
+        runtime,
+        "owner_management",
+        capabilities=("owners.read", "owners.write"),
     )
     _include_guarded_router(
         app,
@@ -981,6 +1109,7 @@ def create_app(  # noqa: C901, PLR0915
         ),
         runtime,
         "ai_governance",
+        capabilities=_ai_governance_capability,
     )
     if hosted is not None:
         app.state.workspace_guard = workspace_policy_guard(hosted.administration_database)

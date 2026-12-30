@@ -69,8 +69,11 @@ import {
 import { readResult } from "../workflows/reads";
 import { ContactList } from "../workflows/identity-detail";
 import { HostedMaintenanceBanner } from "./hosted-settings";
+import { HostedTeamSettings } from "./hosted-team";
 import { hostedMode, supportContact } from "./hosted-session-state";
 import { useFeedbackAvailability } from "./product-feedback";
+import { useCapability, useCurrentMember, useIsReader } from "./capabilities";
+import { formatHomeTime } from "../shared/home-time";
 
 const IdentityWorkspace = lazy(() =>
   import("../workflows/identity").then((view) => ({ default: view.IdentityWorkspace })),
@@ -275,6 +278,41 @@ function Unavailable() {
       <Link to="/home">Return Home</Link>
     </>
   );
+}
+
+function ReadOnlyAccessNotice({ backTo = "/home" }: { backTo?: string }) {
+  return (
+    <section
+      className="settings-card"
+      aria-label="Read-only access"
+      data-testid="read-only-access-notice"
+    >
+      <ParentBackLink to={backTo}>← Back</ParentBackLink>
+      <h2>Read-only access</h2>
+      <p>
+        Your workspace role (Reader) has read-only access and does not allow creating or editing
+        records.
+      </p>
+    </section>
+  );
+}
+
+function NewPropertyRoute() {
+  const canWritePortfolio = useCapability("portfolio.write");
+  if (!canWritePortfolio) return <ReadOnlyAccessNotice backTo="/properties" />;
+  return <Navigate to="/properties?workflow=portfolio.property.create" replace />;
+}
+
+function GuardedRecoveryPage() {
+  const canWriteRecovery = useCapability("recovery.self.write");
+  if (!canWriteRecovery) return <ReadOnlyAccessNotice backTo="/settings" />;
+  return <RecoveryPage />;
+}
+
+function GuardedCoverageResume() {
+  const canWriteCoverage = useCapability("coverage.write");
+  if (!canWriteCoverage) return <ReadOnlyAccessNotice backTo="/home" />;
+  return <CoverageResume />;
 }
 function DestinationGuard({ id }: { id: string }) {
   const { bootstrap } = useWorkspace();
@@ -520,6 +558,10 @@ function Layout() {
   const feedback = useFeedbackAvailability();
   useParentScroll();
   const { bootstrap, scope } = useWorkspace();
+  const currentMember = useCurrentMember();
+  const isReader = useIsReader();
+  const canWriteRecovery = useCapability("recovery.self.write");
+  const [dismissedTransferId, setDismissedTransferId] = useState<string | null>(null);
   const shellNavigate = useNavigate();
   const backup = useQuery({
     enabled: !hostedMode(),
@@ -576,13 +618,20 @@ function Layout() {
   );
   const recoverySummary = useQuery({
     queryKey: scope.key("recovery-list", undefined),
-    enabled: scope.canWrite && !recoveryDegraded,
+    enabled: scope.canWrite && canWriteRecovery && !recoveryDegraded,
     retry: false,
     staleTime: 30_000,
     queryFn: ({ signal }) => fetchRecoveryPage(signal, undefined),
     select: (data) => data.matchingTotal,
   });
-  const unfinishedCount = recoverySummary.data ?? 0;
+  const unfinishedCount = canWriteRecovery ? (recoverySummary.data ?? 0) : 0;
+  const incomingTransfer =
+    currentMember?.pendingPrimaryTransfer?.direction === "incoming" &&
+    currentMember.pendingPrimaryTransfer.transferId !== dismissedTransferId
+      ? currentMember.pendingPrimaryTransfer
+      : null;
+  const pendingBreakGlass =
+    currentMember?.role === "primary" ? (currentMember.pendingBreakGlass ?? null) : null;
   const contact = hostedMode() ? supportContact() : null;
   const routeDegraded = degradedForRoute(location.pathname, bootstrap.degradedModules ?? []);
   const backupAttention = !hostedMode() && (backup.isError || Boolean(backup.data?.needsAttention));
@@ -626,7 +675,12 @@ function Layout() {
 
       {formFactor === "tablet" && (
         <>
-          <TabletTopBar unfinishedCount={unfinishedCount} homeReturn={<HomeReturn />} />
+          <TabletTopBar
+            unfinishedCount={unfinishedCount}
+            showUnfinishedForms={canWriteRecovery}
+            isReader={isReader}
+            homeReturn={<HomeReturn />}
+          />
           <TabletRail
             ordered={ordered}
             hiddenIds={draft.hiddenDestinationIds}
@@ -637,7 +691,13 @@ function Layout() {
         </>
       )}
 
-      {formFactor === "mobile" && <MobileTopBar unfinishedCount={unfinishedCount} />}
+      {formFactor === "mobile" && (
+        <MobileTopBar
+          unfinishedCount={unfinishedCount}
+          showUnfinishedForms={canWriteRecovery}
+          isReader={isReader}
+        />
+      )}
 
       <section className="workspace-body">
         {formFactor === "desktop" && (
@@ -645,17 +705,28 @@ function Layout() {
             <Link id="search-entry" to="/search">
               Search (Ctrl/⌘ K)
             </Link>
-            <Link to="/settings/recovery">
-              Unfinished forms
-              {unfinishedCount > 0 && (
-                <span
-                  className="record-pill"
-                  aria-label={`${unfinishedCount} unfinished ${unfinishedCount === 1 ? "form" : "forms"}`}
-                >
-                  {unfinishedCount}
-                </span>
-              )}
-            </Link>
+            {isReader && (
+              <span
+                className="record-pill role-reader-badge"
+                data-testid="reader-role-badge"
+                aria-label="Workspace role: Read-only (Reader)"
+              >
+                Read-only (Reader)
+              </span>
+            )}
+            {canWriteRecovery && (
+              <Link to="/settings/recovery">
+                Unfinished forms
+                {unfinishedCount > 0 && (
+                  <span
+                    className="record-pill"
+                    aria-label={`${unfinishedCount} unfinished ${unfinishedCount === 1 ? "form" : "forms"}`}
+                  >
+                    {unfinishedCount}
+                  </span>
+                )}
+              </Link>
+            )}
             <HomeReturn />
           </header>
         )}
@@ -666,6 +737,34 @@ function Layout() {
           </p>
         )}
         <HostedMaintenanceBanner />
+        {pendingBreakGlass && (
+          <aside
+            role="alert"
+            className="hosted-maintenance-banner team-veto-shell-banner"
+            data-testid="break-glass-veto-banner"
+          >
+            <strong>Break-glass Primary transfer staged</strong> · Cooldown ends{" "}
+            {formatHomeTime(pendingBreakGlass.cooldownEndsAt)}.{" "}
+            <Link to="/settings/team#break-glass-veto">Cancel transfer (I still have access)</Link>
+          </aside>
+        )}
+        {incomingTransfer && (
+          <aside
+            role="status"
+            className="hosted-maintenance-banner"
+            data-testid="incoming-primary-transfer-banner"
+          >
+            <strong>{incomingTransfer.counterpartyName}</strong> has offered to transfer Primary
+            ownership to you (expires {formatHomeTime(incomingTransfer.expiresAt)}).{" "}
+            <Link to="/settings/team#primary-custody">Review transfer</Link>{" "}
+            <button
+              type="button"
+              onClick={() => setDismissedTransferId(incomingTransfer.transferId)}
+            >
+              Dismiss
+            </button>
+          </aside>
+        )}
         <CapacityDraftReturn />
         {(bootstrap.degradedModules?.length ?? 0) > 0 && (
           <div role="status" className="workspace-degraded-banner">
@@ -691,7 +790,7 @@ function Layout() {
             ))}
           </div>
         )}
-        {!scope.canWrite && <p>Workspace writes are unavailable.</p>}
+        {!bootstrap.canWrite && <p>Workspace writes are unavailable.</p>}
         {(bootstrap.preferencesState !== "available" || !bootstrap.preferences) && (
           <p>Appearance and navigation preferences are unavailable. Using display defaults.</p>
         )}
@@ -756,6 +855,7 @@ function Layout() {
           hiddenIds={draft.hiddenDestinationIds}
           destinationOrder={draft.destinationOrder}
           unfinishedCount={unfinishedCount}
+          showUnfinishedForms={canWriteRecovery}
           feedback={feedback.data}
           backup={backup}
         />
@@ -805,7 +905,8 @@ export function ApplicationShell() {
                 {item.id === "settings" && (
                   <>
                     <Route index element={<PreferenceSettings />} />
-                    <Route path="recovery" element={<RecoveryPage />} />
+                    <Route path="team" element={<HostedTeamSettings />} />
+                    <Route path="recovery" element={<GuardedRecoveryPage />} />
                     {["appearance", "navigation"].map((section) => (
                       <Route key={section} path={section} element={<PreferenceSettings />} />
                     ))}
@@ -828,6 +929,9 @@ export function ApplicationShell() {
               </Route>
             </Route>
           ))}
+          <Route element={<DestinationGuard id="properties" />}>
+            <Route path="/properties/new" element={<NewPropertyRoute />} />
+          </Route>
           {(["property", "owner"] as const).map((kind) => (
             <Route
               key={kind}
@@ -905,7 +1009,7 @@ export function ApplicationShell() {
             }
           />
           <Route path="coverage/:kind/:id/:area" element={<CoveragePage />} />
-          <Route path="coverage/reviews/:id" element={<CoverageResume />} />
+          <Route path="coverage/reviews/:id" element={<GuardedCoverageResume />} />
           <Route path="*" element={<Unavailable />} />
         </Route>,
       ),

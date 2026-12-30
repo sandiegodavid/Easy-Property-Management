@@ -12,7 +12,9 @@ from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from app.platform.actor_context import InsufficientCapabilityError
 from app.platform.attempt_fences import ClosedCommandError
+from app.platform.conflict_attribution import resolve_conflict_attribution
 
 from app.platform.module_integrity import ModuleIntegrityReport, label_for_module
 from app.platform.validation_errors import is_size_limit_violation
@@ -28,11 +30,23 @@ def domain_problem(
     *,
     status_code: int,
     code: str | None = None,
+    entity_type: str | None = None,
+    entity_id: str | None = None,
     **details: Any,
 ) -> HTTPException:
     """Adapt a domain exception without making the API parse its prose."""
+    enriched = dict(details)
+    if status_code == status.HTTP_409_CONFLICT and "lastUpdatedByDisplayName" not in enriched:
+        resolved_type = entity_type or getattr(error, "entity_type", None)
+        resolved_id = entity_id or getattr(error, "entity_id", None)
+        enriched.update(
+            resolve_conflict_attribution(
+                str(resolved_type) if resolved_type else None,
+                str(resolved_id) if resolved_id else None,
+            )
+        )
     return api_problem(
-        status_code, code or getattr(error, "code", "domain_error"), str(error), **details
+        status_code, code or getattr(error, "code", "domain_error"), str(error), **enriched
     )
 
 
@@ -97,6 +111,20 @@ def module_integrity_dependency(runtime, module_key: str):
 
 def register_api_error_handlers(app: FastAPI) -> None:
     """Map schema bounds to 413 and all other request schema failures to 422."""
+
+    @app.exception_handler(InsufficientCapabilityError)
+    async def insufficient_capability(
+        _: Request, error: InsufficientCapabilityError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=403,
+            content={
+                "detail": {
+                    "code": error.code,
+                    "message": str(error),
+                }
+            },
+        )
 
     @app.exception_handler(ClosedCommandError)
     async def closed_command(_: Request, error: ClosedCommandError) -> JSONResponse:

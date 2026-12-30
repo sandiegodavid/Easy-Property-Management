@@ -20,6 +20,19 @@ function historyValue(key: string, value: unknown) {
   return text.replaceAll("_", " ");
 }
 
+function formatAuditActor(event: Record<string, unknown>): string {
+  const displayName =
+    typeof event.actorDisplayName === "string" ? event.actorDisplayName.trim() : "";
+  if (displayName) {
+    return event.actorStatus === "former"
+      ? `By ${displayName} (former member)`
+      : `By ${displayName}`;
+  }
+  return event.actorKind === "local_operator"
+    ? "You"
+    : label(scalar(event.actorKind).replaceAll("_", " "));
+}
+
 function historySummary(event: Record<string, unknown>) {
   const before = record(event.before);
   const after = record(event.after);
@@ -178,11 +191,7 @@ export function History({
                   {formatHomeTime(scalar(event.occurredAt))}
                 </time>
               </header>
-              <p className="property-history-actor">
-                {event.actorKind === "local_operator"
-                  ? "You"
-                  : label(scalar(event.actorKind).replaceAll("_", " "))}
-              </p>
+              <p className="property-history-actor">{formatAuditActor(event)}</p>
               {kind === "owner_concern"
                 ? ["reopenReason", "resolutionSummary", "dismissalReason", "unlinkReason"].map(
                     (key) => {
@@ -204,7 +213,10 @@ export function History({
                   )}
             </>
           ) : (
-            <Facts value={event} fields={["action", "occurredAt", "actorKind", "reason"]} />
+            <Facts
+              value={{ ...event, actor: formatAuditActor(event) }}
+              fields={["action", "occurredAt", "actor", "reason"]}
+            />
           )}
           <div className={timeline ? "property-history-changes" : undefined}>
             {["before", "after"].map((phase) => (

@@ -221,6 +221,27 @@ td {
   grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
   gap: 1rem;
 }
+.card-span-full {
+  grid-column: 1 / -1;
+}
+dialog.admin-break-glass-dialog:modal {
+  max-inline-size: min(38rem, calc(100% - 2rem));
+  padding: 1.5rem;
+  border: 1px solid #abbeb3;
+  border-radius: 0.85rem;
+  background: #f0f5ef;
+  color: #243f39;
+  overscroll-behavior: contain;
+}
+dialog.admin-break-glass-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.admin-dialog-title {
+  font-size: 1.35rem;
+  margin-top: 0;
+}
 .card,
 .summary-strip,
 .invite-box {
@@ -265,8 +286,10 @@ td {
   }
   section.auth-shell,
   section.admin-shell,
-  section.admin-panel {
+  section.admin-panel,
+  dialog.admin-break-glass-dialog:modal {
     background: #25332c;
+    color: #e1eee8;
   }
   .brand,
   button.link-button {

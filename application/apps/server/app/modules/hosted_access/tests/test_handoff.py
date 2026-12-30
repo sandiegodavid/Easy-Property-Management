@@ -72,6 +72,18 @@ def handoffs(central, tmp_path):
             connection.execute(
                 text("UPDATE access_meta SET subject='uid', effective_access='enabled'")
             )
+            connection.execute(
+                text(
+                    "INSERT INTO workspace_members ("
+                    "member_id, operator_id, issuer, subject, email_key, display_name, "
+                    "role, status, session_generation, invited_by_member_id, joined_at, "
+                    "removed_at, removed_by_member_id, revision"
+                    ") VALUES ("
+                    ":op, :op, :issuer, 'uid', :email, 'Workspace Primary', "
+                    "'primary', 'active', 1, NULL, 100, NULL, NULL, 1)"
+                ),
+                {"op": FIRST, "issuer": realm, "email": realm + ":user@example.invalid"},
+            )
         central_secret = Ed25519PrivateKey.generate()
         source_secret = Ed25519PrivateKey.generate()
 
@@ -707,7 +719,7 @@ def test_renewal_at_cap_replaces_live_slot_but_expiry_only_needs_free_slot(hando
         tick[0] = prior.expires_at + 1000
         with pytest.raises(SessionExpired):
             sessions.authorize(cookie)
-    ids = fill_slots(destination, count=32 if expired else 31)
+    ids = fill_slots(destination, count=16 if expired else 15)
     issued, browser = renew_google(handoffs, cookie)
     with pytest.raises(ProviderDenied):
         destination.redeem(issued.token, browser, central)
@@ -738,7 +750,7 @@ def test_renewal_at_cap_replaces_live_slot_but_expiry_only_needs_free_slot(hando
         """),
                 {"now": tick[0]},
             )
-            == 32
+            == 16
         )
         assert validate_schema(
             connection, HostedStore.HOSTED_ACCESS, application_directory=APPLICATION
@@ -1176,7 +1188,7 @@ def test_concurrent_new_issuance_has_only_one_remaining_slot(handoffs):
 
     service, tick, _, owner, central, _ = handoffs
     sign_in(handoffs)
-    fill_slots(owner, count=30)
+    fill_slots(owner, count=14)
     attempts = []
     for _ in range(2):
         opened = owner.begin("/properties")
@@ -1196,7 +1208,7 @@ def test_concurrent_new_issuance_has_only_one_remaining_slot(handoffs):
     with ThreadPoolExecutor(max_workers=2) as workers:
         assert sum(result is not None for result in workers.map(redeem, attempts)) == 1
     with owner.engine.connect() as connection:
-        assert connection.scalar(text("SELECT count(*) FROM main.access_sessions")) == 32
+        assert connection.scalar(text("SELECT count(*) FROM main.access_sessions")) == 16
 
 
 def test_session_admission_one_select_and_no_provider_fetch(handoffs):
@@ -1385,7 +1397,7 @@ def test_security_lists_only_public_device_fields_and_checks_original_logout(han
 def test_capped_browser_selects_one_device_with_original_fresh_handoff(handoffs):
     service, tick, binding, owner, central, _ = handoffs
     first = sign_in(handoffs)
-    fill_slots(owner, count=31)
+    fill_slots(owner, count=15)
     start = owner.begin("/sign-in")
     attempt, browser = service.attempts.start(start.attempt.attempt_id, method="google")
     tick[0] += 1000
@@ -1408,7 +1420,7 @@ def test_capped_browser_selects_one_device_with_original_fresh_handoff(handoffs)
         client.cookies.set(COOKIES.source_challenge, challenge)
         capped = client.post("/auth/complete", headers=headers, data=form)
         assert capped.status_code == 409
-        assert capped.text.count("<option") == 33
+        assert capped.text.count("<option") == 17
         assert "hand" + "off=" not in str(capped.url)
         choice = form | {"device": first.receipt.session_id}
         assert client.post("/auth/complete", headers=headers, data=choice).status_code == 401
@@ -1422,7 +1434,7 @@ def test_capped_browser_selects_one_device_with_original_fresh_handoff(handoffs)
             connection.scalar(
                 text("SELECT count(*) FROM main.access_sessions WHERE revoked_at IS NULL")
             )
-            == 32
+            == 16
         )
         assert (
             connection.scalar(

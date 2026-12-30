@@ -44,6 +44,7 @@ class DisabledAccessMetadata(SemanticRequest):
     plan_code: PlanCode
     policy_version: Positive
     max_units: Positive | None
+    max_members: Positive = 1
     storage_mode: StorageMode
     usable_bytes: Positive | None = None
     subscription_lifecycle: SubscriptionLifecycle
@@ -102,6 +103,7 @@ class DisabledAccessBinding(SemanticRequest):
             plan_code=self.policy.plan_code,
             policy_version=self.policy.policy_version,
             max_units=self.policy.max_units,
+            max_members=self.policy.max_members,
             storage_mode=self.policy.storage_mode,
             usable_bytes=self.policy.usable_bytes,
             subscription_lifecycle=self.policy.subscription_lifecycle,

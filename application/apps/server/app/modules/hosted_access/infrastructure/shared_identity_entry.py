@@ -51,6 +51,7 @@ from app.modules.hosted_access.infrastructure.handoff_channel import (
 from app.modules.hosted_access.infrastructure.handoff_signing import IdentitySigner
 from app.modules.hosted_access.infrastructure.health_probes import internal_health_server
 from app.modules.hosted_access.infrastructure.tls_candidate import run_identity_tls
+from app.modules.hosted_admin.infrastructure.member_routing import MemberRoutingService
 from app.modules.hosted_admin.infrastructure.recovery_status_ingest import (
     RecoveryStatusIngestService,
     RecoveryStatusRelayServer,
@@ -439,6 +440,7 @@ def create_app(config_path):
                                 request_units=_start_unit_refresh(
                                     engine, source, clock, stack
                                 ).request,
+                                member_routing=MemberRoutingService(engine, clock=clock),
                             ),
                         )
                         relay_server, scheduler_task = _start_background(
@@ -565,9 +567,21 @@ def _central_services(context: _CentralRuntime):
 
     attempts = CentralAttempts(context.engine, context.setup, context.source, clock=context.clock)
     readiness = AdminWorkspaceReadiness(context.engine)
-    invitations = CentralInvitations(context.engine, None, clock=context.clock, readiness=readiness)
-    from app.modules.hosted_access.infrastructure.claim_source import ManagedSource
+    from app.modules.hosted_access.infrastructure.claim_source import (
+        BreakGlassSourceClaim,
+        ManagedSource,
+    )
     from app.modules.hosted_access.infrastructure.automatic_claim import Claims
+
+    invitations = CentralInvitations(
+        context.engine,
+        None,
+        clock=context.clock,
+        readiness=readiness,
+        source_claim=BreakGlassSourceClaim(
+            context.engine, context.source, context.signer, context.clock
+        ),
+    )
 
     invitations.automatic = Claims(
         context.engine,

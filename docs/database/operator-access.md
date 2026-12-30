@@ -58,6 +58,7 @@ metadata. Such projections report status; they never become access authority.
 | `plan_code` | `CODE` | No | — | Applied plan code (`pilot`, `trial`, `starter`, `growth`, `professional`, `business`, `custom`). |
 | `policy_version` | `POSITIVE` | No | — | Applied catalog policy version (> 0). |
 | `max_units` | `POSITIVE` | Yes | — | Applied active-unit cap (`NULL` iff `plan_code = 'pilot'`, positive otherwise). |
+| `max_members` | `POSITIVE` | No | — | Applied team seat cap (`>= 1`, Pilot = `1`; `SEC-002`). |
 | `storage_mode` | `CODE` | No | — | Applied fair-use storage mode (`unmetered_fair_use`). |
 | `usable_bytes` | `POSITIVE` | Yes | — | Reserved nullable byte allowance; CHECK enforces `NULL` when `storage_mode = 'unmetered_fair_use'`. |
 | `subscription_lifecycle` | `CODE` | No | — | Applied subscription lifecycle (`active`, `trial`, `grace`, `expired`, `cancelled`). |
@@ -104,6 +105,8 @@ must also prove it cannot grant externally controlled paid capabilities.
 | --- | --- | --- | --- | --- |
 | `session_hash` | `HASH` | No | — | Hash of the session secret; no raw cookie is stored. PK. |
 | `csrf_hash` | `HASH` | No | — | Hash of the CSRF secret. |
+| `member_id` | `ID` | No | — | Authoritative workspace member owning this session. FK `workspace_members(member_id)` RESTRICT. Immutable. |
+| `member_session_generation` | `REV` | No | — | Member-scoped session generation bound at issuance; invalidated independently of other members. Immutable. |
 | `actor_subject` | `TEXT` | No | — | Verified identity subject owning the session. |
 | `handoff_id` | `ID` | No | — | Central-login handoff identity. UNIQUE. |
 | `generation` | `REV` | No | — | Session generation bound at issuance. |
@@ -140,7 +143,11 @@ as proof that the Operator service applied the change.
 
 CHECK kind IN (`initialize_binding`, `enable`, `disable`, `revoke_sessions`,
 `rebind`, `claim`, `maintenance_fence`, `drain`, `restore_binding`, `apply_policy`,
-`issue_session`, `refresh_session`, `revoke_session`).
+`issue_session`, `refresh_session`, `revoke_session`, `create_member_invite`,
+`revoke_member_invite`, `claim_member_invite`, `change_member_role`, `remove_member`,
+`revoke_member_sessions`, `initiate_primary_transfer`, `cancel_primary_transfer`,
+`decline_primary_transfer`, `complete_primary_transfer`, `stage_break_glass_notice`,
+`veto_break_glass_transfer`, `break_glass_primary_transfer`).
 Persist result/audit and owning access mutation atomically; use the receipt for retry
 without returning a raw session token. Expired authority cannot be extended by replay.
 
@@ -255,6 +262,7 @@ proof that the same destination browser initiated the handoff.
 | `state` | `TEXT` | No | — | CHECK pending, redeeming, completed or expired. |
 | `handoff_id` | `ID` | Yes | — | UNIQUE logical central handoff reference, not a cross-store FK. |
 | `renewal_session_id` | `ID` | Yes | — | FK to the predecessor selected by the source cookie. Retained through expiry and cleanup reconciliation. |
+| `invite_id` | `ID` | Yes | — | Optional FK `workspace_member_invites(invite_id)` binding workspace-origin `/auth/invite` login attempts (`SEC-002`). Immutable. |
 | `continuation_id` | `ID` | Yes | — | Logical email continuation being paired; null for ordinary direct login. Public ID alone grants nothing. |
 | `binding_assertion_hash` | `HASH` | Yes | — | Hash of the emitted one-use signed destination binding, created only after observing this attempt's local browser cookie. |
 | `binding_expires_at` | `TIME` | Yes | — | Non-null with binding_assertion_hash; <=attempt expiry and <=emission time+five minutes. |
@@ -358,4 +366,107 @@ and operation key to the indexed durable attempt in the workspace. That attempt
 identifies the edit lease required for the commit. A client-supplied form
 identifier cannot override it. The guard is connection-local and is absent
 from portable workspace backups.
+
+## SEC-002 multi-user workspace membership tables
+
+Status: Delivered in `access_0001_initial` (`SEC-002` Slice 1).
+
+### `workspace_members` — SEC-002
+
+Authoritative per-workspace membership table. Initial provisioned Primary sets
+`member_id = access_meta.operator_id`; re-inviting a former member inserts a fresh
+`member_id` row. Removed rows are never reactivated.
+
+| Column | Type | Nullable | Default | Description / column rules |
+| --- | --- | --- | --- | --- |
+| `member_id` | `ID` | No | — | Canonical UUID primary key. Immutable. |
+| `operator_id` | `ID` | No | — | Owning operator workspace ID. Immutable. |
+| `issuer` | `REF` | No | — | Verified identity provider issuer alias. Immutable. |
+| `subject` | `TEXT` | No | — | Verified provider subject (`1..1024` chars). Immutable. |
+| `email_key` | `EMAIL` | No | — | Provider-qualified normalized email. Immutable. |
+| `display_name` | `NAME` | No | — | Non-email safe label (`1..120` chars, no `@` or control/`<>` chars). |
+| `role` | `CODE` | No | — | CHECK IN (`primary`, `administrator`, `editor`, `reader`). |
+| `status` | `CODE` | No | — | CHECK IN (`active`, `removed`). |
+| `session_generation` | `REV` | No | — | Monotonic member-scoped revocation generation. |
+| `invited_by_member_id` | `ID` | Yes | — | FK `workspace_members(member_id)` RESTRICT; null for initial/break-glass Primary. Immutable. |
+| `joined_at` | `TIME` | No | — | UTC epoch ms membership start. Immutable. |
+| `removed_at` | `TIME` | Yes | — | Non-null iff `status = 'removed'` (`>= joined_at`). |
+| `removed_by_member_id` | `ID` | Yes | — | FK `workspace_members(member_id)` RESTRICT; null while active or on Admin break-glass. |
+| `revision` | `REV` | No | — | Optimistic concurrency revision (trigger requires `+1` per update). |
+
+Partial UNIQUE indexes: `(operator_id, issuer, subject) WHERE status='active'`,
+`(operator_id, email_key) WHERE status='active'`, and `(operator_id) WHERE role='primary' AND status='active'`.
+Index: `(operator_id, status, member_id)`. Triggers enforce column immutability,
+no-delete/no-replace retention, monotonic `revision`/`session_generation`, and make
+`status = 'removed'` strictly terminal (forbidding any further updates or resurrection).
+
+### `workspace_member_invites` — SEC-002
+
+Single-use expiring team invitations (`token_hash` only; plaintext secrets never stored).
+
+| Column | Type | Nullable | Default | Description / column rules |
+| --- | --- | --- | --- | --- |
+| `invite_id` | `ID` | No | — | PK. Immutable. |
+| `operator_id` | `ID` | No | — | Owning operator workspace ID. Immutable. |
+| `email_key` | `EMAIL` | No | — | Target normalized email. Immutable. |
+| `initial_display_name` | `NAME` | Yes | — | Optional sanitized non-email display name. |
+| `role` | `CODE` | No | — | CHECK IN (`administrator`, `editor`, `reader`). Immutable. |
+| `token_hash` | `HASH` | No | — | UNIQUE SHA-256 hash of single-use invite token. Immutable. |
+| `state` | `CODE` | No | — | CHECK IN (`pending`, `claimed`, `revoked`, `expired`). |
+| `invited_by_member_id` | `ID` | No | — | FK `workspace_members(member_id)` RESTRICT. Immutable. |
+| `claimed_member_id` | `ID` | Yes | — | FK `workspace_members(member_id)` RESTRICT; non-null iff `state = 'claimed'`. |
+| `created_at` | `TIME` | No | — | Creation timestamp. Immutable. |
+| `expires_at` | `TIME` | No | — | Expiry timestamp (`> created_at`). Immutable. |
+| `claimed_at` | `TIME` | Yes | — | Claim timestamp; non-null iff `state = 'claimed'` (`created_at <= claimed_at < expires_at`). |
+| `revoked_at` | `TIME` | Yes | — | Revocation timestamp; non-null iff `state = 'revoked'` (`>= created_at`). |
+| `delivery_mode` | `CODE` | No | — | CHECK IN (`link_only`, `email_queued`, `email_sent`, `email_failed`). |
+| `revision` | `REV` | No | — | Optimistic concurrency revision. |
+
+Partial UNIQUE index: `(operator_id, email_key) WHERE state='pending'`.
+Index: `(operator_id, state, expires_at)`. Triggers forbid mutating immutable columns,
+updates from terminal states (`claimed`, `revoked`, `expired`), deletes, and replacement.
+
+### `primary_transfer_requests` — SEC-002
+
+Two-step step-up-gated Primary ownership transfer ledger.
+
+| Column | Type | Nullable | Default | Description / column rules |
+| --- | --- | --- | --- | --- |
+| `transfer_id` | `ID` | No | — | PK. Immutable. |
+| `operator_id` | `ID` | No | — | Owning operator workspace ID. Immutable. |
+| `from_member_id` | `ID` | No | — | FK `workspace_members(member_id)` RESTRICT. Immutable. |
+| `to_member_id` | `ID` | No | — | FK `workspace_members(member_id)` RESTRICT (`!= from_member_id`). Immutable. |
+| `state` | `CODE` | No | — | CHECK IN (`pending`, `completed`, `cancelled`, `declined`, `expired`). |
+| `initiated_challenge_id` | `ID` | No | — | FK `source_recent_challenges(challenge_id)` RESTRICT. Immutable. |
+| `accepted_challenge_id` | `ID` | Yes | — | FK `source_recent_challenges(challenge_id)` RESTRICT; non-null iff `state = 'completed'`. |
+| `created_at` | `TIME` | No | — | Creation timestamp. Immutable. |
+| `expires_at` | `TIME` | No | — | Expiry timestamp (`> created_at`). Immutable. |
+| `resolved_at` | `TIME` | Yes | — | Non-null iff `state != 'pending'` (`>= created_at`). |
+| `revision` | `REV` | No | — | Optimistic concurrency revision. |
+
+Partial UNIQUE index: `(operator_id) WHERE state='pending'`.
+Indexes: `(operator_id, state, expires_at)`, `(initiated_challenge_id)`, and
+`(accepted_challenge_id)`. Terminal states are immutable and rows are retained.
+
+### `access_break_glass_notices` — SEC-002
+
+Operator-side projection of an Admin-staged break-glass Primary transfer cooldown notice,
+supporting the 7-day Primary veto path.
+
+| Column | Type | Nullable | Default | Description / column rules |
+| --- | --- | --- | --- | --- |
+| `break_glass_id` | `ID` | No | — | PK (matches Admin `break_glass_primary_transfers.break_glass_id`). Immutable. |
+| `operator_id` | `ID` | No | — | Owning operator workspace ID. Immutable. |
+| `target_kind` | `CODE` | No | — | CHECK IN (`promote_admin`, `rebind_email`). Immutable. |
+| `target_member_id` | `ID` | Yes | — | FK `workspace_members(member_id)` RESTRICT; non-null iff `target_kind = 'promote_admin'`. Immutable. |
+| `cooldown_ends_at` | `TIME` | No | — | UTC epoch ms cooldown deadline (`>= created_at`). Immutable. |
+| `state` | `CODE` | No | — | CHECK IN (`cooldown_pending`, `vetoed`, `executed`, `cancelled`). |
+| `veto_challenge_id` | `ID` | Yes | — | FK `source_recent_challenges(challenge_id)` RESTRICT; non-null iff `state = 'vetoed'`. |
+| `created_at` | `TIME` | No | — | Creation timestamp. Immutable. |
+| `resolved_at` | `TIME` | Yes | — | Non-null iff `state != 'cooldown_pending'` (`>= created_at`). |
+| `revision` | `REV` | No | — | Optimistic concurrency revision. |
+
+Partial UNIQUE index: `(operator_id) WHERE state='cooldown_pending'`.
+Indexes: `(operator_id, state, cooldown_ends_at)` and `(veto_challenge_id)`.
+Terminal states are immutable and rows are retained.
 

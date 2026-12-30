@@ -8,6 +8,7 @@ import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { workflows, record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
+import { useCapability } from "../app/capabilities";
 import { CommandLinks, CommandLoader } from "./command";
 import { Facts, History, readResult } from "./reads";
 import { WorkJournal } from "./work-journal";
@@ -32,6 +33,8 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
   const target = params.get("target") ?? route.id,
     child = params.get("child") ?? undefined;
   const { scope } = useWorkspace();
+  const canWriteCategories = useCapability("settings.provider_categories.write");
+  const canManageCategories = scope.workspaceCanWrite && canWriteCategories;
   const [session] = useState(() => crypto.randomUUID());
   const [duplicateReview, setDuplicateReview] = useState<{
     fingerprint: string;
@@ -836,7 +839,7 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
               <ul className="provider-category-grid">
                 {items.map((category) => (
                   <li key={category.id}>
-                    <ProviderCategoryCard category={category} canWrite={scope.canWrite} />
+                    <ProviderCategoryCard category={category} canWrite={canManageCategories} />
                   </li>
                 ))}
               </ul>

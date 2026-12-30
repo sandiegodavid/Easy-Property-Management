@@ -16,6 +16,7 @@ from app.modules.host_agent.infrastructure.identity_relay import (
 from app.modules.hosted_access.application.central_login import SourceLoginContext
 from app.modules.hosted_access.application.handoff_channel import (
     AcknowledgeIssuance,
+    ActivateMemberRouting,
     DestinationObservation,
     ExecuteIntegrityRemediation,
     HandoffAccepted,
@@ -27,10 +28,12 @@ from app.modules.hosted_access.application.handoff_channel import (
     ReadContinuation,
     RecheckIntegrity,
     ReconcileRevocation,
-    RequestUnitRefresh,
     RefreshStatus,
+    RequestUnitRefresh,
     ReserveHandoff,
+    ReserveMemberRouting,
     SignedStatus,
+    SyncMemberRouting,
 )
 from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
@@ -131,13 +134,35 @@ class DestinationDispatch:
         return self.owner.observe_receipt(request.receipt)
 
 
+_CENTRAL_RETURN_REQUESTS = (
+    ReadContinuation,
+    ReserveHandoff,
+    AcknowledgeIssuance,
+    RequestUnitRefresh,
+    RefreshStatus,
+    ReconcileRevocation,
+    ReserveMemberRouting,
+    ActivateMemberRouting,
+    SyncMemberRouting,
+)
+
+
 class CentralHandoffDispatch:
     """Use a single protected source binding per authenticated relay channel."""
 
-    def __init__(self, owner, binding, *, session_authority=None, request_units=None):
+    def __init__(
+        self,
+        owner,
+        binding,
+        *,
+        session_authority=None,
+        request_units=None,
+        member_routing=None,
+    ):
         self.request_units = request_units
         self.owner, self.binding = owner, binding
         self.session_authority = session_authority
+        self.member_routing = member_routing
 
     def _request_units(self, request):
         if self.request_units is None:
@@ -145,41 +170,49 @@ class CentralHandoffDispatch:
         self.request_units(request.binding.scope.operator_id)
         return HandoffAccepted()
 
+    def _dispatch_member_routing(self, request):
+        if self.member_routing is None:
+            raise ProviderUnavailable()
+        if isinstance(request, ReserveMemberRouting):
+            return self.member_routing.reserve(request)
+        if isinstance(request, ActivateMemberRouting):
+            return self.member_routing.activate(request)
+        return self.member_routing.sync(request)
+
+    def _dispatch_session_authority(self, request):
+        if self.session_authority is None:
+            raise ProviderUnavailable()
+        if isinstance(request, ReconcileRevocation):
+            self.session_authority.reconcile_revocation(request.binding, request.command)
+            return HandoffAccepted()
+        return SignedStatus(
+            signed=self.session_authority.observe(
+                request.binding,
+                request.session_id,
+                request.managed_session_id,
+            )
+        )
+
     def __call__(self, request, *, deadline):
         _check_deadline(deadline)
-        if not isinstance(
-            request,
-            (
-                ReadContinuation,
-                ReserveHandoff,
-                AcknowledgeIssuance,
-                RequestUnitRefresh,
-                RefreshStatus,
-                ReconcileRevocation,
-            ),
-        ):
+        if not isinstance(request, _CENTRAL_RETURN_REQUESTS):
             raise ProviderDenied()
-        if request.binding != self.binding():
+        current = self.binding()
+        binding_matches = request.binding == current or (
+            isinstance(request, SyncMemberRouting)
+            and request.primary_subject is not None
+            and request.binding == current.model_copy(update={"subject": request.primary_subject})
+        )
+        if not binding_matches:
             raise ProviderDenied()
+        if isinstance(request, (ReserveMemberRouting, ActivateMemberRouting, SyncMemberRouting)):
+            return self._dispatch_member_routing(request)
         if isinstance(request, RequestUnitRefresh):
             return self._request_units(request)
         if isinstance(request, ReadContinuation):
             return self.owner.continuation_target(request.continuation_id, request.binding)
-        if isinstance(request, ReconcileRevocation):
-            if self.session_authority is None:
-                raise ProviderUnavailable()
-            self.session_authority.reconcile_revocation(request.binding, request.command)
-            return HandoffAccepted()
-        if isinstance(request, RefreshStatus):
-            if self.session_authority is None:
-                raise ProviderUnavailable()
-            return SignedStatus(
-                signed=self.session_authority.observe(
-                    request.binding,
-                    request.session_id,
-                    request.managed_session_id,
-                )
-            )
+        if isinstance(request, (ReconcileRevocation, RefreshStatus)):
+            return self._dispatch_session_authority(request)
         if isinstance(request, ReserveHandoff):
             self.owner.reserve(request.token, request.grant)
         else:
@@ -302,7 +335,7 @@ class SourceBrowserDirectory:
     def inspect_projection(self, binding):
         return _private_call(self.path, self.uid, InspectSource(binding=binding))
 
-    def execute_control(self, command, proof):
+    def execute_control(self, command, proof=None):
         return _private_call(
             self.path,
             self.uid,
@@ -327,19 +360,15 @@ class BoundCentralRelay:
         self.path, self.uid, self.binding = path, uid, binding
 
     def __call__(self, request, *, deadline):
-        if not isinstance(
-            request,
-            (
-                ReadContinuation,
-                ReserveHandoff,
-                AcknowledgeIssuance,
-                RequestUnitRefresh,
-                RefreshStatus,
-                ReconcileRevocation,
-            ),
-        ):
+        if not isinstance(request, _CENTRAL_RETURN_REQUESTS):
             raise ProviderDenied()
-        if request.binding != self.binding():
+        current = self.binding()
+        binding_matches = request.binding == current or (
+            isinstance(request, SyncMemberRouting)
+            and request.primary_subject is not None
+            and request.binding == current.model_copy(update={"subject": request.primary_subject})
+        )
+        if not binding_matches:
             raise ProviderDenied()
         return _private_call(self.path, self.uid, request, deadline=deadline)
 
@@ -376,6 +405,15 @@ class CentralHandoffClient:
 
     def acknowledge(self, receipt):
         self._call(AcknowledgeIssuance(receipt=receipt))
+
+    def reserve_member_routing(self, **fields):
+        return self._call(ReserveMemberRouting(binding=self.binding(), **fields))
+
+    def activate_member_routing(self, **fields):
+        return self._call(ActivateMemberRouting(binding=self.binding(), **fields))
+
+    def sync_member_routing(self, **fields):
+        return self._call(SyncMemberRouting(binding=self.binding(), **fields))
 
 
 @asynccontextmanager

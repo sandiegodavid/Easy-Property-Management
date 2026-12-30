@@ -16,7 +16,7 @@ from app.platform.sqlite_engine import immediate_transaction
 
 LEASE_SECONDS = 300
 RENEW_SECONDS = 60
-MAX_LEASES = 128
+MAX_LEASES = 256
 
 
 def conflict():

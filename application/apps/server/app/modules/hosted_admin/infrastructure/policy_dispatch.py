@@ -248,6 +248,7 @@ def _build_source_command(
         (
             f"{deployment_id}:{policy_row['policy_id']}:{policy_row['plan_code']}:"
             f"{policy_row['policy_version']}:{policy_row['max_units']}:"
+            f"{policy_row['max_members']}:"
             f"{req.binding_id}:{req.resource_generation}:{operator_row['access_epoch']}:"
             f"{next_assignment_revision}"
         ).encode()
@@ -265,6 +266,7 @@ def _build_source_command(
             plan_code=policy_row["plan_code"],
             policy_version=policy_row["policy_version"],
             max_units=policy_row["max_units"],
+            max_members=policy_row["max_members"],
             storage_mode=policy_row["storage_mode"],
             usable_bytes=policy_row["usable_bytes"],
             subscription_lifecycle=req.lifecycle,
@@ -472,8 +474,8 @@ class AdminPolicyDispatcher:
         policy = (
             connection.execute(
                 text(
-                    "SELECT policy_id, plan_code, policy_version, max_units, storage_mode, "
-                    "usable_bytes, is_test_only "
+                    "SELECT policy_id, plan_code, policy_version, max_units, max_members, "
+                    "storage_mode, usable_bytes, is_test_only "
                     "FROM main.workspace_policies WHERE policy_id = :pid"
                 ),
                 {"pid": request.target_policy_id},
@@ -830,7 +832,8 @@ class AdminPolicyDispatcher:
                 "UPDATE main.workspace_subscriptions SET "
                 "dispatch_status = :status, effective_policy_id = :pid, "
                 "effective_plan_code = :plan, effective_policy_version = :ver, "
-                "effective_max_units = :max_u, effective_storage_mode = :mode, "
+                "effective_max_units = :max_u, effective_max_members = :max_m, "
+                "effective_storage_mode = :mode, "
                 "effective_lifecycle = :lifecycle, effective_starts_at = :starts, "
                 "effective_expires_at = :expires, effective_policy_revision = :rev, "
                 "effective_receipt_ref = :receipt, effective_confirmed_at = :now, "
@@ -844,6 +847,7 @@ class AdminPolicyDispatcher:
                 "plan": applied.plan_code,
                 "ver": applied.policy_version,
                 "max_u": applied.max_units,
+                "max_m": applied.max_members,
                 "mode": applied.storage_mode,
                 "lifecycle": applied.subscription_lifecycle,
                 "starts": applied.subscription_effective_at,

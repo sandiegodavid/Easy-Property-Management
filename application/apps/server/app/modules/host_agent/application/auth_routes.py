@@ -69,6 +69,13 @@ ADMIN_H07_ROUTES = (
     ("POST", "/api/admin/operators/attempts/{operation_id}/resolve-or-close"),
     ("POST", "/api/admin/capacity/refresh"),
 )
+ADMIN_SEC002_ROUTES = (
+    *ADMIN_H07_ROUTES,
+    ("GET", "/api/admin/operators/{operator_id}/team"),
+    ("POST", "/api/admin/operators/{operator_id}/break-glass/stage"),
+    ("POST", "/api/admin/operators/{operator_id}/break-glass/{break_glass_id}/execute"),
+    ("POST", "/api/admin/operators/{operator_id}/break-glass/{break_glass_id}/cancel"),
+)
 WORKSPACE_FORBIDDEN_PREFIXES = (
     "/admin",
     "/__/auth",
@@ -124,13 +131,14 @@ class SharedIdentityManifest(SemanticRequest):
         "separate_exact_host_method_allowlists_v2",
         "separate_exact_host_method_allowlists_v3",
         "separate_exact_host_method_allowlists_v4",
+        "separate_exact_host_method_allowlists_v5",
     ] = "separate_exact_host_method_allowlists_v1"
     cookie_policy: Literal["distinct_secure_httponly_host_path_lax_v1"] = (
         "distinct_secure_httponly_host_path_lax_v1"
     )
     cookies: IdentityCookiePolicy = IdentityCookiePolicy()
     central_routes: Annotated[tuple[Route, ...], Field(max_length=11)] = CENTRAL_IDENTITY_ROUTES
-    admin_routes: Annotated[tuple[Route, ...], Field(max_length=24)] = ADMIN_IDENTITY_ROUTES
+    admin_routes: Annotated[tuple[Route, ...], Field(max_length=28)] = ADMIN_IDENTITY_ROUTES
 
     @model_validator(mode="after")
     def owning_origins(self):
@@ -139,6 +147,7 @@ class SharedIdentityManifest(SemanticRequest):
             "separate_exact_host_method_allowlists_v2": ADMIN_LITE_ROUTES,
             "separate_exact_host_method_allowlists_v3": ADMIN_H05_ROUTES,
             "separate_exact_host_method_allowlists_v4": ADMIN_H07_ROUTES,
+            "separate_exact_host_method_allowlists_v5": ADMIN_SEC002_ROUTES,
         }[self.route_policy]
         if (
             self.central_routes != CENTRAL_IDENTITY_ROUTES

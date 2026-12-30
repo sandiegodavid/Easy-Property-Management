@@ -312,12 +312,12 @@ def _setup_recovery_service(
                 "id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
                 "issuer, subject, email_key, effective_access, access_epoch, session_generation, "
                 "not_before, effective_policy_id, plan_code, policy_version, max_units, "
-                "storage_mode, usable_bytes, subscription_lifecycle, subscription_effective_at, "
-                "subscription_expires_at, policy_revision, maintenance_operation_id, "
-                "restore_generation, revision"
+                "max_members, storage_mode, usable_bytes, subscription_lifecycle, "
+                "subscription_effective_at, subscription_expires_at, policy_revision, "
+                "maintenance_operation_id, restore_generation, revision"
                 ") VALUES ("
                 "1, :dep, :op, :ws, :bind, 1, 'firebase:epm-demo', NULL, "
-                "'sizing@example.com', 'disabled', 1, 1, :now, :pol, 'pilot', 1, NULL, "
+                "'sizing@example.com', 'disabled', 1, 1, :now, :pol, 'pilot', 1, NULL, 1, "
                 "'unmetered_fair_use', NULL, 'active', :now, NULL, 1, NULL, 1, 1)"
             ),
             {
@@ -335,6 +335,18 @@ def _setup_recovery_service(
                 "UPDATE access_meta SET effective_access = 'enabled', "
                 "subject = 'sub-sizing', revision = 2 WHERE id = 1"
             )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO workspace_members ("
+                "member_id, operator_id, issuer, subject, email_key, display_name, "
+                "role, status, session_generation, invited_by_member_id, joined_at, "
+                "removed_at, removed_by_member_id, revision"
+                ") VALUES ("
+                ":op, :op, 'firebase:epm-demo', 'sub-sizing', 'sizing@example.com', "
+                "'Workspace Primary', 'primary', 'active', 1, NULL, :now, NULL, NULL, 1)"
+            ),
+            {"op": OPERATOR_ID, "now": clock_ms[0]},
         )
 
     store = LocalDirectoryObjectStore(r2_dir)

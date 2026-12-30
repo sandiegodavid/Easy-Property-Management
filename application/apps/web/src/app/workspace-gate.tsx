@@ -6,7 +6,8 @@ import { StedanaBrand } from "./stedana-brand";
 import { BootstrapFailure, queryClient, WorkspaceScope, type Bootstrap } from "./workspace-scope";
 import { HostedChanges } from "./hosted-changes";
 import { HostedRecovery } from "./hosted-recovery";
-import { hostedMode, managedHostedMode } from "./hosted-session-state";
+import { hostedMode, managedHostedMode, ROLE_CHANGED_EVENT } from "./hosted-session-state";
+import { hasBusinessWriteCapability } from "./capabilities";
 
 class RecoveryModeActiveError extends Error {
   constructor() {
@@ -111,7 +112,11 @@ async function loadBootstrap(signal: AbortSignal): Promise<Bootstrap> {
   return data;
 }
 
-const Workspace = createContext<{ scope: WorkspaceScope; bootstrap: Bootstrap } | null>(null);
+const Workspace = createContext<{
+  scope: WorkspaceScope;
+  bootstrap: Bootstrap;
+  refetchBootstrap: () => Promise<void>;
+} | null>(null);
 
 export function useOptionalWorkspace() {
   return useContext(Workspace);
@@ -123,18 +128,33 @@ export function useWorkspace() {
   return value;
 }
 
-function Admitted({ bootstrap, children }: { bootstrap: Bootstrap; children: ReactNode }) {
+function Admitted({
+  bootstrap,
+  refetchBootstrap,
+  children,
+}: {
+  bootstrap: Bootstrap;
+  refetchBootstrap: () => Promise<void>;
+  children: ReactNode;
+}) {
+  const memberCanWrite = hasBusinessWriteCapability(bootstrap);
   const [scope] = useState(
     () =>
-      new WorkspaceScope(bootstrap.workspaceId ?? "", bootstrap.runtimeEpoch, bootstrap.canWrite),
+      new WorkspaceScope(
+        bootstrap.workspaceId ?? "",
+        bootstrap.runtimeEpoch,
+        bootstrap.canWrite,
+        memberCanWrite,
+      ),
   );
+  scope.syncMemberPermissions(memberCanWrite);
   useEffect(() => {
     scope.activate();
     return () => scope.dispose();
   }, [scope]);
   return (
     <QueryClientProvider client={scope.client}>
-      <Workspace.Provider value={{ scope, bootstrap }}>
+      <Workspace.Provider value={{ scope, bootstrap, refetchBootstrap }}>
         <HostedChanges scope={scope} />
         {children}
       </Workspace.Provider>
@@ -161,12 +181,25 @@ const hostedExplanations: Record<string, string> = {
 };
 
 function Gate({ children }: { children: ReactNode }) {
+  const [roleChangedMessage, setRoleChangedMessage] = useState<string | null>(null);
   const bootstrap = useQuery({
     queryKey: ["operator-bootstrap"],
     queryFn: ({ signal }) => loadBootstrap(signal),
     staleTime: 0,
     refetchOnReconnect: true,
   });
+  const refetchBootstrap = bootstrap.refetch;
+  useEffect(() => {
+    const onRoleChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail;
+      setRoleChangedMessage(
+        detail?.message ?? "Your workspace role changed; this action is no longer permitted.",
+      );
+      void refetchBootstrap();
+    };
+    window.addEventListener(ROLE_CHANGED_EVENT, onRoleChanged);
+    return () => window.removeEventListener(ROLE_CHANGED_EVENT, onRoleChanged);
+  }, [refetchBootstrap]);
   const retry = () => void bootstrap.refetch();
   // Background readiness checks must not unmount admitted forms and discard input.
   // Errors and changed workspace identities are still handled below after the check.
@@ -198,6 +231,18 @@ function Gate({ children }: { children: ReactNode }) {
             <button onClick={retry}>Retry connection</button>
           </div>
         )}
+        {roleChangedMessage && !errorMessage && (
+          <div
+            role="alert"
+            className="hosted-maintenance-banner role-changed-banner"
+            data-testid="role-changed-banner"
+          >
+            <span>{roleChangedMessage}</span>{" "}
+            <button type="button" onClick={() => setRoleChangedMessage(null)}>
+              Dismiss
+            </button>
+          </div>
+        )}
         <div
           className="workspace-admitted"
           hidden={Boolean(errorMessage)}
@@ -207,6 +252,9 @@ function Gate({ children }: { children: ReactNode }) {
           <Admitted
             key={`${data.workspaceId}:${data.runtimeEpoch}:${String(data.canWrite)}`}
             bootstrap={data}
+            refetchBootstrap={async () => {
+              await refetchBootstrap();
+            }}
           >
             {children}
           </Admitted>

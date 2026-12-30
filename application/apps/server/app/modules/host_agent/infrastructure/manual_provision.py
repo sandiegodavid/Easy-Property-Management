@@ -316,6 +316,7 @@ def initialize_disabled(access_engine, intent, clock, *, inspect_only=False):
                 plan_code=intent.plan_code,
                 policy_version=intent.policy_version,
                 max_units=intent.max_units,
+                max_members=intent.max_members,
                 storage_mode=intent.storage_mode,
                 usable_bytes=None,
                 subscription_lifecycle=intent.subscription_lifecycle,

@@ -647,12 +647,13 @@ def test_workspace_audit_stays_standalone_and_checks_hosted_cross_store_consiste
                     "desired_effective_at, desired_expires_at, desired_assignment_revision, "
                     "authorization_basis, dispatch_status, effective_policy_id, "
                     "effective_plan_code, effective_policy_version, effective_max_units, "
+                    "effective_max_members, "
                     "effective_storage_mode, effective_lifecycle, effective_starts_at, "
                     "effective_expires_at, effective_policy_revision, effective_receipt_ref, "
                     "effective_confirmed_at, created_at, updated_at, revision"
                     ") VALUES ("
                     ":op, :ws, :pol, 'active', :now, NULL, 1, 'pilot_grant', 'confirmed', "
-                    ":pol, 'pilot', 1, NULL, 'unmetered_fair_use', 'active', :now, NULL, 1, "
+                    ":pol, 'pilot', 1, NULL, 1, 'unmetered_fair_use', 'active', :now, NULL, 1, "
                     ":receipt, :now, :now, :now, 1)"
                 ),
                 {
@@ -670,12 +671,12 @@ def test_workspace_audit_stays_standalone_and_checks_hosted_cross_store_consiste
                     "id, deployment_id, operator_id, workspace_id, binding_id, "
                     "resource_generation, issuer, subject, email_key, effective_access, "
                     "access_epoch, session_generation, not_before, effective_policy_id, "
-                    "plan_code, policy_version, max_units, storage_mode, usable_bytes, "
+                    "plan_code, policy_version, max_units, max_members, storage_mode, usable_bytes, "
                     "subscription_lifecycle, subscription_effective_at, subscription_expires_at, "
                     "policy_revision, maintenance_operation_id, restore_generation, revision"
                     ") VALUES ("
                     "1, :dep, :op, :ws, :bind, 1, :issuer, NULL, :email, 'disabled', "
-                    "1, 1, :now, :pol, 'pilot', 1, NULL, 'unmetered_fair_use', NULL, "
+                    "1, 1, :now, :pol, 'pilot', 1, NULL, 1, 'unmetered_fair_use', NULL, "
                     "'active', :now, NULL, 1, NULL, 1, 1)"
                 ),
                 {

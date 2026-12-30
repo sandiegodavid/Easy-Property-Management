@@ -1,0 +1,71 @@
+SEC-002 SLICE 2 CODE REVIEW RESPONSE
+Original Review File: docs/pending_code_review_comments/SEC_002_SLICE2_19899812_REVIEW_COMMENTS.txt
+Reviewed Commit: 19899812
+Response Date: 2026-12-29
+Summary: Resolved all 7 actionable findings (S2-01 through S2-07) with targeted regression tests and clean lint/complexity/pytest validation.
+
+================================================================================
+FINDING RESOLUTIONS
+================================================================================
+
+[S2-01] [P1] Resolved — Guard session is not None in OperatorSecurity.check_sign_out()
+- Changes:
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_security.py:286-301
+    Guarded `same_member = session is not None and (result.revocation.member_id is None or session["member_id"] == result.revocation.member_id)` before indexing `session["member_id"]`, eliminating the unhandled TypeError / HTTP 500 when an unknown or stale session cookie is submitted to POST /api/hosted/session/logout/check.
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice2.py:389-396
+    Added regression assertion calling `security.check_sign_out()` with an unknown cookie (`"U" * 43`) after a member-scoped sign-out and asserting `("confirmed", False)`.
+
+[S2-02] [P1] Resolved — Workspace-wide revocations revoke all members in CentralSessionAuthority.reconcile_revocation()
+- Changes:
+  - application/apps/server/app/modules/hosted_access/infrastructure/central_session_authority.py:125-177
+    Stopped falling back to `binding.subject` when `result.actor_subject is None`. Added fail-closed guard rejecting malformed member-scoped revocations where `result.member_id is not None and result.actor_subject is None`, set `"subject": result.actor_subject`, and changed the UPDATE predicate to `AND (:subject IS NULL OR subject=:subject)` so workspace-wide kill-switch revocations (`member_id=None, actor_subject=None`) revoke all matching `purpose='operator'` rows across Primary and non-Primary members while member-scoped revocations stay strictly scoped to `result.actor_subject`.
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice2.py:1286-1369
+    Added `test_workspace_wide_revocation_reconciles_all_members_in_central` proving workspace-wide `Revoke(session_reference=None, all_devices=True, member_id=None)` revokes both Primary and Editor rows in `managed_identity_sessions`.
+
+[S2-03] [P1] Resolved — Preserve InsufficientRoleError from leases.verify() in ManagedBusiness._verify_commit_session()
+- Changes:
+  - application/apps/server/app/modules/hosted_access/api/managed_business.py:359-360
+    Changed `except InsufficientCapabilityError:` to `except InsufficientCapabilityError, InsufficientRoleError: raise` before `except ProviderDenied`, so commit-time `leases.verify()` role denials propagate to `business_error()` as HTTP 403 `insufficient_role` instead of HTTP 401 `hosted_session_expired`.
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice2.py:1372-1399
+    Added `test_commit_guard_preserves_insufficient_role_error_from_leases_verify` asserting `_verify_commit_session()` re-raises `InsufficientRoleError` unchanged when `leases.verify()` denies the commit.
+
+[S2-04] [P1] Resolved — Isolate auth/capability errors in POST /api/hosted/recovery/resume
+- Changes:
+  - application/apps/server/app/modules/hosted_access/api/operator_recovery.py:364-396
+    Isolated `_read_cookie_and_origin()` and `context.sessions.authorize_with_restore(..., required_capability=Capability.WORKSPACE_RECOVERY_RESTORE)` into their own `try / except Exception as error: return _auth_error_response(error)` block matching every other route in `operator_recovery.py`, reserving `403 preview_unavailable` strictly for preview lookup/expiry failures.
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice2.py:972-994
+    Added regression assertions confirming Administrator receives `403 insufficient_role`, unauthenticated callers receive `401`, and Primary with an unknown `challenge_id` receives `403 preview_unavailable`.
+
+[S2-05] [P1] Resolved — Fix maintenance-issues prefix and add all 19 missing domain conflict routes
+- Changes:
+  - application/apps/server/app/platform/conflict_attribution.py:13-84
+    Fixed `/api/maintenance/issues/` -> `/api/maintenance-issues/` (`maintenance_issue`) and added all 19 domain conflict routes matching their `audit_events.entity_type` values (`maintenance_appointment`, `maintenance_quote`, `maintenance_assignment`, `maintenance_cost_context`, `maintenance_expense_link`, `rent_expectation`, `rent_receipt`, `prepaid_check`, `late_fee_assessment`, `late_fee_receipt`, `expense_refund`, `security_deposit_settlement`, `security_deposit_receipt`, `security_deposit_deduction`, `security_deposit_credit`, `security_deposit_refund`, `condition_checklist_template`, `lease_termination_case`, `intake_source`).
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice2.py:1402-1467
+    Added `test_conflict_attribution_covers_maintenance_finance_inspection_lease_intake` verifying `infer_conflict_entity()` rejects the old `/api/maintenance/issues/` path, matches `/api/maintenance-issues/{id}` and all 19 added routes, and resolves `lastUpdatedByDisplayName` & `lastUpdatedAt` from SQLite on `/api/maintenance-issues/{id}`.
+
+[S2-06] [P2] Resolved — Wire coverage_router to Capability.COVERAGE_WRITE ("coverage.write")
+- Changes:
+  - application/apps/server/app/modules/operator/api/router.py:274-280
+    Updated `coverage_router` dependency from `route_capability_dependency("portfolio.read", "portfolio.write")` to `route_capability_dependency("portfolio.read", "coverage.write")`.
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice2.py:1218-1276,1470-1518
+    Added `_iter_api_routes(app)` expanding FastAPI `_IncludedRouter` wrappers so `test_all_hosted_business_routes_have_capability_guard` audits all nested routes (`checked > 50`), and added `test_coverage_router_enforces_coverage_write_capability` verifying an actor with `portfolio.read` + `portfolio.write` (without `coverage.write`) raises `InsufficientCapabilityError("coverage.write")` on `/api/operator/coverage/...` writes.
+
+[S2-07] [P2] Resolved — Scope OperatorService.update_preferences() idempotency replay by entity_id
+- Changes:
+  - application/apps/server/app/modules/operator/application/service.py:243,786-795
+    Added optional `expected_entity_id: str | None = None` to `replay_operation()`, raising `OperatorConflict` when `operation["entity_id"] != expected_entity_id`, and passed `expected_entity_id=scope_id` from `update_preferences()` without altering stored `request_json` validated by Tier-2 `schema_validation.py`.
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice2.py:854-888
+    Added regression assertion confirming Primary reusing Reader's `idempotencyKey` with an identical preferences payload returns HTTP `409` while leaving Primary's preferences unchanged.
+
+================================================================================
+VALIDATION RESULTS
+================================================================================
+
+1. Formatting (`ruff format --check` on all 8 modified Python files):
+   - `8 files already formatted` (exit 0)
+2. Lint (`ruff check` on all 8 modified Python files):
+   - `All checks passed!` (exit 0, 0 suppressions added)
+3. Module complexity (`.venv/bin/python scripts/check_module_complexity.py` from `application/`):
+   - `Module findings {}` (exit 0)
+4. Focused pytest suites (`.venv/bin/python -m pytest` on `test_sec_002_slice2.py`, `test_sec_002_slice1.py`, `test_handoff.py`, `test_identity_states.py`, `operator/tests/test_operator.py`, `audit/tests/`, `test_h05_operator_restore_and_recovery_mode.py`):
+   - `305 passed in 76.55s` (exit 0)

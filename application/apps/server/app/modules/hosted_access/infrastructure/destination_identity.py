@@ -7,7 +7,7 @@ from hashlib import sha256
 from hmac import compare_digest
 from secrets import token_urlsafe
 from typing import TypedDict, Unpack
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from pydantic import SecretStr
 from sqlalchemy import text
@@ -26,6 +26,7 @@ from app.modules.hosted_access.application.identity_states import (
     SourceLoginAttemptState,
 )
 from app.modules.hosted_access.application.managed_provider import ProviderDenied
+from app.modules.hosted_access.domain.team import InviteDenied, sanitize_display_name
 from app.modules.hosted_access.infrastructure.central_attempts import digest
 from app.modules.hosted_access.infrastructure.handoff_signing import verify_evidence
 from app.modules.hosted_access.infrastructure.source_sessions import (
@@ -51,6 +52,7 @@ class SignInOptions(TypedDict, total=False):
     expected_binding: IdentityBinding | None
     renewal_cookie: str | None
     expected_renewal: object
+    invite_id: str | None
 
 
 class DestinationServices(TypedDict):
@@ -60,6 +62,25 @@ class DestinationServices(TypedDict):
     central_key: object
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _IssueOptions:
+    renewal_cookie: str | None = None
+    replace_device: str | None = None
+    device_label: str = "Browser"
+    invite_plan: _InviteClaimPlan | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _InviteClaimPlan:
+    invite_id: str
+    member_id: str
+    email_key: str
+    role: str
+    display_name: str
+    invited_by_member_id: str
+    source_revision: int
+
+
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
 class _SessionGrant:
     receipt: SessionReceipt
@@ -67,6 +88,8 @@ class _SessionGrant:
     managed: ManagedObservation
     session: str
     csrf: str
+    member_id: str
+    member_session_generation: int
 
 
 @dataclass(frozen=True)
@@ -104,7 +127,9 @@ def _attempt(connection, identifier):
 
 
 class DestinationIdentity:
-    def __init__(self, engine, *, clock, **options: Unpack[DestinationServices]):
+    def __init__(
+        self, engine, *, clock, on_member_claimed=None, **options: Unpack[DestinationServices]
+    ):
         validate_keywords(DestinationServices, options)
         self.engine, self.mutation = engine, options["mutation"]
         self.binding, self.signer, self.central_key, self.clock = (
@@ -113,6 +138,7 @@ class DestinationIdentity:
             options["central_key"],
             clock,
         )
+        self.on_member_claimed = on_member_claimed
 
     def _current(self, connection, *, enabled=False):
         # The protected binding supplies origin and assignment revision; the
@@ -152,6 +178,7 @@ class DestinationIdentity:
         expected_binding = options.get("expected_binding", None)
         renewal_cookie = options.get("renewal_cookie", None)
         expected_renewal = options.get("expected_renewal", None)
+        invite_id = options.get("invite_id", None)
         browser = token_urlsafe(32)
         now = self.clock()
         with self.mutation() as connection:
@@ -239,6 +266,7 @@ class DestinationIdentity:
                 if renewal is not None
                 else options.get("remembered", False),
                 renewal_session_id=predecessor["session_id"] if predecessor is not None else None,
+                invite_id=invite_id,
                 state="pending",
                 handoff_id=None,
                 continuation_id=continuation_id,
@@ -259,6 +287,28 @@ class DestinationIdentity:
             attempt, SecretStr(browser), assertion, binding.registered_origin_id
         )
 
+    def begin_invite(self, raw_token: str) -> DestinationStart:
+        if not isinstance(raw_token, str) or not 16 <= len(raw_token) <= 128:
+            raise InviteDenied("invite_not_found", "This invitation link is invalid.", 404)
+        now = self.clock()
+        token_hash = digest(raw_token)
+        with self.engine.connect() as connection:
+            _, meta = self._current(connection, enabled=True)
+            row = (
+                connection.execute(
+                    text(
+                        "SELECT invite_id, state, expires_at FROM main.workspace_member_invites "
+                        "WHERE operator_id=:op AND token_hash=:hash"
+                    ),
+                    {"op": meta["operator_id"], "hash": token_hash},
+                )
+                .mappings()
+                .one_or_none()
+            )
+            _check_invite_state(row, now)
+            invite_id = row["invite_id"]
+        return self.begin("/home", invite_id=invite_id)
+
     def inspect(self, attempt_id):
         binding, attempt, _ = self.observe(attempt_id)
         return binding, attempt
@@ -273,7 +323,13 @@ class DestinationIdentity:
                 self.check_current(meta, enabled=True)
                 row = (
                     connection.execute(
-                        text("SELECT * FROM main.access_sessions WHERE session_id=:id"),
+                        text(
+                            "SELECT s.*, wm.status AS member_status, wm.subject AS member_subject, "
+                            "wm.session_generation AS current_member_session_generation "
+                            "FROM main.access_sessions s "
+                            "JOIN main.workspace_members wm ON wm.member_id=s.member_id "
+                            "WHERE s.session_id=:id"
+                        ),
                         {"id": attempt.renewal_session_id},
                     )
                     .mappings()
@@ -281,9 +337,11 @@ class DestinationIdentity:
                 )
                 if row is None or (
                     row["revoked_at"] is not None
+                    or row["member_status"] != "active"
+                    or row["member_session_generation"] != row["current_member_session_generation"]
                     or row["generation"] != meta["session_generation"]
                     or row["access_epoch"] != meta["access_epoch"]
-                    or row["actor_subject"] != meta["subject"]
+                    or row["actor_subject"] != row["member_subject"]
                     or self.clock() >= row["remembered_until"]
                 ):
                     raise ProviderDenied()
@@ -351,18 +409,55 @@ class DestinationIdentity:
             central.acknowledge(original)
             raise ProviderDenied()
         self.check_browser(grant, browser, renewal_cookie=renewal_cookie)
+        invite_plan = self._prepare_invite_claim(grant)
+        if invite_plan is not None:
+            self._activate_invite_routing(central, grant, invite_plan)
         central.reserve(token, grant)
         completion = self._issue(
             grant,
             browser,
-            renewal_cookie=renewal_cookie,
-            replace_device=options.get("replace_device"),
-            device_label=options.get("device_label", "Browser"),
+            _IssueOptions(
+                renewal_cookie=renewal_cookie,
+                replace_device=options.get("replace_device"),
+                device_label=options.get("device_label", "Browser"),
+                invite_plan=invite_plan,
+            ),
         )
         central.acknowledge(completion.receipt)
+        if invite_plan is not None and self.on_member_claimed is not None:
+            self.on_member_claimed(invite_plan.member_id, invite_plan.display_name)
         if completion.session is None:
             raise ProviderDenied()
         return completion
+
+    def _prepare_invite_claim(self, grant: HandoffEvidence) -> _InviteClaimPlan | None:
+        now = self.clock()
+        with self.engine.connect() as connection:
+            _, meta = self._current(connection, enabled=True)
+            attempt = _attempt(connection, grant.source_attempt_id)
+            if attempt.invite_id is None:
+                return None
+            return _validate_invite_claim(connection, meta, attempt.invite_id, grant, now)
+
+    def _activate_invite_routing(self, central, grant: HandoffEvidence, plan: _InviteClaimPlan):
+        reply = central.activate_member_routing(
+            invite_id=plan.invite_id,
+            member_id=plan.member_id,
+            issuer=grant.effective_actor_issuer,
+            subject=grant.effective_actor_subject,
+            email_key=plan.email_key,
+            role=plan.role,
+            claimed_at=self.clock(),
+            source_revision=plan.source_revision,
+        )
+        if not reply.activated:
+            if reply.rejection_code == "member_identity_unavailable":
+                raise InviteDenied(
+                    "member_identity_unavailable",
+                    "This account already belongs to another workspace.",
+                    409,
+                )
+            raise InviteDenied("invite_not_found", "This invitation is no longer valid.", 410)
 
     def cap_devices(self, token, browser, *, renewal_cookie=None):
         grant = verify_evidence(token, HandoffEvidence, self.central_key, now=self.clock())
@@ -374,7 +469,25 @@ class DestinationIdentity:
             self._predecessor(connection, grant, attempt, meta, renewal_cookie)
             if grant.managed.authenticated_at < max(meta["not_before"], self.clock() - 5 * MINUTE):
                 raise ProviderDenied()
-            return device_rows(connection, meta, self.clock())
+            member = (
+                connection.execute(
+                    text(
+                        "SELECT member_id FROM main.workspace_members "
+                        "WHERE operator_id=:op AND issuer=:issuer AND subject=:subject "
+                        "AND status='active'"
+                    ),
+                    {
+                        "op": meta["operator_id"],
+                        "issuer": grant.effective_actor_issuer,
+                        "subject": grant.effective_actor_subject,
+                    },
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if member is None:
+                raise ProviderDenied()
+            return device_rows(connection, meta, self.clock(), member_id=member["member_id"])
 
     def original(self, grant):
         with self.engine.connect() as connection:
@@ -433,9 +546,7 @@ class DestinationIdentity:
             raise ProviderDenied()
         return row
 
-    def _issue(
-        self, grant, browser, *, renewal_cookie=None, replace_device=None, device_label="Browser"
-    ):
+    def _issue(self, grant, browser, issue_options: _IssueOptions):
         with self.mutation() as connection:
             binding, meta = self._current(connection, enabled=True)
             attempt = _attempt(connection, grant.source_attempt_id)
@@ -444,17 +555,27 @@ class DestinationIdentity:
                 return DestinationCompletion(original, attempt.return_path, None, None)
             self._require_pending(binding, attempt)
             self._require_handoff(grant, binding, attempt, browser)
-            predecessor = self._predecessor(connection, grant, attempt, meta, renewal_cookie)
+            predecessor = self._predecessor(
+                connection, grant, attempt, meta, issue_options.renewal_cookie
+            )
             now = self.clock()
             managed = grant.managed
             if managed.authenticated_at < meta["not_before"]:
                 raise ProviderDenied()
+            member, meta_revision = self._resolve_or_claim_member(
+                connection, meta, attempt, grant, issue_options.invite_plan
+            )
+            if predecessor is not None and predecessor["member_id"] != member["member_id"]:
+                raise ProviderDenied()
             active = connection.scalar(
                 text(
-                    "SELECT count(*) FROM main.access_sessions WHERE generation=:generation "
+                    "SELECT count(*) FROM main.access_sessions WHERE member_id=:member_id "
+                    "AND member_session_generation=:member_gen AND generation=:generation "
                     "AND access_epoch=:epoch AND revoked_at IS NULL AND expires_at>:now"
                 ),
                 {
+                    "member_id": member["member_id"],
+                    "member_gen": member["session_generation"],
                     "generation": meta["session_generation"],
                     "epoch": binding.access_epoch,
                     "now": now,
@@ -462,6 +583,8 @@ class DestinationIdentity:
             )
             needs_slot = predecessor is None or predecessor["expires_at"] <= now
             replaced_managed = None
+            replace_device = issue_options.replace_device
+            device_label = issue_options.device_label
             if replace_device is not None:
                 if (
                     not needs_slot
@@ -472,16 +595,20 @@ class DestinationIdentity:
                 replaced_managed = connection.execute(
                     text("""
                     UPDATE main.access_sessions SET revoked_at=:now
-                    WHERE session_id=:id AND generation=:generation AND access_epoch=:epoch
+                    WHERE session_id=:id AND member_id=:member_id
+                      AND member_session_generation=:member_gen
+                      AND generation=:generation AND access_epoch=:epoch
                       AND actor_subject=:subject AND issued_at<=:now AND expires_at>:now AND revoked_at IS NULL
                     RETURNING managed_session_id
                 """),
                     {
                         "now": now,
                         "id": replace_device,
+                        "member_id": member["member_id"],
+                        "member_gen": member["session_generation"],
                         "generation": meta["session_generation"],
                         "epoch": binding.access_epoch,
-                        "subject": binding.subject,
+                        "subject": managed.subject,
                     },
                 ).scalar_one_or_none()
                 if replaced_managed is None:
@@ -504,7 +631,7 @@ class DestinationIdentity:
                 binding=binding,
                 session_id=str(uuid4()),
                 handoff_id=grant.handoff_id,
-                source_revision=meta["revision"],
+                source_revision=meta_revision,
                 session_generation=meta["session_generation"],
                 recorded_at=now,
                 expires_at=min(managed.provider_valid_until, managed.remembered_until),
@@ -512,15 +639,28 @@ class DestinationIdentity:
                 renewed_from_session_id=predecessor["session_id"]
                 if predecessor is not None
                 else None,
+                actor_issuer=managed.issuer,
+                actor_subject=managed.subject,
+                member_id=member["member_id"],
             )
             self._commit(
                 connection,
                 _SessionGrant(
-                    receipt=receipt, attempt=attempt, managed=managed, session=session, csrf=csrf
+                    receipt=receipt,
+                    attempt=attempt,
+                    managed=managed,
+                    session=session,
+                    csrf=csrf,
+                    member_id=member["member_id"],
+                    member_session_generation=member["session_generation"],
                 ),
                 remembered=self._remembered(grant),
                 device_label=device_label,
             )
+            if issue_options.invite_plan is not None:
+                _record_invite_claim_audit(
+                    connection, grant.operation_id, issue_options.invite_plan, now
+                )
         return DestinationCompletion(
             receipt,
             attempt.return_path,
@@ -567,12 +707,14 @@ class DestinationIdentity:
         connection.execute(
             text("""
             INSERT INTO main.access_sessions (
-                session_hash, csrf_hash, actor_subject, handoff_id, generation, access_epoch,
+                session_hash, csrf_hash, member_id, member_session_generation,
+                actor_subject, handoff_id, generation, access_epoch,
                 issued_at, expires_at, managed_valid_until, last_seen_at, session_id,
                 managed_session_id, managed_observation_revision, revocation_valid_until,
                 remembered_until, remembered, display_label, renewed_from_session_id
             ) VALUES (
-                :session, :csrf, :subject, :handoff, :generation, :epoch, :now, :expires,
+                :session, :csrf, :member_id, :member_generation,
+                :subject, :handoff, :generation, :epoch, :now, :expires,
                 :managed_until, :now, :session_id, :managed, :observation, :freshness,
                 :remembered, :persist, :label, :predecessor
             )
@@ -580,7 +722,9 @@ class DestinationIdentity:
             {
                 "session": digest(context.session),
                 "csrf": digest(context.csrf),
-                "subject": context.receipt.binding.subject,
+                "member_id": context.member_id,
+                "member_generation": context.member_session_generation,
+                "subject": context.managed.subject,
                 "handoff": context.receipt.handoff_id,
                 "generation": context.receipt.session_generation,
                 "epoch": context.receipt.binding.access_epoch,
@@ -632,3 +776,175 @@ class DestinationIdentity:
         """),
             {"handoff": context.receipt.handoff_id, "id": context.attempt.attempt_id},
         )
+
+    def _resolve_or_claim_member(self, connection, meta, attempt, grant, invite_plan):
+        now = self.clock()
+        managed = grant.managed
+        if attempt.invite_id is not None:
+            if invite_plan is None or invite_plan.invite_id != attempt.invite_id:
+                raise ProviderDenied()
+            plan = _validate_invite_claim(connection, meta, attempt.invite_id, grant, now)
+            return _commit_invite_claim(connection, meta, plan, grant, now)
+        member = (
+            connection.execute(
+                text(
+                    "SELECT member_id, session_generation FROM main.workspace_members "
+                    "WHERE operator_id=:op AND issuer=:issuer AND subject=:subject "
+                    "AND status='active'"
+                ),
+                {
+                    "op": meta["operator_id"],
+                    "issuer": managed.issuer,
+                    "subject": managed.subject,
+                },
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if member is None:
+            raise ProviderDenied()
+        return member, meta["revision"]
+
+
+def _check_invite_state(row, now: int) -> None:
+    if row is None:
+        raise InviteDenied("invite_not_found", "This invitation link is invalid.", 404)
+    if row["state"] == "revoked":
+        raise InviteDenied("invite_revoked", "This invitation has been revoked.", 410)
+    if row["state"] == "claimed":
+        raise InviteDenied(
+            "invite_already_claimed", "This invitation has already been claimed.", 409
+        )
+    if row["state"] == "expired" or now >= row["expires_at"]:
+        raise InviteDenied("invite_expired", "This invitation has expired.", 410)
+
+
+def _validate_invite_claim(
+    connection, meta, invite_id: str, grant: HandoffEvidence, now: int
+) -> _InviteClaimPlan:
+    row = (
+        connection.execute(
+            text(
+                "SELECT * FROM main.workspace_member_invites "
+                "WHERE operator_id=:op AND invite_id=:iid"
+            ),
+            {"op": meta["operator_id"], "iid": invite_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    _check_invite_state(row, now)
+    if grant.actor_email_key is None or grant.actor_email_key != row["email_key"]:
+        raise InviteDenied(
+            "invite_email_mismatch",
+            "Sign in with the email address that received this invitation.",
+            403,
+        )
+    already_active = (
+        connection.execute(
+            text(
+                "SELECT 1 FROM main.workspace_members "
+                "WHERE operator_id=:op AND issuer=:issuer AND subject=:sub "
+                "AND status='active' LIMIT 1"
+            ),
+            {
+                "op": meta["operator_id"],
+                "issuer": grant.effective_actor_issuer,
+                "sub": grant.effective_actor_subject,
+            },
+        ).first()
+        is not None
+    )
+    if already_active:
+        raise InviteDenied(
+            "member_already_active",
+            "This account is already an active member of this workspace.",
+            409,
+        )
+    active_count = connection.scalar(
+        text(
+            "SELECT count(*) FROM main.workspace_members WHERE operator_id=:op AND status='active'"
+        ),
+        {"op": meta["operator_id"]},
+    )
+    if active_count >= meta["max_members"]:
+        raise InviteDenied(
+            "seat_limit_reached",
+            "This workspace has reached its maximum number of active team seats.",
+            409,
+        )
+    member_id = str(uuid5(NAMESPACE_URL, f"epm:member:{meta['operator_id']}:{invite_id}"))
+    return _InviteClaimPlan(
+        invite_id=invite_id,
+        member_id=member_id,
+        email_key=row["email_key"],
+        role=row["role"],
+        display_name=sanitize_display_name(row["initial_display_name"]),
+        invited_by_member_id=row["invited_by_member_id"],
+        source_revision=meta["revision"] + 1,
+    )
+
+
+def _commit_invite_claim(
+    connection, meta, plan: _InviteClaimPlan, grant: HandoffEvidence, now: int
+):
+    connection.execute(
+        text(
+            "INSERT INTO main.workspace_members ("
+            "member_id, operator_id, issuer, subject, email_key, display_name, role, status, "
+            "session_generation, invited_by_member_id, joined_at, removed_at, "
+            "removed_by_member_id, revision"
+            ") VALUES ("
+            ":mid, :op, :issuer, :sub, :ek, :name, :role, 'active', "
+            "1, :by, :now, NULL, NULL, 1)"
+        ),
+        {
+            "mid": plan.member_id,
+            "op": meta["operator_id"],
+            "issuer": grant.effective_actor_issuer,
+            "sub": grant.effective_actor_subject,
+            "ek": plan.email_key,
+            "name": plan.display_name,
+            "role": plan.role,
+            "by": plan.invited_by_member_id,
+            "now": now,
+        },
+    )
+    updated = connection.execute(
+        text(
+            "UPDATE main.workspace_member_invites "
+            "SET state='claimed', claimed_member_id=:mid, claimed_at=:now, revision=revision+1 "
+            "WHERE invite_id=:iid AND state='pending' AND expires_at>:now"
+        ),
+        {"mid": plan.member_id, "now": now, "iid": plan.invite_id},
+    ).rowcount
+    if updated != 1:
+        raise InviteDenied("invite_already_claimed", "This invitation is no longer available.", 409)
+    next_revision = meta["revision"] + 1
+    connection.execute(
+        text("UPDATE main.access_meta SET revision=:rev WHERE id=1"),
+        {"rev": next_revision},
+    )
+    return {"member_id": plan.member_id, "session_generation": 1}, next_revision
+
+
+def _record_invite_claim_audit(
+    connection, operation_id: str, plan: _InviteClaimPlan, now: int
+) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO main.access_audit "
+            "(audit_id, operation_id, action, actor_ref, recorded_at, safe_facts_json) "
+            "VALUES (:audit, :op_id, 'claim_member_invite', :actor, :now, "
+            "json_object('invite_id', :iid, 'member_id', :mid, 'role', :role))"
+        ),
+        {
+            "audit": str(uuid4()),
+            "op_id": operation_id,
+            "actor": plan.member_id,
+            "now": now,
+            "iid": plan.invite_id,
+            "mid": plan.member_id,
+            "role": plan.role,
+        },
+    )

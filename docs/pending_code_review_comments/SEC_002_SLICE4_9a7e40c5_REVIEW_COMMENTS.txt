@@ -1,0 +1,58 @@
+SEC-002 SLICE 4 CODE REVIEW COMMENTS
+Reviewed Commit: 9a7e40c5 (Round 1) -> 6a2431cd (Round 2 focused re-review)
+Branch: multi_user_support (Round 2 diff: 9a7e40c5..6a2431cd)
+Design Reference: docs/active/SEC-002_DESIGN.md (Sections 5.4, 6.2, 8 Slice 4, 9)
+Review Date: 2026-12-30
+Verdict: APPROVED (0 open, 0 regressed; 5/5 resolved)
+
+================================================================================
+OPEN / REGRESSED FINDINGS
+================================================================================
+
+None.
+
+================================================================================
+RESOLVED FINDINGS (Review Date: 2026-12-30; remove after 30 days)
+================================================================================
+
+[S4-01] [P0] [resolved — 2026-12-30] auth_projection.py UUID_PLACEHOLDERS omits "{break_glass_id}", causing Caddy ingress to reject all live break-glass execute and cancel requests
+- Original Files & Lines:
+  - application/apps/server/app/modules/host_agent/infrastructure/auth_projection.py:79-86
+  - application/apps/server/app/modules/host_agent/application/auth_routes.py:72-78
+  - application/apps/server/app/modules/hosted_admin/api/router.py:1138-1149
+- Verification (commit 6a2431cd):
+  `UUID_PLACEHOLDERS` in `auth_projection.py:83` now includes `"{break_glass_id}"`, and `test_auth_projection_uri_pattern_covers_all_admin_sec002_routes` in `test_sec_002_slice4.py:1469-1488` verifies exact UUID matching and non-UUID rejection across all four `ADMIN_SEC002_ROUTES`.
+
+[S4-02] [P0] [resolved — 2026-12-30] POST /api/hosted/settings/export always fails with HTTP 503 on the production _build_export_runner() path because BackupService.create_backup() rewrites .epmb to .epm-backup
+- Original Files & Lines:
+  - application/apps/server/app/modules/hosted_access/api/operator_settings.py:268-343
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:1364-1376
+  - application/apps/server/app/modules/workspace/application/backup_policy.py:53-65
+- Verification (commit 6a2431cd):
+  `operator_settings.py:301-378` adds the `maintenance_active` check (`503 maintenance_in_progress`), stages to `epm-workspace-export.epm-backup`, resolves the returned `Path` / `.archive_path` confined to `tmp_dir` via `_resolve_exported_path()`, and streams `filename="epm-workspace-export.epmb"`. `_build_export_runner()` (`operator_identity_runtime.py:1375-1377`) returns `.archive_path`, `maintenance_active` is wired from `inputs.business`, and `test_hosted_export_default_backup_service_runner_and_maintenance_guard` (`test_sec_002_slice4.py:1491-1576`) exercises the default production `BackupService` export path and maintenance guard.
+
+[S4-03] [P0] [resolved — 2026-12-30] Break-glass rebind_email leaves the workspace wedged in pending_claim and cannot be claimed or re-enabled end-to-end
+- Original Files & Lines:
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:604-631
+  - application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:264,626-636,1100-1155
+  - application/apps/server/app/modules/hosted_admin/infrastructure/break_glass.py:926-995
+  - application/apps/server/app/modules/hosted_access/infrastructure/central_invitations.py:124-135,263-267
+  - application/apps/server/app/modules/hosted_access/infrastructure/claim_source.py:29
+- Verification (commit 6a2431cd):
+  `_live_binding()` (`operator_entry.py:619-636`) now tracks `kind IN ('restore_binding', 'break_glass_primary_transfer')` epoch advances and `subject=None`; `BreakGlassPrimaryTransfer` carries `target_email_key` applied onto `access_meta.email_key` (`source_lifecycle.py:643-647`); `_revision_mismatch()` and `_sync_primary_member()` handle fenced post-break-glass `claim`/`enable` atomically (`source_lifecycle.py:868-886,1131,1166,1181-1185`); `BreakGlassSourceClaim` (`claim_source.py:138-253`), wired via `shared_identity_entry.py:576-584`, and `CentralInvitations` (`central_invitations.py:127-148,275-305,458-551`) complete `pending_claim` break-glass invitations even when `provisioning_jobs` exists, re-activating `operators`, updating `workspace_member_routing`, and transitioning `break_glass_primary_transfers` to `'completed'`. Verified end-to-end with `validate_schema` on both stores in `test_break_glass_rebind_email_end_to_end_claim_and_reenable` (`test_sec_002_slice4.py:1579-1848`).
+
+[S4-04] [P1] [resolved — 2026-12-30] Break-glass promote_admin leaves the removed Primary's workspace_member_profiles 'active' (failing workspace_audit), leaves their active drafts stranded, and skips revoking central managed_identity_sessions if the old Primary was not yet in workspace_member_routing
+- Original Files & Lines:
+  - application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:1005-1070
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:460-476
+  - application/apps/server/app/modules/hosted_admin/infrastructure/break_glass.py:850-885
+  - application/apps/server/app/workspace_audit.py:275-305
+- Verification (commit 6a2431cd):
+  `SourceLifecycle.on_break_glass_committed` (`source_lifecycle.py:69,132,284-287`) is wired to `team_service.reconcile_workspace_team()` (`operator_identity_runtime.py:680`), archiving the removed Primary's profile (`'former'`) and discarding their active drafts in `property-management.sqlite`. `AdminBreakGlassService._apply_promote_admin_db()` (`break_glass.py:856-867,931-996`) now gathers old Primary `(issuer, subject)` from `workspace_member_routing` (excluding `target_member_id`), pre-update `main.operators`, and `revoked_actor_subject` before revoking all matching central `managed_identity_sessions`. Verified with `audit_hosted_assignment()` clean in `test_break_glass_promote_admin_reconciles_profile_drafts_audit_and_unrouted_central_session` (`test_sec_002_slice4.py:1851-2097`).
+
+[S4-05] [P1] [resolved — 2026-12-30] reconcile_restored_member_profiles() can violate Tier-1 archived_at >= created_at on restored former member profiles
+- Original Files & Lines:
+  - application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:3129-3217
+  - application/apps/server/app/modules/operator/infrastructure/schema_validation.py:595-610
+- Verification (commit 6a2431cd):
+  `_clamped_profile_timestamps()` in `hosted_recovery.py:3134-3161,3237-3265` reads existing profile timestamps under `BEGIN IMMEDIATE` and clamps `created_at = min(existing_created, joined_at)`, `archived_at = max(removed_at, created_at)`, and `updated_at = max(existing_updated, now, created_at, archived_at)`, updating `created_at` on conflict so Tier-1 `validate_workspace_member_profiles_data()` holds unconditionally. Verified by the `2099` `created_at > removed_at` regression case + `validate_latest_schema()` in `test_sec_002_slice4.py:520-560`.

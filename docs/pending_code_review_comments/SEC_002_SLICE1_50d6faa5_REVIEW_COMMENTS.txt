@@ -1,0 +1,75 @@
+SEC-002 SLICE 1 CODE REVIEW COMMENTS (Re-review Round 1 of commit d84fb7d4)
+Original commit reviewed: 50d6faa5 (branch multi_user_support, diff base 7328760f)
+Revised commit re-reviewed: d84fb7d4 (branch multi_user_support, diff 50d6faa5..d84fb7d4)
+Design reference: docs/active/SEC-002_DESIGN.md (Sections 3, 4, 6.3, 6.4, 8 Slice 1, 10)
+Re-review date: 2026-12-29
+Reviewer: Independent Review Subagent
+Status: APPROVED — 0 open, 0 regressed, 4 resolved (0 P0, 4 P1, 0 P2)
+
+================================================================================
+SUMMARY BY STATUS (ROUND 1 — 2026-12-29)
+================================================================================
+- Still open (0): None
+- Regressed  (0): None
+- Resolved   (4): S1-01, S1-02, S1-03, S1-04 (moved to end with date 2026-12-29)
+
+================================================================================
+OPEN FINDINGS
+================================================================================
+None. All 4 actionable findings from Slice 1 review have been verified resolved
+with zero regressions.
+
+================================================================================
+RESOLVED FINDINGS (Review date: 2026-12-29 — commit d84fb7d4)
+================================================================================
+
+[S1-01] [P1] [resolved — 2026-12-29, commit d84fb7d4] Retained
+             primary_transfer_requests & access_break_glass_notices FKs starve
+             source_recent_challenges expiry cleanup (MAX_CANDIDATES = 100)
+  Resolution verified in:
+    - application/apps/server/app/modules/hosted_access/infrastructure/identity_cleanup.py:67-75
+      Added NOT EXISTS predicates for primary_transfer_requests
+      (initiated_challenge_id / accepted_challenge_id) and
+      access_break_glass_notices (veto_challenge_id).
+    - application/database/hosted-access-migrations/versions/access_0001_initial.py:513-522, 569-573
+      Added reverse lookup indexes supporting the NOT EXISTS checks.
+    - docs/database/operator-access.md:448-449, 470-471 & test_sec_002_slice1.py
+      (test_s1_01_cleanup_skips_retained_transfer_and_veto_challenges).
+
+[S1-02] [P1] [resolved — 2026-12-29, commit d84fb7d4] Terminal 'removed' rows
+             remain mutable/resurrectable in workspace_members_lifecycle and
+             workspace_member_routing_monotonic
+  Resolution verified in:
+    - application/database/hosted-access-migrations/versions/access_0001_initial.py:585-593
+      Tightened workspace_members_lifecycle trigger to WHEN OLD.status='removed' ...
+    - application/database/admin-migrations/versions/admin_0001_initial.py:946-951
+      Tightened workspace_member_routing_monotonic trigger to
+      WHEN OLD.status='removed' OR NEW.source_revision<OLD.source_revision.
+    - docs/database/operator-access.md:400-401, docs/database/admin-registry.md:410,
+      and negative trigger assertions in test_sec_002_slice1.py.
+
+[S1-03] [P1] [resolved — 2026-12-29, commit d84fb7d4] _sync_primary_member()
+             crashes with IntegrityError when rebind targets an existing active
+             non-Primary member
+  Resolution verified in:
+    - application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:724-814
+      Promotes an exact active (operator_id, issuer, subject, email_key) match
+      in place (role='primary', revision=revision+1), cleanly marks partially
+      colliding active non-Primary rows 'removed' on rebind, and revokes unrevoked
+      sessions for removed members via _revoke_removed_member_sessions().
+    - Verified by test_s1_03_rebind_onto_existing_active_member_and_partial_collision.
+
+[S1-04] [P1] [resolved — 2026-12-29, commit d84fb7d4] Incomplete session-to-member
+             and cross-store drift checks in schema_validation.py and
+             workspace_audit.py
+  Resolution verified in:
+    - application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:189-194
+      Rejects s.actor_subject != wm.subject and unrevoked sessions that outlived
+      member removal (s.revoked_at IS NULL AND wm.status='removed' AND
+      s.expires_at > wm.removed_at).
+    - application/apps/server/app/workspace_audit.py:251-253, 290-303, 357-413
+      Detects missing_member_profile for active members, validates role/email_key
+      on active routing rows, validates status='invited' routing rows against
+      pending invites, and verifies active member coverage when routing is populated.
+    - application/deploy/hosted-mvp/local-test/operator_server.py:137-156 &
+      test_s1_04_schema_validation_and_cross_store_member_audit.

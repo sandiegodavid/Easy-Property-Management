@@ -19,6 +19,7 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
 )
+from app.modules.hosted_access.domain.team import InviteDenied
 from app.modules.hosted_access.infrastructure.source_sessions import SessionLimitReached
 from app.platform.hosted_security_headers import API_SECURITY_HEADERS
 
@@ -78,6 +79,12 @@ def destination_router(
     boundary, cookie, challenge = _request_guards(cookies, source_origin)
 
     def denied(error):
+        if isinstance(error, InviteDenied):
+            return JSONResponse(
+                {"code": error.code, "message": error.message},
+                status_code=error.status,
+                headers={**API_SECURITY_HEADERS, "Referrer-Policy": "no-referrer"},
+            )
         capped = isinstance(error, SessionLimitReached)
         unavailable = isinstance(error, (ProviderUnavailable, TimeoutError))
         return JSONResponse(
@@ -104,6 +111,7 @@ def destination_router(
         source_origin=source_origin,
     )
     _register_start(limiter, router, routes)
+    _register_invite(limiter, router, routes)
 
     def cap_form(token, devices):
         options = "".join(
@@ -209,6 +217,7 @@ def _register_start(limiter, router, context: _DestinationRoutes):
                     if target.renewal is not None
                     else None,
                     expected_renewal=target.renewal,
+                    invite_id=target.invite_id,
                 )
                 response = transfer_form(
                     context.central_origin,
@@ -266,6 +275,43 @@ def _register_start(limiter, router, context: _DestinationRoutes):
             )
             for name, value in API_SECURITY_HEADERS.items():
                 response.headers.setdefault(name, value)
+            return response
+        except (ProviderDenied, ProviderUnavailable, TimeoutError, ValueError) as error:
+            return context.denied(error)
+
+
+def _register_invite(limiter, router, context: _DestinationRoutes):
+
+    @router.get("/auth/invite")
+    async def accept_invite(request: Request):
+        try:
+            context.boundary(request)
+            limiter.check(request)
+            query = dict(request.query_params)
+            if set(query) != {"token"} or len(request.query_params.multi_items()) != 1:
+                raise InviteDenied("invite_not_found", "This invitation link is invalid.", 404)
+            result = await run_in_threadpool(context.owner.begin_invite, query["token"])
+            response = RedirectResponse(
+                context.central_origin
+                + "/auth/start?flow="
+                + result.attempt.attempt_id
+                + "&source="
+                + result.origin_id,
+                status_code=303,
+            )
+            response.set_cookie(
+                context.cookies.source_challenge,
+                result.challenge.get_secret_value(),
+                secure=True,
+                httponly=True,
+                path="/",
+                samesite="lax",
+                max_age=max(0, (result.attempt.expires_at - context.owner.clock()) // 1000),
+            )
+            for name, value in API_SECURITY_HEADERS.items():
+                response.headers.setdefault(name, value)
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.headers["Cache-Control"] = "no-store"
             return response
         except (ProviderDenied, ProviderUnavailable, TimeoutError, ValueError) as error:
             return context.denied(error)

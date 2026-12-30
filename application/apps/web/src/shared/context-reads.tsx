@@ -1376,8 +1376,8 @@ function PropertyLeases({
           <section className="property-lease-group" key={unitId} aria-label={`Leases for ${name}`}>
             <header className="property-space-title-row">
               <h4>{name}</h4>
-              {canStart && !drafts && section.draftCandidates && (
-                <button type="button" disabled={!scope.canWrite} onClick={() => startDraft(unitId)}>
+              {canStart && !drafts && section.draftCandidates && scope.canWrite && (
+                <button type="button" onClick={() => startDraft(unitId)}>
                   Start lease draft
                 </button>
               )}

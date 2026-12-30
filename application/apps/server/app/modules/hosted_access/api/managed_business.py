@@ -31,10 +31,24 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
 )
+from app.modules.hosted_access.domain.capabilities import (
+    capabilities_for_role,
+    has_capability,
+)
 from app.modules.hosted_access.domain.models import HostedAccessError
 from app.modules.hosted_access.infrastructure.draft_leases import conflict
-from app.modules.hosted_access.infrastructure.source_sessions import SourceSessions
-from app.platform.actor_context import OperatorActor, operator_actor_scope
+from app.modules.hosted_access.infrastructure.source_sessions import (
+    AuthorizedMember,
+    InsufficientRoleError,
+    SourceSessions,
+)
+from app.platform.actor_context import (
+    InsufficientCapabilityError,
+    OperatorActor,
+    current_required_capabilities,
+    operator_actor_scope,
+    required_capabilities_scope,
+)
 from app.platform.attempt_fences import PreparedEditRequired
 from app.platform.hosted_contracts.values import WorkspaceScope
 from app.platform.hosted_security_headers import (
@@ -56,6 +70,8 @@ class _AdmittedSession:
     identity: WorkspaceScope
     restore: int
     session: object
+    member: AuthorizedMember
+    write: bool
 
 
 @dataclass(frozen=True)
@@ -78,6 +94,12 @@ def business_error(error):
         error = HostedAccessError(error.code, str(error), 429)
     elif isinstance(error, PreparedEditRequired):
         error = conflict()
+    elif isinstance(error, (InsufficientRoleError, InsufficientCapabilityError)):
+        error = HostedAccessError(
+            "insufficient_role",
+            "Your workspace role changed; this action is no longer permitted.",
+            403,
+        )
     elif isinstance(error, (ProviderDenied, ManagedSessionLost)):
         error = HostedAccessError("hosted_session_expired", "Sign in again to this workspace.")
     elif isinstance(error, ProviderUnavailable):
@@ -194,16 +216,30 @@ class ManagedBusiness:
 
             admit = self._admission(cookie, csrf, files, write)
 
-            session, restore, identity = await run_in_threadpool(admit)
+            session, restore, identity, member = await run_in_threadpool(admit)
             actor = OperatorActor(
-                identity.operator_id, identity.workspace_id, session.session_hash, edit, restore
+                reference=member.member_id,
+                workspace_id=identity.workspace_id,
+                session_reference=session.session_hash,
+                edit_lease=edit,
+                restore_generation=restore,
+                member_id=member.member_id,
+                display_name=member.display_name,
+                role=member.role,
+                capabilities=frozenset(cap.value for cap in capabilities_for_role(member.role)),
             )
 
             commit_guard = self._commit_guards(
                 actor,
                 admit,
                 prepared,
-                _AdmittedSession(identity=identity, restore=restore, session=session),
+                _AdmittedSession(
+                    identity=identity,
+                    restore=restore,
+                    session=session,
+                    member=member,
+                    write=write,
+                ),
             )
             reservation_outcome = None
 
@@ -241,6 +277,7 @@ class ManagedBusiness:
                 ) as replay:
                     with (
                         capacity_reservation(outcome_handle),
+                        required_capabilities_scope(),
                         operator_actor_scope(actor),
                         workspace_mutation_scope(
                             self.database,
@@ -254,6 +291,7 @@ class ManagedBusiness:
             ProviderDenied,
             ProviderUnavailable,
             HostedAccessError,
+            InsufficientCapabilityError,
             UploadScratchPoolExhausted,
         ) as error:
             if response_started:
@@ -272,41 +310,22 @@ class ManagedBusiness:
                     "hosted_capability_forbidden", "File action unavailable.", 403
                 )
             if write:
-                session, restore = self.sessions.authorize_with_restore(
+                session, restore, member = self.sessions.authorize_member_with_restore(
                     cookie, csrf=csrf, write=True
                 )
             else:
-                session, restore = self.sessions.authorize_read_with_restore_and_refresh(
-                    cookie, self.central
+                session, restore, member = (
+                    self.sessions.authorize_member_read_with_restore_and_refresh(
+                        cookie, self.central
+                    )
                 )
-            return session, restore, self.sessions.destination.binding().scope
+            return session, restore, self.sessions.destination.binding().scope, member
 
         return admit
 
     def _commit_guards(self, actor, admit, prepared, context: _AdmittedSession):
-
         def validate_commit():
-            try:
-                current, current_restore, current_identity = admit()
-                if (
-                    current.session_id != context.session.session_id
-                    or current.access_epoch != context.session.access_epoch
-                    or current_restore != context.restore
-                    or current_identity != context.identity
-                ):
-                    raise ProviderDenied()
-                recovery = self.leases.current_recovery.get()
-                if recovery and prepared and recovery != prepared:
-                    raise PreparedEditRequired()
-                edit_form = recovery or prepared
-                if edit_form:
-                    self.leases.verify(edit_form, actor)
-            except ProviderDenied as error:
-                raise ManagedSessionLost() from error
-            except HostedAccessError as error:
-                if error.code != "hosted_draft_lease_conflict":
-                    raise
-                raise PreparedEditRequired() from error
+            _verify_commit_session(self.leases, actor, admit, prepared, context)
 
         @contextmanager
         def commit_guard():
@@ -315,6 +334,36 @@ class ManagedBusiness:
                 yield validate_commit
 
         return commit_guard
+
+
+def _verify_commit_session(leases, actor, admit, prepared, context: _AdmittedSession) -> None:
+    try:
+        current, current_restore, current_identity, current_member = admit()
+        if (
+            current.session_id != context.session.session_id
+            or current.access_epoch != context.session.access_epoch
+            or current_restore != context.restore
+            or current_identity != context.identity
+            or current_member.member_id != context.member.member_id
+        ):
+            raise ProviderDenied()
+        for capability in current_required_capabilities():
+            if not has_capability(current_member.role, capability):
+                raise InsufficientCapabilityError(capability)
+        recovery = leases.current_recovery.get()
+        if recovery and prepared and recovery != prepared:
+            raise PreparedEditRequired()
+        edit_form = recovery or prepared
+        if edit_form:
+            leases.verify(edit_form, actor)
+    except InsufficientCapabilityError, InsufficientRoleError:
+        raise
+    except ProviderDenied as error:
+        raise ManagedSessionLost() from error
+    except HostedAccessError as error:
+        if error.code != "hosted_draft_lease_conflict":
+            raise
+        raise PreparedEditRequired() from error
 
 
 def _request_headers(scope):

@@ -231,6 +231,32 @@ def _read_business_workspace_id(path: Path) -> str | None:
         engine.dispose()
 
 
+def _check_business_member_profiles(path: Path, access_meta: dict) -> Check | None:
+    members = access_meta.get("members", {})
+    database = _database(path)
+    engine = create_sqlite_engine(database, snapshot=True)
+    try:
+        with engine.connect() as connection:
+            profiles = {
+                row["member_id"]: row["status_label"]
+                for row in connection.exec_driver_sql(
+                    "SELECT member_id, status_label FROM workspace_member_profiles"
+                ).mappings()
+            }
+    finally:
+        engine.dispose()
+    for member_id, status_label in profiles.items():
+        member = members.get(member_id)
+        if status_label == "active" and (member is None or member["status"] != "active"):
+            return Check("hosted_access_store", "failed", "member_profile_status_mismatch")
+        if status_label == "former" and member is not None and member["status"] == "active":
+            return Check("hosted_access_store", "failed", "member_profile_status_mismatch")
+    for member_id, member in members.items():
+        if member["status"] == "active" and member_id not in profiles:
+            return Check("hosted_access_store", "failed", "missing_member_profile")
+    return None
+
+
 def _audit_hosted_access_store(
     access_db: Path,
     *,
@@ -261,7 +287,28 @@ def _audit_hosted_access_store(
             receipt = connection.exec_driver_sql("""SELECT operation_id FROM main.access_receipts
                 WHERE kind IN ('initialize_binding','apply_policy')
                 ORDER BY source_revision DESC LIMIT 1""").scalar()
-            return Check("hosted_access_store", "passed"), dict(meta, policy_receipt=receipt)
+            members = {
+                row["member_id"]: dict(row)
+                for row in connection.exec_driver_sql(
+                    "SELECT member_id, issuer, subject, email_key, role, status "
+                    "FROM main.workspace_members WHERE operator_id=?",
+                    (meta["operator_id"],),
+                ).mappings()
+            }
+            pending_invites = {
+                row["invite_id"]: dict(row)
+                for row in connection.exec_driver_sql(
+                    "SELECT invite_id, email_key, role, expires_at "
+                    "FROM main.workspace_member_invites WHERE operator_id=? AND state='pending'",
+                    (meta["operator_id"],),
+                ).mappings()
+            }
+            return Check("hosted_access_store", "passed"), dict(
+                meta,
+                policy_receipt=receipt,
+                members=members,
+                pending_invites=pending_invites,
+            )
     except HostedSchemaError, SchemaResourcesUnavailable:
         return Check("hosted_access_store", "failed", "incompatible_schema_or_records"), None
     except OSError, SQLAlchemyError, sqlite3.Error:
@@ -296,6 +343,7 @@ def _check_confirmed_assignment(sub: dict, access_meta: dict) -> Check:
         sub["effective_plan_code"],
         sub["effective_policy_version"],
         sub["effective_max_units"],
+        sub["effective_max_members"],
         sub["effective_storage_mode"],
         sub["effective_lifecycle"],
         sub["effective_starts_at"],
@@ -306,6 +354,7 @@ def _check_confirmed_assignment(sub: dict, access_meta: dict) -> Check:
         access_meta["plan_code"],
         access_meta["policy_version"],
         access_meta["max_units"],
+        access_meta["max_members"],
         access_meta["storage_mode"],
         access_meta["subscription_lifecycle"],
         access_meta["subscription_effective_at"],
@@ -314,6 +363,58 @@ def _check_confirmed_assignment(sub: dict, access_meta: dict) -> Check:
     ):
         return Check("hosted_admin_store", "failed", "confirmed_subscription_mismatch")
     return Check("hosted_admin_store", "passed")
+
+
+def _check_admin_member_routing(connection, access_meta: dict) -> Check | None:
+    members = access_meta.get("members", {})
+    pending_invites = access_meta.get("pending_invites", {})
+    rows = (
+        connection.exec_driver_sql(
+            "SELECT invite_id, member_id, issuer, subject, email_key, role, status "
+            "FROM main.workspace_member_routing "
+            "WHERE operator_id=? AND status IN ('active','invited')",
+            (access_meta["operator_id"],),
+        )
+        .mappings()
+        .all()
+    )
+    active_routing_ids: set[str] = set()
+    for row in rows:
+        if row["status"] == "active":
+            member = members.get(row["member_id"])
+            if (
+                member is None
+                or member["status"] != "active"
+                or member["issuer"] != row["issuer"]
+                or member["subject"] != row["subject"]
+                or member["role"] != row["role"]
+                or member["email_key"] != row["email_key"]
+            ):
+                return Check("hosted_admin_store", "failed", "member_routing_mismatch")
+            active_routing_ids.add(row["member_id"])
+        else:
+            invite = pending_invites.get(row["invite_id"])
+            if (
+                invite is None
+                or invite["email_key"] != row["email_key"]
+                or invite["role"] != row["role"]
+            ):
+                return Check("hosted_admin_store", "failed", "member_routing_mismatch")
+    has_any_routing = (
+        bool(rows)
+        or connection.exec_driver_sql(
+            "SELECT 1 FROM main.workspace_member_routing WHERE operator_id=? LIMIT 1",
+            (access_meta["operator_id"],),
+        ).first()
+        is not None
+    )
+    if has_any_routing:
+        expected_active_ids = {
+            mid for mid, member in members.items() if member["status"] == "active"
+        }
+        if not expected_active_ids.issubset(active_routing_ids):
+            return Check("hosted_admin_store", "failed", "member_routing_mismatch")
+    return None
 
 
 def _check_admin_assignment_rows(connection, access_meta: dict) -> Check:
@@ -333,7 +434,8 @@ def _check_admin_assignment_rows(connection, access_meta: dict) -> Check:
         return Check("hosted_admin_store", "failed", "operator_assignment_mismatch")
     policy = (
         connection.exec_driver_sql(
-            "SELECT policy_id, plan_code, policy_version, max_units, storage_mode, usable_bytes "
+            "SELECT policy_id, plan_code, policy_version, max_units, max_members, "
+            "storage_mode, usable_bytes "
             "FROM main.workspace_policies WHERE policy_id=?",
             (access_meta["effective_policy_id"],),
         )
@@ -344,22 +446,27 @@ def _check_admin_assignment_rows(connection, access_meta: dict) -> Check:
         policy["plan_code"],
         policy["policy_version"],
         policy["max_units"],
+        policy["max_members"],
         policy["storage_mode"],
         policy["usable_bytes"],
     ) != (
         access_meta["plan_code"],
         access_meta["policy_version"],
         access_meta["max_units"],
+        access_meta["max_members"],
         access_meta["storage_mode"],
         access_meta["usable_bytes"],
     ):
         return Check("hosted_admin_store", "failed", "effective_policy_mismatch")
+    routing_failure = _check_admin_member_routing(connection, access_meta)
+    if routing_failure is not None:
+        return routing_failure
     sub = (
         connection.exec_driver_sql(
             "SELECT workspace_id, dispatch_status, effective_policy_id, effective_plan_code, "
-            "effective_policy_version, effective_max_units, effective_storage_mode, "
-            "effective_lifecycle, effective_starts_at, effective_expires_at, "
-            "effective_policy_revision,effective_receipt_ref "
+            "effective_policy_version, effective_max_units, effective_max_members, "
+            "effective_storage_mode, effective_lifecycle, effective_starts_at, "
+            "effective_expires_at, effective_policy_revision, effective_receipt_ref "
             "FROM main.workspace_subscriptions WHERE operator_id=?",
             (access_meta["operator_id"],),
         )
@@ -427,6 +534,10 @@ def audit_hosted_assignment(
             business_workspace_id=workspace_id,
             application_directory=app_dir,
         )
+        if access_check.status == "passed" and access_meta is not None:
+            profile_check = _check_business_member_profiles(path, access_meta)
+            if profile_check is not None:
+                access_check = profile_check
         checks.append(access_check)
 
     if admin_db is None:

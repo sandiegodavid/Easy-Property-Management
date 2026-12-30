@@ -76,6 +76,7 @@ def test_hosted_html_prevents_edge_rewrites_without_changing_asset_caching(build
         "/home/collections/appointments",
         "/home/collections/information_review",
         "/properties",
+        "/properties/new",
         "/parties",
         "/tenants",
         f"/properties/{ID}/units",
@@ -92,6 +93,7 @@ def test_hosted_html_prevents_edge_rewrites_without_changing_asset_caching(build
         "/settings/ai",
         "/settings/recovery",
         "/settings/provider-categories",
+        "/settings/team",
         "/search",
     ],
 )

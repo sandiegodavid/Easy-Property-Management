@@ -1,0 +1,74 @@
+SEC-002 SLICE 3 CODE REVIEW COMMENTS
+Reviewed Commit: cb480e2c (initial) -> 94dd2ae7 (Re-review Round 1, diff cb480e2c..94dd2ae7)
+Branch: multi_user_support
+Design Reference: docs/active/SEC-002_DESIGN.md (Sections 4.2, 4.3, 4.4, 5.1, 5.2, 5.3, 6.3, 8 Slice 3, 9)
+Initial Review Date: 2026-12-30
+Re-review Date: 2026-12-30
+Verdict: APPROVED (0 open, 0 regressed; 9/9 resolved)
+
+================================================================================
+OPEN / REGRESSED FINDINGS
+================================================================================
+
+None. (0 open, 0 regressed)
+
+================================================================================
+RESOLVED FINDINGS (Review Date: 2026-12-30; remove after 30 days)
+================================================================================
+
+[S3-01] [P0] [resolved — 2026-12-30, commit 94dd2ae7] _source_receipts() validates all non-session access_receipts as SourceResult, breaking Operator startup and workspace_audit after any team operation
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:36-53,107-152
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice3.py:1430-1444,1999-2002
+- Resolution Verified:
+  `TEAM_RECEIPT_KINDS` now covers all 13 SEC-002 team/transfer/break-glass receipt kinds and `_source_receipts()` validates them as non-empty JSON objects while preserving strict `SessionReceipt` and `SourceResult` checks. Regression tests verify both `validate_schema(..., HostedStore.HOSTED_ACCESS)` and `audit_hosted_assignment(...)` pass after invites, claims, role changes, removals, and Primary transfer.
+
+[S3-02] [P0] [resolved — 2026-12-30, commit 94dd2ae7] MemberRoutingService._apply_sync_entry() triggers workspace_member_routing_monotonic ABORT on terminal 'removed' rows, crashing reconcile_workspace_team(); and reconcile_workspace_team() never syncs revoked/expired invites
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/member_routing.py:310-315
+  - application/apps/server/app/modules/hosted_access/infrastructure/team_service.py:1502-1545
+- Resolution Verified:
+  `_apply_sync_entry()` checks `if existing["status"] == "removed":` before executing `UPDATE`, running `_revoke_removed_central_sessions(...)` when `entry.status == "removed"` and returning `False` without triggering `workspace_member_routing_monotonic`. `reconcile_workspace_team()` now includes `revoked` and `expired` invites as `status="removed"` entries. Regression tests verify zero trigger aborts after member removal + revision bump and full convergence of a revoked invite after a relay outage.
+
+[S3-03] [P1] [resolved — 2026-12-30, commit 94dd2ae7] Role-hierarchy bypass in TeamService.create_invite(): an Administrator can revoke and replace Primary's pending 'administrator' invite
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/infrastructure/team_service.py:586,612-630,701
+- Resolution Verified:
+  `_check_invite_admission()` inspects any existing unexpired `state='pending'` invite for `(operator_id, email_key)` (both pre-check and inside `_commit_invite()`'s `IMMEDIATE` transaction) and raises `InsufficientRoleError` if `not can_manage_target_role(actor_role, existing_invite["role"])`. Regression test verifies Administrator receives `403 insufficient_role` and Primary's invite stays untouched in both `access.sqlite` and `admin.sqlite`.
+
+[S3-04] [P1] [resolved — 2026-12-30, commit 94dd2ae7] MemberRoutingService._email_taken() and _subject_active_elsewhere() ignore main.operators, bypassing v1 D2's single-workspace guard for Primaries not yet in workspace_member_routing
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/member_routing.py:42,238-304
+- Resolution Verified:
+  Both `_email_taken()` and `_subject_active_elsewhere()` now also check `main.operators WHERE operator_id!=:op AND desired_access!='retired'`. Regression test confirms both `ReserveMemberRouting` and `ActivateMemberRouting` fail closed against an unsynced Workspace C Primary present only in `main.operators`.
+
+[S3-05] [P1] [resolved — 2026-12-30, commit 94dd2ae7] accept_primary_transfer(revoke_outgoing_other_sessions=True) does not revoke outgoing Primary's central managed_identity_sessions or draft_leases
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/infrastructure/team_service.py:1331-1337,1383-1391
+- Resolution Verified:
+  `accept_primary_transfer()` now deletes outgoing Primary's `draft_leases` in the same `access.sqlite` transaction and attaches `revoke_sessions_before=now + 1` to the outgoing `SyncMemberRoutingEntry`. Regression assertion verifies outgoing Primary's `managed_identity_sessions` rows in `admin.sqlite` are marked `revoked_at IS NOT NULL`.
+
+[S3-06] [P1] [resolved — 2026-12-30, commit 94dd2ae7] GET /api/hosted/team does not refresh stale provider observations (returns 503 after 5 minutes) and runs SQLite authorization synchronously on the async event loop
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/api/operator_team.py:209-232
+- Resolution Verified:
+  `_authorize()` is now `async def`, runs via `run_in_threadpool`, and calls `authorize_member_read_with_restore_and_refresh(cookie, ctx.team.central, required_capability=...)` for read requests. Regression test advances the clock past 5 minutes (`+6m`) and confirms `GET /api/hosted/team` transparently refreshes and returns `200`.
+
+[S3-07] [P1] [resolved — 2026-12-30, commit 94dd2ae7] No background retry/watchdog task for deferred SyncMemberRouting pushes: a transient relay failure during accept_primary_transfer() wedges Central Login until container restart
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/infrastructure/team_service.py:346,380,1552-1555
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:683-739
+- Resolution Verified:
+  `TeamService.sync_needed` (`threading.Event`) is set on failed `_sync_best_effort()` or startup reconciliation and cleared once `reconcile_workspace_team()` confirms `routingSynced=True`. `_team_sync_watchdog()` runs inside `_with_team_reconciliation()` with bounded retry backoff (`1..60s`) plus hourly watchdog reconciliation (`3600s`) and clean shutdown. Regression test verifies a relay outage during `accept_primary_transfer()` converges automatically on watchdog retry.
+
+[S3-08] [P2] [resolved — 2026-12-30, commit 94dd2ae7] sweep_removed_member_drafts() acquires the global writer lock and executes 2*N IMMEDIATE write transactions on every GET /api/operator/recovery even when zero active drafts exist for removed members
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/infrastructure/team_service.py:172-187,1469-1477
+- Resolution Verified:
+  `BusinessTeamBridge.removed_members_with_active_drafts()` executes a single read-only SQLite pre-check (`mode=ro`) before acquiring `self.lock` or opening any write transaction. Regression spy confirms `discard_removed_member_drafts` is not called (`call_count == 0`) when removed members have no active drafts.
+
+[S3-09] [P2] [resolved — 2026-12-30, commit 94dd2ae7] operator_team.py _read_json() buffers unbounded request bodies via await request.body() before checking MAX_TEAM_BODY and does not reject unexpected query strings or non-JSON content-types
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/api/operator_team.py:90,118-146
+- Resolution Verified:
+  `_read_cookie_and_origin()` rejects unexpected query strings (`403`), and `_read_json()` enforces `Content-Type: application/json` (`400`), streams bounded chunks with timeout aborting immediately above `MAX_TEAM_BODY` (`413`), and rejects duplicate JSON keys (`400`). Regression assertions verify all four boundary checks.

@@ -1,0 +1,89 @@
+SEC-002 SLICE 3 CODE REVIEW RESPONSE
+Original Review File: docs/pending_code_review_comments/SEC_002_SLICE3_cb480e2c_REVIEW_COMMENTS.txt
+Reviewed Commit: cb480e2c
+Response Date: 2026-12-30
+Summary: Resolved all 9 actionable findings (S3-01 through S3-09) with targeted regression tests and clean format/lint/complexity/pytest validation.
+
+================================================================================
+FINDING RESOLUTIONS
+================================================================================
+
+[S3-01] [P0] Resolved — Recognize SEC-002 team & break-glass receipt kinds in access store schema validation
+- Changes:
+  - application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:36-53,107-152
+    Added `TEAM_RECEIPT_KINDS` covering all SEC-002 team/transfer/break-glass receipt kinds and updated `_source_receipts()` (with extracted `_validate_session_receipt()` and `_validate_control_receipt()` helpers to preserve low complexity) to validate team receipts as non-empty JSON objects while preserving strict `SourceResult` validation for control/policy receipts.
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice3.py:1430-1444,1999-2002
+    Added regression assertions executing both `validate_schema(..., HostedStore.HOSTED_ACCESS)` and `audit_hosted_assignment(...)` after invites, claims, role changes, removals, and Primary transfer.
+
+[S3-02] [P0] Resolved — Never UPDATE terminal 'removed' routing rows, and reconcile revoked/expired invites
+- Changes:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/member_routing.py:305-315
+    In `_apply_sync_entry()`, guarded `if existing["status"] == "removed":` before executing `UPDATE`, calling `_revoke_removed_central_sessions(...)` when `entry.status == "removed"` and returning `False` so SQLite's `workspace_member_routing_monotonic` trigger never aborts sync transactions on terminal rows and terminal rows can never be resurrected.
+  - application/apps/server/app/modules/hosted_access/infrastructure/team_service.py:1487-1535
+    Updated `reconcile_workspace_team()` to also query `revoked` and `expired` invites and emit them as `status="removed"` entries so failed `revoke_invite()` syncs converge cleanly on startup/retry.
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice3.py:1787-1865
+    Added regression test executing `revoke_invite()` during a simulated relay outage, removing a member and bumping `access_meta.revision`, then calling `reconcile_workspace_team()` and verifying zero trigger aborts plus convergence of the revoked invite to `status='removed'` in `admin.sqlite`.
+
+[S3-03] [P1] Resolved — Enforce role hierarchy against existing pending invites in TeamService.create_invite()
+- Changes:
+  - application/apps/server/app/modules/hosted_access/infrastructure/team_service.py:580-615
+    Updated `_check_invite_admission()` (invoked both before `_reserve_routing()` and inside `_commit_invite()`'s `IMMEDIATE` transaction) to check any existing unexpired `state='pending'` invite for `(operator_id, email_key)` and raise `InsufficientRoleError()` if `not can_manage_target_role(actor_role, existing_invite["role"])`.
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice3.py:1735-1785
+    Added regression test confirming Administrator receives `403 insufficient_role` when attempting to invite the email of Primary's pending `administrator` invite, and verifying Primary's invite remains intact in both `access.sqlite` and `admin.sqlite`.
+
+[S3-04] [P1] Resolved — Include main.operators in MemberRoutingService single-workspace D2 guards
+- Changes:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/member_routing.py:42,240-303
+    Extended `_email_taken(conn, email_key, *, operator_id)` and `_subject_active_elsewhere(conn, request)` to also check `main.operators` (`operator_id != :op AND desired_access != 'retired'`) so unsynced Primaries in other workspaces cannot be invited or claimed into a second workspace.
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice3.py:302-357
+    Added regression test seeding an unsynced Workspace C Primary solely in `main.operators` and verifying both `ReserveMemberRouting` (`member_email_unavailable`) and `ActivateMemberRouting` (`member_identity_unavailable`) fail closed.
+
+[S3-05] [P1] Resolved — Revoke outgoing Primary's draft_leases and central managed_identity_sessions on transfer
+- Changes:
+  - application/apps/server/app/modules/hosted_access/infrastructure/team_service.py:1340-1415
+    When `accept_primary_transfer()` runs with `revoke_outgoing_other_sessions=True`, deleted outgoing Primary's `draft_leases` in the same `access.sqlite` transaction and attached `revoke_sessions_before=now + 1` to the outgoing `SyncMemberRoutingEntry`.
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice3.py:1414-1428
+    Added regression assertion confirming outgoing Primary's `managed_identity_sessions` rows in `admin.sqlite` are marked `revoked_at IS NOT NULL`.
+
+[S3-06] [P1] Resolved — Refresh stale observations on GET /api/hosted/team and offload auth off the event loop
+- Changes:
+  - application/apps/server/app/modules/hosted_access/api/operator_team.py:210-235
+    Converted `_authorize()` to `async def` running SQLite authorization via `run_in_threadpool`, using `authorize_member_read_with_restore_and_refresh(cookie, ctx.team.central, required_capability=...)` for reads (`write=False`) and `authorize_member_with_restore(...)` for writes (`write=True`).
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice3.py:1878-1882
+    Added regression test advancing the clock past 5 minutes (`+6m`) and confirming `GET /api/hosted/team` transparently refreshes and returns `200`.
+
+[S3-07] [P1] Resolved — Add background retry & periodic watchdog task for deferred SyncMemberRouting pushes
+- Changes:
+  - application/apps/server/app/modules/hosted_access/infrastructure/team_service.py:324,352-358,1530-1536
+    Added `sync_needed` (`threading.Event`) set whenever `_sync_best_effort()` fails and cleared once `reconcile_workspace_team()` confirms `routingSynced=True`.
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:682-739
+    Added `_team_sync_watchdog()` background asyncio task inside `_with_team_reconciliation()` with bounded retry backoff (`1..60s`) when `sync_needed` is set plus hourly periodic watchdog reconciliation (`3600s`), cleanly stopped on lifespan shutdown.
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice3.py:1926-1997
+    Added regression test simulating a transient relay outage during `accept_primary_transfer()` and verifying `_team_sync_watchdog` converges `admin.sqlite` `operators.subject` automatically and clears `sync_needed` once the relay recovers.
+
+[S3-08] [P2] Resolved — Read-only pre-check in sweep_removed_member_drafts() avoids writer locks when clean
+- Changes:
+  - application/apps/server/app/modules/hosted_access/infrastructure/team_service.py:155-174,1462-1474
+    Added `BusinessTeamBridge.removed_members_with_active_drafts()` running a single read-only SQLite query (`mode=ro`) on `operator_recovery_records` before acquiring `self.lock` or opening any write transaction in `sweep_removed_member_drafts()`.
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice3.py:1867-1876
+    Added regression test spying on `discard_removed_member_drafts` during `GET /api/operator/recovery` when removed members have zero active drafts and asserting `call_count == 0`.
+
+[S3-09] [P2] Resolved — Harden /api/hosted/team/* JSON streaming, content-type, duplicate keys & query rejection
+- Changes:
+  - application/apps/server/app/modules/hosted_access/api/operator_team.py:88-145
+    Rejected unexpected query strings in `_read_cookie_and_origin()` (`403`), enforced `Content-Type: application/json` (`400`), streamed request chunks with immediate `413` abort above `MAX_TEAM_BODY`, and rejected duplicate JSON keys via `_unique_json_pairs()` (`400`).
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice3.py:1884-1924
+    Added regression assertions verifying `403` on unexpected query string, `400` on non-JSON `Content-Type`, `400` on duplicate JSON keys, and `413` on oversized body.
+
+================================================================================
+VALIDATION RESULTS
+================================================================================
+
+1. Formatting (`ruff format --check` on all 6 modified Python files):
+   - `6 files already formatted` (exit 0)
+2. Lint (`ruff check` on all 6 modified Python files):
+   - `All checks passed!` (exit 0, 0 suppressions added)
+3. Module complexity (`.venv/bin/python scripts/check_module_complexity.py` from `application/`):
+   - `Module findings {}` (exit 0)
+4. Focused pytest suites (`.venv/bin/python -m pytest` on `test_sec_002_slice3.py`, `test_sec_002_slice2.py`, `test_sec_002_slice1.py`, `test_handoff.py`, `test_identity_states.py`, `operator/tests/test_operator.py`, `audit/tests/`, `platform/tests/test_workspace_audit.py`):
+   - `303 passed in 94.17s` (exit 0)

@@ -158,9 +158,9 @@ def test_recovery_status_relay_authenticates_peer_uid_and_ed25519(tmp_path):
             conn.execute(
                 text(
                     "INSERT INTO workspace_policies (policy_id, plan_code, policy_version, "
-                    "max_units, storage_mode, usable_bytes, backup_interval_seconds, "
+                    "max_units, max_members, storage_mode, usable_bytes, backup_interval_seconds, "
                     "retained_nightly_points, keep_warm, is_test_only, created_at) VALUES "
-                    "('00000000-0000-4000-8000-000000000639', 'pilot', 1, NULL, "
+                    "('00000000-0000-4000-8000-000000000639', 'pilot', 1, NULL, 1, "
                     "'unmetered_fair_use', NULL, 86400, 7, 1, 0, 1000)"
                 )
             )

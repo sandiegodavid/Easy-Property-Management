@@ -1,5 +1,9 @@
 import { api } from "@epm/contracts";
 
+export const ROLE_CHANGED_EVENT = "epm-role-changed";
+const DEFAULT_ROLE_CHANGED_MESSAGE =
+  "Your workspace role changed; this action is no longer permitted.";
+
 let csrf: string | undefined;
 let blocked = true;
 let writeDeadline = Infinity;
@@ -60,15 +64,45 @@ export async function checkHostedResponse(response: Response) {
     .clone()
     .json()
     .catch(() => null);
-  const code =
+  const detail =
     problem &&
     typeof problem === "object" &&
     "detail" in problem &&
     problem.detail &&
-    typeof problem.detail === "object" &&
-    "code" in problem.detail
-      ? problem.detail.code
+    typeof problem.detail === "object"
+      ? (problem.detail as { code?: unknown; message?: unknown })
       : null;
+  const errorObj =
+    problem &&
+    typeof problem === "object" &&
+    "error" in problem &&
+    problem.error &&
+    typeof problem.error === "object"
+      ? (problem.error as { code?: unknown; message?: unknown })
+      : null;
+  const code =
+    typeof detail?.code === "string"
+      ? detail.code
+      : typeof errorObj?.code === "string"
+        ? errorObj.code
+        : null;
+  if (response.status === 403 && code === "insufficient_role") {
+    const message =
+      typeof detail?.message === "string" && detail.message.trim()
+        ? detail.message
+        : DEFAULT_ROLE_CHANGED_MESSAGE;
+    window.dispatchEvent(
+      new CustomEvent<{ message: string }>(ROLE_CHANGED_EVENT, {
+        detail: {
+          message:
+            message === "Your workspace role does not permit this action."
+              ? DEFAULT_ROLE_CHANGED_MESSAGE
+              : message,
+        },
+      }),
+    );
+    return;
+  }
   if (
     typeof code === "string" &&
     /^hosted_(session_|identity_|assertion_|demo_|csrf_|workspace_)/.test(code)

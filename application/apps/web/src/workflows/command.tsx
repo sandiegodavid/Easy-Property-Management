@@ -36,6 +36,7 @@ import {
 } from "@epm/contracts/workflows";
 import { useQuery } from "@tanstack/react-query";
 import { useWorkspace } from "../app/workspace-gate";
+import { hasMemberCapability, requiredCapabilityForWorkflow } from "../app/capabilities";
 import { FormTimeZone, useFormTimeZone } from "../shared/form-time-zone";
 import { useRecoverableForm, RecoveryNavigation } from "../shared/use-recoverable-form";
 import { mutation } from "../shared/mutations";
@@ -381,10 +382,13 @@ export function CommandLinks({
   buttonLinks?: boolean;
   dropdown?: boolean;
 }) {
-  const { scope } = useWorkspace();
+  const { bootstrap, scope } = useWorkspace();
   const location = useLocation();
   const navigate = useNavigate();
   const navigationState = useSourceNavigationState();
+  const permittedKeys = keys.filter((key) =>
+    hasMemberCapability(bootstrap, requiredCapabilityForWorkflow(key)),
+  );
   const buildUrl = (key: string) => {
     const base = workflowUrl(key, target, child);
     if (!query) return base;
@@ -395,7 +399,8 @@ export function CommandLinks({
     const suffix = extra.toString();
     return suffix ? `${base}${base.includes("?") ? "&" : "?"}${suffix}` : base;
   };
-  if (!scope.canWrite) return <p>Workspace writes are unavailable.</p>;
+  if (!scope.workspaceCanWrite) return <p>Workspace writes are unavailable.</p>;
+  if (permittedKeys.length === 0) return null;
   if (dropdown)
     return (
       <label className="workflow-action-select">
@@ -412,7 +417,7 @@ export function CommandLinks({
           <option value="" disabled>
             Choose an action…
           </option>
-          {keys.map((key) => {
+          {permittedKeys.map((key) => {
             const item = workflows.find((entry) => entry.formKey === key);
             return item ? (
               <option key={key} value={key}>
@@ -425,7 +430,7 @@ export function CommandLinks({
     );
   const actions = (
     <nav aria-label={title} className={collapsible ? undefined : "workflow-actions-inline"}>
-      {keys.map((key) => {
+      {permittedKeys.map((key) => {
         const definition = workflows.find((item) => item.formKey === key);
         const restoreContactFocus = key.startsWith("party.") || key.startsWith("provider.");
         return (
@@ -563,14 +568,16 @@ export function CommandLoader({
   canSubmit,
   submitBlockedReason,
 }: CommandLoaderProps) {
-  const { scope } = useWorkspace();
+  const { bootstrap, scope } = useWorkspace();
   const location = useLocation();
+  const requiredCap = requiredCapabilityForWorkflow(definition.formKey);
+  const [blockedAtEntry] = useState(() => !hasMemberCapability(bootstrap, requiredCap));
   const resetCommand = (location.state as { resetCommand?: number } | null)?.resetCommand ?? "";
   const [params] = useSearchParams();
   const recoveryId = params.get("resume");
   const recovery = useQuery({
     queryKey: scope.key("workflow-recovery", recoveryId),
-    enabled: !!recoveryId,
+    enabled: !!recoveryId && !blockedAtEntry,
     queryFn: async ({ signal }) => {
       const response = await api.GET("/api/operator/recovery/{record_id}", {
         signal,
@@ -585,6 +592,19 @@ export function CommandLoader({
       return response.data;
     },
   });
+  if (blockedAtEntry) {
+    return (
+      <section
+        className="settings-card"
+        aria-label="Read-only access"
+        data-testid="read-only-access-notice"
+      >
+        <ParentBackLink to={returnTo ?? "/home"}>← Back</ParentBackLink>
+        <h2>Read-only access</h2>
+        <p>Your workspace role does not permit creating or editing this record.</p>
+      </section>
+    );
+  }
   if (recoveryId && recovery.isPending) return <p role="status">Loading unfinished form…</p>;
   if (recovery.error) return <p role="alert">{recovery.error.message}</p>;
   const selectedChild =

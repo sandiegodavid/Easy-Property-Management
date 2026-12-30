@@ -6,16 +6,23 @@ from contextlib import nullcontext
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, NotRequired, TypedDict, Unpack
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from pydantic import ValidationError
 
 from app.modules.operator.application.ports import OperatorUnitOfWork, RecoveryEditAuthority
 from app.modules.operator.application.cursors import ReadCursor, decode_cursor, read_revision
 from app.modules.operator.application.recovery_schemas import validate_payload
-from app.platform.actor_context import current_support_actor
+from app.platform.actor_context import (
+    InsufficientCapabilityError,
+    assert_actor_capability,
+    current_operator_actor,
+    current_support_actor,
+)
 from app.modules.operator.domain.models import (
     MAX_ACTIVE_RECOVERY,
+    MAX_ACTIVE_RECOVERY_PER_MEMBER,
+    MAX_ACTIVE_RECOVERY_WORKSPACE,
     OperatorConflict,
     OperatorError,
     OperatorNotFound,
@@ -49,6 +56,9 @@ class OperatorServiceOptions(TypedDict):
     capabilities: NotRequired[tuple[str, ...] | list[str]]
     capability_checks: NotRequired[Mapping[str, Callable[[], bool]] | None]
     recovery_authority: NotRequired[RecoveryEditAuthority | None]
+    member_context_provider: NotRequired[Callable[[], dict[str, Any] | None] | None]
+    removed_member_ids_provider: NotRequired[Callable[[], frozenset[str]] | None]
+    removed_draft_sweeper: NotRequired[Callable[[], int] | None]
 
 
 class SaveRecoveryOptions(TypedDict):
@@ -74,6 +84,41 @@ class OperatorService:
         self.capabilities = tuple(options.get("capabilities", ()))
         self.capability_checks = options.get("capability_checks") or {}
         self.recovery_authority = options.get("recovery_authority")
+        self.member_context_provider = options.get("member_context_provider")
+        self.removed_member_ids_provider = options.get("removed_member_ids_provider")
+        self.removed_draft_sweeper = options.get("removed_draft_sweeper")
+
+    @staticmethod
+    def _current_member_id() -> str | None:
+        actor = current_operator_actor()
+        return actor.member_id if actor is not None else None
+
+    def _preference_scope_id(self) -> str:
+        return self._current_member_id() or "workspace"
+
+    def _removed_member_ids(self) -> frozenset[str]:
+        if self.removed_member_ids_provider is None:
+            return frozenset()
+        return frozenset(self.removed_member_ids_provider())
+
+    def _check_recovery_access(self, current: Mapping, *, allow_orphan: bool = False) -> None:
+        actor = current_operator_actor()
+        if actor is None or actor.member_id is None:
+            return
+        owner = current.get("owner_member_id")
+        if owner is None or owner == actor.member_id:
+            assert_actor_capability("recovery.self.write")
+            return
+        if (
+            allow_orphan
+            and current["status"] == "outcome_unknown"
+            and owner in self._removed_member_ids()
+        ):
+            assert_actor_capability("recovery.orphaned.reconcile")
+            return
+        raise InsufficientCapabilityError(
+            "recovery.orphaned.reconcile" if allow_orphan else "recovery.self.write"
+        )
 
     def _write_recovery(self, record_id, operation):
         authority = self.recovery_authority
@@ -133,6 +178,11 @@ class OperatorService:
                 }
             ]
         ready = state == "ready"
+        current_member = (
+            self.member_context_provider()
+            if ready and self.member_context_provider is not None
+            else None
+        )
         return {
             "contractVersion": 1,
             "serverTimeUtc": self.instant().isoformat(),
@@ -156,11 +206,13 @@ class OperatorService:
             "preferences": preferences,
             "recoveryActions": recovery_actions,
             "degradedModules": list(identity.degraded_modules) if ready else [],
+            "currentMember": current_member,
         }
 
     def preferences(self):
         self.ready()
-        return self.unit_of_work.read(lambda tx: preference_view(tx.preferences()))
+        scope_id = self._preference_scope_id()
+        return self.unit_of_work.read(lambda tx: preference_view(tx.preferences(scope_id)))
 
     def update_preferences(
         self,
@@ -173,6 +225,7 @@ class OperatorService:
     ):
         self.ready(True)
         concurrency(expected_revision, idempotency_key)
+        scope_id = self._preference_scope_id()
         try:
             requested = Preferences(
                 appearance=appearance,
@@ -189,22 +242,22 @@ class OperatorService:
         instant = self.instant()
 
         def write(tx):
-            replay = replay_operation(tx, idempotency_key, request)
+            replay = replay_operation(tx, idempotency_key, request, expected_entity_id=scope_id)
             if replay is not None:
                 return replay
-            current = tx.preferences()
+            current = tx.preferences(scope_id)
             check_revision(current.revision, expected_revision)
             updated = requested.model_copy(
                 update={"revision": current.revision + 1, "updated_at": instant.isoformat()}
             )
-            tx.save_preferences(updated)
+            tx.save_preferences(updated, scope_id)
             result = preference_view(updated)
             return record_operation(
                 tx,
                 idempotency_key,
                 request,
                 "operator_preferences",
-                "workspace",
+                scope_id,
                 "updated",
                 expected_revision,
                 result,
@@ -254,18 +307,20 @@ class OperatorService:
         }
         instant = self.instant()
 
+        owner_member_id = self._current_member_id()
+
         def write(tx):
             replay = replay_operation(tx, idempotency_key, request)
             if replay is not None:
                 return replay
             current = tx.recovery(record_id)
+            if current is not None:
+                self._check_recovery_access(current)
             check_revision(current["revision"] if current else 0, expected_revision)
             if current and (current["form_key"] != form_key or current["status"] != "active"):
                 raise OperatorConflict("This recovery record cannot be overwritten.")
-            if current is None and tx.active_recovery_count() >= MAX_ACTIVE_RECOVERY:
-                raise OperatorConflict(
-                    "Recovery capacity is exhausted; reconcile or discard saved forms first."
-                )
+            if current is None:
+                _check_new_recovery_capacity(tx, owner_member_id)
             value = {
                 "id": record_id,
                 "form_key": form_key,
@@ -281,6 +336,9 @@ class OperatorService:
                 "receipt_json": None,
                 "saved_at": instant.isoformat(),
                 "expires_at": (instant + timedelta(days=30)).isoformat(),
+                "owner_member_id": (
+                    current["owner_member_id"] if current is not None else owner_member_id
+                ),
             }
             state = tx.validate_recovery(value)
             require_recoverable_source(
@@ -303,12 +361,17 @@ class OperatorService:
         return self._write_recovery(record_id, write)
 
     def recovery_edit_revision(self, record_id):
+        return self.recovery_edit_info(record_id)[0]
+
+    def recovery_edit_info(self, record_id) -> tuple[int, str | None, str | None]:
         self.ready()
         identifier(record_id)
 
         def read(tx):
             value = tx.recovery(record_id)
-            return value["revision"] if value else 0
+            if value is None:
+                return 0, None, None
+            return value["revision"], value["status"], value.get("owner_member_id")
 
         return self.unit_of_work.read(read)
 
@@ -319,6 +382,7 @@ class OperatorService:
 
         def read(tx):
             value = require_recovery(tx, record_id)
+            self._check_recovery_access(value, allow_orphan=True)
             if value["status"] == "quarantined":
                 raise OperatorConflict(
                     "This unfinished form was quarantined during workspace remediation "
@@ -333,16 +397,25 @@ class OperatorService:
 
         return self.unit_of_work.read(read)
 
-    def recovery_page(self, *, limit=50, cursor=None):
+    def recovery_page(self, *, limit=50, cursor=None, orphaned: bool = False):
         runtime = self.ready()
         if type(limit) is not int or not 1 <= limit <= 100:
             raise OperatorError("Recovery page size must be 1–100.")
+        member_id = self._current_member_id()
+        orphaned_owner_ids = None
+        if orphaned:
+            assert_actor_capability("recovery.orphaned.reconcile")
+            orphaned_owner_ids = tuple(sorted(self._removed_member_ids()))
+        elif member_id is not None:
+            assert_actor_capability("recovery.self.write")
+        if self.removed_draft_sweeper is not None:
+            self.removed_draft_sweeper()
         instant = self.instant()
 
         def read(tx):
             identity = (runtime.workspace_id, runtime.epoch)
             source_revision = read_revision(identity, tx.source_marker())
-            filters = {"limit": limit}
+            filters = {"limit": limit, **({"orphaned": True} if orphaned else {})}
             continuation = (
                 decode_cursor(
                     cursor,
@@ -357,7 +430,12 @@ class OperatorService:
             )
             after = continuation.last if continuation else None
             as_of = continuation.as_of if continuation else instant.isoformat()
-            total, rows = tx.recovery_page(limit=limit, after=after)
+            total, rows = tx.recovery_page(
+                limit=limit,
+                after=after,
+                owner_member_id=None if orphaned else member_id,
+                orphaned_owner_ids=orphaned_owner_ids,
+            )
             selected = rows[:limit]
             # Lists contain metadata only; source revalidation occurs on load.
             return {
@@ -398,6 +476,7 @@ class OperatorService:
 
         def write(tx):
             current = require_recovery(tx, record_id)
+            self._check_recovery_access(current, allow_orphan=True)
             request = {
                 "kind": "recovery_returned",
                 "id": record_id,
@@ -480,6 +559,7 @@ class OperatorService:
             if replay is not None:
                 return replay
             current = require_recovery(tx, record_id)
+            self._check_recovery_access(current)
             check_revision(current["revision"], expected_revision)
             if current["status"] != "active":
                 raise OperatorConflict("This form cannot begin a recoverable command attempt.")
@@ -577,6 +657,65 @@ class OperatorService:
             return result
         return self._write_recovery(record_id, write)
 
+    def sync_member_profile(self, member_id: str, display_name: str, status_label: str) -> None:
+        """Idempotently upsert non-secret display metadata into workspace_member_profiles."""
+        identifier(member_id)
+        timestamp = self.instant().isoformat()
+
+        def write(tx):
+            tx.upsert_member_profile(member_id, display_name, status_label, timestamp=timestamp)
+
+        self.unit_of_work.write(write)
+
+    def discard_active_recovery_for_removed_member(self, member_id: str) -> int:
+        """Discard all active drafts for a removed member while leaving outcome_unknown intact."""
+        identifier(member_id)
+        instant = self.instant()
+        discarded_ids: list[str] = []
+
+        def write(tx):
+            rows = tx.active_recoveries_for_owner(member_id)
+            for current in rows:
+                record_id = current["id"]
+                expected_revision = current["revision"]
+                idem_key = str(
+                    uuid5(
+                        NAMESPACE_URL,
+                        f"epm:removed-member-discard:{record_id}:{expected_revision}",
+                    )
+                )
+                request = {
+                    "kind": "recovery_discarded",
+                    "id": record_id,
+                    "expectedRevision": expected_revision,
+                }
+                if replay_operation(tx, idem_key, request) is not None:
+                    continue
+                value = {**current, "status": "discarded", "revision": expected_revision + 1}
+                tx.save_recovery(value)
+                record_operation(
+                    tx,
+                    idem_key,
+                    request,
+                    "operator_recovery",
+                    record_id,
+                    "discarded",
+                    expected_revision,
+                    recovery_view(value, instant, "not_reusable"),
+                    recovery_metadata(current),
+                    instant,
+                    reason="Active draft discarded after workspace member removal.",
+                )
+                discarded_ids.append(record_id)
+            return len(discarded_ids)
+
+        count = self.unit_of_work.write(write)
+        authority = self.recovery_authority
+        if authority is not None and hasattr(authority, "release_for_remediation"):
+            for record_id in discarded_ids:
+                authority.release_for_remediation(record_id)
+        return count
+
     def _recovery_transition(self, record_id, action, expected_revision, idempotency_key):
         self.ready(True)
         identifier(record_id)
@@ -593,6 +732,7 @@ class OperatorService:
             if replay is not None:
                 return replay
             current = require_recovery(tx, record_id)
+            self._check_recovery_access(current, allow_orphan=action == "reconciled")
             check_revision(current["revision"], expected_revision)
             if current["status"] in {"discarded", "expired", "quarantined"}:
                 raise OperatorConflict("This recovery record is terminal.")
@@ -622,6 +762,22 @@ class OperatorService:
             )
 
         return self._write_recovery(record_id, write)
+
+
+def _check_new_recovery_capacity(tx, owner_member_id: str | None) -> None:
+    if owner_member_id is not None:
+        if (
+            tx.active_recovery_count(owner_member_id=owner_member_id)
+            >= MAX_ACTIVE_RECOVERY_PER_MEMBER
+            or tx.active_recovery_count() >= MAX_ACTIVE_RECOVERY_WORKSPACE
+        ):
+            raise OperatorConflict(
+                "Recovery capacity is exhausted; reconcile or discard saved forms first."
+            )
+    elif tx.active_recovery_count() >= MAX_ACTIVE_RECOVERY:
+        raise OperatorConflict(
+            "Recovery capacity is exhausted; reconcile or discard saved forms first."
+        )
 
 
 def preference_view(value):
@@ -682,11 +838,13 @@ def check_revision(current, expected):
         )
 
 
-def replay_operation(tx, key, request):
+def replay_operation(tx, key, request, *, expected_entity_id: str | None = None):
     operation = tx.operation(key)
     if operation is None:
         return None
     if operation["request_fingerprint"] != fingerprint(request):
+        raise OperatorConflict("This idempotency key was used for a different request.")
+    if expected_entity_id is not None and operation["entity_id"] != expected_entity_id:
         raise OperatorConflict("This idempotency key was used for a different request.")
     return json.loads(operation["result_json"])
 

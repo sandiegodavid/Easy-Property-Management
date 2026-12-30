@@ -20,7 +20,10 @@ from app.modules.hosted_access.application.identity_evidence import (
 )
 from app.modules.hosted_access.application.identity_setup import DAY, MINUTE
 from app.modules.hosted_access.application.managed_provider import ProviderDenied
-from app.modules.hosted_access.infrastructure.central_attempts import digest
+from app.modules.hosted_access.infrastructure.central_attempts import (
+    digest,
+    member_identity_routed,
+)
 from app.modules.hosted_access.infrastructure.handoff_signing import verify_evidence
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.keyword_inputs import validate_keywords
@@ -142,7 +145,16 @@ class CentralHandoffs:
                 or row["target_origin"] != binding.target_origin
                 or row["access_epoch"] != binding.access_epoch
                 or managed["revoked_at"] is not None
-                or (managed["issuer"], managed["subject"]) != (binding.issuer, binding.subject)
+                or managed["issuer"] != binding.issuer
+                or (
+                    managed["subject"] != binding.subject
+                    and not member_identity_routed(
+                        connection,
+                        row["operator_id"],
+                        (managed["issuer"], managed["subject"], managed["email_key"]),
+                        self.clock(),
+                    )
+                )
             ):
                 raise ProviderDenied()
             # Pairing may run before activation, but cannot change binding.
@@ -167,6 +179,7 @@ class CentralHandoffs:
             if not row["created_at"] <= self.clock() < expires:
                 raise ProviderDenied()
         renewal = None
+        invite_id = None
         if original["purpose"] == "renewal":
             observed_binding, _, renewal = self.source.observe(
                 row["operator_id"], original["source_attempt_id"]
@@ -178,6 +191,30 @@ class CentralHandoffs:
                 or renewal.remembered_until != managed["remembered_until"]
             ):
                 raise ProviderDenied()
+        elif managed["subject"] != binding.subject:
+            with self.engine.connect() as connection:
+                is_active_member = (
+                    connection.execute(
+                        text(
+                            "SELECT 1 FROM main.workspace_member_routing "
+                            "WHERE operator_id=:op AND issuer=:issuer AND subject=:sub "
+                            "AND status='active' LIMIT 1"
+                        ),
+                        {
+                            "op": row["operator_id"],
+                            "issuer": managed["issuer"],
+                            "sub": managed["subject"],
+                        },
+                    ).first()
+                    is not None
+                )
+            if not is_active_member:
+                observed_binding, source_attempt, _ = self.source.observe(
+                    row["operator_id"], original["source_attempt_id"]
+                )
+                if observed_binding != binding:
+                    raise ProviderDenied()
+                invite_id = source_attempt.invite_id
         return ContinuationTarget(
             binding=binding,
             return_path=original["return_path"],
@@ -186,6 +223,7 @@ class CentralHandoffs:
             if renewal is not None
             else (managed["remembered_until"] == managed["authenticated_at"] + 30 * DAY),
             expires_at=expires,
+            invite_id=invite_id,
         )
 
     def issue_google(self, attempt_id, browser, cookie):
@@ -254,6 +292,18 @@ class CentralHandoffs:
             )
             if existing:
                 raise ProviderDenied()
+            member_id_hint = connection.scalar(
+                text(
+                    "SELECT member_id FROM main.workspace_member_routing "
+                    "WHERE operator_id=:op AND issuer=:issuer AND subject=:subject "
+                    "AND status='active' LIMIT 1"
+                ),
+                {
+                    "op": binding.scope.operator_id,
+                    "issuer": observation.issuer,
+                    "subject": observation.subject,
+                },
+            )
             grant = HandoffEvidence(
                 key_id=self.signer.key_id,
                 binding=binding,
@@ -268,6 +318,10 @@ class CentralHandoffs:
                 source_browser_hash=source_attempt.browser_challenge_hash,
                 managed=observation,
                 renewal=renewal,
+                actor_issuer=observation.issuer,
+                actor_subject=observation.subject,
+                actor_email_key=managed["email_key"],
+                member_id=member_id_hint,
             )
             token = self.signer.sign(grant)
             self._record_issue(connection, grant, token, continuation)
@@ -404,9 +458,11 @@ class CentralHandoffs:
             text("""
             INSERT INTO main.login_handoffs (
                 handoff_id, operator_id, browser_state_hash, nonce_hash, code_hash,
-                target_origin, issuer, subject, assignment_revision, access_epoch,
+                target_origin, issuer, subject, actor_issuer, actor_subject, member_id_hint,
+                assignment_revision, access_epoch,
                 state, expires_at, created_at, attempt_id, managed_session_id, identity_operation_id
             ) VALUES (:id, :operator, :browser, :nonce, :code, :origin, :issuer, :subject,
+                      :actor_issuer, :actor_subject, :member_id_hint,
                       :assignment, :epoch, 'issued', :expires, :now, :attempt, :managed, :issue)
         """),
             {
@@ -418,6 +474,9 @@ class CentralHandoffs:
                 "origin": grant.binding.target_origin,
                 "issuer": grant.binding.issuer,
                 "subject": grant.binding.subject,
+                "actor_issuer": grant.managed.issuer,
+                "actor_subject": grant.managed.subject,
+                "member_id_hint": grant.member_id,
                 "assignment": grant.binding.assignment_revision,
                 "epoch": grant.binding.access_epoch,
                 "expires": grant.expires_at,
@@ -584,8 +643,8 @@ class CentralHandoffs:
                     {
                         "id": receipt.replaced_device_managed_id,
                         "operator": operation["operator_id"],
-                        "issuer": receipt.binding.issuer,
-                        "subject": receipt.binding.subject,
+                        "issuer": receipt.effective_actor_issuer,
+                        "subject": receipt.effective_actor_subject,
                         "now": now,
                     },
                 )

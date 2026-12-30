@@ -1,0 +1,31 @@
+SEC-002 SLICE 6 CODE REVIEW COMMENTS
+Reviewed Commit: 67f52131 (Round 1) -> b77d3ae4 (Round 2 focused re-review)
+Branch: multi_user_support (Round 2 diff: 67f52131..b77d3ae4)
+Design Reference: docs/active/SEC-002_DESIGN.md (Sections 7.5, 8 Slice 6, 9)
+Review Date: 2026-12-30
+Verdict: APPROVED (0 open, 0 regressed; 2/2 resolved)
+
+================================================================================
+OPEN / REGRESSED FINDINGS
+================================================================================
+
+None.
+
+================================================================================
+RESOLVED FINDINGS (Review Date: 2026-12-30; remove after 30 days)
+================================================================================
+
+[S6-01] [P1] [resolved — 2026-12-30] multi-user.spec.ts does not actually exercise or verify Reader PUT /api/operator/preferences
+- Original Files & Lines:
+  - application/apps/web/tests-hosted/multi-user.spec.ts:74-86
+  - application/apps/web/src/app/preferences.tsx:100-128,396-412
+- Verification (commit b77d3ae4):
+  `multi-user.spec.ts:71-82` now unchecks the real `Providers` navigation checkbox as `Reader`, clicks `"Save preferences"`, awaits `PUT /api/operator/preferences` and asserts HTTP `200`, verifies `"Preferences saved."` is visible, reloads `/settings`, and asserts `Providers` remains unchecked.
+
+[S6-02] [P2] [resolved — 2026-12-30] multi_user_harness_server.py silently self-enables HARNESS_OPT_IN_ENV via os.environ.setdefault(), bypassing the explicit opt-in requirement
+- Original Files & Lines:
+  - application/scripts/multi_user_harness_server.py:21-23
+  - application/playwright.multi-user.config.ts:17-19
+  - application/apps/server/app/modules/hosted_access/infrastructure/dev_team_harness.py:103-116
+- Verification (commit b77d3ae4):
+  `os.environ.setdefault(HARNESS_OPT_IN_ENV, "1")` was removed from `multi_user_harness_server.py:20-21`, and `test_harness_server_entrypoint_fails_closed_without_opt_in` (`test_sec_002_slice6_harness.py:41-50`) verifies invoking the entrypoint without explicit `EPM_ENABLE_MULTI_USER_FIXTURE_HARNESS=1` fails closed.

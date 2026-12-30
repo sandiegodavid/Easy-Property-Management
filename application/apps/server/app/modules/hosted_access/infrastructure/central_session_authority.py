@@ -40,7 +40,7 @@ def _managed(connection, identifier, binding):
     if (
         row["purpose"] != "operator"
         or row["operator_id"] != binding.scope.operator_id
-        or (row["issuer"], row["subject"]) != (binding.issuer, binding.subject)
+        or row["issuer"] != binding.issuer
     ):
         raise ProviderDenied()
     return row
@@ -55,12 +55,13 @@ class CentralSessionAuthority:
         with self.engine.connect() as connection:
             self.handoffs._current(connection, binding)
             row = _managed(connection, managed_id, binding)
+            actor_issuer, actor_subject = row["issuer"], row["subject"]
             if self.clock() >= min(row["provider_valid_until"], row["remembered_until"]):
                 raise ProviderDenied()
         status = self.provider.status_cache.account_status(
-            ProviderStatusTarget(binding.issuer, binding.subject)
+            ProviderStatusTarget(actor_issuer, actor_subject)
         )
-        if status.status.subject != binding.subject:
+        if status.status.subject != actor_subject:
             raise ProviderDenied()
         with immediate_transaction(self.engine) as connection:
             self.handoffs._current(connection, binding)
@@ -104,6 +105,8 @@ class CentralSessionAuthority:
                 issued_at=now,
                 expires_at=min(now + 5 * MINUTE, managed.valid_until, managed.remembered_until),
                 managed=managed,
+                actor_issuer=managed.issuer,
+                actor_subject=managed.subject,
             )
         )
 
@@ -119,8 +122,10 @@ class CentralSessionAuthority:
         if outcome is None or outcome.result is None or outcome.result.revocation is None:
             raise ProviderUnavailable()
         result = outcome.result.revocation
-        if outcome.result.access_epoch != binding.access_epoch or (
-            command.intent.payload.all_devices != (result.not_before is not None)
+        if (
+            outcome.result.access_epoch != binding.access_epoch
+            or (command.intent.payload.all_devices != (result.not_before is not None))
+            or (result.member_id is not None and result.actor_subject is None)
         ):
             raise ProviderDenied()
         with immediate_transaction(self.engine) as connection:
@@ -138,7 +143,7 @@ class CentralSessionAuthority:
             values = {
                 "operator": binding.scope.operator_id,
                 "issuer": binding.issuer,
-                "subject": binding.subject,
+                "subject": result.actor_subject,
                 "now": self.clock(),
                 "managed": result.managed_session_id,
                 "fence": result.not_before,
@@ -168,7 +173,8 @@ class CentralSessionAuthority:
             connection.execute(
                 text("""
                 UPDATE main.managed_identity_sessions SET revoked_at=:now,revision=revision+1
-                WHERE operator_id=:operator AND issuer=:issuer AND subject=:subject
+                WHERE operator_id=:operator AND issuer=:issuer
+                AND (:subject IS NULL OR subject=:subject)
                 AND purpose='operator' AND revoked_at IS NULL AND issued_at<=:now
                 AND ((:managed IS NOT NULL AND managed_session_id=:managed)
                   OR (:fence IS NOT NULL AND authenticated_at<:fence))
@@ -252,7 +258,7 @@ class CentralSessionAuthority:
             now = self.clock()
             expires = min(row["expires_at"], status.valid_until, prior["remembered_until"])
             if (
-                (proof.realm, proof.subject) != (binding.issuer, binding.subject)
+                (proof.realm, proof.subject) != (prior["issuer"], prior["subject"])
                 or proof.method != ("google_totp" if require_mfa else "google")
                 or (require_mfa and proof.mfa_verified_at is None)
                 or prior["revoked_at"] is not None
@@ -266,8 +272,8 @@ class CentralSessionAuthority:
             managed = ManagedObservation(
                 managed_session_id=str(uuid4()),
                 revision=1,
-                issuer=binding.issuer,
-                subject=binding.subject,
+                issuer=prior["issuer"],
+                subject=prior["subject"],
                 method=proof.method,
                 purpose="operator",
                 operator_id=binding.scope.operator_id,
@@ -339,6 +345,8 @@ class CentralSessionAuthority:
                 expires_at=expires,
                 session_id=challenge.session_id,
                 managed=managed,
+                actor_issuer=managed.issuer,
+                actor_subject=managed.subject,
             )
         )
 

@@ -123,6 +123,9 @@ session without sharing cookies across subdomains.
 | `target_origin` | `TEXT` | No | — | Exact registered portal origin receiving the handoff. |
 | `issuer` | `REF` | Yes | — | Verified identity provider issuer. |
 | `subject` | `TEXT` | Yes | — | Provider subject bound to the identity. |
+| `actor_issuer` | `REF` | Yes | — | Verified provider issuer of the acting member (`SEC-002`; paired with `actor_subject`). |
+| `actor_subject` | `TEXT` | Yes | — | Verified provider subject of the acting member (`SEC-002`; paired with `actor_issuer`). |
+| `member_id_hint` | `ID` | Yes | — | Optional routing member UUID hint for multi-member handoffs (`SEC-002`). |
 | `assignment_revision` | `REV` | No | — | Assignment revision to which this capability is bound. |
 | `access_epoch` | `REV` | No | — | Access authority fence; stale operations must not override it. |
 | `state` | `TEXT` | No | — | Lifecycle state; see table-specific values and transition rules. (`initiated`, `issued`, `redeeming`, `redeemed`, `expired`). |

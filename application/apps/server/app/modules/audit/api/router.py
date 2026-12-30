@@ -24,6 +24,39 @@ def _activity_window(
     return occurred_after, occurred_before, limit, offset
 
 
+def _present_events(
+    events,
+    history_repository: AuditHistoryRepository,
+    policy_registry: AuditSnapshotPolicyRegistry,
+    *,
+    activity_mode: bool,
+) -> list[dict[str, object]]:
+    hosted_refs = [
+        event.actor_reference
+        for event in events
+        if event.actor_kind == "hosted_operator" and event.actor_reference
+    ]
+    profiles = (
+        history_repository.member_profiles(hosted_refs)
+        if hosted_refs and hasattr(history_repository, "member_profiles")
+        else {}
+    )
+    presented: list[dict[str, object]] = []
+    for event in events:
+        policy = (
+            policy_registry.activity_policy_for(event.entity_type, event.schema_version)
+            if activity_mode
+            else policy_registry.policy_for(event.entity_type, event.schema_version)
+        )
+        payload = event.to_dict(policy)
+        if event.actor_kind == "hosted_operator" and event.actor_reference in profiles:
+            display_name, status_label = profiles[event.actor_reference]
+            payload["actorDisplayName"] = display_name
+            payload["actorStatus"] = status_label
+        presented.append(payload)
+    return presented
+
+
 def build_router(
     runtime: WorkspaceRuntime,
     repository: AuditHistoryRepository,
@@ -51,12 +84,9 @@ def build_router(
         events = history_repository.history(entity_type, entity_id, limit=limit, offset=offset)
         try:
             return {
-                "events": [
-                    event.to_dict(
-                        policy_registry.policy_for(event.entity_type, event.schema_version)
-                    )
-                    for event in events
-                ]
+                "events": _present_events(
+                    events, history_repository, policy_registry, activity_mode=False
+                )
             }
         except AuditPresentationPolicyError as error:
             raise HTTPException(
@@ -96,12 +126,9 @@ def build_router(
             ) from error
         try:
             return {
-                "events": [
-                    event.to_dict(
-                        policy_registry.activity_policy_for(event.entity_type, event.schema_version)
-                    )
-                    for event in events
-                ]
+                "events": _present_events(
+                    events, history_repository, policy_registry, activity_mode=True
+                )
             }
         except AuditPresentationPolicyError as error:
             raise HTTPException(

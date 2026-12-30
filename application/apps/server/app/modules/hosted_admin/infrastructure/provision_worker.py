@@ -31,7 +31,7 @@ LOG = logging.getLogger(__name__)
 ASSIGNMENTS = """
 SELECT j.*,c.reserved_json,p.desired_access,p.access_epoch AS current_epoch,o.request_hash,o.effect_reference,
  r.artifact_digest,p.support_contact,p.workspace_slug,p.email_key,p.issuer,p.desired_policy_id AS policy_id,
- wp.plan_code,wp.policy_version,wp.max_units,wp.storage_mode,
+ wp.plan_code,wp.policy_version,wp.max_units,wp.max_members,wp.storage_mode,
  ws.desired_lifecycle AS subscription_lifecycle,
  ws.desired_effective_at AS subscription_effective_at,
  ws.desired_expires_at AS subscription_expires_at,

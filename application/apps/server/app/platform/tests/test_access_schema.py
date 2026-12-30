@@ -17,6 +17,10 @@ FIRST = "00000000-0000-4000-8000-000000000001"
 SECOND = "00000000-0000-4000-8000-000000000002"
 TABLES = {
     "access_meta",
+    "workspace_members",
+    "workspace_member_invites",
+    "primary_transfer_requests",
+    "access_break_glass_notices",
     "access_sessions",
     "access_receipts",
     "access_audit",
@@ -46,10 +50,34 @@ def insert(conn, table, values):
     conn.execute(text(f"INSERT INTO {table} ({names}) VALUES ({placeholders})"), values)
 
 
+def member(**changes):
+    return (
+        dict(
+            member_id=FIRST,
+            operator_id=FIRST,
+            issuer="provider",
+            subject="provider-subject",
+            email_key="provider:user@example.test",
+            display_name="Workspace Primary",
+            role="primary",
+            status="active",
+            session_generation=1,
+            invited_by_member_id=None,
+            joined_at=1000,
+            removed_at=None,
+            removed_by_member_id=None,
+            revision=1,
+        )
+        | changes
+    )
+
+
 def session(**changes):
     values = dict(
         session_hash="a" * 64,
         csrf_hash="b" * 64,
+        member_id=FIRST,
+        member_session_generation=1,
         actor_subject="provider-subject",
         handoff_id=FIRST,
         generation=1,
@@ -162,6 +190,7 @@ def test_empty_complete_schema_and_indexes(connection):
     ],
 )
 def test_invalid_session(connection, changes):
+    insert(connection, "workspace_members", member())
     with pytest.raises(IntegrityError):
         insert(connection, "access_sessions", session(**changes))
 
@@ -186,6 +215,7 @@ def test_invalid_attempt(connection, changes):
 
 
 def test_replacement_fk_unique_and_restrict(connection):
+    insert(connection, "workspace_members", member())
     insert(connection, "access_sessions", session())
     insert(
         connection,
@@ -226,6 +256,7 @@ def test_original_receipt_is_retained(connection, sql):
 
 def test_atomic_rollback_and_backup(connection):
     connection.exec_driver_sql("SAVEPOINT issuance")
+    insert(connection, "workspace_members", member())
     insert(connection, "source_login_attempts", attempt())
     insert(connection, "access_sessions", session())
     insert(connection, "access_receipts", receipt())
@@ -271,6 +302,7 @@ def metadata(**changes):
             plan_code="pilot",
             policy_version=1,
             max_units=None,
+            max_members=1,
             storage_mode="unmetered_fair_use",
             usable_bytes=None,
             subscription_lifecycle="active",
@@ -345,6 +377,7 @@ def test_usage_and_draft_constraints(connection):
     for assignment in ("reserved_bytes=0", "state='expired'", "updated_at=999"):
         with pytest.raises(IntegrityError):
             connection.exec_driver_sql(f"UPDATE usage_reservations SET {assignment}")
+    insert(connection, "workspace_members", member())
     insert(connection, "access_sessions", session())
     lease = dict(
         record_id=FIRST,
@@ -423,6 +456,7 @@ def test_attempt_uniqueness_and_continuation_binding(connection):
 
 
 def test_temporary_identity_rows_are_immutable_but_deletable(connection):
+    insert(connection, "workspace_members", member())
     insert(connection, "source_login_attempts", attempt(state="expired"))
     insert(connection, "access_sessions", session(revoked_at=1500))
     for sql in (

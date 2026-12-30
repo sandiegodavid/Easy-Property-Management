@@ -6,8 +6,13 @@ from uuid import UUID
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
+from app.modules.hosted_access.domain.capabilities import Capability
 from app.modules.hosted_access.domain.models import HostedAccessError
-from app.platform.actor_context import current_operator_actor
+from app.platform.actor_context import (
+    InsufficientCapabilityError,
+    current_operator_actor,
+    record_required_capability,
+)
 from app.platform.api_errors import api_problem
 
 
@@ -42,6 +47,13 @@ def build_draft_lease_router(service=None, deployment=None):
         actor = request.state.hosted_actor if deployment else current_operator_actor()
         if actor is None or actor.session_reference is None:
             raise HostedAccessError("hosted_session_required", "Sign in to claim editing.")
+        if (
+            actor.capabilities is not None
+            and not actor.has_capability(Capability.RECOVERY_SELF_WRITE)
+            and not actor.has_capability(Capability.RECOVERY_ORPHANED_RECONCILE)
+        ):
+            record_required_capability(Capability.RECOVERY_SELF_WRITE)
+            raise InsufficientCapabilityError(Capability.RECOVERY_SELF_WRITE)
         result = service.claim(
             str(record_id),
             actor,

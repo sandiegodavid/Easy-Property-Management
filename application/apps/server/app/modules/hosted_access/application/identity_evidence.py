@@ -138,15 +138,31 @@ class HandoffEvidence(PrivateGrant):
     source_browser_hash: RequestHash
     managed: ManagedObservation
     renewal: RenewalLineage | None = None
+    actor_issuer: Reference | None = None
+    actor_subject: Subject | None = None
+    actor_email_key: Annotated[str, Field(strict=True, min_length=3, max_length=254)] | None = None
+    member_id: CanonicalId | None = None
+
+    @property
+    def effective_actor_issuer(self) -> str:
+        return self.actor_issuer or self.binding.issuer
+
+    @property
+    def effective_actor_subject(self) -> str:
+        return self.actor_subject or self.binding.subject
 
     @model_validator(mode="after")
     def same_identity_and_deadline(self):
+        if (self.actor_issuer is None) != (self.actor_subject is None):
+            raise ValueError("Acting member issuer and subject must be supplied together.")
+        expected_issuer = self.effective_actor_issuer
+        expected_subject = self.effective_actor_subject
         if (
             self.managed.purpose != "operator"
             or self.managed.revoked
             or self.managed.operator_id != self.binding.scope.operator_id
-            or (self.managed.issuer, self.managed.subject)
-            != (self.binding.issuer, self.binding.subject)
+            or expected_issuer != self.binding.issuer
+            or (self.managed.issuer, self.managed.subject) != (expected_issuer, expected_subject)
             or self.issued_at < self.managed.checked_at
             or self.expires_at > min(self.managed.valid_until, self.managed.remembered_until)
             or (
@@ -177,9 +193,22 @@ class SessionReceipt(SemanticRequest):
     expires_at: EpochMillis
     renewed_from_session_id: CanonicalId | None
     replaced_device_managed_id: CanonicalId | None = None
+    actor_issuer: Reference | None = None
+    actor_subject: Subject | None = None
+    member_id: CanonicalId | None = None
+
+    @property
+    def effective_actor_issuer(self) -> str:
+        return self.actor_issuer or self.binding.issuer
+
+    @property
+    def effective_actor_subject(self) -> str:
+        return self.actor_subject or self.binding.subject
 
     @model_validator(mode="after")
     def safe_original(self):
+        if (self.actor_issuer is None) != (self.actor_subject is None):
+            raise ValueError("Receipt acting member issuer and subject must be supplied together.")
         if self.kind != "revoke_session" and (
             self.handoff_id is None or self.expires_at <= self.recorded_at
         ):
@@ -194,14 +223,29 @@ class SessionObservationGrant(PrivateGrant):
     issuer_service: Literal["central_identity"] = "central_identity"
     audience: Literal["epm:owning-source:v1"] = "epm:owning-source:v1"
     managed: ManagedObservation
+    actor_issuer: Reference | None = None
+    actor_subject: Subject | None = None
+    member_id: CanonicalId | None = None
+
+    @property
+    def effective_actor_issuer(self) -> str:
+        return self.actor_issuer or self.binding.issuer
+
+    @property
+    def effective_actor_subject(self) -> str:
+        return self.actor_subject or self.binding.subject
 
     @model_validator(mode="after")
     def exact_observation(self):
+        if (self.actor_issuer is None) != (self.actor_subject is None):
+            raise ValueError("Acting member issuer and subject must be supplied together.")
+        expected_issuer = self.effective_actor_issuer
+        expected_subject = self.effective_actor_subject
         if (
             self.managed.purpose != "operator"
             or self.managed.operator_id != self.binding.scope.operator_id
-            or (self.managed.issuer, self.managed.subject)
-            != (self.binding.issuer, self.binding.subject)
+            or expected_issuer != self.binding.issuer
+            or (self.managed.issuer, self.managed.subject) != (expected_issuer, expected_subject)
             or self.issued_at < self.managed.checked_at
             or self.expires_at > min(self.managed.valid_until, self.managed.remembered_until)
         ):
@@ -215,15 +259,30 @@ class RecentAuthGrant(PrivateGrant):
     audience: Literal["epm:owning-source:v1"] = "epm:owning-source:v1"
     session_id: CanonicalId
     managed: ManagedObservation
+    actor_issuer: Reference | None = None
+    actor_subject: Subject | None = None
+    member_id: CanonicalId | None = None
+
+    @property
+    def effective_actor_issuer(self) -> str:
+        return self.actor_issuer or self.binding.issuer
+
+    @property
+    def effective_actor_subject(self) -> str:
+        return self.actor_subject or self.binding.subject
 
     @model_validator(mode="after")
     def recognized_proof(self):
+        if (self.actor_issuer is None) != (self.actor_subject is None):
+            raise ValueError("Acting member issuer and subject must be supplied together.")
+        expected_issuer = self.effective_actor_issuer
+        expected_subject = self.effective_actor_subject
         if (
             self.managed.operator_id != self.binding.scope.operator_id
             or self.managed.purpose != "operator"
             or self.managed.revoked
-            or (self.managed.issuer, self.managed.subject)
-            != (self.binding.issuer, self.binding.subject)
+            or expected_issuer != self.binding.issuer
+            or (self.managed.issuer, self.managed.subject) != (expected_issuer, expected_subject)
             or not self.managed.checked_at
             <= self.issued_at
             < self.expires_at

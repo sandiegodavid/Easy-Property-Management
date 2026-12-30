@@ -124,17 +124,18 @@ def _seed_admin_db(tmp_path: Path, *, now_ms: int):
                 operator_id, workspace_id, desired_policy_id, desired_lifecycle,
                 desired_effective_at, desired_assignment_revision, authorization_basis,
                 dispatch_status, effective_policy_id, effective_plan_code,
-                effective_policy_version, effective_storage_mode, effective_lifecycle,
-                effective_starts_at, effective_policy_revision, effective_receipt_ref,
-                effective_confirmed_at, created_at, updated_at, revision
+                effective_policy_version, effective_max_members, effective_storage_mode,
+                effective_lifecycle, effective_starts_at, effective_policy_revision,
+                effective_receipt_ref, effective_confirmed_at, created_at, updated_at, revision
             ) VALUES (:op,:ws,:pol,'active',:now,1,'pilot_grant','confirmed',
-                :pol,:plan,:version,:storage,'active',:now,1,:receipt,:now,:now,:now,1)"""),
+                :pol,:plan,:version,:max_members,:storage,'active',:now,1,:receipt,:now,:now,:now,1)"""),
             dict(
                 op=OP_ID,
                 ws=WS_ID,
                 pol=policy.policy_id,
                 plan=policy.plan_code,
                 version=policy.policy_version,
+                max_members=policy.max_members,
                 storage=policy.storage_mode,
                 now=now_ms,
                 receipt="source-receipt:" + initialization_id(OP_ID),

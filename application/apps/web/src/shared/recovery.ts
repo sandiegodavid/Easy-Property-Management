@@ -598,12 +598,17 @@ export class RecoveryController {
           // Closing may itself have an unknown outcome. Keep the immutable request protected.
         }
       }
+      const insufficientRole =
+        error instanceof MutationFailure &&
+        error.status === 403 &&
+        error.problem.code === "insufficient_role";
       this.publish({
         ...(error instanceof MutationFailure && error.problem.code === "recovery_source_changed"
           ? { draft: "conflicted" }
           : {}),
         command:
-          this.pendingPrepare || this.snapshot.record?.status === "outcome_unknown"
+          !insufficientRole &&
+          (this.pendingPrepare || this.snapshot.record?.status === "outcome_unknown")
             ? "outcome_unknown"
             : "rejected",
         error: error instanceof Error ? error.message : "Command failed.",

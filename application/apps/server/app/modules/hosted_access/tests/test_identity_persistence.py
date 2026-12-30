@@ -30,7 +30,11 @@ from app.platform.tests.test_admin_identity_schema import (
     managed as admin_managed,
     attempt as admin_attempt,
 )
-from app.platform.tests.test_access_schema import session, attempt as source_attempt
+from app.platform.tests.test_access_schema import (
+    member as source_member,
+    session,
+    attempt as source_attempt,
+)
 
 APPLICATION = Path(__file__).resolve().parents[6]
 FIRST = "00000000-0000-4000-8000-000000000001"
@@ -280,6 +284,7 @@ def test_source_replacement_chains_retire_leaf_first_only_with_owning_reconcilia
     if not source_only(store):
         return
     conn, _ = source_only(store)
+    insert(conn, "workspace_members", source_member())
     insert(conn, "access_sessions", session())
     insert(
         conn,

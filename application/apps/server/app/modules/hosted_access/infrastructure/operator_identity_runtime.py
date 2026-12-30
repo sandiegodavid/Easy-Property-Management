@@ -8,7 +8,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -43,10 +43,15 @@ from app.modules.hosted_access.api.operator_security import (
     operator_security_router,
 )
 from app.modules.hosted_access.api.operator_settings import (
+    EXPORT_ROUTE,
     SETTINGS_ROUTE,
     VERIFY_EVIDENCE_ROUTE,
     OperatorSettingsInputs,
     operator_settings_router,
+)
+from app.modules.hosted_access.api.operator_team import (
+    TEAM_ROUTE_PREFIX,
+    operator_team_router,
 )
 from app.modules.hosted_access.application.handoff_channel import (
     IntegrityInspection,
@@ -59,6 +64,7 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
 )
+from app.modules.hosted_access.domain.capabilities import capability_names_for_role
 from app.modules.hosted_access.domain.models import HostedAccessError
 from app.modules.hosted_access.infrastructure.destination_identity import DestinationIdentity
 from app.modules.hosted_access.infrastructure.handoff_channel import (
@@ -70,12 +76,25 @@ from app.modules.hosted_access.infrastructure.handoff_signing import IdentitySig
 from app.modules.hosted_access.infrastructure.managed_draft_leases import ManagedDraftLeases
 from app.modules.hosted_access.infrastructure.operator_security import OperatorSecurity
 from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
-from app.modules.hosted_access.infrastructure.source_sessions import SourceSessions
+from app.modules.hosted_access.infrastructure.source_sessions import (
+    InsufficientRoleError,
+    SourceSessions,
+)
+from app.modules.hosted_access.infrastructure.team_service import (
+    BusinessBridgeInputs,
+    BusinessTeamBridge,
+    TeamService,
+    TeamServiceInputs,
+)
 from app.modules.hosted_recovery.infrastructure.scheduler import (
     NightlyAssessmentUnavailable,
     WorkspaceBackupScheduler,
 )
-from app.platform.actor_context import SupportActor
+from app.platform.actor_context import (
+    InsufficientCapabilityError,
+    SupportActor,
+    current_operator_actor,
+)
 from app.platform.attempt_fences import PreparedEditRequired
 from app.platform.hosted_contracts.authority import ServiceAuthority
 from app.platform.hosted_security_headers import API_SECURITY_HEADERS
@@ -96,7 +115,7 @@ from app.modules.hosted_access.infrastructure.entitlement_policy import (
 from app.modules.hosted_access.infrastructure.schema_validation import read_policy_snapshot
 from app.platform.web_delivery import PackagedWebMiddleware, accepts_html, browser_route
 
-AUTH_PATHS = frozenset({"/auth/start", "/auth/complete", "/auth/status"})
+AUTH_PATHS = frozenset({"/auth/start", "/auth/complete", "/auth/status", "/auth/invite"})
 
 
 class AssessmentRuntime(TypedDict):
@@ -134,6 +153,7 @@ class OperatorIdentityInputs:
     nightly_assessment_reader: Callable[[], NightlyAssessmentAttempt | None] | None = None
     evidence_integrity_reader: Callable[[], dict[str, int] | None] | None = None
     evidence_verifier: Callable[[], dict[str, object]] | None = None
+    export_runner: Callable[[str, Path], object] | None = None
 
 
 def build_nightly_late_fee_callback(
@@ -229,8 +249,10 @@ class DestinationHTTP:
                 {"state": "rejected"}, status_code=403, headers=API_SECURITY_HEADERS
             )(scope, receive, send)
         elif scope["type"] == "http" and (
-            scope["path"] in AUTH_PATHS | SECURITY_ROUTES | {SETTINGS_ROUTE, VERIFY_EVIDENCE_ROUTE}
+            scope["path"]
+            in AUTH_PATHS | SECURITY_ROUTES | {SETTINGS_ROUTE, VERIFY_EVIDENCE_ROUTE, EXPORT_ROUTE}
             or scope["path"].startswith(RECOVERY_ROUTE_PREFIX)
+            or scope["path"].startswith(TEAM_ROUTE_PREFIX)
         ):
             await self.destination(scope, receive, send)
         elif self.recovery_mode and scope["type"] == "http" and scope["path"].startswith("/api/"):
@@ -283,6 +305,88 @@ def _policy_counter(app, runtime):
     return policy_unit_count
 
 
+def _build_member_context_provider(engine: Engine, clock: Callable[[], int]):
+    """Read currentMember summary + pending custody notices in bounded indexed queries."""
+
+    def provide() -> dict[str, object] | None:
+        actor = current_operator_actor()
+        if actor is None or actor.member_id is None or actor.role is None:
+            return None
+        now = clock()
+        pending_transfer = None
+        pending_break_glass = None
+        with engine.connect() as conn:
+            transfer = (
+                conn.execute(
+                    text(
+                        "SELECT t.transfer_id, t.from_member_id, t.to_member_id, t.expires_at, "
+                        "f.display_name AS from_name, r.display_name AS to_name "
+                        "FROM main.primary_transfer_requests t "
+                        "JOIN main.workspace_members f ON f.member_id=t.from_member_id "
+                        "JOIN main.workspace_members r ON r.member_id=t.to_member_id "
+                        "WHERE t.state='pending' AND t.expires_at>:now "
+                        "AND (t.from_member_id=:mid OR t.to_member_id=:mid) LIMIT 1"
+                    ),
+                    {"now": now, "mid": actor.member_id},
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if transfer is not None:
+                incoming = transfer["to_member_id"] == actor.member_id
+                pending_transfer = {
+                    "transferId": transfer["transfer_id"],
+                    "direction": "incoming" if incoming else "outgoing",
+                    "counterpartyName": (
+                        transfer["from_name"] if incoming else transfer["to_name"]
+                    ),
+                    "expiresAt": datetime.fromtimestamp(
+                        transfer["expires_at"] / 1000, UTC
+                    ).isoformat(),
+                }
+            if actor.role == "primary":
+                bg = (
+                    conn.execute(
+                        text(
+                            "SELECT break_glass_id, target_kind, cooldown_ends_at "
+                            "FROM main.access_break_glass_notices "
+                            "WHERE state='cooldown_pending' LIMIT 1"
+                        )
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+                if bg is not None:
+                    pending_break_glass = {
+                        "breakGlassId": bg["break_glass_id"],
+                        "targetKind": bg["target_kind"],
+                        "cooldownEndsAt": datetime.fromtimestamp(
+                            bg["cooldown_ends_at"] / 1000, UTC
+                        ).isoformat(),
+                    }
+        return {
+            "memberId": actor.member_id,
+            "displayName": actor.display_name or "Workspace Member",
+            "role": actor.role,
+            "capabilities": list(capability_names_for_role(actor.role)),
+            "pendingPrimaryTransfer": pending_transfer,
+            "pendingBreakGlass": pending_break_glass,
+        }
+
+    return provide
+
+
+def _build_removed_member_ids_provider(engine: Engine):
+    def provide() -> frozenset[str]:
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT member_id FROM main.workspace_members WHERE status='removed'")
+            ).scalars()
+            return frozenset(rows)
+
+    return provide
+
+
 def compose_operator_identity(
     app, runtime, inputs: OperatorIdentityInputs, *, database=None, namespaces=None
 ):
@@ -323,8 +427,17 @@ def compose_operator_identity(
         ):
             raise ValueError("Managed access requires separate source and workspace stores.")
         operator = app.state.operator_service
-        leases = ManagedDraftLeases(owner, lock, operator.recovery_edit_revision)
+        leases = ManagedDraftLeases(
+            owner,
+            lock,
+            operator.recovery_edit_revision,
+            record_info=operator.recovery_edit_info,
+        )
         operator.recovery_authority = leases
+        operator.member_context_provider = _build_member_context_provider(
+            inputs.engine, inputs.clock
+        )
+        operator.removed_member_ids_provider = _build_removed_member_ids_provider(inputs.engine)
         app.include_router(build_draft_lease_router(leases))
         business = ManagedBusiness(
             app,
@@ -338,6 +451,8 @@ def compose_operator_identity(
             return business_error(error)
 
         for error_type in (
+            InsufficientCapabilityError,
+            InsufficientRoleError,
             ProviderDenied,
             ProviderUnavailable,
             HostedAccessError,
@@ -404,35 +519,36 @@ def compose_operator_identity(
         integrity_rechecker=recheck_integrity,
         integrity_remediator=remediate_integrity,
     )
-    auth = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
-    auth.router.redirect_slashes = False
-    auth.include_router(
-        destination_router(
-            owner,
-            inputs.central,
+    team_service = _build_team_service(
+        _TeamComposition(
+            app=app,
+            inputs=inputs,
+            sessions=sessions,
+            lifecycle=lifecycle,
+            current_binding=current_binding,
+            mutation=mutation,
+            lock=lock,
+            database=database,
+            namespaces=business.namespaces if business is not None else None,
+            source_origin=source_origin,
+            central_origin=central_origin,
+            owner=owner,
+        )
+    )
+    auth = _build_destination_app(
+        _DestinationAppInputs(
+            owner=owner,
+            inputs=inputs,
+            sessions=sessions,
+            lifecycle=lifecycle,
+            business=business,
+            team_service=team_service,
+            app=app,
+            database=database,
+            lock=lock,
             source_origin=source_origin,
             central_origin=central_origin,
         )
-    )
-    auth.include_router(
-        operator_security_router(
-            OperatorSecurity(
-                owner,
-                sessions,
-                lifecycle,
-                inputs.central,
-                support_contact=inputs.support_contact,
-                business_capabilities=business.capabilities if business else None,
-            ),
-            origin=source_origin,
-        )
-    )
-    _register_operator_tools(
-        auth,
-        inputs,
-        sessions,
-        lifecycle,
-        evidence_hooks=_evidence_hooks(inputs, app, database, lock),
     )
     app.add_middleware(
         DestinationHTTP,
@@ -449,7 +565,183 @@ def compose_operator_identity(
     )
     scheduled = _with_scheduler(app, inputs, runtime, business, identity_cm)
     scheduled = _with_unit_notifications(inputs, business, scheduled)
+    scheduled = _with_team_reconciliation(team_service, inputs.recovery_mode, scheduled)
     return _with_restore_retries(inputs.recovery_service, scheduled)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _DestinationAppInputs:
+    owner: DestinationIdentity
+    inputs: OperatorIdentityInputs
+    sessions: SourceSessions
+    lifecycle: SourceLifecycle
+    business: object
+    team_service: TeamService
+    app: object
+    database: Path | None
+    lock: RLock
+    source_origin: str
+    central_origin: str
+
+
+def _build_destination_app(ctx: _DestinationAppInputs) -> FastAPI:
+    auth = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    auth.router.redirect_slashes = False
+    auth.include_router(
+        destination_router(
+            ctx.owner,
+            ctx.inputs.central,
+            source_origin=ctx.source_origin,
+            central_origin=ctx.central_origin,
+        )
+    )
+    auth.include_router(
+        operator_security_router(
+            OperatorSecurity(
+                ctx.owner,
+                ctx.sessions,
+                ctx.lifecycle,
+                ctx.inputs.central,
+                support_contact=ctx.inputs.support_contact,
+                business_capabilities=ctx.business.capabilities if ctx.business else None,
+            ),
+            origin=ctx.source_origin,
+        )
+    )
+    auth.include_router(
+        operator_team_router(ctx.sessions, ctx.team_service, origin=ctx.source_origin)
+    )
+    _register_operator_tools(
+        auth,
+        ctx,
+        evidence_hooks=_evidence_hooks(ctx.inputs, ctx.app, ctx.database, ctx.lock),
+        export_runner=_build_export_runner(ctx.inputs, ctx.app),
+    )
+    return auth
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _TeamComposition:
+    app: object
+    inputs: OperatorIdentityInputs
+    sessions: SourceSessions
+    lifecycle: SourceLifecycle
+    current_binding: Callable
+    mutation: Callable
+    lock: RLock
+    database: Path | None
+    namespaces: object | None
+    source_origin: str
+    central_origin: str
+    owner: DestinationIdentity
+
+
+def _build_team_service(ctx: _TeamComposition) -> TeamService:
+    operator = getattr(ctx.app.state, "operator_service", None)
+    bridge = (
+        BusinessTeamBridge(
+            BusinessBridgeInputs(
+                access_engine=ctx.inputs.engine,
+                binding=ctx.current_binding,
+                operator_service=operator,
+                database=Path(ctx.database),
+                namespaces=ctx.namespaces,
+                lock=ctx.lock,
+            )
+        )
+        if (
+            not ctx.inputs.recovery_mode
+            and ctx.inputs.business is not None
+            and operator is not None
+            and ctx.database is not None
+            and ctx.namespaces
+        )
+        else None
+    )
+    team_service = TeamService(
+        TeamServiceInputs(
+            engine=ctx.inputs.engine,
+            mutation=ctx.mutation,
+            binding=ctx.current_binding,
+            clock=ctx.inputs.clock,
+            sessions=ctx.sessions,
+            lifecycle=ctx.lifecycle,
+            central=ctx.inputs.central,
+            source_origin=ctx.source_origin,
+            central_origin=ctx.central_origin,
+            business_bridge=bridge,
+        )
+    )
+    ctx.app.state.hosted_team_service = team_service
+    if bridge is not None:
+        ctx.owner.on_member_claimed = lambda member_id, display_name: bridge.sync_profile(
+            member_id, member_id, display_name, "active"
+        )
+    ctx.lifecycle.on_break_glass_committed = lambda _kind: team_service.reconcile_workspace_team()
+    if operator is not None and not ctx.inputs.recovery_mode:
+        operator.removed_draft_sweeper = team_service.sweep_removed_member_drafts
+    return team_service
+
+
+_TEAM_SYNC_RETRY_DELAYS = (1, 2, 4, 8, 16, 32, 60)
+_TEAM_WATCHDOG_POLL_SECONDS = 1
+_TEAM_WATCHDOG_PERIODIC_SECONDS = 3600
+
+
+async def _team_sync_watchdog(team_service: TeamService, stop: asyncio.Event) -> None:
+    elapsed_clean = 0
+    retry_index = 0
+    while not stop.is_set():
+        if team_service.sync_needed.is_set() or elapsed_clean >= _TEAM_WATCHDOG_PERIODIC_SECONDS:
+            delay = (
+                _TEAM_SYNC_RETRY_DELAYS[min(retry_index, len(_TEAM_SYNC_RETRY_DELAYS) - 1)]
+                if team_service.sync_needed.is_set()
+                else 0
+            )
+            if delay > 0:
+                await _wait_for_stop(stop, delay)
+                if stop.is_set():
+                    return
+            try:
+                outcome = await asyncio.to_thread(team_service.reconcile_workspace_team)
+                if outcome.get("routingSynced"):
+                    retry_index = 0
+                    elapsed_clean = 0
+                else:
+                    retry_index += 1
+            except Exception:
+                retry_index += 1
+                logging.getLogger(__name__).warning(
+                    "Background workspace team reconciliation attempt deferred."
+                )
+        else:
+            await _wait_for_stop(stop, _TEAM_WATCHDOG_POLL_SECONDS)
+            elapsed_clean += _TEAM_WATCHDOG_POLL_SECONDS
+
+
+def _with_team_reconciliation(team_service: TeamService, recovery_mode: bool, scheduled):
+    if recovery_mode:
+        return scheduled
+
+    @asynccontextmanager
+    async def lifespan():
+        async with scheduled():
+            try:
+                await asyncio.to_thread(team_service.reconcile_workspace_team)
+            except Exception:
+                team_service.sync_needed.set()
+                logging.getLogger(__name__).warning(
+                    "Startup workspace team reconciliation deferred."
+                )
+            stop = asyncio.Event()
+            worker = asyncio.create_task(_team_sync_watchdog(team_service, stop))
+            try:
+                yield
+            finally:
+                stop.set()
+                await worker
+
+    return lifespan
 
 
 _RESTORE_RETRY_DELAYS = (1, 2, 4, 8, 16, 32, 60)
@@ -1070,10 +1362,38 @@ def _evidence_hooks(inputs, app, database, lock):
     return integrity_reader, evidence_verifier
 
 
-def _register_operator_tools(auth, inputs, sessions, lifecycle, *, evidence_hooks=(None, None)):
+def _build_export_runner(inputs: OperatorIdentityInputs, app):
+    if inputs.export_runner is not None:
+        return inputs.export_runner
+    if inputs.recovery_mode or app is None:
+        return None
+    backups = getattr(getattr(app, "state", None), "backup_service", None)
+    if backups is None:
+        return None
+
+    def _run_export(passphrase: str, output_path: Path):
+        return backups.create_backup(
+            passphrase, package_type="export", output_path=output_path
+        ).archive_path
+
+    return _run_export
+
+
+def _register_operator_tools(
+    auth, ctx: _DestinationAppInputs, *, evidence_hooks=(None, None), export_runner=None
+):
+    inputs, sessions, lifecycle = ctx.inputs, ctx.sessions, ctx.lifecycle
     source_origin = TypeAdapter(HttpsOrigin).validate_python(inputs.source_origin)
     if inputs.usage_reader is not None and inputs.support_contact is not None:
         integrity_reader, evidence_verifier = evidence_hooks
+        staging_dir = (
+            getattr(inputs.r2_evidence_config, "scratch_dir", None)
+            if inputs.r2_evidence_config is not None
+            else None
+        )
+        maintenance_active = (
+            inputs.business.maintenance_active if inputs.business is not None else None
+        )
         auth.include_router(
             operator_settings_router(
                 sessions,
@@ -1086,6 +1406,9 @@ def _register_operator_tools(auth, inputs, sessions, lifecycle, *, evidence_hook
                     maintenance_reader=inputs.maintenance_reader,
                     evidence_integrity_reader=integrity_reader,
                     evidence_verifier=evidence_verifier,
+                    export_runner=export_runner,
+                    export_staging_dir=staging_dir,
+                    maintenance_active=maintenance_active,
                 ),
                 central=inputs.central,
             )

@@ -80,7 +80,7 @@ class VerifiedAuthEndpoint:
 
 
 CANONICAL_UUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-UUID_PLACEHOLDERS = ("{operator_id}", "{invitation_id}", "{operation_id}")
+UUID_PLACEHOLDERS = ("{operator_id}", "{invitation_id}", "{operation_id}", "{break_glass_id}")
 
 
 def _uri_pattern(path: str) -> str:

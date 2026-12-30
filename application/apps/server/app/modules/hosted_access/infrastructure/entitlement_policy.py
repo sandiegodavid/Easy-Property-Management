@@ -42,6 +42,10 @@ class LiveHostedPolicy:
         return self.read().max_units
 
     @property
+    def max_members(self):
+        return self.read().max_members
+
+    @property
     def storage_mode(self):
         return self.read().storage_mode
 

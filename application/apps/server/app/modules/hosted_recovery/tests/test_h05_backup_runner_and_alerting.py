@@ -271,12 +271,12 @@ def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None, workspac
                 "id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
                 "issuer, subject, email_key, effective_access, access_epoch, session_generation, "
                 "not_before, effective_policy_id, plan_code, policy_version, max_units, "
-                "storage_mode, usable_bytes, subscription_lifecycle, subscription_effective_at, "
-                "subscription_expires_at, policy_revision, maintenance_operation_id, "
-                "restore_generation, revision"
+                "max_members, storage_mode, usable_bytes, subscription_lifecycle, "
+                "subscription_effective_at, subscription_expires_at, policy_revision, "
+                "maintenance_operation_id, restore_generation, revision"
                 ") VALUES ("
                 "1, :dep, :op, :ws, :bind, 1, 'firebase:epm-demo', NULL, "
-                "'alpha@example.com', 'disabled', 1, 1, :now, :pol, 'pilot', 1, NULL, "
+                "'alpha@example.com', 'disabled', 1, 1, :now, :pol, 'pilot', 1, NULL, 1, "
                 "'unmetered_fair_use', NULL, 'active', :now, NULL, 1, NULL, 1, 1)"
             ),
             {
@@ -842,10 +842,10 @@ def test_overdue_alerting_admin_outage_independence_and_signed_ingest(tmp_path: 
         conn.execute(
             text(
                 "INSERT INTO workspace_policies ("
-                "policy_id, plan_code, policy_version, max_units, storage_mode, usable_bytes, "
-                "backup_interval_seconds, retained_nightly_points, keep_warm, is_test_only, "
-                "created_at"
-                ") VALUES (:pol, 'pilot', 1, NULL, 'unmetered_fair_use', NULL, 86400, 7, 1, 0, :now)"
+                "policy_id, plan_code, policy_version, max_units, max_members, storage_mode, "
+                "usable_bytes, backup_interval_seconds, retained_nightly_points, keep_warm, "
+                "is_test_only, created_at"
+                ") VALUES (:pol, 'pilot', 1, NULL, 1, 'unmetered_fair_use', NULL, 86400, 7, 1, 0, :now)"
             ),
             {"pol": pol_id, "now": clock.now},
         )

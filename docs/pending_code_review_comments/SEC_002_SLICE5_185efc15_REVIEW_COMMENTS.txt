@@ -1,0 +1,58 @@
+SEC-002 SLICE 5 CODE REVIEW COMMENTS
+Reviewed Commit: 185efc15 (Round 1) -> ebf5a0b7 (Round 2 focused re-review)
+Branch: multi_user_support (Round 2 diff: 185efc15..ebf5a0b7)
+Design Reference: docs/active/SEC-002_DESIGN.md (Section 7, Section 8 Slice 5, Section 9)
+Review Date: 2026-12-30
+Verdict: APPROVED (0 open, 0 regressed; 5/5 resolved)
+
+================================================================================
+OPEN / REGRESSED FINDINGS
+================================================================================
+
+None.
+
+================================================================================
+RESOLVED FINDINGS (Review Date: 2026-12-30; remove after 30 days)
+================================================================================
+
+[S5-01] [P1] [resolved — 2026-12-30] HostedTeamSettings.refreshBootstrap() invalidates the wrong QueryClient, leaving bootstrap.currentMember and shell banners permanently stale after Primary transfer or break-glass veto
+- Original Files & Lines:
+  - application/apps/web/src/app/hosted-team.tsx:612-614,728,895,916,982,1007,1069
+  - application/apps/web/src/app/workspace-gate.tsx:131-159,167-190,305-313
+  - application/apps/web/src/app/workspace-scope.ts:31
+- Verification (commit ebf5a0b7):
+  `Workspace` context (`workspace-gate.tsx:115-158,252-258`) now exposes `refetchBootstrap` wired from `Gate`'s outer `bootstrap.refetch` query, and `HostedTeamSettings.refreshBootstrap()` (`hosted-team.tsx:449,640-642`) invokes `await refetchBootstrap()`. Verified in `sec-002-team-ui.spec.ts:880-975` proving break-glass veto clears `break-glass-veto-banner` without reloading.
+
+[S5-02] [P1] [resolved — 2026-12-30] AdminTeamBreakGlass omits Cancel for pending_claim transfers, lacks MFA/recent-auth renewal on 401/403 sensitive routes, and hardcodes https:// in replacement claim URL
+- Original Files & Lines:
+  - application/apps/web/src/admin/AdminTeamBreakGlass.tsx:107-109,111-244,359-375
+  - application/apps/web/src/admin/AdminWorkspace.tsx:1420-1427
+  - application/apps/web/src/admin/ReviewedOperator.tsx:251-260,374-391
+  - application/apps/server/app/modules/hosted_admin/api/router.py:1005-1055
+- Verification (commit ebf5a0b7):
+  `AdminTeamBreakGlass.tsx:125-148,259-265,304-318,402-423,451-465` and `AdminWorkspace.tsx:1424-1427` now render `"Cancel transfer"` for both `cooldown_pending` and `pending_claim` (keeping `"Execute transfer"` restricted to `cooldown_pending`), detect `AdminApiError` `401`/`403` to surface `#renew-mfa` + `"Refresh Admin session"` CSRF reload via `onSessionRefresh`, and build `claimUrl` via `formatWorkspaceUrl(provisioning, slug, publicBaseDomain)`. Verified in `sec-002-team-ui.spec.ts:977-1126`.
+
+[S5-03] [P1] [resolved — 2026-12-30] Ungated write/upload links and disabled write buttons remain visible to Reader, and Editor sees broken Provider Category edit/archive controls
+- Original Files & Lines:
+  - application/apps/web/src/workflows/money-records.tsx:346-410
+  - application/apps/web/src/workflows/work-records.tsx:1319-1365
+  - application/apps/web/src/workflows/work-journal.tsx:222-246
+  - application/apps/web/src/workflows/portfolio.tsx:221-235,331-345,405-417,425-438
+  - application/apps/web/src/shared/context-reads.tsx:1379-1383
+  - application/apps/web/src/shared/coverage.tsx:950-954
+  - application/apps/web/src/workflows/providers.tsx:839
+- Verification (commit ebf5a0b7):
+  Write/upload links in `money-records.tsx`, `work-records.tsx`, and `work-journal.tsx` are gated by `portfolio.write` / `files.write`; disabled write buttons in `portfolio.tsx`, `context-reads.tsx`, and `coverage.tsx` are omitted when lacking capability; `/coverage/reviews/:id` is guarded by `GuardedCoverageResume` (`shell.tsx:312-316,1012`); and `ProviderCategoryCard` (`providers.tsx:36-37,842`) is gated by `settings.provider_categories.write`. Verified in `sec-002-team-ui.spec.ts:1128-1293`.
+
+[S5-04] [P2] [resolved — 2026-12-30] applyTeamPayload() never syncs nameDrafts or roleDrafts to fresh server values once populated
+- Original Files & Lines:
+  - application/apps/web/src/app/hosted-team.tsx:466-484,715-755
+- Verification (commit ebf5a0b7):
+  `applyTeamPayload()` and `loadTeam()` (`hosted-team.tsx:478-528,753,774,1198-1231`) now accept `{ forceSync, resetMemberId }`, syncing `nameDrafts` and `roleDrafts` from fresh server values on explicit refresh and post-save reloads. Verified in `sec-002-team-ui.spec.ts:956-966`.
+
+[S5-05] [P2] [resolved — 2026-12-30] OrphanedReconciliationsSection diverges from RecoveryPage on committed-on-close handling, revision staleness checks, and hostedMode() gating
+- Original Files & Lines:
+  - application/apps/web/src/app/hosted-team.tsx:333-376,799-833
+  - application/apps/web/src/shared/recovery-page.tsx:58-107
+- Verification (commit ebf5a0b7):
+  `hosted-team.tsx:12,342-367,834-877` now verifies `saved.revision === record.revision && saved.status === record.status`, uses `hostedMode()` with refetch-on-claim-error, and handles `controller.getSnapshot().command === "committed"` cleanly during `close_orphan`.

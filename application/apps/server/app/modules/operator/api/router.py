@@ -3,7 +3,7 @@
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import AwareDatetime, Field, StrictBool, StrictInt, model_validator
 
 from app.modules.operator.domain.models import (
@@ -13,6 +13,7 @@ from app.modules.operator.domain.models import (
     DESTINATIONS,
     CUSTOMIZABLE,
 )
+from app.platform.actor_context import require_capability, route_capability_dependency
 from app.platform.api_errors import domain_problem
 from app.modules.operator.api.directory_router import register_directory
 from app.modules.operator.api.overview_router import register_overviews
@@ -49,6 +50,28 @@ class DegradedModuleNotice(Contract):
     detectedAtUtc: AwareDatetime
 
 
+class PendingPrimaryTransferSummary(Contract):
+    transferId: UUID
+    direction: Literal["incoming", "outgoing"]
+    counterpartyName: str
+    expiresAt: AwareDatetime
+
+
+class PendingBreakGlassSummary(Contract):
+    breakGlassId: UUID
+    targetKind: Literal["promote_admin", "rebind_email"]
+    cooldownEndsAt: AwareDatetime
+
+
+class CurrentMemberSummary(Contract):
+    memberId: UUID
+    displayName: str
+    role: Literal["primary", "administrator", "editor", "reader"]
+    capabilities: list[str]
+    pendingPrimaryTransfer: PendingPrimaryTransferSummary | None = None
+    pendingBreakGlass: PendingBreakGlassSummary | None = None
+
+
 class BootstrapResponse(Contract):
     contractVersion: StrictInt
     serverTimeUtc: AwareDatetime
@@ -73,6 +96,7 @@ class BootstrapResponse(Contract):
     preferences: PreferenceResponse | None
     recoveryActions: list[RecoveryAction]
     degradedModules: list[DegradedModuleNotice] = Field(default_factory=list)
+    currentMember: CurrentMemberSummary | None = None
 
 
 class MutationInput(Contract):
@@ -236,34 +260,63 @@ def build_router(service, *optional_services, **options):
     recovery = APIRouter(dependencies=list(recovery_dependencies))
 
     if directories is not None:
-        register_directory(router, directories, invoke)
+        dir_router = APIRouter(dependencies=[Depends(require_capability("portfolio.read"))])
+        register_directory(dir_router, directories, invoke)
+        router.include_router(dir_router)
     if overviews is not None:
-        register_overviews(router, overviews, invoke)
+        ov_router = APIRouter(dependencies=[Depends(require_capability("home.read"))])
+        register_overviews(ov_router, overviews, invoke)
+        router.include_router(ov_router)
     if search is not None:
-        register_search(router, search, invoke)
+        search_router = APIRouter(dependencies=[Depends(require_capability("search.read"))])
+        register_search(search_router, search, invoke)
+        router.include_router(search_router)
     if coverage is not None:
-        coverage_router = APIRouter(dependencies=list(coverage_dependencies))
+        coverage_router = APIRouter(
+            dependencies=[
+                Depends(route_capability_dependency("portfolio.read", "coverage.write")),
+                *coverage_dependencies,
+            ]
+        )
         register_coverage(coverage_router, coverage, invoke)
         router.include_router(coverage_router)
     if home is not None:
-        register_home(router, home)
+        home_router = APIRouter(dependencies=[Depends(require_capability("home.read"))])
+        register_home(home_router, home)
+        router.include_router(home_router)
 
-    @router.get("/bootstrap", response_model=BootstrapResponse, operation_id="getOperatorBootstrap")
+    @router.get(
+        "/bootstrap",
+        response_model=BootstrapResponse,
+        operation_id="getOperatorBootstrap",
+        dependencies=[Depends(require_capability("home.read"))],
+    )
     def bootstrap():
         return invoke(service.bootstrap)
 
-    @router.get("/changes", response_model=ChangeResponse, operation_id="getOperatorChanges")
+    @router.get(
+        "/changes",
+        response_model=ChangeResponse,
+        operation_id="getOperatorChanges",
+        dependencies=[Depends(require_capability("home.read"))],
+    )
     def changes():
         return invoke(service.changes)
 
     @router.get(
-        "/preferences", response_model=PreferenceResponse, operation_id="getOperatorPreferences"
+        "/preferences",
+        response_model=PreferenceResponse,
+        operation_id="getOperatorPreferences",
+        dependencies=[Depends(require_capability("home.read"))],
     )
     def preferences():
         return invoke(service.preferences)
 
     @router.put(
-        "/preferences", response_model=PreferenceResponse, operation_id="updateOperatorPreferences"
+        "/preferences",
+        response_model=PreferenceResponse,
+        operation_id="updateOperatorPreferences",
+        dependencies=[Depends(require_capability("preferences.self.write"))],
     )
     def update_preferences(data: PreferenceInput):
         return invoke(
@@ -303,9 +356,11 @@ def _register_recovery_collection_routes(router, service):
 
     @router.get("/recovery", response_model=RecoveryPage, operation_id="listOperatorRecovery")
     def recovery_records(
-        limit: int = Query(50, ge=1, le=100), cursor: str | None = Query(None, max_length=4096)
+        limit: int = Query(50, ge=1, le=100),
+        cursor: str | None = Query(None, max_length=4096),
+        orphaned: bool = Query(False),
     ):
-        return invoke(lambda: service.recovery_page(limit=limit, cursor=cursor))
+        return invoke(lambda: service.recovery_page(limit=limit, cursor=cursor, orphaned=orphaned))
 
 
 def _register_recovery_item_routes(router, service):
@@ -319,6 +374,7 @@ def _register_recovery_item_routes(router, service):
         "/recovery/{record_id}",
         response_model=RecoveryResponse,
         operation_id="saveOperatorRecovery",
+        dependencies=[Depends(require_capability("recovery.self.write"))],
     )
     def save_recovery(record_id: UUID, data: RecoveryInput):
         return invoke(
@@ -339,6 +395,7 @@ def _register_recovery_item_routes(router, service):
         "/recovery/{record_id}/discard",
         response_model=RecoveryResponse,
         operation_id="discardOperatorRecovery",
+        dependencies=[Depends(require_capability("recovery.self.write"))],
     )
     def discard(record_id: UUID, data: MutationInput):
         return invoke(
@@ -353,6 +410,7 @@ def _register_recovery_item_routes(router, service):
         "/recovery/{record_id}/attempt",
         response_model=RecoveryResponse,
         operation_id="prepareOperatorRecoveryAttempt",
+        dependencies=[Depends(require_capability("recovery.self.write"))],
     )
     def attempt(record_id: UUID, data: AttemptInput):
         return invoke(

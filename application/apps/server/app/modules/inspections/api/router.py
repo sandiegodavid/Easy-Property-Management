@@ -7,7 +7,7 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from app.modules.files.application.errors import LOCAL_MAX_FILE_BYTES, FileError
@@ -22,6 +22,7 @@ from app.modules.inspections.application.service import (
     ObservationInput,
 )
 from app.modules.workspace.application.runtime import WorkspaceRuntime
+from app.platform.actor_context import require_capability
 from app.platform.api_errors import api_problem, domain_problem, workspace_unavailable
 
 
@@ -709,6 +710,7 @@ def _register_evidence(router, service, ready):
         status_code=status.HTTP_201_CREATED,
         response_model=EvidenceCommandResponse,
         operation_id="attachConditionEvidence",
+        dependencies=[Depends(require_capability("files.write"))],
     )
     def attach_evidence(
         observation_id: UUID,

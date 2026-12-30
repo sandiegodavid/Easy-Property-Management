@@ -58,6 +58,7 @@ class ProvisioningIntent:
     subscription_lifecycle: str
     subscription_effective_at: int
     subscription_expires_at: int | None
+    max_members: int = 1
 
 
 _MANUAL_ONLY = (
@@ -153,7 +154,7 @@ class AdminEffectAdmission:
                         "  o.operator_id, o.workspace_id, o.workspace_slug, o.email_key, "
                         "  o.issuer, o.desired_policy_id, o.desired_access, "
                         "  o.access_epoch AS operator_access_epoch, o.setup_state, o.created_at, "
-                        "  wp.plan_code, wp.policy_version, wp.max_units, wp.storage_mode, "
+                        "  wp.plan_code, wp.policy_version, wp.max_units, wp.max_members, wp.storage_mode, "
                         "  ws.desired_lifecycle AS subscription_lifecycle, "
                         "  ws.desired_effective_at AS subscription_effective_at, "
                         "  ws.desired_expires_at AS subscription_expires_at, "
@@ -237,6 +238,7 @@ class AdminEffectAdmission:
             plan_code=row["plan_code"],
             policy_version=row["policy_version"],
             max_units=row["max_units"],
+            max_members=row["max_members"],
             storage_mode=row["storage_mode"],
             subscription_lifecycle=row["subscription_lifecycle"],
             subscription_effective_at=row["subscription_effective_at"],

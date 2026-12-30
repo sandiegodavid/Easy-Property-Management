@@ -124,13 +124,28 @@ class CentralInvitations:
         )
 
     def _claim(self, attempt_id, managed_id, invitation_id, token_hash, *, central_cookie):
-        if self.automatic:
+        if self.automatic and not self._has_pending_break_glass_claim(invitation_id):
             proof = self.managed_proof(attempt_id, central_cookie, invitation_id, token_hash)
             if proof:
                 return self.automatic.start(proof)
         return self._legacy_claim(
             attempt_id, managed_id, invitation_id, token_hash, central_cookie=central_cookie
         )
+
+    def _has_pending_break_glass_claim(self, invitation_id: str) -> bool:
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT 1 FROM main.invitations i "
+                    "JOIN main.break_glass_primary_transfers bg "
+                    "  ON bg.operator_id = i.operator_id "
+                    "WHERE i.invitation_id = :iid "
+                    "  AND bg.target_kind = 'rebind_email' "
+                    "  AND bg.state = 'pending_claim' LIMIT 1"
+                ),
+                {"iid": invitation_id},
+            ).first()
+            return row is not None
 
     def managed_proof(
         self, attempt_id, cookie, invitation=None, token_hash=None, *, pending_only=False
@@ -257,12 +272,33 @@ class CentralInvitations:
                     .one()
                 )
                 now = self.clock()
+                pending_bg = (
+                    connection.execute(
+                        text(
+                            "SELECT break_glass_id, target_email_key "
+                            "FROM main.break_glass_primary_transfers "
+                            "WHERE operator_id=:id AND target_kind='rebind_email' "
+                            "AND state='pending_claim' LIMIT 1"
+                        ),
+                        {"id": current["operator_id"]},
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+                has_provision_job = (
+                    connection.scalar(
+                        text("SELECT 1 FROM provisioning_jobs WHERE operator_id=:id"),
+                        {"id": current["operator_id"]},
+                    )
+                    is not None
+                )
                 if (
                     managed is None
                     or invite is None
-                    or connection.scalar(
-                        text("SELECT 1 FROM provisioning_jobs WHERE operator_id=:id"),
-                        {"id": current["operator_id"]},
+                    or (has_provision_job and pending_bg is None)
+                    or (
+                        pending_bg is not None
+                        and invite["email_key"] != pending_bg["target_email_key"]
                     )
                     or managed["operator_id"] != current["operator_id"]
                     or managed["purpose"] != "operator"
@@ -405,6 +441,7 @@ class CentralInvitations:
             )
             if original["state"] == "succeeded":
                 return json.loads(original["result_json"])
+            now = self.clock()
             connection.execute(
                 text(
                     "UPDATE main.identity_commands SET state='succeeded', result_json=:result, "
@@ -414,11 +451,105 @@ class CentralInvitations:
                 {
                     "result": json.dumps(result),
                     "receipt": receipt.receipt_ref,
-                    "now": self.clock(),
+                    "now": now,
                     "id": command["operation_id"],
                 },
             )
+            self._complete_pending_break_glass_claim(connection, command, receipt, now)
         return result
+
+    def _complete_pending_break_glass_claim(self, connection, command, receipt, now: int) -> None:
+        bg = (
+            connection.execute(
+                text(
+                    "SELECT break_glass_id FROM main.break_glass_primary_transfers "
+                    "WHERE operator_id=:op AND target_kind='rebind_email' "
+                    "AND state='pending_claim' LIMIT 1"
+                ),
+                {"op": command["operator_id"]},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if bg is None:
+            return
+        op_id = command["operator_id"]
+        connection.execute(
+            text(
+                "UPDATE main.operators SET setup_state='active', updated_at=:now "
+                "WHERE operator_id=:op"
+            ),
+            {"now": now, "op": op_id},
+        )
+        connection.execute(
+            text(
+                "UPDATE main.workspace_member_routing "
+                "SET status='removed', updated_at=:now, source_revision=source_revision+1 "
+                "WHERE operator_id=:op AND role='primary' AND status='active'"
+            ),
+            {"now": now, "op": op_id},
+        )
+        invite = (
+            connection.execute(
+                text(
+                    "SELECT email_key, claimed_issuer, claimed_subject, claimed_at "
+                    "FROM main.invitations WHERE invitation_id=:iid"
+                ),
+                {"iid": command["result_id"]},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if (
+            invite is not None
+            and invite["claimed_issuer"]
+            and invite["claimed_subject"]
+            and receipt.member_id is not None
+        ):
+            max_rev = connection.scalar(
+                text(
+                    "SELECT COALESCE(max(source_revision), 0) "
+                    "FROM main.workspace_member_routing WHERE operator_id=:op"
+                ),
+                {"op": op_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO main.workspace_member_routing ("
+                    "routing_id, operator_id, invite_id, member_id, issuer, subject, "
+                    "email_key, role, status, expires_at, reservation_expires_at, "
+                    "claimed_at, updated_at, source_revision"
+                    ") VALUES ("
+                    ":rid, :op, NULL, :mid, :issuer, :sub, :ek, 'primary', 'active', "
+                    "NULL, NULL, :claimed, :now, :rev)"
+                ),
+                {
+                    "rid": str(uuid4()),
+                    "op": op_id,
+                    "mid": receipt.member_id,
+                    "issuer": invite["claimed_issuer"],
+                    "sub": invite["claimed_subject"],
+                    "ek": invite["email_key"],
+                    "claimed": invite["claimed_at"] or now,
+                    "now": now,
+                    "rev": int(max_rev) + 1,
+                },
+            )
+        connection.execute(
+            text(
+                "UPDATE main.break_glass_primary_transfers "
+                "SET state='completed', resolved_at=:now, revision=revision+1 "
+                "WHERE break_glass_id=:bg AND state='pending_claim'"
+            ),
+            {"now": now, "bg": bg["break_glass_id"]},
+        )
+        self.audit(
+            connection,
+            "complete_break_glass_primary_transfer",
+            "central-identity",
+            {"break_glass_id": bg["break_glass_id"], "invitation_id": command["result_id"]},
+            op_id,
+        )
 
     def audit(self, connection, action, actor, facts, operator_id):
         connection.execute(

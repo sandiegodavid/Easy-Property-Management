@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Collection
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +30,22 @@ class SQLiteAuditRepository:
 
     def append_many(self, connection: Any, events: list[AuditEvent]) -> None:
         connection.executemany(_INSERT, [_values(event) for event in events])
+
+    def member_profiles(self, member_ids: Collection[str]) -> dict[str, tuple[str, str]]:
+        """Batch-resolve non-secret display names and status labels in 1 indexed query."""
+        unique = tuple(dict.fromkeys(mid for mid in member_ids if mid))
+        if not unique:
+            return {}
+        placeholders = ",".join("?" for _ in unique)
+        uri = f"{self.database_path.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                f"SELECT member_id, display_name, status_label "
+                f"FROM workspace_member_profiles WHERE member_id IN ({placeholders})",
+                unique,
+            ).fetchall()
+        return {row["member_id"]: (row["display_name"], row["status_label"]) for row in rows}
 
     def latest_event_id(self, entity_type: str, entity_id: str) -> str | None:
         uri = f"{self.database_path.resolve().as_uri()}?mode=ro"

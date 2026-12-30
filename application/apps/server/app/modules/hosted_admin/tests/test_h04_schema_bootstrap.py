@@ -239,6 +239,7 @@ def test_pilot_v1_policy_bootstrap_rejects_unbound_deployment_or_drift(admin_db)
                 plan_code="pilot",
                 policy_version=1,
                 max_units=None,
+                max_members=1,
                 storage_mode="unmetered_fair_use",
                 usable_bytes=None,
                 backup_interval_seconds=86_400,

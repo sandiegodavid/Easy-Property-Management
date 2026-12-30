@@ -7,7 +7,7 @@ import json
 import re
 from uuid import uuid4
 
-from sqlalchemy import column, func, literal_column, select, table, update
+from sqlalchemy import column, func, literal_column, select, table, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app.modules.finance.application.money_ports import MoneyContextReader
@@ -348,8 +348,9 @@ class SQLiteOperatorTransaction:
     def source_marker(self):
         return self.marker.marker(self.connection)
 
-    def preferences(self):
-        row = self.connection.execute(select(OperatorPreferenceModel.__table__)).mappings().first()
+    def preferences(self, scope_id: str = "workspace"):
+        t = OperatorPreferenceModel.__table__
+        row = self.connection.execute(select(t).where(t.c.id == scope_id)).mappings().first()
         if row is None:
             return Preferences()
         return Preferences(
@@ -360,10 +361,10 @@ class SQLiteOperatorTransaction:
             updated_at=row["updated_at"],
         )
 
-    def save_preferences(self, value):
+    def save_preferences(self, value, scope_id: str = "workspace"):
         values = {
             **value.model_dump(),
-            "id": "workspace",
+            "id": scope_id,
             "destination_order": canonical(value.destination_order),
             "hidden_destination_ids": canonical(value.hidden_destination_ids),
         }
@@ -371,7 +372,7 @@ class SQLiteOperatorTransaction:
         if value.revision == 1:
             self.connection.execute(table.insert().values(**values))
         else:
-            self.connection.execute(update(table).where(table.c.id == "workspace").values(**values))
+            self.connection.execute(update(table).where(table.c.id == scope_id).values(**values))
 
     def operation(self, key):
         return (
@@ -403,16 +404,34 @@ class SQLiteOperatorTransaction:
         else:
             self.connection.execute(update(table).where(table.c.id == value["id"]).values(**value))
 
-    def active_recovery_count(self):
+    def active_recovery_count(self, *, owner_member_id: str | None = None):
+        predicates = [OperatorRecoveryModel.status.in_(("active", "outcome_unknown"))]
+        if owner_member_id is not None:
+            predicates.append(OperatorRecoveryModel.owner_member_id == owner_member_id)
         return self.connection.execute(
-            select(func.count())
-            .select_from(OperatorRecoveryModel)
-            .where(OperatorRecoveryModel.status.in_(("active", "outcome_unknown")))
+            select(func.count()).select_from(OperatorRecoveryModel).where(*predicates)
         ).scalar_one()
 
-    def recovery_page(self, *, limit, after):
+    def recovery_page(
+        self,
+        *,
+        limit,
+        after,
+        owner_member_id: str | None = None,
+        orphaned_owner_ids: tuple[str, ...] | None = None,
+    ):
         t = OperatorRecoveryModel.__table__
-        predicates = [t.c.status.in_(("active", "outcome_unknown"))]
+        if orphaned_owner_ids is not None:
+            if not orphaned_owner_ids:
+                return 0, []
+            predicates = [
+                t.c.status == "outcome_unknown",
+                t.c.owner_member_id.in_(orphaned_owner_ids),
+            ]
+        else:
+            predicates = [t.c.status.in_(("active", "outcome_unknown"))]
+            if owner_member_id is not None:
+                predicates.append(t.c.owner_member_id == owner_member_id)
         total = self.connection.execute(
             select(func.count()).select_from(t).where(*predicates)
         ).scalar_one()
@@ -433,6 +452,7 @@ class SQLiteOperatorTransaction:
                     t.c.source_kind,
                     t.c.source_id,
                     t.c.base_source_revision,
+                    t.c.owner_member_id,
                     func.substr(
                         func.coalesce(
                             func.json_extract(t.c.payload_json, "$.displayName"),
@@ -450,6 +470,50 @@ class SQLiteOperatorTransaction:
             .all()
         )
         return total, rows
+
+    def active_recoveries_for_owner(self, owner_member_id: str) -> list[dict]:
+        t = OperatorRecoveryModel.__table__
+        rows = (
+            self.connection.execute(
+                select(t)
+                .where(t.c.owner_member_id == owner_member_id, t.c.status == "active")
+                .order_by(t.c.saved_at.asc(), t.c.id.asc())
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(row) for row in rows]
+
+    def upsert_member_profile(
+        self,
+        member_id: str,
+        display_name: str,
+        status_label: str,
+        *,
+        timestamp: str,
+    ) -> None:
+        archived_at = timestamp if status_label == "former" else None
+        self.connection.execute(
+            text(
+                "INSERT INTO workspace_member_profiles ("
+                "member_id, display_name, status_label, created_at, updated_at, archived_at"
+                ") VALUES (:mid, :name, :label, :ts, :ts, :archived) "
+                "ON CONFLICT(member_id) DO UPDATE SET "
+                "display_name=excluded.display_name, "
+                "status_label=excluded.status_label, "
+                "updated_at=excluded.updated_at, "
+                "archived_at=CASE "
+                "WHEN excluded.status_label='former' THEN coalesce(workspace_member_profiles.archived_at, excluded.archived_at) "
+                "ELSE NULL END"
+            ),
+            {
+                "mid": member_id,
+                "name": display_name,
+                "label": status_label,
+                "ts": timestamp,
+                "archived": archived_at,
+            },
+        )
 
     def validate_recovery(self, value):
         return self.references.validate(self.connection, value)

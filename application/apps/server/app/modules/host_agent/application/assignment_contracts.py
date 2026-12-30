@@ -32,6 +32,7 @@ class Assignment(Contract):
     plan_code: PlanCode
     policy_version: Positive
     max_units: Positive | None
+    max_members: Positive = 1
     storage_mode: StorageMode
     subscription_lifecycle: SubscriptionLifecycle
     subscription_effective_at: EpochMillis

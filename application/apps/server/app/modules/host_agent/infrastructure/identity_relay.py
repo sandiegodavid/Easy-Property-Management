@@ -16,6 +16,8 @@ from app.modules.host_agent.application.dispatch import HostAgentDenied, HostAge
 from app.modules.host_agent.infrastructure.unix_transport import MAX_FRAME, _unique_object, peer_uid
 from app.modules.hosted_access.application.handoff_channel import (
     AcknowledgeIssuance,
+    ActivateMemberRouting,
+    ActivateMemberRoutingReply,
     ContinuationTarget,
     DestinationObservation,
     ExecuteIntegrityRemediation,
@@ -32,11 +34,15 @@ from app.modules.hosted_access.application.handoff_channel import (
     RecentChallengeObservation,
     RecheckIntegrity,
     ReconcileRevocation,
-    RequestUnitRefresh,
     RefreshStatus,
+    RequestUnitRefresh,
     ReserveHandoff,
+    ReserveMemberRouting,
+    ReserveMemberRoutingReply,
     SignedStatus,
     SourceInspection,
+    SyncMemberRouting,
+    SyncMemberRoutingReply,
     check_reply,
 )
 from app.modules.hosted_access.application.identity_evidence import SessionReceipt
@@ -52,7 +58,19 @@ from app.modules.hosted_access.application.source_contracts import (
 from app.platform.hosted_contracts.operations import OperationOutcome, SemanticConflict
 from app.platform.hosted_contracts.values import Contract
 
-SOURCE_ACTIONS = frozenset({"apply_policy", "claim", "enable", "disable", "rebind", "revoke"})
+SOURCE_ACTIONS = frozenset(
+    {
+        "apply_policy",
+        "claim",
+        "enable",
+        "disable",
+        "rebind",
+        "revoke",
+        "stage_break_glass_primary_transfer",
+        "break_glass_primary_transfer",
+        "cancel_break_glass_primary_transfer",
+    }
+)
 DEADLINE_SECONDS = 5
 
 
@@ -256,6 +274,9 @@ class SourceReturnRelay:
                 RequestUnitRefresh,
                 RefreshStatus,
                 ReconcileRevocation,
+                ReserveMemberRouting,
+                ActivateMemberRouting,
+                SyncMemberRouting,
             ),
         ):
             raise HostAgentDenied()
@@ -363,25 +384,23 @@ class SourceIdentityDispatch:
         return self.source.execute(authority, call.command)
 
 
+_REPLY_MODELS = {
+    InspectSource: SourceInspection,
+    InspectIntegrity: IntegrityInspection,
+    RecheckIntegrity: IntegrityInspection,
+    ExecuteIntegrityRemediation: IntegrityRemediationReply,
+    ObserveDestination: DestinationObservation,
+    LookupIssuance: SessionReceipt,
+    ReadContinuation: ContinuationTarget,
+    ObserveRecent: RecentChallengeObservation,
+    RefreshStatus: SignedStatus,
+    ReserveMemberRouting: ReserveMemberRoutingReply,
+    ActivateMemberRouting: ActivateMemberRoutingReply,
+    SyncMemberRouting: SyncMemberRoutingReply,
+}
+
+
 def _reply_model(call):
     if isinstance(call, IdentityRelayCall):
-        model = OperationOutcome[SourceResult]
-    elif isinstance(call, InspectSource):
-        model = SourceInspection
-    elif isinstance(call, (InspectIntegrity, RecheckIntegrity)):
-        model = IntegrityInspection
-    elif isinstance(call, ExecuteIntegrityRemediation):
-        model = IntegrityRemediationReply
-    elif isinstance(call, ObserveDestination):
-        model = DestinationObservation
-    elif isinstance(call, LookupIssuance):
-        model = SessionReceipt
-    elif isinstance(call, ReadContinuation):
-        model = ContinuationTarget
-    elif isinstance(call, ObserveRecent):
-        model = RecentChallengeObservation
-    elif isinstance(call, RefreshStatus):
-        model = SignedStatus
-    else:
-        model = HandoffAccepted
-    return model
+        return OperationOutcome[SourceResult]
+    return _REPLY_MODELS.get(type(call), HandoffAccepted)

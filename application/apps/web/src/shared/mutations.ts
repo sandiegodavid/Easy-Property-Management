@@ -1,3 +1,5 @@
+import { formatHomeTime } from "./home-time";
+
 export type ApiProblem = {
   code: string;
   message: string;
@@ -6,6 +8,8 @@ export type ApiProblem = {
   confirmedCapacityRejection?: boolean;
   currentRevision?: string;
   correlationId?: string;
+  lastUpdatedByDisplayName?: string;
+  lastUpdatedAt?: string;
 };
 
 function object(value: unknown): Record<string, unknown> {
@@ -33,14 +37,29 @@ export function normalizeApiError(status: number, value: unknown): ApiProblem {
       fieldErrors[field] = errors;
     }
   }
+  const lastUpdatedByDisplayName =
+    typeof data.lastUpdatedByDisplayName === "string" && data.lastUpdatedByDisplayName.trim()
+      ? data.lastUpdatedByDisplayName.trim()
+      : undefined;
+  const lastUpdatedAt =
+    typeof data.lastUpdatedAt === "string" && data.lastUpdatedAt.trim()
+      ? data.lastUpdatedAt.trim()
+      : undefined;
+  const baseMessage =
+    typeof data.message === "string"
+      ? data.message
+      : typeof detail === "string"
+        ? detail
+        : "The request could not be completed. Review your input and try again.";
+  const conflictMessage =
+    status === 409 && lastUpdatedByDisplayName
+      ? `Updated by ${lastUpdatedByDisplayName}${
+          lastUpdatedAt ? ` at ${formatHomeTime(lastUpdatedAt)}` : ""
+        } — review latest before saving.`
+      : baseMessage;
   return {
     code: typeof data.code === "string" ? data.code : `http_${status}`,
-    message:
-      typeof data.message === "string"
-        ? data.message
-        : typeof detail === "string"
-          ? detail
-          : "The request could not be completed. Review your input and try again.",
+    message: conflictMessage,
     fieldErrors,
     ...(data.outcome === "rejected" &&
     ((status === 403 && data.code === "subscription_restricted") ||
@@ -53,6 +72,8 @@ export function normalizeApiError(status: number, value: unknown): ApiProblem {
       ? { currentRevision: String(data.currentRevision) }
       : {}),
     ...(typeof data.correlationId === "string" ? { correlationId: data.correlationId } : {}),
+    ...(lastUpdatedByDisplayName ? { lastUpdatedByDisplayName } : {}),
+    ...(lastUpdatedAt ? { lastUpdatedAt } : {}),
   };
 }
 

@@ -1,0 +1,93 @@
+SEC-002 SLICE 1 CODE REVIEW RESPONSE (Addressing 50d6faa5 Review Comments)
+Date: 2026-12-29
+Branch: multi_user_support
+Review reference: docs/pending_code_review_comments/SEC_002_SLICE1_50d6faa5_REVIEW_COMMENTS.txt
+
+================================================================================
+SUMMARY OF FIXES
+================================================================================
+
+[S1-01] [P1] Resolved — Retained transfer/veto FKs no longer starve source_recent_challenges cleanup
+  Changes:
+    - application/apps/server/app/modules/hosted_access/infrastructure/identity_cleanup.py:67-75
+      Added NOT EXISTS predicates to SOURCE_RULES for `source_recent_challenges` excluding
+      challenges referenced by `primary_transfer_requests(initiated_challenge_id, accepted_challenge_id)`
+      and `access_break_glass_notices(veto_challenge_id)`.
+    - application/database/hosted-access-migrations/versions/access_0001_initial.py:486-496, 535-539
+      Added reverse lookup indexes `primary_transfer_requests_initiated_challenge`,
+      `primary_transfer_requests_accepted_challenge`, and `access_break_glass_notices_veto_challenge`.
+    - docs/database/operator-access.md:448-449, 470-471
+      Documented the new reverse indexes.
+    - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice1.py
+      (`test_s1_01_cleanup_skips_retained_transfer_and_veto_challenges`)
+      Proved retained transfer/veto challenges are skipped without consuming `examined` budget
+      while unreferenced expired challenges are deleted cleanly.
+
+[S1-02] [P1] Resolved — Terminal 'removed' rows strictly immutable in member & routing triggers
+  Changes:
+    - application/database/hosted-access-migrations/versions/access_0001_initial.py:598-606
+      Tightened `workspace_members_lifecycle` trigger condition to `WHEN OLD.status='removed' ...`
+      so any mutation on a `removed` member row raises `IntegrityError`.
+    - application/database/admin-migrations/versions/admin_0001_initial.py:946-951
+      Tightened `workspace_member_routing_monotonic` trigger condition to
+      `WHEN OLD.status='removed' OR NEW.source_revision<OLD.source_revision` so removed routing
+      rows are strictly terminal and cannot be mutated or resurrected.
+    - docs/database/operator-access.md:400-401 & docs/database/admin-registry.md:410
+      Synced trigger descriptions with executable DDL.
+    - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice1.py
+      Added negative trigger tests verifying `role`, `display_name`, `removed_at`, and
+      `session_generation` updates on removed `workspace_members` and `status`/`role` mutations
+      on removed `workspace_member_routing` raise `IntegrityError`.
+
+[S1-03] [P1] Resolved — _sync_primary_member() handles active non-Primary targets & partial collisions
+  Changes:
+    - application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:724-814
+      Updated `_sync_primary_member()` (plus `_revoke_removed_member_sessions()`):
+      1) On `rebind`, marks displaced active Primary removed and sets `revoked_at=:now` on its
+         unrevoked sessions.
+      2) Checks for an exact active `(operator_id, issuer, subject, email_key)` match across all
+         roles; if found with `role != 'primary'`, promotes that member in place (`role='primary'`,
+         `revision=revision+1`) without `IntegrityError`.
+      3) Otherwise on `rebind`, marks any partially colliding active non-Primary row holding the
+         target `(issuer, subject)` or `email_key` as `'removed'`, revokes its unrevoked sessions,
+         and inserts the fresh active Primary row.
+    - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice1.py
+      (`test_s1_03_rebind_onto_existing_active_member_and_partial_collision`)
+      Verified both in-place promotion of an existing active Administrator and partial-collision
+      replacement of an active Editor, including session revocation and `validate_schema` pass.
+
+[S1-04] [P1] Resolved — Complete session-to-member and cross-store member audit checks
+  Changes:
+    - application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:189-194
+      Extended `_source_relationships()` to reject `s.actor_subject!=wm.subject` and unrevoked
+      sessions for removed members (`s.revoked_at IS NULL AND wm.status='removed' AND s.expires_at>wm.removed_at`).
+    - application/apps/server/app/workspace_audit.py:251-253, 290-303, 357-413
+      1) `_check_business_member_profiles()` now fails with `missing_member_profile` when any
+         active member in `access.sqlite` lacks a `workspace_member_profiles` row.
+      2) `_audit_hosted_access_store()` now also reads `pending_invites` (`state='pending'`).
+      3) `_check_admin_member_routing()` now validates `role` and `email_key` on active routing
+         rows, validates `status='invited'` rows against `pending_invites` (`invite_id`,
+         `email_key`, `role`), and requires every active member to have an active routing row
+         whenever `workspace_member_routing` is populated for the operator.
+    - application/deploy/hosted-mvp/local-test/operator_server.py:137-156
+      Updated local-test `_ensure_seeded_workspace()` to idempotently seed the initial Primary
+      row in `workspace_member_profiles` so seeded hosted-local workspaces satisfy the new
+      `missing_member_profile` check.
+    - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice1.py
+      (`test_s1_04_schema_validation_and_cross_store_member_audit`)
+      Verified both new `validate_schema` checks and full 3-store `audit_hosted_assignment`
+      valid + drift scenarios (`role` drift, `email_key` drift, `invited` drift, missing active
+      routing row, and `missing_member_profile`).
+
+================================================================================
+VALIDATION RESULTS
+================================================================================
+- ruff check (all 8 modified Python files): PASSED (All checks passed!)
+- ruff format --check (all 8 modified Python files): PASSED (8 files already formatted)
+- python scripts/check_module_complexity.py: PASSED (Module findings {})
+- pytest apps/server/app/modules/hosted_access/tests/test_sec_002_slice1.py: 9 passed (5.65s)
+- pytest test_identity_persistence.py test_handoff.py test_h04_hosted_business_composition.py: 59 passed
+- pytest test_access_schema.py test_admin_identity_schema.py test_hosted_effect_contracts.py
+         test_hosted_schema.py test_workspace_audit.py test_sub_001_slice1.py test_sub_001_slice2.py:
+         292 passed (57.20s)
+Total focused regression suite: 360 passed, 0 failed.

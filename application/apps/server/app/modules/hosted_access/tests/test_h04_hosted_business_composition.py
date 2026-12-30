@@ -102,13 +102,14 @@ def _insert_session(conn, *, cookie: str, csrf: str, label: str) -> str:
     conn.execute(
         text(
             "INSERT INTO main.access_sessions ("
-            "session_hash, csrf_hash, actor_subject, handoff_id, generation, access_epoch, "
+            "session_hash, csrf_hash, member_id, member_session_generation, "
+            "actor_subject, handoff_id, generation, access_epoch, "
             "issued_at, expires_at, managed_valid_until, last_seen_at, revoked_at, "
             "session_id, managed_session_id, managed_observation_revision, "
             "revocation_valid_until, remembered_until, remembered, display_label, "
             "renewed_from_session_id"
             ") VALUES ("
-            ":sh, :ch, :sub, :hid, 1, 1, "
+            ":sh, :ch, :mid, 1, :sub, :hid, 1, 1, "
             ":now, :exp, :exp, :now, NULL, "
             ":sid, :msid, 1, :exp, :exp, 0, :label, NULL"
             ")"
@@ -116,6 +117,7 @@ def _insert_session(conn, *, cookie: str, csrf: str, label: str) -> str:
         {
             "sh": _digest(cookie),
             "ch": _digest(csrf),
+            "mid": OPERATOR_ID,
             "sub": SUBJECT,
             "hid": str(uuid4()),
             "now": NOW - 1000,
@@ -169,12 +171,12 @@ def hosted_app(tmp_path):
                 "id, deployment_id, operator_id, workspace_id, binding_id, "
                 "resource_generation, issuer, subject, email_key, effective_access, "
                 "access_epoch, session_generation, not_before, effective_policy_id, "
-                "plan_code, policy_version, max_units, storage_mode, usable_bytes, "
+                "plan_code, policy_version, max_units, max_members, storage_mode, usable_bytes, "
                 "subscription_lifecycle, subscription_effective_at, subscription_expires_at, "
                 "policy_revision, maintenance_operation_id, restore_generation, revision"
                 ") VALUES ("
                 "1, :dep, :op, :ws, :bind, 1, :issuer, NULL, :email, 'disabled', "
-                "1, 1, :now, :policy, 'pilot', 1, NULL, 'unmetered_fair_use', :usable, "
+                "1, 1, :now, :policy, 'pilot', 1, NULL, 1, 'unmetered_fair_use', :usable, "
                 "'active', :now, NULL, 1, NULL, 1, 1"
                 ")"
             ),
@@ -199,6 +201,25 @@ def hosted_app(tmp_path):
                 "revision = 2 WHERE id = 1"
             ),
             {"sub": SUBJECT},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO main.workspace_members ("
+                "member_id, operator_id, issuer, subject, email_key, display_name, "
+                "role, status, session_generation, invited_by_member_id, joined_at, "
+                "removed_at, removed_by_member_id, revision"
+                ") VALUES ("
+                ":op, :op, :issuer, :sub, :email, 'Workspace Primary', "
+                "'primary', 'active', 1, NULL, :now, NULL, NULL, 1"
+                ")"
+            ),
+            {
+                "op": OPERATOR_ID,
+                "issuer": ISSUER,
+                "sub": SUBJECT,
+                "email": EMAIL_KEY,
+                "now": NOW - 10_000,
+            },
         )
         conn.execute(
             text(
@@ -706,11 +727,11 @@ def test_ensure_initial_usage_state_bootstraps_once_for_initialized_workspace(
                 "(id, deployment_id, operator_id, workspace_id, binding_id, resource_generation, "
                 "claim_assignment_revision, issuer, subject, email_key, effective_access, "
                 "access_epoch, session_generation, not_before, effective_policy_id, "
-                "plan_code, policy_version, max_units, storage_mode, usable_bytes, "
+                "plan_code, policy_version, max_units, max_members, storage_mode, usable_bytes, "
                 "subscription_lifecycle, subscription_effective_at, subscription_expires_at, "
                 "policy_revision, maintenance_operation_id, restore_generation, revision) "
                 "VALUES (1, :d, :o, :w, :b, 1, NULL, :i, NULL, :e, 'disabled', 1, 1, 0, :p, "
-                "'pilot', 1, NULL, 'unmetered_fair_use', NULL, 'active', 0, NULL, 1, NULL, 1, 1)"
+                "'pilot', 1, NULL, 1, 'unmetered_fair_use', NULL, 'active', 0, NULL, 1, NULL, 1, 1)"
             ),
             {
                 "d": str(uuid4()),

@@ -1,0 +1,62 @@
+SEC-002 SLICE 2 CODE REVIEW COMMENTS
+Reviewed Commit: 19899812 (initial) -> c836ef4b (Re-review Round 1, diff 19899812..c836ef4b)
+Branch: multi_user_support
+Design Reference: docs/active/SEC-002_DESIGN.md (Sections 3, 4.1, 4.2.6, 4.4, 5.1, 7.1, 7.3, 8 Slice 2, 9)
+Initial Review Date: 2026-12-29
+Re-review Date: 2026-12-29
+Verdict: APPROVED (0 open, 0 regressed; 7/7 resolved)
+
+================================================================================
+OPEN / REGRESSED FINDINGS
+================================================================================
+
+None. (0 open, 0 regressed)
+
+================================================================================
+RESOLVED FINDINGS (Review Date: 2026-12-29; remove after 30 days)
+================================================================================
+
+[S2-01] [P1] [resolved — 2026-12-29, commit c836ef4b] check_sign_out() dereferences session["member_id"] before checking session is not None (HTTP 500 on unknown cookie)
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_security.py:274-298
+  - application/apps/server/app/modules/hosted_access/api/operator_security.py:165-183
+- Resolution Verified:
+  `same_member` now guards `session is not None` before indexing `session["member_id"]` (`operator_security.py:286`), and `test_sec_002_slice2.py:389-396` verifies `check_sign_out()` with an unknown cookie returns `("confirmed", False)` without error.
+
+[S2-02] [P1] [resolved — 2026-12-29, commit c836ef4b] CentralSessionAuthority.reconcile_revocation() restricts workspace-wide revocations to Primary's binding.subject
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/infrastructure/central_session_authority.py:125-177
+  - application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:633-641
+- Resolution Verified:
+  Removed the `or binding.subject` fallback, added fail-closed validation rejecting `result.member_id is not None and result.actor_subject is None`, and updated the SQL predicate to `AND (:subject IS NULL OR subject=:subject)`. `test_workspace_wide_revocation_reconciles_all_members_in_central` verifies both Primary and non-Primary rows in `managed_identity_sessions` are revoked.
+
+[S2-03] [P1] [resolved — 2026-12-29, commit c836ef4b] _verify_commit_session() converts InsufficientRoleError from leases.verify() into ManagedSessionLost (401) instead of 403 insufficient_role
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/api/managed_business.py:352-363
+  - application/apps/server/app/modules/hosted_access/infrastructure/source_sessions.py:64-65
+- Resolution Verified:
+  `_verify_commit_session()` now re-raises `(InsufficientCapabilityError, InsufficientRoleError)` before `except ProviderDenied`, and `test_commit_guard_preserves_insufficient_role_error_from_leases_verify` confirms `InsufficientRoleError` propagates cleanly.
+
+[S2-04] [P1] [resolved — 2026-12-29, commit c836ef4b] POST /api/hosted/recovery/resume masks InsufficientRoleError and auth errors as 403 preview_unavailable
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/api/operator_recovery.py:364-396
+- Resolution Verified:
+  `_register_resume()` isolates cookie/origin and `authorize_with_restore(..., required_capability=Capability.WORKSPACE_RECOVERY_RESTORE)` into its own `try / except Exception as error: return _auth_error_response(error)` block. Regression assertions verify Administrator receives `403 insufficient_role`, unauthenticated callers receive `401`, and Primary with missing preview receives `403 preview_unavailable`.
+
+[S2-05] [P1] [resolved — 2026-12-29, commit c836ef4b] Wrong maintenance route prefix (/api/maintenance/issues/) and missing domain conflict routes in _PATH_ENTITY_PATTERNS
+- Files & Lines:
+  - application/apps/server/app/platform/conflict_attribution.py:13-84
+- Resolution Verified:
+  Fixed `/api/maintenance/issues/` -> `/api/maintenance-issues/` (`maintenance_issue`) and added all 19 missing domain conflict patterns matching `audit_events.entity_type`. `test_conflict_attribution_covers_maintenance_finance_inspection_lease_intake` verifies all patterns plus live SQLite attribution on `/api/maintenance-issues/{id}`.
+
+[S2-06] [P2] [resolved — 2026-12-29, commit c836ef4b] coverage_router uses "portfolio.write" instead of Capability.COVERAGE_WRITE ("coverage.write")
+- Files & Lines:
+  - application/apps/server/app/modules/operator/api/router.py:274-280
+- Resolution Verified:
+  `coverage_router` now enforces `route_capability_dependency("portfolio.read", "coverage.write")`, and `test_coverage_router_enforces_coverage_write_capability` confirms writes require `coverage.write` even when the actor holds `portfolio.write`.
+
+[S2-07] [P2] [resolved — 2026-12-29, commit c836ef4b] update_preferences() idempotency replay is not scoped to the acting member's entity_id
+- Files & Lines:
+  - application/apps/server/app/modules/operator/application/service.py:243,778-786
+- Resolution Verified:
+  `replay_operation()` now accepts `expected_entity_id: str | None = None` and raises `OperatorConflict` on entity mismatch, and `update_preferences()` passes `expected_entity_id=scope_id`. Regression assertions confirm cross-member preference idempotency-key collision returns HTTP `409` while preserving the second member's preferences.

@@ -25,6 +25,8 @@ TABLES = (
     "qualified_releases",
     "component_deployments",
     "operators",
+    "workspace_member_routing",
+    "break_glass_primary_transfers",
     "invitations",
     "admin_principals",
     "admin_sessions",
@@ -56,6 +58,7 @@ def upgrade():
     _identity()
     _identity_guards()
     _operations()
+    _team_routing()
     _guards()
     _automation()
 
@@ -77,6 +80,7 @@ def _registry():
         f("plan_code", "CODE"),
         f("policy_version", "POSITIVE"),
         f("max_units", "POSITIVE", nullable=True),
+        f("max_members", "POSITIVE"),
         f("storage_mode", "CODE"),
         f("usable_bytes", "POSITIVE", nullable=True),
         f("backup_interval_seconds", "POSITIVE"),
@@ -410,6 +414,9 @@ def _identity():
         f("target_origin", "ORIGIN"),
         f("issuer", "REF", nullable=True),
         f("subject", "TEXT", nullable=True),
+        f("actor_issuer", "REF", nullable=True),
+        f("actor_subject", "TEXT", nullable=True),
+        f("member_id_hint", "ID", nullable=True),
         f("assignment_revision", "REV"),
         f("access_epoch", "REV"),
         f("state", "CODE"),
@@ -428,6 +435,11 @@ def _identity():
             "(issuer IS NULL AND subject IS NULL AND code_hash IS NULL) OR "
             "(issuer IS NOT NULL AND subject IS NOT NULL AND code_hash IS NOT NULL)",
             name="ck_identity_together",
+        ),
+        sa.CheckConstraint(
+            "(actor_issuer IS NULL AND actor_subject IS NULL) OR "
+            "(actor_issuer IS NOT NULL AND actor_subject IS NOT NULL)",
+            name="ck_handoff_actor_together",
         ),
         sa.CheckConstraint("state!='initiated' OR code_hash IS NULL", name="ck_unissued"),
         sa.CheckConstraint(
@@ -484,7 +496,9 @@ def _operations():
         c(
             "kind",
             "provision repair_runtime disable enable rebind retire maintenance_release "
-            "reissue_invitation refresh_source apply_policy check_integrity remediate_integrity",
+            "reissue_invitation refresh_source apply_policy check_integrity remediate_integrity "
+            "stage_break_glass_primary_transfer break_glass_primary_transfer "
+            "cancel_break_glass_primary_transfer",
         ),
         c("state", "pending running needs_attention unknown succeeded failed"),
         sa.UniqueConstraint("kind", "idempotency_key"),
@@ -665,6 +679,7 @@ def _operations():
         f("effective_plan_code", "CODE", nullable=True),
         f("effective_policy_version", "POSITIVE", nullable=True),
         f("effective_max_units", "POSITIVE", nullable=True),
+        f("effective_max_members", "POSITIVE", nullable=True),
         f("effective_storage_mode", "CODE", nullable=True),
         f("effective_lifecycle", "CODE", nullable=True),
         f("effective_starts_at", "TIME", nullable=True),
@@ -711,12 +726,13 @@ def _operations():
         sa.CheckConstraint(
             "(effective_policy_id IS NULL AND effective_plan_code IS NULL AND "
             "effective_policy_version IS NULL AND effective_max_units IS NULL AND "
-            "effective_storage_mode IS NULL AND effective_lifecycle IS NULL AND "
-            "effective_starts_at IS NULL AND effective_expires_at IS NULL AND "
-            "effective_policy_revision IS NULL AND effective_receipt_ref IS NULL AND "
-            "effective_confirmed_at IS NULL) OR "
+            "effective_max_members IS NULL AND effective_storage_mode IS NULL AND "
+            "effective_lifecycle IS NULL AND effective_starts_at IS NULL AND "
+            "effective_expires_at IS NULL AND effective_policy_revision IS NULL AND "
+            "effective_receipt_ref IS NULL AND effective_confirmed_at IS NULL) OR "
             "(effective_policy_id IS NOT NULL AND effective_plan_code IS NOT NULL AND "
-            "effective_policy_version IS NOT NULL AND effective_storage_mode IS NOT NULL AND "
+            "effective_policy_version IS NOT NULL AND effective_max_members IS NOT NULL AND "
+            "effective_storage_mode IS NOT NULL AND "
             "effective_lifecycle IS NOT NULL AND effective_starts_at IS NOT NULL AND "
             "effective_policy_revision IS NOT NULL AND effective_receipt_ref IS NOT NULL AND "
             "effective_confirmed_at IS NOT NULL AND "
@@ -761,6 +777,135 @@ def _operations():
     )
 
 
+def _team_routing():
+    op.create_table(
+        "workspace_member_routing",
+        f("routing_id", "ID", primary=True),
+        f("operator_id", "ID"),
+        f("invite_id", "ID", nullable=True),
+        f("member_id", "ID", nullable=True),
+        f("issuer", "REF"),
+        sa.Column("subject", sa.Text(), nullable=True),
+        f("email_key", "EMAIL"),
+        f("role", "CODE"),
+        f("status", "CODE"),
+        f("expires_at", "TIME", nullable=True),
+        f("reservation_expires_at", "TIME", nullable=True),
+        f("claimed_at", "TIME", nullable=True),
+        f("updated_at", "TIME"),
+        f("source_revision", "REV"),
+        fk("operator_id", "operators.operator_id"),
+        c("role", "primary administrator editor reader"),
+        c("status", "invited active removed"),
+        sa.CheckConstraint(
+            "subject IS NULL OR (typeof(subject)='text' AND length(subject) BETWEEN 1 AND 1024)",
+            name="ck_routing_subject",
+        ),
+        sa.CheckConstraint(
+            "(status='invited' AND invite_id IS NOT NULL AND member_id IS NULL "
+            "AND subject IS NULL AND expires_at IS NOT NULL) OR "
+            "(status='active' AND member_id IS NOT NULL AND subject IS NOT NULL "
+            "AND reservation_expires_at IS NULL) OR "
+            "(status='removed' AND reservation_expires_at IS NULL "
+            "AND (member_id IS NOT NULL OR invite_id IS NOT NULL))",
+            name="ck_routing_status_ids",
+        ),
+        sa.CheckConstraint(
+            "(status='invited' AND claimed_at IS NULL) OR "
+            "(status='active' AND claimed_at IS NOT NULL) OR "
+            "status='removed'",
+            name="ck_routing_claimed_at",
+        ),
+    )
+    op.create_index(
+        "workspace_member_routing_operator_invite",
+        "workspace_member_routing",
+        ["operator_id", "invite_id"],
+        unique=True,
+        sqlite_where=sa.text("invite_id IS NOT NULL"),
+    )
+    op.create_index(
+        "workspace_member_routing_operator_member",
+        "workspace_member_routing",
+        ["operator_id", "member_id"],
+        unique=True,
+        sqlite_where=sa.text("member_id IS NOT NULL"),
+    )
+    op.create_index(
+        "workspace_member_routing_v1_active_subject",
+        "workspace_member_routing",
+        ["issuer", "subject"],
+        unique=True,
+        sqlite_where=sa.text("status='active'"),
+    )
+    op.create_index(
+        "workspace_member_routing_v1_live_email",
+        "workspace_member_routing",
+        ["email_key"],
+        unique=True,
+        sqlite_where=sa.text("status IN ('active','invited')"),
+    )
+    op.create_index(
+        "workspace_member_routing_operator_status",
+        "workspace_member_routing",
+        ["operator_id", "status", "routing_id"],
+    )
+    op.create_index(
+        "workspace_member_routing_expiry",
+        "workspace_member_routing",
+        ["status", "expires_at", "reservation_expires_at"],
+    )
+
+    op.create_table(
+        "break_glass_primary_transfers",
+        f("break_glass_id", "ID", primary=True),
+        f("operator_id", "ID"),
+        f("operation_id", "ID"),
+        f("target_kind", "CODE"),
+        f("target_member_id", "ID", nullable=True),
+        f("target_email_key", "EMAIL", nullable=True),
+        f("reason_ref", "REF"),
+        f("emergency_override", "BOOLEAN"),
+        f("initiated_by_admin_id", "ID"),
+        f("cooldown_ends_at", "TIME"),
+        f("state", "CODE"),
+        f("created_at", "TIME"),
+        f("resolved_at", "TIME", nullable=True),
+        f("revision", "REV"),
+        fk("operator_id", "operators.operator_id"),
+        fk("operation_id", "operations.operation_id"),
+        fk("initiated_by_admin_id", "admin_principals.principal_id"),
+        c("target_kind", "promote_admin rebind_email"),
+        c("state", "cooldown_pending vetoed pending_claim completed cancelled"),
+        sa.CheckConstraint(
+            "(target_kind='promote_admin' AND target_member_id IS NOT NULL "
+            "AND target_email_key IS NULL) OR "
+            "(target_kind='rebind_email' AND target_member_id IS NULL "
+            "AND target_email_key IS NOT NULL)",
+            name="ck_bg_target",
+        ),
+        sa.CheckConstraint(
+            "(state IN ('cooldown_pending','pending_claim') AND resolved_at IS NULL) OR "
+            "(state IN ('vetoed','completed','cancelled') AND resolved_at IS NOT NULL "
+            "AND resolved_at>=created_at)",
+            name="ck_bg_resolved",
+        ),
+        sa.CheckConstraint("cooldown_ends_at>=created_at", name="ck_bg_cooldown"),
+    )
+    op.create_index(
+        "break_glass_primary_transfers_one_open",
+        "break_glass_primary_transfers",
+        ["operator_id"],
+        unique=True,
+        sqlite_where=sa.text("state IN ('cooldown_pending','pending_claim')"),
+    )
+    op.create_index(
+        "break_glass_primary_transfers_operator",
+        "break_glass_primary_transfers",
+        ["operator_id", "state", "created_at"],
+    )
+
+
 def _guards():
     immutable = helpers["immutable"]
     for table in ("workspace_policies", "capacity_profiles", "operation_events", "admin_audit"):
@@ -791,6 +936,34 @@ def _guards():
             "OLD.state IN ('succeeded','failed') BEGIN SELECT RAISE(ABORT, "
             "'terminal operation'); END"
         )
+    )
+    immutable(
+        op,
+        "workspace_member_routing",
+        "routing_id operator_id issuer email_key",
+        retain=True,
+    )
+    op.execute(
+        "CREATE TRIGGER workspace_member_routing_monotonic "
+        "BEFORE UPDATE ON workspace_member_routing "
+        "WHEN OLD.status='removed' OR NEW.source_revision<OLD.source_revision "
+        "BEGIN SELECT RAISE(ABORT, 'stale member routing revision'); END"
+    )
+    immutable(
+        op,
+        "break_glass_primary_transfers",
+        (
+            "break_glass_id operator_id operation_id target_kind target_member_id "
+            "target_email_key reason_ref emergency_override initiated_by_admin_id "
+            "cooldown_ends_at created_at"
+        ),
+        retain=True,
+    )
+    op.execute(
+        "CREATE TRIGGER break_glass_primary_transfers_terminal "
+        "BEFORE UPDATE ON break_glass_primary_transfers "
+        "WHEN OLD.state IN ('vetoed','completed','cancelled') OR NEW.revision!=OLD.revision+1 "
+        "BEGIN SELECT RAISE(ABORT, 'terminal break-glass transfer'); END"
     )
 
 
@@ -1076,7 +1249,11 @@ def _identity_guards():
         "NEW.expires_at > OLD.expires_at OR "
         "(OLD.managed_session_id IS NOT NULL AND NEW.expires_at IS NOT OLD.expires_at)",
     )
-    _once("login_handoffs", "issuer subject code_hash redeemed_at source_receipt_ref")
+    _once(
+        "login_handoffs",
+        "issuer subject actor_issuer actor_subject member_id_hint "
+        "code_hash redeemed_at source_receipt_ref",
+    )
     _once("identity_commands", "source_receipt_ref")
     _once("login_attempts", "completed_managed_session_id")
     for table in ("admin_sessions", "managed_identity_sessions"):

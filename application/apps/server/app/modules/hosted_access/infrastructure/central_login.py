@@ -17,7 +17,11 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderUnavailable,
     email_key,
 )
-from app.modules.hosted_access.infrastructure.central_attempts import CentralAttempts, digest
+from app.modules.hosted_access.infrastructure.central_attempts import (
+    CentralAttempts,
+    digest,
+    member_identity_routed,
+)
 from app.platform.hosted_contracts.operations import OperationReference
 from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import immediate_transaction
@@ -169,9 +173,17 @@ class CentralLogin:
         with immediate_transaction(self.engine) as connection:
             assignment = self.attempts.assignment(connection, context)
             expected_subject = assignment["subject"]
-            if expected_subject is not None and expected_subject != proof.subject:
-                raise ProviderDenied()
-            if expected_subject is None and proof.email_key != assignment["email_key"]:
+            primary_match = (
+                expected_subject == proof.subject
+                if expected_subject is not None
+                else proof.email_key == assignment["email_key"]
+            )
+            if not primary_match and not member_identity_routed(
+                connection,
+                context.operator_id,
+                (proof.realm, proof.subject, proof.email_key),
+                now,
+            ):
                 raise ProviderDenied()
             row = self.attempts.attempt(connection, attempt["attempt_id"])
             if row["state"] != ("pending" if continuation_id else "verified"):

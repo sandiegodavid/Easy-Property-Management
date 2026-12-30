@@ -19,7 +19,12 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderUnavailable,
 )
 from app.modules.hosted_access.application.ui_contracts import Recovery
-from app.modules.hosted_access.infrastructure.source_sessions import SessionExpired, SourceSessions
+from app.modules.hosted_access.domain.capabilities import Capability
+from app.modules.hosted_access.infrastructure.source_sessions import (
+    InsufficientRoleError,
+    SessionExpired,
+    SourceSessions,
+)
 from app.modules.hosted_recovery.domain.models import HostedRecoveryError
 from app.modules.workspace.infrastructure.hosted_recovery import (
     HostedWorkspaceRecoveryService,
@@ -137,6 +142,18 @@ async def _read_bounded_json(request: Request) -> dict[str, object]:
 
 
 def _auth_error_response(error: Exception) -> JSONResponse:
+    if isinstance(error, InsufficientRoleError):
+        return JSONResponse(
+            {
+                "detail": {
+                    "code": "insufficient_role",
+                    "message": "Only the workspace Primary can perform backup restore actions.",
+                },
+                "error": {"code": "insufficient_role"},
+            },
+            status_code=403,
+            headers=HEADERS,
+        )
     if isinstance(error, PermissionError):
         return JSONResponse({"state": "rejected"}, status_code=403, headers=HEADERS)
     if isinstance(error, ProviderUnavailable):
@@ -225,7 +242,12 @@ def _register_status(cookie_name, inputs, recovery, router, sessions):
             cookie, _ = _read_cookie_and_origin(
                 request, origin=inputs.origin, cookie_name=cookie_name, require_csrf=False
             )
-            sessions.authorize_with_restore(cookie, csrf=None, write=False)
+            sessions.authorize_with_restore(
+                cookie,
+                csrf=None,
+                write=False,
+                required_capability=Capability.WORKSPACE_RECOVERY_RESTORE,
+            )
             actor = _operator_authority(sessions)
         except Exception as error:
             return _auth_error_response(error)
@@ -316,7 +338,12 @@ def _register_points(cookie_name, inputs, recovery, router, sessions):
             cookie, _ = _read_cookie_and_origin(
                 request, origin=inputs.origin, cookie_name=cookie_name, require_csrf=False
             )
-            sessions.authorize_with_restore(cookie, csrf=None, write=False)
+            sessions.authorize_with_restore(
+                cookie,
+                csrf=None,
+                write=False,
+                required_capability=Capability.WORKSPACE_RECOVERY_RESTORE,
+            )
             actor = _operator_authority(sessions)
         except Exception as error:
             return _auth_error_response(error)
@@ -343,7 +370,16 @@ def _register_resume(router, context: _RestorePreviews):
                 cookie_name=context.cookie_name,
                 require_csrf=True,
             )
-            context.sessions.authorize_with_restore(cookie, csrf=csrf, write=True)
+            context.sessions.authorize_with_restore(
+                cookie,
+                csrf=csrf,
+                write=True,
+                required_capability=Capability.WORKSPACE_RECOVERY_RESTORE,
+            )
+        except Exception as error:
+            return _auth_error_response(error)
+
+        try:
             challenge_id = (await _read_bounded_json(request))["challenge_id"]
             owner, preview_id, deadline = context.resumable[challenge_id]
             preview = context.recovery.get_preview(preview_id)
@@ -371,7 +407,12 @@ def _register_preview(router, context: _RestorePreviews):
                 cookie_name=context.cookie_name,
                 require_csrf=True,
             )
-            context.sessions.authorize_with_restore(cookie, csrf=csrf, write=True)
+            context.sessions.authorize_with_restore(
+                cookie,
+                csrf=csrf,
+                write=True,
+                required_capability=Capability.WORKSPACE_RECOVERY_RESTORE,
+            )
             actor = _operator_authority(context.sessions)
         except Exception as error:
             return _auth_error_response(error)
@@ -424,7 +465,12 @@ def _register_confirm(cookie_name, inputs, recovery, router, sessions):
             )
 
         try:
-            sessions.authorize_with_restore(cookie, csrf=csrf, write=True)
+            _, _, member = sessions.authorize_member_with_restore(
+                cookie,
+                csrf=csrf,
+                write=True,
+                required_capability=Capability.WORKSPACE_RECOVERY_RESTORE,
+            )
             replayed = recovery.lookup_idempotent_restore(
                 idempotency_key=body.idempotency_key,
                 point_id=body.point_id,
@@ -487,7 +533,7 @@ def _register_confirm(cookie_name, inputs, recovery, router, sessions):
                 point_id=body.point_id,
                 preview_id=body.preview_id,
                 idempotency_key=body.idempotency_key,
-                authorized_subject=f"operator:{binding.scope.operator_id}",
+                authorized_subject=f"member:{member.member_id}",
             )
         except Exception as error:
             return _auth_error_response(error)
@@ -505,7 +551,12 @@ def _register_operations(cookie_name, inputs, recovery, router, sessions):
             cookie, _ = _read_cookie_and_origin(
                 request, origin=inputs.origin, cookie_name=cookie_name, require_csrf=False
             )
-            sessions.authorize_with_restore(cookie, csrf=None, write=False)
+            sessions.authorize_with_restore(
+                cookie,
+                csrf=None,
+                write=False,
+                required_capability=Capability.WORKSPACE_RECOVERY_RESTORE,
+            )
         except Exception as error:
             return _auth_error_response(error)
 
@@ -542,7 +593,12 @@ def _register_accept(cookie_name, inputs, recovery, router, sessions):
             cookie, csrf = _read_cookie_and_origin(
                 request, origin=inputs.origin, cookie_name=cookie_name, require_csrf=True
             )
-            sessions.authorize_with_restore(cookie, csrf=csrf, write=True)
+            sessions.authorize_with_restore(
+                cookie,
+                csrf=csrf,
+                write=True,
+                required_capability=Capability.WORKSPACE_RECOVERY_RESTORE,
+            )
             actor = _operator_authority(sessions)
         except Exception as error:
             return _auth_error_response(error)
@@ -577,7 +633,12 @@ def _register_catalog(cookie_name, inputs, recovery, router, sessions):
             cookie, csrf = _read_cookie_and_origin(
                 request, origin=inputs.origin, cookie_name=cookie_name, require_csrf=True
             )
-            sessions.authorize_with_restore(cookie, csrf=csrf, write=True)
+            sessions.authorize_with_restore(
+                cookie,
+                csrf=csrf,
+                write=True,
+                required_capability=Capability.WORKSPACE_RECOVERY_RESTORE,
+            )
             actor = _operator_authority(sessions)
             result = recovery.reconstruct_catalog(actor)
         except Exception as error:
