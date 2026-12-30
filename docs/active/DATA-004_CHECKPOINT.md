@@ -8,7 +8,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 
 | Slice | Scope | Commit(s) | Review verdict | Notes |
 | --- | --- | --- | --- | --- |
-| A1 | Registry, selection graph, frozen v1 contract, exclusions, privacy fixtures and module ownership | `d6a2b1dd` → pending fix commit | pending re-review | Addressed all 8 Round 1 Review findings (`A1-01`–`A1-08`); 14 focused tests green. |
+| A1 | Registry, selection graph, frozen v1 contract, exclusions, privacy fixtures and module ownership | `d6a2b1dd` → `27c578ca` | **APPROVED** (`8/8` resolved, `0` open, `0` regressed) | Frozen v1.0 contract (50 datasets), 118-table live schema coverage, live-SQLite nullability alignment, build-time `ExportRegistry`, selection/dependency/Tier 2 withholding, deterministic privacy policy; 14 tests green. |
 | A2 | Operational store, state transitions, audit, retention, lifecycle fences and startup reconciliation | — | pending | — |
 | A3 | Role, verification and admission receipt integration, standalone isolation, status and download authorization | — | pending | — |
 | A4 | Worker, snapshot and deadline ports, host reservations, cancellation, shutdown and query budgets | — | pending | — |

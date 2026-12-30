@@ -1,253 +1,91 @@
 DATA-004 Slice A1 Code Review Comments
 ======================================
-Commit reviewed: d6a2b1dd (branch: CSV-export)
-Review date: 2026-12-29
-Verdict: CHANGES REQUESTED (8 open: 1 P0, 6 P1, 1 P2; 0 regressed)
+Initial commit reviewed: d6a2b1dd (branch: CSV-export)
+Re-review commit: 27c578ca (branch: CSV-export)
+Re-review date: 2026-12-29
+Verdict: APPROVED (0 open, 0 regressed; 8 resolved)
 
-Verified passing areas (no action needed):
-- All 50 datasets (27 Milestone A, 23 Milestone B), column names, column order,
-  sensitivity markers († / ‡), and README/Money/personal-data disclaimers match
-  docs/active/DATA-004_CSV_CONTRACT.md verbatim.
-- All 118 live SQLite business tables are cleanly partitioned (65 included,
-  53 excluded) with zero unclassified, overlapping, or stale entries.
-- Domain/application layers respect module boundaries (no FastAPI/SQLAlchemy/
-  infrastructure imports, zero lint/complexity suppressions).
+Open Findings
+-------------
+(none)
 
+Resolved Findings (remove after 30 days)
+----------------------------------------
 
 Boundary 1: Privacy & Sensitive-Value Policy (domain/privacy.py)
-----------------------------------------------------------------
 
-[A1-04] [P0] _ROUTING_ACCOUNT_PATTERN causes high-impact false positives on
-ordinary English text, while official-ID patterns miss common SSN/EIN formats
-File: application/apps/server/app/modules/exports/domain/privacy.py:55-62, 100-115
-Problem:
-1. False positives failing required fields: _ROUTING_ACCOUNT_PATTERN
-   `r"(?i)\b(?:routing|aba|iban|swift|bic|bank\s*account)\b[^a-z0-9]{0,4}[a-z0-9]{6,}"`
-   matches any 6+ letter English word following those keywords because it does
-   not require digits or a valid IBAN/SWIFT structure. Confirmed reproductions:
-   - "Routing plumber to unit 2B" -> prohibited_bank_or_card_data
-   - "Swift response from tenant" -> prohibited_bank_or_card_data
-   - "Bank account closed by owner" -> prohibited_bank_or_card_data
-   When such text appears in a non-nullable field (e.g., maintenance/issues.summary,
-   people/provider_work_history.summary, owners/concerns.summary), check_field_privacy
-   sets is_required_field=True and fails the entire CSV dataset.
-2. False negatives leaking official identifiers:
-   - In _MASKED_SSN_PATTERN
-     `r"(?i)(?:ssn|sin|itin|ein|tax\s*id)[^a-z0-9]{0,6}[*x•#]{2,}-?\d{4}"`,
-     `x`/`X` is matched by `[a-z0-9]`, so multi-group X-masked values like
-     "SSN: XXX-XX-6789" and "SSN xxx-xx-6789" stop at the first X, fail on
-     "XX-6789", and return allowed=True.
-   - Unmasked labeled EINs ("EIN 12-3456789") and space-separated or unhyphenated
-     labeled SSNs ("SSN 123 45 6789", "SSN 123456789") also return allowed=True.
-Action:
-- Split bank/routing/IBAN/SWIFT detection so routing/aba/bank-account require
-  numeric sequences (or masked numeric sequences) rather than plain English words,
-  and IBAN/SWIFT/BIC match actual structured identifier formats (e.g. country
-  code + check digits + BBAN for IBAN; 8/11-char BIC format with explicit label).
-- Fix official-ID patterns to catch multi-group masked values (including X/x,
-  *, •, # across groups such as XXX-XX-6789 and **-***6789) as well as labeled
-  unmasked SSN/ITIN/EIN/SIN formats (e.g. 12-3456789, 123 45 6789, 123456789).
-- Add regression tests covering both ordinary English non-matches and all
-  masked/unmasked official-ID variants.
+[A1-04] [P0] [resolved - 2026-12-29] _ROUTING_ACCOUNT_PATTERN causes high-impact
+false positives on ordinary English text, while official-ID patterns miss common
+SSN/EIN formats
+File: application/apps/server/app/modules/exports/domain/privacy.py:61-82, 134-152
+Resolution verified on commit 27c578ca: replaced broad pattern with structured
+_ROUTING_OR_ACCOUNT_PATTERN, _IBAN_PATTERN, _LABELED_IBAN_PATTERN, and
+_LABELED_BIC_PATTERN; added _LABELED_OFFICIAL_ID_PATTERN and tightened
+_MASKED_OFFICIAL_ID_PATTERN; regression tests pass for ordinary English text and
+masked/unmasked SSN/EIN/IBAN/SWIFT fixtures.
 
-[A1-05] [P1] validate_public_url crashes on malformed IPv6 URLs and allows
-secret fragments, common secret query keys, shorthand/CGNAT hosts, and control chars
-File: application/apps/server/app/modules/exports/domain/privacy.py:16-43, 118-154
-Problem:
-1. Unhandled exception: `validate_public_url("https://[::1/bad")` raises an
-   uncaught `ValueError: Invalid IPv6 URL` from `urlsplit` (and malformed ports
-   can likewise raise `ValueError` if accessed) instead of returning a safe
-   rejection code.
-2. Secret fragments & parameter variants bypassed:
-   - `parsed.fragment` is never checked, so
-     "https://example.com/callback#access_token=secret123" and "#token=secret123"
-     return None (allowed).
-   - Common secret query parameter names not in _SECRET_QUERY_PARAMS such as
-     `auth_token`, `api-key`, `access-token`, `client_secret`, `bearer`,
-     `x-amz-algorithm`, `googleaccessid` return None (allowed).
-3. Private/non-global host bypasses:
-   - Shorthand IPv4 loopback "http://127.1/admin" fails `ipaddress.ip_address`
-     and contains a dot, so `_is_private_or_local_host` returns False (allowed).
-   - RFC 6598 CGNAT "http://100.64.0.1/internal" has `is_private=False` and
-     `is_global=False`, so it passes `_is_private_or_local_host` (allowed).
-4. Control/whitespace characters: "https://example.com/a\nnewline" is allowed.
-Action:
-- Catch `ValueError` during URL/port parsing and return a safe rejection code
-  (e.g. `"prohibited_invalid_url"`).
-- Reject ASCII control characters and whitespace inside the stripped URL.
-- Inspect both `parsed.query` and `parsed.fragment` with normalized parameter
-  names (lowercased, `-` normalized to `_`) covering token/key/secret/sig/auth
-  variants including cloud presigned parameters.
-- Use `not ip.is_global` for parsed IP addresses (covering CGNAT, loopback,
-  private, link-local, multicast, reserved, unspecified) and reject dotted
-  numeric/hex/octal shorthand IPv4 hosts (e.g. 127.1, 0177.0.0.1).
-- Add focused tests for all of the above.
+[A1-05] [P1] [resolved - 2026-12-29] validate_public_url crashes on malformed
+IPv6 URLs and allows secret fragments, common secret query keys, shorthand/CGNAT
+hosts, and control chars
+File: application/apps/server/app/modules/exports/domain/privacy.py:16-51, 155-204
+Resolution verified on commit 27c578ca: rejects control/whitespace chars, catches
+ValueError from urlsplit/port, checks both query and fragment with normalized
+secret keys, enforces `not ip.is_global` (including IPv4-mapped IPv6), and blocks
+dotted numeric/octal/hex shorthand hosts.
 
-[A1-06] [P1] validate_masked_payment_reference allows unmasked multi-group
-numeric references (e.g., 1234-5678-9012, 021-000-021) and has dead code
-File: application/apps/server/app/modules/exports/domain/privacy.py:76-77, 157-170, 235
-Problem:
-1. `_RAW_DIGIT_RUN_PATTERN = re.compile(r"\d{7,}")` only blocks 7+ contiguous
-   digits. Unmasked account, routing, or payment references formatted with
-   hyphens or spaces ("1234-5678-9012", "021-000-021", "123456-789012",
-   "123 456 789 012") have no 7-digit contiguous run and fail Luhn, so
-   `validate_masked_payment_reference` returns None (allowed). This violates
-   DATA-004_CSV_CONTRACT.md Section 2 ("Release no ... bank details, raw payment
-   references ... Only specifically validated masked payment references qualify").
-2. Minor cleanup at line 235: `sanitized_value=None if not is_required else None`
-   is a redundant ternary where both branches evaluate to `None`.
-Action:
-- Enforce a strict total-digit bound (and/or digit-run check after stripping
-  separators `-`, ` `, `.`) so raw multi-group account/routing numbers are
-  rejected, while genuine masked references (e.g. `****1234`, `••••4242`,
-  `ACH ****4242`) and short check numbers (`Check #1042`) remain allowed.
-- Simplify line 235 to `sanitized_value=None`.
-- Add focused tests rejecting hyphenated/spaced raw digit sequences.
-
+[A1-06] [P1] [resolved - 2026-12-29] validate_masked_payment_reference allows
+unmasked multi-group numeric references (e.g., 1234-5678-9012, 021-000-021) and
+has dead code
+File: application/apps/server/app/modules/exports/domain/privacy.py:92-95, 207-222, 260
+Resolution verified on commit 27c578ca: enforces _MAX_MASKED_REF_DIGITS=6 and
+rejects separator-grouped all-digit sequences via _UNMASKED_DIGIT_GROUPS_PATTERN;
+simplified dead ternary to `sanitized_value=None`.
 
 Boundary 2: Selection Graph & Disclosure Planning (domain/selection.py)
------------------------------------------------------------------------
 
-[A1-01] [P1] selection_digest omits blocked/requested datasets, causing digest
-collisions under Tier 2 read_blocked
-File: application/apps/server/app/modules/exports/domain/selection.py:34-50, 217-257
-Problem:
-`compute_selection_digest` hashes only `format_version`, `contract_digest`,
-`selected_datasets` (post-blocking runnable_selected), `required_datasets`, and
-`disclosures`. It omits `blocked_datasets` and the originally requested set.
-Confirmed collisions:
-- `plan_selection(["leases/leases", "money/financial_activity"], read_blocked_modules={"finance"})`
-  produces the EXACT SAME `selection_digest` as `plan_selection(["leases/leases"])`.
-- `plan_selection(["money/financial_activity"], read_blocked_modules={"finance"})`
-  produces the EXACT SAME `selection_digest` as
-  `plan_selection(["leases/leases"], read_blocked_modules={"portfolio"})`.
-Because `selection_digest` binds step-up verification challenges and idempotent
-request-key conflict detection (DATA-004_DESIGN.md Sections 3 & 5), changing
-requested scope while a module is read_blocked silently collides instead of
-invalidating verification / returning 409 Conflict.
-Action:
-- Include canonical `blocked_datasets` (dataset_key, reason_code,
-  blocked_by_module, blocked_by_dependency) — and/or canonical requested keys —
-  in `compute_selection_digest`.
-- Add regression tests verifying distinct digests for partial-blocked vs
-  unblocked subset and between distinct all-blocked selections.
+[A1-01] [P1] [resolved - 2026-12-29] selection_digest omits blocked/requested
+datasets, causing digest collisions under Tier 2 read_blocked
+File: application/apps/server/app/modules/exports/domain/selection.py:34-66, 250-264
+Resolution verified on commit 27c578ca: SelectionDigestInputs binds canonical
+requested_datasets and blocked_datasets (dataset_key, reason_code,
+blocked_by_module, blocked_by_dependency) into compute_selection_digest.
 
-[A1-02] [P1] applicable_disclosures and disclosure validation run before Tier 2
-read_blocked withholding
-File: application/apps/server/app/modules/exports/domain/selection.py:217-257
-Problem:
-`applicable_disclosures_for_selection` and `_validate_disclosures` run on
-`ordered_requested` before `_resolve_blocked_datasets`. When the only requested
-dataset supporting a disclosure is withheld as read_blocked — for example,
-requesting `["people/parties", "money/financial_activity"]` with `finance`
-read-blocked — `plan.applicable_disclosures` still includes `PRIVATE_NOTES`, and
-`include_private_notes=True` is accepted even though `plan.selected_datasets` is
-only `("people/parties",)` which has zero private fields. The same occurs for
-communication disclosures when `communications` is read-blocked.
-This violates DATA-004_DESIGN.md Section 2 ("Show only applicable sensitive
-options and require a separate acknowledgement if any are on") and Section 9
-("inapplicable disclosures").
-Action:
-- Resolve Tier 2 `read_blocked` datasets first, then compute
-  `applicable_disclosures` from `runnable_selected` and validate `disclosures`
-  against those runnable applicable disclosures.
-- Add tests covering blocked-private and blocked-communication datasets.
+[A1-02] [P1] [resolved - 2026-12-29] applicable_disclosures and disclosure
+validation run before Tier 2 read_blocked withholding
+File: application/apps/server/app/modules/exports/domain/selection.py:222-246
+Resolution verified on commit 27c578ca: _resolve_blocked_datasets runs before
+applicable_disclosures_for_selection(runnable_selected, ...) and
+_validate_disclosures, with regression tests for blocked Money and Communications.
 
-[A1-03] [P1] include_provider_references is accepted when only people/providers
-is selected without either opt-in provider file
-File: application/apps/server/app/modules/exports/domain/selection.py:69-88
-Problem:
-`applicable_disclosures_for_selection` appends `DisclosureFlag.PROVIDER_REFERENCES`
-whenever `item.key == "people/providers"` (line 83), even if neither
-`people/provider_references` nor `people/provider_reputation_links` is selected.
-Consequently, `plan_selection(["people/providers"], disclosures=DisclosureOptions(include_provider_references=True))`
-succeeds with `include_provider_references=True` in the frozen plan, forcing a
-spurious sensitive acknowledgement in Review and recording an active sensitive
-disclosure in README.txt that affects zero exported files.
-Per DATA-004_CSV_CONTRACT.md Section 2, the provider opt-in strictly enables the
-two marked opt-in files (and `catalog()` already exposes `required_disclosure` on
-those two descriptors so the Settings picker knows to show the toggle under
-Providers).
-Action:
-- Remove `or item.key == "people/providers"` from
-  `applicable_disclosures_for_selection` so `PROVIDER_REFERENCES` is applicable
-  in a frozen plan only when at least one selected dataset declares
-  `required_disclosure == DisclosureFlag.PROVIDER_REFERENCES`.
-- Add a test verifying `["people/providers"]` with
-  `include_provider_references=True` raises `ExportPlanError("inapplicable_disclosure")`.
-
+[A1-03] [P1] [resolved - 2026-12-29] include_provider_references is accepted
+when only people/providers is selected without either opt-in provider file
+File: application/apps/server/app/modules/exports/domain/selection.py:83-98
+Resolution verified on commit 27c578ca: removed `or item.key == "people/providers"`
+so PROVIDER_REFERENCES is applicable only when an opt-in provider dataset is
+selected.
 
 Boundary 3: Frozen v1.0 Contract Descriptors vs Live Schema
 (domain/contract_v1_core.py, domain/contract_v1_operations.py)
-----------------------------------------------------------------
 
-[A1-07] [P1] Four contract columns are marked nullable=False (req=True) despite
-being legitimately NULL in the live business SQLite schema
-Files:
-- application/apps/server/app/modules/exports/domain/contract_v1_core.py:424
-  (`people/provider_references.reference_name`: DB `provider_references.reference_name`
-  is nullable; the table CheckConstraint requires at least one of
-  `reference_name`, `organization_name`, or `relationship`)
-- application/apps/server/app/modules/exports/domain/contract_v1_operations.py:345-346
-  (`maintenance/work_journal.follow_up_required` and `operator_verified`: both
-  columns are nullable in `maintenance_work_journal_entries`)
-- application/apps/server/app/modules/exports/domain/contract_v1_operations.py:592-595
-  (`communications/communications.recorded_at_utc` is marked `req=True` even
-  though `communications.recorded_at` is NULL for unsent communication drafts,
-  while `occurred_at_utc` at line 592 is NOT NULL in `communications`)
-Problem:
-Because downstream serialization and `check_field_privacy` treat `nullable=False`
-as a required field whose absence or privacy failure aborts the entire dataset,
-valid stored provider references without a person name, work journal entries
-without follow-up/verification flags, and unsent communication drafts with
-`recorded_at IS NULL` will falsely fail export.
-Action:
-- Remove `req=True` (`nullable=True`) on:
-  - `people/provider_references.reference_name`
-  - `maintenance/work_journal.follow_up_required`
-  - `maintenance/work_journal.operator_verified`
-  - `communications/communications.recorded_at_utc`
-- Consider setting `req=True` on `communications/communications.occurred_at_utc`
-  to match `communications.occurred_at_utc NOT NULL`.
-- Add a focused schema-alignment test verifying single-table dataset descriptors
-  do not declare `nullable=False` for DB-nullable columns unless explicitly
-  allowlisted (e.g. `people/owners.party_id`, which filters to named owners).
-
+[A1-07] [P1] [resolved - 2026-12-29] Four contract columns are marked
+nullable=False (req=True) despite being legitimately NULL in the live business
+SQLite schema
+Files: application/apps/server/app/modules/exports/domain/contract_v1_core.py:486,
+application/apps/server/app/modules/exports/domain/contract_v1_operations.py:313-314, 580-583
+Resolution verified on commit 27c578ca: aligned nullability on
+people/provider_references.reference_name, maintenance/work_journal.follow_up_required,
+maintenance/work_journal.operator_verified, and
+communications/communications.recorded_at_utc (plus occurred_at_utc NOT NULL),
+with automated live-schema nullability alignment test added.
 
 Boundary 4: Build-Time Registry Validation & Execution Ordering
 (application/registry.py)
-----------------------------------------------------------------
 
-[A1-08] [P2] Build-time ExportRegistry validation gaps and non-closed
-execution_order edge case
-File: application/apps/server/app/modules/exports/application/registry.py:88-266, 295-318, 438-453
-Problem:
-1. Active milestone dependency closure not validated: constructing
-   `ExportRegistry(ExportRegistryConfig(active_milestones=frozenset({Milestone.B})))`
-   succeeds, and `plan_selection(["communications/participants"])` silently drops
-   its required Milestone A dependency `people/parties` because `canonical_order`
-   filters to `active_milestones` (selection.py:209).
-2. Opt-in dependency leak not rejected: `_validate_dataset_edges` allows a
-   non-opt-in dataset (`required_disclosure is None`) to depend on an opt-in
-   dataset (`required_disclosure is not None`), which would auto-include an
-   opt-in file with disclosures off.
-3. Missing structural descriptor checks:
-   - Empty `required_modules` or empty `source_tables` is accepted.
-   - Empty `order_by` or an `order_by` that omits `row_key` columns (violating
-     deterministic keyset tie-breaker ordering per DATA-004_DESIGN.md Section 4)
-     is accepted.
-   - `_validate_dependency_graph` only checks `bool(parent.required_only_columns)`
-     instead of requiring all `parent.row_key` columns to be marked
-     `required_when_parent=True`.
-   - Milestone A `expected_references` targeting a Milestone B dataset are not
-     rejected (only `dependencies` checks cross-milestone edges).
-4. `execution_order()` only checks direct `.dependencies` among `dataset_keys`,
-   so calling it on a non-closed subset like
-   `execution_order(["portfolio/properties", "leases/leases"])` returns parent
-   before child `("portfolio/properties", "leases/leases")`, and unknown keys
-   raise an untyped `KeyError`.
-Action:
-- Enforce all build-time invariants above in `ExportRegistry.__init__` with
-  explicit `RegistryValidationError` codes and focused unit tests.
-- Update `execution_order()` to validate keys and order by full transitive
-  dependency edges (children before parents).
+[A1-08] [P2] [resolved - 2026-12-29] Build-time ExportRegistry validation gaps
+and non-closed execution_order edge case
+File: application/apps/server/app/modules/exports/application/registry.py:92-279, 486-534
+Resolution verified on commit 27c578ca: enforces non-empty required_modules,
+source_tables, and order_by, row_key coverage in order_by and parent
+required_when_parent columns, active-milestone dependency closure, opt-in
+dependency leak rejection, cross-milestone expected_references check, and
+transitive children-before-parents ordering with ExportPlanError on unknown keys.
