@@ -1,0 +1,32 @@
+DATA-004 Slice A7 Code Review Response
+======================================
+Original review: DATA_004_SLICE_A7_fdcaf0f7_REVIEW_COMMENTS.txt (commit fdcaf0f7)
+Response date: 2026-12-29
+
+Summary of changes addressing all 6 findings (A7-01 through A7-06)
+------------------------------------------------------------------
+
+- [A7-01] [P1] SQL lower-bound pruning for historical ownership & occupancy rows:
+  - Added `_min_possible_local_day(as_of_dt)` (`(as_of_dt - timedelta(days=1)).date().isoformat()`, sound across UTC-12..UTC+14) in `application/apps/server/app/modules/portfolio/infrastructure/export_readers.py` (lines 32-34) and pushed `AND (o.ends_on IS NULL OR o.ends_on > :min_local_day)` into SQL for both `PropertyOwnershipsExportReader` (line 369) and `SpaceOccupancyExportReader` (line 459) while retaining exact per-property local-day filtering in Python.
+
+- [A7-02] [P1] SQLite row-value tuple keyset predicates for indexed seeks:
+  - Replaced expanded `OR` keyset clauses with tuple comparisons `(s.property_id, s.id) > (:pid, :sid)`, `(o.property_id, o.starts_on, o.id) > (:pid, :st, :oid)`, and `(o.space_id, o.starts_on, o.id) > (:sid, :st, :oid)` in `export_readers.py` (lines 324, 381, 471).
+
+- [A7-03] [P1] Date-bounded & chunked status lookups in SpacesExportReader:
+  - Precomputed per-space `effective_on` in `SpacesExportReader._project_full_batch()` (`export_readers.py`, lines 242-255) and passed `[min_day, max_day]` into `_load_status_maps()` (lines 198-226) to filter `starts_on <= :max_day AND (ends_on IS NULL OR ends_on > :min_day)` with `_chunked_ids(space_ids, _ID_CHUNK_SIZE)` chunking on both `space_occupancy_periods` and `space_availability`.
+
+- [A7-04] [P2] Required-only parent column minimization at reader boundary:
+  - Split `_project_required_parent()` / `_project_required_parent_batch()` and minimal SQL `SELECT` lists in `PropertiesExportReader` (lines 130-169) and `SpacesExportReader` (lines 229-245, 297-315) so `scope.is_required_only=True` queries and emits only `required_when_parent=True` columns (`None` for non-parent fields) and skips `_local_day_iso()`.
+
+- [A7-05] [P2] Reject naive as_of_utc timestamps:
+  - Updated `_parse_as_of_utc()` (`export_readers.py`, lines 24-29) to explicitly raise `ValueError("as_of_utc must be timezone-aware.")` when `tzinfo is None or utcoffset() is None`.
+
+- [A7-06] [P2] Expanded regression coverage:
+  - Added `test_a7_review_regressions_query_budget_seeks_minimization_and_boundaries` in `application/apps/server/app/modules/exports/tests/test_a7_portfolio_projections.py` (lines 480-689) covering 120 historical ownership + 120 historical occupancy rows under `QueryBudgetTracker`, `EXPLAIN QUERY PLAN` indexed `SEARCH` verification, multi-space `(property_id, space_id)` keyset tie-breaking, direct `SelectionOrigin.REQUIRED` field minimization, naive `as_of_utc` rejection, past `available_on < effective_on`, `source_kind='lease'` + `source_id`, and current ownership on an archived property.
+
+Validation Results
+------------------
+- `.venv/bin/ruff check apps/server/app/modules/portfolio/infrastructure/export_readers.py apps/server/app/modules/exports` — passed (`0` errors)
+- `.venv/bin/ruff format --check apps/server/app/modules/portfolio/infrastructure/export_readers.py apps/server/app/modules/exports` — passed (`45 files already formatted`)
+- `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
+- `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q` — passed (`77 passed`)

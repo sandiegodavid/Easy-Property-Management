@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import bindparam, text
@@ -24,7 +24,15 @@ _ID_CHUNK_SIZE = 400
 
 def _parse_as_of_utc(as_of_utc: str) -> datetime:
     normalized = as_of_utc[:-1] + "+00:00" if as_of_utc.endswith("Z") else as_of_utc
-    return datetime.fromisoformat(normalized).astimezone(UTC)
+    parsed = datetime.fromisoformat(normalized)
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("as_of_utc must be timezone-aware.")
+    return parsed.astimezone(UTC)
+
+
+def _min_possible_local_day(as_of_dt: datetime) -> str:
+    """Conservative SQL lower bound sound across all IANA zones (UTC-12..UTC+14)."""
+    return (as_of_dt - timedelta(days=1)).date().isoformat()
 
 
 def _local_day_iso(as_of_dt: datetime, time_zone: str) -> str:
@@ -106,7 +114,7 @@ class PropertiesExportReader:
         return "portfolio"
 
     @staticmethod
-    def _project(row: Mapping[str, object], as_of_dt: datetime) -> dict[str, object]:
+    def _project_full(row: Mapping[str, object], as_of_dt: datetime) -> dict[str, object]:
         tz = str(row["time_zone"])
         return {
             "property_id": str(row["id"]),
@@ -126,6 +134,26 @@ class PropertiesExportReader:
             "notes": row["notes"],
         }
 
+    @staticmethod
+    def _project_required_parent(row: Mapping[str, object]) -> dict[str, object]:
+        return {
+            "property_id": str(row["id"]),
+            "display_name": str(row["display_name"]),
+            "property_type": str(row["property_type"]),
+            "inventory_layout": None,
+            "address_line_1": None,
+            "address_line_2": None,
+            "city": None,
+            "region": None,
+            "postal_code": None,
+            "country_code": None,
+            "time_zone": None,
+            "local_date_at_export": None,
+            "status": str(row["status"]),
+            "archived_at_utc": row["archived_at"],
+            "notes": None,
+        }
+
     def read_batches(
         self,
         connection,
@@ -134,23 +162,24 @@ class PropertiesExportReader:
     ) -> Iterator[DatasetBatch]:
         as_of_dt = _parse_as_of_utc(context.as_of_utc)
         batch_limit = max(1, context.max_batch_rows)
-        select_cols = (
-            "id, display_name, property_type, inventory_layout, address_line_1, address_line_2, "
-            "city, region, postal_code, country_code, time_zone, status, archived_at, notes"
-        )
         if scope.is_required_only:
             ids = sorted(key[0] for key in (scope.required_keys or ()))
             stmt = text(
-                f"SELECT {select_cols} FROM properties WHERE id IN :ids ORDER BY id ASC"
+                "SELECT id, display_name, property_type, status, archived_at "
+                "FROM properties WHERE id IN :ids ORDER BY id ASC"
             ).bindparams(bindparam("ids", expanding=True))
             for chunk in _chunked_ids(ids, min(_ID_CHUNK_SIZE, batch_limit)):
                 rows = connection.execute(stmt, {"ids": chunk}).mappings().all()
-                projected = [self._project(r, as_of_dt) for r in rows]
+                projected = [self._project_required_parent(r) for r in rows]
                 yield from _yield_byte_bounded_batches(
                     projected, max_batch_bytes=context.max_batch_bytes, ref_extractor=lambda _r: {}
                 )
             return
 
+        select_cols = (
+            "id, display_name, property_type, inventory_layout, address_line_1, address_line_2, "
+            "city, region, postal_code, country_code, time_zone, status, archived_at, notes"
+        )
         last_id: str | None = None
         while True:
             if last_id is None:
@@ -166,7 +195,7 @@ class PropertiesExportReader:
             if not rows:
                 break
             last_id = str(rows[-1]["id"])
-            projected = [self._project(r, as_of_dt) for r in rows]
+            projected = [self._project_full(r, as_of_dt) for r in rows]
             yield from _yield_byte_bounded_batches(
                 projected, max_batch_bytes=context.max_batch_bytes, ref_extractor=lambda _r: {}
             )
@@ -181,47 +210,76 @@ class SpacesExportReader:
 
     @staticmethod
     def _load_status_maps(
-        connection, space_ids: Sequence[str]
+        connection,
+        space_ids: Sequence[str],
+        *,
+        min_day: str,
+        max_day: str,
     ) -> tuple[dict[str, list[Mapping[str, object]]], dict[str, Mapping[str, object]]]:
         if not space_ids:
             return {}, {}
         occ_stmt = text(
             "SELECT space_id, occupancy_status, starts_on, ends_on "
             "FROM space_occupancy_periods "
-            "WHERE space_id IN :ids AND record_state = 'valid'"
+            "WHERE space_id IN :ids AND record_state = 'valid' "
+            "AND starts_on <= :max_day AND (ends_on IS NULL OR ends_on > :min_day)"
         ).bindparams(bindparam("ids", expanding=True))
-        occ_by_space: dict[str, list[Mapping[str, object]]] = {}
-        for row in connection.execute(occ_stmt, {"ids": list(space_ids)}).mappings().all():
-            occ_by_space.setdefault(str(row["space_id"]), []).append(row)
-
         avail_stmt = text(
             "SELECT space_id, availability_status, available_on "
             "FROM space_availability WHERE space_id IN :ids"
         ).bindparams(bindparam("ids", expanding=True))
-        avail_by_space = {
-            str(row["space_id"]): row
-            for row in connection.execute(avail_stmt, {"ids": list(space_ids)}).mappings().all()
-        }
+
+        occ_by_space: dict[str, list[Mapping[str, object]]] = {}
+        avail_by_space: dict[str, Mapping[str, object]] = {}
+        for chunk in _chunked_ids(space_ids, _ID_CHUNK_SIZE):
+            occ_params = {"ids": chunk, "min_day": min_day, "max_day": max_day}
+            for row in connection.execute(occ_stmt, occ_params).mappings().all():
+                occ_by_space.setdefault(str(row["space_id"]), []).append(row)
+            for row in connection.execute(avail_stmt, {"ids": chunk}).mappings().all():
+                avail_by_space[str(row["space_id"])] = row
         return occ_by_space, avail_by_space
 
     @staticmethod
-    def _project_batch(
+    def _project_required_parent_batch(
+        rows: Sequence[Mapping[str, object]],
+    ) -> list[dict[str, object]]:
+        return [
+            {
+                "space_id": str(row["id"]),
+                "property_id": str(row["property_id"]),
+                "property_name": row["property_name"],
+                "display_name": str(row["display_name"]),
+                "space_kind": str(row["space_kind"]),
+                "suite_or_floor": None,
+                "status": str(row["status"]),
+                "archived_at_utc": row["archived_at"],
+                "occupancy_at_export": None,
+                "availability_at_export": None,
+                "notes": None,
+            }
+            for row in rows
+        ]
+
+    @staticmethod
+    def _project_full_batch(
         connection,
         rows: Sequence[Mapping[str, object]],
         as_of_dt: datetime,
-        *,
-        is_required_only: bool,
     ) -> list[dict[str, object]]:
-        space_ids = [str(r["id"]) for r in rows]
-        occ_map, avail_map = (
-            ({}, {})
-            if is_required_only
-            else SpacesExportReader._load_status_maps(connection, space_ids)
+        if not rows:
+            return []
+        effective_by_space = {
+            str(r["id"]): _local_day_iso(as_of_dt, str(r["property_time_zone"])) for r in rows
+        }
+        min_day = min(effective_by_space.values())
+        max_day = max(effective_by_space.values())
+        occ_map, avail_map = SpacesExportReader._load_status_maps(
+            connection, list(effective_by_space.keys()), min_day=min_day, max_day=max_day
         )
         projected: list[dict[str, object]] = []
         for row in rows:
             sid = str(row["id"])
-            effective_on = _local_day_iso(as_of_dt, str(row["property_time_zone"]))
+            effective_on = effective_by_space[sid]
             projected.append(
                 {
                     "space_id": sid,
@@ -232,15 +290,9 @@ class SpacesExportReader:
                     "suite_or_floor": row["suite_or_floor"],
                     "status": str(row["status"]),
                     "archived_at_utc": row["archived_at"],
-                    "occupancy_at_export": (
-                        None
-                        if is_required_only
-                        else _effective_occupancy(occ_map.get(sid, ()), effective_on)
-                    ),
-                    "availability_at_export": (
-                        None
-                        if is_required_only
-                        else _effective_availability(avail_map.get(sid), effective_on)
+                    "occupancy_at_export": _effective_occupancy(occ_map.get(sid, ()), effective_on),
+                    "availability_at_export": _effective_availability(
+                        avail_map.get(sid), effective_on
                     ),
                     "notes": row["notes"],
                 }
@@ -283,23 +335,20 @@ class SpacesExportReader:
     ) -> Iterator[DatasetBatch]:
         as_of_dt = _parse_as_of_utc(context.as_of_utc)
         batch_limit = max(1, context.max_batch_rows)
-        base_sql = (
-            "SELECT s.id, s.property_id, p.display_name AS property_name, "
-            "p.time_zone AS property_time_zone, s.display_name, s.space_kind, "
-            "s.suite_or_floor, s.status, s.archived_at, s.notes "
-            "FROM spaces s JOIN properties p ON p.id = s.property_id"
-        )
         if scope.is_required_only:
             chunk_size = min(_ID_CHUNK_SIZE, batch_limit)
             ordered_ids = self._ordered_required_space_ids(
                 connection, scope.required_keys or frozenset(), chunk_size=chunk_size
             )
             stmt = text(
-                f"{base_sql} WHERE s.id IN :ids ORDER BY s.property_id ASC, s.id ASC"
+                "SELECT s.id, s.property_id, p.display_name AS property_name, "
+                "s.display_name, s.space_kind, s.status, s.archived_at "
+                "FROM spaces s JOIN properties p ON p.id = s.property_id "
+                "WHERE s.id IN :ids ORDER BY s.property_id ASC, s.id ASC"
             ).bindparams(bindparam("ids", expanding=True))
             for chunk in _chunked_ids(ordered_ids, chunk_size):
                 rows = connection.execute(stmt, {"ids": chunk}).mappings().all()
-                projected = self._project_batch(connection, rows, as_of_dt, is_required_only=True)
+                projected = self._project_required_parent_batch(rows)
                 yield from _yield_byte_bounded_batches(
                     projected,
                     max_batch_bytes=context.max_batch_bytes,
@@ -307,6 +356,12 @@ class SpacesExportReader:
                 )
             return
 
+        base_sql = (
+            "SELECT s.id, s.property_id, p.display_name AS property_name, "
+            "p.time_zone AS property_time_zone, s.display_name, s.space_kind, "
+            "s.suite_or_floor, s.status, s.archived_at, s.notes "
+            "FROM spaces s JOIN properties p ON p.id = s.property_id"
+        )
         cursor: tuple[str, str] | None = None
         while True:
             if cursor is None:
@@ -314,8 +369,7 @@ class SpacesExportReader:
                 params: dict[str, object] = {"lim": batch_limit}
             else:
                 stmt = text(
-                    f"{base_sql} "
-                    "WHERE (s.property_id > :pid OR (s.property_id = :pid AND s.id > :sid)) "
+                    f"{base_sql} WHERE (s.property_id, s.id) > (:pid, :sid) "
                     "ORDER BY s.property_id ASC, s.id ASC LIMIT :lim"
                 )
                 params = {"pid": cursor[0], "sid": cursor[1], "lim": batch_limit}
@@ -323,7 +377,7 @@ class SpacesExportReader:
             if not rows:
                 break
             cursor = (str(rows[-1]["property_id"]), str(rows[-1]["id"]))
-            projected = self._project_batch(connection, rows, as_of_dt, is_required_only=False)
+            projected = self._project_full_batch(connection, rows, as_of_dt)
             yield from _yield_byte_bounded_batches(
                 projected,
                 max_batch_bytes=context.max_batch_bytes,
@@ -360,6 +414,7 @@ class PropertyOwnershipsExportReader:
     ) -> Iterator[DatasetBatch]:
         _ = scope
         as_of_dt = _parse_as_of_utc(context.as_of_utc)
+        min_local_day = _min_possible_local_day(as_of_dt)
         batch_limit = max(1, context.max_batch_rows)
         parties_blocked = "parties" in context.read_blocked_modules
         join_parties = "" if parties_blocked else " LEFT JOIN parties pa ON pa.id = o.party_id"
@@ -372,7 +427,7 @@ class PropertyOwnershipsExportReader:
             "o.share_basis_points, o.starts_on, o.ends_on "
             "FROM property_ownerships o "
             f"JOIN properties p ON p.id = o.property_id{join_parties} "
-            "WHERE (o.ends_on IS NULL OR o.ends_on > o.starts_on)"
+            "WHERE (o.ends_on IS NULL OR (o.ends_on > o.starts_on AND o.ends_on > :min_local_day))"
         )
         cursor: tuple[str, str, str] | None = None
         while True:
@@ -380,16 +435,19 @@ class PropertyOwnershipsExportReader:
                 stmt = text(
                     f"{base_sql} ORDER BY o.property_id ASC, o.starts_on ASC, o.id ASC LIMIT :lim"
                 )
-                params: dict[str, object] = {"lim": batch_limit}
+                params: dict[str, object] = {"min_local_day": min_local_day, "lim": batch_limit}
             else:
                 stmt = text(
-                    f"{base_sql} AND ("
-                    "o.property_id > :pid "
-                    "OR (o.property_id = :pid AND o.starts_on > :st) "
-                    "OR (o.property_id = :pid AND o.starts_on = :st AND o.id > :oid)) "
+                    f"{base_sql} AND (o.property_id, o.starts_on, o.id) > (:pid, :st, :oid) "
                     "ORDER BY o.property_id ASC, o.starts_on ASC, o.id ASC LIMIT :lim"
                 )
-                params = {"pid": cursor[0], "st": cursor[1], "oid": cursor[2], "lim": batch_limit}
+                params = {
+                    "min_local_day": min_local_day,
+                    "pid": cursor[0],
+                    "st": cursor[1],
+                    "oid": cursor[2],
+                    "lim": batch_limit,
+                }
             rows = connection.execute(stmt, params).mappings().all()
             if not rows:
                 break
@@ -451,6 +509,7 @@ class SpaceOccupancyExportReader:
     ) -> Iterator[DatasetBatch]:
         _ = scope
         as_of_dt = _parse_as_of_utc(context.as_of_utc)
+        min_local_day = _min_possible_local_day(as_of_dt)
         batch_limit = max(1, context.max_batch_rows)
         base_sql = (
             "SELECT o.id, o.space_id, s.display_name AS space_name, "
@@ -459,7 +518,8 @@ class SpaceOccupancyExportReader:
             "FROM space_occupancy_periods o "
             "JOIN spaces s ON s.id = o.space_id "
             "JOIN properties p ON p.id = s.property_id "
-            "WHERE o.record_state = 'valid'"
+            "WHERE o.record_state = 'valid' "
+            "AND (o.ends_on IS NULL OR o.ends_on > :min_local_day)"
         )
         cursor: tuple[str, str, str] | None = None
         while True:
@@ -467,16 +527,19 @@ class SpaceOccupancyExportReader:
                 stmt = text(
                     f"{base_sql} ORDER BY o.space_id ASC, o.starts_on ASC, o.id ASC LIMIT :lim"
                 )
-                params: dict[str, object] = {"lim": batch_limit}
+                params: dict[str, object] = {"min_local_day": min_local_day, "lim": batch_limit}
             else:
                 stmt = text(
-                    f"{base_sql} AND ("
-                    "o.space_id > :sid "
-                    "OR (o.space_id = :sid AND o.starts_on > :st) "
-                    "OR (o.space_id = :sid AND o.starts_on = :st AND o.id > :oid)) "
+                    f"{base_sql} AND (o.space_id, o.starts_on, o.id) > (:sid, :st, :oid) "
                     "ORDER BY o.space_id ASC, o.starts_on ASC, o.id ASC LIMIT :lim"
                 )
-                params = {"sid": cursor[0], "st": cursor[1], "oid": cursor[2], "lim": batch_limit}
+                params = {
+                    "min_local_day": min_local_day,
+                    "sid": cursor[0],
+                    "st": cursor[1],
+                    "oid": cursor[2],
+                    "lim": batch_limit,
+                }
             rows = connection.execute(stmt, params).mappings().all()
             if not rows:
                 break

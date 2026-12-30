@@ -1,0 +1,78 @@
+DATA-004 Slice A7 Code Review — Commit fdcaf0f7 (branch: CSV-export)
+Review Date: 2026-12-29
+Reviewer: Persistent Independent Review Subagent
+Scope: Portfolio, ownership, occupancy and availability projections (DATA-004_DESIGN.md Section 4 & 8; DATA-004_CSV_CONTRACT.md Sections 2, 3, 7; docs/modules/portfolio.md; AGENTS.md)
+
+Verdict: CHANGES REQUESTED (6 open: 3 P1, 3 P2; 0 regressed)
+
+================================================================================
+MODULE / BOUNDARY: Portfolio Export Readers
+(application/apps/server/app/modules/portfolio/infrastructure/export_readers.py)
+================================================================================
+
+[A7-01] [P1] [OPEN] Unbounded historical row scans in PropertyOwnershipsExportReader and SpaceOccupancyExportReader can exhaust the per-dataset query budget
+- File/Lines:
+  - application/apps/server/app/modules/portfolio/infrastructure/export_readers.py:354-396
+  - application/apps/server/app/modules/portfolio/infrastructure/export_readers.py:445-492
+- Problem:
+  Both readers paginate across every historical row in `property_ownerships` / `space_occupancy_periods` (`LIMIT :lim`) and discard historical records (`ends_on <= effective_on`) only in Python after fetching and joining. Under `SQLiteSnapshotPort` with `DEFAULT_MAX_QUERIES_PER_DATASET = 100`, a workspace with extensive historical ownership or occupancy turnovers burns the entire query budget scanning discarded historical rows and aborts the export with `ExportQueryBudgetExceededError` even when only a handful of current/scheduled rows exist (reproduced empirically with 120 historical rows at `max_batch_rows=1`).
+- Required Fix:
+  Push a conservative UTC lower bound into SQL for both readers: compute `min_possible_local_day = (as_of_dt - timedelta(days=1)).date().isoformat()` (sound for every IANA time zone from UTC-12 through UTC+14) and add `AND (o.ends_on IS NULL OR o.ends_on > :min_local_day)` to the SQL `WHERE` clauses while retaining the exact per-property Python `ends_on <= effective_on` check for records within the +/-1-day timezone boundary window.
+
+[A7-02] [P1] [OPEN] Expanded 3-branch OR keyset predicates defeat SQLite index seeks on pagination
+- File/Lines:
+  - application/apps/server/app/modules/portfolio/infrastructure/export_readers.py:368-378
+  - application/apps/server/app/modules/portfolio/infrastructure/export_readers.py:456-467
+  - application/apps/server/app/modules/portfolio/infrastructure/export_readers.py:311-315
+- Problem:
+  `EXPLAIN QUERY PLAN` against the live baseline schema confirms:
+  1. `SpaceOccupancyExportReader` (`o.space_id > :sid OR (o.space_id = :sid AND o.starts_on > :st) OR ...`) plans as `SCAN o USING INDEX space_occupancy_periods_space_dates` — a full index scan on every page (O(N^2) across pages). Switching to SQLite row-value comparison `(o.space_id, o.starts_on, o.id) > (:sid, :st, :oid)` plans as `SEARCH o USING INDEX space_occupancy_periods_space_dates ((space_id,starts_on)>(?,?))`.
+  2. `PropertyOwnershipsExportReader` (`o.property_id > :pid OR ...`) plans as a 3-branch `MULTI-INDEX OR` followed by a full-table `USE TEMP B-TREE FOR ORDER BY`. Switching to `(o.property_id, o.starts_on, o.id) > (:pid, :st, :oid)` plans as a single `SEARCH o USING INDEX property_ownerships_property_active (property_id>?)` with `USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY`.
+- Required Fix:
+  Replace the expanded `OR` keyset clauses with SQLite tuple/row-value comparisons (`(o.space_id, o.starts_on, o.id) > (:sid, :st, :oid)`, `(o.property_id, o.starts_on, o.id) > (:pid, :st, :oid)`, and `(s.property_id, s.id) > (:pid, :sid)` in `SpacesExportReader` for consistency).
+
+[A7-03] [P1] [OPEN] SpacesExportReader._load_status_maps loads all historical and future occupancy periods without SQL date bounds or IN-clause chunking
+- File/Lines:
+  - application/apps/server/app/modules/portfolio/infrastructure/export_readers.py:185-225
+- Problem:
+  1. `_load_status_maps` runs `SELECT space_id, occupancy_status, starts_on, ends_on FROM space_occupancy_periods WHERE space_id IN :ids AND record_state = 'valid'`, loading every historical and future-scheduled valid occupancy period for up to `max_batch_rows` spaces into Python memory even though `_effective_occupancy` only inspects periods active on each space's `effective_on` date.
+  2. Unlike `PropertiesExportReader` and `SpacesExportReader` required-only queries (which chunk `IN :ids` at `_ID_CHUNK_SIZE = 400`), `_load_status_maps` binds `list(space_ids)` directly without chunking.
+- Required Fix:
+  In `_project_batch`, compute `effective_on` per row first, derive the batch's exact `[min_effective_on, max_effective_on]` bounds, and pass them to `_load_status_maps` to filter `AND starts_on <= :max_day AND (ends_on IS NULL OR ends_on > :min_day)` (which uses `space_occupancy_periods_space_dates (space_id=? AND starts_on<?)` in `EXPLAIN QUERY PLAN`). Chunk `space_ids` with `_chunked_ids(space_ids, _ID_CHUNK_SIZE)` for both `space_occupancy_periods` and `space_availability` lookups.
+
+[A7-04] [P2] [OPEN] PropertiesExportReader and SpacesExportReader query and emit non-parent fields (including private notes and address PII) in required-only mode
+- File/Lines:
+  - application/apps/server/app/modules/portfolio/infrastructure/export_readers.py:104-146
+  - application/apps/server/app/modules/portfolio/infrastructure/export_readers.py:209-246
+- Problem:
+  Per `DATA-004_CSV_CONTRACT.md` Section 2, required-only parent rows must populate only join keys, safe display, kind and lifecycle columns and leave unrelated columns blank. Currently:
+  - `PropertiesExportReader` still selects and emits `notes`, `address_line_1..country_code`, `inventory_layout`, `time_zone`, and computes `local_date_at_export` when `scope.is_required_only` is True.
+  - `SpacesExportReader` skips `_load_status_maps`, but still selects and emits `suite_or_floor` and `notes`, and still computes an unused `effective_on = _local_day_iso(...)` on line 225.
+  Relying solely on the downstream CSV serializer weakens defense-in-depth at the source reader boundary (direct callers of `DatasetReaderPort` receive private notes/address fields on a `REQUIRED` scope), inflates `_estimate_row_bytes()` with discarded 4 KB notes, and performs wasted timezone calculations.
+- Required Fix:
+  When `scope.is_required_only` is True, select/populate only the `required_when_parent=True` columns (`property_id, display_name, property_type, status, archived_at_utc` for `portfolio/properties`; `space_id, property_id, property_name, display_name, space_kind, status, archived_at_utc` for `portfolio/spaces`), emit `None` for all non-parent columns, and skip `_local_day_iso`.
+
+[A7-05] [P2] [OPEN] _parse_as_of_utc silently accepts naive timestamps and shifts them using host OS local timezone
+- File/Lines:
+  - application/apps/server/app/modules/portfolio/infrastructure/export_readers.py:24-26
+- Problem:
+  `datetime.fromisoformat(normalized).astimezone(UTC)` treats a naive timestamp string (missing `Z` or explicit offset) as the host machine's local time zone instead of rejecting it. Both `portfolio/infrastructure/directory_reader.py:47` and `exports/domain/formatting.py:328` explicitly reject naive instants.
+- Required Fix:
+  Check `if parsed.tzinfo is None or parsed.utcoffset() is None:` and raise `ValueError("as_of_utc must be timezone-aware.")` before converting `.astimezone(UTC)`.
+
+================================================================================
+MODULE / BOUNDARY: Slice A7 Tests
+(application/apps/server/app/modules/exports/tests/test_a7_portfolio_projections.py)
+================================================================================
+
+[A7-06] [P2] [OPEN] Missing targeted regression tests for multi-space keyset tie-breaking, historical-row query budgets, required-only reader minimization, and remaining Portfolio boundary cases
+- File/Lines:
+  - application/apps/server/app/modules/exports/tests/test_a7_portfolio_projections.py:247-469
+- Problem:
+  The two existing tests seed only 1 space per property and do not cover several Slice A7 boundary cases:
+  1. Multi-space properties paginated at `max_batch_rows=1` to verify `(property_id, space_id)` keyset tie-breaking within the same `property_id`.
+  2. Large historical ownership / occupancy history under `SQLiteSnapshotPort` + `QueryBudgetTracker` verifying SQL lower-bound pruning keeps query counts bounded (and verifying `EXPLAIN QUERY PLAN` uses indexed seeks for keyset pagination).
+  3. Direct `SelectionOrigin.REQUIRED` reader assertions confirming `PropertiesExportReader` and `SpacesExportReader` emit `None` for non-parent fields (`notes`, address fields, `suite_or_floor`, `local_date_at_export`).
+  4. Past `available_on < effective_on` (effective `available_now` on `portfolio/spaces` while preserving recorded `available_on` on `portfolio/space_availability`), `source_kind='lease'` with `source_id` preserved without requiring `leases/leases`, and current/scheduled ownership retained on an archived property.
+- Required Fix:
+  Add focused tests covering items 1–4 above alongside the fixes for A7-01 through A7-05.

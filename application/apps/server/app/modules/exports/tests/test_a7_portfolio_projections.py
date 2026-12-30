@@ -8,7 +8,16 @@ import io
 import os
 from pathlib import Path
 import sqlite3
+import time
 import zipfile
+
+import pytest
+
+from app.modules.exports.application.worker_ports import (
+    DeadlineBudget,
+    QueryBudgetTracker,
+    SnapshotOpenRequest,
+)
 
 from app.modules.exports.application.package_executor import (
     ExportPackageExecutor,
@@ -467,3 +476,220 @@ def test_portfolio_readers_keyset_pagination_and_overlapping_occupancy_conflict(
             ]
     finally:
         ro.dispose()
+
+
+def test_a7_review_regressions_query_budget_seeks_minimization_and_boundaries(
+    tmp_path: Path,
+) -> None:
+    biz_db = tmp_path / "business.sqlite"
+    _seed_portfolio_db(biz_db)
+    space_la_2 = "20000000-0000-4000-8000-000000000010"
+    lease_src = "90000000-0000-4000-8000-000000000001"
+    engine = create_sqlite_engine(biz_db)
+    try:
+        with engine.begin() as conn:
+            # 1. Multi-space property (`PROP_LA` gets a 2nd space) + past available_on < effective_on
+            # + source_kind='lease' with source_id + archived property current ownership!
+            conn.exec_driver_sql(
+                "INSERT INTO spaces ("
+                "id, property_id, space_kind, display_name, normalized_name, suite_or_floor, "
+                "notes, status, status_revision, created_at, updated_at, archived_at) VALUES "
+                "(?, ?, 'office_suite', 'LA Suite B', 'la suite b', 'Suite B', 'Private suite note', "
+                "'active', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL)",
+                (space_la_2, PROP_LA),
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO space_availability ("
+                "space_id, availability_status, available_on, source_kind, source_id, note, updated_at"
+                ") VALUES (?, 'available_on', '2026-12-01', 'lease', ?, NULL, '2026-11-01T00:00:00Z')",
+                (space_la_2, lease_src),
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO space_occupancy_periods ("
+                "id, space_id, occupancy_status, starts_on, ends_on, record_state, source_kind, source_id, created_at"
+                ") VALUES ('50000000-0000-4000-8000-000000000088', ?, 'occupied', '2026-06-01', NULL, "
+                "'valid', 'lease', ?, '2026-06-01T00:00:00Z')",
+                (space_la_2, lease_src),
+            )
+            # Current ownership on archived property PROP_ARCH is retained!
+            conn.exec_driver_sql(
+                "INSERT INTO property_ownerships ("
+                "id, property_id, owner_kind, party_id, starts_on, ends_on, created_at, share_basis_points"
+                ") VALUES ('40000000-0000-4000-8000-000000000088', ?, 'local_operator', NULL, "
+                "'2025-01-01', NULL, '2025-01-01T00:00:00Z', NULL)",
+                (PROP_ARCH,),
+            )
+            # 2. Seed 120 historical ownership rows & 120 historical occupancy rows (years 2000-2024)
+            # to verify SQL lower-bound pruning avoids exhausting QueryBudgetTracker!
+            for idx in range(120):
+                yr = 2000 + (idx // 12)
+                mo = (idx % 12) + 1
+                next_yr = yr + (1 if mo == 12 else 0)
+                next_mo = 1 if mo == 12 else mo + 1
+                start_d = f"{yr:04d}-{mo:02d}-01"
+                end_d = f"{next_yr:04d}-{next_mo:02d}-01"
+                conn.exec_driver_sql(
+                    "INSERT INTO property_ownerships ("
+                    "id, property_id, owner_kind, party_id, starts_on, ends_on, created_at"
+                    ") VALUES (?, ?, 'local_operator', NULL, ?, ?, '2020-01-01T00:00:00Z')",
+                    (f"41000000-0000-4000-8000-{idx:012d}", PROP_LA, start_d, end_d),
+                )
+                conn.exec_driver_sql(
+                    "INSERT INTO space_occupancy_periods ("
+                    "id, space_id, occupancy_status, starts_on, ends_on, record_state, source_kind, created_at"
+                    ") VALUES (?, ?, 'occupied', ?, ?, 'valid', 'manual', '2020-01-01T00:00:00Z')",
+                    (f"51000000-0000-4000-8000-{idx:012d}", SPACE_LA, start_d, end_d),
+                )
+    finally:
+        engine.dispose()
+
+    readers = build_portfolio_export_readers()
+    from app.modules.exports.domain.models import SelectionOrigin
+
+    # A7-05: Naive as_of_utc is rejected explicitly.
+    naive_ctx = SnapshotContext(
+        workspace_id=WS_ID,
+        workspace_generation="1",
+        as_of_utc="2026-12-30T03:00:00",
+        format_version="1.0",
+        disclosures=DisclosureOptions(),
+    )
+    snap_port = SQLiteSnapshotPort(
+        SQLiteSnapshotConfig(database_path=biz_db, utc_now_fn=lambda: AS_OF_UTC)
+    )
+    budget = DeadlineBudget(clock=time.monotonic)
+    qbudget = QueryBudgetTracker(max_total_queries=80, max_queries_per_dataset=20)
+    with snap_port.open_pinned_snapshot(
+        SnapshotOpenRequest(WS_ID, 1, budget, qbudget, lambda: None)
+    ) as snap:
+        with pytest.raises(ValueError, match="timezone-aware"):
+            list(
+                readers["portfolio/properties"].read_batches(
+                    snap.connection,
+                    naive_ctx,
+                    DatasetReadScope("portfolio/properties", SelectionOrigin.SELECTED),
+                )
+            )
+
+        ctx_p1 = SnapshotContext(
+            workspace_id=WS_ID,
+            workspace_generation="1",
+            as_of_utc="2026-12-30T03:00:00Z",
+            format_version="1.0",
+            disclosures=DisclosureOptions(),
+            max_batch_rows=1,
+        )
+
+        # A7-01: 120 historical rows pruned in SQL -> stays well below 20-query per-dataset cap!
+        qbudget.enter_dataset("portfolio/property_ownerships")
+        owns = [
+            r
+            for b in readers["portfolio/property_ownerships"].read_batches(
+                snap.connection,
+                ctx_p1,
+                DatasetReadScope("portfolio/property_ownerships", SelectionOrigin.SELECTED),
+            )
+            for r in b.rows
+        ]
+        qbudget.leave_dataset()
+        assert qbudget.per_dataset_queries["portfolio/property_ownerships"] <= 10
+        assert "40000000-0000-4000-8000-000000000088" in {r["ownership_id"] for r in owns}
+
+        qbudget.enter_dataset("portfolio/space_occupancy")
+        occs = [
+            r
+            for b in readers["portfolio/space_occupancy"].read_batches(
+                snap.connection,
+                ctx_p1,
+                DatasetReadScope("portfolio/space_occupancy", SelectionOrigin.SELECTED),
+            )
+            for r in b.rows
+        ]
+        qbudget.leave_dataset()
+        assert qbudget.per_dataset_queries["portfolio/space_occupancy"] <= 10
+        lease_occ = next(r for r in occs if r["space_id"] == space_la_2)
+        assert lease_occ["source_kind"] == "lease" and lease_occ["source_id"] == lease_src
+
+        # A7-02: EXPLAIN QUERY PLAN verifies indexed SEARCH (not full SCAN) for row-value keyset!
+        plan_occ = " ".join(
+            str(r[3])
+            for r in snap.connection.exec_driver_sql(
+                "EXPLAIN QUERY PLAN SELECT o.id FROM space_occupancy_periods o "
+                "WHERE o.record_state = 'valid' AND (o.ends_on IS NULL OR o.ends_on > '2026-12-29') "
+                "AND (o.space_id, o.starts_on, o.id) > ('a', '2026-01-01', 'b') "
+                "ORDER BY o.space_id ASC, o.starts_on ASC, o.id ASC LIMIT 10"
+            ).all()
+        )
+        assert "SEARCH o USING INDEX space_occupancy_periods_space_dates" in plan_occ
+
+        # A7-06: Multi-space (property_id, space_id) keyset tie-breaking & past available_on -> available_now.
+        spaces = [
+            r
+            for b in readers["portfolio/spaces"].read_batches(
+                snap.connection,
+                ctx_p1,
+                DatasetReadScope("portfolio/spaces", SelectionOrigin.SELECTED),
+            )
+            for r in b.rows
+        ]
+        assert [(r["property_id"], r["space_id"]) for r in spaces] == sorted(
+            [
+                (PROP_LA, SPACE_LA),
+                (PROP_LA, space_la_2),
+                (PROP_TYO, SPACE_TYO),
+                (PROP_ARCH, SPACE_ARCH),
+            ]
+        )
+        suite_b = next(r for r in spaces if r["space_id"] == space_la_2)
+        assert suite_b["availability_at_export"] == "available_now"
+        avail_rows = {
+            r["space_id"]: r
+            for b in readers["portfolio/space_availability"].read_batches(
+                snap.connection,
+                ctx_p1,
+                DatasetReadScope("portfolio/space_availability", SelectionOrigin.SELECTED),
+            )
+            for r in b.rows
+        }
+        assert avail_rows[space_la_2]["availability_status"] == "available_on"
+        assert avail_rows[space_la_2]["source_kind"] == "lease"
+        assert avail_rows[space_la_2]["source_id"] == lease_src
+
+        # A7-04: Direct REQUIRED reader calls minimize emitted fields to required_when_parent only!
+        req_props = [
+            r
+            for b in readers["portfolio/properties"].read_batches(
+                snap.connection,
+                ctx_p1,
+                DatasetReadScope(
+                    "portfolio/properties",
+                    SelectionOrigin.REQUIRED,
+                    required_keys=frozenset({(PROP_LA,)}),
+                ),
+            )
+            for r in b.rows
+        ]
+        assert len(req_props) == 1
+        assert req_props[0]["property_id"] == PROP_LA
+        assert req_props[0]["notes"] is None
+        assert req_props[0]["address_line_1"] is None
+        assert req_props[0]["local_date_at_export"] is None
+
+        req_spaces = [
+            r
+            for b in readers["portfolio/spaces"].read_batches(
+                snap.connection,
+                ctx_p1,
+                DatasetReadScope(
+                    "portfolio/spaces",
+                    SelectionOrigin.REQUIRED,
+                    required_keys=frozenset({(space_la_2,)}),
+                ),
+            )
+            for r in b.rows
+        ]
+        assert len(req_spaces) == 1
+        assert req_spaces[0]["space_id"] == space_la_2
+        assert req_spaces[0]["suite_or_floor"] is None
+        assert req_spaces[0]["notes"] is None
+        assert req_spaces[0]["occupancy_at_export"] is None
