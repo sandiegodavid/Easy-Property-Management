@@ -346,6 +346,33 @@ class SyncMemberRoutingReply(Contract):
     applied_count: Count = 0
 
 
+class InspectExports(Contract):
+    method: Literal["inspect_exports"] = "inspect_exports"
+    binding: IdentityBinding
+    support_reference: Annotated[str, Field(min_length=1, max_length=64)] | None = None
+
+
+class ExportsIncidentStatus(Contract):
+    binding: IdentityBinding
+    status: dict[str, object]
+    observed_at: EpochMillis
+
+
+class ExecuteExportsIncidentAction(Contract):
+    method: Literal["execute_exports_incident_action"] = "execute_exports_incident_action"
+    binding: IdentityBinding
+    action: Literal["cancel", "invalidate", "retry_cleanup", "suspend", "resume"]
+    actor_id: Annotated[str, Field(min_length=1, max_length=128)]
+    reason_code: Annotated[str, Field(min_length=3, max_length=64)]
+    operation_id: CanonicalId | None = None
+
+
+class ExportsIncidentActionReply(Contract):
+    binding: IdentityBinding
+    result: dict[str, object]
+    observed_at: EpochMillis
+
+
 HandoffRequest = Annotated[
     ObserveDestination
     | LookupIssuance
@@ -362,7 +389,9 @@ HandoffRequest = Annotated[
     | InspectSource
     | InspectIntegrity
     | RecheckIntegrity
-    | ExecuteIntegrityRemediation,
+    | ExecuteIntegrityRemediation
+    | InspectExports
+    | ExecuteExportsIncidentAction,
     Field(discriminator="method"),
 ]
 
@@ -407,6 +436,12 @@ _REPLY_CHECKERS = {
         isinstance(result, IntegrityInspection) and result.binding == call.binding
     ),
     ExecuteIntegrityRemediation: _check_remediation_reply,
+    InspectExports: lambda call, result: (
+        isinstance(result, ExportsIncidentStatus) and result.binding == call.binding
+    ),
+    ExecuteExportsIncidentAction: lambda call, result: (
+        isinstance(result, ExportsIncidentActionReply) and result.binding == call.binding
+    ),
     ObserveDestination: _check_destination_observation,
     LookupIssuance: lambda call, result: result is None or result == call.receipt,
     ReadContinuation: lambda call, result: (

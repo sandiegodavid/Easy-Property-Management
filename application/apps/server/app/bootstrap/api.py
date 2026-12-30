@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
@@ -637,7 +638,7 @@ def create_app(  # noqa: C901, PLR0915
                             "Operator identity runtime startup failed; continuing in degraded mode."
                         )
                 elif runtime.ready:
-                    _reconcile_standalone_exports(app)
+                    await stack.enter_async_context(_standalone_exports_lifespan(app, runtime))
                 yield
         finally:
             try:
@@ -1196,3 +1197,45 @@ async def _automatic_backup_scheduler(backups: BackupService, runtime: Workspace
             logger.exception("Automatic backup worker crashed; recording failure before retrying.")
             backups.record_scheduler_failure(error)
         await asyncio.sleep(60)
+
+
+@asynccontextmanager
+async def _standalone_exports_lifespan(app: FastAPI, runtime: WorkspaceRuntime):
+    _reconcile_standalone_exports(app)
+    standalone_rt = getattr(app.state, "standalone_exports_runtime", None)
+    if standalone_rt is None:
+        yield
+        return
+    stop_event = asyncio.Event()
+    sweeper = asyncio.create_task(_standalone_exports_sweeper(standalone_rt, runtime, stop_event))
+    try:
+        yield
+    finally:
+        stop_event.set()
+        try:
+            await sweeper
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            logger.exception("Standalone CSV exports sweeper stopped unexpectedly.")
+
+
+async def _standalone_exports_sweeper(
+    exports_runtime: LazyWorkspaceExportsRuntime,
+    runtime: WorkspaceRuntime,
+    stop_event: asyncio.Event,
+) -> None:
+    """Periodically expire due CSV artifacts and retry cleanup (~60s ±10s jitter)."""
+    while not stop_event.is_set() and runtime.writer_lock_acquired:
+        delay = 60.0 + random.uniform(-10.0, 10.0)
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=max(1.0, delay))
+            return
+        except TimeoutError:
+            pass
+        if not runtime.ready:
+            continue
+        try:
+            await asyncio.to_thread(exports_runtime.run_periodic_sweep_if_existing)
+        except Exception:
+            logger.warning("Standalone CSV exports periodic sweep deferred.")

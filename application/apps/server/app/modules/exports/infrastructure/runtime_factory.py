@@ -14,10 +14,17 @@ import threading
 from typing import Literal
 from urllib.parse import urlencode
 
-from app.modules.exports.application.authorization import ExportAuthorizationService
+from app.modules.exports.application.authorization import (
+    ExportAuthError,
+    ExportAuthorizationService,
+)
 from app.modules.exports.application.delivery import (
     CleanupRetryScheduler,
     ExportDeliveryService,
+)
+from app.modules.exports.application.incident_controls import (
+    ExportIncidentControlService,
+    IncidentControlDeps,
 )
 from app.modules.exports.application.package_executor import (
     ExportPackageExecutor,
@@ -208,6 +215,64 @@ def _hosted_reauth_url(challenge_id: str) -> str:
     return f"/auth/start?{params}"
 
 
+def _build_hosted_worker_authority_checker(cfg: ExportsRuntimeConfig):
+    if cfg.mode != "hosted" or cfg.hosted_sessions is None:
+        return None
+    engine = getattr(cfg.hosted_sessions, "engine", None)
+    if engine is None:
+        return None
+
+    def _check(operation) -> None:
+        from sqlalchemy import text
+
+        with engine.connect() as conn:
+            meta = (
+                conn.execute(
+                    text(
+                        "SELECT effective_access, resource_generation, maintenance_operation_id "
+                        "FROM main.access_meta WHERE id=1"
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if (
+                meta is None
+                or meta["effective_access"] != "enabled"
+                or meta["maintenance_operation_id"] is not None
+                or int(meta["resource_generation"]) != operation.workspace_generation
+            ):
+                raise ExportAuthError(
+                    "workspace_authority_fenced",
+                    403,
+                    "Workspace access or generation changed during export.",
+                )
+            member = (
+                conn.execute(
+                    text(
+                        "SELECT role, status, revision FROM main.workspace_members "
+                        "WHERE member_id=:mid"
+                    ),
+                    {"mid": operation.initiating_member_id},
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if (
+                member is None
+                or member["status"] != "active"
+                or member["role"] != "primary"
+                or int(member["revision"]) != operation.authority_revision
+            ):
+                raise ExportAuthError(
+                    "primary_authority_lost",
+                    403,
+                    "Initiating member no longer holds workspace Primary authority.",
+                )
+
+    return _check
+
+
 def _build_auth_port(cfg: ExportsRuntimeConfig, workspace_id: str):
     if cfg.mode == "hosted":
         if cfg.hosted_sessions is None:
@@ -281,13 +346,122 @@ class LazyWorkspaceExportsRuntime:
         self._lock = threading.Lock()
         self._service: WorkspaceExportsService | None = None
         self._store: ExportsStore | None = None
+        self._capacity: FileHostCapacityManager | None = None
+        self._auth_port: HostedExportAuthAdapter | StandaloneExportAuthAdapter | None = None
+        self._workspace_id: str | None = None
+
+    def has_existing_store(self) -> bool:
+        return (self._cfg.exports_root / "exports.sqlite").is_file() and (
+            self._cfg.business_database_path.is_file()
+        )
 
     def reconcile_if_existing(self) -> None:
         """Run startup reconciliation eagerly on lifespan boot when exports.sqlite already exists."""
-        if (self._cfg.exports_root / "exports.sqlite").is_file() and (
-            self._cfg.business_database_path.is_file()
-        ):
+        if self.has_existing_store():
             self.get_service()
+
+    def run_periodic_sweep_if_existing(self) -> tuple[int, int]:
+        """Expire due artifacts, run cleanup retries & retention if exports.sqlite exists."""
+        if not self.has_existing_store():
+            return 0, 0
+        svc = self.get_service()
+        assert self._store is not None and self._workspace_id is not None
+        now_ms = self._cfg.now_ms()
+        self._store.sweep_expired_artifacts(self._workspace_id, now_ms=now_ms)
+        for op_id, handle in self._store.list_uncleaned_terminal_artifacts(
+            self._workspace_id, now_ms=now_ms
+        ):
+            svc.cleanup.schedule(
+                self._workspace_id,
+                op_id,
+                artifact_handle=handle,
+                now_ms=now_ms,
+            )
+        cleaned, deferred = svc.cleanup.run_due(
+            now_ms=now_ms,
+            active_readers_fn=svc.delivery.active_downloads_for_operation,
+        )
+        self._store.run_retention_maintenance(self._workspace_id, now_ms=now_ms)
+        return len(cleaned), len(deferred)
+
+    def revoke_session(self, session_id: str) -> None:
+        """Revoke export grants/receipts and active streams for one signed-out session."""
+        now_ms = self._cfg.now_ms()
+        if self._service is not None:
+            self._service.delivery.signal_session_revoked(session_id)
+        if isinstance(self._auth_port, HostedExportAuthAdapter):
+            self._auth_port.revoke_session_grants(session_id, now_ms=now_ms)
+        elif self._cfg.mode == "hosted" and self._cfg.hosted_sessions is not None:
+            HostedExportAuthAdapter(self._cfg.hosted_sessions).revoke_session_grants(
+                session_id, now_ms=now_ms
+            )
+
+    def fence_member(
+        self, member_id: str, *, reason_code: str
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Revoke member export grants/receipts, interrupt jobs, abort streams & schedule cleanup."""
+        now_ms = self._cfg.now_ms()
+        if self._cfg.mode == "hosted" and self._cfg.hosted_sessions is not None:
+            adapter = (
+                self._auth_port
+                if isinstance(self._auth_port, HostedExportAuthAdapter)
+                else HostedExportAuthAdapter(self._cfg.hosted_sessions)
+            )
+            adapter.revoke_member_all(member_id, now_ms=now_ms)
+        if not self.has_existing_store():
+            return (), ()
+        svc = self.get_service()
+        assert self._store is not None and self._workspace_id is not None
+        interrupted, invalidated = self._store.fence_member_authority(
+            self._workspace_id, member_id, reason_code=reason_code, now_ms=now_ms
+        )
+        self._abort_and_schedule_cleanup(svc, (*interrupted, *invalidated), now_ms=now_ms)
+        return interrupted, invalidated
+
+    def fence_workspace_generation(
+        self, *, reason_code: str
+    ) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
+        """Revoke workspace export grants/receipts, advance generation & invalidate prior artifacts."""
+        now_ms = self._cfg.now_ms()
+        if self._cfg.mode == "hosted" and self._cfg.hosted_sessions is not None:
+            adapter = (
+                self._auth_port
+                if isinstance(self._auth_port, HostedExportAuthAdapter)
+                else HostedExportAuthAdapter(self._cfg.hosted_sessions)
+            )
+            adapter.revoke_workspace_all(now_ms=now_ms)
+        if not self.has_existing_store():
+            return 1, (), ()
+        svc = self.get_service()
+        assert self._store is not None and self._workspace_id is not None
+        new_gen, interrupted, invalidated = self._store.advance_workspace_generation(
+            self._workspace_id, reason_code=reason_code, now_ms=now_ms
+        )
+        self._abort_and_schedule_cleanup(svc, (*interrupted, *invalidated), now_ms=now_ms)
+        return new_gen, interrupted, invalidated
+
+    def _abort_and_schedule_cleanup(
+        self,
+        svc: WorkspaceExportsService,
+        operation_ids: Sequence[str],
+        *,
+        now_ms: int,
+    ) -> None:
+        assert self._store is not None and self._workspace_id is not None
+        for op_id in operation_ids:
+            svc.delivery.signal_operation_revoked(op_id)
+            op = self._store.get_operation(self._workspace_id, op_id, now_ms=now_ms)
+            if op is not None and op.artifact_handle is not None:
+                svc.cleanup.schedule(
+                    self._workspace_id,
+                    op_id,
+                    artifact_handle=op.artifact_handle,
+                    now_ms=now_ms,
+                )
+        svc.cleanup.run_due(
+            now_ms=now_ms,
+            active_readers_fn=svc.delivery.active_downloads_for_operation,
+        )
 
     def get_service(self) -> WorkspaceExportsService:
         with self._lock:
@@ -354,11 +528,24 @@ class LazyWorkspaceExportsRuntime:
                     capacity=capacity,
                     executor=executor,
                     generation_reader=lambda: _current_workspace_generation(cfg),
+                    authority_checker=_build_hosted_worker_authority_checker(cfg),
                 ),
             )
             delivery = ExportDeliveryService(store=store, spool=spool)
             cleanup = CleanupRetryScheduler(store=store, spool=spool, capacity=capacity)
-            auth_service = ExportAuthorizationService(_build_auth_port(cfg, workspace_id), store)
+            incidents = ExportIncidentControlService(
+                IncidentControlDeps(
+                    workspace_id=workspace_id,
+                    store=store,
+                    delivery=delivery,
+                    cleanup=cleanup,
+                    capacity=capacity,
+                    spool_budget_bytes=HostCapacityConfig(spool_dir=spool_dir).spool_budget_bytes,
+                    now_ms=cfg.now_ms,
+                )
+            )
+            auth_port = _build_auth_port(cfg, workspace_id)
+            auth_service = ExportAuthorizationService(auth_port, store)
             svc = WorkspaceExportsService(
                 WorkspaceExportsConfig(
                     mode=cfg.mode,
@@ -376,9 +563,13 @@ class LazyWorkspaceExportsRuntime:
                     spool=spool,
                     cleanup=cleanup,
                     estimator=SQLiteExportCountEstimator(cfg.business_database_path),
+                    incidents=incidents,
                 ),
             )
             self._store = store
+            self._capacity = capacity
+            self._auth_port = auth_port
+            self._workspace_id = workspace_id
             self._service = svc
             return svc
 
@@ -390,3 +581,6 @@ class LazyWorkspaceExportsRuntime:
             if self._store is not None:
                 self._store.close()
                 self._store = None
+            self._capacity = None
+            self._auth_port = None
+            self._workspace_id = None

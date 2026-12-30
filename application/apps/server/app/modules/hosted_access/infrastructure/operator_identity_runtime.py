@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import random
 import shutil
 import socket
 import sqlite3
@@ -59,6 +60,8 @@ from app.modules.hosted_access.api.operator_team import (
     operator_team_router,
 )
 from app.modules.hosted_access.application.handoff_channel import (
+    ExportsIncidentActionReply,
+    ExportsIncidentStatus,
     IntegrityInspection,
     IntegrityRemediationReply,
     SourceInspection,
@@ -521,6 +524,10 @@ def compose_operator_identity(
         )
     )
 
+    inspect_exports, execute_exports_incident = _exports_incident_handlers(
+        app, inputs, current_binding
+    )
+
     dispatch = DestinationDispatch(
         owner,
         runtime=runtime,
@@ -530,6 +537,8 @@ def compose_operator_identity(
         integrity_inspector=inspect_integrity,
         integrity_rechecker=recheck_integrity,
         integrity_remediator=remediate_integrity,
+        exports_inspector=inspect_exports,
+        exports_incident_executor=execute_exports_incident,
     )
     team_service = _build_team_service(
         _TeamComposition(
@@ -562,6 +571,7 @@ def compose_operator_identity(
             central_origin=central_origin,
         )
     )
+    _wire_exports_revocation(app, lifecycle, team_service)
     app.add_middleware(
         DestinationHTTP,
         destination=auth,
@@ -805,11 +815,31 @@ async def _wait_for_stop(stop, seconds):
         pass
 
 
+_EXPORTS_SWEEP_BASE_SECONDS = 60.0
+_EXPORTS_SWEEP_JITTER_SECONDS = 10.0
+
+
+async def _exports_sweep_loop(exports_rt, stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        delay = _EXPORTS_SWEEP_BASE_SECONDS + random.uniform(
+            -_EXPORTS_SWEEP_JITTER_SECONDS, _EXPORTS_SWEEP_JITTER_SECONDS
+        )
+        await _wait_for_stop(stop, max(1.0, delay))
+        if stop.is_set():
+            return
+        try:
+            await asyncio.to_thread(exports_rt.run_periodic_sweep_if_existing)
+        except Exception:
+            logging.getLogger(__name__).warning("Periodic CSV exports sweep deferred.")
+
+
 def _with_exports_shutdown(app, scheduled):
     @asynccontextmanager
     async def lifespan():
         async with scheduled():
             exports_rt = getattr(app.state, "hosted_exports_runtime", None)
+            stop = asyncio.Event()
+            sweep_task = None
             if exports_rt is not None:
                 try:
                     await asyncio.to_thread(exports_rt.reconcile_if_existing)
@@ -817,13 +847,118 @@ def _with_exports_shutdown(app, scheduled):
                     logging.getLogger(__name__).warning(
                         "Startup CSV exports reconciliation deferred."
                     )
+                sweep_task = asyncio.create_task(_exports_sweep_loop(exports_rt, stop))
             try:
                 yield
             finally:
+                stop.set()
+                if sweep_task is not None:
+                    await sweep_task
                 if exports_rt is not None:
                     exports_rt.shutdown()
 
     return lifespan
+
+
+def _wire_exports_revocation(app, lifecycle: SourceLifecycle, team_service: TeamService) -> None:
+    exports_rt = getattr(app.state, "hosted_exports_runtime", None)
+    if exports_rt is None:
+        return
+
+    def _on_lifecycle_revocation(kind: str, revocation: object) -> None:
+        if kind == "revoke":
+            session_id = getattr(revocation, "session_id", None)
+            if session_id is not None:
+                exports_rt.revoke_session(session_id)
+                return
+            member_id = getattr(revocation, "member_id", None)
+            if member_id is not None:
+                exports_rt.fence_member(member_id, reason_code="sign_out_everywhere")
+                return
+        exports_rt.fence_workspace_generation(reason_code=f"lifecycle_{kind}")
+
+    lifecycle.on_lifecycle_revocation = _on_lifecycle_revocation
+    team_service.on_member_authority_changed = lambda member_id, reason_code: (
+        exports_rt.fence_member(member_id, reason_code=reason_code)
+    )
+
+
+def _empty_exports_status(workspace_id: str, generation: int) -> dict[str, object]:
+    return {
+        "workspaceId": workspace_id,
+        "workspaceGeneration": generation,
+        "admissionsSuspended": False,
+        "suspensionReasonCode": None,
+        "activeOperationCount": 0,
+        "availableArtifactCount": 0,
+        "reservedBytes": 0,
+        "spoolBudgetBytes": 2 * 1024 * 1024 * 1024,
+        "cleanupBacklogCount": 0,
+        "cleanupAlertActive": False,
+        "denialCount15m": 0,
+        "failureCount15m": 0,
+        "denialSpikeAlert": False,
+        "failureSpikeAlert": False,
+        "capacityAlertActive": False,
+        "operations": [],
+    }
+
+
+def _exports_incident_handlers(app, inputs, current_binding):
+    from app.modules.exports.application.incident_controls import AdminIncidentActionRequest
+    from app.modules.exports.domain.lifecycle import ExportStoreError
+
+    def inspect_exports(request):
+        binding = current_binding()
+        if request.binding != binding:
+            raise ProviderDenied()
+        exports_rt = getattr(app.state, "hosted_exports_runtime", None)
+        if exports_rt is None:
+            raise ProviderUnavailable()
+        if not exports_rt.has_existing_store():
+            status = _empty_exports_status(binding.scope.workspace_id, binding.resource_generation)
+        else:
+            status = (
+                exports_rt.get_service()
+                .incidents.inspect_status(support_reference=request.support_reference)
+                .to_dict()
+            )
+        return ExportsIncidentStatus(binding=binding, status=status, observed_at=inputs.clock())
+
+    def execute_exports_incident(request):
+        binding = current_binding()
+        if request.binding != binding:
+            raise ProviderDenied()
+        exports_rt = getattr(app.state, "hosted_exports_runtime", None)
+        if exports_rt is None:
+            raise ProviderUnavailable()
+        try:
+            outcome = (
+                exports_rt.get_service()
+                .incidents.execute_action(
+                    AdminIncidentActionRequest(
+                        action=request.action,
+                        actor_id=request.actor_id,
+                        reason_code=request.reason_code,
+                        operation_id=request.operation_id,
+                    )
+                )
+                .to_dict()
+            )
+        except ExportStoreError as error:
+            outcome = {
+                "action": request.action,
+                "applied": False,
+                "reasonCode": request.reason_code,
+                "operationId": request.operation_id,
+                "errorCode": error.code,
+                "message": str(error),
+            }
+        return ExportsIncidentActionReply(
+            binding=binding, result=outcome, observed_at=inputs.clock()
+        )
+
+    return inspect_exports, execute_exports_incident
 
 
 def _with_restore_retries(recovery, scheduled):

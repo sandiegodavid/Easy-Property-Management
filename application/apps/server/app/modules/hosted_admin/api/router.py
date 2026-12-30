@@ -984,6 +984,115 @@ class _AdminLiteHandlers:
         except (AdminControlError, SemanticConflict, ValidationError) as error:
             return _error_response(error)
 
+    async def inspect_operator_exports(self, operator_id: str, request: Request) -> JSONResponse:
+        try:
+            canonical_id = _canonical_uuid(operator_id)
+            await run_in_threadpool(self._authenticate, request, write=False, sensitive=False)
+            relay = getattr(self.control, "integrity_relay", None)
+            if relay is None:
+                return JSONResponse(
+                    {
+                        "code": "exports_relay_unavailable",
+                        "message": "Operator CSV export incident relay is not configured.",
+                    },
+                    status_code=503,
+                )
+            support_ref = request.query_params.get("support_reference")
+            if support_ref is not None:
+                support_ref = support_ref.strip() or None
+            workspace_id, _comp_id, _rev, access_epoch = await run_in_threadpool(
+                _workspace_context, self.control, canonical_id
+            )
+            reading, error_resp = await self._call_exports_relay(
+                relay.inspect_exports,
+                canonical_id,
+                workspace_id,
+                access_epoch,
+                support_reference=support_ref,
+            )
+            if error_resp is not None:
+                return error_resp
+            return JSONResponse(reading.status | {"observedAt": reading.observed_at})
+        except (AdminControlError, SemanticConflict, ValidationError) as error:
+            return _error_response(error)
+
+    async def execute_operator_export_action(
+        self, operator_id: str, request: Request
+    ) -> JSONResponse:
+        try:
+            canonical_id = _canonical_uuid(operator_id)
+            actor = await run_in_threadpool(self._authenticate, request, write=True, sensitive=True)
+            data = await self.read_body(request)
+            action, reason_code, operation_id = _parse_export_incident_action(data)
+            relay = getattr(self.control, "integrity_relay", None)
+            if relay is None:
+                return JSONResponse(
+                    {
+                        "code": "exports_relay_unavailable",
+                        "message": "Operator CSV export incident relay is not configured.",
+                    },
+                    status_code=503,
+                )
+            workspace_id, _comp_id, _rev, access_epoch = await run_in_threadpool(
+                _workspace_context, self.control, canonical_id
+            )
+            reply, error_resp = await self._call_exports_relay(
+                relay.execute_exports_incident_action,
+                canonical_id,
+                workspace_id,
+                access_epoch,
+                action=action,
+                actor_id=f"admin:{actor.principal_id}",
+                reason_code=reason_code,
+                operation_id=operation_id,
+            )
+            if error_resp is not None:
+                return error_resp
+            result = dict(reply.result)
+            applied = bool(result.get("applied", False))
+            await run_in_threadpool(
+                self.control.record_integrity_audit,
+                actor,
+                action=f"csv_export_{action}",
+                operator_id=canonical_id,
+                safe_facts={
+                    "action": action,
+                    "reasonCode": reason_code,
+                    "applied": applied,
+                    "exportOperationId": operation_id,
+                    "errorCode": result.get("errorCode"),
+                },
+            )
+            return JSONResponse(
+                result | {"observedAt": reply.observed_at},
+                status_code=200
+                if applied
+                else _export_action_error_status(result.get("errorCode")),
+            )
+        except (AdminControlError, SemanticConflict, ValidationError) as error:
+            return _error_response(error)
+
+    async def _call_exports_relay(self, fn, operator_id, workspace_id, access_epoch, **kwargs):
+        try:
+            reply = await run_in_threadpool(fn, operator_id, workspace_id, access_epoch, **kwargs)
+            return reply, None
+        except ProviderDenied:
+            return None, JSONResponse(
+                {
+                    "code": "exports_relay_denied",
+                    "message": "Operator access binding rejected the export incident request.",
+                },
+                status_code=409,
+            )
+        except ProviderUnavailable, TimeoutError, OSError:
+            return None, JSONResponse(
+                {
+                    "code": "exports_relay_unavailable",
+                    "message": "Operator CSV export incident relay is unavailable.",
+                },
+                status_code=503,
+            )
+
     async def read_operator_team(self, operator_id: str, request: Request) -> JSONResponse:
         try:
             canonical_id = _canonical_uuid(operator_id)
@@ -1129,6 +1238,16 @@ def build_admin_lite_router(
         methods=["POST"],
     )
     router.add_api_route(
+        "/api/admin/operators/{operator_id}/exports",
+        handlers.inspect_operator_exports,
+        methods=["GET"],
+    )
+    router.add_api_route(
+        "/api/admin/operators/{operator_id}/exports/actions",
+        handlers.execute_operator_export_action,
+        methods=["POST"],
+    )
+    router.add_api_route(
         "/api/admin/operators/{operator_id}/team",
         handlers.read_operator_team,
         methods=["GET"],
@@ -1160,6 +1279,44 @@ def build_admin_lite_router(
         methods=["GET"],
     )
     return router
+
+
+_EXPORT_INCIDENT_ACTIONS = frozenset({"cancel", "invalidate", "retry_cleanup", "suspend", "resume"})
+
+
+def _parse_export_incident_action(data: dict[str, Any]) -> tuple[str, str, str | None]:
+    action = data.get("action")
+    reason_code = data.get("reasonCode")
+    operation_id = data.get("operationId")
+    if action not in _EXPORT_INCIDENT_ACTIONS or not isinstance(reason_code, str):
+        raise AdminControlError(
+            "invalid_request",
+            "action and reasonCode are required for export incident controls.",
+            status=400,
+        )
+    reason = reason_code.strip()
+    if not 3 <= len(reason) <= 64:
+        raise AdminControlError(
+            "reason_required",
+            "reasonCode must be 3-64 safe characters.",
+            status=400,
+        )
+    canonical_op = _canonical_uuid(operation_id) if operation_id is not None else None
+    if action in {"cancel", "invalidate"} and canonical_op is None:
+        raise AdminControlError(
+            "operation_id_required",
+            "operationId is required for cancel and invalidate actions.",
+            status=400,
+        )
+    return action, reason, canonical_op
+
+
+def _export_action_error_status(error_code: object) -> int:
+    if error_code == "operation_not_found":
+        return 404
+    if error_code in {"reason_required", "operation_id_required"}:
+        return 400
+    return 409
 
 
 def _parse_stage_break_glass_body(data: dict[str, Any]) -> StageBreakGlassInput:

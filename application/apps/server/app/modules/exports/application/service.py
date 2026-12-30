@@ -21,6 +21,9 @@ from app.modules.exports.application.delivery import (
     PreparedDownloadStream,
     StreamOpenContext,
 )
+from app.modules.exports.application.incident_controls import (
+    ExportIncidentControlService,
+)
 from app.modules.exports.application.registry import ExportRegistry
 from app.modules.exports.application.spool_ports import EncryptedSpoolPort
 from app.modules.exports.application.store_ports import ExportsStorePort
@@ -85,6 +88,7 @@ class WorkspaceExportsDeps:
     spool: EncryptedSpoolPort
     cleanup: CleanupRetryScheduler
     estimator: CountEstimatorPort
+    incidents: ExportIncidentControlService | None = None
 
 
 @dataclass(frozen=True)
@@ -254,6 +258,7 @@ class WorkspaceExportsService:
         self._spool = deps.spool
         self._cleanup = deps.cleanup
         self._estimator = deps.estimator
+        self._incidents = deps.incidents
         self._started = False
         self._start_lock = threading.Lock()
 
@@ -264,6 +269,20 @@ class WorkspaceExportsService:
     @property
     def registry(self) -> ExportRegistry:
         return self._registry
+
+    @property
+    def incidents(self) -> ExportIncidentControlService:
+        if self._incidents is None:
+            raise RuntimeError("Export incident control service is not configured.")
+        return self._incidents
+
+    @property
+    def delivery(self) -> ExportDeliveryService:
+        return self._delivery
+
+    @property
+    def cleanup(self) -> CleanupRetryScheduler:
+        return self._cleanup
 
     def ensure_started(self) -> None:
         with self._start_lock:

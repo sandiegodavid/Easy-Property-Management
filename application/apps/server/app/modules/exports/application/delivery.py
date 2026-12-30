@@ -157,6 +157,7 @@ class ExportDeliveryService:
         self._active_by_workspace: dict[str, int] = {}
         self._active_by_operation: dict[str, int] = {}
         self._revoked_operations: set[str] = set()
+        self._revoked_sessions: set[str] = set()
 
     def active_downloads_for_operation(self, operation_id: str) -> int:
         with self._lock:
@@ -166,6 +167,11 @@ class ExportDeliveryService:
         """Immediately override grace on any in-flight stream and block new opens."""
         with self._lock:
             self._revoked_operations.add(operation_id)
+
+    def signal_session_revoked(self, session_id: str) -> None:
+        """Immediately terminate in-flight streams owned by one signed-out session."""
+        with self._lock:
+            self._revoked_sessions.add(session_id)
 
     def _acquire_download_slot(self, workspace_id: str, operation_id: str) -> None:
         with self._lock:
@@ -226,9 +232,14 @@ class ExportDeliveryService:
         now_ms: int,
     ) -> None:
         op_id = ctx.operation.operation_id
+        session_id = ctx.principal.session_id
         with self._lock:
             if op_id in self._revoked_operations:
                 raise ExportStreamAbortedError("stream_revoked", "Export stream was revoked.")
+            if session_id is not None and session_id in self._revoked_sessions:
+                raise ExportStreamAbortedError(
+                    "session_revoked", "Export download session was signed out during transfer."
+                )
         try:
             ctx.check_still_authorized()
         except Exception as exc:
@@ -288,11 +299,14 @@ class ExportDeliveryService:
         now_ms: int,
     ) -> tuple[str, str, int, str, int]:
         op = ctx.operation
+        session_id = ctx.principal.session_id
         with self._lock:
             if op.operation_id in self._revoked_operations:
                 raise ExportDeliveryError(
                     "artifact_unavailable", 410, "Export artifact has been revoked."
                 )
+            if session_id is not None and session_id in self._revoked_sessions:
+                raise ExportDeliveryError("session_revoked", 401, "Session has been signed out.")
         if (
             op.artifact_state != ArtifactState.AVAILABLE
             or op.artifact_handle is None

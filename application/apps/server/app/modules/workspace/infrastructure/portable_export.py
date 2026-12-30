@@ -102,6 +102,7 @@ _FORBIDDEN_ARCHIVE_FILENAMES = (
     "recovery.sqlite",
     "admin.sqlite",
     "exports.sqlite",
+    "spool.key",
 )
 
 

@@ -12,6 +12,10 @@ import uuid
 from sqlalchemy import Connection
 from sqlalchemy.exc import IntegrityError
 
+from app.modules.exports.application.incident_controls import (
+    AdminCleanupRetryAudit,
+    AdminOperationAction,
+)
 from app.modules.exports.domain.contract_v1 import DATASETS_V1
 from app.modules.exports.domain.lifecycle import (
     ACTIVE_GENERATION_LIMIT_PER_WORKSPACE,
@@ -38,6 +42,13 @@ from app.modules.exports.domain.lifecycle import (
     fingerprint_request_key,
 )
 from app.modules.exports.domain.models import SelectionOrigin
+from app.modules.exports.infrastructure.store_admin import (
+    admin_cancel_operation_tx,
+    admin_invalidate_artifact_tx,
+    count_recent_anomalies_tx,
+    list_recent_admin_tx,
+    list_uncleaned_terminal_artifacts_tx,
+)
 from app.modules.exports.infrastructure.store_maintenance import (
     advance_workspace_generation_tx,
     fence_member_authority_tx,
@@ -1145,6 +1156,73 @@ class ExportsStore:
     ) -> RetentionMaintenanceReport:
         with self._write_tx() as conn:
             return run_retention_maintenance_tx(conn, workspace_id=workspace_id, now_ms=now_ms)
+
+    def list_recent_admin(
+        self,
+        workspace_id: str,
+        *,
+        support_reference: str | None = None,
+        now_ms: int,
+        limit: int = 20,
+    ) -> tuple[ExportOperationRecord, ...]:
+        self._expire_if_due(workspace_id, now_ms=now_ms)
+        with self._engine.connect() as conn:
+            return list_recent_admin_tx(
+                conn,
+                workspace_id,
+                support_reference=support_reference,
+                limit=limit,
+            )
+
+    def count_recent_security_anomalies(
+        self,
+        workspace_id: str,
+        *,
+        window_ms: int = 15 * 60 * 1000,
+        now_ms: int,
+    ) -> tuple[int, int]:
+        with self._engine.connect() as conn:
+            return count_recent_anomalies_tx(conn, workspace_id, window_ms=window_ms, now_ms=now_ms)
+
+    def list_uncleaned_terminal_artifacts(
+        self,
+        workspace_id: str,
+        *,
+        now_ms: int,
+    ) -> tuple[tuple[str, str], ...]:
+        self._expire_if_due(workspace_id, now_ms=now_ms)
+        with self._engine.connect() as conn:
+            return list_uncleaned_terminal_artifacts_tx(conn, workspace_id)
+
+    def admin_cancel_operation(self, action: AdminOperationAction) -> ExportOperationRecord:
+        with self._write_tx() as conn:
+            return admin_cancel_operation_tx(conn, action)
+
+    def admin_invalidate_artifact(self, action: AdminOperationAction) -> ExportOperationRecord:
+        with self._write_tx() as conn:
+            return admin_invalidate_artifact_tx(conn, action)
+
+    def record_admin_cleanup_retry(self, audit: AdminCleanupRetryAudit) -> None:
+        with self._write_tx() as conn:
+            meta = load_meta(conn, audit.workspace_id)
+            append_event(
+                conn,
+                SecurityAuditEventRequest(
+                    workspace_id=audit.workspace_id,
+                    workspace_generation=meta.workspace_generation,
+                    event_type=ExportEventType.ADMIN_INTERVENTION,
+                    actor_kind=ExportActorKind.ADMIN,
+                    actor_id=audit.actor_id,
+                    correlation_id=f"admin_cleanup:{audit.now_ms}",
+                    reason_code=audit.reason_code,
+                    measurements={
+                        "action": "retry_cleanup",
+                        "cleaned_count": audit.cleaned_count,
+                        "deferred_count": audit.deferred_count,
+                    },
+                ),
+                now_ms=audit.now_ms,
+            )
 
     def get_operation(
         self,

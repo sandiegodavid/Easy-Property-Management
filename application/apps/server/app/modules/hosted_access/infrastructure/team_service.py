@@ -59,6 +59,7 @@ class TeamServiceInputs:
     source_origin: str
     central_origin: str
     business_bridge: BusinessTeamBridge | None = None
+    on_member_authority_changed: Callable[[str, str], None] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -322,6 +323,23 @@ def _write_receipt_and_audit(conn, meta, record: _ReceiptWrite, now: int) -> int
     return next_rev
 
 
+def _revoke_member_export_tokens(conn, member_id: str, now: int) -> None:
+    conn.execute(
+        text(
+            "UPDATE main.export_download_grants SET revoked_at=MAX(:now, verified_at) "
+            "WHERE member_id=:mid AND revoked_at IS NULL"
+        ),
+        {"mid": member_id, "now": now},
+    )
+    conn.execute(
+        text(
+            "UPDATE main.export_admission_receipts SET revoked_at=MAX(:now, verified_at) "
+            "WHERE member_id=:mid AND revoked_at IS NULL"
+        ),
+        {"mid": member_id, "now": now},
+    )
+
+
 def _member_entry(row, source_revision: int) -> SyncMemberRoutingEntry:
     return SyncMemberRoutingEntry(
         member_id=row["member_id"],
@@ -361,7 +379,12 @@ class TeamService:
         self.source_origin = inputs.source_origin
         self.central_origin = inputs.central_origin
         self.business_bridge = inputs.business_bridge
+        self.on_member_authority_changed = inputs.on_member_authority_changed
         self.sync_needed = Event()
+
+    def _notify_member_authority_changed(self, member_id: str, reason_code: str) -> None:
+        if self.on_member_authority_changed is not None:
+            self.on_member_authority_changed(member_id, reason_code)
 
     def _current(self, conn):
         row = (
@@ -1007,6 +1030,7 @@ class TeamService:
                 ),
                 {"mid": target_member_id},
             )
+            _revoke_member_export_tokens(conn, target_member_id, now)
             result = {"memberId": target_member_id, "revoked": True}
             next_rev = _write_receipt_and_audit(
                 conn,
@@ -1024,6 +1048,7 @@ class TeamService:
             entry = _member_entry(target, next_rev).model_copy(
                 update={"revoke_sessions_before": now + 1}
             )
+        self._notify_member_authority_changed(target_member_id, "revoke_member_sessions")
         self._sync_best_effort((entry,))
         return {**result, "replayed": False}
 
@@ -1088,6 +1113,7 @@ class TeamService:
                 ),
                 {"now": now, "op": meta["operator_id"], "mid": target_member_id},
             )
+            _revoke_member_export_tokens(conn, target_member_id, now)
             result = {
                 "memberId": target_member_id,
                 "status": "removed",
@@ -1109,6 +1135,7 @@ class TeamService:
             removed_row = {**dict(target), "status": "removed"}
             entry = _member_entry(removed_row, next_rev)
             display_name = target["display_name"]
+        self._notify_member_authority_changed(target_member_id, "member_removed")
         # Phase 2: crash-safe active-draft discard + profile archive via OperatorService
         if self.business_bridge is not None:
             self.business_bridge.discard_removed_member_drafts(actor.member_id, target_member_id)
@@ -1374,6 +1401,7 @@ class TeamService:
                 ),
                 {"cid": request.challenge_id, "now": now, "tid": request.transfer_id},
             )
+            _revoke_member_export_tokens(conn, outgoing["member_id"], now)
             result = {
                 "transferId": request.transfer_id,
                 "state": "completed",
@@ -1409,6 +1437,8 @@ class TeamService:
             )
             new_primary_subject = incoming["subject"]
             new_primary_email_key = incoming["email_key"]
+            outgoing_member_id = outgoing["member_id"]
+        self._notify_member_authority_changed(outgoing_member_id, "primary_transferred")
         self._sync_best_effort(
             entries,
             primary_subject=new_primary_subject,
