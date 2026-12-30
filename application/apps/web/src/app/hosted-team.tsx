@@ -9,6 +9,7 @@ import { roleLabel, useCapability, useCurrentMember, type MemberRole } from "./c
 import {
   checkHostedResponse,
   hostedCsrfToken,
+  hostedMode,
   managedHostedMode,
   pauseHostedSession,
 } from "./hosted-session-state";
@@ -338,6 +339,10 @@ function OrphanedReconciliationsSection({
       });
       if (!current.data) throw new Error("This recovery record could not be loaded.");
       const saved = current.data;
+      if (saved.revision !== record.revision || saved.status !== record.status) {
+        await orphaned.refetch();
+        throw new Error("This form changed. Review the refreshed list before continuing.");
+      }
       const controller = new RecoveryController(
         scope,
         record.id,
@@ -352,7 +357,14 @@ function OrphanedReconciliationsSection({
         saved,
       );
       try {
-        if (managedHostedMode()) await controller.claimEditing();
+        if (hostedMode()) {
+          try {
+            await controller.claimEditing();
+          } catch (claimError) {
+            await orphaned.refetch();
+            throw claimError;
+          }
+        }
         await controller.reconcile();
         const targetUrl =
           saved.formKey === "coverage.review"
@@ -434,7 +446,7 @@ function OrphanedReconciliationsSection({
 }
 
 export function HostedTeamSettings() {
-  const { scope } = useWorkspace();
+  const { scope, refetchBootstrap } = useWorkspace();
   const currentMember = useCurrentMember();
   const canManage = useCapability("team.manage.standard");
   const isPrimary = currentMember?.role === "primary";
@@ -463,38 +475,54 @@ export function HostedTeamSettings() {
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [orphanRefreshToken, setOrphanRefreshToken] = useState(0);
 
-  const applyTeamPayload = useCallback((data: TeamOverviewPayload) => {
-    setOverview(data);
-    setLoadError("");
-    setNameDrafts((prev) => {
-      const next: Record<string, string> = {};
-      for (const member of data.members) {
-        next[member.memberId] = prev[member.memberId] ?? member.displayName;
-      }
-      return next;
-    });
-    setRoleDrafts((prev) => {
-      const next: Record<string, Exclude<MemberRole, "primary">> = {};
-      for (const member of data.members) {
-        if (member.role !== "primary") {
-          next[member.memberId] = prev[member.memberId] ?? member.role;
+  const applyTeamPayload = useCallback(
+    (data: TeamOverviewPayload, options?: { forceSync?: boolean; resetMemberId?: string }) => {
+      const forceSync = options?.forceSync ?? false;
+      const resetMemberId = options?.resetMemberId;
+      setOverview(data);
+      setLoadError("");
+      setNameDrafts((prev) => {
+        const next: Record<string, string> = {};
+        for (const member of data.members) {
+          next[member.memberId] =
+            forceSync || resetMemberId === member.memberId
+              ? member.displayName
+              : (prev[member.memberId] ?? member.displayName);
         }
-      }
-      return next;
-    });
-  }, []);
+        return next;
+      });
+      setRoleDrafts((prev) => {
+        const next: Record<string, Exclude<MemberRole, "primary">> = {};
+        for (const member of data.members) {
+          if (member.role !== "primary") {
+            next[member.memberId] =
+              forceSync || resetMemberId === member.memberId
+                ? member.role
+                : (prev[member.memberId] ?? member.role);
+          }
+        }
+        return next;
+      });
+    },
+    [],
+  );
 
   const loadTeam = useCallback(
-    async (signal?: AbortSignal) => {
+    async (options?: { signal?: AbortSignal; forceSync?: boolean; resetMemberId?: string }) => {
       setLoadError("");
       try {
-        const data = await teamFetch<TeamOverviewPayload>("/api/hosted/team", { signal });
-        applyTeamPayload(data);
+        const data = await teamFetch<TeamOverviewPayload>("/api/hosted/team", {
+          signal: options?.signal,
+        });
+        applyTeamPayload(data, {
+          forceSync: options?.forceSync,
+          resetMemberId: options?.resetMemberId,
+        });
       } catch (error) {
-        if (signal?.aborted) return;
+        if (options?.signal?.aborted) return;
         setLoadError(error instanceof Error ? error.message : "Could not load workspace team.");
       } finally {
-        if (!signal?.aborted) setLoading(false);
+        if (!options?.signal?.aborted) setLoading(false);
       }
     },
     [applyTeamPayload],
@@ -610,7 +638,7 @@ export function HostedTeamSettings() {
   }
 
   async function refreshBootstrap() {
-    await scope.client.invalidateQueries({ queryKey: ["operator-bootstrap"] });
+    await refetchBootstrap();
   }
 
   async function handleInviteSubmit(event: FormEvent) {
@@ -722,7 +750,7 @@ export function HostedTeamSettings() {
         },
       );
       setActionStatus(`Updated display name to ${nextName}.`);
-      await loadTeam();
+      await loadTeam({ resetMemberId: member.memberId });
       await refreshBootstrap();
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not update display name.");
@@ -743,7 +771,7 @@ export function HostedTeamSettings() {
         body: { role: nextRole, idempotencyKey: createIdempotencyKey() },
       });
       setActionStatus(`Changed ${member.displayName} to ${roleLabel(nextRole)}.`);
-      await loadTeam();
+      await loadTeam({ resetMemberId: member.memberId });
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not update role.");
     } finally {
@@ -803,6 +831,11 @@ export function HostedTeamSettings() {
         });
         if (!current.data) throw new Error("This recovery record could not be loaded.");
         const saved = current.data;
+        if (saved.revision !== record.revision || saved.status !== record.status) {
+          setConfirmDialog(null);
+          setOrphanRefreshToken((value) => value + 1);
+          throw new Error("This form changed. Review the refreshed list before continuing.");
+        }
         const controller = new RecoveryController(
           scope,
           record.id,
@@ -817,14 +850,31 @@ export function HostedTeamSettings() {
           saved,
         );
         try {
-          if (managedHostedMode()) await controller.claimEditing();
+          if (hostedMode()) {
+            try {
+              await controller.claimEditing();
+            } catch (claimError) {
+              setOrphanRefreshToken((value) => value + 1);
+              throw claimError;
+            }
+          }
           await controller.discard();
+          setConfirmDialog(null);
+          setActionStatus("Uncommitted attempt closed.");
+          setOrphanRefreshToken((value) => value + 1);
+        } catch (cause) {
+          if (controller.getSnapshot().command === "committed") {
+            setConfirmDialog(null);
+            setActionStatus(
+              "This submission already completed. Closing the attempt does not delete the official record.",
+            );
+            setOrphanRefreshToken((value) => value + 1);
+            return;
+          }
+          throw cause;
         } finally {
           controller.dispose();
         }
-        setConfirmDialog(null);
-        setActionStatus("Uncommitted attempt closed.");
-        setOrphanRefreshToken((value) => value + 1);
       }
     } catch (error) {
       setConfirmDialog(null);
@@ -1145,7 +1195,11 @@ export function HostedTeamSettings() {
             <p className="ui-muted">Workspace members and assigned roles.</p>
           )}
         </div>
-        <button type="button" disabled={busy || loading} onClick={() => void loadTeam()}>
+        <button
+          type="button"
+          disabled={busy || loading}
+          onClick={() => void loadTeam({ forceSync: true })}
+        >
           Refresh team
         </button>
       </header>
@@ -1174,7 +1228,7 @@ export function HostedTeamSettings() {
       {loadError && (
         <p role="alert">
           {loadError}{" "}
-          <button type="button" onClick={() => void loadTeam()}>
+          <button type="button" onClick={() => void loadTeam({ forceSync: true })}>
             Retry
           </button>
         </p>

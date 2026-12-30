@@ -308,6 +308,12 @@ function GuardedRecoveryPage() {
   if (!canWriteRecovery) return <ReadOnlyAccessNotice backTo="/settings" />;
   return <RecoveryPage />;
 }
+
+function GuardedCoverageResume() {
+  const canWriteCoverage = useCapability("coverage.write");
+  if (!canWriteCoverage) return <ReadOnlyAccessNotice backTo="/home" />;
+  return <CoverageResume />;
+}
 function DestinationGuard({ id }: { id: string }) {
   const { bootstrap } = useWorkspace();
   const target = destination(id);
@@ -1003,7 +1009,7 @@ export function ApplicationShell() {
             }
           />
           <Route path="coverage/:kind/:id/:area" element={<CoveragePage />} />
-          <Route path="coverage/reviews/:id" element={<CoverageResume />} />
+          <Route path="coverage/reviews/:id" element={<GuardedCoverageResume />} />
           <Route path="*" element={<Unavailable />} />
         </Route>,
       ),

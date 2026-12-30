@@ -876,3 +876,418 @@ test("Admin Portal renders Team & Routing card and Break-Glass Primary Transfer 
   await expect(page.getByTestId("admin-break-glass-history")).toContainText("cooldown_pending");
   await expect(page.getByTestId("admin-break-glass-history")).toContainText("ticket-991-consent");
 });
+
+test("S5-01 & S5-04: Break-glass veto refreshes outer bootstrap to clear shell banner, and Refresh team syncs member inputs", async ({
+  page,
+}) => {
+  let vetoed = false;
+  let serverEditorName = "Sam Editor";
+  await mountHostedShell(page, () =>
+    makeBootstrap({
+      memberId: PRIMARY_ID,
+      displayName: "Primary Owner",
+      role: "primary",
+      capabilities: PRIMARY_CAPS,
+      pendingPrimaryTransfer: null,
+      pendingBreakGlass: vetoed
+        ? null
+        : {
+            breakGlassId: BG_ID,
+            targetKind: "promote_admin",
+            cooldownEndsAt: "2027-01-05T12:00:00Z",
+          },
+    }),
+  );
+
+  await page.route("**/api/hosted/team", (route) =>
+    route.fulfill({
+      json: {
+        seats: {
+          activeCount: 2,
+          pendingInviteCount: 0,
+          totalCount: 2,
+          maxMembers: 5,
+          overSeatLimit: false,
+        },
+        currentMember: { memberId: PRIMARY_ID, role: "primary" },
+        members: [
+          {
+            memberId: PRIMARY_ID,
+            displayName: "Primary Owner",
+            role: "primary",
+            isCurrentUser: true,
+            canEditDisplayName: true,
+            email: "primary@example.com",
+            joinedAt: "2026-12-01T10:00:00Z",
+            lastActiveAt: "2026-12-29T11:55:00Z",
+          },
+          {
+            memberId: EDITOR_ID,
+            displayName: serverEditorName,
+            role: "editor",
+            isCurrentUser: false,
+            canEditDisplayName: true,
+            email: "sam@example.com",
+            joinedAt: "2026-12-10T10:00:00Z",
+            lastActiveAt: "2026-12-29T11:00:00Z",
+            canChangeRole: true,
+            canRemove: true,
+            canSignOutDevices: true,
+          },
+        ],
+        pendingInvites: [],
+        pendingPrimaryTransfer: null,
+        pendingBreakGlass: vetoed
+          ? null
+          : {
+              breakGlassId: BG_ID,
+              targetKind: "promote_admin",
+              cooldownEndsAt: "2027-01-05T12:00:00Z",
+            },
+      },
+    }),
+  );
+
+  await page.route(`**/api/hosted/team/break-glass/${BG_ID}/begin-veto`, (route) =>
+    route.fulfill({
+      json: {
+        challengeId: "00000000-0000-4000-8000-000000000599",
+        expiresAt: "2026-12-29T12:05:00Z",
+        stepUpUrl: "/auth/start?recent_challenge=00000000-0000-4000-8000-000000000599",
+      },
+    }),
+  );
+  await page.route(`**/api/hosted/team/break-glass/${BG_ID}/veto`, (route) => {
+    vetoed = true;
+    return route.fulfill({ json: { breakGlassId: BG_ID, state: "vetoed" } });
+  });
+
+  await page.addInitScript(() => {
+    window.open = () => ({ opener: null, location: { replace: () => {} } }) as unknown as Window;
+  });
+
+  await page.goto("/settings/team");
+  await expect(page.getByTestId("break-glass-veto-banner")).toBeVisible();
+
+  // S5-04: Edit name locally without saving, server changes name, click Refresh team -> synced.
+  const memberRow = page.getByTestId(`team-member-${EDITOR_ID}`);
+  await memberRow.locator("summary").click();
+  const nameInput = memberRow.getByLabel("Display name");
+  await nameInput.fill("Unsaved Local Name");
+  serverEditorName = "Server Updated Sam";
+  await page.getByRole("button", { name: "Refresh team" }).click();
+  await expect(nameInput).toHaveValue("Server Updated Sam");
+
+  // S5-01: Complete break-glass veto -> top-of-shell banner clears without reload.
+  await page.getByRole("button", { name: "Cancel transfer (I still have access)" }).click();
+  await page.getByLabel("Fresh Google verification grant").fill("step-up-grant-value-123456");
+  await page.getByRole("button", { name: "Confirm cancellation (veto transfer)" }).click();
+  await expect(page.getByTestId("team-action-status")).toContainText("vetoed");
+  await expect(page.getByTestId("break-glass-veto-banner")).toHaveCount(0);
+});
+
+test("S5-02: Admin Portal cancels pending_claim break-glass and offers #renew-mfa on 403", async ({
+  page,
+}) => {
+  await page.route("**/api/admin/session", (route) =>
+    route.fulfill({
+      json: { expiresAt: Date.now() + 3_600_000, csrfToken: "refreshed-csrf-token" },
+    }),
+  );
+  await page.route("**/api/admin/bootstrap", (route) =>
+    route.fulfill({
+      json: {
+        principalId: "admin-a",
+        provisioning: {
+          environment: "local_docker",
+          workspaceScheme: "http",
+          workspaceHostSuffix: ".localhost:8443",
+          blockers: [],
+        },
+        deploymentId: "00000000-0000-4000-8000-000000000700",
+        publicBaseDomain: "epmdemo.xyz",
+        loginOrigin: "http://login.localhost:8443",
+        registryGeneration: 1,
+        freePolicy: null,
+        qualifiedOperatorReleases: [],
+        admissionCommitment: null,
+        capacity: { available: true },
+      },
+    }),
+  );
+  await page.route("**/api/admin/storage-budget", (route) =>
+    route.fulfill({ json: { available: false, activeAlerts: [] } }),
+  );
+  const operatorSummary = {
+    operator_id: OPERATOR_ID,
+    workspace_id: WORKSPACE_ID,
+    display_name: "Cedar Crest",
+    slug: "cedar-crest",
+    setup_state: "pending_claim",
+    desired_enabled: false,
+    effective_plan_code: "pilot",
+    effective_lifecycle: "active",
+    effective_max_units: 25,
+    units: { state: "known", active_units: 3, measured_at: 1700000000000, expires_in_ms: null },
+    access: { state: "ready", data: { effective_enabled: false } },
+    usage: { state: "unavailable", data: null },
+    protection: { state: "unavailable", data: null },
+    release_id: "00000000-0000-4000-8000-000000000703",
+    actions: [],
+  };
+  await page.route("**/api/admin/operators?*", (route) =>
+    route.fulfill({
+      json: {
+        unit_totals: null,
+        directory: {
+          state: "ready",
+          data: { items: [operatorSummary], matching_total: 1, freshness: { state: "known" } },
+        },
+        nextCursor: null,
+        actions: [],
+      },
+    }),
+  );
+  await page.route(`**/api/admin/operators/${OPERATOR_ID}`, (route) =>
+    route.fulfill({
+      json: {
+        operator: operatorSummary,
+        readiness: { state: "ready", data: { state: "ready", checks: [] } },
+        actions: [],
+      },
+    }),
+  );
+
+  let cancelled = false;
+  let cancelAttempts = 0;
+  await page.route(`**/api/admin/operators/${OPERATOR_ID}/team`, (route) =>
+    route.fulfill({
+      json: {
+        operatorId: OPERATOR_ID,
+        workspaceId: WORKSPACE_ID,
+        primary: {
+          displayName: "Primary Owner",
+          email: "primary@example.com",
+          emailKey: "google:primary@example.com",
+          subjectPresent: false,
+          setupState: "pending_claim",
+          accessEpoch: 3,
+        },
+        seats: { activeCount: 1, pendingInviteCount: 0, maxMembers: 5 },
+        routingRoster: [],
+        breakGlassTransfers: [
+          {
+            breakGlassId: BG_ID,
+            operatorId: OPERATOR_ID,
+            operationId: "00000000-0000-4000-8000-000000000899",
+            targetKind: "rebind_email",
+            targetMemberId: null,
+            targetEmailKey: "google:replacement@example.com",
+            reasonRef: "ticket-123",
+            emergencyOverride: false,
+            initiatedByAdminId: "admin-a",
+            cooldownEndsAt: Date.now() - 1000,
+            state: cancelled ? "cancelled" : "pending_claim",
+            createdAt: Date.now() - 86_400_000,
+            resolvedAt: cancelled ? Date.now() : null,
+            revision: cancelled ? 3 : 2,
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(`**/api/admin/operators/${OPERATOR_ID}/break-glass/${BG_ID}/cancel`, (route) => {
+    cancelAttempts += 1;
+    if (cancelAttempts === 1) {
+      return route.fulfill({
+        status: 403,
+        json: { code: "recent_mfa_required", message: "Recent MFA verification is required." },
+      });
+    }
+    cancelled = true;
+    return route.fulfill({ json: { breakGlassId: BG_ID, state: "cancelled" } });
+  });
+
+  await page.goto("/admin/index.html");
+  await page.getByRole("button", { name: "Inspect" }).click();
+
+  // pending_claim exposes Cancel transfer (and not Execute transfer)
+  await expect(page.getByRole("button", { name: "Execute transfer" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Cancel transfer" }).click();
+
+  // 403 prompts MFA renewal + session refresh
+  await expect(page.getByTestId("admin-break-glass-renew")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Sign in again with MFA/i })).toHaveAttribute(
+    "href",
+    /#renew-mfa$/,
+  );
+  await page.getByRole("button", { name: "Refresh Admin session" }).click();
+  await expect(page.getByTestId("admin-break-glass-renew")).toHaveCount(0);
+
+  // Retry succeeds and cancels pending_claim
+  await page.getByRole("button", { name: "Cancel transfer" }).click();
+  await expect(page.getByTestId("admin-break-glass-status")).toContainText("cancelled");
+});
+
+test("S5-03: Reader omits write/upload controls on Property, Coverage resume; Editor omits Provider Category edits", async ({
+  page,
+}) => {
+  let activeRole: "reader" | "editor" = "reader";
+  await mountHostedShell(page, () =>
+    makeBootstrap(
+      activeRole === "reader"
+        ? {
+            memberId: READER_ID,
+            displayName: "Pat Reader",
+            role: "reader",
+            capabilities: READER_CAPS,
+            pendingPrimaryTransfer: null,
+            pendingBreakGlass: null,
+          }
+        : {
+            memberId: EDITOR_ID,
+            displayName: "Sam Editor",
+            role: "editor",
+            capabilities: EDITOR_CAPS,
+            pendingPrimaryTransfer: null,
+            pendingBreakGlass: null,
+          },
+    ),
+  );
+
+  await page.route(`**/api/properties/${PROPERTY_ID}`, (route) =>
+    route.fulfill({
+      json: {
+        id: PROPERTY_ID,
+        displayName: "Maple Suites",
+        propertyType: "commercial",
+        status: "active",
+        inventoryLayout: "office_suites",
+        timeZone: "America/Los_Angeles",
+        revision: 2,
+        addressLine1: "100 Maple St",
+        city: "Portland",
+        region: "OR",
+        postalCode: "97201",
+        countryCode: "US",
+        ownerships: [],
+        spaces: [
+          {
+            id: "00000000-0000-4000-8000-000000000560",
+            displayName: "Suite 101",
+            spaceKind: "suite",
+            status: "active",
+            revision: 1,
+            attentionReasons: [],
+            currentOccupancy: {
+              id: "00000000-0000-4000-8000-000000000561",
+              occupancyStatus: "unknown",
+              sourceKind: "manual",
+              startsOn: "2026-12-01",
+            },
+            availability: {
+              effectiveStatus: "unknown",
+              sourceKind: "manual",
+              availableOn: null,
+            },
+            occupancyHistory: [],
+            scheduledOccupancyTimeline: [],
+          },
+        ],
+        statusSummary: {
+          activeSpaceCount: 1,
+          occupiedCount: 0,
+          vacantCount: 0,
+          unknownOccupancyCount: 1,
+          availableNowCount: 0,
+          availableLaterCount: 0,
+          needsAttentionCount: 1,
+          archivedSpaceCount: 0,
+        },
+      },
+    }),
+  );
+
+  await page.route("**/api/operator/properties/*/overview*", (route) =>
+    route.fulfill({
+      json: {
+        asOf: "2026-12-29T12:00:00Z",
+        subject: {
+          kind: "property",
+          id: PROPERTY_ID,
+          displayName: "Maple Suites",
+          status: "active",
+          revision: 2,
+          inventoryLayout: "office_suites",
+        },
+        sections: {
+          leases: { kind: "leases", availability: "available", items: [] },
+        },
+      },
+    }),
+  );
+
+  await page.route("**/api/provider-categories*", (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: "00000000-0000-4000-8000-000000000570",
+          displayName: "Plumbing",
+          description: "Pipe and water repairs",
+          archivedAt: null,
+          revision: 1,
+        },
+      ],
+    }),
+  );
+
+  await page.route("**/api/expenses/00000000-0000-4000-8000-000000000585", (route) =>
+    route.fulfill({
+      json: {
+        id: "00000000-0000-4000-8000-000000000585",
+        propertyId: PROPERTY_ID,
+        payeeName: "Acme Plumbing",
+        description: "Pipe fix",
+        paidOn: "2026-12-15",
+        amount: "125.00",
+        netAmount: "125.00",
+        activeRefundedAmount: "0.00",
+        paymentMethod: "check",
+        voidedAt: null,
+        createdAt: "2026-12-15T12:00:00Z",
+        updatedAt: "2026-12-15T12:00:00Z",
+        revision: 1,
+        category: { id: "00000000-0000-4000-8000-000000000570", displayName: "Plumbing" },
+        refunds: [],
+        files: [],
+      },
+    }),
+  );
+
+  // Reader on Property units sees Suite 101 with zero edit/classify/availability buttons
+  await page.goto(`/properties/${PROPERTY_ID}/units`);
+  await expect(page.getByText("Suite 101")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit suite" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Set occupancy" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Set availability" })).toHaveCount(0);
+
+  // Reader on Money expense detail sees zero Add task / Attach supporting evidence links
+  await page.goto("/money?record=expense&id=00000000-0000-4000-8000-000000000585");
+  await expect(page.getByText("Acme Plumbing")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Add task" })).toHaveCount(0);
+  await expect(
+    page.getByRole("link", { name: "Attach supporting evidence to this record" }),
+  ).toHaveCount(0);
+
+  // Reader on /coverage/reviews/:id sees read-only access notice
+  await page.goto("/coverage/reviews/00000000-0000-4000-8000-000000000580");
+  await expect(page.getByTestId("read-only-access-notice")).toBeVisible();
+
+  // Editor on /settings/provider-categories sees Plumbing without Edit/Archive/Add category controls
+  activeRole = "editor";
+  await page.goto("/settings/provider-categories");
+  await expect(page.getByRole("heading", { name: "Plumbing" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add category" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Edit category/i })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Archive category/i })).toHaveCount(0);
+});

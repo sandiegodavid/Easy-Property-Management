@@ -6,6 +6,7 @@ import { ParentBackLink, SourceWorkflowLink as Link } from "./home-navigation";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "../app/workspace-gate";
+import { useCapability } from "../app/capabilities";
 import { readResult } from "../workflows/reads";
 import { useRecoverableForm, RecoveryNavigation } from "./use-recoverable-form";
 import { mutation } from "./mutations";
@@ -760,6 +761,8 @@ function CoveragePanel({
   unitName?: string;
 }) {
   const { scope } = useWorkspace();
+  const canWriteCoverage = useCapability("coverage.write");
+  const canEditReview = scope.workspaceCanWrite && canWriteCoverage;
   const [params, setParams] = useSearchParams();
   const [editing, setEditing] = useState(false);
   const resume = params.get("reviewResume") ?? undefined;
@@ -947,8 +950,8 @@ function CoveragePanel({
                     ? "Check the recorded issues below, then record your review to confirm maintenance records are up to date."
                     : "Fix missing information in the source records first. Acknowledging a review does not fill required gaps."}
               </p>
-              {!editing && !resume && (
-                <button disabled={!scope.canWrite} onClick={() => setEditing(true)}>
+              {!editing && !resume && canEditReview && (
+                <button type="button" onClick={() => setEditing(true)}>
                   {area === "occupancy" ? "Add review note" : `Review ${words(area)} information`}
                 </button>
               )}

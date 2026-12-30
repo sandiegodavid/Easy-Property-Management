@@ -218,11 +218,10 @@ function SpaceRecord({
         <div>
           <div className="property-space-title-row">
             <h4 tabIndex={-1}>{space.displayName}</h4>
-            {isOfficeSuites && space.status === "active" && (
+            {isOfficeSuites && space.status === "active" && scope.canWrite && (
               <>
                 <button
                   type="button"
-                  disabled={!scope.canWrite}
                   onClick={() => {
                     void navigate(workflowUrl("portfolio.space.patch", propertyId, space.id), {
                       state: { returnTo: location.pathname + location.search },
@@ -327,11 +326,10 @@ function SpaceRecord({
             {occupancyNeedsReview && (
               <>
                 <span className="property-space-note">{attentionLabels.occupancy_unknown}</span>
-                {editableStatus && manualOccupancy && (
+                {editableStatus && manualOccupancy && scope.canWrite && (
                   <div className="property-space-callout-action">
                     <button
                       type="button"
-                      disabled={!scope.canWrite}
                       className="property-space-primary"
                       onClick={() => {
                         void navigate(
@@ -401,10 +399,9 @@ function SpaceRecord({
                   </>
                 )}
               </span>
-              {editableStatus && manualLeasing && !leasingNeedsReview && (
+              {editableStatus && manualLeasing && !leasingNeedsReview && scope.canWrite && (
                 <button
                   type="button"
-                  disabled={!scope.canWrite}
                   className="property-space-primary"
                   onClick={() => {
                     void navigate(workflowUrl("portfolio.availability.change", space.id), {
@@ -421,11 +418,10 @@ function SpaceRecord({
             {leasingNeedsReview && (
               <>
                 <span className="property-space-note">{attentionLabels.availability_unknown}</span>
-                {editableStatus && manualLeasing && (
+                {editableStatus && manualLeasing && scope.canWrite && (
                   <div className="property-space-callout-action">
                     <button
                       type="button"
-                      disabled={!scope.canWrite}
                       className="property-space-primary"
                       onClick={() => {
                         void navigate(workflowUrl("portfolio.availability.change", space.id), {

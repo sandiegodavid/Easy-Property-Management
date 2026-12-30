@@ -24,6 +24,7 @@ import { WorkJournal } from "./work-journal";
 import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
+import { useCapability } from "../app/capabilities";
 import { CommandLinks, workflowUrl } from "./command";
 import { History, readResult } from "./reads";
 import { TaskOutcome, taskDeadlineLabel } from "./task-controls";
@@ -891,6 +892,11 @@ function IssueDetails({
   active: boolean;
   onMutated: () => void;
 }) {
+  const { scope } = useWorkspace();
+  const canWritePortfolio = useCapability("portfolio.write");
+  const canWriteFiles = useCapability("files.write");
+  const canWrite = scope.workspaceCanWrite && canWritePortfolio;
+  const canUpload = scope.workspaceCanWrite && canWriteFiles;
   const id = scalar(value.id);
   const location = useLocation();
   const navigate = useNavigate();
@@ -1066,7 +1072,7 @@ function IssueDetails({
           <section className="issue-detail-section" aria-label="Follow-up tasks">
             <div className="record-detail-heading">
               <h3>Follow-up tasks</h3>
-              {active && (
+              {active && canWrite && (
                 <Link className="button-link" to={workflowUrl("maintenance.follow_up.create", id)}>
                   Add follow-up task
                 </Link>
@@ -1156,7 +1162,7 @@ function IssueDetails({
             <section key={String(key)} aria-label={String(title)} className="issue-detail-section">
               <div className="record-detail-heading">
                 <h3>{String(title)}</h3>
-                {active && action && (
+                {active && canWrite && action && (
                   <Link className="button-link" to={action.to}>
                     {action.label}
                   </Link>
@@ -1316,14 +1322,16 @@ function IssueDetails({
                             />
                           )}
                           <EvidenceLinks items={workChildren(item, "files")} issueId={id} />
-                          <p>
-                            <Link
-                              state={{ returnTo: workUrl("issue", id) }}
-                              to={`${workflowUrl("file.upload")}&entityType=${key === "appointments" ? "maintenance_appointment" : key === "assignments" ? "maintenance_assignment" : "maintenance_cost_context"}&entityId=${scalar(item.id)}&purpose=${key === "appointments" ? "appointment_document" : "supporting_document"}`}
-                            >
-                              Attach supporting document
-                            </Link>
-                          </p>
+                          {canUpload && (
+                            <p>
+                              <Link
+                                state={{ returnTo: workUrl("issue", id) }}
+                                to={`${workflowUrl("file.upload")}&entityType=${key === "appointments" ? "maintenance_appointment" : key === "assignments" ? "maintenance_assignment" : "maintenance_cost_context"}&entityId=${scalar(item.id)}&purpose=${key === "appointments" ? "appointment_document" : "supporting_document"}`}
+                              >
+                                Attach supporting document
+                              </Link>
+                            </p>
+                          )}
                         </article>
                       );
                     })()
@@ -1336,7 +1344,7 @@ function IssueDetails({
       </div>
       <QuoteComparison
         id={id}
-        active={active}
+        active={active && canWrite}
         documents={(quoteId) => (
           <EvidenceLinks
             items={workChildren(
@@ -1353,13 +1361,15 @@ function IssueDetails({
       <section className="issue-detail-section" aria-label="Issue evidence">
         <div className="record-detail-heading">
           <h3>Photos and documents</h3>
-          <Link
-            className="button-link"
-            state={{ returnTo: workUrl("issue", id) }}
-            to={`${workflowUrl("file.upload")}&entityType=maintenance_issue&entityId=${id}`}
-          >
-            Attach issue evidence
-          </Link>
+          {canUpload && (
+            <Link
+              className="button-link"
+              state={{ returnTo: workUrl("issue", id) }}
+              to={`${workflowUrl("file.upload")}&entityType=maintenance_issue&entityId=${id}`}
+            >
+              Attach issue evidence
+            </Link>
+          )}
         </div>
         <EvidenceLinks items={workChildren(value, "files")} issueId={id} />
         {!workChildren(value, "files").some((item) => !item.archivedAt) && (

@@ -4,6 +4,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
+import { useCapability } from "../app/capabilities";
 import { readResult } from "./reads";
 import { ReadableFacts } from "./readable-facts";
 import { EvidenceItem, evidenceStates } from "./evidence-item";
@@ -86,6 +87,10 @@ export function WorkJournal({
   addUrl?: string;
 }) {
   const { scope } = useWorkspace();
+  const canWritePortfolio = useCapability("portfolio.write");
+  const canWriteFiles = useCapability("files.write");
+  const canWrite = scope.workspaceCanWrite && canWritePortfolio;
+  const canUpload = scope.workspaceCanWrite && canWriteFiles;
   const [localCursor, setLocalCursor] = useState<string>();
   const [params, setParams] = useSearchParams();
   const location = useLocation();
@@ -122,7 +127,7 @@ export function WorkJournal({
     <section aria-label={provider ? "Maintenance jobs" : "Work journal"}>
       <div className="record-detail-heading">
         <Heading>{provider ? "Maintenance jobs" : "Work journal"}</Heading>
-        {addUrl && (
+        {addUrl && canWrite && (
           <Link className="button-link" to={addUrl}>
             Add work entry
           </Link>
@@ -218,29 +223,38 @@ export function WorkJournal({
                           <Link to={`/money?file=${file.fileId}`}>
                             Review evidence metadata: {file.originalName}
                           </Link>
-                          {!isAvailable && " · Content unavailable; opening disabled"}{" "}
-                          <Link
-                            to={`/maintenance?workflow=file.link.archive&target=${file.id}&issueId=${id}${cursorQuery}`}
-                          >
-                            Archive evidence association
-                          </Link>
+                          {!isAvailable && " · Content unavailable; opening disabled"}
+                          {canUpload && (
+                            <>
+                              {" "}
+                              <Link
+                                to={`/maintenance?workflow=file.link.archive&target=${file.id}&issueId=${id}${cursorQuery}`}
+                              >
+                                Archive evidence association
+                              </Link>
+                            </>
+                          )}
                         </EvidenceItem>
                       );
                     })}
-                  {item.isEffective && (
+                  {item.isEffective && (canWrite || canUpload) && (
                     <p>
-                      <Link
-                        to={`${workflowUrl("maintenance.journal.record", id)}&correctsEntryId=${item.id}${cursorQuery}`}
-                      >
-                        Correct work entry: {item.summary}
-                      </Link>
-                      {" · "}
-                      <Link
-                        state={{ returnTo: workUrl("issue", id) }}
-                        to={`${workflowUrl("file.upload")}&entityType=maintenance_work_journal_entry&entityId=${item.id}`}
-                      >
-                        Attach work evidence
-                      </Link>
+                      {canWrite && (
+                        <Link
+                          to={`${workflowUrl("maintenance.journal.record", id)}&correctsEntryId=${item.id}${cursorQuery}`}
+                        >
+                          Correct work entry: {item.summary}
+                        </Link>
+                      )}
+                      {canWrite && canUpload && " · "}
+                      {canUpload && (
+                        <Link
+                          state={{ returnTo: workUrl("issue", id) }}
+                          to={`${workflowUrl("file.upload")}&entityType=maintenance_work_journal_entry&entityId=${item.id}`}
+                        >
+                          Attach work evidence
+                        </Link>
+                      )}
                     </p>
                   )}
                 </>

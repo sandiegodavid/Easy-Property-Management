@@ -13,6 +13,7 @@ import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navig
 import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
+import { useCapability } from "../app/capabilities";
 import { CommandLinks, workflowUrl } from "./command";
 import { label } from "./fields";
 import { formatUsd } from "../shared/presentation";
@@ -167,6 +168,10 @@ export function MoneyRecord({
     inspectionSourceId &&
     ["inspection_observation", "inspection_comparison"].includes(inspectionSourceKind ?? "");
   const { scope } = useWorkspace();
+  const canWritePortfolio = useCapability("portfolio.write");
+  const canWriteFiles = useCapability("files.write");
+  const canWrite = scope.workspaceCanWrite && canWritePortfolio;
+  const canUpload = scope.workspaceCanWrite && canWriteFiles;
   const query = useQuery({
     queryKey: scope.key("money-record", kind, id),
     queryFn: ({ signal }) => loadMoneyRecord(kind, id, signal),
@@ -341,7 +346,7 @@ export function MoneyRecord({
           )}
         </nav>
       )}
-      {kind === "expense" && !item.voidedAt && (
+      {kind === "expense" && !item.voidedAt && (canWrite || canUpload) && (
         <div className="lease-detail-actions">
           <CommandLinks
             keys={[
@@ -358,46 +363,54 @@ export function MoneyRecord({
               "finance.expense.void": "Void expense",
             }}
           />
-          <Link
-            className="button-link"
-            to={`/tasks?workflow=task.create&relatedEntityType=expense&relatedEntityId=${id}`}
-          >
-            Add task
-          </Link>
-          <Link
-            className="button-link"
-            to={`${workflowUrl("file.upload")}&entityType=expense&entityId=${id}`}
-          >
-            Attach supporting evidence to this record
-          </Link>
-        </div>
-      )}
-      {kind === "expense" && !!item.voidedAt && (
-        <div className="lease-detail-actions">
-          {findExpenseReplacement(item) ? (
+          {canWrite && (
             <Link
               className="button-link"
-              to={moneyRecordUrl("expense", scalar(findExpenseReplacement(item)?.id))}
+              to={`/tasks?workflow=task.create&relatedEntityType=expense&relatedEntityId=${id}`}
             >
-              View replacement expense
-            </Link>
-          ) : (
-            <Link
-              className="button-link"
-              to={`${workflowUrl("finance.expense.create")}&replacesExpenseId=${id}&propertyId=${scalar(item.propertyId)}`}
-            >
-              Record replacement expense
+              Add task
             </Link>
           )}
-          <Link
-            className="button-link"
-            to={`${workflowUrl("file.upload")}&entityType=expense&entityId=${id}`}
-          >
-            Attach supporting evidence to this record
-          </Link>
+          {canUpload && (
+            <Link
+              className="button-link"
+              to={`${workflowUrl("file.upload")}&entityType=expense&entityId=${id}`}
+            >
+              Attach supporting evidence to this record
+            </Link>
+          )}
         </div>
       )}
-      {kind === "receipt" && !!item.voidedAt && !item.replacementReceiptId && (
+      {kind === "expense" &&
+        !!item.voidedAt &&
+        (Boolean(findExpenseReplacement(item)) || canWrite || canUpload) && (
+          <div className="lease-detail-actions">
+            {findExpenseReplacement(item) ? (
+              <Link
+                className="button-link"
+                to={moneyRecordUrl("expense", scalar(findExpenseReplacement(item)?.id))}
+              >
+                View replacement expense
+              </Link>
+            ) : canWrite ? (
+              <Link
+                className="button-link"
+                to={`${workflowUrl("finance.expense.create")}&replacesExpenseId=${id}&propertyId=${scalar(item.propertyId)}`}
+              >
+                Record replacement expense
+              </Link>
+            ) : null}
+            {canUpload && (
+              <Link
+                className="button-link"
+                to={`${workflowUrl("file.upload")}&entityType=expense&entityId=${id}`}
+              >
+                Attach supporting evidence to this record
+              </Link>
+            )}
+          </div>
+        )}
+      {kind === "receipt" && !!item.voidedAt && !item.replacementReceiptId && canWrite && (
         <div className="lease-detail-actions">
           <Link
             className="button-link"

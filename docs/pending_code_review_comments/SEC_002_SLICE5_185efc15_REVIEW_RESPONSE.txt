@@ -1,0 +1,62 @@
+SEC-002 SLICE 5 CODE REVIEW RESPONSE (ROUND 1)
+Original Review File: docs/pending_code_review_comments/SEC_002_SLICE5_185efc15_REVIEW_COMMENTS.txt
+Reviewed Commit: 185efc15 (branch: multi_user_support)
+Response Date: 2026-12-30
+
+================================================================================
+SUMMARY OF FIXES
+================================================================================
+
+[S5-01] [P1] Exposed outer-QueryClient refetchBootstrap on Workspace context
+- application/apps/web/src/app/workspace-gate.tsx:125-169,243-253
+  - Extended `Workspace` context with `refetchBootstrap: () => Promise<void>` wired from `Gate`'s outer `bootstrap.refetch` query into `Admitted`.
+- application/apps/web/src/app/hosted-team.tsx:444,637-639
+  - Updated `HostedTeamSettings.refreshBootstrap()` to invoke `await refetchBootstrap()` instead of invalidating `scope.client`, immediately refreshing `bootstrap.currentMember`, capabilities, and top-of-shell banners without reloading.
+- application/apps/web/component-tests/sec-002-team-ui.spec.ts:881-978
+  - Added regression test verifying completing a break-glass veto clears `break-glass-veto-banner` immediately without reloading.
+
+[S5-02] [P1] Added pending_claim Cancel, 401/403 #renew-mfa session refresh, and formatWorkspaceUrl() in AdminTeamBreakGlass
+- application/apps/web/src/admin/AdminTeamBreakGlass.tsx:1-34,119-280,295-330,400-465
+- application/apps/web/src/admin/AdminWorkspace.tsx:1420-1429
+  - Passed `provisioning={bootstrap?.provisioning}` and `onSessionRefresh={onSessionRefresh}` into `AdminTeamBreakGlass`.
+  - Rendered "Cancel transfer" for both `cooldown_pending` and `pending_claim` states (keeping "Execute transfer" restricted to `cooldown_pending`).
+  - Added `AdminApiError` `401`/`403` detection on break-glass mutations (`stage`, `execute`, `cancel`) displaying the `#renew-mfa` re-authentication link + "Refresh Admin session" control (reloading `/api/admin/session` CSRF token and invoking `onSessionRefresh`).
+  - Built replacement Primary claim URLs via `formatWorkspaceUrl(provisioning, slug, publicBaseDomain)` instead of hardcoding `https://`.
+- application/apps/web/component-tests/sec-002-team-ui.spec.ts:980-1129
+  - Added regression test verifying `pending_claim` cancellation and `403` `#renew-mfa` / session refresh retry flow.
+
+[S5-03] [P1] Omitted ungated write/upload links and disabled write buttons for Reader + fixed Provider Categories capability for Editor
+- application/apps/web/src/workflows/money-records.tsx:16,170-175,350-420
+  - Gated "Add task", "Record replacement expense", and "Record replacement rent receipt" by `scope.workspaceCanWrite && useCapability("portfolio.write")`, and "Attach supporting evidence to this record" by `scope.workspaceCanWrite && useCapability("files.write")`.
+- application/apps/web/src/workflows/work-records.tsx:27,895-902,1076-1081,1162-1170,1327-1378
+  - Gated "Add follow-up task", issue section write links, `QuoteComparison` `active` flag, "Attach supporting document", and "Attach issue evidence" by `portfolio.write` / `files.write`.
+- application/apps/web/src/workflows/work-journal.tsx:7,90-95,127-132,226-260
+  - Gated "Add work entry", "Archive evidence association", "Correct work entry", and "Attach work evidence" by `portfolio.write` / `files.write`.
+- application/apps/web/src/workflows/portfolio.tsx:221-243,332-350,404-439
+  - Omitted "Edit suite", "Set occupancy", "Change availability" / "Change opening date", and "Set availability" when `!scope.canWrite` instead of rendering disabled buttons.
+- application/apps/web/src/shared/context-reads.tsx:1379-1384
+  - Omitted "Start lease draft" when `!scope.canWrite`.
+- application/apps/web/src/shared/coverage.tsx:9,762-765,952-957
+- application/apps/web/src/app/shell.tsx:287-293,962
+  - Omitted "Add review note" / "Review ... information" when lacking `coverage.write`, and guarded `/coverage/reviews/:id` (`GuardedCoverageResume`) with `ReadOnlyAccessNotice`.
+- application/apps/web/src/workflows/providers.tsx:11,35-37,841
+  - Gated `ProviderCategoryCard` actions by `scope.workspaceCanWrite && useCapability("settings.provider_categories.write")` so `Editor` does not see dead-end Edit/Archive/Restore links.
+- application/apps/web/component-tests/sec-002-team-ui.spec.ts:1132-1295
+  - Added regression test verifying `Reader` omits Property/Money write & upload buttons/links and blocks `/coverage/reviews/:id`, and `Editor` omits Provider Category edit/archive/add actions.
+
+[S5-04] [P2] Synced nameDrafts and roleDrafts from server on refresh and post-save
+- application/apps/web/src/app/hosted-team.tsx:468-515,745-780,1045-1080
+  - Updated `applyTeamPayload()` and `loadTeam()` with `{ forceSync, resetMemberId }` options so explicit "Refresh team" clicks and post-save reloads synchronize input values and role selects to fresh server state.
+- application/apps/web/component-tests/sec-002-team-ui.spec.ts:956-965
+  - Added assertion verifying clicking "Refresh team" overwrites stale local draft inputs with fresh server display names.
+
+[S5-05] [P2] Aligned OrphanedReconciliationsSection with RecoveryPage semantics
+- application/apps/web/src/app/hosted-team.tsx:10-15,326-380,825-885
+  - Added `saved.revision !== record.revision || saved.status !== record.status` staleness checks before reconcile and discard, switched lease-claim guard from `managedHostedMode()` to `hostedMode()` with list refresh on claim errors, and handled `controller.getSnapshot().command === "committed"` cleanly during `close_orphan`.
+
+================================================================================
+VALIDATION RESULTS
+================================================================================
+- `cd application && npm run check` (`eslint . --max-warnings 0`, `prettier . --check`, `node scripts/typecheck.mjs`) — PASS
+- `cd application && npm run build && npm run build:admin && npm run build:central` — PASS
+- `cd application && npx playwright test --config playwright.components.config.ts apps/web/component-tests/sec-002-team-ui.spec.ts apps/web/component-tests/hosted-settings.spec.ts apps/web/component-tests/admin-lite.spec.ts apps/web/component-tests/managed-security.spec.ts` — 52 passed (13.4s)

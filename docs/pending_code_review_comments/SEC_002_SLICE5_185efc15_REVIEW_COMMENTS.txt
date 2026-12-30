@@ -1,0 +1,91 @@
+SEC-002 SLICE 5 CODE REVIEW COMMENTS
+Reviewed Commit: 185efc15 (branch: multi_user_support)
+Design Reference: docs/active/SEC-002_DESIGN.md (Section 7, Section 8 Slice 5, Section 9)
+Review Date: 2026-12-30
+Verdict: CHANGES REQUESTED (5 open findings: 0 P0, 3 P1, 2 P2; 0 regressed)
+
+================================================================================
+MODULE / BOUNDARY: Operator Web — Bootstrap Refresh & Hosted Team State
+================================================================================
+
+[S5-01] [P1] HostedTeamSettings.refreshBootstrap() invalidates the wrong QueryClient, leaving bootstrap.currentMember and shell banners permanently stale after Primary transfer or break-glass veto
+- Files & Lines:
+  - application/apps/web/src/app/hosted-team.tsx:612-614,728,895,916,982,1007,1069
+  - application/apps/web/src/app/workspace-gate.tsx:131-159,167-190,305-313
+  - application/apps/web/src/app/workspace-scope.ts:31
+- Finding:
+  `HostedTeamSettings.refreshBootstrap()` (`hosted-team.tsx:612-614`) executes:
+    `await scope.client.invalidateQueries({ queryKey: ["operator-bootstrap"] });`
+  However, `["operator-bootstrap"]` is registered by `Gate` on `WorkspaceGate`'s outer `queryClient` (`workspace-gate.tsx:169-174,306-312`), whereas `Admitted` mounts a completely separate `scope.client` (`workspace-scope.ts:31`, `workspace-gate.tsx:153`). Calling `scope.client.invalidateQueries({ queryKey: ["operator-bootstrap"] })` is therefore a no-op.
+  As a result, accepting an incoming Primary ownership transfer, initiating/cancelling/declining a transfer, vetoing a break-glass transfer, or updating display name NEVER refreshes `bootstrap.currentMember`: the new Primary does not gain `workspace.export.full` / `workspace.recovery.restore` / `workspace.primary.transfer` capabilities, and the top-of-shell incoming transfer or break-glass veto banners stay rendered until a full browser reload.
+- Required Action:
+  Expose a `refetchBootstrap` callback on `Workspace` context (or dispatch a dedicated `epm-bootstrap-refresh` event handled by `Gate` alongside `epm-role-changed` without showing the role-changed alert) and invoke it in `HostedTeamSettings.refreshBootstrap()`. Add a Playwright component test asserting that completing a break-glass veto or accepting an incoming Primary transfer immediately clears the shell banner and updates `useCurrentMember()` / `useCapability()` without reloading the page.
+
+[S5-04] [P2] applyTeamPayload() never syncs nameDrafts or roleDrafts to fresh server values once populated
+- Files & Lines:
+  - application/apps/web/src/app/hosted-team.tsx:466-484,715-755
+- Finding:
+  `applyTeamPayload()` preserves `prev[member.memberId] ?? member.displayName` and `prev[member.memberId] ?? member.role`. Once populated on initial load, clicking "Refresh team" or saving a server-sanitized display name / role change never updates the member's input or role `<select>` to the refreshed server values.
+- Required Action:
+  Sync `nameDrafts` and `roleDrafts` from server data on explicit refresh and after saving a member's name/role (or track dirty member IDs separately so unmodified rows always reflect the latest server state).
+
+[S5-05] [P2] OrphanedReconciliationsSection diverges from RecoveryPage on committed-on-close handling, revision staleness checks, and hostedMode() gating
+- Files & Lines:
+  - application/apps/web/src/app/hosted-team.tsx:333-376,799-833
+  - application/apps/web/src/shared/recovery-page.tsx:58-107
+- Finding:
+  1. In `executeConfirmedAction()` (`close_orphan`, `hosted-team.tsx:800-833`), calling `await controller.discard()` does not catch the `controller.getSnapshot().command === "committed"` case (unlike `RecoveryPage.changeRecord()` at `recovery-page.tsx:93-105`), surfacing a raw error instead of informing the user that the original submission already committed and refreshing the list.
+  2. Neither `handleCheckResult()` nor `close_orphan` verifies `saved.revision === record.revision && saved.status === record.status` before reconciling/discarding, and both check `managedHostedMode()` instead of `hostedMode()` before `controller.claimEditing()`.
+- Required Action:
+  Align `OrphanedReconciliationsSection`'s check/close flow with `RecoveryPage.changeRecord()` (handling `command === "committed"` cleanly on close, verifying revision/status freshness before mutating, and using `hostedMode()`).
+
+================================================================================
+MODULE / BOUNDARY: Operator Web — Role Capability & Reader UX (D18)
+================================================================================
+
+[S5-03] [P1] Ungated write/upload links and disabled write buttons remain visible to Reader, and Editor sees broken Provider Category edit/archive controls
+- Files & Lines:
+  - application/apps/web/src/workflows/money-records.tsx:346-410
+  - application/apps/web/src/workflows/work-records.tsx:1319-1365
+  - application/apps/web/src/workflows/work-journal.tsx:222-246
+  - application/apps/web/src/workflows/portfolio.tsx:221-235,331-345,405-417,425-438
+  - application/apps/web/src/shared/context-reads.tsx:1379-1383
+  - application/apps/web/src/shared/coverage.tsx:950-954
+  - application/apps/web/src/workflows/providers.tsx:839
+  - docs/active/SEC-002_DESIGN.md:458-462
+- Finding:
+  1. Ungated write and upload links visible to `Reader`:
+     - `money-records.tsx:361-405` renders `"Add task"`, `"Attach supporting evidence to this record"`, `"Record replacement expense"`, and `"Record replacement rent receipt"` unconditionally (outside `CommandLinks`).
+     - `work-records.tsx:1320-1365` renders `"Attach supporting document"` and `"Attach issue evidence"` unconditionally.
+     - `work-journal.tsx:223-246` renders `"Archive evidence association"`, `"Correct work entry"`, and `"Attach work evidence"` unconditionally.
+  2. Disabled buttons rendered to `Reader` instead of omitted (violating Section 7.1 / D18: "All create, edit, void, archive, approve, upload, and unfinished-draft controls are omitted (never left as broken/disabled buttons)"):
+     - `portfolio.tsx:221-235,331-345,405-417,425-438` renders disabled `"Edit suite"`, `"Set occupancy"`, `"Change availability"`, and `"Set availability"` buttons when `!scope.canWrite`.
+     - `context-reads.tsx:1379-1383` renders a disabled `"Start lease draft"` button when `!scope.canWrite`.
+     - `coverage.tsx:950-954` renders a disabled `"Add review note"` / `"Review ... information"` button when `!scope.canWrite`, and `/coverage/reviews/:id` (`CoverageResume`) lacks a `coverage.write` read-only entry guard.
+  3. Capability mismatch for `Editor` on `/settings/provider-categories`:
+     - `providers.tsx:839` passes `canWrite={scope.canWrite}` (`portfolio.write`) into `ProviderCategoryCard`, so an `Editor` (who has `portfolio.write` but lacks `settings.provider_categories.write`) sees `"Edit category"`, `"Archive category"`, and `"Restore category"` action links that dead-end in `CommandLoader`'s read-only notice.
+- Required Action:
+  1. Gate the Money/Work/Work-Journal write and file-upload links by `useCapability("portfolio.write")` / `useCapability("files.write")` (and `scope.workspaceCanWrite`), omitting them when absent.
+  2. Omit (do not render disabled) the write buttons in `portfolio.tsx`, `context-reads.tsx`, and `coverage.tsx` when the caller lacks `portfolio.write` / `coverage.write`, and gate `CoverageResume` by `coverage.write` with `ReadOnlyAccessNotice` for `Reader`.
+  3. Gate `ProviderCategoryCard` actions in `providers.tsx:839` by `scope.workspaceCanWrite && useCapability("settings.provider_categories.write")`.
+  4. Add Playwright assertions in `sec-002-team-ui.spec.ts` verifying `Reader` sees no disabled/ungated write or upload controls on Property/Money/Work views and `Editor` sees no edit/archive controls on `/settings/provider-categories`.
+
+================================================================================
+MODULE / BOUNDARY: Admin Portal — Break-Glass Primary Transfer Workflow
+================================================================================
+
+[S5-02] [P1] AdminTeamBreakGlass omits Cancel for pending_claim transfers, lacks MFA/recent-auth renewal on 401/403 sensitive routes, and hardcodes https:// in replacement claim URL
+- Files & Lines:
+  - application/apps/web/src/admin/AdminTeamBreakGlass.tsx:107-109,111-244,359-375
+  - application/apps/web/src/admin/AdminWorkspace.tsx:1420-1427
+  - application/apps/web/src/admin/ReviewedOperator.tsx:251-260,374-391
+  - application/apps/server/app/modules/hosted_admin/api/router.py:1005-1055
+- Finding:
+  1. `AdminTeamBreakGlass.tsx:107-109` disables `"Break-Glass Primary Transfer"` whenever an open transfer is in `"cooldown_pending"` OR `"pending_claim"`, yet lines `359-375` only render `"Cancel transfer"` when `transfer.state === "cooldown_pending"`. Once a `rebind_email` transfer enters `"pending_claim"`, the Admin UI provides no way to cancel it (even though `POST /api/admin/operators/{operator_id}/break-glass/{break_glass_id}/cancel` supports `"pending_claim"` and revokes the open replacement invitation) and permanently blocks staging a new transfer.
+  2. All three break-glass endpoints (`stage`, `execute`, `cancel`) require `sensitive=True` (`router.py:1008,1022,1045`), which returns `401`/`403` when Admin MFA recent-auth (>15 min) has expired. Unlike `ReviewedOperator.tsx:251-260,374-391`, `AdminTeamBreakGlass` does not detect `AdminApiError` `401`/`403` or offer the `#renew-mfa` re-authentication link + session/CSRF refresh action (`onSessionRefresh`), leaving an Admin stuck on a failed action until a manual full reload.
+  3. Lines `241-244` construct `claimUrl` as `` `https://${slug}.${publicBaseDomain}/auth/start#...` `` instead of using `formatWorkspaceUrl(provisioning, slug, publicBaseDomain)`, generating broken `https://` URLs in local Docker / custom-scheme environments.
+- Required Action:
+  1. Render `"Cancel transfer"` when `transfer.state === "cooldown_pending" || transfer.state === "pending_claim"` (keeping `"Execute transfer"` strictly on `"cooldown_pending"`).
+  2. Pass `onSessionRefresh` and `provisioning` from `AdminWorkspace` into `AdminTeamBreakGlass`, detect `AdminApiError` `401`/`403` on break-glass mutations, and render the `#renew-mfa` re-authentication link + session/CSRF refresh control (matching `ReviewedOperator.tsx`).
+  3. Build `claimUrl` with `formatWorkspaceUrl(provisioning, slug, publicBaseDomain)` + `/auth/start#invitation=...&token=...`.
+  4. Add Playwright assertions in `sec-002-team-ui.spec.ts` covering `pending_claim` cancel and `403` MFA renewal handling.

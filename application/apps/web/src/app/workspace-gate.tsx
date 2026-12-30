@@ -112,7 +112,11 @@ async function loadBootstrap(signal: AbortSignal): Promise<Bootstrap> {
   return data;
 }
 
-const Workspace = createContext<{ scope: WorkspaceScope; bootstrap: Bootstrap } | null>(null);
+const Workspace = createContext<{
+  scope: WorkspaceScope;
+  bootstrap: Bootstrap;
+  refetchBootstrap: () => Promise<void>;
+} | null>(null);
 
 export function useOptionalWorkspace() {
   return useContext(Workspace);
@@ -124,7 +128,15 @@ export function useWorkspace() {
   return value;
 }
 
-function Admitted({ bootstrap, children }: { bootstrap: Bootstrap; children: ReactNode }) {
+function Admitted({
+  bootstrap,
+  refetchBootstrap,
+  children,
+}: {
+  bootstrap: Bootstrap;
+  refetchBootstrap: () => Promise<void>;
+  children: ReactNode;
+}) {
   const memberCanWrite = hasBusinessWriteCapability(bootstrap);
   const [scope] = useState(
     () =>
@@ -142,7 +154,7 @@ function Admitted({ bootstrap, children }: { bootstrap: Bootstrap; children: Rea
   }, [scope]);
   return (
     <QueryClientProvider client={scope.client}>
-      <Workspace.Provider value={{ scope, bootstrap }}>
+      <Workspace.Provider value={{ scope, bootstrap, refetchBootstrap }}>
         <HostedChanges scope={scope} />
         {children}
       </Workspace.Provider>
@@ -240,6 +252,9 @@ function Gate({ children }: { children: ReactNode }) {
           <Admitted
             key={`${data.workspaceId}:${data.runtimeEpoch}:${String(data.canWrite)}`}
             bootstrap={data}
+            refetchBootstrap={async () => {
+              await refetchBootstrap();
+            }}
           >
             {children}
           </Admitted>

@@ -1421,8 +1421,10 @@ export function AdminWorkspace({
               key={op.operator_id}
               operatorId={op.operator_id}
               slug={op.slug}
+              provisioning={bootstrap?.provisioning}
               publicBaseDomain={bootstrap?.publicBaseDomain}
               csrf={session.csrfToken}
+              onSessionRefresh={onSessionRefresh}
               onMutated={() => void record.refresh()}
             />
           </div>

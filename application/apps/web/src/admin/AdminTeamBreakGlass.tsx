@@ -1,23 +1,31 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
+  AdminApiError,
   adminFetch,
   formatTimestamp,
+  type AdminBootstrapResponse,
   type AdminBreakGlassActionResponse,
   type AdminBreakGlassTransfer,
   type AdminOperatorTeamResponse,
+  type AdminSession,
 } from "./admin-api";
+import { formatWorkspaceUrl } from "./LocalEnvironmentNotice";
 
 export function AdminTeamBreakGlass({
   operatorId,
   slug,
+  provisioning,
   publicBaseDomain,
   csrf,
+  onSessionRefresh,
   onMutated,
 }: {
   operatorId: string;
   slug: string;
+  provisioning?: AdminBootstrapResponse["provisioning"];
   publicBaseDomain?: string;
   csrf?: string;
+  onSessionRefresh?: (next: AdminSession) => void;
   onMutated: () => void;
 }) {
   const [team, setTeam] = useState<AdminOperatorTeamResponse | null>(null);
@@ -26,6 +34,8 @@ export function AdminTeamBreakGlass({
   const [busy, setBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+  const [localCsrf, setLocalCsrf] = useState(csrf);
+  const [renewRequired, setRenewRequired] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [targetMemberId, setTargetMemberId] = useState("");
   const [targetEmail, setTargetEmail] = useState("");
@@ -112,9 +122,34 @@ export function AdminTeamBreakGlass({
     (item) => item.state === "cooldown_pending" || item.state === "pending_claim",
   );
 
+  const effectiveCsrf = localCsrf ?? csrf;
+
+  const handleMutationError = (error: unknown, fallback: string) => {
+    if (error instanceof AdminApiError && [401, 403].includes(error.status)) {
+      setRenewRequired(true);
+    }
+    setErrorMessage(error instanceof Error ? error.message : fallback);
+  };
+
+  async function handleRefreshAdminSession() {
+    setBusy(true);
+    try {
+      const next = await adminFetch<AdminSession>("/api/admin/session");
+      setLocalCsrf(next.csrfToken);
+      onSessionRefresh?.(next);
+      setRenewRequired(false);
+      setErrorMessage("");
+      setStatusMessage("Admin session refreshed. Retry the break-glass action.");
+    } catch (error) {
+      handleMutationError(error, "Could not refresh Admin session.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleStageSubmit(event: FormEvent) {
     event.preventDefault();
-    if (!csrf || !reasonRef.trim()) return;
+    if (!effectiveCsrf || !reasonRef.trim()) return;
     setBusy(true);
     setErrorMessage("");
     setStatusMessage("");
@@ -137,13 +172,14 @@ export function AdminTeamBreakGlass({
             };
       const result = await adminFetch<AdminBreakGlassActionResponse>(
         `/api/admin/operators/${encodeURIComponent(operatorId)}/break-glass/stage`,
-        { method: "POST", csrf, body },
+        { method: "POST", csrf: effectiveCsrf, body },
       );
       setDialogOpen(false);
       setReasonRef("");
       setTargetEmail("");
       setEmergencyOverride(false);
       setStageKey(crypto.randomUUID());
+      setRenewRequired(false);
       setStatusMessage(
         result.emergencyOverride
           ? `Break-glass transfer ${result.breakGlassId} staged with emergency override (ready to execute).`
@@ -152,16 +188,14 @@ export function AdminTeamBreakGlass({
       await loadTeam();
       onMutated();
     } catch (error) {
-      setErrorMessage(
-        error instanceof Error ? error.message : "Could not stage break-glass transfer.",
-      );
+      handleMutationError(error, "Could not stage break-glass transfer.");
     } finally {
       setBusy(false);
     }
   }
 
   async function handleExecute(transfer: AdminBreakGlassTransfer) {
-    if (!csrf) return;
+    if (!effectiveCsrf) return;
     setBusy(true);
     setErrorMessage("");
     setStatusMessage("");
@@ -170,10 +204,11 @@ export function AdminTeamBreakGlass({
         `/api/admin/operators/${encodeURIComponent(operatorId)}/break-glass/${encodeURIComponent(transfer.breakGlassId)}/execute`,
         {
           method: "POST",
-          csrf,
+          csrf: effectiveCsrf,
           body: { idempotencyKey: crypto.randomUUID() },
         },
       );
+      setRenewRequired(false);
       if (result.token) {
         setReplacementClaim({
           invitationId: result.invitationId ?? null,
@@ -189,16 +224,14 @@ export function AdminTeamBreakGlass({
       await loadTeam();
       onMutated();
     } catch (error) {
-      setErrorMessage(
-        error instanceof Error ? error.message : "Could not execute break-glass transfer.",
-      );
+      handleMutationError(error, "Could not execute break-glass transfer.");
     } finally {
       setBusy(false);
     }
   }
 
   async function handleCancel(transfer: AdminBreakGlassTransfer) {
-    if (!csrf) return;
+    if (!effectiveCsrf) return;
     setBusy(true);
     setErrorMessage("");
     setStatusMessage("");
@@ -207,25 +240,28 @@ export function AdminTeamBreakGlass({
         `/api/admin/operators/${encodeURIComponent(operatorId)}/break-glass/${encodeURIComponent(transfer.breakGlassId)}/cancel`,
         {
           method: "POST",
-          csrf,
+          csrf: effectiveCsrf,
           body: { idempotencyKey: crypto.randomUUID() },
         },
       );
+      setRenewRequired(false);
+      setReplacementClaim(null);
       setStatusMessage(`Break-glass transfer ${transfer.breakGlassId} cancelled.`);
       await loadTeam();
       onMutated();
     } catch (error) {
-      setErrorMessage(
-        error instanceof Error ? error.message : "Could not cancel break-glass transfer.",
-      );
+      handleMutationError(error, "Could not cancel break-glass transfer.");
     } finally {
       setBusy(false);
     }
   }
 
+  const workspaceBaseUrl = formatWorkspaceUrl(provisioning, slug, publicBaseDomain);
   const claimUrl =
-    replacementClaim?.invitationId && replacementClaim.token && publicBaseDomain
-      ? `https://${slug}.${publicBaseDomain}/auth/start#invitation=${encodeURIComponent(replacementClaim.invitationId)}&token=${encodeURIComponent(replacementClaim.token)}`
+    replacementClaim?.invitationId &&
+    replacementClaim.token &&
+    /^https?:\/\//.test(workspaceBaseUrl)
+      ? `${workspaceBaseUrl.replace(/\/$/, "")}/auth/start#invitation=${encodeURIComponent(replacementClaim.invitationId)}&token=${encodeURIComponent(replacementClaim.token)}`
       : null;
 
   return (
@@ -243,7 +279,7 @@ export function AdminTeamBreakGlass({
           </button>
           <button
             type="button"
-            disabled={loading || busy || !csrf || Boolean(openTransfer)}
+            disabled={loading || busy || !effectiveCsrf || Boolean(openTransfer)}
             onClick={() => {
               setErrorMessage("");
               setStageKey(crypto.randomUUID());
@@ -263,6 +299,21 @@ export function AdminTeamBreakGlass({
       {errorMessage && (
         <p role="alert" data-testid="admin-break-glass-error">
           {errorMessage}
+        </p>
+      )}
+      {renewRequired && (
+        <p data-testid="admin-break-glass-renew">
+          <a href={`${window.location.pathname}#renew-mfa`} target="_blank" rel="noreferrer">
+            Sign in again with MFA in another tab
+          </a>{" "}
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => void handleRefreshAdminSession()}
+          >
+            Refresh Admin session
+          </button>
         </p>
       )}
       {loading && <p role="status">Loading team routing roster…</p>}
@@ -348,19 +399,22 @@ export function AdminTeamBreakGlass({
                     <code>{transfer.reasonRef}</code> · Cooldown ends{" "}
                     {formatTimestamp(transfer.cooldownEndsAt)}
                     {transfer.emergencyOverride ? " · Emergency override" : ""}
-                    {transfer.state === "cooldown_pending" && (
+                    {(transfer.state === "cooldown_pending" ||
+                      transfer.state === "pending_claim") && (
                       <div className="action-row">
-                        <button
-                          type="button"
-                          disabled={busy || !csrf}
-                          onClick={() => void handleExecute(transfer)}
-                        >
-                          Execute transfer
-                        </button>
+                        {transfer.state === "cooldown_pending" && (
+                          <button
+                            type="button"
+                            disabled={busy || !effectiveCsrf}
+                            onClick={() => void handleExecute(transfer)}
+                          >
+                            Execute transfer
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="secondary"
-                          disabled={busy || !csrf}
+                          disabled={busy || !effectiveCsrf}
                           onClick={() => void handleCancel(transfer)}
                         >
                           Cancel transfer
@@ -394,6 +448,21 @@ export function AdminTeamBreakGlass({
           written-consent reference recorded in <code>admin_audit</code>.
         </p>
         {errorMessage && <p role="alert">{errorMessage}</p>}
+        {renewRequired && (
+          <p data-testid="admin-break-glass-dialog-renew">
+            <a href={`${window.location.pathname}#renew-mfa`} target="_blank" rel="noreferrer">
+              Sign in again with MFA in another tab
+            </a>{" "}
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => void handleRefreshAdminSession()}
+            >
+              Refresh Admin session
+            </button>
+          </p>
+        )}
         <form onSubmit={(event) => void handleStageSubmit(event)}>
           {targetKind === "promote_admin" ? (
             <div className="field">
@@ -474,7 +543,7 @@ export function AdminTeamBreakGlass({
               type="submit"
               disabled={
                 busy ||
-                !csrf ||
+                !effectiveCsrf ||
                 !reasonRef.trim() ||
                 (targetKind === "promote_admin" ? !effectiveTargetMemberId : !targetEmail.trim())
               }
