@@ -305,7 +305,7 @@ The [operator manual](../../manual/data-and-recovery.md#export-csv-spreadsheet-c
 | Evidence | Scope |
 | --- | --- |
 | B4 mixed ZIP | All 16 combinations of private notes, provider references, message content and drafts. Independent CSV parser, BOM and CRLF, contract headers, inventory counts, key uniqueness, operational ordering, raw entry privacy canaries and ZIP integrity. |
-| Empty and custom | Fresh stores retain built-in provider categories. A blocked Finance run preserves independent work and minimal parents. A fresh retry includes Money. |
+| Empty and custom | Fresh stores retain built-in provider categories. A blocked Finance run preserves independent work and minimal parents. A new operation in the same store retries only Money after a new receipt. The first inventory remains unchanged. |
 | B4 scale | 10/50/100 Core fixture units plus the Maintenance fixture and 100/500/1,000 extra journal entries. Single runs took 0.513/0.457/0.805 seconds and 107/108/109 snapshot SQL calls. These are local regression checks, not production p95 or memory measurements. |
 | Release A regression | Export module tests retain authorization, replay, rollback, cancellation, WAL consistency, financial reconciliation, partial failure, expiry, incident response, backup exclusion and recovery coverage. |
 | Settings | CSV component suite covers role boundaries, cancellation, retry, expiry, disclosure reset, mobile layout, both themes, automated accessibility, independent message switches and filename consent. |
@@ -314,3 +314,7 @@ The [operator manual](../../manual/data-and-recovery.md#export-csv-spreadsheet-c
 **Before rollout** retain A14's manual spreadsheet sign-off. Import synthetic UTF-8 CSVs in Excel on Windows and macOS and in Google Sheets. Check leading zeros as text, Unicode, embedded lines, signed money, local dates and inert formula-like titles. Confirm keyboard and screen-reader announcements through completion and partial download. Record client versions and outcomes before enabling rollout. No live deployment or customer data was used.
 
 Validation — 142 export tests and nine Settings Playwright tests passed. Ruff lint, format and module complexity passed. Excel for Mac timed out opening the synthetic CSV and checking the sample workbook. Its import and close state are unverified. Windows Excel, Google Sheets and manual screen-reader checks remain unsigned.
+
+[B4 review fixes](../pending_code_review_comments/DATA_004_SLICE_B4_d9ec10b5_REVIEW_RESPONSE.txt) add populated privacy fixtures, independent SQL relationship checks and a two-workspace test on one host budget. Both slots were held during a property rename, lease edit and new receipt. Writer latency was 0.23 ms with 41,232 bytes of WAL growth and zero busy errors. Both archives retained the original labels, lease ends and USD 7,500.00 rent total. This is one local run.
+
+After review fixes, all 143 export tests passed. Ruff lint, format and module complexity passed.

@@ -1,0 +1,44 @@
+DATA-004 B4 independent review — CSV-export at d9ec10b5 — 2026-12-30
+CHANGES REQUESTED (4 open, 0 regressed)
+Test paths relative to application/apps/server/app/modules/exports/tests/.
+
+Disclosure privacy
+[B4-01] [P1] The 16 combinations can pass with message bodies exposed
+test_b4_release_qualification.py:22-27,72-79 and test_b2_operations.py:23-32
+The draft subject and task label share SECRET. The body contains Body, which
+is never checked. Exporting the body with drafts on and content off would pass.
+There is no recorded message, and both provider opt-in files were empty in
+my all-switches run. Seed distinct recorded and draft subject/body markers,
+a separate task label and real provider opt-in rows. Assert exact permitted
+cells and absence of withheld markers across ZIP entries for every combination
+(§9 Privacy and CSV contract §2).
+
+Mixed package completeness
+[B4-02] [P1] The inventory cannot detect silently dropped operational rows
+test_b4_release_qualification.py:22-27,58-71,80-82
+Both parsers read the same ZIP and the inventory counts the same output.
+With every switch on I confirmed header-only templates, template items,
+acknowledgments, comparisons, communication participants, concerns and reviews.
+Seed eligible rows for these datasets and reconcile exported keys and parent
+relationships against independent source expectations. Include excluded rows
+so a filter that drops everything or retains everything fails (§9 Happy paths).
+
+Recovery
+[B4-03] [P2] Fresh retry evidence exercises an unchanged full rerun
+test_b4_release_qualification.py:85-108 and docs/active/DATA-004_CHECKPOINT.md:308
+Both calls submit identical keys against unchanged data. The helper creates
+a separate store each time (test_b1_maintenance_projections.py:374-383).
+Derive retry selection from the partial operation's failed or skipped selections,
+reset disclosures, change a financial fact and admit a new operation in the same
+workspace. Verify the retry contains fresh Money and excludes prior successes,
+and the original partial inventory stays unchanged (§9 Money and design line 34).
+
+Concurrency and performance
+[B4-04] [P2] Mixed qualification lacks concurrent workload measurements
+test_b4_release_qualification.py:111-160 and docs/active/DATA-004_CHECKPOINT.md:309-310
+The scale test times one generator with no concurrent writer. A14's snapshot
+and slot tests do not measure writer latency or WAL growth under two active
+generators. Run overlapping mixed exports on a shared host budget with a
+concurrent lease edit and receipt, record WAL growth, writer latency and busy
+outcomes, and verify snapshot-consistent labels and totals. Record or link
+the results in the checkpoint (§9 Concurrency and performance).

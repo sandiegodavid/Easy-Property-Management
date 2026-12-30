@@ -370,21 +370,29 @@ def _run_package(
     disclosures: DisclosureOptions | None = None,
     read_blocked_modules: frozenset[str] = frozenset(),
     money_summary_builder=None,
+    store_dir=None,
+    host_capacity=None,
+    workspace_id=_WS_ID,
+    prepared_store=None,
 ) -> tuple[object, dict[str, list[dict[str, str]]], bytes]:
     run_id = str(time.time_ns())
-    priv_dir = tmp_path / f"priv-{run_id}"
+    priv_dir = store_dir or tmp_path / f"priv-{run_id}"
     priv_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(priv_dir, 0o700)
     spool_dir = tmp_path / f"spool-{run_id}"
     spool_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(spool_dir, 0o700)
 
-    store = ExportsStore(priv_dir / "exports.sqlite", application_directory=application_root())
-    store.ensure_binding(_WS_ID, now_ms=_BASE_MS)
-    spool = EncryptedExportSpool(
-        EncryptedSpoolConfig(spool_dir=spool_dir, workspace_id=_WS_ID, master_key=b"\x33" * 32)
+    store = prepared_store or ExportsStore(
+        priv_dir / "exports.sqlite", application_directory=application_root()
     )
-    cap = FileHostCapacityManager(
+    store.ensure_binding(workspace_id, now_ms=_BASE_MS)
+    spool = EncryptedExportSpool(
+        EncryptedSpoolConfig(
+            spool_dir=spool_dir, workspace_id=workspace_id, master_key=b"\x33" * 32
+        )
+    )
+    cap = host_capacity or FileHostCapacityManager(
         HostCapacityConfig(
             spool_dir=spool_dir,
             spool_budget_bytes=50 * 1024 * 1024,
@@ -408,7 +416,7 @@ def _run_package(
     )
     op_id = store.admit_operation(
         AdmitOperationRequest(
-            workspace_id=_WS_ID,
+            workspace_id=workspace_id,
             workspace_generation=1,
             initiating_member_id=_MEMBER_ID,
             authority_revision=1,
@@ -423,16 +431,16 @@ def _run_package(
         SQLiteSnapshotConfig(database_path=db_path, utc_now_fn=lambda: _AS_OF_DT)
     )
     worker = SupervisedExportWorker(
-        ExportWorkerConfig(workspace_id=_WS_ID, wall_clock_ms=lambda: _BASE_MS + 50),
+        ExportWorkerConfig(workspace_id=workspace_id, wall_clock_ms=lambda: _BASE_MS + 50),
         ExportWorkerDeps(store=store, snapshot_port=snap_port, capacity=cap, executor=executor),
     )
     outcome = worker.execute_operation(op_id)
     assert outcome.final_state in {ExportJobState.COMPLETE, ExportJobState.PARTIAL}
-    op = store.get_operation(_WS_ID, op_id, now_ms=_BASE_MS + 100)
+    op = store.get_operation(workspace_id, op_id, now_ms=_BASE_MS + 100)
     assert op is not None and op.artifact_handle is not None
     zip_bytes = b"".join(spool.iter_artifact_chunks(op_id, op.artifact_handle))
     store.delete_artifact(
-        _WS_ID,
+        workspace_id,
         op_id,
         actor=ExportActor(actor_kind=ExportActorKind.PRIMARY, actor_id=_MEMBER_ID),
         now_ms=_BASE_MS + 150,

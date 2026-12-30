@@ -1,0 +1,16 @@
+DATA-004 B4 review response — 2026-12-30
+Paths relative to application/apps/server/app/modules/exports/tests.
+
+B4-01 — b4_fixtures.py:16-60 and test_b4_release_qualification.py:40,228
+Recorded and draft subjects and bodies, participant snapshots, related task labels and real provider references and URLs use distinct markers. The 16 combinations assert permitted cells and withheld values across all ZIP entries.
+
+B4-02 — b4_fixtures.py:61-137, test_b2_operations.py (seed_reviews_and_concern) and test_b4_release_qualification.py:24-89
+Populated every previously empty operational type identified by review. Compare exported identifiers and parent edges to SQLite, with superseded comparisons, older reviews, discarded messages and excluded drafts.
+
+B4-03 — test_b1_maintenance_projections.py:364-446 and test_b4_release_qualification.py:92-154
+Reopen the same operational store, reset disclosures and retry just the failed/skipped selected datasets after a new receipt. Verify receipt amount and identity, successful file exclusion and unchanged original inventory.
+
+B4-04 — test_b4_release_qualification.py:259-390
+Prepare two workspaces and their private stores before launching both workers on one host capacity manager. Assert both slots held, a third refused, and capacity released. Commit label, lease end and receipt changes after both snapshots pin. Validate pre-write dates, labels and totals in both packages. Local run measured 0.23 ms writer time, 41,232 bytes WAL growth and zero busy errors.
+
+Validation — 143 export tests passed. Ruff lint and format on four Python files, module complexity and git diff --check passed. No UI or persisted validation changes in the review fixes.

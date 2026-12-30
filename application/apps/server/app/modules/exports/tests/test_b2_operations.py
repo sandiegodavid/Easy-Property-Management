@@ -90,48 +90,12 @@ def test_operational_package(tmp_path):
 
 
 def test_latest_review_and_concern_withheld_origin(tmp_path):
-    from app.modules.exports.tests.test_b1_maintenance_projections import _PROP_ID, _TENANT_PARTY_ID
 
     db = _init_business_db(tmp_path)
     _seed_maintenance_fixture(db)
     draft = seed(db)
-    from sqlalchemy import create_engine
-    from app.bootstrap.operator_coverage import compose_coverage_sources
-    from app.platform.coverage import CoverageSubject
-    from app.modules.exports.tests.test_b1_maintenance_projections import _AS_OF_DT
-
-    engine = create_engine(f"sqlite:///{db}")
-    with engine.connect() as session:
-        revision = (
-            compose_coverage_sources()
-            .facts(session, CoverageSubject("property", _PROP_ID), "maintenance", as_of=_AS_OF_DT)
-            .revision
-        )
-    engine.dispose()
+    revision = seed_reviews_and_concern(db, draft)
     with sqlite3.connect(db) as conn:
-        for note in ("Old", "Latest"):
-            conn.execute(
-                """INSERT INTO operator_coverage_reviews
-            (id,subject_kind,subject_id,area,time_zone,evidence_revision,basis,reason,idempotency_key,request_fingerprint,request_json,result_json,correlation_id,created_at)
-            VALUES (?,'property',?,'maintenance','UTC',?,'acknowledged',?,?,?,'{}','{}',?,?)""",
-                (str(uuid4()), _PROP_ID, revision, note, str(uuid4()), "b" * 64, str(uuid4()), _TS),
-            )
-        conn.execute(
-            """INSERT INTO owner_concerns
-        (id,owner_party_id,owner_display_name_snapshot,property_id,property_display_name_snapshot,originating_communication_id,concern_type,summary,description,priority,status,raised_at_utc,property_timezone_snapshot,recorded_at_utc,updated_at_utc,idempotency_key,request_fingerprint)
-        VALUES (?,?,'Owner',?,'Rental',?,'general_rental','Repair','Private','normal','open',?,'UTC',?,?,?,?)""",
-            (
-                str(uuid4()),
-                _TENANT_PARTY_ID,
-                _PROP_ID,
-                draft,
-                _TS,
-                _TS,
-                _TS,
-                str(uuid4()),
-                "c" * 64,
-            ),
-        )
         conn.execute("UPDATE tasks SET deleted_at_utc=?", (_TS,))
     reg, _ = build_runtime_registry()
     _, files, _ = _run_package(
@@ -238,3 +202,45 @@ def test_acknowledgment_participant(tmp_path):
         conn.execute("ALTER TABLE lease_participants RENAME TO blocked_participants")
     assert read(True)[0].rows[0]["participant_id"] == participant
     engine.dispose()
+
+
+def seed_reviews_and_concern(db, draft):
+    from app.modules.exports.tests.test_b1_maintenance_projections import _PROP_ID, _TENANT_PARTY_ID
+    from sqlalchemy import create_engine
+    from app.bootstrap.operator_coverage import compose_coverage_sources
+    from app.platform.coverage import CoverageSubject
+    from app.modules.exports.tests.test_b1_maintenance_projections import _AS_OF_DT
+
+    engine = create_engine(f"sqlite:///{db}")
+    with engine.connect() as session:
+        revision = (
+            compose_coverage_sources()
+            .facts(session, CoverageSubject("property", _PROP_ID), "maintenance", as_of=_AS_OF_DT)
+            .revision
+        )
+    engine.dispose()
+    with sqlite3.connect(db) as conn:
+        for note in ("Old", "Latest"):
+            conn.execute(
+                """INSERT INTO operator_coverage_reviews
+            (id,subject_kind,subject_id,area,time_zone,evidence_revision,basis,reason,idempotency_key,request_fingerprint,request_json,result_json,correlation_id,created_at)
+            VALUES (?,'property',?,'maintenance','UTC',?,'acknowledged',?,?,?,'{}','{}',?,?)""",
+                (str(uuid4()), _PROP_ID, revision, note, str(uuid4()), "b" * 64, str(uuid4()), _TS),
+            )
+        conn.execute(
+            """INSERT INTO owner_concerns
+        (id,owner_party_id,owner_display_name_snapshot,property_id,property_display_name_snapshot,originating_communication_id,concern_type,summary,description,priority,status,raised_at_utc,property_timezone_snapshot,recorded_at_utc,updated_at_utc,idempotency_key,request_fingerprint)
+        VALUES (?,?,'Owner',?,'Rental',?,'general_rental','Repair','Private','normal','open',?,'UTC',?,?,?,?)""",
+            (
+                str(uuid4()),
+                _TENANT_PARTY_ID,
+                _PROP_ID,
+                draft,
+                _TS,
+                _TS,
+                _TS,
+                str(uuid4()),
+                "c" * 64,
+            ),
+        )
+    return revision
