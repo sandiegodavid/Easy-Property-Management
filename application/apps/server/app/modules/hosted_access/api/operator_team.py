@@ -28,6 +28,7 @@ from app.modules.hosted_access.infrastructure.team_service import (
     AcceptTransferInput,
     InitiateTransferInput,
     TeamService,
+    VetoBreakGlassInput,
 )
 from app.platform.hosted_contracts.values import CanonicalId, Contract
 from app.platform.hosted_security_headers import API_SECURITY_HEADERS
@@ -72,6 +73,12 @@ class AcceptTransferBody(Contract):
     challengeId: CanonicalId
     recentAuthGrant: Annotated[SecretStr, Field(min_length=1, max_length=12000)]
     revokeOutgoingOtherSessions: bool = False
+    idempotencyKey: CanonicalId
+
+
+class VetoBreakGlassBody(Contract):
+    challengeId: CanonicalId
+    recentAuthGrant: Annotated[SecretStr, Field(min_length=1, max_length=12000)]
     idempotencyKey: CanonicalId
 
 
@@ -245,6 +252,7 @@ def operator_team_router(sessions: SourceSessions, team: TeamService, *, origin:
     _register_team_member_removal(router, ctx)
     _register_transfer_initiate(router, ctx)
     _register_transfer_response(router, ctx)
+    _register_break_glass_veto(router, ctx)
     return router
 
 
@@ -542,6 +550,54 @@ def _register_transfer_response(router: APIRouter, ctx: _TeamContext) -> None:
                 member,
                 transfer_id,
                 idempotency_key=body.idempotencyKey,
+            )
+            return JSONResponse(payload, headers=HEADERS)
+        except Exception as error:
+            return _error_response(error)
+
+
+def _register_break_glass_veto(router: APIRouter, ctx: _TeamContext) -> None:
+    @router.post("/api/hosted/team/break-glass/{break_glass_id}/begin-veto")
+    async def begin_veto(break_glass_id: CanonicalId, request: Request) -> JSONResponse:
+        try:
+            cookie, csrf, member = await _authorize(
+                request,
+                ctx,
+                write=True,
+                required_capability=Capability.WORKSPACE_PRIMARY_TRANSFER,
+            )
+            payload = await run_in_threadpool(
+                ctx.team.begin_veto_break_glass,
+                member,
+                cookie,
+                csrf,
+                break_glass_id,
+            )
+            return JSONResponse(payload, headers=HEADERS)
+        except Exception as error:
+            return _error_response(error)
+
+    @router.post("/api/hosted/team/break-glass/{break_glass_id}/veto")
+    async def veto_transfer(break_glass_id: CanonicalId, request: Request) -> JSONResponse:
+        try:
+            cookie, csrf, member = await _authorize(
+                request,
+                ctx,
+                write=True,
+                required_capability=Capability.WORKSPACE_PRIMARY_TRANSFER,
+            )
+            body = await _read_json(request, VetoBreakGlassBody)
+            payload = await run_in_threadpool(
+                ctx.team.veto_break_glass,
+                member,
+                cookie,
+                csrf,
+                VetoBreakGlassInput(
+                    break_glass_id=break_glass_id,
+                    challenge_id=body.challengeId,
+                    recent_auth_grant=body.recentAuthGrant,
+                    idempotency_key=body.idempotencyKey,
+                ),
             )
             return JSONResponse(payload, headers=HEADERS)
         except Exception as error:

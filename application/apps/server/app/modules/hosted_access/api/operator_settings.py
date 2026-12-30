@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import shutil
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
-from pydantic import TypeAdapter
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import Field, SecretStr, TypeAdapter, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
 from app.modules.hosted_access.application.managed_provider import (
@@ -22,6 +30,7 @@ from app.modules.hosted_access.infrastructure.source_sessions import (
     SessionExpired,
 )
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageSnapshot
+from app.modules.workspace.application.backup_models import BackupError
 from app.platform.hosted_contracts.reads import Freshness, FreshnessState
 from app.platform.hosted_contracts.ui_states import (
     ActionState,
@@ -31,14 +40,20 @@ from app.platform.hosted_contracts.ui_states import (
     Section,
     UIAction,
 )
-from app.platform.hosted_contracts.values import EmailAddress
+from app.platform.hosted_contracts.values import Contract, EmailAddress
 from app.platform.hosted_security_headers import API_SECURITY_HEADERS
 
 _EMAIL_ADAPTER = TypeAdapter(EmailAddress)
 
 SETTINGS_ROUTE = "/api/hosted/settings"
 VERIFY_EVIDENCE_ROUTE = "/api/hosted/settings/verify-evidence"
+EXPORT_ROUTE = "/api/hosted/settings/export"
+MAX_EXPORT_BODY = 4096
 HEADERS = API_SECURITY_HEADERS
+
+
+class _ExportRequestBody(Contract):
+    passphrase: Annotated[SecretStr, Field(min_length=1, max_length=512)]
 
 
 def _read_session_cookie(
@@ -102,9 +117,36 @@ class OperatorSettingsInputs:
     maintenance_reader: Callable[[], Section[MaintenanceNotice]] | None = None
     evidence_integrity_reader: Callable[[], dict[str, int] | None] | None = None
     evidence_verifier: Callable[[], dict[str, object]] | None = None
+    export_runner: Callable[[str, Path], object] | None = None
+    export_staging_dir: Path | None = None
 
     def __post_init__(self) -> None:
         _EMAIL_ADAPTER.validate_python(self.support_contact)
+
+
+def _unique_json_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key.")
+        result[key] = value
+    return result
+
+
+async def _read_export_body(request: Request) -> _ExportRequestBody:
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        raise ValueError("Content-Type must be application/json.")
+    raw = bytearray()
+    async with asyncio.timeout(10):
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > MAX_EXPORT_BODY:
+                raise OverflowError("Request payload exceeds limit.")
+    parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json_pairs)
+    if not isinstance(parsed, dict):
+        raise ValueError("Export request payload must be a JSON object.")
+    return _ExportRequestBody.model_validate(parsed)
 
 
 def _read_section(reader):
@@ -159,6 +201,9 @@ def operator_settings_router(sessions, inputs: OperatorSettingsInputs, *, centra
         )
         payload = settings.model_dump(mode="json")
         payload["usageBreakdown"] = breakdown
+        payload["canExportWorkspace"] = inputs.export_runner is not None and has_capability(
+            member.role, Capability.WORKSPACE_EXPORT_FULL
+        )
         integrity = (
             inputs.evidence_integrity_reader()
             if inputs.evidence_integrity_reader is not None
@@ -210,7 +255,95 @@ def operator_settings_router(sessions, inputs: OperatorSettingsInputs, *, centra
             headers=HEADERS,
         )
 
+    _register_export_route(router, sessions, inputs, cookie_name)
     return router
+
+
+def _register_export_route(
+    router: APIRouter, sessions, inputs: OperatorSettingsInputs, cookie_name: str
+) -> None:
+    @router.post(EXPORT_ROUTE)
+    async def export_workspace(request: Request):
+        try:
+            cookie, csrf = _read_session_cookie(
+                request, origin=inputs.origin, cookie_name=cookie_name, require_csrf=True
+            )
+            await run_in_threadpool(
+                sessions.authorize_with_restore,
+                cookie,
+                csrf=csrf,
+                write=True,
+                required_capability=Capability.WORKSPACE_EXPORT_FULL,
+            )
+        except (PermissionError, ProviderUnavailable, SessionExpired, ProviderDenied) as error:
+            return _auth_error_response(error)
+        try:
+            body = await _read_export_body(request)
+        except OverflowError:
+            return JSONResponse(
+                {"error": {"code": "request_payload_too_large"}},
+                status_code=413,
+                headers=HEADERS,
+            )
+        except UnicodeDecodeError, ValueError, ValidationError:
+            return JSONResponse(
+                {"error": {"code": "invalid_request", "message": "Provide an export passphrase."}},
+                status_code=400,
+                headers=HEADERS,
+            )
+        if inputs.export_runner is None:
+            return JSONResponse(
+                {"error": {"code": "portable_export_unavailable"}},
+                status_code=503,
+                headers=HEADERS,
+            )
+        return await _stream_portable_export(inputs, body.passphrase.get_secret_value())
+
+
+async def _stream_portable_export(inputs: OperatorSettingsInputs, passphrase: str):
+    staging_parent = inputs.export_staging_dir
+    if staging_parent is not None:
+        staging_parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp_dir = Path(
+        tempfile.mkdtemp(
+            prefix="epm-hosted-export-",
+            dir=str(staging_parent) if staging_parent is not None else None,
+        )
+    )
+    output_path = tmp_dir / "epm-workspace-export.epmb"
+    try:
+        assert inputs.export_runner is not None
+        await run_in_threadpool(inputs.export_runner, passphrase, output_path)
+    except BackupError as error:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        message = str(error)
+        status_code = 400 if "passphrase" in message.lower() else 409
+        return JSONResponse(
+            {"error": {"code": "portable_export_failed", "message": message}},
+            status_code=status_code,
+            headers=HEADERS,
+        )
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return JSONResponse(
+            {"error": {"code": "portable_export_unavailable"}},
+            status_code=503,
+            headers=HEADERS,
+        )
+    if not output_path.is_file():
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return JSONResponse(
+            {"error": {"code": "portable_export_unavailable"}},
+            status_code=503,
+            headers=HEADERS,
+        )
+    return FileResponse(
+        path=output_path,
+        media_type="application/octet-stream",
+        filename="epm-workspace-export.epmb",
+        headers={**HEADERS, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        background=BackgroundTask(shutil.rmtree, tmp_dir, True),
+    )
 
 
 def _usage_section(

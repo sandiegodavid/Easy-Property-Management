@@ -2626,6 +2626,11 @@ class HostedWorkspaceRecoveryService:
             )
         detail = self.restore_operation_detail(operation_id)
         assert detail is not None
+        reconcile_restored_member_profiles(
+            self.access_engine,
+            _business_db_path(self.workspace_root / detail.target_business_ref),
+            clock=self.clock,
+        )
         return detail
 
     def restore_operation_detail(self, operation_id: str) -> RestoreStatusDetail | None:
@@ -3034,6 +3039,11 @@ class HostedWorkspaceRecoveryService:
 
     def _finish_switch(self, context: _SwitchedWorkspace):
         new_epoch = self._reconcile_binding(context)
+        reconcile_restored_member_profiles(
+            self.access_engine,
+            _business_db_path(self.workspace_root / context.target_ref),
+            clock=self.clock,
+        )
         result = WorkspaceRecoveryResult(
             point_id=context.point_id, phase="restored", receipt_ref=f"op:{context.op_id}"
         )
@@ -3110,6 +3120,102 @@ class HostedWorkspaceRecoveryService:
                 facts={"point_id": point_id, "error_code": err_code},
             )
         return self._outcome_from_row(row)
+
+
+def _iso_ms(epoch_ms: int) -> str:
+    return datetime.fromtimestamp(epoch_ms / 1000, tz=UTC).isoformat()
+
+
+def reconcile_restored_member_profiles(
+    access_engine: Engine,
+    restored_db_path: Path,
+    *,
+    clock: Callable[[], int],
+) -> int:
+    """Idempotently align restored workspace_member_profiles with authoritative access.sqlite."""
+    if not restored_db_path.is_file() or restored_db_path.is_symlink():
+        return 0
+    with access_engine.connect() as conn:
+        meta = (
+            conn.execute(text("SELECT operator_id FROM main.access_meta WHERE id = 1"))
+            .mappings()
+            .one_or_none()
+        )
+        if meta is None:
+            return 0
+        op_id = str(meta["operator_id"])
+        members = (
+            conn.execute(
+                text(
+                    "SELECT member_id, display_name, role, status, joined_at, removed_at "
+                    "FROM main.workspace_members WHERE operator_id = :op"
+                ),
+                {"op": op_id},
+            )
+            .mappings()
+            .all()
+        )
+    if not members:
+        return 0
+    from app.modules.hosted_access.domain.team import sanitize_display_name
+
+    now_iso = _iso_ms(clock())
+    rows_to_upsert: list[tuple[str, str, str, str, str, str | None]] = []
+    has_op_row = False
+    primary = None
+    for row in members:
+        mid = str(row["member_id"])
+        if mid == op_id:
+            has_op_row = True
+        if row["role"] == "primary" and row["status"] == "active":
+            primary = row
+        label = "active" if row["status"] == "active" else "former"
+        archived = _iso_ms(int(row["removed_at"])) if row["removed_at"] is not None else None
+        rows_to_upsert.append(
+            (
+                mid,
+                sanitize_display_name(str(row["display_name"])),
+                label,
+                _iso_ms(int(row["joined_at"])),
+                now_iso,
+                archived,
+            )
+        )
+    if not has_op_row and primary is not None:
+        rows_to_upsert.append(
+            (
+                op_id,
+                sanitize_display_name(str(primary["display_name"])),
+                "legacy_operator",
+                _iso_ms(int(primary["joined_at"])),
+                now_iso,
+                None,
+            )
+        )
+    conn = sqlite3.connect(restored_db_path, timeout=5.0)
+    try:
+        has_table = conn.execute(
+            "SELECT 1 FROM main.sqlite_master "
+            "WHERE type = 'table' AND name = 'workspace_member_profiles'"
+        ).fetchone()
+        if has_table is None:
+            return 0
+        conn.execute("BEGIN IMMEDIATE")
+        conn.executemany(
+            "INSERT INTO workspace_member_profiles "
+            "(member_id, display_name, status_label, created_at, updated_at, archived_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(member_id) DO UPDATE SET "
+            "display_name = excluded.display_name, "
+            "status_label = excluded.status_label, "
+            "updated_at = excluded.updated_at, "
+            "archived_at = excluded.archived_at",
+            rows_to_upsert,
+        )
+        conn.commit()
+        return len(rows_to_upsert)
+    finally:
+        conn.close()
 
 
 def prepare_restored_layout(target_dir, workspace_id, clock):

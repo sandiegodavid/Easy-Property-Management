@@ -36,6 +36,9 @@ from app.modules.files.infrastructure.schema_validation import (
     validate_file_data,
     validate_file_structure,
 )
+from app.modules.operator.infrastructure.schema_validation import (
+    validate_workspace_member_profiles_data,
+)
 from app.modules.workspace.application.backup_models import BackupError
 from app.modules.workspace.application.backup_policy import WorkspaceLockCoordinator
 from app.modules.workspace.application.service import WorkspacePaths
@@ -70,6 +73,24 @@ _SPOOL_RES_PREFIX = ".res-"
 _SPOOL_RES_SUFFIX = ".lock"
 SHARED_SPOOL_DIR_MODE = 0o1770
 SHARED_SPOOL_MUTEX_MODE = 0o660
+_FORBIDDEN_EXPORT_TABLES = frozenset(
+    {
+        "access_meta",
+        "workspace_members",
+        "workspace_member_invites",
+        "access_sessions",
+        "primary_transfer_requests",
+        "access_break_glass_notices",
+        "source_login_attempts",
+        "source_recent_challenges",
+        "access_receipts",
+        "access_audit",
+        "recovery_meta",
+        "recovery_points",
+        "recovery_operations",
+    }
+)
+_FORBIDDEN_ARCHIVE_FILENAMES = ("access.sqlite", "recovery.sqlite", "admin.sqlite")
 
 
 def provision_shared_export_spool(
@@ -542,8 +563,23 @@ def _validate_detached_file_schema(
     engine = create_sqlite_engine(detached_db)
     try:
         with engine.connect() as conn:
+            present_tables = {
+                str(row[0])
+                for row in conn.exec_driver_sql(
+                    "SELECT name FROM main.sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            forbidden = sorted(_FORBIDDEN_EXPORT_TABLES & present_tables)
+            if forbidden:
+                raise PortableExportError(
+                    f"Export database must not contain hosted control tables: {', '.join(forbidden)}"
+                )
             validate_file_structure(conn)
             validate_file_data(conn, policy_registry)
+            if "workspace_member_profiles" in present_tables:
+                validate_workspace_member_profiles_data(conn)
+    except PortableExportError:
+        raise
     except Exception as error:
         raise PortableExportError(
             f"Rewritten export database failed validation: {error}"
@@ -657,6 +693,12 @@ def _stream_validate_export_archive(
             contents = inspect_payload_zip(buffered, header)
             buffered.seek(0)
             with zipfile.ZipFile(buffered) as package:
+                for entry_name in package.namelist():
+                    lowered = entry_name.lower()
+                    if any(bad in lowered for bad in _FORBIDDEN_ARCHIVE_FILENAMES):
+                        raise PortableExportError(
+                            f"Export archive must not contain hosted store file: {entry_name}"
+                        )
                 with (
                     package.open("workspace/database/property-management.sqlite") as src,
                     val_db.open("wb") as dst,

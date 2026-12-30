@@ -116,6 +116,7 @@ class ControlRuntime(_RequiredControlRuntime, total=False):
     provisioning: Deployment
     source_inspector: SourceInspector | None
     integrity_relay: object | None
+    source_command_executor: Callable | None
 
 
 @dataclass(frozen=True)
@@ -413,6 +414,7 @@ class AdminControlService:
         self.application_directory = options["application_directory"]
         self.source_inspector = options.get("source_inspector")
         self.integrity_relay = options.get("integrity_relay")
+        self.source_command_executor = options.get("source_command_executor")
 
     def record_integrity_audit(
         self,

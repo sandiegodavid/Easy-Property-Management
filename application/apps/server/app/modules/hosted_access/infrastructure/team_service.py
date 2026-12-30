@@ -79,6 +79,14 @@ class AcceptTransferInput:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class VetoBreakGlassInput:
+    break_glass_id: str
+    challenge_id: str
+    recent_auth_grant: SecretStr
+    idempotency_key: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class _ReceiptWrite:
     kind: str
     idempotency_key: str
@@ -237,6 +245,16 @@ def _transfer_complete_hash(operator_id: str, transfer_id: str) -> str:
             "action": "complete_primary_transfer",
             "operator_id": operator_id,
             "transfer_id": transfer_id,
+        }
+    )
+
+
+def _break_glass_veto_hash(operator_id: str, break_glass_id: str) -> str:
+    return _canonical_hash(
+        {
+            "action": "veto_break_glass_transfer",
+            "operator_id": operator_id,
+            "break_glass_id": break_glass_id,
         }
     )
 
@@ -1437,6 +1455,80 @@ class TeamService:
             )
         return {**result, "replayed": False}
 
+    def begin_veto_break_glass(
+        self, actor: AuthorizedMember, cookie: str, csrf: str, break_glass_id: str
+    ) -> dict:
+        if actor.role != "primary":
+            raise InsufficientRoleError()
+        with self.engine.connect() as conn:
+            _, meta = self._current(conn)
+            self._pending_break_glass(conn, meta["operator_id"], break_glass_id)
+            req_hash = _break_glass_veto_hash(meta["operator_id"], break_glass_id)
+        challenge_id, deadline = self.sessions.begin_recent(cookie, csrf, req_hash)
+        return {
+            "challengeId": challenge_id,
+            "expiresAt": _iso(deadline),
+            "stepUpUrl": (
+                f"{self.source_origin}/auth/start?"
+                f"recent_challenge={challenge_id}&return_to=/settings"
+            ),
+        }
+
+    def veto_break_glass(
+        self,
+        actor: AuthorizedMember,
+        cookie: str,
+        csrf: str,
+        request: VetoBreakGlassInput,
+    ) -> dict:
+        if actor.role != "primary":
+            raise InsufficientRoleError()
+        now = self.clock()
+        with self.mutation() as conn:
+            _, meta = self._current(conn)
+            op_id = meta["operator_id"]
+            req_hash = _break_glass_veto_hash(op_id, request.break_glass_id)
+            replay = _read_receipt(
+                conn, "veto_break_glass_transfer", request.idempotency_key, req_hash
+            )
+            if replay is not None:
+                return {**replay, "replayed": True}
+            grant = self.sessions.consume_recent(
+                conn, cookie, csrf, req_hash, request.recent_auth_grant, require_google=True
+            )
+            if grant.operation_id != request.challenge_id:
+                raise ProviderDenied()
+            self._pending_break_glass(conn, op_id, request.break_glass_id)
+            conn.execute(
+                text(
+                    "UPDATE main.access_break_glass_notices "
+                    "SET state='vetoed', veto_challenge_id=:cid, "
+                    "resolved_at=:now, revision=revision+1 "
+                    "WHERE break_glass_id=:bg"
+                ),
+                {"cid": request.challenge_id, "now": now, "bg": request.break_glass_id},
+            )
+            result = {
+                "breakGlassId": request.break_glass_id,
+                "state": "vetoed",
+                "resolvedAt": _iso(now),
+            }
+            _write_receipt_and_audit(
+                conn,
+                meta,
+                _ReceiptWrite(
+                    kind="veto_break_glass_transfer",
+                    idempotency_key=request.idempotency_key,
+                    request_hash=req_hash,
+                    actor_id=actor.member_id,
+                    result=result,
+                    audit_facts={"break_glass_id": request.break_glass_id},
+                ),
+                now,
+            )
+        self._sync_best_effort((), vetoed_break_glass_id=request.break_glass_id)
+        return {**result, "replayed": False}
+
     def sweep_removed_member_drafts(self) -> int:
         """Crash-recovery sweep discarding active drafts owned by removed members."""
         if self.business_bridge is None:
@@ -1509,6 +1601,16 @@ class TeamService:
                 .mappings()
                 .all()
             )
+            vetoed_bg_ids = list(
+                conn.execute(
+                    text(
+                        "SELECT break_glass_id FROM main.access_break_glass_notices "
+                        "WHERE operator_id=:op AND state='vetoed' "
+                        "ORDER BY resolved_at DESC LIMIT 5"
+                    ),
+                    {"op": op_id},
+                ).scalars()
+            )
         primary = next(
             (m for m in members if m["role"] == "primary" and m["status"] == "active"), None
         )
@@ -1548,7 +1650,12 @@ class TeamService:
             entries,
             primary_subject=primary["subject"] if primary is not None else None,
             primary_email_key=primary["email_key"] if primary is not None else None,
+            vetoed_break_glass_id=vetoed_bg_ids[0] if vetoed_bg_ids else None,
         )
+        for extra_veto in vetoed_bg_ids[1:]:
+            routing_synced = (
+                self._sync_best_effort((), vetoed_break_glass_id=extra_veto) and routing_synced
+            )
         if routing_synced:
             self.sync_needed.clear()
         else:
@@ -1599,6 +1706,29 @@ class TeamService:
                 "Primary ownership must be transferred to an existing Administrator.",
                 409,
             )
+
+    @staticmethod
+    def _pending_break_glass(conn, operator_id: str, break_glass_id: str):
+        row = (
+            conn.execute(
+                text(
+                    "SELECT * FROM main.access_break_glass_notices "
+                    "WHERE operator_id=:op AND break_glass_id=:bg"
+                ),
+                {"op": operator_id, "bg": break_glass_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise TeamError("break_glass_not_found", "Break-glass notice was not found.", 404)
+        if row["state"] != "cooldown_pending":
+            raise TeamError(
+                "break_glass_not_pending",
+                "This break-glass transfer notice is no longer pending.",
+                409,
+            )
+        return row
 
     @staticmethod
     def _pending_transfer(conn, operator_id: str, transfer_id: str, now: int):

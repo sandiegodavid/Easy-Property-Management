@@ -42,6 +42,12 @@ from app.modules.hosted_admin.infrastructure.admin_control import (
     IntegrityRemediationCompletion,
     IntegrityRemediationIntent,
 )
+from app.modules.hosted_admin.infrastructure.break_glass import (
+    AdminBreakGlassService,
+    CancelBreakGlassInput,
+    ExecuteBreakGlassInput,
+    StageBreakGlassInput,
+)
 from app.modules.hosted_admin.infrastructure.capacity_store import load_capacity_state
 from app.modules.hosted_admin.infrastructure.automation import (
     Deployment,
@@ -249,6 +255,7 @@ class _AdminLiteHandlers:
         storage_budget_badge_path: Path = DEFAULT_STORAGE_BUDGET_BADGE_PATH,
     ) -> None:
         self.control = control
+        self.break_glass = AdminBreakGlassService(control)
         self.sessions = sessions
         self.read_cookie = read_cookie
         self.read_body = read_body
@@ -977,6 +984,83 @@ class _AdminLiteHandlers:
         except (AdminControlError, SemanticConflict, ValidationError) as error:
             return _error_response(error)
 
+    async def read_operator_team(self, operator_id: str, request: Request) -> JSONResponse:
+        try:
+            canonical_id = _canonical_uuid(operator_id)
+            actor = await run_in_threadpool(
+                self._authenticate, request, write=False, sensitive=False
+            )
+            payload = await run_in_threadpool(
+                self.break_glass.read_operator_team, actor, canonical_id
+            )
+            return JSONResponse(payload)
+        except (AdminControlError, SemanticConflict, ValidationError) as error:
+            return _error_response(error)
+
+    async def stage_break_glass(self, operator_id: str, request: Request) -> JSONResponse:
+        try:
+            canonical_id = _canonical_uuid(operator_id)
+            actor = await run_in_threadpool(self._authenticate, request, write=True, sensitive=True)
+            data = await self.read_body(request)
+            req = _parse_stage_break_glass_body(data)
+            payload = await run_in_threadpool(
+                self.break_glass.stage_break_glass, actor, canonical_id, req
+            )
+            return JSONResponse(payload, status_code=200 if payload.get("replayed") else 201)
+        except (AdminControlError, SemanticConflict, ValidationError) as error:
+            return _error_response(error)
+
+    async def execute_break_glass(
+        self, operator_id: str, break_glass_id: str, request: Request
+    ) -> JSONResponse:
+        try:
+            canonical_op = _canonical_uuid(operator_id)
+            canonical_bg = _canonical_uuid(break_glass_id)
+            actor = await run_in_threadpool(self._authenticate, request, write=True, sensitive=True)
+            data = await self.read_body(request)
+            idem = data.get("idempotencyKey")
+            if not isinstance(idem, str):
+                raise AdminControlError(
+                    "invalid_request", "idempotencyKey is required.", status=400
+                )
+            payload = await run_in_threadpool(
+                self.break_glass.execute_break_glass,
+                actor,
+                canonical_op,
+                canonical_bg,
+                ExecuteBreakGlassInput(idempotency_key=idem),
+            )
+            return JSONResponse(payload)
+        except (AdminControlError, SemanticConflict, ValidationError) as error:
+            return _error_response(error)
+
+    async def cancel_break_glass(
+        self, operator_id: str, break_glass_id: str, request: Request
+    ) -> JSONResponse:
+        try:
+            canonical_op = _canonical_uuid(operator_id)
+            canonical_bg = _canonical_uuid(break_glass_id)
+            actor = await run_in_threadpool(self._authenticate, request, write=True, sensitive=True)
+            data = await self.read_body(request)
+            idem = data.get("idempotencyKey")
+            reason_ref = data.get("reasonRef")
+            if not isinstance(idem, str) or (
+                reason_ref is not None and not isinstance(reason_ref, str)
+            ):
+                raise AdminControlError(
+                    "invalid_request", "idempotencyKey is required.", status=400
+                )
+            payload = await run_in_threadpool(
+                self.break_glass.cancel_break_glass,
+                actor,
+                canonical_op,
+                canonical_bg,
+                CancelBreakGlassInput(idempotency_key=idem, reason_ref=reason_ref),
+            )
+            return JSONResponse(payload)
+        except (AdminControlError, SemanticConflict, ValidationError) as error:
+            return _error_response(error)
+
 
 def build_admin_lite_router(
     control: AdminControlService,
@@ -1044,6 +1128,26 @@ def build_admin_lite_router(
         handlers.remediate_operator_integrity,
         methods=["POST"],
     )
+    router.add_api_route(
+        "/api/admin/operators/{operator_id}/team",
+        handlers.read_operator_team,
+        methods=["GET"],
+    )
+    router.add_api_route(
+        "/api/admin/operators/{operator_id}/break-glass/stage",
+        handlers.stage_break_glass,
+        methods=["POST"],
+    )
+    router.add_api_route(
+        "/api/admin/operators/{operator_id}/break-glass/{break_glass_id}/execute",
+        handlers.execute_break_glass,
+        methods=["POST"],
+    )
+    router.add_api_route(
+        "/api/admin/operators/{operator_id}/break-glass/{break_glass_id}/cancel",
+        handlers.cancel_break_glass,
+        methods=["POST"],
+    )
     for action in ("retry", "reconcile"):
         router.add_api_route(
             "/api/admin/operations/{operation_id}/" + action,
@@ -1056,6 +1160,36 @@ def build_admin_lite_router(
         methods=["GET"],
     )
     return router
+
+
+def _parse_stage_break_glass_body(data: dict[str, Any]) -> StageBreakGlassInput:
+    target_kind = data.get("targetKind")
+    reason_ref = data.get("reasonRef")
+    idem = data.get("idempotencyKey")
+    target_member_id = data.get("targetMemberId")
+    target_email = data.get("targetEmail")
+    emergency_override = data.get("emergencyOverride", False)
+    if (
+        target_kind not in {"promote_admin", "rebind_email"}
+        or not isinstance(reason_ref, str)
+        or not isinstance(idem, str)
+        or not isinstance(emergency_override, bool)
+        or (target_member_id is not None and not isinstance(target_member_id, str))
+        or (target_email is not None and not isinstance(target_email, str))
+    ):
+        raise AdminControlError(
+            "invalid_request",
+            "targetKind, reasonRef, and idempotencyKey are required.",
+            status=400,
+        )
+    return StageBreakGlassInput(
+        target_kind=target_kind,
+        target_member_id=target_member_id,
+        target_email=target_email,
+        reason_ref=reason_ref,
+        emergency_override=emergency_override,
+        idempotency_key=idem,
+    )
 
 
 def _check_delivery_action(data, control):

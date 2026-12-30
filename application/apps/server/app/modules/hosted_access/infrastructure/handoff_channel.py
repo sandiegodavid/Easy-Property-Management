@@ -335,7 +335,7 @@ class SourceBrowserDirectory:
     def inspect_projection(self, binding):
         return _private_call(self.path, self.uid, InspectSource(binding=binding))
 
-    def execute_control(self, command, proof):
+    def execute_control(self, command, proof=None):
         return _private_call(
             self.path,
             self.uid,

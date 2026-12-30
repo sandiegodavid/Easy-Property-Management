@@ -47,7 +47,17 @@ RECEIPT_KINDS = {
     "maintenance_fence": "maintenance_fence",
     "drain": "drain",
     "verify_restore_binding": "restore_binding",
+    "stage_break_glass_primary_transfer": "stage_break_glass_notice",
+    "break_glass_primary_transfer": "break_glass_primary_transfer",
+    "cancel_break_glass_primary_transfer": "break_glass_primary_transfer",
 }
+_BREAK_GLASS_KINDS = frozenset(
+    {
+        "stage_break_glass_primary_transfer",
+        "break_glass_primary_transfer",
+        "cancel_break_glass_primary_transfer",
+    }
+)
 UNMETERED_STORAGE_MODE = "unmetered_fair_use"
 UNMETERED_USABLE_BYTES = None
 
@@ -78,6 +88,16 @@ class _LifecycleCommit:
     meta: Mapping
     mutation: dict
     now: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _IntentDispatch:
+    meta: Mapping
+    intent: object
+    binding: IdentityBinding
+    now: int
+    proof: object
+    actor_member_id: str | None
 
 
 @dataclass(frozen=True)
@@ -243,29 +263,45 @@ class SourceLifecycle:
                 or (intent.kind != "rebind" and proof.email_key != meta["email_key"])
             ):
                 raise ProviderDenied()
-            if intent.kind == "revoke":
-                _require_revoke_binding(binding, intent, meta)
-                mutation, revocation = self._revoke(
-                    connection,
-                    meta,
-                    intent.payload,
-                    now,
+            mutation, revocation = self._dispatch_intent(
+                connection,
+                _IntentDispatch(
+                    meta=meta,
+                    intent=intent,
+                    binding=binding,
+                    now=now,
+                    proof=proof,
                     actor_member_id=actor_member_id,
-                )
-            elif intent.kind == "drain":
-                mutation, revocation = self._drain(connection, meta, intent, binding, now)
-            elif intent.kind == "verify_restore_binding":
-                mutation, revocation = self._verify_restore_binding(
-                    connection, meta, intent, binding, now
-                )
-            else:
-                mutation, revocation = self._changes(meta, intent, binding, now), None
-                _apply_proof(mutation, proof, intent.kind)
+                ),
+            )
             return self._commit(
                 connection,
                 _LifecycleCommit(ref=ref, meta=meta, mutation=mutation, now=now),
                 revocation=revocation,
             )
+
+    def _dispatch_intent(self, connection, ctx: _IntentDispatch):
+        kind = ctx.intent.kind
+        if kind == "revoke":
+            _require_revoke_binding(ctx.binding, ctx.intent, ctx.meta)
+            return self._revoke(
+                connection,
+                ctx.meta,
+                ctx.intent.payload,
+                ctx.now,
+                actor_member_id=ctx.actor_member_id,
+            )
+        if kind == "drain":
+            return self._drain(connection, ctx.meta, ctx.intent, ctx.binding, ctx.now)
+        if kind == "verify_restore_binding":
+            return self._verify_restore_binding(
+                connection, ctx.meta, ctx.intent, ctx.binding, ctx.now
+            )
+        if kind in _BREAK_GLASS_KINDS:
+            return self._break_glass(connection, ctx.meta, ctx.intent, ctx.binding, ctx.now)
+        mutation = self._changes(ctx.meta, ctx.intent, ctx.binding, ctx.now)
+        _apply_proof(mutation, ctx.proof, kind)
+        return mutation, None
 
     def _initialize_disabled(self, actor, command, binding, *, email_key):
         ref = command.reference()
@@ -537,6 +573,7 @@ class SourceLifecycle:
         ):
             raise ProviderDenied()
         self._revoke_live_sessions(connection, meta, now)
+        _cancel_open_transfers_and_leases(connection, meta["operator_id"], now)
         fence = self._fence(meta, now, meta["access_epoch"])
         return fence, SourceRevocation(managed_session_id=None, not_before=fence["not_before"])
 
@@ -553,12 +590,64 @@ class SourceLifecycle:
         ):
             raise ProviderDenied()
         self._revoke_live_sessions(connection, meta, now)
+        _cancel_open_transfers_and_leases(connection, meta["operator_id"], now)
         fence = self._fence(meta, now, intent.access_epoch)
         mutation = fence | {
             "restore_generation": meta["restore_generation"] + 1,
             "maintenance_operation_id": None,
         }
         return mutation, SourceRevocation(managed_session_id=None, not_before=fence["not_before"])
+
+    def _break_glass(self, connection, meta, intent, binding, now):
+        same_resource = (meta["binding_id"], meta["resource_generation"], meta["issuer"]) == (
+            binding.binding_id,
+            binding.resource_generation,
+            binding.issuer,
+        )
+        if not same_resource or intent.access_epoch != meta["access_epoch"]:
+            raise ProviderDenied()
+        if intent.kind == "stage_break_glass_primary_transfer":
+            return _stage_break_glass_notice(connection, meta, intent.payload, now), None
+        if intent.kind == "cancel_break_glass_primary_transfer":
+            return _cancel_break_glass_notice(connection, meta, intent.payload, now), None
+        return self._execute_break_glass_transfer(connection, meta, intent.payload, now)
+
+    def _execute_break_glass_transfer(self, connection, meta, payload, now):
+        op_id = meta["operator_id"]
+        notice = _load_pending_break_glass_notice(connection, op_id, payload.break_glass_id)
+        if (
+            notice["target_kind"] != payload.target_kind
+            or notice["target_member_id"] != payload.target_member_id
+            or (not payload.emergency_override and now < notice["cooldown_ends_at"])
+        ):
+            raise ProviderDenied()
+        _cancel_open_transfers(connection, op_id, now)
+        if payload.target_kind == "promote_admin":
+            return _execute_promote_admin_break_glass(connection, op_id, payload, now)
+        admin_count = connection.scalar(
+            text(
+                "SELECT count(*) FROM main.workspace_members "
+                "WHERE operator_id=:op AND status='active' AND role='administrator'"
+            ),
+            {"op": op_id},
+        )
+        if admin_count > 0:
+            raise ProviderDenied()
+        self._revoke_live_sessions(connection, meta, now)
+        connection.execute(text("DELETE FROM main.draft_leases"))
+        fence = self._fence(meta, now, meta["access_epoch"] + 1)
+        connection.execute(
+            text(
+                "UPDATE main.access_break_glass_notices "
+                "SET state='executed', resolved_at=:now, revision=revision+1 "
+                "WHERE break_glass_id=:bg"
+            ),
+            {"now": now, "bg": payload.break_glass_id},
+        )
+        return (
+            fence | {"effective_access": "disabled", "subject": None},
+            SourceRevocation(managed_session_id=None, not_before=fence["not_before"]),
+        )
 
     def _revoke_member(self, connection, meta, change, now, target_member_id: str):
         member = (
@@ -753,9 +842,14 @@ class SourceLifecycle:
             if intent.kind == "verify_restore_binding"
             else intent.access_epoch != binding.access_epoch
         )
+        revision_mismatch = (
+            intent.expected_revision != meta["revision"]
+            if intent.kind not in _BREAK_GLASS_KINDS
+            else False
+        )
         if (
             self.binding() != binding
-            or intent.expected_revision != meta["revision"]
+            or revision_mismatch
             or epoch_mismatch
             or binding.deployment_id != intent.deployment_id
             or binding.scope != intent.scope
@@ -801,6 +895,181 @@ def _apply_proof(mutation, proof, kind):
         mutation["claim_assignment_revision"] = proof.assignment_revision
     if kind == "rebind":
         mutation["email_key"] = proof.email_key
+
+
+def _cancel_open_transfers(connection, operator_id: str, now: int) -> None:
+    connection.execute(
+        text(
+            "UPDATE main.primary_transfer_requests "
+            "SET state='cancelled', resolved_at=:now, revision=revision+1 "
+            "WHERE operator_id=:op AND state='pending'"
+        ),
+        {"now": now, "op": operator_id},
+    )
+
+
+def _cancel_open_transfers_and_leases(connection, operator_id: str, now: int) -> None:
+    _cancel_open_transfers(connection, operator_id, now)
+    connection.execute(text("DELETE FROM main.draft_leases"))
+
+
+def _load_pending_break_glass_notice(connection, operator_id: str, break_glass_id: str):
+    row = (
+        connection.execute(
+            text(
+                "SELECT * FROM main.access_break_glass_notices "
+                "WHERE break_glass_id=:bg AND operator_id=:op"
+            ),
+            {"bg": break_glass_id, "op": operator_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None or row["state"] != "cooldown_pending":
+        raise ProviderDenied()
+    return row
+
+
+def _stage_break_glass_notice(connection, meta, payload, now: int) -> dict:
+    op_id = meta["operator_id"]
+    if payload.cooldown_ends_at < now:
+        raise ProviderDenied()
+    existing_pending = connection.execute(
+        text(
+            "SELECT 1 FROM main.access_break_glass_notices "
+            "WHERE operator_id=:op AND state='cooldown_pending' LIMIT 1"
+        ),
+        {"op": op_id},
+    ).first()
+    if existing_pending is not None:
+        raise ProviderDenied()
+    if payload.target_kind == "promote_admin":
+        target = connection.execute(
+            text(
+                "SELECT 1 FROM main.workspace_members "
+                "WHERE operator_id=:op AND member_id=:mid "
+                "AND status='active' AND role='administrator' LIMIT 1"
+            ),
+            {"op": op_id, "mid": payload.target_member_id},
+        ).first()
+        if target is None:
+            raise ProviderDenied()
+    else:
+        admin_count = connection.scalar(
+            text(
+                "SELECT count(*) FROM main.workspace_members "
+                "WHERE operator_id=:op AND status='active' AND role='administrator'"
+            ),
+            {"op": op_id},
+        )
+        if admin_count > 0:
+            raise ProviderDenied()
+    connection.execute(
+        text(
+            "INSERT INTO main.access_break_glass_notices ("
+            "break_glass_id, operator_id, target_kind, target_member_id, "
+            "cooldown_ends_at, state, veto_challenge_id, created_at, resolved_at, revision"
+            ") VALUES ("
+            ":bg, :op, :kind, :mid, :ends, 'cooldown_pending', NULL, :now, NULL, 1)"
+        ),
+        {
+            "bg": payload.break_glass_id,
+            "op": op_id,
+            "kind": payload.target_kind,
+            "mid": payload.target_member_id,
+            "ends": payload.cooldown_ends_at,
+            "now": now,
+        },
+    )
+    return {}
+
+
+def _cancel_break_glass_notice(connection, meta, payload, now: int) -> dict:
+    _load_pending_break_glass_notice(connection, meta["operator_id"], payload.break_glass_id)
+    connection.execute(
+        text(
+            "UPDATE main.access_break_glass_notices "
+            "SET state='cancelled', resolved_at=:now, revision=revision+1 "
+            "WHERE break_glass_id=:bg"
+        ),
+        {"now": now, "bg": payload.break_glass_id},
+    )
+    return {}
+
+
+def _execute_promote_admin_break_glass(connection, op_id: str, payload, now: int):
+    target = (
+        connection.execute(
+            text(
+                "SELECT member_id, email_key, subject FROM main.workspace_members "
+                "WHERE operator_id=:op AND member_id=:mid "
+                "AND status='active' AND role='administrator'"
+            ),
+            {"op": op_id, "mid": payload.target_member_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if target is None:
+        raise ProviderDenied()
+    old_primary = (
+        connection.execute(
+            text(
+                "SELECT member_id, subject FROM main.workspace_members "
+                "WHERE operator_id=:op AND role='primary' AND status='active'"
+            ),
+            {"op": op_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    revocation = None
+    if old_primary is not None:
+        connection.execute(
+            text(
+                "UPDATE main.workspace_members "
+                "SET status='removed', removed_at=:now, removed_by_member_id=NULL, "
+                "session_generation=session_generation+1, revision=revision+1 "
+                "WHERE member_id=:mid"
+            ),
+            {"now": now, "mid": old_primary["member_id"]},
+        )
+        connection.execute(
+            text(
+                "UPDATE main.access_sessions SET revoked_at=coalesce(revoked_at, :now) "
+                "WHERE member_id=:mid AND revoked_at IS NULL"
+            ),
+            {"now": now, "mid": old_primary["member_id"]},
+        )
+        connection.execute(
+            text(
+                "DELETE FROM main.draft_leases WHERE session_hash IN ("
+                "SELECT session_hash FROM main.access_sessions WHERE member_id=:mid)"
+            ),
+            {"mid": old_primary["member_id"]},
+        )
+        revocation = SourceRevocation(
+            managed_session_id=None,
+            not_before=now + 1,
+            member_id=old_primary["member_id"],
+            actor_subject=old_primary["subject"],
+        )
+    connection.execute(
+        text(
+            "UPDATE main.workspace_members SET role='primary', revision=revision+1 "
+            "WHERE member_id=:mid"
+        ),
+        {"mid": target["member_id"]},
+    )
+    connection.execute(
+        text(
+            "UPDATE main.access_break_glass_notices "
+            "SET state='executed', resolved_at=:now, revision=revision+1 "
+            "WHERE break_glass_id=:bg"
+        ),
+        {"now": now, "bg": payload.break_glass_id},
+    )
+    return {"email_key": target["email_key"], "subject": target["subject"]}, revocation
 
 
 def _revoke_removed_member_sessions(connection, operator_id: str, now: int) -> None:

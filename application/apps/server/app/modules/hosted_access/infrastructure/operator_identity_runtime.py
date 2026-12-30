@@ -43,6 +43,7 @@ from app.modules.hosted_access.api.operator_security import (
     operator_security_router,
 )
 from app.modules.hosted_access.api.operator_settings import (
+    EXPORT_ROUTE,
     SETTINGS_ROUTE,
     VERIFY_EVIDENCE_ROUTE,
     OperatorSettingsInputs,
@@ -152,6 +153,7 @@ class OperatorIdentityInputs:
     nightly_assessment_reader: Callable[[], NightlyAssessmentAttempt | None] | None = None
     evidence_integrity_reader: Callable[[], dict[str, int] | None] | None = None
     evidence_verifier: Callable[[], dict[str, object]] | None = None
+    export_runner: Callable[[str, Path], object] | None = None
 
 
 def build_nightly_late_fee_callback(
@@ -247,7 +249,8 @@ class DestinationHTTP:
                 {"state": "rejected"}, status_code=403, headers=API_SECURITY_HEADERS
             )(scope, receive, send)
         elif scope["type"] == "http" and (
-            scope["path"] in AUTH_PATHS | SECURITY_ROUTES | {SETTINGS_ROUTE, VERIFY_EVIDENCE_ROUTE}
+            scope["path"]
+            in AUTH_PATHS | SECURITY_ROUTES | {SETTINGS_ROUTE, VERIFY_EVIDENCE_ROUTE, EXPORT_ROUTE}
             or scope["path"].startswith(RECOVERY_ROUTE_PREFIX)
             or scope["path"].startswith(TEAM_ROUTE_PREFIX)
         ):
@@ -610,10 +613,9 @@ def _build_destination_app(ctx: _DestinationAppInputs) -> FastAPI:
     )
     _register_operator_tools(
         auth,
-        ctx.inputs,
-        ctx.sessions,
-        ctx.lifecycle,
+        ctx,
         evidence_hooks=_evidence_hooks(ctx.inputs, ctx.app, ctx.database, ctx.lock),
+        export_runner=_build_export_runner(ctx.inputs, ctx.app),
     )
     return auth
 
@@ -1359,10 +1361,33 @@ def _evidence_hooks(inputs, app, database, lock):
     return integrity_reader, evidence_verifier
 
 
-def _register_operator_tools(auth, inputs, sessions, lifecycle, *, evidence_hooks=(None, None)):
+def _build_export_runner(inputs: OperatorIdentityInputs, app):
+    if inputs.export_runner is not None:
+        return inputs.export_runner
+    if inputs.recovery_mode or app is None:
+        return None
+    backups = getattr(getattr(app, "state", None), "backup_service", None)
+    if backups is None:
+        return None
+
+    def _run_export(passphrase: str, output_path: Path):
+        return backups.create_backup(passphrase, package_type="export", output_path=output_path)
+
+    return _run_export
+
+
+def _register_operator_tools(
+    auth, ctx: _DestinationAppInputs, *, evidence_hooks=(None, None), export_runner=None
+):
+    inputs, sessions, lifecycle = ctx.inputs, ctx.sessions, ctx.lifecycle
     source_origin = TypeAdapter(HttpsOrigin).validate_python(inputs.source_origin)
     if inputs.usage_reader is not None and inputs.support_contact is not None:
         integrity_reader, evidence_verifier = evidence_hooks
+        staging_dir = (
+            getattr(inputs.r2_evidence_config, "scratch_dir", None)
+            if inputs.r2_evidence_config is not None
+            else None
+        )
         auth.include_router(
             operator_settings_router(
                 sessions,
@@ -1375,6 +1400,8 @@ def _register_operator_tools(auth, inputs, sessions, lifecycle, *, evidence_hook
                     maintenance_reader=inputs.maintenance_reader,
                     evidence_integrity_reader=integrity_reader,
                     evidence_verifier=evidence_verifier,
+                    export_runner=export_runner,
+                    export_staging_dir=staging_dir,
                 ),
                 central=inputs.central,
             )
