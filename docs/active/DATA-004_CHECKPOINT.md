@@ -14,7 +14,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 | A4 | Worker, snapshot and deadline ports, host reservations, cancellation, shutdown and query budgets | `ed10abdc` → `015f7924` | **APPROVED** (`6/6` resolved, `0` open, `0` regressed) | `SupervisedExportWorker` (`ExportInterruptedError`/`finalize_interrupted`, post-seal orphan sweep, reservation sync, queue drain), `SQLiteSnapshotPort` (deferred query-only + strict read-only SQL allowlist + throttled progress handler), `FileHostCapacityManager`; 40 tests green. |
 | A5 | Streaming serializer, field policies, malicious cell fixtures and independent parser round trips | `4cb9e72b` → `ed6d59a4` | **APPROVED** (`4/4` resolved, `0` open, `0` regressed) | `formatting.py` (all 14 `FieldKind` policies, exact USD/percent/date/UTC/DST local time, formula neutralization, privacy/disclosure integration, binary/control rejection), `csv_serializer.py` (UTF-8 BOM, CRLF, RFC 4180 writer w/ failure poisoning, bounds, validated inventory CSV) & `privacy.py` UUID-safe Luhn scan; 68 tests green. |
 | A6 | Encrypted staging, validation, README and inventory, atomic publication, authorized delivery and cleanup | `dd480af6` → `1dce06a7` | **APPROVED** (`6/6` resolved, `0` open, `0` regressed) | `package_docs.py`, `encrypted_spool.py` (fixed-stride AES-256-GCM + O(1) RFC 4180 ZIP verifier w/o 128 KiB cap), `package_executor.py` (safe CODE tokens, ref completeness, multi-level pruning, bounded warnings), `delivery.py` (`ManagedDownloadIterator`, 2-stream cap, 5-min grace, instant revocation, `CleanupRetryScheduler` w/ `CLEANUP_FAILED` audit); 74 tests green. |
-| A7 | Portfolio, ownership, occupancy and availability projections | — | pending | — |
+| A7 | Portfolio, ownership, occupancy and availability projections | in review | in review | `portfolio/infrastructure/export_readers.py` (5 keyset-paginated module-owned readers for `properties`, `spaces`, `property_ownerships`, `space_occupancy`, `space_availability` w/ per-property timezone local-day boundaries, archived stock, cancelled/historical exclusion & required-only parent subsets); 76 tests green. |
 | A8 | Parties, contacts, owners, tenants, providers and referenced members | — | pending | — |
 | A9 | Leases, participants, terms, charges, renewal and termination | — | pending | — |
 | A10 | Consolidated Money, independent totals, financial failure isolation and cross-module fixtures | — | pending | — |
@@ -124,3 +124,15 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
   - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
   - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q` — passed (`74 passed`)
 - **Review trail:** [DATA_004_SLICE_A6_dd480af6_REVIEW_COMMENTS.txt](../pending_code_review_comments/DATA_004_SLICE_A6_dd480af6_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/DATA_004_SLICE_A6_dd480af6_REVIEW_RESPONSE.txt)
+
+## Slice A7 details
+
+- **Deliverables:**
+  - `application/apps/server/app/modules/portfolio/infrastructure/export_readers.py`: module-owned keyset-paginated readers (`PropertiesExportReader`, `SpacesExportReader`, `PropertyOwnershipsExportReader`, `SpaceOccupancyExportReader`, `SpaceAvailabilityExportReader`, `build_portfolio_export_readers()`) operating strictly on the caller-owned pinned SQLite read connection with byte-bounded batching (`max_batch_rows` / `max_batch_bytes`), zero N+1 queries, per-property IANA local-day timeline evaluation (`local_date_at_export`, `occupancy_at_export`, `availability_at_export`, `state_at_export`, `last_included_on`), exact basis-point percentage formatting, archived-stock retention, historical/cancelled/superseded exclusion, and minimal required-only parent subsets.
+  - `application/apps/server/app/modules/exports/tests/test_a7_portfolio_projections.py`.
+- **Workspace audit impact:** No database schema or runtime persistence validation rules changed in Slice A7; `workspace_audit` requires no change in this slice.
+- **Validation:**
+  - `.venv/bin/ruff check apps/server/app/modules/portfolio/infrastructure/export_readers.py apps/server/app/modules/exports` — passed (`0` errors)
+  - `.venv/bin/ruff format --check apps/server/app/modules/portfolio/infrastructure/export_readers.py apps/server/app/modules/exports` — passed (`45 files already formatted`)
+  - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
+  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q` — passed (`76 passed`)
