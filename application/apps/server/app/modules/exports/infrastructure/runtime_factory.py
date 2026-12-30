@@ -67,7 +67,10 @@ from app.modules.communications.infrastructure.export_readers import (
     build_communication_export_readers,
 )
 from app.modules.tasks.infrastructure.export_readers import build_task_export_readers
-from app.modules.operator.infrastructure.review_export_reader import build_review_export_readers
+from app.modules.operator.infrastructure.review_export_reader import ReviewReader
+from app.bootstrap.operator_coverage import compose_coverage_sources
+from sqlalchemy import create_engine
+from sqlalchemy.exc import SQLAlchemyError
 from app.modules.owner_management.infrastructure.export_readers import build_concern_export_readers
 from app.modules.inspections.infrastructure.export_readers import build_inspection_export_readers
 from app.modules.exports.domain.models import DisclosureOptions
@@ -171,7 +174,7 @@ def _operational_readers():
     return {
         **build_communication_export_readers(),
         **build_task_export_readers(),
-        **build_review_export_readers(),
+        "reviews/information_reviews": ReviewReader(compose_coverage_sources()),
         **build_concern_export_readers(),
         **build_inspection_export_readers(),
     }
@@ -194,14 +197,24 @@ class SQLiteExportCountEstimator:
             return DatasetCountEstimate({}, None, False)
         uri = f"{self._database_path.resolve().as_uri()}?mode=ro"
         counts: dict[str, int | None] = {}
+        engine = create_engine(
+            "sqlite://", creator=lambda: sqlite3.connect(uri, uri=True, timeout=1.0)
+        )
         try:
-            with closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as conn:
+            with engine.connect() as session:
+                conn = session.connection.driver_connection
                 conn.execute("PRAGMA query_only = ON")
+                conn.execute("BEGIN")
                 operational = _operational_readers()
                 scope = _PreviewScope(disclosures, read_blocked_modules)
                 for desc in descriptors:
                     if any(mod in read_blocked_modules for mod in desc.required_modules):
                         counts[desc.key] = None
+                        continue
+                    if desc.key == "reviews/information_reviews":
+                        counts[desc.key] = sum(
+                            1 for _ in operational[desc.key].current(session, datetime.now(UTC))
+                        )
                         continue
                     sql = _COUNT_SQL_BY_DATASET.get(desc.key)
                     if desc.key == "tasks/tasks":
@@ -212,8 +225,10 @@ class SQLiteExportCountEstimator:
                         counts[desc.key] = None
                         continue
                     counts[desc.key] = int(conn.execute(sql).fetchone()[0])
-        except sqlite3.Error:
+        except sqlite3.Error, SQLAlchemyError:
             return DatasetCountEstimate({}, None, False)
+        finally:
+            engine.dispose()
         now_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         return DatasetCountEstimate(counts, now_utc, True)
 

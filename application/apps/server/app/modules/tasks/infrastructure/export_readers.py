@@ -11,7 +11,7 @@ def _tasks(ctx):
     completed_at_utc,cancelled_at_utc,
     CASE WHEN visible THEN related_entity_type END related_type,
     CASE WHEN visible THEN related_entity_id END related_id,
-    CASE WHEN visible AND related_entity_type!='communication' THEN related_label END related_label,
+    CASE WHEN visible AND related_entity_type NOT IN ('communication','prepaid_check') THEN related_label END related_label,
     waiting_for_kind,CASE WHEN waiting_for_kind IS NOT NULL THEN waiting_for_label END waiting_for_label,
     CASE WHEN waiting_for_kind IS NOT NULL THEN follow_up_at_utc END follow_up_at_utc,
     CASE WHEN waiting_for_kind IS NOT NULL THEN follow_up_timezone END follow_up_time_zone,

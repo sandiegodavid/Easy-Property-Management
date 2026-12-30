@@ -285,3 +285,5 @@ Settings exposes seven inspection files, tasks and reminders, three communicatio
 Tests exercise real SQLite snapshots, ZIP output, local all-day dates, hidden draft references, deleted tasks, latest reviews, read-blocked enrichments and separate Settings switches. No DDL, stored validation or audit rule changes.
 
 Validation passed — 115 export tests, Ruff lint and formatting, module complexity, frontend lint, format, typecheck, build and eight CSV Playwright tests. Vite warned about the 582.84 kB index chunk.
+
+[B2 fixes](../pending_code_review_comments/DATA_004_SLICE_B2_a0644ef4_REVIEW_RESPONSE.txt) — current coverage evidence and dates, prepaid checks and participant validation. 117 export tests passed.

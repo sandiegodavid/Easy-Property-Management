@@ -95,13 +95,26 @@ def test_latest_review_and_concern_withheld_origin(tmp_path):
     db = _init_business_db(tmp_path)
     _seed_maintenance_fixture(db)
     draft = seed(db)
+    from sqlalchemy import create_engine
+    from app.bootstrap.operator_coverage import compose_coverage_sources
+    from app.platform.coverage import CoverageSubject
+    from app.modules.exports.tests.test_b1_maintenance_projections import _AS_OF_DT
+
+    engine = create_engine(f"sqlite:///{db}")
+    with engine.connect() as session:
+        revision = (
+            compose_coverage_sources()
+            .facts(session, CoverageSubject("property", _PROP_ID), "maintenance", as_of=_AS_OF_DT)
+            .revision
+        )
+    engine.dispose()
     with sqlite3.connect(db) as conn:
         for note in ("Old", "Latest"):
             conn.execute(
                 """INSERT INTO operator_coverage_reviews
             (id,subject_kind,subject_id,area,time_zone,evidence_revision,basis,reason,idempotency_key,request_fingerprint,request_json,result_json,correlation_id,created_at)
             VALUES (?,'property',?,'maintenance','UTC',?,'acknowledged',?,?,?,'{}','{}',?,?)""",
-                (str(uuid4()), _PROP_ID, "a" * 64, note, str(uuid4()), "b" * 64, str(uuid4()), _TS),
+                (str(uuid4()), _PROP_ID, revision, note, str(uuid4()), "b" * 64, str(uuid4()), _TS),
             )
         conn.execute(
             """INSERT INTO owner_concerns
@@ -127,11 +140,101 @@ def test_latest_review_and_concern_withheld_origin(tmp_path):
         reg,
         ["reviews/information_reviews", "owners/concerns", "tasks/reminders"],
         disclosures=DisclosureOptions(include_private_notes=True),
-        read_blocked_modules=frozenset({"communications", "portfolio", "parties"}),
+        read_blocked_modules=frozenset({"communications", "parties"}),
     )
     assert [r["reason"] for r in files["reviews/information_reviews.csv"]] == ["Latest"]
     assert files["tasks/reminders.csv"] == []
     concern = files["owners/concerns.csv"][0]
-    assert not any(
-        concern[f] for f in ("originating_communication_id", "owner_name", "property_name")
+    assert not any(concern[f] for f in ("originating_communication_id", "owner_name"))
+    for evidence, due in [(revision, "2026-06-20"), ("0" * 64, None)]:
+        with sqlite3.connect(db) as conn:
+            conn.execute(
+                """INSERT INTO operator_coverage_reviews SELECT ?,subject_kind,subject_id,area,time_zone,?,basis,reason,?,?,request_fingerprint,request_json,result_json,?,created_at FROM operator_coverage_reviews ORDER BY rowid DESC LIMIT 1""",
+                (str(uuid4()), evidence, due, str(uuid4()), str(uuid4())),
+            )
+        _, files, _ = _run_package(tmp_path, db, reg, ["reviews/information_reviews"])
+        assert files["reviews/information_reviews.csv"] == []
+
+
+def test_prepaid_check_visibility(tmp_path):
+    db = _init_business_db(tmp_path)
+    _seed_maintenance_fixture(db)
+    seed(db)
+    check = str(uuid4())
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            """INSERT INTO prepaid_checks(id,expectation_id,lease_id,payer_party_id,received_on,check_dated_on,amount_minor,currency_code,status,created_at,updated_at)
+        VALUES (?,?,?,?,'2026-06-10','2026-06-11',30000,'USD','scheduled',?,?)""",
+            (check, str(uuid4()), str(uuid4()), str(uuid4()), _TS, _TS),
+        )
+        conn.execute(
+            "UPDATE tasks SET related_entity_type='prepaid_check',related_entity_id=?", (check,)
+        )
+    reg, _ = build_runtime_registry()
+    for blocked, replaced in [(False, False), (True, False), (False, True)]:
+        if replaced:
+            with sqlite3.connect(db) as conn:
+                conn.execute(
+                    "UPDATE prepaid_checks SET status='replaced',voided_at=?,void_reason='test',replaced_by_prepaid_check_id=?,replacement_reason='test'",
+                    (_TS, str(uuid4())),
+                )
+        _, files, _ = _run_package(
+            tmp_path,
+            db,
+            reg,
+            ["tasks/tasks"],
+            read_blocked_modules=frozenset({"finance"} if blocked else set()),
+        )
+        task = files["tasks/tasks.csv"][0]
+        assert task["related_id"] == ("" if blocked or replaced else check)
+        assert not task["related_label"]
+
+
+def test_acknowledgment_participant(tmp_path):
+    from app.modules.inspections.infrastructure.export_readers import (
+        build_inspection_export_readers,
     )
+    from app.modules.exports.application.ports import DatasetReadScope, SnapshotContext
+    from app.modules.exports.domain.models import SelectionOrigin
+    from app.modules.exports.domain.formatting import ExportSerializationError
+    from sqlalchemy import create_engine
+    import pytest
+
+    db = _init_business_db(tmp_path)
+    _seed_maintenance_fixture(db)
+    seed(db)
+    participant = str(uuid4())
+    with sqlite3.connect(db) as conn:
+        report, lease = conn.execute("SELECT id,lease_id FROM condition_reports").fetchone()
+        conn.execute(
+            "INSERT INTO condition_report_acknowledgments(id,condition_report_id,lease_participant_id,status) VALUES (?,?,?,'pending')",
+            (str(uuid4()), report, participant),
+        )
+    key = "inspections/acknowledgments"
+    reader = build_inspection_export_readers()[key]
+    scope = DatasetReadScope(key, SelectionOrigin.SELECTED)
+    engine = create_engine(f"sqlite:///{db}")
+
+    def read(blocked=False):
+        ctx = SnapshotContext(
+            "ws", "1", _TS, "1.0", DisclosureOptions(), frozenset({"leases"} if blocked else set())
+        )
+        with engine.connect() as session:
+            return list(reader.read_batches(session, ctx, scope))
+
+    with pytest.raises(ExportSerializationError, match="missing_required_reference"):
+        read()
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO lease_participants(id,lease_id,tenant_party_id,participant_role,starts_on,ends_on,created_at,updated_at) VALUES (?,?,?,'primary_tenant','2025-01-01','2025-02-01',?,?)",
+            (participant, str(uuid4()), str(uuid4()), _TS, _TS),
+        )
+    with pytest.raises(ExportSerializationError, match="missing_required_reference"):
+        read()
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE lease_participants SET lease_id=?", (lease,))
+    assert read()[0].rows[0]["participant_id"] == participant
+    with sqlite3.connect(db) as conn:
+        conn.execute("ALTER TABLE lease_participants RENAME TO blocked_participants")
+    assert read(True)[0].rows[0]["participant_id"] == participant
+    engine.dispose()

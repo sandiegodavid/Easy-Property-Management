@@ -16,6 +16,7 @@ def permitted_target(ctx, kind, identifier):
         "rent_expectation": ("finance", "rent_expectations", "1"),
         "rent_receipt": ("finance", "rent_receipts", "1"),
         "expense": ("finance", "expenses", "1"),
+        "prepaid_check": ("finance", "prepaid_checks", "t.status != 'replaced'"),
         "renewal_option": ("leases", "lease_renewal_options", "1"),
         "task": ("tasks", "tasks", "t.deleted_at_utc IS NULL"),
         "maintenance_issue": ("maintenance", "maintenance_issues", "1"),

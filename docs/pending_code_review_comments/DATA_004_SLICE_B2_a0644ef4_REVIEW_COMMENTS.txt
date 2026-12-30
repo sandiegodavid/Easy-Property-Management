@@ -1,0 +1,36 @@
+DATA-004 B2 independent review — CSV-export at a0644ef4 — 2026-12-30
+CHANGES REQUESTED (3 open, 0 regressed)
+Server paths relative to application/apps/server/app/modules/.
+
+Information reviews
+[B2-01] [P1] Stale reviews are exported as applicable
+operator/infrastructure/review_export_reader.py:6-8
+MAX(rowid) selects the last submission even after the evidence changes or the
+local next_review_on date arrives. Coverage invalidates both cases in
+operator/application/coverage_models.py:78-94. The CSV has no validity column,
+so a stale acknowledgment appears current (CSV contract §6).
+Apply the coverage eligibility rules to the latest row using snapshot facts
+and the subject's local date. Keep preview and generation consistent. Test
+unchanged, changed and due-today reviews without reviving older submissions.
+
+Task relationships
+[B2-02] [P2] Tasks silently lose links to live prepaid checks
+exports/application/export_targets.py:10-43
+tasks/infrastructure/export_readers.py:8-14
+The task picker stores prepaid_check (application/apps/web/src/workflows/
+task-related-record.tsx:450-461). The allowlist has no matching branch, so
+even a scheduled check loses its type and ID in a tasks-only export (§2).
+Allow eligible prepaid_checks when Finance is readable. Keep payment references
+out of labels unless validated as masked. Test scheduled, replaced and blocked
+cases with Money unselected.
+
+Inspection acknowledgments
+[B2-03] [P2] Acknowledgments accept missing or unrelated lease participants
+inspections/infrastructure/export_readers.py:25-26
+The query checks only the report. A dangling participant ID or one belonging
+to a different lease can appear in a complete file. The source scopes these
+decisions to the report's lease (inspections/application/service.py:897-905).
+When Leases is readable, validate participant existence and lease membership
+in the batch query even when lease participants are unselected (§2). Fail the
+affected dataset with missing_required_reference on mismatch. Test both bad
+references, a valid historical participant and no Leases reads when blocked.
