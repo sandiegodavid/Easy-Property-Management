@@ -18,7 +18,9 @@ from app.modules.exports.application.spool_ports import (
 from app.modules.exports.application.store_ports import SecurityAuditEventRequest
 from app.modules.exports.application.worker_ports import ExportExecutionError, HostCapacityPort
 from app.modules.exports.domain.lifecycle import (
+    PENDING_JOB_STATES,
     ArtifactState,
+    ExportActorKind,
     ExportEventType,
     ExportJobState,
     ExportOperationRecord,
@@ -43,6 +45,52 @@ class ExportStreamAbortedError(ExportDeliveryError):
         super().__init__(code, 410, message)
 
 
+class ManagedDownloadIterator:
+    """Closeable chunk iterator that guarantees download-slot release even if never started."""
+
+    def __init__(
+        self,
+        inner: Iterator[bytes],
+        release_slot: Callable[[], None],
+    ) -> None:
+        self._inner = inner
+        self._release_slot = release_slot
+        self._started = False
+        self._closed = False
+
+    def __iter__(self) -> ManagedDownloadIterator:
+        return self
+
+    def __next__(self) -> bytes:
+        if self._closed:
+            raise StopIteration
+        self._started = True
+        try:
+            return next(self._inner)
+        except StopIteration:
+            self.close()
+            raise
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self._started and hasattr(self._inner, "close"):
+                self._inner.close()
+        finally:
+            self._release_slot()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
 @dataclass(frozen=True)
 class PreparedDownloadStream:
     """Authorized download metadata, strict response headers and streaming chunk iterator."""
@@ -51,7 +99,7 @@ class PreparedDownloadStream:
     filename: str
     package_bytes: int
     headers: Mapping[str, str]
-    chunks: Iterator[bytes]
+    chunks: ManagedDownloadIterator
 
 
 def build_download_headers(filename: str, package_bytes: int) -> dict[str, str]:
@@ -115,7 +163,7 @@ class ExportDeliveryService:
             return self._active_by_operation.get(operation_id, 0)
 
     def signal_operation_revoked(self, operation_id: str) -> None:
-        """Immediately override grace on any in-flight stream for this operation."""
+        """Immediately override grace on any in-flight stream and block new opens."""
         with self._lock:
             self._revoked_operations.add(operation_id)
 
@@ -240,6 +288,11 @@ class ExportDeliveryService:
         now_ms: int,
     ) -> tuple[str, str, int, str, int]:
         op = ctx.operation
+        with self._lock:
+            if op.operation_id in self._revoked_operations:
+                raise ExportDeliveryError(
+                    "artifact_unavailable", 410, "Export artifact has been revoked."
+                )
         if (
             op.artifact_state != ArtifactState.AVAILABLE
             or op.artifact_handle is None
@@ -311,7 +364,7 @@ class ExportDeliveryService:
                 reason_code="client_disconnected_mid_stream",
             )
 
-    def _make_chunk_iterator(
+    def _make_chunk_generator(
         self,
         ctx: StreamOpenContext,
         params: _ActiveStreamParams,
@@ -337,7 +390,6 @@ class ExportDeliveryService:
             aborted_code = exc.code
             raise ExportStreamAbortedError(exc.code, exc.message) from exc
         finally:
-            self._release_download_slot(ctx.workspace_id, ctx.operation.operation_id)
             self._finalize_stream_audit(
                 ctx,
                 params,
@@ -369,12 +421,16 @@ class ExportDeliveryService:
             grace_deadline_ms=grace_deadline_ms,
             correlation_id=f"dl_stream:{ctx.operation.operation_id}:{uuid4().hex[:12]}",
         )
+        managed = ManagedDownloadIterator(
+            self._make_chunk_generator(ctx, params),
+            lambda: self._release_download_slot(ctx.workspace_id, ctx.operation.operation_id),
+        )
         return PreparedDownloadStream(
             operation_id=ctx.operation.operation_id,
             filename=filename,
             package_bytes=pkg_bytes,
             headers=headers,
-            chunks=self._make_chunk_iterator(ctx, params),
+            chunks=managed,
         )
 
 
@@ -431,6 +487,13 @@ class CleanupRetryScheduler:
         staging_token: str | None = None,
         now_ms: int,
     ) -> None:
+        existing = self._pending.get(operation_id)
+        if existing is not None:
+            if artifact_handle is not None:
+                existing.artifact_handle = artifact_handle
+            if staging_token is not None:
+                existing.staging_token = staging_token
+            return
         self._pending[operation_id] = _PendingCleanupItem(
             workspace_id=workspace_id,
             operation_id=operation_id,
@@ -438,6 +501,36 @@ class CleanupRetryScheduler:
             staging_token=staging_token,
             attempts=0,
             next_retry_ms=now_ms,
+        )
+
+    def _can_remove_artifact(self, item: _PendingCleanupItem, now_ms: int) -> tuple[bool, int]:
+        op = self._store.get_operation(item.workspace_id, item.operation_id, now_ms=now_ms)
+        if op is None:
+            return True, 1
+        if op.lifecycle_state in PENDING_JOB_STATES or op.artifact_state == ArtifactState.AVAILABLE:
+            return False, op.workspace_generation
+        return True, op.workspace_generation
+
+    def _record_cleanup_failed(
+        self,
+        item: _PendingCleanupItem,
+        *,
+        workspace_generation: int,
+        now_ms: int,
+    ) -> None:
+        self._store.record_security_event(
+            SecurityAuditEventRequest(
+                workspace_id=item.workspace_id,
+                workspace_generation=workspace_generation,
+                operation_id=item.operation_id,
+                event_type=ExportEventType.CLEANUP_FAILED,
+                actor_kind=ExportActorKind.SYSTEM,
+                actor_id="system:cleanup",
+                correlation_id=f"clean_fail:{item.operation_id}:{item.attempts}:{now_ms}",
+                reason_code="cleanup_retry_pending",
+                measurements={"attempts": item.attempts},
+            ),
+            now_ms=now_ms,
         )
 
     def run_due(
@@ -456,6 +549,11 @@ class CleanupRetryScheduler:
                 item.next_retry_ms = now_ms + self._base_backoff_ms
                 deferred.append(op_id)
                 continue
+            can_remove, ws_gen = self._can_remove_artifact(item, now_ms)
+            if not can_remove:
+                item.next_retry_ms = now_ms + self._base_backoff_ms
+                deferred.append(op_id)
+                continue
             stg_ok = self._spool.cleanup_staging(item.staging_token)
             art_ok = self._spool.cleanup_artifact(item.artifact_handle)
             if stg_ok and art_ok:
@@ -470,5 +568,6 @@ class CleanupRetryScheduler:
                     self._base_backoff_ms * (2 ** min(item.attempts - 1, 10)),
                 )
                 item.next_retry_ms = now_ms + exp_delay + self._jitter_fn(exp_delay // 4)
+                self._record_cleanup_failed(item, workspace_generation=ws_gen, now_ms=now_ms)
                 deferred.append(op_id)
         return tuple(cleaned), tuple(deferred)

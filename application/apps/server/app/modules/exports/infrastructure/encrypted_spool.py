@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-import csv
 from dataclasses import dataclass
 import hashlib
 import hmac
@@ -320,6 +319,104 @@ class _EncryptedSeekableReader(io.RawIOBase):
                 super().close()
 
 
+class _CsvHeaderRowCounter:
+    """O(1)-memory streaming RFC 4180 verifier with zero per-field size cap."""
+
+    def __init__(self, expected_header: tuple[str, ...]) -> None:
+        self._expected_header = list(expected_header)
+        self._header_verified = False
+        self._header_buf: list[str] = []
+        self._cur_header: list[str] = []
+        self._in_quotes = False
+        self._pending_quote = False
+        self._saw_cr = False
+        self._has_record_chars = False
+        self.data_rows = 0
+
+    def _finish_record(self) -> None:
+        if not self._header_verified:
+            self._cur_header.append("".join(self._header_buf))
+            self._header_buf.clear()
+            if self._cur_header != self._expected_header:
+                raise ExportExecutionError(
+                    "zip_csv_header_invalid",
+                    "Sealed CSV header does not match frozen v1.0 contract.",
+                )
+            self._header_verified = True
+        else:
+            self.data_rows += 1
+        self._has_record_chars = False
+
+    def _feed_unquoted(self, ch: str) -> None:
+        if self._saw_cr:
+            if ch != "\n":
+                raise ExportExecutionError(
+                    "zip_csv_header_invalid", "CSV contains bare CR outside quoted field."
+                )
+            self._saw_cr = False
+            self._finish_record()
+            return
+        if ch == '"':
+            self._in_quotes = True
+            self._has_record_chars = True
+        elif ch == ",":
+            self._has_record_chars = True
+            if not self._header_verified:
+                self._cur_header.append("".join(self._header_buf))
+                self._header_buf.clear()
+        elif ch == "\r":
+            self._saw_cr = True
+        elif ch == "\n":
+            raise ExportExecutionError(
+                "zip_csv_header_invalid", "CSV contains bare LF outside quoted field."
+            )
+        else:
+            self._has_record_chars = True
+            if not self._header_verified:
+                self._header_buf.append(ch)
+
+    def feed_char(self, ch: str) -> None:
+        if self._pending_quote:
+            if ch == '"':
+                if not self._header_verified:
+                    self._header_buf.append('"')
+                self._pending_quote = False
+                return
+            self._in_quotes = False
+            self._pending_quote = False
+        if self._in_quotes:
+            if ch == '"':
+                self._pending_quote = True
+            elif not self._header_verified:
+                self._header_buf.append(ch)
+            return
+        self._feed_unquoted(ch)
+
+    def finalize(self) -> int:
+        if self._pending_quote:
+            self._in_quotes = False
+        if self._in_quotes or self._saw_cr or self._has_record_chars or not self._header_verified:
+            raise ExportExecutionError(
+                "zip_csv_header_invalid",
+                "Sealed CSV is missing header, closing quote, or CRLF.",
+            )
+        return self.data_rows
+
+
+def _consume_csv_header_and_count_rows(
+    text_stream: io.TextIOBase,
+    expected_header: tuple[str, ...],
+) -> int:
+    counter = _CsvHeaderRowCounter(expected_header)
+    while True:
+        chunk = text_stream.read(_DEFAULT_CHUNK_SIZE)
+        if not chunk:
+            break
+        for ch in chunk:
+            counter.feed_char(ch)
+    return counter.finalize()
+
+
 def _verify_sealed_zip(
     reader: _EncryptedSeekableReader,
     expectations: Sequence[ZipEntryExpectation],
@@ -348,21 +445,15 @@ def _verify_sealed_zip(
                             "Sealed CSV file is missing UTF-8 BOM.",
                         )
                     text_stream = io.TextIOWrapper(member, encoding="utf-8", newline="")
-                    rows_iter = csv.reader(text_stream)
-                    header = next(rows_iter, None)
-                    if header != list(exp.expected_csv_header):
+                    actual_rows = _consume_csv_header_and_count_rows(
+                        text_stream, exp.expected_csv_header
+                    )
+                    if exp.expected_data_rows is not None and actual_rows != exp.expected_data_rows:
                         raise ExportExecutionError(
-                            "zip_csv_header_invalid",
-                            "Sealed CSV header does not match frozen v1.0 contract.",
+                            "zip_csv_row_count_mismatch",
+                            "Sealed CSV row count disagrees with staged count.",
                         )
-                    if exp.expected_data_rows is not None:
-                        actual_rows = sum(1 for _ in rows_iter)
-                        if actual_rows != exp.expected_data_rows:
-                            raise ExportExecutionError(
-                                "zip_csv_row_count_mismatch",
-                                "Sealed CSV row count disagrees with staged count.",
-                            )
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, UnicodeDecodeError) as exc:
         raise ExportExecutionError("zip_integrity_failed", "Sealed ZIP is unreadable.") from exc
 
 

@@ -49,6 +49,11 @@ class PackageByteBudget:
             )
         self.used_bytes += byte_count
 
+    def release(self, byte_count: int) -> None:
+        if byte_count < 0:
+            raise ValueError("byte_count cannot be negative.")
+        self.used_bytes = max(0, self.used_bytes - byte_count)
+
 
 @dataclass(frozen=True)
 class DatasetSerializationStats:

@@ -1,0 +1,46 @@
+DATA-004 Slice A6 Code Review Response
+======================================
+Original review: DATA_004_SLICE_A6_dd480af6_REVIEW_COMMENTS.txt (commit dd480af6)
+Response date: 2026-12-29
+
+Summary of changes addressing all 6 findings (A6-01 through A6-06)
+------------------------------------------------------------------
+
+- [A6-01] [P0] Safe CODE token for dependency_reason_code:
+  - Added `_safe_dependency_reason_code()` in `application/apps/server/app/modules/exports/application/package_executor.py` (lines 116-119) sanitizing dataset keys to `[a-z0-9_]` (`missing_<sanitized>`, `<= 80` chars) so `exports.sqlite`'s `ck_dependency_reason_code` CHECK constraint never fails on partial exports.
+  - Regression test: `test_a6_01_a6_04_a6_06_parent_failure_code_missing_ref_multilevel_prune_and_readme` in `application/apps/server/app/modules/exports/tests/test_a6_staging_package_delivery_cleanup.py` (lines 736-813).
+
+- [A6-02] [P0] Unstarted stream download-slot release & pre-open revocation check:
+  - Added `ManagedDownloadIterator` (`application/apps/server/app/modules/exports/application/delivery.py`, lines 49-90) wrapping download chunks so `close()` (and `__del__` fallback) idempotently releases the acquired workspace download slot even when zero chunks were iterated.
+  - Added `_revoked_operations` check at the start of `_validate_artifact_ready()` (`delivery.py`, lines 242-247) so revoked operations immediately fail with 410 `artifact_unavailable` before sending HTTP 200 attachment headers.
+  - Regression test: `test_a6_02_a6_03_a6_05_unstarted_stream_slot_oversized_cell_and_cleanup_guards` in `test_a6_staging_package_delivery_cleanup.py` (lines 955-975).
+
+- [A6-03] [P1] Streaming O(1)-memory RFC 4180 verifier without 128 KiB field limit:
+  - Replaced `csv.reader` in `_verify_sealed_zip()` with `_CsvHeaderRowCounter` (`application/apps/server/app/modules/exports/infrastructure/encrypted_spool.py`, lines 322-411) verifying UTF-8 BOM, frozen headers, quote balance, CRLF record endings, and exact data row count in O(1) memory with zero per-field byte cap.
+  - Regression test: `test_a6_02_a6_03_a6_05_unstarted_stream_slot_oversized_cell_and_cleanup_guards` (157 KiB safe cell) in `test_a6_staging_package_delivery_cleanup.py` (lines 896-953).
+
+- [A6-04] [P1] Reference completeness, multi-level orphan pruning, byte/warning refunds, bounded summary warnings, read_blocked_modules propagation & seal error translation:
+  - Added `PackageByteBudget.release()` (`application/apps/server/app/modules/exports/domain/csv_serializer.py`, lines 43-46).
+  - Updated `ExportPackageExecutor` (`package_executor.py`, lines 70-81, 134-150, 173-181, 252-335, 349-364, 495-535):
+    - Verifies every child's `referenced_keys_by_dataset` against parent `seen_keys_by_dataset`, failing the dependent dataset (`missing_required_reference`) when a required parent row is missing.
+    - Prunes unused `SelectionOrigin.REQUIRED` parents in a fixed-point `while pruned:` loop for multi-level chains.
+    - Tracks warnings and bytes per dataset, refunds discarded/pruned bytes from `byte_budget`, and caps/deduplicates surviving warnings (`MAX_SUMMARY_WARNINGS = 64`) so `encrypted_summary_blob` stays bounded well under 65,536 bytes.
+    - Propagates `read_blocked_modules` / `read_blocked_modules_reader` into `SnapshotContext`.
+    - Translates `ExportSerializationError` inside `_render_package_docs()` / `seal_and_verify()` into `ExportExecutionError(exc.code, exc.message)`.
+  - Regression tests: `test_a6_01_a6_04_a6_06_...` and `test_a6_02_a6_03_a6_05_...` in `test_a6_staging_package_delivery_cleanup.py`.
+
+- [A6-05] [P1] CleanupRetryScheduler audit, backoff preservation & live-artifact guard:
+  - Updated `CleanupRetryScheduler` (`delivery.py`, lines 413-489) to emit `ExportEventType.CLEANUP_FAILED` on failed cleanup attempts, preserve existing `attempts`/`next_retry_ms` on duplicate `schedule()` calls (merging handles/tokens), and verify via `store.get_operation()` that the operation is neither pending nor `ArtifactState.AVAILABLE` before unlinking `artifact_handle`.
+  - Regression tests: `test_cleanup_retry_scheduler_defers_for_readers_retries_with_backoff_and_releases` and `test_a6_02_a6_03_a6_05_...` in `test_a6_staging_package_delivery_cleanup.py`.
+
+- [A6-06] [P2] README reason code alignment & zero-row unneeded parent presentation:
+  - Added exact mappings for `source_module_read_blocked`, `required_dependency_blocked`, `dependency_unneeded`, and `uncompressed_size_limit_exceeded` in `_SAFE_REASON_EXPLANATIONS` (`application/apps/server/app/modules/exports/domain/package_docs.py`, lines 25-47).
+  - Separated `dependency_unneeded` from `"Omitted / failed datasets"` under `"Unneeded required parent datasets (no referencing rows)"` (`package_docs.py`, lines 173-198).
+  - Verified in `test_a6_01_a6_04_a6_06_...`.
+
+Validation Results
+------------------
+- `.venv/bin/ruff check apps/server/app/modules/exports` — passed (`0` errors)
+- `.venv/bin/ruff format --check apps/server/app/modules/exports` — passed (`43 files already formatted`)
+- `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
+- `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q` — passed (`74 passed`)

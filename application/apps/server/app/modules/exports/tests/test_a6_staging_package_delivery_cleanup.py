@@ -631,12 +631,13 @@ def test_zip_size_limit_tampered_or_missing_artifact_and_delivery_controls(tmp_p
         ]
 
         # Corrupt 1 byte of op2's encrypted artifact -> pre-stream check marks UNAVAILABLE & raises 410!
+        fresh_delivery = ExportDeliveryService(store, spool, mid_stream_poll_interval_ms=0)
         art_path = spool_dir / "artifacts" / f"{op2.artifact_handle}.enc"
         corrupted = bytearray(art_path.read_bytes())
         corrupted[-1] ^= 0xFF
         art_path.write_bytes(bytes(corrupted))
         with pytest.raises(ExportDeliveryError) as exc_410:
-            delivery.open_download_stream(
+            fresh_delivery.open_download_stream(
                 StreamOpenContext(
                     WS_ID, op2, _principal(), lambda: None, lambda: op.expires_at + 20_400
                 )
@@ -707,11 +708,15 @@ def test_cleanup_retry_scheduler_defers_for_readers_retries_with_backoff_and_rel
         assert c1 == () and d1 == (op_id,)
         assert cap.committed_bytes() == op.package_bytes
 
-        # 2. Failed cleanup triggers backoff & alert while retaining reservations.
+        # 2. Failed cleanup triggers backoff, CLEANUP_FAILED audit & alert; duplicate schedule() preserves backoff!
         c2, d2 = sched.run_due(now_ms=t0 + 1_000, active_readers_fn=lambda _op: 0)
         assert c2 == () and d2 == (op_id,)
         assert sched.has_cleanup_alert is True
         assert cap.committed_bytes() == op.package_bytes
+        sched.schedule(WS_ID, op_id, artifact_handle=op.artifact_handle, now_ms=t0 + 1_100)
+        assert sched.has_cleanup_alert is True
+        # Still in backoff at t0 + 1_100 -> must NOT re-run early!
+        assert sched.run_due(now_ms=t0 + 1_100, active_readers_fn=lambda _op: 0) == ((), ())
 
         # 3. Once disk removal succeeds, scheduler releases BOTH host & DB reservations and clears alert!
         flaky_fail[0] = False
@@ -722,5 +727,296 @@ def test_cleanup_retry_scheduler_defers_for_readers_retries_with_backoff_and_rel
         assert cap.committed_bytes() == 0
         assert store.get_operation(WS_ID, op_id, now_ms=t0 + 2_600).reserved_bytes == 0
         assert not spool.artifact_exists(op.artifact_handle)
+        assert ExportEventType.CLEANUP_FAILED in [
+            e.event_type for e in store.list_events(WS_ID, operation_id=op_id)
+        ]
+    finally:
+        store.close()
+
+
+def test_a6_01_a6_04_a6_06_parent_failure_code_missing_ref_multilevel_prune_and_readme(
+    tmp_path: Path,
+) -> None:
+    store, cap, spool, _, _, snap_port, _ = _setup_env(tmp_path)
+    try:
+        # 1. A6-01: Required parent (`portfolio/properties`) fails while `people/parties` survives
+        # -> `dependency_reason_code` uses safe CODE token (`missing_portfolio_properties`) and
+        # publishes PARTIAL cleanly (never crashes SQLite CHECK constraint!).
+        def _fail_props(_c, _ctx, _scope):
+            raise RuntimeError("props reader failed")
+
+        def _spaces_one(_c, _ctx, _scope):
+            yield DatasetBatch(
+                rows=(
+                    {
+                        "space_id": "44444444-4444-4444-8444-444444444444",
+                        "property_id": PROP_ID,
+                        "property_name": "Oak",
+                        "display_name": "Main Unit",
+                        "space_kind": "unit",
+                        "status": "active",
+                    },
+                ),
+                referenced_keys_by_dataset={"portfolio/properties": frozenset({(PROP_ID,)})},
+            )
+
+        def _parties_one(_c, _ctx, _scope):
+            yield DatasetBatch(
+                rows=(
+                    {
+                        "party_id": "55555555-5555-4555-8555-555555555555",
+                        "party_kind": "person",
+                        "display_name": "Alice",
+                        "status": "active",
+                    },
+                )
+            )
+
+        reg1 = ExportRegistry(
+            ExportRegistryConfig(
+                readers={
+                    "portfolio/properties": _StubReader("portfolio", _fail_props),
+                    "portfolio/spaces": _StubReader("portfolio", _spaces_one),
+                    "people/parties": _StubReader("parties", _parties_one),
+                }
+            )
+        )
+        exec1 = ExportPackageExecutor(
+            reg1,
+            spool,
+            PackageExecutorConfig(
+                workspace_display_name="Cascade Rentals LLC",
+                read_blocked_modules=frozenset({"finance"}),
+            ),
+        )
+        plan1 = reg1.plan_selection(["portfolio/spaces", "people/parties"])
+        op1 = store.admit_operation(
+            AdmitOperationRequest(
+                workspace_id=WS_ID,
+                workspace_generation=1,
+                initiating_member_id=MEMBER_ID,
+                authority_revision=1,
+                raw_request_key="a6-01-parent-fail",
+                plan=plan1,
+                reserved_bytes=8192,
+                actor_kind=ExportActorKind.PRIMARY,
+            ),
+            now_ms=BASE_MS,
+        ).operation.operation_id
+        w1 = SupervisedExportWorker(
+            ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + 100),
+            ExportWorkerDeps(store=store, snapshot_port=snap_port, capacity=cap, executor=exec1),
+        )
+        out1 = w1.execute_operation(op1)
+        assert out1.final_state == ExportJobState.PARTIAL
+        rec1 = store.get_operation(WS_ID, op1, now_ms=BASE_MS + 150)
+        assert rec1 is not None
+        sp_ds = next(d for d in rec1.datasets if d.dataset_key == "portfolio/spaces")
+        assert sp_ds.dependency_reason_code == "missing_portfolio_properties"
+
+        # 2. A6-04: Missing required parent row fails dependent dataset + multi-level orphan pruning
+        # (`leases/leases` references missing space -> `leases/leases` fails, pruning both required
+        # `portfolio/spaces` AND grandparent `portfolio/properties`!).
+        observed_blocked: list[frozenset[str]] = []
+
+        def _leases_missing_space(_c, ctx: SnapshotContext, _scope):
+            observed_blocked.append(ctx.read_blocked_modules)
+            yield DatasetBatch(
+                rows=(
+                    {
+                        "lease_id": "66666666-6666-4666-8666-666666666666",
+                        "space_id": "77777777-7777-4777-8777-777777777777",
+                        "property_id": PROP_ID,
+                        "lease_kind": "fixed_term",
+                        "status": "active",
+                        "contract_starts_on": date(2026, 1, 1),
+                    },
+                ),
+                referenced_keys_by_dataset={
+                    "portfolio/spaces": frozenset({("77777777-7777-4777-8777-777777777777",)})
+                },
+            )
+
+        def _spaces_empty(_c, _ctx, _scope):
+            yield DatasetBatch(rows=())
+
+        reg2 = ExportRegistry(
+            ExportRegistryConfig(
+                readers={
+                    "portfolio/properties": _StubReader("portfolio", _properties_rows),
+                    "portfolio/spaces": _StubReader("portfolio", _spaces_empty),
+                    "leases/leases": _StubReader("leases", _leases_missing_space),
+                    "people/parties": _StubReader("parties", _parties_one),
+                }
+            )
+        )
+        exec2 = ExportPackageExecutor(
+            reg2,
+            spool,
+            PackageExecutorConfig(
+                workspace_display_name="Cascade Rentals LLC",
+                read_blocked_modules=frozenset({"finance"}),
+            ),
+        )
+        plan2 = reg2.plan_selection(["leases/leases", "people/parties"])
+        op2 = store.admit_operation(
+            AdmitOperationRequest(
+                workspace_id=WS_ID,
+                workspace_generation=1,
+                initiating_member_id=MEMBER_ID,
+                authority_revision=1,
+                raw_request_key="a6-04-missing-ref-prune",
+                plan=plan2,
+                reserved_bytes=8192,
+                actor_kind=ExportActorKind.PRIMARY,
+            ),
+            now_ms=BASE_MS + 200,
+        ).operation.operation_id
+        w2 = SupervisedExportWorker(
+            ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + 250),
+            ExportWorkerDeps(store=store, snapshot_port=snap_port, capacity=cap, executor=exec2),
+        )
+        out2 = w2.execute_operation(op2)
+        assert out2.final_state == ExportJobState.PARTIAL
+        assert observed_blocked == [frozenset({"finance"})]
+        rec2 = store.get_operation(WS_ID, op2, now_ms=BASE_MS + 300)
+        assert rec2 is not None and rec2.artifact_handle is not None
+        with zipfile.ZipFile(
+            io.BytesIO(b"".join(spool.iter_artifact_chunks(op2, rec2.artifact_handle))), "r"
+        ) as zf:
+            # Neither required parent (`spaces`, `properties`) leaked into the ZIP!
+            assert zf.namelist() == ["README.txt", "export_summary.csv", "people/parties.csv"]
+            readme = zf.read("README.txt").decode("utf-8")
+            assert "Unneeded required parent datasets" in readme
+    finally:
+        store.close()
+
+
+def test_a6_02_a6_03_a6_05_unstarted_stream_slot_oversized_cell_and_cleanup_guards(
+    tmp_path: Path,
+) -> None:
+    store, cap, spool, _, _, snap_port, _ = _setup_env(tmp_path)
+    try:
+        # 1. A6-03: 150 KiB valid safe cell (> Python default 128 KiB csv.field_size_limit)
+        # seals, passes _verify_sealed_zip(), and round-trips cleanly!
+        huge_note = "Safe narrative text. " * 7_500  # ~157 KiB
+        assert len(huge_note) > 131_072
+
+        def _huge_props(_c, _ctx, _scope):
+            yield DatasetBatch(
+                rows=(
+                    {
+                        "property_id": PROP_ID,
+                        "display_name": "Oak House",
+                        "property_type": "single_family_home",
+                        "inventory_layout": "single_space",
+                        "address_line_1": "100 Oak St",
+                        "city": "Portland",
+                        "country_code": "US",
+                        "time_zone": "America/Los_Angeles",
+                        "local_date_at_export": date(2026, 12, 29),
+                        "status": "active",
+                        "notes": huge_note,
+                    },
+                )
+            )
+
+        reg = ExportRegistry(
+            ExportRegistryConfig(
+                readers={"portfolio/properties": _StubReader("portfolio", _huge_props)}
+            )
+        )
+        executor = ExportPackageExecutor(
+            reg,
+            spool,
+            PackageExecutorConfig(workspace_display_name="Cascade Rentals LLC"),
+        )
+        from app.modules.exports.domain.models import DisclosureOptions
+
+        plan = reg.plan_selection(
+            ["portfolio/properties"],
+            disclosures=DisclosureOptions(include_private_notes=True),
+        )
+        op_id = store.admit_operation(
+            AdmitOperationRequest(
+                workspace_id=WS_ID,
+                workspace_generation=1,
+                initiating_member_id=MEMBER_ID,
+                authority_revision=1,
+                raw_request_key="a6-03-huge-cell",
+                plan=plan,
+                reserved_bytes=32_768,
+                actor_kind=ExportActorKind.PRIMARY,
+            ),
+            now_ms=BASE_MS,
+        ).operation.operation_id
+        worker = SupervisedExportWorker(
+            ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + 100),
+            ExportWorkerDeps(store=store, snapshot_port=snap_port, capacity=cap, executor=executor),
+        )
+        out = worker.execute_operation(op_id)
+        assert out.final_state == ExportJobState.COMPLETE
+        op = store.get_operation(WS_ID, op_id, now_ms=BASE_MS + 200)
+        assert op is not None and op.artifact_handle is not None
+
+        # 2. A6-02: Closing an unstarted PreparedDownloadStream immediately releases the slot!
+        delivery = ExportDeliveryService(store, spool)
+        s_unstarted = delivery.open_download_stream(
+            StreamOpenContext(WS_ID, op, _principal(), lambda: None, lambda: BASE_MS + 250)
+        )
+        assert delivery.active_downloads_for_operation(op_id) == 1
+        s_unstarted.chunks.close()
+        assert delivery.active_downloads_for_operation(op_id) == 0
+
+        # A6-05: CleanupRetryScheduler refuses to unlink a live AVAILABLE artifact, and duplicate
+        # schedule() preserves backoff/alert state!
+        sched = CleanupRetryScheduler(
+            store, spool, cap, CleanupBackoffConfig(base_backoff_ms=1_000, jitter_fn=lambda _s: 0)
+        )
+        sched.schedule(WS_ID, op_id, artifact_handle=op.artifact_handle, now_ms=BASE_MS + 300)
+        c_live, d_live = sched.run_due(now_ms=BASE_MS + 300)
+        assert c_live == () and d_live == (op_id,)
+        assert spool.artifact_exists(op.artifact_handle)
+
+        # A6-02: Opening a stream AFTER signal_operation_revoked() immediately fails 410!
+        delivery.signal_operation_revoked(op_id)
+        with pytest.raises(ExportDeliveryError) as exc_rev:
+            delivery.open_download_stream(
+                StreamOpenContext(WS_ID, op, _principal(), lambda: None, lambda: BASE_MS + 350)
+            )
+        assert exc_rev.value.status_code == 410
+
+        # A6-04: Uncompressed byte limit hit during README/inventory sealing surfaces
+        # uncompressed_size_limit_exceeded (NOT unexpected_worker_error).
+        exec_tiny = ExportPackageExecutor(
+            reg,
+            spool,
+            PackageExecutorConfig(
+                workspace_display_name="Cascade Rentals LLC",
+                max_uncompressed_bytes=len(huge_note) + 400,
+            ),
+        )
+        op_tiny = store.admit_operation(
+            AdmitOperationRequest(
+                workspace_id=WS_ID,
+                workspace_generation=1,
+                initiating_member_id=MEMBER_ID,
+                authority_revision=1,
+                raw_request_key="a6-04-readme-size-cap",
+                plan=plan,
+                reserved_bytes=32_768,
+                actor_kind=ExportActorKind.PRIMARY,
+            ),
+            now_ms=BASE_MS + 400,
+        ).operation.operation_id
+        w_tiny = SupervisedExportWorker(
+            ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + 450),
+            ExportWorkerDeps(
+                store=store, snapshot_port=snap_port, capacity=cap, executor=exec_tiny
+            ),
+        )
+        res_tiny = w_tiny.execute_operation(op_tiny)
+        assert res_tiny.final_state == ExportJobState.FAILED
+        assert res_tiny.reason_code == "uncompressed_size_limit_exceeded"
     finally:
         store.close()

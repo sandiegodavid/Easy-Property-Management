@@ -60,6 +60,8 @@ from app.modules.exports.domain.package_docs import (
     render_readme_txt,
 )
 
+MAX_SUMMARY_WARNINGS = 64
+
 _GLOBAL_ABORT_ERRORS = (
     ExportCanceledError,
     ExportInterruptedError,
@@ -77,6 +79,8 @@ class PackageExecutorConfig:
     max_zip_bytes: int = MAX_ZIP_PACKAGE_BYTES
     max_csv_rows_including_header: int = MAX_CSV_ROWS_INCLUDING_HEADER
     source_read_only_warning: bool = False
+    read_blocked_modules: frozenset[str] = frozenset()
+    read_blocked_modules_reader: Callable[[], frozenset[str]] | None = None
     utc_now_fn: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
@@ -89,8 +93,18 @@ class _StagedPackageState:
     included_stats: dict[str, DatasetSerializationStats] = field(default_factory=dict)
     dataset_outcomes: dict[str, DatasetOutcomeUpdate] = field(default_factory=dict)
     dataset_origins: dict[str, SelectionOrigin] = field(default_factory=dict)
-    warnings: list[str] = field(default_factory=list)
+    seen_keys_by_dataset: dict[str, set[tuple[str, ...]]] = field(default_factory=dict)
+    child_refs_by_dataset: dict[str, dict[str, set[tuple[str, ...]]]] = field(default_factory=dict)
+    warnings_by_dataset: dict[str, list[str]] = field(default_factory=dict)
     financial_summary: FinancialSummarySection | None = None
+
+
+@dataclass
+class _StageRunEnv:
+    snapshot: SnapshotReadHandle
+    context: SnapshotContext
+    state: _StagedPackageState
+    check_guard: Callable[[], None]
 
 
 def _parse_disclosures(data: Mapping[str, bool]) -> DisclosureOptions:
@@ -102,6 +116,12 @@ def _parse_disclosures(data: Mapping[str, bool]) -> DisclosureOptions:
         ),
         include_provider_references=bool(data.get("include_provider_references", False)),
     )
+
+
+def _safe_dependency_reason_code(failed_dep: str) -> str:
+    """Format a safe exports.sqlite CODE token (`[a-z0-9_]`, <= 80 chars)."""
+    sanitized = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in failed_dep.lower())
+    return f"missing_{sanitized}"[:80]
 
 
 def _extract_row_key(
@@ -120,12 +140,23 @@ def _extract_row_key(
     return tuple(parts)
 
 
-@dataclass
-class _StageRunEnv:
-    snapshot: SnapshotReadHandle
-    context: SnapshotContext
-    state: _StagedPackageState
-    check_guard: Callable[[], None]
+def _collect_bounded_warnings(state: _StagedPackageState) -> tuple[str, ...]:
+    """Return deduplicated, bounded warnings from surviving included datasets only."""
+    ordered: list[str] = []
+    seen: set[str] = set()
+    truncated = False
+    for ds_key in sorted(state.included_stats):
+        for code in state.warnings_by_dataset.get(ds_key, ()):
+            if code in seen:
+                continue
+            if len(ordered) >= MAX_SUMMARY_WARNINGS:
+                truncated = True
+                break
+            seen.add(code)
+            ordered.append(code)
+    if truncated:
+        ordered.append("additional_warnings_omitted")
+    return tuple(ordered)
 
 
 class ExportPackageExecutor:
@@ -149,20 +180,34 @@ class ExportPackageExecutor:
         self._staged_by_op: dict[str, _StagedPackageState] = {}
         self._staging_tokens_by_op: dict[str, str] = {}
 
+    def _discard_included_dataset(self, state: _StagedPackageState, ds_key: str) -> None:
+        self._spool.discard_staged_dataset(state.staging_token, ds_key)
+        removed = state.included_stats.pop(ds_key, None)
+        if removed is not None:
+            state.byte_budget.release(removed.uncompressed_bytes)
+        state.seen_keys_by_dataset.pop(ds_key, None)
+        state.child_refs_by_dataset.pop(ds_key, None)
+        state.warnings_by_dataset.pop(ds_key, None)
+
     def _stage_single_dataset(
         self,
         descriptor: ExportDatasetDescriptor,
         scope: DatasetReadScope,
         env: _StageRunEnv,
-    ) -> tuple[DatasetSerializationStats, dict[str, set[tuple[str, ...]]]]:
-        reg_entry = self._registry.get(descriptor.key)
-        reader = reg_entry.reader
+    ) -> tuple[
+        DatasetSerializationStats,
+        set[tuple[str, ...]],
+        dict[str, set[tuple[str, ...]]],
+        list[str],
+    ]:
+        reader = self._registry.get(descriptor.key).reader
         if reader is None:
             raise ExportExecutionError(
                 "missing_dataset_reader",
                 f"No registered reader for dataset '{descriptor.key}'.",
             )
         sink = self._spool.open_staging_writer(env.state.staging_token, descriptor.key)
+        bytes_before = env.state.byte_budget.used_bytes
         writer = StreamingCsvDatasetWriter(
             descriptor,
             sink,
@@ -205,13 +250,23 @@ class ExportPackageExecutor:
             else:
                 sink.close()
             self._spool.discard_staged_dataset(env.state.staging_token, descriptor.key)
+            env.state.byte_budget.release(env.state.byte_budget.used_bytes - bytes_before)
             raise
         finally:
             env.snapshot.query_budget.leave_dataset()
 
-        self._run_dataset_validators(descriptor, env, stats.row_count, seen_keys, reader_warnings)
+        try:
+            self._run_dataset_validators(
+                descriptor, env, stats.row_count, seen_keys, reader_warnings
+            )
+        except Exception:
+            self._spool.discard_staged_dataset(env.state.staging_token, descriptor.key)
+            env.state.byte_budget.release(stats.uncompressed_bytes)
+            raise
+
+        all_warnings = list(reader_warnings)
+        all_warnings.extend(stats.warning_counts_by_code.keys())
         if reader_warnings:
-            env.state.warnings.extend(reader_warnings)
             stats = DatasetSerializationStats(
                 dataset_key=stats.dataset_key,
                 row_count=stats.row_count,
@@ -219,7 +274,7 @@ class ExportPackageExecutor:
                 warning_count=stats.warning_count + len(reader_warnings),
                 warning_counts_by_code=stats.warning_counts_by_code,
             )
-        return stats, referenced_parents
+        return stats, seen_keys, referenced_parents, all_warnings
 
     def _run_dataset_validators(
         self,
@@ -235,61 +290,80 @@ class ExportPackageExecutor:
             findings = validator.validate(env.snapshot.connection, env.context, summary)
             for finding in findings:
                 if finding.is_fatal:
-                    self._spool.discard_staged_dataset(env.state.staging_token, descriptor.key)
                     raise ExportSerializationError(
                         finding.code, f"Validator failed '{descriptor.key}'."
                     )
                 reader_warnings.append(finding.code)
+
+    def _find_missing_parent_reference(
+        self,
+        ds_key: str,
+        pending_keys: set[str],
+        state: _StagedPackageState,
+    ) -> tuple[str, str] | None:
+        desc = self._registry.get(ds_key).descriptor
+        for dep in desc.dependencies:
+            if dep in pending_keys and dep not in state.included_stats:
+                return ("dependency_failed", dep)
+        child_refs = state.child_refs_by_dataset.get(ds_key, {})
+        for dep in desc.dependencies:
+            demanded = child_refs.get(dep)
+            if not demanded:
+                continue
+            parent_keys = state.seen_keys_by_dataset.get(dep, set())
+            if not demanded.issubset(parent_keys):
+                return ("missing_required_reference", dep)
+        return None
 
     def _resolve_dependencies_and_prune(
         self,
         pending_keys: set[str],
         state: _StagedPackageState,
     ) -> None:
-        # Cascade-skip dependents whose required parent failed/skipped, and prune unused
-        # required-only parents whose dependents all failed.
+        # Fixed-point pass 1: fail/skip datasets with missing/failed parents or missing parent rows.
         changed = True
         while changed:
             changed = False
             for key in list(state.included_stats.keys()):
-                desc = self._registry.get(key).descriptor
-                failed_dep = next(
-                    (
-                        dep
-                        for dep in desc.dependencies
-                        if dep in pending_keys and dep not in state.included_stats
-                    ),
-                    None,
+                defect = self._find_missing_parent_reference(key, pending_keys, state)
+                if defect is None:
+                    continue
+                reason, dep = defect
+                self._discard_included_dataset(state, key)
+                status = (
+                    DatasetExecutionStatus.FAILED
+                    if reason == "missing_required_reference"
+                    else DatasetExecutionStatus.SKIPPED
                 )
-                if failed_dep is not None:
-                    self._spool.discard_staged_dataset(state.staging_token, key)
-                    state.included_stats.pop(key, None)
+                state.dataset_outcomes[key] = DatasetOutcomeUpdate(
+                    dataset_key=key,
+                    outcome_status=status,
+                    row_count=None,
+                    reason_code=reason,
+                    dependency_reason_code=_safe_dependency_reason_code(dep),
+                )
+                changed = True
+
+        # Fixed-point pass 2: prune multi-level unused REQUIRED parent chains completely.
+        pruned = True
+        while pruned:
+            pruned = False
+            needed_parents: set[str] = set()
+            for key in state.included_stats:
+                needed_parents.update(self._registry.get(key).descriptor.dependencies)
+            for key in list(state.included_stats.keys()):
+                if (
+                    state.dataset_origins.get(key) == SelectionOrigin.REQUIRED
+                    and key not in needed_parents
+                ):
+                    self._discard_included_dataset(state, key)
                     state.dataset_outcomes[key] = DatasetOutcomeUpdate(
                         dataset_key=key,
                         outcome_status=DatasetExecutionStatus.SKIPPED,
                         row_count=None,
-                        reason_code="dependency_failed",
-                        dependency_reason_code=f"missing_{failed_dep}",
+                        reason_code="dependency_unneeded",
                     )
-                    changed = True
-
-        # Remove required-only parent datasets that no surviving dataset still needs.
-        needed_parents: set[str] = set()
-        for key in state.included_stats:
-            needed_parents.update(self._registry.get(key).descriptor.dependencies)
-        for key in list(state.included_stats.keys()):
-            if (
-                state.dataset_origins.get(key) == SelectionOrigin.REQUIRED
-                and key not in needed_parents
-            ):
-                self._spool.discard_staged_dataset(state.staging_token, key)
-                state.included_stats.pop(key, None)
-                state.dataset_outcomes[key] = DatasetOutcomeUpdate(
-                    dataset_key=key,
-                    outcome_status=DatasetExecutionStatus.SKIPPED,
-                    row_count=None,
-                    reason_code="dependency_unneeded",
-                )
+                    pruned = True
 
     def stage_snapshot(
         self,
@@ -313,12 +387,18 @@ class ExportPackageExecutor:
             if ds_rec.outcome_status == DatasetExecutionStatus.PENDING:
                 pending_keys.add(ds_rec.dataset_key)
 
+        blocked_mods = (
+            self._config.read_blocked_modules_reader()
+            if self._config.read_blocked_modules_reader is not None
+            else self._config.read_blocked_modules
+        )
         context = SnapshotContext(
             workspace_id=operation.workspace_id,
             workspace_generation=str(operation.workspace_generation),
             as_of_utc=snapshot.as_of_utc,
             format_version=operation.accepted_version,
             disclosures=disclosures,
+            read_blocked_modules=frozenset(blocked_mods),
         )
         env = _StageRunEnv(snapshot=snapshot, context=context, state=state, check_guard=check_guard)
         referenced_keys: dict[str, set[tuple[str, ...]]] = {}
@@ -357,7 +437,9 @@ class ExportPackageExecutor:
             dataset_key=ds_key, selection_origin=origin, required_keys=req_keys
         )
         try:
-            stats, child_refs = self._stage_single_dataset(descriptor, scope, env)
+            stats, seen_keys, child_refs, ds_warnings = self._stage_single_dataset(
+                descriptor, scope, env
+            )
         except _GLOBAL_ABORT_ERRORS:
             raise
         except ExportSerializationError as exc:
@@ -380,6 +462,9 @@ class ExportPackageExecutor:
             return
 
         env.state.included_stats[ds_key] = stats
+        env.state.seen_keys_by_dataset[ds_key] = seen_keys
+        env.state.child_refs_by_dataset[ds_key] = child_refs
+        env.state.warnings_by_dataset[ds_key] = ds_warnings
         env.state.dataset_outcomes[ds_key] = DatasetOutcomeUpdate(
             dataset_key=ds_key,
             outcome_status=DatasetExecutionStatus.INCLUDED,
@@ -397,8 +482,7 @@ class ExportPackageExecutor:
         except _GLOBAL_ABORT_ERRORS:
             raise
         except Exception:
-            self._spool.discard_staged_dataset(env.state.staging_token, MONEY_DATASET_KEY)
-            env.state.included_stats.pop(MONEY_DATASET_KEY, None)
+            self._discard_included_dataset(env.state, MONEY_DATASET_KEY)
             env.state.financial_summary = None
             env.state.dataset_outcomes[MONEY_DATASET_KEY] = DatasetOutcomeUpdate(
                 dataset_key=MONEY_DATASET_KEY,
@@ -487,6 +571,50 @@ class ExportPackageExecutor:
             )
         return tuple(rows)
 
+    def _render_package_docs(
+        self,
+        operation: ExportOperationRecord,
+        staged: StagedExportResult,
+        state: _StagedPackageState,
+        completed_utc: str,
+    ) -> tuple[bytes, bytes, tuple[InventoryRow, ...], tuple[str, ...]]:
+        inventory_rows = self._build_inventory_rows(operation, state)
+        warnings = _collect_bounded_warnings(state)
+        active_descriptors = self._registry.descriptors(active_only=True)
+        catalog_view = self._registry.catalog()
+        coverage_scope = CoverageScope(operation.coverage_scope)
+        try:
+            inv_buf = io.BytesIO()
+            serialize_inventory_csv(
+                [row.to_csv_dict() for row in inventory_rows],
+                inv_buf,
+                byte_budget=state.byte_budget,
+            )
+            inventory_bytes = inv_buf.getvalue()
+            readme_bytes = render_readme_txt(
+                ReadmeBuildInput(
+                    is_partial=staged.is_partial,
+                    workspace_display_name=self._config.workspace_display_name,
+                    snapshot_at_utc=state.snapshot_at_utc,
+                    completed_at_utc=completed_utc,
+                    coverage_scope=coverage_scope,
+                    format_version=operation.accepted_version,
+                    disclosures=state.disclosures,
+                    inventory_rows=inventory_rows,
+                    descriptors=active_descriptors,
+                    warnings=warnings,
+                    outstanding_milestone_b_categories=(
+                        catalog_view.outstanding_milestone_b_categories
+                    ),
+                    financial_summary=state.financial_summary,
+                    source_read_only_warning=self._config.source_read_only_warning,
+                )
+            )
+            state.byte_budget.consume(len(readme_bytes))
+        except ExportSerializationError as exc:
+            raise ExportExecutionError(exc.code, exc.message) from exc
+        return readme_bytes, inventory_bytes, inventory_rows, warnings
+
     def seal_and_verify(
         self,
         operation: ExportOperationRecord,
@@ -499,39 +627,9 @@ class ExportPackageExecutor:
             raise ExportExecutionError("staging_state_missing", "Staged state not found for seal.")
 
         completed_utc = self._config.utc_now_fn().astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        inventory_rows = self._build_inventory_rows(operation, state)
-
-        # Serialize export_summary.csv & README.txt within the shared uncompressed byte budget.
-        inv_buf = io.BytesIO()
-        serialize_inventory_csv(
-            [row.to_csv_dict() for row in inventory_rows],
-            inv_buf,
-            byte_budget=state.byte_budget,
+        readme_bytes, inventory_bytes, inventory_rows, warnings = self._render_package_docs(
+            operation, staged, state, completed_utc
         )
-        inventory_bytes = inv_buf.getvalue()
-
-        active_descriptors = self._registry.descriptors(active_only=True)
-        catalog_view = self._registry.catalog()
-        coverage_scope = CoverageScope(operation.coverage_scope)
-        readme_bytes = render_readme_txt(
-            ReadmeBuildInput(
-                is_partial=staged.is_partial,
-                workspace_display_name=self._config.workspace_display_name,
-                snapshot_at_utc=state.snapshot_at_utc,
-                completed_at_utc=completed_utc,
-                coverage_scope=coverage_scope,
-                format_version=operation.accepted_version,
-                disclosures=state.disclosures,
-                inventory_rows=inventory_rows,
-                descriptors=active_descriptors,
-                warnings=tuple(state.warnings),
-                outstanding_milestone_b_categories=catalog_view.outstanding_milestone_b_categories,
-                financial_summary=state.financial_summary,
-                source_read_only_warning=self._config.source_read_only_warning,
-            )
-        )
-        state.byte_budget.consume(len(readme_bytes))
-
         entries: list[tuple[str, object]] = [
             (README_FILENAME, (readme_bytes,)),
             (SUMMARY_FILENAME, (inventory_bytes,)),
@@ -553,7 +651,7 @@ class ExportPackageExecutor:
                 expected_data_rows=len(inventory_rows),
             ),
         ]
-        for desc in active_descriptors:
+        for desc in self._registry.descriptors(active_only=True):
             stats = state.included_stats.get(desc.key)
             if stats is None:
                 continue
@@ -579,9 +677,9 @@ class ExportPackageExecutor:
             is_partial=staged.is_partial,
             snapshot_at_utc=state.snapshot_at_utc,
             completed_at_utc=completed_utc,
-            coverage_scope=coverage_scope.value,
+            coverage_scope=CoverageScope(operation.coverage_scope).value,
             format_version=operation.accepted_version,
-            warnings=tuple(state.warnings),
+            warnings=warnings,
             financial_summary=state.financial_summary,
         )
         summary_blob, summary_nonce = self._spool.encrypt_summary(

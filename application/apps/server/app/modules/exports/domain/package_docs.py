@@ -23,9 +23,12 @@ from app.modules.exports.domain.models import (
 MONEY_DATASET_KEY = "money/financial_activity"
 
 _SAFE_REASON_EXPLANATIONS: Mapping[str, str] = {
+    "source_module_read_blocked": "Source module is currently read-blocked for data safety.",
     "source_read_blocked": "Source module is currently read-blocked for data safety.",
+    "required_dependency_blocked": "Skipped because a required source dataset was read-blocked.",
     "dependency_blocked": "Skipped because a required source dataset was unavailable.",
     "dependency_failed": "Skipped because a required source dataset failed validation.",
+    "dependency_unneeded": "Not needed because no referencing child rows existed in this snapshot.",
     "money_reconciliation_failed": (
         "Financial activity failed independent same-snapshot reconciliation and was withheld."
     ),
@@ -35,6 +38,9 @@ _SAFE_REASON_EXPLANATIONS: Mapping[str, str] = {
         "Source dataset had a missing required reference and was withheld."
     ),
     "csv_row_limit_exceeded": "Dataset exceeded the 1,000,000-row per-CSV limit.",
+    "uncompressed_size_limit_exceeded": (
+        "Export package exceeded the 512 MiB uncompressed size limit."
+    ),
     "prohibited_official_identifier": "Withheld because a required field matched a prohibited ID.",
     "prohibited_bank_or_card_data": "Withheld because a required field matched bank/card data.",
     "prohibited_credential_token": "Withheld because a required field matched a credential token.",
@@ -184,6 +190,12 @@ def _build_inventory_and_dictionary_lines(data: ReadmeBuildInput) -> list[str]:
         row
         for row in data.inventory_rows
         if row.status in {DatasetOutcomeStatus.FAILED, DatasetOutcomeStatus.SKIPPED}
+        and row.reason_code != "dependency_unneeded"
+    ]
+    unneeded = [
+        row.dataset
+        for row in data.inventory_rows
+        if row.status == DatasetOutcomeStatus.SKIPPED and row.reason_code == "dependency_unneeded"
     ]
     lines = [
         "",
@@ -196,6 +208,10 @@ def _build_inventory_and_dictionary_lines(data: ReadmeBuildInput) -> list[str]:
             else "Auto-included required parent files: none"
         ),
     ]
+    if unneeded:
+        lines.append(
+            f"Unneeded required parent datasets (no referencing rows): {', '.join(unneeded)}"
+        )
     if omitted:
         lines.append("Omitted / failed datasets:")
         for row in omitted:
