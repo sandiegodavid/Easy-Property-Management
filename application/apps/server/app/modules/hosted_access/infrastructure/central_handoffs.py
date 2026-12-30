@@ -179,6 +179,7 @@ class CentralHandoffs:
             if not row["created_at"] <= self.clock() < expires:
                 raise ProviderDenied()
         renewal = None
+        invite_id = None
         if original["purpose"] == "renewal":
             observed_binding, _, renewal = self.source.observe(
                 row["operator_id"], original["source_attempt_id"]
@@ -190,6 +191,30 @@ class CentralHandoffs:
                 or renewal.remembered_until != managed["remembered_until"]
             ):
                 raise ProviderDenied()
+        elif managed["subject"] != binding.subject:
+            with self.engine.connect() as connection:
+                is_active_member = (
+                    connection.execute(
+                        text(
+                            "SELECT 1 FROM main.workspace_member_routing "
+                            "WHERE operator_id=:op AND issuer=:issuer AND subject=:sub "
+                            "AND status='active' LIMIT 1"
+                        ),
+                        {
+                            "op": row["operator_id"],
+                            "issuer": managed["issuer"],
+                            "sub": managed["subject"],
+                        },
+                    ).first()
+                    is not None
+                )
+            if not is_active_member:
+                observed_binding, source_attempt, _ = self.source.observe(
+                    row["operator_id"], original["source_attempt_id"]
+                )
+                if observed_binding != binding:
+                    raise ProviderDenied()
+                invite_id = source_attempt.invite_id
         return ContinuationTarget(
             binding=binding,
             return_path=original["return_path"],
@@ -198,6 +223,7 @@ class CentralHandoffs:
             if renewal is not None
             else (managed["remembered_until"] == managed["authenticated_at"] + 30 * DAY),
             expires_at=expires,
+            invite_id=invite_id,
         )
 
     def issue_google(self, attempt_id, browser, cookie):
@@ -294,6 +320,7 @@ class CentralHandoffs:
                 renewal=renewal,
                 actor_issuer=observation.issuer,
                 actor_subject=observation.subject,
+                actor_email_key=managed["email_key"],
                 member_id=member_id_hint,
             )
             token = self.signer.sign(grant)

@@ -175,6 +175,7 @@ class ContinuationTarget(Contract):
     remembered: bool
     expires_at: EpochMillis
     renewal: RenewalLineage | None = None
+    invite_id: CanonicalId | None = None
 
 
 class ReserveHandoff(Contract):
@@ -264,9 +265,29 @@ class ReserveMemberRouting(Contract):
     source_revision: Revision
 
 
+RoutingRejectionCode = Literal[
+    "member_email_unavailable",
+    "member_identity_unavailable",
+    "invite_not_found",
+]
+
+
 class ReserveMemberRoutingReply(Contract):
-    routing_id: CanonicalId
-    reservation_expires_at: EpochMillis
+    routing_id: CanonicalId | None = None
+    reservation_expires_at: EpochMillis | None = None
+    accepted: bool = True
+    rejection_code: RoutingRejectionCode | None = None
+
+    @model_validator(mode="after")
+    def validate_outcome(self):
+        if self.accepted:
+            if self.routing_id is None or self.reservation_expires_at is None:
+                raise ValueError("Accepted routing reservation requires id and expiry.")
+            if self.rejection_code is not None:
+                raise ValueError("Accepted routing reservation cannot carry rejection_code.")
+        elif self.rejection_code is None:
+            raise ValueError("Rejected routing reservation requires rejection_code.")
+        return self
 
 
 class ActivateMemberRouting(Contract):
@@ -283,8 +304,18 @@ class ActivateMemberRouting(Contract):
 
 
 class ActivateMemberRoutingReply(Contract):
-    routing_id: CanonicalId
-    activated: Literal[True] = True
+    routing_id: CanonicalId | None = None
+    activated: bool = True
+    rejection_code: RoutingRejectionCode | None = None
+
+    @model_validator(mode="after")
+    def validate_outcome(self):
+        if self.activated:
+            if self.routing_id is None or self.rejection_code is not None:
+                raise ValueError("Activated routing reply requires routing_id and no rejection.")
+        elif self.rejection_code is None:
+            raise ValueError("Rejected routing activation requires rejection_code.")
+        return self
 
 
 class SyncMemberRoutingEntry(Contract):
@@ -297,6 +328,7 @@ class SyncMemberRoutingEntry(Contract):
     status: RoutingStatus
     expires_at: EpochMillis | None = None
     claimed_at: EpochMillis | None = None
+    revoke_sessions_before: EpochMillis | None = None
     source_revision: Revision
 
 

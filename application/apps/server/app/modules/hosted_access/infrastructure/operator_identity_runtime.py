@@ -48,6 +48,10 @@ from app.modules.hosted_access.api.operator_settings import (
     OperatorSettingsInputs,
     operator_settings_router,
 )
+from app.modules.hosted_access.api.operator_team import (
+    TEAM_ROUTE_PREFIX,
+    operator_team_router,
+)
 from app.modules.hosted_access.application.handoff_channel import (
     IntegrityInspection,
     IntegrityRemediationReply,
@@ -74,6 +78,12 @@ from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLife
 from app.modules.hosted_access.infrastructure.source_sessions import (
     InsufficientRoleError,
     SourceSessions,
+)
+from app.modules.hosted_access.infrastructure.team_service import (
+    BusinessBridgeInputs,
+    BusinessTeamBridge,
+    TeamService,
+    TeamServiceInputs,
 )
 from app.modules.hosted_recovery.infrastructure.scheduler import (
     NightlyAssessmentUnavailable,
@@ -104,7 +114,7 @@ from app.modules.hosted_access.infrastructure.entitlement_policy import (
 from app.modules.hosted_access.infrastructure.schema_validation import read_policy_snapshot
 from app.platform.web_delivery import PackagedWebMiddleware, accepts_html, browser_route
 
-AUTH_PATHS = frozenset({"/auth/start", "/auth/complete", "/auth/status"})
+AUTH_PATHS = frozenset({"/auth/start", "/auth/complete", "/auth/status", "/auth/invite"})
 
 
 class AssessmentRuntime(TypedDict):
@@ -239,6 +249,7 @@ class DestinationHTTP:
         elif scope["type"] == "http" and (
             scope["path"] in AUTH_PATHS | SECURITY_ROUTES | {SETTINGS_ROUTE, VERIFY_EVIDENCE_ROUTE}
             or scope["path"].startswith(RECOVERY_ROUTE_PREFIX)
+            or scope["path"].startswith(TEAM_ROUTE_PREFIX)
         ):
             await self.destination(scope, receive, send)
         elif self.recovery_mode and scope["type"] == "http" and scope["path"].startswith("/api/"):
@@ -505,35 +516,36 @@ def compose_operator_identity(
         integrity_rechecker=recheck_integrity,
         integrity_remediator=remediate_integrity,
     )
-    auth = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
-    auth.router.redirect_slashes = False
-    auth.include_router(
-        destination_router(
-            owner,
-            inputs.central,
+    team_service = _build_team_service(
+        _TeamComposition(
+            app=app,
+            inputs=inputs,
+            sessions=sessions,
+            lifecycle=lifecycle,
+            current_binding=current_binding,
+            mutation=mutation,
+            lock=lock,
+            database=database,
+            namespaces=business.namespaces if business is not None else None,
+            source_origin=source_origin,
+            central_origin=central_origin,
+            owner=owner,
+        )
+    )
+    auth = _build_destination_app(
+        _DestinationAppInputs(
+            owner=owner,
+            inputs=inputs,
+            sessions=sessions,
+            lifecycle=lifecycle,
+            business=business,
+            team_service=team_service,
+            app=app,
+            database=database,
+            lock=lock,
             source_origin=source_origin,
             central_origin=central_origin,
         )
-    )
-    auth.include_router(
-        operator_security_router(
-            OperatorSecurity(
-                owner,
-                sessions,
-                lifecycle,
-                inputs.central,
-                support_contact=inputs.support_contact,
-                business_capabilities=business.capabilities if business else None,
-            ),
-            origin=source_origin,
-        )
-    )
-    _register_operator_tools(
-        auth,
-        inputs,
-        sessions,
-        lifecycle,
-        evidence_hooks=_evidence_hooks(inputs, app, database, lock),
     )
     app.add_middleware(
         DestinationHTTP,
@@ -550,7 +562,140 @@ def compose_operator_identity(
     )
     scheduled = _with_scheduler(app, inputs, runtime, business, identity_cm)
     scheduled = _with_unit_notifications(inputs, business, scheduled)
+    scheduled = _with_team_reconciliation(team_service, inputs.recovery_mode, scheduled)
     return _with_restore_retries(inputs.recovery_service, scheduled)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _DestinationAppInputs:
+    owner: DestinationIdentity
+    inputs: OperatorIdentityInputs
+    sessions: SourceSessions
+    lifecycle: SourceLifecycle
+    business: object
+    team_service: TeamService
+    app: object
+    database: Path | None
+    lock: RLock
+    source_origin: str
+    central_origin: str
+
+
+def _build_destination_app(ctx: _DestinationAppInputs) -> FastAPI:
+    auth = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    auth.router.redirect_slashes = False
+    auth.include_router(
+        destination_router(
+            ctx.owner,
+            ctx.inputs.central,
+            source_origin=ctx.source_origin,
+            central_origin=ctx.central_origin,
+        )
+    )
+    auth.include_router(
+        operator_security_router(
+            OperatorSecurity(
+                ctx.owner,
+                ctx.sessions,
+                ctx.lifecycle,
+                ctx.inputs.central,
+                support_contact=ctx.inputs.support_contact,
+                business_capabilities=ctx.business.capabilities if ctx.business else None,
+            ),
+            origin=ctx.source_origin,
+        )
+    )
+    auth.include_router(
+        operator_team_router(ctx.sessions, ctx.team_service, origin=ctx.source_origin)
+    )
+    _register_operator_tools(
+        auth,
+        ctx.inputs,
+        ctx.sessions,
+        ctx.lifecycle,
+        evidence_hooks=_evidence_hooks(ctx.inputs, ctx.app, ctx.database, ctx.lock),
+    )
+    return auth
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _TeamComposition:
+    app: object
+    inputs: OperatorIdentityInputs
+    sessions: SourceSessions
+    lifecycle: SourceLifecycle
+    current_binding: Callable
+    mutation: Callable
+    lock: RLock
+    database: Path | None
+    namespaces: object | None
+    source_origin: str
+    central_origin: str
+    owner: DestinationIdentity
+
+
+def _build_team_service(ctx: _TeamComposition) -> TeamService:
+    operator = getattr(ctx.app.state, "operator_service", None)
+    bridge = (
+        BusinessTeamBridge(
+            BusinessBridgeInputs(
+                access_engine=ctx.inputs.engine,
+                binding=ctx.current_binding,
+                operator_service=operator,
+                database=Path(ctx.database),
+                namespaces=ctx.namespaces,
+                lock=ctx.lock,
+            )
+        )
+        if (
+            not ctx.inputs.recovery_mode
+            and ctx.inputs.business is not None
+            and operator is not None
+            and ctx.database is not None
+            and ctx.namespaces
+        )
+        else None
+    )
+    team_service = TeamService(
+        TeamServiceInputs(
+            engine=ctx.inputs.engine,
+            mutation=ctx.mutation,
+            binding=ctx.current_binding,
+            clock=ctx.inputs.clock,
+            sessions=ctx.sessions,
+            lifecycle=ctx.lifecycle,
+            central=ctx.inputs.central,
+            source_origin=ctx.source_origin,
+            central_origin=ctx.central_origin,
+            business_bridge=bridge,
+        )
+    )
+    ctx.app.state.hosted_team_service = team_service
+    if bridge is not None:
+        ctx.owner.on_member_claimed = lambda member_id, display_name: bridge.sync_profile(
+            member_id, member_id, display_name, "active"
+        )
+    if operator is not None and not ctx.inputs.recovery_mode:
+        operator.removed_draft_sweeper = team_service.sweep_removed_member_drafts
+    return team_service
+
+
+def _with_team_reconciliation(team_service: TeamService, recovery_mode: bool, scheduled):
+    if recovery_mode:
+        return scheduled
+
+    @asynccontextmanager
+    async def lifespan():
+        async with scheduled():
+            try:
+                await asyncio.to_thread(team_service.reconcile_workspace_team)
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Startup workspace team reconciliation deferred."
+                )
+            yield
+
+    return lifespan
 
 
 _RESTORE_RETRY_DELAYS = (1, 2, 4, 8, 16, 32, 60)

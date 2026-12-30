@@ -140,6 +140,7 @@ class HandoffEvidence(PrivateGrant):
     renewal: RenewalLineage | None = None
     actor_issuer: Reference | None = None
     actor_subject: Subject | None = None
+    actor_email_key: Annotated[str, Field(strict=True, min_length=3, max_length=254)] | None = None
     member_id: CanonicalId | None = None
 
     @property

@@ -23,6 +23,7 @@ from app.modules.hosted_access.application.managed_provider import (
 )
 from app.modules.hosted_access.application.source_contracts import SourceResult
 from app.modules.hosted_access.domain.capabilities import Capability, has_capability
+from app.modules.hosted_access.domain.team import GoogleStepUpRequired
 from app.modules.hosted_access.infrastructure.central_attempts import digest
 from app.modules.hosted_access.infrastructure.handoff_signing import verify_evidence
 from app.platform.hosted_contracts.authority import ServiceAuthority
@@ -36,6 +37,7 @@ MAX_RECENT_CHALLENGES = 8
 
 class RecentAuthPolicy(TypedDict, total=False):
     require_mfa: bool
+    require_google: bool
 
 
 class SessionChecks(TypedDict, total=False):
@@ -479,6 +481,11 @@ class SourceSessions:
         row = session_row(connection, cookie, meta, now)
         check_csrf(row, csrf)
         grant = verify_evidence(signed, RecentAuthGrant, self.destination.central_key, now=now)
+        if options.get("require_google", False) and grant.managed.method not in {
+            "google",
+            "google_totp",
+        }:
+            raise GoogleStepUpRequired()
         if (
             grant.binding != binding
             or grant.session_id != row["session_id"]
@@ -506,3 +513,4 @@ class SourceSessions:
         )
         if changed.rowcount != 1:
             raise ProviderDenied()
+        return grant

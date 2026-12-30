@@ -195,7 +195,15 @@ class CentralHandoffDispatch:
 
     def __call__(self, request, *, deadline):
         _check_deadline(deadline)
-        if not isinstance(request, _CENTRAL_RETURN_REQUESTS) or request.binding != self.binding():
+        if not isinstance(request, _CENTRAL_RETURN_REQUESTS):
+            raise ProviderDenied()
+        current = self.binding()
+        binding_matches = request.binding == current or (
+            isinstance(request, SyncMemberRouting)
+            and request.primary_subject is not None
+            and request.binding == current.model_copy(update={"subject": request.primary_subject})
+        )
+        if not binding_matches:
             raise ProviderDenied()
         if isinstance(request, (ReserveMemberRouting, ActivateMemberRouting, SyncMemberRouting)):
             return self._dispatch_member_routing(request)
@@ -354,7 +362,13 @@ class BoundCentralRelay:
     def __call__(self, request, *, deadline):
         if not isinstance(request, _CENTRAL_RETURN_REQUESTS):
             raise ProviderDenied()
-        if request.binding != self.binding():
+        current = self.binding()
+        binding_matches = request.binding == current or (
+            isinstance(request, SyncMemberRouting)
+            and request.primary_subject is not None
+            and request.binding == current.model_copy(update={"subject": request.primary_subject})
+        )
+        if not binding_matches:
             raise ProviderDenied()
         return _private_call(self.path, self.uid, request, deadline=deadline)
 

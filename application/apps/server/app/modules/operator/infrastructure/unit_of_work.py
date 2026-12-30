@@ -7,7 +7,7 @@ import json
 import re
 from uuid import uuid4
 
-from sqlalchemy import column, func, literal_column, select, table, update
+from sqlalchemy import column, func, literal_column, select, table, text, update
 from sqlalchemy.exc import DBAPIError
 
 from app.modules.finance.application.money_ports import MoneyContextReader
@@ -470,6 +470,50 @@ class SQLiteOperatorTransaction:
             .all()
         )
         return total, rows
+
+    def active_recoveries_for_owner(self, owner_member_id: str) -> list[dict]:
+        t = OperatorRecoveryModel.__table__
+        rows = (
+            self.connection.execute(
+                select(t)
+                .where(t.c.owner_member_id == owner_member_id, t.c.status == "active")
+                .order_by(t.c.saved_at.asc(), t.c.id.asc())
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(row) for row in rows]
+
+    def upsert_member_profile(
+        self,
+        member_id: str,
+        display_name: str,
+        status_label: str,
+        *,
+        timestamp: str,
+    ) -> None:
+        archived_at = timestamp if status_label == "former" else None
+        self.connection.execute(
+            text(
+                "INSERT INTO workspace_member_profiles ("
+                "member_id, display_name, status_label, created_at, updated_at, archived_at"
+                ") VALUES (:mid, :name, :label, :ts, :ts, :archived) "
+                "ON CONFLICT(member_id) DO UPDATE SET "
+                "display_name=excluded.display_name, "
+                "status_label=excluded.status_label, "
+                "updated_at=excluded.updated_at, "
+                "archived_at=CASE "
+                "WHEN excluded.status_label='former' THEN coalesce(workspace_member_profiles.archived_at, excluded.archived_at) "
+                "ELSE NULL END"
+            ),
+            {
+                "mid": member_id,
+                "name": display_name,
+                "label": status_label,
+                "ts": timestamp,
+                "archived": archived_at,
+            },
+        )
 
     def validate_recovery(self, value):
         return self.references.validate(self.connection, value)

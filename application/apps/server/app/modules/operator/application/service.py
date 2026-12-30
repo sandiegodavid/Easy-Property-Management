@@ -6,7 +6,7 @@ from contextlib import nullcontext
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, NotRequired, TypedDict, Unpack
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from pydantic import ValidationError
 
@@ -58,6 +58,7 @@ class OperatorServiceOptions(TypedDict):
     recovery_authority: NotRequired[RecoveryEditAuthority | None]
     member_context_provider: NotRequired[Callable[[], dict[str, Any] | None] | None]
     removed_member_ids_provider: NotRequired[Callable[[], frozenset[str]] | None]
+    removed_draft_sweeper: NotRequired[Callable[[], int] | None]
 
 
 class SaveRecoveryOptions(TypedDict):
@@ -85,6 +86,7 @@ class OperatorService:
         self.recovery_authority = options.get("recovery_authority")
         self.member_context_provider = options.get("member_context_provider")
         self.removed_member_ids_provider = options.get("removed_member_ids_provider")
+        self.removed_draft_sweeper = options.get("removed_draft_sweeper")
 
     @staticmethod
     def _current_member_id() -> str | None:
@@ -406,6 +408,8 @@ class OperatorService:
             orphaned_owner_ids = tuple(sorted(self._removed_member_ids()))
         elif member_id is not None:
             assert_actor_capability("recovery.self.write")
+        if self.removed_draft_sweeper is not None:
+            self.removed_draft_sweeper()
         instant = self.instant()
 
         def read(tx):
@@ -652,6 +656,65 @@ class OperatorService:
                 authority.release_for_remediation(record_id)
             return result
         return self._write_recovery(record_id, write)
+
+    def sync_member_profile(self, member_id: str, display_name: str, status_label: str) -> None:
+        """Idempotently upsert non-secret display metadata into workspace_member_profiles."""
+        identifier(member_id)
+        timestamp = self.instant().isoformat()
+
+        def write(tx):
+            tx.upsert_member_profile(member_id, display_name, status_label, timestamp=timestamp)
+
+        self.unit_of_work.write(write)
+
+    def discard_active_recovery_for_removed_member(self, member_id: str) -> int:
+        """Discard all active drafts for a removed member while leaving outcome_unknown intact."""
+        identifier(member_id)
+        instant = self.instant()
+        discarded_ids: list[str] = []
+
+        def write(tx):
+            rows = tx.active_recoveries_for_owner(member_id)
+            for current in rows:
+                record_id = current["id"]
+                expected_revision = current["revision"]
+                idem_key = str(
+                    uuid5(
+                        NAMESPACE_URL,
+                        f"epm:removed-member-discard:{record_id}:{expected_revision}",
+                    )
+                )
+                request = {
+                    "kind": "recovery_discarded",
+                    "id": record_id,
+                    "expectedRevision": expected_revision,
+                }
+                if replay_operation(tx, idem_key, request) is not None:
+                    continue
+                value = {**current, "status": "discarded", "revision": expected_revision + 1}
+                tx.save_recovery(value)
+                record_operation(
+                    tx,
+                    idem_key,
+                    request,
+                    "operator_recovery",
+                    record_id,
+                    "discarded",
+                    expected_revision,
+                    recovery_view(value, instant, "not_reusable"),
+                    recovery_metadata(current),
+                    instant,
+                    reason="Active draft discarded after workspace member removal.",
+                )
+                discarded_ids.append(record_id)
+            return len(discarded_ids)
+
+        count = self.unit_of_work.write(write)
+        authority = self.recovery_authority
+        if authority is not None and hasattr(authority, "release_for_remediation"):
+            for record_id in discarded_ids:
+                authority.release_for_remediation(record_id)
+        return count
 
     def _recovery_transition(self, record_id, action, expected_revision, idempotency_key):
         self.ready(True)
