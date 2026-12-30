@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
-from datetime import UTC, datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import datetime
 
 from sqlalchemy import bindparam, text
 
@@ -14,66 +13,18 @@ from app.modules.exports.application.ports import (
     DatasetReadScope,
     SnapshotContext,
 )
+from app.modules.exports.application.reader_helpers import (
+    DEFAULT_ID_CHUNK_SIZE as _ID_CHUNK_SIZE,
+    chunked_ids as _chunked_ids,
+    local_day_iso as _local_day_iso,
+    min_possible_local_day as _min_possible_local_day,
+    parse_as_of_utc as _parse_as_of_utc,
+    yield_byte_bounded_batches as _yield_byte_bounded_batches,
+)
 from app.modules.exports.domain.formatting import (
     derive_last_included_on,
     format_basis_points_percent,
 )
-
-_ID_CHUNK_SIZE = 400
-
-
-def _parse_as_of_utc(as_of_utc: str) -> datetime:
-    normalized = as_of_utc[:-1] + "+00:00" if as_of_utc.endswith("Z") else as_of_utc
-    parsed = datetime.fromisoformat(normalized)
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError("as_of_utc must be timezone-aware.")
-    return parsed.astimezone(UTC)
-
-
-def _min_possible_local_day(as_of_dt: datetime) -> str:
-    """Conservative SQL lower bound sound across all IANA zones (UTC-12..UTC+14)."""
-    return (as_of_dt - timedelta(days=1)).date().isoformat()
-
-
-def _local_day_iso(as_of_dt: datetime, time_zone: str) -> str:
-    return as_of_dt.astimezone(ZoneInfo(time_zone)).date().isoformat()
-
-
-def _estimate_row_bytes(row: Mapping[str, object]) -> int:
-    total = 32
-    for value in row.values():
-        if isinstance(value, str):
-            total += len(value.encode("utf-8"))
-        elif value is not None:
-            total += 16
-    return total
-
-
-def _yield_byte_bounded_batches(
-    rows: Sequence[Mapping[str, object]],
-    *,
-    max_batch_bytes: int,
-    ref_extractor,
-) -> Iterator[DatasetBatch]:
-    if not rows:
-        return
-    buf: list[Mapping[str, object]] = []
-    used = 0
-    for row in rows:
-        size = _estimate_row_bytes(row)
-        if buf and used + size > max_batch_bytes:
-            yield DatasetBatch(rows=tuple(buf), referenced_keys_by_dataset=ref_extractor(buf))
-            buf = []
-            used = 0
-        buf.append(row)
-        used += size
-    if buf:
-        yield DatasetBatch(rows=tuple(buf), referenced_keys_by_dataset=ref_extractor(buf))
-
-
-def _chunked_ids(ids: Sequence[str], size: int = _ID_CHUNK_SIZE) -> Iterator[list[str]]:
-    for idx in range(0, len(ids), size):
-        yield list(ids[idx : idx + size])
 
 
 def _effective_occupancy(
@@ -633,12 +584,98 @@ class SpaceAvailabilityExportReader:
             )
 
 
+class OwnersExportReader:
+    """Streams distinct client owners derived from current or scheduled property ownerships."""
+
+    @property
+    def owning_module(self) -> str:
+        return "portfolio"
+
+    @staticmethod
+    def _extract_refs(
+        batch: Sequence[Mapping[str, object]],
+    ) -> dict[str, frozenset[tuple[str, ...]]]:
+        return {"people/parties": frozenset((str(item["party_id"]),) for item in batch)}
+
+    def read_batches(
+        self,
+        connection,
+        context: SnapshotContext,
+        scope: DatasetReadScope,
+    ) -> Iterator[DatasetBatch]:
+        _ = scope
+        as_of_dt = _parse_as_of_utc(context.as_of_utc)
+        min_local_day = _min_possible_local_day(as_of_dt)
+        batch_limit = max(1, context.max_batch_rows)
+        cand_base = (
+            "SELECT DISTINCT o.party_id FROM property_ownerships o "
+            "WHERE o.owner_kind = 'client_owner' AND o.party_id IS NOT NULL "
+            "AND (o.ends_on IS NULL OR (o.ends_on > o.starts_on AND o.ends_on > :min_local_day))"
+        )
+        detail_stmt = text(
+            "SELECT o.party_id, o.ends_on, p.time_zone AS property_time_zone, "
+            "pa.display_name, pa.archived_at "
+            "FROM property_ownerships o "
+            "JOIN properties p ON p.id = o.property_id "
+            "JOIN parties pa ON pa.id = o.party_id "
+            "WHERE o.owner_kind = 'client_owner' AND o.party_id IN :pids "
+            "AND (o.ends_on IS NULL OR (o.ends_on > o.starts_on AND o.ends_on > :min_local_day))"
+        ).bindparams(bindparam("pids", expanding=True))
+
+        last_pid: str | None = None
+        while True:
+            if last_pid is None:
+                cand_stmt = text(f"{cand_base} ORDER BY o.party_id ASC LIMIT :lim")
+                params: dict[str, object] = {"min_local_day": min_local_day, "lim": batch_limit}
+            else:
+                cand_stmt = text(
+                    f"{cand_base} AND o.party_id > :pid ORDER BY o.party_id ASC LIMIT :lim"
+                )
+                params = {
+                    "min_local_day": min_local_day,
+                    "pid": last_pid,
+                    "lim": batch_limit,
+                }
+            cand_ids = [str(r[0]) for r in connection.execute(cand_stmt, params).all()]
+            if not cand_ids:
+                break
+            last_pid = cand_ids[-1]
+            qualified: dict[str, dict[str, object]] = {}
+            for chunk in _chunked_ids(cand_ids, _ID_CHUNK_SIZE):
+                rows = (
+                    connection.execute(detail_stmt, {"pids": chunk, "min_local_day": min_local_day})
+                    .mappings()
+                    .all()
+                )
+                for row in rows:
+                    pid = str(row["party_id"])
+                    if pid in qualified:
+                        continue
+                    effective_on = _local_day_iso(as_of_dt, str(row["property_time_zone"]))
+                    ends_on = str(row["ends_on"]) if row["ends_on"] is not None else None
+                    if ends_on is not None and ends_on <= effective_on:
+                        continue
+                    qualified[pid] = {
+                        "party_id": pid,
+                        "display_name": str(row["display_name"]),
+                        "status": "archived" if row["archived_at"] is not None else "active",
+                        "archived_at_utc": row["archived_at"],
+                    }
+            ordered = [qualified[pid] for pid in cand_ids if pid in qualified]
+            yield from _yield_byte_bounded_batches(
+                ordered,
+                max_batch_bytes=context.max_batch_bytes,
+                ref_extractor=self._extract_refs,
+            )
+
+
 def build_portfolio_export_readers() -> dict[str, DatasetReaderPort]:
-    """Return all five Milestone A Portfolio export dataset readers."""
+    """Return all Portfolio-owned Milestone A export dataset readers."""
     return {
         "portfolio/properties": PropertiesExportReader(),
         "portfolio/spaces": SpacesExportReader(),
         "portfolio/property_ownerships": PropertyOwnershipsExportReader(),
         "portfolio/space_occupancy": SpaceOccupancyExportReader(),
         "portfolio/space_availability": SpaceAvailabilityExportReader(),
+        "people/owners": OwnersExportReader(),
     }

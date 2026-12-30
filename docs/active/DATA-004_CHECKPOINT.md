@@ -15,7 +15,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 | A5 | Streaming serializer, field policies, malicious cell fixtures and independent parser round trips | `4cb9e72b` → `ed6d59a4` | **APPROVED** (`4/4` resolved, `0` open, `0` regressed) | `formatting.py` (all 14 `FieldKind` policies, exact USD/percent/date/UTC/DST local time, formula neutralization, privacy/disclosure integration, binary/control rejection), `csv_serializer.py` (UTF-8 BOM, CRLF, RFC 4180 writer w/ failure poisoning, bounds, validated inventory CSV) & `privacy.py` UUID-safe Luhn scan; 68 tests green. |
 | A6 | Encrypted staging, validation, README and inventory, atomic publication, authorized delivery and cleanup | `dd480af6` → `1dce06a7` | **APPROVED** (`6/6` resolved, `0` open, `0` regressed) | `package_docs.py`, `encrypted_spool.py` (fixed-stride AES-256-GCM + O(1) RFC 4180 ZIP verifier w/o 128 KiB cap), `package_executor.py` (safe CODE tokens, ref completeness, multi-level pruning, bounded warnings), `delivery.py` (`ManagedDownloadIterator`, 2-stream cap, 5-min grace, instant revocation, `CleanupRetryScheduler` w/ `CLEANUP_FAILED` audit); 74 tests green. |
 | A7 | Portfolio, ownership, occupancy and availability projections | `fdcaf0f7` → `a7084c0a` | **APPROVED** (`6/6` resolved, `0` open, `0` regressed) | `portfolio/infrastructure/export_readers.py` (5 keyset-paginated readers w/ SQLite tuple seeks, SQL historical lower-bound pruning, date-bounded chunked status lookups, required-only reader minimization & timezone-aware UTC validation); 77 tests green. |
-| A8 | Parties, contacts, owners, tenants, providers and referenced members | — | pending | — |
+| A8 | Parties, contacts, owners, tenants, providers and referenced members | in review | in review | Module-owned readers across `parties`, `portfolio` (`people/owners`), `tenants`, `vendors` (8 datasets), and `operator` (`people/workspace_members`) + shared `reader_helpers.py`; SQL-only `identification_recorded`, timezone-exact owners, opt-in & privacy enforcement, minimal parents; 79 tests green. |
 | A9 | Leases, participants, terms, charges, renewal and termination | — | pending | — |
 | A10 | Consolidated Money, independent totals, financial failure isolation and cross-module fixtures | — | pending | — |
 | A11 | Settings selection, preview, acknowledgements, fresh verification, permission states and generated API integration | — | pending | — |
@@ -137,3 +137,19 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
   - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
   - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q` — passed (`77 passed`)
 - **Review trail:** [DATA_004_SLICE_A7_fdcaf0f7_REVIEW_COMMENTS.txt](../pending_code_review_comments/DATA_004_SLICE_A7_fdcaf0f7_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/DATA_004_SLICE_A7_fdcaf0f7_REVIEW_RESPONSE.txt)
+
+## Slice A8 details
+
+- **Deliverables:**
+  - `application/apps/server/app/modules/exports/application/reader_helpers.py`: shared pure-Python timezone-aware UTC parsing, conservative SQL lower-bound helper, byte-bounded batch splitter, and ID chunking helper (reused by Portfolio and all Slice A8+ readers).
+  - `application/apps/server/app/modules/parties/infrastructure/export_readers.py`: `PartiesExportReader` & `PartyContactsExportReader` (including roleless & archived parties, stored display values, extensions, primary flags).
+  - `application/apps/server/app/modules/portfolio/infrastructure/export_readers.py`: added `OwnersExportReader` (`people/owners`) deriving distinct client owners from current/scheduled ownerships on each property's local calendar day.
+  - `application/apps/server/app/modules/tenants/infrastructure/export_readers.py`: `TenantsExportReader` (`people/tenants`) computing `identification_recorded` strictly in SQL (`json_array_length(official_ids_json) > 0`) without selecting raw official IDs.
+  - `application/apps/server/app/modules/vendors/infrastructure/export_readers.py`: all 8 Provider readers (`providers`, `provider_categories`, `provider_category_assignments`, `provider_services`, `provider_service_areas`, `provider_work_history`, opt-in `provider_references`, opt-in `provider_reputation_links`) with SQLite tuple keyset pagination, required-only parent minimization, `read_blocked_modules` guard on optional `properties` join, and explicit opt-in disclosure enforcement.
+  - `application/apps/server/app/modules/operator/infrastructure/export_readers.py`: `WorkspaceMembersExportReader` (`people/workspace_members`, strictly references-only from `workspace_member_profiles`).
+  - `application/apps/server/app/modules/exports/tests/test_a8_people_projections.py`.
+- **Workspace audit impact:** No database schema or runtime persistence validation rules changed in Slice A8; `workspace_audit` requires no change in this slice.
+- **Validation:**
+  - `.venv/bin/ruff check` & `ruff format --check` on all changed Python files — passed (`51 files already formatted`)
+  - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
+  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q` — passed (`79 passed`)
