@@ -445,7 +445,7 @@ def test_release_a_empty_single_custom_all_core_and_invalid_matrix(tmp_path: Pat
             assert (
                 client.post(
                     f"{EXPORTS_ROUTE_PREFIX}/preview",
-                    json={"datasets": ["maintenance/issues"]},
+                    json={"datasets": ["inspections/reports"]},
                 ).status_code
                 == 422
             )

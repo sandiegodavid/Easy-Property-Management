@@ -891,3 +891,83 @@ test("Release A qualification: Core coverage banner, Count unavailable, reuse re
     expect(overflowPx).toBeLessThanOrEqual(4);
   }
 });
+
+test("Slice B1 Settings coverage: Maintenance category picker, dependencies & formatted Milestone B labels", async ({
+  page,
+}) => {
+  await mockBootstrap(page, { role: "primary", capabilities: ["workspace.export.csv"] });
+  const b1Catalog = {
+    ...CATALOG,
+    outstandingMilestoneBCategories: [
+      "inspections",
+      "tasks",
+      "communications",
+      "owners",
+      "reviews",
+      "documents",
+    ],
+    categories: [
+      ...CATALOG.categories,
+      {
+        key: "maintenance",
+        label: "Maintenance",
+        description:
+          "Issues, cost contexts, quotes, assignments, appointments, work journals and expense links.",
+        milestone: "B",
+        available: true,
+      },
+    ],
+    datasets: [
+      ...CATALOG.datasets,
+      {
+        key: "maintenance/issues",
+        category: "maintenance",
+        label: "Maintenance issues",
+        description: "Open, resolved and cancelled maintenance issues.",
+        milestone: "B",
+        selectable: true,
+        dependencies: [],
+        requiredDisclosure: null,
+        hasPrivateFields: true,
+        isFinancial: false,
+        available: true,
+        unavailableReason: null,
+      },
+      {
+        key: "maintenance/issue_expenses",
+        category: "maintenance",
+        label: "Maintenance issue expense links",
+        description: "ID links associating maintenance issues with recorded expenses.",
+        milestone: "B",
+        selectable: true,
+        dependencies: ["maintenance/issues"],
+        requiredDisclosure: null,
+        hasPrivateFields: false,
+        isFinancial: false,
+        available: true,
+        unavailableReason: null,
+      },
+    ],
+  };
+
+  await page.route("**/api/hosted/exports/catalog", (route) => route.fulfill({ json: b1Catalog }));
+  await page.route("**/api/hosted/exports", (route) => route.fulfill({ json: { items: [] } }));
+
+  await page.goto(FIXTURE);
+
+  await expect(page.getByTestId("csv-export-coverage-banner")).toContainText(
+    "Core records + available operational records",
+  );
+  const bList = page.getByTestId("csv-export-milestone-b-list");
+  await expect(bList).toContainText("Owner concerns");
+  await expect(bList).toContainText("Information reviews");
+  await expect(bList).not.toContainText("Maintenance");
+
+  const maintCat = page.getByTestId("csv-cat-maintenance");
+  await expect(maintCat).toBeVisible();
+  await expect(maintCat).toContainText("Maintenance (2 of 2 selected)");
+
+  await maintCat.getByRole("button", { name: /Show Maintenance types/i }).click();
+  await expect(maintCat).toContainText("Maintenance issue expense links");
+  await expect(maintCat).toContainText("maintenance/issues");
+});

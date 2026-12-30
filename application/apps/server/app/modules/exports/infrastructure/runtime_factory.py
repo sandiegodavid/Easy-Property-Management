@@ -63,6 +63,7 @@ from app.modules.exports.infrastructure.standalone_auth import StandaloneExportA
 from app.modules.exports.infrastructure.store import ExportsStore
 from app.modules.finance.infrastructure.export_readers import build_finance_export_components
 from app.modules.leases.infrastructure.export_readers import build_leases_export_readers
+from app.modules.maintenance.infrastructure.export_readers import build_maintenance_export_readers
 from app.modules.operator.infrastructure.export_readers import build_operator_export_readers
 from app.modules.parties.infrastructure.export_readers import build_parties_export_readers
 from app.modules.portfolio.infrastructure.export_readers import build_portfolio_export_readers
@@ -112,6 +113,30 @@ _COUNT_SQL_BY_DATASET: dict[str, str] = {
         "(SELECT COUNT(*) FROM security_deposit_deductions dd JOIN security_deposit_settlements st ON st.id = dd.settlement_id WHERE st.status IN ('approved', 'completed') AND st.approved_at IS NOT NULL) + "
         "(SELECT COUNT(*) FROM security_deposit_transfers WHERE voided_at IS NULL)"
     ),
+    "maintenance/issues": "SELECT COUNT(*) FROM maintenance_issues",
+    "maintenance/cost_contexts": (
+        "SELECT COUNT(*) FROM maintenance_cost_contexts c "
+        "WHERE c.voided_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM maintenance_cost_contexts newer "
+        "WHERE newer.replaces_cost_context_id = c.id)"
+    ),
+    "maintenance/quotes": (
+        "SELECT COUNT(*) FROM maintenance_quotes q "
+        "WHERE NOT EXISTS (SELECT 1 FROM maintenance_quotes newer "
+        "WHERE newer.replaces_quote_id = q.id)"
+    ),
+    "maintenance/assignments": (
+        "SELECT COUNT(*) FROM maintenance_assignments a "
+        "WHERE NOT EXISTS (SELECT 1 FROM maintenance_assignments newer "
+        "WHERE newer.replaces_assignment_id = a.id)"
+    ),
+    "maintenance/appointments": "SELECT COUNT(*) FROM maintenance_appointments",
+    "maintenance/work_journal": (
+        "SELECT COUNT(*) FROM maintenance_work_journal_entries w "
+        "WHERE NOT EXISTS (SELECT 1 FROM maintenance_work_journal_entries newer "
+        "WHERE newer.corrects_entry_id = w.id)"
+    ),
+    "maintenance/issue_expenses": "SELECT COUNT(*) FROM maintenance_issue_expense_links",
 }
 
 
@@ -174,7 +199,37 @@ def build_release_a_registry() -> tuple[ExportRegistry, Callable]:
         **build_leases_export_readers(),
         **fin_readers,
     }
-    registry = ExportRegistry(ExportRegistryConfig(readers=readers, validators=fin_validators))
+    registry = ExportRegistry(
+        ExportRegistryConfig(
+            readers=readers,
+            validators=fin_validators,
+            require_readers=True,
+        )
+    )
+    return registry, money_summary_builder
+
+
+def build_runtime_registry() -> tuple[ExportRegistry, Callable]:
+    """Build the live Settings runtime ExportRegistry (Core + enabled Milestone B categories)."""
+    fin_readers, fin_validators, money_summary_builder = build_finance_export_components()
+    readers = {
+        **build_portfolio_export_readers(),
+        **build_parties_export_readers(),
+        **build_tenants_export_readers(),
+        **build_vendors_export_readers(),
+        **build_operator_export_readers(),
+        **build_leases_export_readers(),
+        **fin_readers,
+        **build_maintenance_export_readers(),
+    }
+    registry = ExportRegistry(
+        ExportRegistryConfig(
+            active_categories=frozenset({"maintenance"}),
+            readers=readers,
+            validators=fin_validators,
+            require_readers=True,
+        )
+    )
     return registry, money_summary_builder
 
 
@@ -550,7 +605,7 @@ class LazyWorkspaceExportsRuntime:
                 cfg=cfg,
                 workspace_id=workspace_id,
             )
-            registry, money_summary_builder = build_release_a_registry()
+            registry, money_summary_builder = build_runtime_registry()
 
             def _read_blocked() -> frozenset[str]:
                 return _read_blocked_from_runtime(cfg.runtime)

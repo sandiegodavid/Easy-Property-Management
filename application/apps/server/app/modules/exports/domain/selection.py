@@ -31,6 +31,26 @@ class SelectionPlanContext:
     active_milestones: frozenset[Milestone]
     contract_digest: str
     read_blocked_modules: frozenset[str] = frozenset()
+    active_categories: frozenset[str] = frozenset()
+
+
+def _is_dataset_active(
+    descriptor: ExportDatasetDescriptor,
+    context: SelectionPlanContext,
+) -> bool:
+    return (
+        descriptor.milestone in context.active_milestones
+        or descriptor.category in context.active_categories
+    )
+
+
+def _is_category_active(
+    category: ExportCategoryDescriptor,
+    context: SelectionPlanContext,
+) -> bool:
+    return (
+        category.milestone in context.active_milestones or category.key in context.active_categories
+    )
 
 
 @dataclass(frozen=True)
@@ -115,7 +135,7 @@ def _validate_single_key(
             f"Dataset '{key}' is not part of contract {FORMAT_VERSION}.",
             {"dataset": key},
         )
-    if descriptor.milestone not in context.active_milestones:
+    if not _is_dataset_active(descriptor, context):
         raise ExportPlanError(
             "unavailable_dataset",
             f"Dataset '{key}' is not available in this release.",
@@ -239,9 +259,7 @@ def build_normalized_plan(
     """Validate and freeze an operator export selection into a deterministic plan."""
     selected_set = _validate_requested_keys(requested_keys, context, disclosures)
     canonical_order = tuple(
-        key
-        for key, item in context.descriptors.items()
-        if item.milestone in context.active_milestones
+        key for key, item in context.descriptors.items() if _is_dataset_active(item, context)
     )
     ordered_requested = tuple(key for key in canonical_order if key in selected_set)
 
@@ -258,13 +276,13 @@ def build_normalized_plan(
     excluded = tuple(
         key for key in canonical_order if key not in included_set and key not in blocked_keys
     )
+    outstanding_b = tuple(
+        cat.key for cat in context.categories if not _is_category_active(cat, context)
+    )
     coverage_scope = (
         CoverageScope.FULL_RECORDS
-        if Milestone.B in context.active_milestones
+        if Milestone.B in context.active_milestones or not outstanding_b
         else CoverageScope.CORE_RECORDS
-    )
-    outstanding_b = tuple(
-        cat.key for cat in context.categories if cat.milestone not in context.active_milestones
     )
     selection_digest = compute_selection_digest(
         SelectionDigestInputs(

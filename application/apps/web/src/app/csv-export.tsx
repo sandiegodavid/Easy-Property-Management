@@ -66,8 +66,8 @@ function formatMilestoneCategoryName(key: string): string {
     inspections: "Inspections",
     tasks: "Tasks & reminders",
     communications: "Communications",
-    owner_management: "Owner concerns",
-    coverage: "Information reviews",
+    owners: "Owner concerns",
+    reviews: "Information reviews",
     documents: "Document metadata",
   };
   return labels[key] ?? key.replace(/_/g, " ");
@@ -1554,7 +1554,9 @@ export function CsvExportSettings() {
           <section className="settings-card" data-testid="csv-export-coverage-banner">
             <h3>
               {catalog.coverageScope === "core_records"
-                ? "Coverage: Core records (Release A)"
+                ? catalog.categories.some((c) => c.milestone === "B" && c.available)
+                  ? "Coverage: Core records + available operational records"
+                  : "Coverage: Core records (Release A)"
                 : "Coverage: Full records"}
             </h3>
             <p>

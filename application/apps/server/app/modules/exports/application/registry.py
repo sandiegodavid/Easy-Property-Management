@@ -39,9 +39,19 @@ class ExportRegistryConfig:
     categories: tuple[ExportCategoryDescriptor, ...] = CATEGORIES_V1
     datasets: tuple[ExportDatasetDescriptor, ...] = DATASETS_V1
     active_milestones: frozenset[Milestone] = frozenset({Milestone.A})
+    active_categories: frozenset[str] = frozenset()
     readers: Mapping[str, DatasetReaderPort] = field(default_factory=dict)
     validators: Mapping[str, Sequence[DatasetValidatorPort]] = field(default_factory=dict)
     require_readers: bool = False
+
+
+def _is_entry_active(
+    milestone: Milestone,
+    category_key: str,
+    active_milestones: frozenset[Milestone],
+    active_categories: frozenset[str],
+) -> bool:
+    return milestone in active_milestones or category_key in active_categories
 
 
 @dataclass(frozen=True)
@@ -222,6 +232,7 @@ def _validate_single_dependency(
     dep: str,
     descriptors: Mapping[str, ExportDatasetDescriptor],
     active_milestones: frozenset[Milestone],
+    active_categories: frozenset[str],
 ) -> None:
     if dep == item.key:
         raise RegistryValidationError(
@@ -238,7 +249,13 @@ def _validate_single_dependency(
             "cross_milestone_dependency",
             f"Milestone A dataset '{item.key}' cannot depend on Milestone B '{dep}'.",
         )
-    if item.milestone in active_milestones and target.milestone not in active_milestones:
+    item_active = _is_entry_active(
+        item.milestone, item.category, active_milestones, active_categories
+    )
+    target_active = _is_entry_active(
+        target.milestone, target.category, active_milestones, active_categories
+    )
+    if item_active and not target_active:
         raise RegistryValidationError(
             "inactive_dependency_for_active_milestone",
             f"Active dataset '{item.key}' depends on inactive dataset '{dep}'.",
@@ -254,6 +271,7 @@ def _validate_dataset_edges(
     item: ExportDatasetDescriptor,
     descriptors: Mapping[str, ExportDatasetDescriptor],
     active_milestones: frozenset[Milestone],
+    active_categories: frozenset[str],
 ) -> set[str]:
     seen_deps: set[str] = set()
     for dep in item.dependencies:
@@ -262,7 +280,7 @@ def _validate_dataset_edges(
                 "duplicate_dependency",
                 f"Dataset '{item.key}' lists duplicate dependency '{dep}'.",
             )
-        _validate_single_dependency(item, dep, descriptors, active_milestones)
+        _validate_single_dependency(item, dep, descriptors, active_milestones, active_categories)
         seen_deps.add(dep)
     for ref in item.expected_references:
         ref_target = descriptors.get(ref.target_dataset)
@@ -282,10 +300,13 @@ def _validate_dataset_edges(
 def _validate_dependency_graph(
     descriptors: Mapping[str, ExportDatasetDescriptor],
     active_milestones: frozenset[Milestone],
+    active_categories: frozenset[str],
 ) -> None:
     referenced_as_parent: set[str] = set()
     for item in descriptors.values():
-        referenced_as_parent.update(_validate_dataset_edges(item, descriptors, active_milestones))
+        referenced_as_parent.update(
+            _validate_dataset_edges(item, descriptors, active_milestones, active_categories)
+        )
     for parent_key in referenced_as_parent:
         parent = descriptors[parent_key]
         if not parent.required_only_columns:
@@ -338,7 +359,13 @@ def _validate_bindings(
                 "reader_owner_mismatch",
                 f"Reader for '{key}' belongs to '{reader.owning_module}', expected '{item.owning_module}'.",
             )
-        if config.require_readers and item.milestone in config.active_milestones and reader is None:
+        if (
+            config.require_readers
+            and _is_entry_active(
+                item.milestone, item.category, config.active_milestones, config.active_categories
+            )
+            and reader is None
+        ):
             raise RegistryValidationError(
                 "missing_reader", f"Active dataset '{key}' is missing its registered reader."
             )
@@ -358,13 +385,20 @@ class ExportRegistry:
     def __init__(self, config: ExportRegistryConfig | None = None) -> None:
         cfg = config or ExportRegistryConfig()
         cat_map = _index_categories(cfg.categories)
+        for cat_key in cfg.active_categories:
+            if cat_key not in cat_map:
+                raise RegistryValidationError(
+                    "unknown_active_category",
+                    f"Active category '{cat_key}' is not defined in categories.",
+                )
         descriptor_map = _index_descriptors(cfg.datasets, cat_map)
-        _validate_dependency_graph(descriptor_map, cfg.active_milestones)
+        _validate_dependency_graph(descriptor_map, cfg.active_milestones, cfg.active_categories)
         reader_map, validator_map = _validate_bindings(descriptor_map, cfg)
 
         self._categories = tuple(sorted(cfg.categories, key=lambda c: c.display_order))
         self._descriptors = descriptor_map
         self._active_milestones = cfg.active_milestones
+        self._active_categories = cfg.active_categories
         self._registered = {
             key: RegisteredDataset(
                 descriptor=item,
@@ -374,7 +408,11 @@ class ExportRegistry:
             for key, item in descriptor_map.items()
         }
         active_descriptors = tuple(
-            item for item in cfg.datasets if item.milestone in cfg.active_milestones
+            item
+            for item in cfg.datasets
+            if _is_entry_active(
+                item.milestone, item.category, cfg.active_milestones, cfg.active_categories
+            )
         )
         self._contract_digest = frozen_contract_digest(active_descriptors)
 
@@ -383,14 +421,24 @@ class ExportRegistry:
         return self._active_milestones
 
     @property
+    def active_categories(self) -> frozenset[str]:
+        return self._active_categories
+
+    @property
     def contract_digest(self) -> str:
         return self._contract_digest
 
     @property
     def coverage_scope(self) -> CoverageScope:
+        all_active = all(
+            _is_entry_active(
+                cat.milestone, cat.key, self._active_milestones, self._active_categories
+            )
+            for cat in self._categories
+        )
         return (
             CoverageScope.FULL_RECORDS
-            if Milestone.B in self._active_milestones
+            if Milestone.B in self._active_milestones or all_active
             else CoverageScope.CORE_RECORDS
         )
 
@@ -403,7 +451,11 @@ class ExportRegistry:
         if not active_only:
             return tuple(self._descriptors.values())
         return tuple(
-            item for item in self._descriptors.values() if item.milestone in self._active_milestones
+            item
+            for item in self._descriptors.values()
+            if _is_entry_active(
+                item.milestone, item.category, self._active_milestones, self._active_categories
+            )
         )
 
     def default_selection_keys(self) -> tuple[str, ...]:
@@ -411,7 +463,9 @@ class ExportRegistry:
         return tuple(
             item.key
             for item in self._descriptors.values()
-            if item.milestone in self._active_milestones
+            if _is_entry_active(
+                item.milestone, item.category, self._active_milestones, self._active_categories
+            )
             and item.selectable
             and item.required_disclosure is None
         )
@@ -425,7 +479,9 @@ class ExportRegistry:
                 f"Unknown export category '{category_key}'.",
                 {"category": category_key},
             )
-        if cat.milestone not in self._active_milestones:
+        if not _is_entry_active(
+            cat.milestone, cat.key, self._active_milestones, self._active_categories
+        ):
             raise ExportPlanError(
                 "unavailable_category",
                 f"Category '{category_key}' is not available in this release.",
@@ -444,7 +500,9 @@ class ExportRegistry:
         cat_views: list[CatalogCategoryView] = []
         outstanding: list[str] = []
         for cat in self._categories:
-            available = cat.milestone in self._active_milestones
+            available = _is_entry_active(
+                cat.milestone, cat.key, self._active_milestones, self._active_categories
+            )
             if not available:
                 outstanding.append(cat.key)
             items = tuple(
@@ -482,6 +540,7 @@ class ExportRegistry:
             categories=self._categories,
             descriptors=self._descriptors,
             active_milestones=self._active_milestones,
+            active_categories=self._active_categories,
             contract_digest=self._contract_digest,
             read_blocked_modules=read_blocked_modules,
         )

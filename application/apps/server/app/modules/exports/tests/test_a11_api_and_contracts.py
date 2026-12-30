@@ -153,7 +153,7 @@ def test_standalone_full_slice_a11_lifecycle_preview_admit_download_delete(tmp_p
         assert len(cat["outstandingMilestoneBCategories"]) >= 5
         assert cat["reusableSelection"] is None
         avail_cats = [c["key"] for c in cat["categories"] if c["available"]]
-        assert avail_cats == ["portfolio", "people", "leases", "money"]
+        assert avail_cats == ["portfolio", "people", "leases", "money", "maintenance"]
 
         # Preview with Portfolio + Leases verifies count estimates & dependency expansion.
         prev_resp = client.post(
