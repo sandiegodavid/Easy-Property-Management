@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from datetime import UTC, datetime
 import io
 from pathlib import Path
 import sqlite3
@@ -10,6 +11,7 @@ import threading
 import time
 from uuid import uuid4
 import zipfile
+from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 import pytest
@@ -27,10 +29,6 @@ from app.modules.exports.infrastructure.runtime_factory import (
     ExportsRuntimeConfig,
     LazyWorkspaceExportsRuntime,
     build_release_a_registry,
-)
-from app.modules.exports.infrastructure.snapshot_runner import (
-    SQLiteSnapshotConfig,
-    SQLiteSnapshotPort,
 )
 from app.modules.exports.application.worker_ports import ExportCapacityExhaustedError
 from app.platform.product_migrations import initialize_latest_schema
@@ -162,7 +160,9 @@ def _seed_scaled_portfolio(
                         "2026-11-01T05:30:00Z"
                         if (include_special_fixtures and p_idx == 0)
                         else created_at,
-                        "2025-12-01T00:00:00Z" if is_archived else None,
+                        "2026-03-08T07:30:00Z"
+                        if (include_special_fixtures and is_archived)
+                        else ("2025-12-01T00:00:00Z" if is_archived else None),
                     ),
                 )
                 conn.exec_driver_sql(
@@ -367,7 +367,25 @@ def test_release_a_empty_single_custom_all_core_and_invalid_matrix(tmp_path: Pat
         )
     )
     try:
-        # Custom selection: leases/leases + money/financial_activity -> minimal parent expansion only,
+        # 2a. Single-type selection: ["portfolio/properties"] -> strictly properties + README + summary,
+        # deterministic ordering & exact SQLite row-count reconciliation.
+        single_detail, single_zip = _run_standalone_export(rt, datasets=["portfolio/properties"])
+        assert single_detail.operation.lifecycle_state == ExportJobState.COMPLETE
+        with zipfile.ZipFile(io.BytesIO(single_zip)) as zf:
+            assert set(zf.namelist()) == {
+                "README.txt",
+                "export_summary.csv",
+                "portfolio/properties.csv",
+            }
+            _, single_props = _parse_csv_entry(zf, "portfolio/properties.csv")
+        with sqlite3.connect(biz_db) as raw_conn:
+            expected_prop_ids = [
+                str(r[0]) for r in raw_conn.execute("SELECT id FROM properties ORDER BY id ASC")
+            ]
+        assert len(single_props) == len(expected_prop_ids)
+        assert sorted(r["property_id"] for r in single_props) == expected_prop_ids
+
+        # 2b. Custom selection: leases/leases + money/financial_activity -> minimal parent expansion only,
         # NO unrequested people/parties or private notes!
         detail, zip_bytes = _run_standalone_export(
             rt, datasets=["leases/leases", "money/financial_activity"]
@@ -551,11 +569,7 @@ def test_release_a_scale_performance_and_query_budget_qualification(
     biz_db = tmp_path / f"scale_{unit_count}" / "property-management.sqlite"
     counts = _seed_scaled_portfolio(biz_db, unit_count=unit_count)
 
-    # Measure total SQL queries executed during a full snapshot read via SQLiteSnapshotPort.
-    query_count = 0
-    orig_port = SQLiteSnapshotPort(SQLiteSnapshotConfig(database_path=biz_db))
-    orig_open = orig_port.open_pinned_snapshot
-
+    # Measure total SQL queries executed during a full snapshot read via QueryBudgetTracker.
     rt = LazyWorkspaceExportsRuntime(
         ExportsRuntimeConfig(
             mode="standalone",
@@ -616,13 +630,15 @@ def test_release_a_scale_performance_and_query_budget_qualification(
             assert len(leases) == unit_count
     finally:
         rt.shutdown()
-        _ = orig_open
 
 
 def test_release_a_spreadsheet_compatibility_and_host_slot_contention(tmp_path: Path) -> None:
     """Section 9 Spreadsheet compatibility (Unicode, formulas, quotes, DST, leading zeros) + 2-slot host cap."""
     biz_db = tmp_path / "compat" / "property-management.sqlite"
-    _seed_scaled_portfolio(biz_db, unit_count=3, include_special_fixtures=True)
+    _seed_scaled_portfolio(biz_db, unit_count=6, include_special_fixtures=True)
+    # Pin clock to 2026-03-08T07:30:00Z (3:30 AM EDT in America/New_York = 2026-03-08;
+    # 11:30 PM PST on 2026-03-07 in America/Los_Angeles — right across US spring-forward DST!).
+    dst_boundary_ms = int(datetime(2026, 3, 8, 7, 30, 0, tzinfo=UTC).timestamp() * 1000)
     rt = LazyWorkspaceExportsRuntime(
         ExportsRuntimeConfig(
             mode="standalone",
@@ -630,6 +646,7 @@ def test_release_a_spreadsheet_compatibility_and_host_slot_contention(tmp_path: 
             exports_root=tmp_path / "compat" / ".csv-exports",
             runtime=_HealthyRuntimeStub(),
             workspace_display_name_reader=lambda: "Spreadsheet Compat",
+            now_ms=lambda: dst_boundary_ms,
         )
     )
     try:
@@ -652,10 +669,26 @@ def test_release_a_spreadsheet_compatibility_and_host_slot_contention(tmp_path: 
             p0 = next(
                 r for r in props if r["property_id"] == "10000000-0000-4000-8000-000000000001"
             )
+            p_arch = next(r for r in props if r["status"] == "archived")
             # Embedded newline, quotes, formula prefix '+', leading-zero postal code preserved!
             assert p0["display_name"].startswith("'+Line1\nLine2")
             assert '"Quote"' in p0["display_name"]
             assert p0["postal_code"] == "02138"
+            # DST-aware timezone and local_date_at_export verification across US zones!
+            assert p0["time_zone"] == "America/New_York"
+            assert p_arch["time_zone"] == "America/Los_Angeles"
+            assert p_arch["archived_at_utc"] == "2026-03-08T07:30:00Z"
+            snap_dt = datetime.fromisoformat(
+                detail.operation.snapshot_at_utc.replace("Z", "+00:00")
+            )
+            assert (
+                p0["local_date_at_export"]
+                == snap_dt.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+            )
+            assert (
+                p_arch["local_date_at_export"]
+                == snap_dt.astimezone(ZoneInfo("America/Los_Angeles")).date().isoformat()
+            )
 
             # Exclusive end date -> inclusive last_included_on derived cleanly.
             _, owns = _parse_csv_entry(zf, "portfolio/property_ownerships.csv")

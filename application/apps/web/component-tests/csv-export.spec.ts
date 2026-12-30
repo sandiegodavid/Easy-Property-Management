@@ -846,19 +846,24 @@ test("Release A qualification: Core coverage banner, Count unavailable, reuse re
     await expect(page.getByText(/Core records/i).first()).toBeVisible();
     await expect(page.getByText(/maintenance/i).first()).toBeVisible();
 
-    // Toggle sensitive private notes ON, then click Reuse last selection -> resets sensitive switches OFF!
-    const privateNotesBox = page.getByLabel(/Include private notes/i);
-    if (await privateNotesBox.count()) {
-      await privateNotesBox.check();
-      await expect(privateNotesBox).toBeChecked();
-      await page.getByRole("button", { name: /Reuse last selection/i }).click();
-      await expect(privateNotesBox).not.toBeChecked();
-    }
+    // A14-01: Toggle sensitive private notes ON, then click Reuse last selection -> resets sensitive switches OFF!
+    const privateNotesBox = page.getByLabel(/Include private internal notes/i);
+    await expect(privateNotesBox).toBeVisible();
+    await privateNotesBox.check();
+    await expect(privateNotesBox).toBeChecked();
+    await page.getByRole("button", { name: /Reuse last selection/i }).click();
+    await expect(privateNotesBox).not.toBeChecked();
 
-    // Open Review with estimatesAvailable=false -> shows "Count unavailable" and keeps Prepare usable.
+    // Open Review with estimatesAvailable=false -> shows "Count unavailable" and keeps Prepare export usable.
     await page.getByRole("button", { name: /Review export/i }).click();
     await expect(page.getByTestId("csv-export-review")).toBeVisible();
     await expect(page.getByTestId("csv-export-review")).toContainText(/Count unavailable/i);
+    const localConfirmBox = page.getByLabel(/Confirm preparing this unencrypted CSV export/i);
+    await expect(localConfirmBox).toBeVisible();
+    await localConfirmBox.check();
+    const prepareBtn = page.getByRole("button", { name: /Prepare export/i });
+    await expect(prepareBtn).toBeVisible();
+    await expect(prepareBtn).toBeEnabled();
 
     // Keyboard focus check + axe-core serious/critical accessibility gate.
     await page.keyboard.press("Tab");

@@ -1,0 +1,92 @@
+DATA-004 Slice A14 Code Review (Release A Qualification Gate)
+Commit: cf8d12b4 (branch CSV-export, base 4c1a7d41)
+Reviewed: 2026-12-30
+Reviewer: Independent Review Subagent
+Verdict: CHANGES REQUESTED (3 open: 0 P0, 2 P1, 1 P2; 0 regressed)
+
+Scope reviewed:
+- DATA-004 Slice A14 ("Release A after core validation matrix, spreadsheet, performance, manual
+  and browser evidence. Show limited coverage.") against docs/active/DATA-004_DESIGN.md
+  (Sections 1, 2, 6, 8, 9), docs/active/DATA-004_CHECKPOINT.md, and AGENTS.md.
+
+================================================================================
+1. Browser & Accessibility Qualification Test (apps/web/component-tests/csv-export.spec.ts)
+================================================================================
+
+[A14-01] [P1] Reuse-selection sensitive-reset assertion is silently skipped because the label
+regex does not match the actual checkbox label
+- Files:
+  - application/apps/web/component-tests/csv-export.spec.ts:849-856
+  - application/apps/web/src/app/csv-export.tsx:1770
+- Details:
+  Lines 850-856 query `page.getByLabel(/Include private notes/i)` inside an
+  `if (await privateNotesBox.count())` guard. The rendered checkbox label in `csv-export.tsx`
+  is `"Include private internal notes"`, which does not match `/Include private notes/i`. As a
+  result, `count()` is `0` and the entire assertion proving that **Reuse last selection**
+  resets enabled sensitive switches back to off never executes.
+- Required fix:
+  - Remove the `if (await privateNotesBox.count())` guard, match the actual label
+    (`/Include private internal notes/i`), assert `toBeVisible()`, check it, click
+    **Reuse last selection**, and assert `not.toBeChecked()` (and assert `toBeVisible()` on the
+    Review `Prepare export` button when `estimatesAvailable` is `false` so the test proves the
+    action stays usable after `"Count unavailable"`).
+
+================================================================================
+2. Backend Qualification Suite (test_a14_release_a_qualification.py)
+================================================================================
+
+[A14-02] [P1] Spreadsheet DST qualification is never asserted, single-type selection is omitted
+from the matrix test, and dead SQLiteSnapshotPort code remains in the scale test
+- Files:
+  - application/apps/server/app/modules/exports/tests/test_a14_release_a_qualification.py:130-156, 393-404, 555-556, 616, 646-680
+- Details:
+  1. `test_release_a_spreadsheet_compatibility_and_host_slot_contention` documents DST
+     verification and seeds `created_at = "2026-03-08T07:30:00Z"` / `updated_at =
+     "2026-11-01T05:30:00Z"` on property 0, but `portfolio/properties.csv` does not export
+     `created_at` or `updated_at`, and the test never asserts `time_zone`,
+     `local_date_at_export`, or any DST boundary timestamp (such as `America/New_York`
+     `local_date_at_export` across a UTC midnight/DST boundary or `archived_at_utc` /
+     `recorded_at_utc`).
+  2. `test_release_a_empty_single_custom_all_core_and_invalid_matrix` exercises empty all-Core
+     and a custom multi-dataset selection, but does not verify a **single-type** selection
+     (e.g., `["portfolio/properties"]` producing strictly `portfolio/properties.csv`,
+     `README.txt`, and `export_summary.csv` with deterministic row ordering and exact SQLite
+     row-count reconciliation).
+  3. Lines 555-556 and 616 construct an unused `orig_port = SQLiteSnapshotPort(...)` and
+     `_ = orig_open` in `test_release_a_scale_performance_and_query_budget_qualification`.
+- Required fix:
+  - Assert real DST/timezone behavior on exported fields (for example, `time_zone ==
+    "America/New_York"`, `local_date_at_export` verified against `snapshot_at_utc` in
+    `America/New_York`, and DST timestamp round-trip via `archived_at_utc` or
+    `leases/lease_operating_notes.recorded_at_utc`).
+  - Add an explicit single-type export assertion (`["portfolio/properties"]`) checking exact
+    ZIP entry list, deterministic ordering, and SQLite count reconciliation.
+  - Remove the unused `orig_port` / `orig_open` lines from the scale test.
+
+================================================================================
+3. Operator Manual & Checkpoint Accuracy (manual/data-and-recovery.md, DATA-004_CHECKPOINT.md)
+================================================================================
+
+[A14-03] [P2] Operator manual uses mismatched UI labels and DATA-004_CHECKPOINT.md retains
+stale Slice A13 details and conflates automated vs manual spreadsheet-client checks
+- Files:
+  - manual/data-and-recovery.md:103, 123
+  - docs/active/DATA-004_CHECKPOINT.md:218, 220, 240-256
+- Details:
+  1. `manual/data-and-recovery.md:123` tells operators to click **Download ZIP**, whereas the
+     UI button label is **Download export ZIP** (or **Download partial export**;
+     `csv-export-panels.tsx:414`). Line 103 also still refers to **Settings → Portable
+     workspace export**, whereas Slice A11 unified the Settings card heading under **Settings →
+     Data & Backup** (`hosted-settings.tsx:635`).
+  2. `docs/active/DATA-004_CHECKPOINT.md:218, 220` still records the pre-fix Slice A13 regex
+     (`^[a-z0-9][a-z0-9_:-]{2,63}$`) and old method name `fence_workspace_generation()`
+     instead of `^[a-z][a-z0-9_]{2,63}$` and `fence_workspace_operations()` /
+     `sync_workspace_generation()`.
+  3. The Slice A14 checkpoint section should explicitly note that automated RFC 4180/stdlib
+     spreadsheet compatibility checks passed in CI while interactive desktop Excel (Windows/Mac)
+     and Google Sheets manual import spot-checks remain a manual pre-rollout sign-off item per
+     `DATA-004_DESIGN.md` Section 9.
+- Required fix:
+  - Align button/section names in `manual/data-and-recovery.md` with the implemented UI.
+  - Update the stale Slice A13 summary lines and clarify automated vs manual spreadsheet-client
+    evidence in `docs/active/DATA-004_CHECKPOINT.md`.

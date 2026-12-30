@@ -1,0 +1,28 @@
+DATA-004 Slice A14 Review Response
+Review file: docs/pending_code_review_comments/DATA_004_SLICE_A14_cf8d12b4_REVIEW_COMMENTS.txt
+Reviewed commit: cf8d12b4 (branch CSV-export)
+Date: 2026-12-30
+
+Summary of resolutions (3/3 findings addressed):
+
+[A14-01] [P1] Unconditionally verify Reuse last selection resets sensitive switches & Prepare stays usable when Count unavailable
+- application/apps/web/component-tests/csv-export.spec.ts:
+  - Removed the `if (await privateNotesBox.count())` guard and updated the locator to `page.getByLabel(/Include private internal notes/i)`, asserting `toBeVisible()`, checking it, clicking **Reuse last selection**, and asserting `not.toBeChecked()`.
+  - After clicking **Review export** with `estimatesAvailable: false` (`"Count unavailable"`), explicitly asserted `Prepare export` is visible and enabled after local confirmation.
+
+[A14-02] [P1] Assert DST/timezone behavior, add single-type selection matrix test & remove dead code
+- application/apps/server/app/modules/exports/tests/test_a14_release_a_qualification.py:
+  - Added an explicit single-type selection test (`["portfolio/properties"]`) verifying the exact 3-entry ZIP (`README.txt`, `export_summary.csv`, `portfolio/properties.csv`), deterministic row ordering, and exact SQLite row-count reconciliation.
+  - Seeded a real DST boundary archived timestamp (`2026-03-08T07:30:00Z`) and asserted `time_zone` (`America/New_York` vs `America/Los_Angeles`), `archived_at_utc == "2026-03-08T07:30:00Z"`, and exact `local_date_at_export` computed from `snapshot_at_utc` in both `ZoneInfo("America/New_York")` and `ZoneInfo("America/Los_Angeles")`.
+  - Removed dead `orig_port`, `orig_open`, and unused `SQLiteSnapshotConfig`/`SQLiteSnapshotPort` imports from the scale test.
+
+[A14-03] [P2] Align operator manual UI labels & update checkpoint accuracy
+- manual/data-and-recovery.md: updated **Settings → Portable workspace export** to **Settings → Data & Backup** and **Download ZIP** to **Download export ZIP** (or **Download partial export**).
+- docs/active/DATA-004_CHECKPOINT.md: updated stale Slice A13 text to `^[a-z][a-z0-9_]{2,63}$` and `fence_workspace_operations()` / `sync_workspace_generation()`, and explicitly distinguished CI automated RFC 4180/stdlib spreadsheet verification from manual desktop Excel (Windows/Mac) and Google Sheets pre-rollout sign-off.
+
+Validation:
+- `.venv/bin/ruff check` & `ruff format --check` on `test_a14_release_a_qualification.py`: passed (`All checks passed!`, `1 file already formatted`)
+- `.venv/bin/python scripts/check_module_complexity.py`: passed (`Module findings {}`)
+- `PYTHONPATH=.:apps/server .venv/bin/pytest apps/server/app/modules/exports/tests/test_a14_release_a_qualification.py -v`: passed (`6 passed`)
+- `npm run lint && npm run format:check && npm run typecheck`: passed (`305 source files`, `0` warnings)
+- `npx playwright test --config playwright.components.config.ts apps/web/component-tests/csv-export.spec.ts`: passed (`6 passed`)
