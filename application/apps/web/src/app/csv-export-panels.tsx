@@ -179,7 +179,10 @@ export function ExportResultInspectionPanel({
   downloading,
   downloadStartedNote,
   downloadChallenge,
+  verifiedDownloadGrant,
+  focusHeadingToken,
   onDownload,
+  onDownloadWithVerifiedGrant,
   onSubmitDownloadManualGrant,
   onRetryFailed,
   onExportEverythingAgain,
@@ -193,7 +196,10 @@ export function ExportResultInspectionPanel({
   downloading: boolean;
   downloadStartedNote: string | null;
   downloadChallenge: ExportChallengeResponse | null;
+  verifiedDownloadGrant: string | null;
+  focusHeadingToken: number;
   onDownload: (operation: ExportOperationResponse) => void;
+  onDownloadWithVerifiedGrant: (operation: ExportOperationResponse, grant: string) => void;
   onSubmitDownloadManualGrant: (operation: ExportOperationResponse, grant: string) => void;
   onRetryFailed: (operation: ExportOperationResponse) => void;
   onExportEverythingAgain: (operation: ExportOperationResponse) => void;
@@ -201,6 +207,16 @@ export function ExportResultInspectionPanel({
   onStartNew: () => void;
 }) {
   const [manualDownloadGrant, setManualDownloadGrant] = useState("");
+  const resultHeadingRef = useRef<HTMLHeadingElement>(null);
+  const lastFocusTokenRef = useRef(focusHeadingToken);
+
+  useEffect(() => {
+    if (focusHeadingToken !== lastFocusTokenRef.current) {
+      lastFocusTokenRef.current = focusHeadingToken;
+      resultHeadingRef.current?.focus();
+    }
+  }, [focusHeadingToken]);
+
   const isAvailable =
     operation.artifactState === "available" &&
     (typeof operation.expiresAt !== "number" || nowMs < operation.expiresAt);
@@ -215,7 +231,9 @@ export function ExportResultInspectionPanel({
 
   return (
     <section className="settings-card" data-testid="csv-export-result-panel">
-      <h3>Export result — {exportStageLabel(operation.lifecycleState, operation.stage)}</h3>
+      <h3 ref={resultHeadingRef} tabIndex={-1} data-testid="csv-export-result-heading">
+        Export result — {exportStageLabel(operation.lifecycleState, operation.stage)}
+      </h3>
 
       {isPartial && (
         <div
@@ -366,7 +384,22 @@ export function ExportResultInspectionPanel({
       )}
 
       <div className="settings-card-actions csv-export-toolbar">
-        {isDeliverable && isAvailable && (
+        {isDeliverable && isAvailable && verifiedDownloadGrant && (
+          <button
+            type="button"
+            className="primary-action"
+            disabled={downloading}
+            data-testid="csv-verified-download-btn"
+            onClick={() => onDownloadWithVerifiedGrant(operation, verifiedDownloadGrant)}
+          >
+            {downloading
+              ? "Starting download…"
+              : isPartial
+                ? "Verification complete — Download partial export"
+                : "Verification complete — Download export ZIP"}
+          </button>
+        )}
+        {isDeliverable && isAvailable && !verifiedDownloadGrant && (
           <button
             type="button"
             className="primary-action"
@@ -570,12 +603,15 @@ export function DeleteServerCopyDialog({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const keepButtonRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (operation && !dialog.open) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
       dialog.returnValue = "";
       dialog.showModal();
       keepButtonRef.current?.focus();
@@ -595,9 +631,13 @@ export function DeleteServerCopyDialog({
         const choice = dialog?.returnValue ?? "";
         if (dialog) dialog.returnValue = "";
         if (choice === "delete" && operation) {
+          previousFocusRef.current = null;
           onConfirmDelete(operation);
         } else {
+          const returnTarget = previousFocusRef.current;
+          previousFocusRef.current = null;
           onDismiss();
+          window.setTimeout(() => returnTarget?.focus(), 0);
         }
       }}
     >

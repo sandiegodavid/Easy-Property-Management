@@ -231,8 +231,8 @@ test("polls active progress stages without invented percentages, cancels pending
         ? makeOperation({ artifactState: "deleted", protectedSummary: null })
         : pollStep === 0
           ? makeOperation({
-              lifecycleState: "generating",
-              stage: "generating",
+              lifecycleState: cancelCalled ? "canceling" : "generating",
+              stage: cancelCalled ? "canceling" : "generating",
               artifactState: "none",
               protectedSummary: null,
             })
@@ -251,18 +251,8 @@ test("polls active progress stages without invented percentages, cancels pending
     if (pollStep === 1) {
       return route.fulfill({
         json: makeOperation({
-          lifecycleState: "generating",
-          stage: "generating",
-          artifactState: "none",
-          protectedSummary: null,
-        }),
-      });
-    }
-    if (pollStep === 2) {
-      return route.fulfill({
-        json: makeOperation({
-          lifecycleState: "validating",
-          stage: "validating",
+          lifecycleState: cancelCalled ? "canceling" : "generating",
+          stage: cancelCalled ? "canceling" : "generating",
           artifactState: "none",
           protectedSummary: null,
         }),
@@ -316,20 +306,24 @@ test("polls active progress stages without invented percentages, cancels pending
   await page.getByTestId("csv-download-btn").click();
   await expect(page.getByTestId("csv-download-started")).toContainText("Download started");
 
-  // Delete server copy opens native <dialog>, safe action focused, Cancel keeps copy, Confirm deletes.
-  await page.getByTestId("csv-delete-server-copy-btn").click();
+  // Delete server copy opens native <dialog>, safe action focused, Cancel returns focus to trigger,
+  // Confirm deletes and moves focus to result heading.
+  const deleteTrigger = page.getByTestId("csv-delete-server-copy-btn");
+  await deleteTrigger.click();
   const dialog = page.getByTestId("csv-delete-dialog");
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Keep server copy" })).toBeFocused();
   await dialog.getByRole("button", { name: "Keep server copy" }).click();
   await expect(dialog).toBeHidden();
+  await expect(deleteTrigger).toBeFocused();
   expect(deleted).toBe(false);
 
-  await page.getByTestId("csv-delete-server-copy-btn").click();
+  await deleteTrigger.click();
   await dialog.getByRole("button", { name: "Delete server copy" }).click();
   await expect(page.getByTestId("csv-unavailable-artifact-notice")).toContainText(
     "server copy of this export has been deleted",
   );
+  await expect(page.getByTestId("csv-export-result-heading")).toBeFocused();
   await expect(page.getByTestId("csv-money-summary")).toHaveCount(0);
 });
 
@@ -606,4 +600,175 @@ test("recovers uncertain submission by request key without double-admit and bloc
   expect(byKeyCalls).toBeGreaterThanOrEqual(1);
   await expect(page.getByTestId("csv-unavailable-artifact-notice")).toContainText("has expired");
   await expect(page.getByTestId("csv-download-btn")).toHaveCount(0);
+});
+
+test("A12-01, A12-02, A12-05, A12-06: same-tab download requires explicit click, history inspection survives active polling, shell stops on 401, retry refreshes catalog", async ({
+  page,
+}) => {
+  await mockBootstrap(page, { role: "primary", capabilities: ["workspace.export.csv"] });
+  let downloadCalls = 0;
+  let catalogFetches = 0;
+
+  const pendingOp = makeOperation({
+    operationId: "op-a12-pend-0000-000000000001",
+    supportReference: "OP-A12-PEND",
+    lifecycleState: "generating",
+    stage: "generating",
+    artifactState: "none",
+    protectedSummary: null,
+  });
+  const historyOp = makeOperation({
+    operationId: "op-a12-hist-0000-000000000002",
+    supportReference: "OP-A12-HIST",
+    lifecycleState: "partial",
+    stage: "partial",
+    includedDatasetCount: 1,
+    failedDatasetCount: 1,
+    datasets: [
+      {
+        datasetKey: "portfolio/properties",
+        selectionOrigin: "selected",
+        outcomeStatus: "included",
+        rowCount: 12,
+        reasonCode: null,
+        dependencyReasonCode: null,
+        warningCount: 0,
+      },
+      {
+        datasetKey: "money/financial_activity",
+        selectionOrigin: "selected",
+        outcomeStatus: "skipped",
+        rowCount: null,
+        reasonCode: "source_module_read_blocked",
+        dependencyReasonCode: null,
+        warningCount: 0,
+      },
+    ],
+    protectedSummary: {
+      isPartial: true,
+      snapshotAtUtc: "2026-12-30T16:00:00Z",
+      completedAtUtc: "2026-12-30T16:00:03Z",
+      coverageScope: "core_records",
+      formatVersion: "1.0",
+      warnings: [],
+      financialSummary: null,
+      extraNotes: [],
+    },
+  });
+
+  await page.route("**/api/hosted/exports/catalog", (route) => {
+    catalogFetches += 1;
+    // First catalog fetch has Money read-blocked; second fetch (on retry) restores Money!
+    const datasets = CATALOG.datasets.map((ds) =>
+      ds.key === "money/financial_activity" && catalogFetches === 1
+        ? { ...ds, available: false, unavailableReason: "source_module_read_blocked" }
+        : ds,
+    );
+    return route.fulfill({ json: { ...CATALOG, accessMode: "hosted", datasets } });
+  });
+  await page.route("**/api/hosted/exports", (route) =>
+    route.fulfill({ json: { items: [pendingOp, historyOp] } }),
+  );
+  await page.route("**/api/hosted/exports/op-a12-pend-0000-000000000001", (route) =>
+    route.fulfill({ json: pendingOp }),
+  );
+  await page.route("**/api/hosted/exports/op-a12-hist-0000-000000000002", (route) =>
+    route.fulfill({ json: historyOp }),
+  );
+  await page.route("**/api/hosted/exports/op-a12-hist-0000-000000000002/download", (route) => {
+    downloadCalls += 1;
+    return route.fulfill({
+      status: 200,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": 'attachment; filename="Stedana-Export-HIST.zip"',
+      },
+      body: Buffer.from("PK\x03\x04hist"),
+    });
+  });
+  await page.route("**/api/hosted/exports/preview", (route) =>
+    route.fulfill({
+      json: {
+        formatVersion: "1.0",
+        coverageScope: "core_records",
+        selectionDigest: "e".repeat(64),
+        selectedDatasets: [
+          {
+            datasetKey: "money/financial_activity",
+            category: "money",
+            label: "Financial activity",
+            selectionOrigin: "selected",
+            estimatedRows: 10,
+            dependencies: [],
+          },
+        ],
+        requiredDependencies: [],
+        blockedDatasets: [],
+        estimatesAvailable: true,
+        estimatedAtUtc: "2026-12-30T16:00:00Z",
+        showPrivateNotes: false,
+        showProviderReferences: false,
+        showCommunicationContent: false,
+        showUnsentDrafts: false,
+        requiresSensitiveAcknowledgement: false,
+        disclaimers: ["Current snapshot only."],
+        warnings: [],
+        sourceReadOnlyWarning: false,
+        verificationBinding: {
+          formatVersion: "1.0",
+          selectionDigest: "e".repeat(64),
+          requiresSensitiveAcknowledgement: false,
+        },
+      },
+    }),
+  );
+
+  // Seed a valid in-flight download step-up draft in sessionStorage & return with #recent_auth_grant.
+  await page.addInitScript(() => {
+    sessionStorage.setItem(
+      "epm:csv-export:download-stepup:22222222-2222-4222-8222-222222222222",
+      JSON.stringify({
+        operationId: "op-a12-hist-0000-000000000002",
+        challenge: {
+          challengeId: "chg-dl-sametab",
+          requestHash: "b".repeat(64),
+          expiresAt: Date.now() + 240_000,
+        },
+        savedAt: Date.now(),
+      }),
+    );
+  });
+
+  await page.goto(
+    `${FIXTURE}?mode=hosted#recent_auth_grant=signed-sametab-dl-grant-123456&challenge_id=chg-dl-sametab`,
+  );
+
+  // A12-01: Must NOT auto-download on mount; must present an explicit verified download button.
+  await expect(page.getByTestId("csv-verified-download-btn")).toBeVisible();
+  expect(downloadCalls).toBe(0);
+
+  // A12-02: Both active progress AND inspected historical result coexist across polling ticks.
+  await expect(page.getByTestId("csv-export-progress-panel")).toBeVisible();
+  await expect(page.getByTestId("csv-export-result-panel")).toContainText("OP-A12-HIST");
+  await page.waitForTimeout(1_800);
+  await expect(page.getByTestId("csv-export-result-panel")).toContainText("OP-A12-HIST");
+
+  // Explicit click starts the verified download.
+  await page.getByTestId("csv-verified-download-btn").click();
+  expect(downloadCalls).toBe(1);
+  await expect(page.getByTestId("csv-download-started")).toContainText("Download started");
+
+  // A12-06: Retry failed categories refreshes /catalog so recovered Money becomes selectable!
+  await page.getByTestId("csv-retry-failed-btn").click();
+  await expect(page.getByTestId("csv-export-review")).toBeVisible();
+  expect(catalogFetches).toBeGreaterThanOrEqual(2);
+
+  // A12-05: Shell status banner clears immediately on 401.
+  await page.unroute("**/api/hosted/exports");
+  await page.route("**/api/hosted/exports", (route) =>
+    route.fulfill({ status: 401, json: { code: "session_expired", message: "Expired" } }),
+  );
+  await page.goto(`${FIXTURE}?mode=hosted&route=/home`);
+  await expect(page.getByTestId("other-page")).toBeVisible();
+  await expect(page.getByTestId("csv-export-shell-status")).toHaveCount(0);
 });

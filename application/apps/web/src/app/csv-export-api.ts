@@ -255,7 +255,18 @@ export async function downloadCsvExportArtifact(
     throw await parseError(response, "Export download could not be started.");
   }
   const filename = extractFilename(response.headers.get("content-disposition"));
-  const blob = await response.blob();
+  let blob: Blob;
+  try {
+    blob = await response.blob();
+  } catch {
+    throw new ExportApiError(
+      0,
+      "network_error",
+      "Download interrupted before completing. You can try downloading again before the export expires.",
+      null,
+      true,
+    );
+  }
   const objectUrl = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = objectUrl;

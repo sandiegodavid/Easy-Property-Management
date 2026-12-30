@@ -34,220 +34,31 @@ import {
   isDeliverableExportState,
   isPendingExportState,
 } from "./csv-export-panels";
+import {
+  PROVIDER_OPT_IN_KEYS,
+  clearDownloadStepUpDraft,
+  clearSessionDraft,
+  clearUncertainSubmissionKey,
+  createExportRequestKey,
+  isProviderOptInKey,
+  loadDownloadStepUpDraft,
+  loadSessionDraft,
+  loadUncertainSubmissionKey,
+  readInitialStepUpReturn,
+  saveDownloadStepUpDraft,
+  saveSessionDraft,
+  saveUncertainSubmissionKey,
+  type PendingResumeState,
+} from "./csv-export-storage";
 import { hostedMode, managedHostedMode } from "./hosted-session-state";
 import {
   clearStepUpPending,
   deliverStepUpGrantToOpener,
   markStepUpPending,
-  readStepUpHash,
   stepUpChannelName,
-  takePendingStepUpPopup,
   type StepUpGrantPayload,
 } from "./hosted-step-up";
 import { useWorkspace } from "./workspace-gate";
-
-const PROVIDER_OPT_IN_KEYS = [
-  "people/provider_references",
-  "people/provider_reputation_links",
-] as const;
-
-type StepUpDraftState = {
-  selectedKeys: string[];
-  disclosures: ExportDisclosureOptionsBody;
-  sensitiveAcknowledged: boolean;
-  requestKey: string | null;
-  challenge: ExportChallengeResponse | null;
-  expectedSelectionDigest: string | null;
-  savedAt: number;
-};
-
-type DownloadStepUpDraft = {
-  operationId: string;
-  challenge: ExportChallengeResponse;
-  savedAt: number;
-};
-
-type PendingResumeState = {
-  formatVersion: string;
-  selectedKeys: string[];
-  disclosures: ExportDisclosureOptionsBody;
-  sensitiveAcknowledged: boolean;
-  requestKey: string;
-  challenge: ExportChallengeResponse;
-  expectedSelectionDigest: string;
-};
-
-const DRAFT_TTL_MS = 15 * 60_000;
-
-function draftStorageKey(workspaceId: string): string {
-  return `epm:csv-export:draft:${workspaceId}`;
-}
-
-function pendingKeyStorageKey(workspaceId: string): string {
-  return `epm:csv-export:uncertain-key:${workspaceId}`;
-}
-
-function downloadDraftStorageKey(workspaceId: string): string {
-  return `epm:csv-export:download-stepup:${workspaceId}`;
-}
-
-function createExportRequestKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `csv-${crypto.randomUUID()}`;
-  }
-  return `csv-${Date.now()}-${Math.random().toString(16).slice(2, 14)}`;
-}
-
-function isProviderOptInKey(key: string): boolean {
-  return (PROVIDER_OPT_IN_KEYS as readonly string[]).includes(key);
-}
-
-function loadSessionDraft(workspaceId: string): StepUpDraftState | null {
-  try {
-    const raw = sessionStorage.getItem(draftStorageKey(workspaceId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<StepUpDraftState>;
-    if (
-      typeof parsed.savedAt !== "number" ||
-      Date.now() - parsed.savedAt > DRAFT_TTL_MS ||
-      !Array.isArray(parsed.selectedKeys)
-    ) {
-      sessionStorage.removeItem(draftStorageKey(workspaceId));
-      return null;
-    }
-    return {
-      selectedKeys: parsed.selectedKeys.filter((k): k is string => typeof k === "string"),
-      disclosures: {
-        includePrivateNotes: Boolean(parsed.disclosures?.includePrivateNotes),
-        includeCommunicationContent: Boolean(parsed.disclosures?.includeCommunicationContent),
-        includeUnsentDrafts: Boolean(parsed.disclosures?.includeUnsentDrafts),
-        includeProviderReferences: Boolean(parsed.disclosures?.includeProviderReferences),
-      },
-      sensitiveAcknowledged: Boolean(parsed.sensitiveAcknowledged),
-      requestKey: typeof parsed.requestKey === "string" ? parsed.requestKey : null,
-      challenge: parsed.challenge ?? null,
-      expectedSelectionDigest:
-        typeof parsed.expectedSelectionDigest === "string" ? parsed.expectedSelectionDigest : null,
-      savedAt: parsed.savedAt,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function saveSessionDraft(workspaceId: string, state: StepUpDraftState): void {
-  try {
-    sessionStorage.setItem(draftStorageKey(workspaceId), JSON.stringify(state));
-  } catch {
-    // Session storage may be unavailable; in-memory state stays intact.
-  }
-}
-
-function clearSessionDraft(workspaceId: string): void {
-  try {
-    sessionStorage.removeItem(draftStorageKey(workspaceId));
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
-function saveUncertainSubmissionKey(workspaceId: string, key: string): void {
-  try {
-    sessionStorage.setItem(
-      pendingKeyStorageKey(workspaceId),
-      JSON.stringify({ key, savedAt: Date.now() }),
-    );
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
-function loadUncertainSubmissionKey(workspaceId: string): string | null {
-  try {
-    const raw = sessionStorage.getItem(pendingKeyStorageKey(workspaceId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { key?: unknown; savedAt?: unknown };
-    if (
-      typeof parsed.key !== "string" ||
-      typeof parsed.savedAt !== "number" ||
-      Date.now() - parsed.savedAt > DRAFT_TTL_MS
-    ) {
-      sessionStorage.removeItem(pendingKeyStorageKey(workspaceId));
-      return null;
-    }
-    return parsed.key;
-  } catch {
-    return null;
-  }
-}
-
-function clearUncertainSubmissionKey(workspaceId: string): void {
-  try {
-    sessionStorage.removeItem(pendingKeyStorageKey(workspaceId));
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
-function saveDownloadStepUpDraft(workspaceId: string, draft: DownloadStepUpDraft): void {
-  try {
-    sessionStorage.setItem(downloadDraftStorageKey(workspaceId), JSON.stringify(draft));
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
-function loadDownloadStepUpDraft(workspaceId: string): DownloadStepUpDraft | null {
-  try {
-    const raw = sessionStorage.getItem(downloadDraftStorageKey(workspaceId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<DownloadStepUpDraft>;
-    if (
-      typeof parsed.operationId !== "string" ||
-      !parsed.challenge ||
-      typeof parsed.savedAt !== "number" ||
-      Date.now() - parsed.savedAt > DRAFT_TTL_MS
-    ) {
-      sessionStorage.removeItem(downloadDraftStorageKey(workspaceId));
-      return null;
-    }
-    return {
-      operationId: parsed.operationId,
-      challenge: parsed.challenge,
-      savedAt: parsed.savedAt,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function clearDownloadStepUpDraft(workspaceId: string): void {
-  try {
-    sessionStorage.removeItem(downloadDraftStorageKey(workspaceId));
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
-function readInitialStepUpReturn(): {
-  popupPayload: StepUpGrantPayload | null;
-  sameTabGrant: StepUpGrantPayload | null;
-} {
-  if (typeof window === "undefined") {
-    return { popupPayload: null, sameTabGrant: null };
-  }
-  const hasOpener = Boolean(window.opener && !(window.opener as Window).closed);
-  if (hasOpener) {
-    return { popupPayload: takePendingStepUpPopup(), sameTabGrant: null };
-  }
-  const hash = readStepUpHash();
-  if (!hash) {
-    return { popupPayload: null, sameTabGrant: null };
-  }
-  clearStepUpPending();
-  window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
-  return { popupPayload: null, sameTabGrant: hash };
-}
 
 function formatMilestoneCategoryName(key: string): string {
   const labels: Record<string, string> = {
@@ -279,9 +90,7 @@ function TriStateCheckbox({
 }) {
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (ref.current) {
-      ref.current.indeterminate = indeterminate;
-    }
+    if (ref.current) ref.current.indeterminate = indeterminate;
   }, [indeterminate]);
   return (
     <input
@@ -486,6 +295,7 @@ export function CsvExportSettings() {
   const errorAlertRef = useRef<HTMLDivElement>(null);
   const chooseSectionRef = useRef<HTMLElement>(null);
   const lastStageRef = useRef<string | null>(null);
+  const inFlightUncertainKeyRef = useRef<string | null>(null);
 
   const [initialStepUp] = useState(() => readInitialStepUpReturn());
   const [popupBanner, setPopupBanner] = useState<string | null>(() =>
@@ -516,16 +326,22 @@ export function CsvExportSettings() {
   const [manualGrant, setManualGrant] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  // Slice A12: active progress, inspection, recent history, cancel, download, expiry & delete.
+  // Slice A12: independent active pending job + user-inspected history result.
   const [recentOperations, setRecentOperations] = useState<ExportOperationResponse[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [activePendingOp, setActivePendingOp] = useState<ExportOperationResponse | null>(null);
   const [inspectedOp, setInspectedOp] = useState<ExportOperationResponse | null>(null);
+  const [resultFocusToken, setResultFocusToken] = useState(0);
   const [canceling, setCanceling] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadStartedNote, setDownloadStartedNote] = useState<string | null>(null);
   const [downloadChallenge, setDownloadChallenge] = useState<{
     operationId: string;
     challenge: ExportChallengeResponse;
+  } | null>(null);
+  const [verifiedDownloadGrant, setVerifiedDownloadGrant] = useState<{
+    operationId: string;
+    grant: string;
   } | null>(null);
   const [deleteDialogOp, setDeleteDialogOp] = useState<ExportOperationResponse | null>(null);
   const [deletingArtifact, setDeletingArtifact] = useState(false);
@@ -538,12 +354,16 @@ export function CsvExportSettings() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  const inspectedOpIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    inspectedOpIdRef.current = inspectedOp?.operationId ?? null;
+  }, [inspectedOp]);
+
   const focusError = useCallback((message: string) => {
     setActionError(message);
     window.setTimeout(() => errorAlertRef.current?.focus(), 0);
   }, []);
 
-  // Deliver popup step-up grant back to opener window when opened as a popup.
   useEffect(() => {
     if (!initialStepUp.popupPayload) return;
     return deliverStepUpGrantToOpener(initialStepUp.popupPayload, (delivered) => {
@@ -558,9 +378,7 @@ export function CsvExportSettings() {
   const datasetLabelByKey = useMemo(() => {
     const map = new Map<string, string>();
     if (!catalog) return map;
-    for (const ds of catalog.datasets) {
-      map.set(ds.key, ds.label);
-    }
+    for (const ds of catalog.datasets) map.set(ds.key, ds.label);
     return map;
   }, [catalog]);
 
@@ -568,16 +386,23 @@ export function CsvExportSettings() {
     async (operationId: string) => {
       try {
         const detail = await fetchExportOperation(operationId);
-        setInspectedOp(detail);
+        if (isPendingExportState(detail.lifecycleState)) {
+          setActivePendingOp(detail);
+        } else {
+          setInspectedOp(detail);
+        }
         setDownloadStartedNote(null);
         if (downloadChallenge && downloadChallenge.operationId !== operationId) {
           setDownloadChallenge(null);
+        }
+        if (verifiedDownloadGrant && verifiedDownloadGrant.operationId !== operationId) {
+          setVerifiedDownloadGrant(null);
         }
       } catch (err) {
         focusError(err instanceof Error ? err.message : "Could not load details for that export.");
       }
     },
-    [downloadChallenge, focusError],
+    [downloadChallenge, focusError, verifiedDownloadGrant],
   );
 
   const refreshRecentExports = useCallback(
@@ -587,13 +412,14 @@ export function CsvExportSettings() {
       try {
         const res = await fetchRecentExports();
         setRecentOperations(res.items);
-        const targetId =
-          preferredOperationId ??
-          res.items.find((op) => isPendingExportState(op.lifecycleState))?.operationId ??
-          null;
-        if (targetId) {
+        const pending = res.items.find((op) => isPendingExportState(op.lifecycleState)) ?? null;
+        setActivePendingOp(pending);
+        const targetId = preferredOperationId ?? inspectedOpIdRef.current;
+        if (targetId && (!pending || targetId !== pending.operationId)) {
           const detail = await fetchExportOperation(targetId).catch(() => null);
-          if (detail) setInspectedOp(detail);
+          if (detail && !isPendingExportState(detail.lifecycleState)) {
+            setInspectedOp(detail);
+          }
         }
       } catch {
         // Keep last known history visible when offline/transiently unreachable.
@@ -662,7 +488,7 @@ export function CsvExportSettings() {
     [workspaceId],
   );
 
-  // Initial load: catalog + recent exports + download step-up restore.
+  // Initial load: catalog + recent exports + valid download step-up restore.
   useEffect(() => {
     if (isAdminNotPrimary || isDeniedOtherRole) return;
     let active = true;
@@ -687,22 +513,23 @@ export function CsvExportSettings() {
         if (!active) return;
         setRecentOperations(res.items);
         const savedDl = loadDownloadStepUpDraft(workspaceId);
-        const activeOp = res.items.find((op) => isPendingExportState(op.lifecycleState));
+        const pendingOp = res.items.find((op) => isPendingExportState(op.lifecycleState)) ?? null;
+        setActivePendingOp(pendingOp);
         const readyOp = res.items.find(
           (op) => isDeliverableExportState(op.lifecycleState) && op.artifactState === "available",
         );
-        const initialId = savedDl?.operationId ?? activeOp?.operationId ?? readyOp?.operationId;
+        const initialInspectId = savedDl?.operationId ?? readyOp?.operationId ?? null;
         if (savedDl) {
           setDownloadChallenge({ operationId: savedDl.operationId, challenge: savedDl.challenge });
         }
-        if (initialId) {
-          const detail = await fetchExportOperation(initialId).catch(() => null);
-          if (active && detail) setInspectedOp(detail);
+        if (initialInspectId) {
+          const detail = await fetchExportOperation(initialInspectId).catch(() => null);
+          if (active && detail && !isPendingExportState(detail.lifecycleState)) {
+            setInspectedOp(detail);
+          }
         }
       })
-      .catch(() => {
-        // Non-fatal on initial mount.
-      });
+      .catch(() => undefined);
 
     return () => {
       active = false;
@@ -726,16 +553,22 @@ export function CsvExportSettings() {
     }
   }, [applyCatalogPayload, isAdminNotPrimary, isDeniedOtherRole, refreshRecentExports]);
 
-  // Resolve any uncertain submission key via GET /by-key/{key} before allowing retries.
+  // Single deduplicated uncertain-submission resolver guarded by inFlightUncertainKeyRef.
   const resolveUncertainSubmission = useCallback(
     async (keyToCheck: string) => {
+      if (inFlightUncertainKeyRef.current === keyToCheck) return;
+      inFlightUncertainKeyRef.current = keyToCheck;
       setResolvingUncertain(true);
       try {
         const found = await fetchExportByRequestKey(keyToCheck);
         clearUncertainSubmissionKey(workspaceId);
         clearSessionDraft(workspaceId);
         setUncertainKey(null);
-        setInspectedOp(found);
+        if (isPendingExportState(found.lifecycleState)) {
+          setActivePendingOp(found);
+        } else {
+          setInspectedOp(found);
+        }
         setStatusMessage(
           `Recovered your submitted export (${exportStageLabel(found.lifecycleState, found.stage)}).`,
         );
@@ -754,6 +587,9 @@ export function CsvExportSettings() {
           );
         }
       } finally {
+        if (inFlightUncertainKeyRef.current === keyToCheck) {
+          inFlightUncertainKeyRef.current = null;
+        }
         setResolvingUncertain(false);
       }
     },
@@ -762,52 +598,21 @@ export function CsvExportSettings() {
 
   useEffect(() => {
     if (!uncertainKey || isAdminNotPrimary || isDeniedOtherRole) return;
-    let active = true;
-    fetchExportByRequestKey(uncertainKey)
-      .then((found) => {
-        if (!active) return;
-        clearUncertainSubmissionKey(workspaceId);
-        clearSessionDraft(workspaceId);
-        setUncertainKey(null);
-        setInspectedOp(found);
-        setStatusMessage(
-          `Recovered your submitted export (${exportStageLabel(found.lifecycleState, found.stage)}).`,
-        );
-        broadcastExportSync(workspaceId, found.operationId);
-        void refreshRecentExports(found.operationId);
-      })
-      .catch((err: unknown) => {
-        if (!active) return;
-        if (err instanceof ExportApiError && err.status === 404) {
-          clearUncertainSubmissionKey(workspaceId);
-          setUncertainKey(null);
-          setStatusMessage(
-            "Confirmed that the interrupted request was not admitted. Your choices are preserved so you can safely try again.",
-          );
-        } else {
-          focusError(
-            "Still unable to confirm whether the previous submission succeeded. Check your connection and retry checking status before submitting again.",
-          );
-        }
-      });
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void resolveUncertainSubmission(uncertainKey);
+    });
     return () => {
-      active = false;
+      cancelled = true;
     };
-  }, [
-    focusError,
-    isAdminNotPrimary,
-    isDeniedOtherRole,
-    refreshRecentExports,
-    uncertainKey,
-    workspaceId,
-  ]);
+  }, [isAdminNotPrimary, isDeniedOtherRole, resolveUncertainSubmission, uncertainKey]);
 
   // Multi-tab synchronization + window focus refresh.
   useEffect(() => {
     if (isAdminNotPrimary || isDeniedOtherRole) return;
     const onFocus = () => {
       setNowMs(Date.now());
-      void refreshRecentExports(inspectedOp?.operationId ?? null);
+      void refreshRecentExports(inspectedOpIdRef.current);
     };
     window.addEventListener("focus", onFocus);
 
@@ -822,9 +627,7 @@ export function CsvExportSettings() {
         } | null;
         if (data?.type === "csv-export-changed" && data.workspaceId === workspaceId) {
           const targetId =
-            typeof data.operationId === "string"
-              ? data.operationId
-              : (inspectedOp?.operationId ?? null);
+            typeof data.operationId === "string" ? data.operationId : inspectedOpIdRef.current;
           void refreshRecentExports(targetId);
         }
       });
@@ -833,21 +636,11 @@ export function CsvExportSettings() {
       window.removeEventListener("focus", onFocus);
       channel?.close();
     };
-  }, [
-    inspectedOp?.operationId,
-    isAdminNotPrimary,
-    isDeniedOtherRole,
-    refreshRecentExports,
-    workspaceId,
-  ]);
+  }, [isAdminNotPrimary, isDeniedOtherRole, refreshRecentExports, workspaceId]);
 
-  // Live polling while an operation is pending (Queued / Preparing records / Checking files / Canceling).
-  const activePendingOpId =
-    inspectedOp && isPendingExportState(inspectedOp.lifecycleState)
-      ? inspectedOp.operationId
-      : (recentOperations.find((op) => isPendingExportState(op.lifecycleState))?.operationId ??
-        null);
-
+  // Live polling strictly for activePendingOp — never hijacks an unrelated inspected history item,
+  // and unconditionally stops polling whenever the operation is no longer pending.
+  const activePendingOpId = activePendingOp?.operationId ?? null;
   useEffect(() => {
     if (!activePendingOpId || isAdminNotPrimary || isDeniedOtherRole) return;
     let active = true;
@@ -857,11 +650,17 @@ export function CsvExportSettings() {
       try {
         const latest = await fetchExportOperation(activePendingOpId);
         if (!active) return;
-        setInspectedOp(latest);
         const stageText = exportStageLabel(latest.lifecycleState, latest.stage);
-        if (lastStageRef.current !== `${latest.operationId}:${stageText}`) {
-          lastStageRef.current = `${latest.operationId}:${stageText}`;
-          if (!isPendingExportState(latest.lifecycleState)) {
+        const stageKey = `${latest.operationId}:${stageText}`;
+        const stageChanged = lastStageRef.current !== stageKey;
+        if (stageChanged) lastStageRef.current = stageKey;
+
+        if (!isPendingExportState(latest.lifecycleState)) {
+          setActivePendingOp(null);
+          if (!inspectedOpIdRef.current || inspectedOpIdRef.current === latest.operationId) {
+            setInspectedOp(latest);
+          }
+          if (stageChanged) {
             setStatusMessage(
               latest.lifecycleState === "complete"
                 ? "Export ready for download."
@@ -869,16 +668,17 @@ export function CsvExportSettings() {
                   ? "Export ready with missing categories. Review the warning below."
                   : `Export ${stageText.toLowerCase()}.`,
             );
-            broadcastExportSync(workspaceId, latest.operationId);
-            void refreshRecentExports(latest.operationId);
-            void fetchExportCatalog()
-              .then((c) => {
-                if (active) setCatalog(c);
-              })
-              .catch(() => undefined);
-            return;
           }
+          broadcastExportSync(workspaceId, latest.operationId);
+          void refreshRecentExports(inspectedOpIdRef.current ?? latest.operationId);
+          void fetchExportCatalog()
+            .then((c) => {
+              if (active) setCatalog(c);
+            })
+            .catch(() => undefined);
+          return;
         }
+        setActivePendingOp(latest);
         timer = window.setTimeout(() => void pollOnce(), 1_500);
       } catch {
         if (active) {
@@ -940,12 +740,10 @@ export function CsvExportSettings() {
   }, []);
 
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
-
   const availableCategories = useMemo(
     () => (catalog ? catalog.categories.filter((c) => c.available) : []),
     [catalog],
   );
-
   const datasetsByCategory = useMemo(() => {
     const map = new Map<string, ExportDatasetContract[]>();
     if (!catalog) return map;
@@ -981,15 +779,12 @@ export function CsvExportSettings() {
       };
     }
     const chosen = catalog.datasets.filter((d) => selectedSet.has(d.key));
-    const hasPrivate = chosen.some((d) => d.hasPrivateFields);
-    const hasProviderRefTarget =
-      selectedSet.has("people/providers") && availableProviderOptInKeys.length > 0;
-    const hasComm = chosen.some((d) => d.category === "communications");
     return {
-      privateNotes: hasPrivate,
-      providerReferences: hasProviderRefTarget,
-      communicationContent: hasComm,
-      unsentDrafts: hasComm,
+      privateNotes: chosen.some((d) => d.hasPrivateFields),
+      providerReferences:
+        selectedSet.has("people/providers") && availableProviderOptInKeys.length > 0,
+      communicationContent: chosen.some((d) => d.category === "communications"),
+      unsentDrafts: chosen.some((d) => d.category === "communications"),
     };
   }, [availableProviderOptInKeys.length, catalog, selectedSet]);
 
@@ -1096,13 +891,19 @@ export function CsvExportSettings() {
   }, [allAvailableKeys, catalog, focusError, invalidateReviewAndVerification]);
 
   const runPreviewForSelection = useCallback(
-    async (keys: string[], opts: ExportDisclosureOptionsBody, reasonText?: string) => {
-      if (!catalog || keys.length === 0) return;
+    async (
+      keys: string[],
+      opts: ExportDisclosureOptionsBody,
+      reasonText?: string,
+      formatVersionOverride?: string,
+    ) => {
+      const version = formatVersionOverride ?? catalog?.formatVersion;
+      if (!version || keys.length === 0) return;
       setPreviewLoading(true);
       setActionError(null);
       try {
         const response = await requestExportPreview({
-          formatVersion: catalog.formatVersion,
+          formatVersion: version,
           datasets: keys,
           disclosures: opts,
         });
@@ -1135,7 +936,7 @@ export function CsvExportSettings() {
         setPreviewLoading(false);
       }
     },
-    [catalog, focusError, workspaceId],
+    [catalog?.formatVersion, focusError, workspaceId],
   );
 
   const handlePreviewSubmit = useCallback(
@@ -1176,7 +977,11 @@ export function CsvExportSettings() {
         clearSessionDraft(workspaceId);
         clearStepUpPending();
         setUncertainKey(null);
-        setInspectedOp(op);
+        if (isPendingExportState(op.lifecycleState)) {
+          setActivePendingOp(op);
+        } else {
+          setInspectedOp(op);
+        }
         setPreview(null);
         setAwaitingStepUp(false);
         setChallenge(null);
@@ -1219,7 +1024,7 @@ export function CsvExportSettings() {
     ],
   );
 
-  // Execute actual artifact download (supporting hosted 5-min grant, fresh download step-up & standalone).
+  // Explicit-click artifact download (handles 5-min grant, fresh download step-up & 403/410 cleanup).
   const executeDownload = useCallback(
     async (op: ExportOperationResponse, recentAuthGrant?: string) => {
       if (!catalog || downloading) return;
@@ -1232,16 +1037,19 @@ export function CsvExportSettings() {
         });
         clearDownloadStepUpDraft(workspaceId);
         setDownloadChallenge(null);
+        setVerifiedDownloadGrant(null);
         setDownloadStartedNote(
           `Download started (${result.filename}). Check your browser's Downloads folder or download bar to confirm the file was saved.`,
         );
         setStatusMessage(`Download started for ${result.filename}.`);
       } catch (err) {
+        setVerifiedDownloadGrant(null);
         if (
           err instanceof ExportApiError &&
           err.status === 403 &&
           (err.code === "download_verification_required" || err.code === "verification_required")
         ) {
+          clearDownloadStepUpDraft(workspaceId);
           try {
             const ch = await beginDownloadChallenge(op.operationId);
             setDownloadChallenge({ operationId: op.operationId, challenge: ch });
@@ -1257,19 +1065,24 @@ export function CsvExportSettings() {
             const popup = window.open(url, "epm-export-download-verify", "width=560,height=720");
             setStatusMessage(
               popup
-                ? "Complete fresh verification in the sign-in window to download this export."
+                ? "Complete fresh verification in the sign-in window, then click Download to save your file."
                 : "Fresh download verification required. Use the link or manual grant below.",
             );
           } catch (chErr) {
+            setDownloadChallenge(null);
             focusError(
               chErr instanceof Error
                 ? chErr.message
                 : "Could not start fresh verification for download.",
             );
           }
-        } else if (err instanceof ExportApiError && err.status === 410) {
+        } else if (err instanceof ExportApiError && (err.status === 410 || err.status === 403)) {
+          clearDownloadStepUpDraft(workspaceId);
+          setDownloadChallenge(null);
           focusError(err.message);
-          void refreshRecentExports(op.operationId);
+          if (err.status === 410) {
+            void refreshRecentExports(op.operationId);
+          }
         } else {
           focusError(err instanceof Error ? err.message : "Export download could not be started.");
         }
@@ -1340,7 +1153,7 @@ export function CsvExportSettings() {
     };
   }, [catalog, focusError, pendingResume, sameTabGrant, submitAdmitWithProof]);
 
-  // Same-tab redirect return for download step-up verification.
+  // Same-tab redirect return for download step-up: hold verified grant in memory and require explicit click!
   useEffect(() => {
     if (!sameTabGrant || !downloadChallenge || !inspectedOp || !catalog) return;
     if (inspectedOp.operationId !== downloadChallenge.operationId) return;
@@ -1350,33 +1163,24 @@ export function CsvExportSettings() {
     ) {
       return;
     }
-    let active = true;
-    const grantToUse = sameTabGrant.grant;
-    downloadCsvExportArtifact(inspectedOp.operationId, {
-      localConfirmed: catalog.accessMode === "standalone",
-      recentAuthGrant: grantToUse,
-    })
-      .then((result) => {
-        if (!active) return;
-        clearDownloadStepUpDraft(workspaceId);
-        setDownloadChallenge(null);
-        setSameTabGrant(null);
-        setDownloadStartedNote(
-          `Download started (${result.filename}). Check your browser's Downloads folder or download bar to confirm the file was saved.`,
-        );
-        setStatusMessage(`Download started for ${result.filename}.`);
-      })
-      .catch((err: unknown) => {
-        if (!active) return;
-        setSameTabGrant(null);
-        focusError(err instanceof Error ? err.message : "Export download could not be started.");
-      });
+    let cancelled = false;
+    const grantToHold = sameTabGrant.grant;
+    const opId = inspectedOp.operationId;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      clearDownloadStepUpDraft(workspaceId);
+      setSameTabGrant(null);
+      setDownloadChallenge(null);
+      setVerifiedDownloadGrant({ operationId: opId, grant: grantToHold });
+      setStatusMessage("Fresh verification complete. Click Download below to save your export.");
+    });
     return () => {
-      active = false;
+      cancelled = true;
     };
-  }, [catalog, downloadChallenge, focusError, inspectedOp, sameTabGrant, workspaceId]);
+  }, [catalog, downloadChallenge, inspectedOp, sameTabGrant, workspaceId]);
 
-  // Listen for hosted step-up grant via BroadcastChannel or window.postMessage (generation & download).
+  // Listen for hosted step-up grant via BroadcastChannel or window.postMessage.
+  // Generation grants admit immediately; download grants stage an explicit click button.
   useEffect(() => {
     const genListening = Boolean(awaitingStepUp && challenge && preview && requestKey);
     const dlListening = Boolean(downloadChallenge && inspectedOp);
@@ -1406,7 +1210,10 @@ export function CsvExportSettings() {
         inspectedOp.operationId === downloadChallenge.operationId &&
         (!incomingChallengeId || incomingChallengeId === downloadChallenge.challenge.challengeId)
       ) {
-        void executeDownload(inspectedOp, trimmed);
+        clearDownloadStepUpDraft(workspaceId);
+        setDownloadChallenge(null);
+        setVerifiedDownloadGrant({ operationId: inspectedOp.operationId, grant: trimmed });
+        setStatusMessage("Fresh verification complete. Click Download below to save your export.");
       }
     };
 
@@ -1451,11 +1258,11 @@ export function CsvExportSettings() {
     awaitingStepUp,
     challenge,
     downloadChallenge,
-    executeDownload,
     inspectedOp,
     preview,
     requestKey,
     submitAdmitWithProof,
+    workspaceId,
   ]);
 
   const handleCancelOperation = useCallback(
@@ -1467,18 +1274,21 @@ export function CsvExportSettings() {
         const updated = await cancelCsvExport(operationId);
         if (isDeliverableExportState(updated.lifecycleState)) {
           const detail = await fetchExportOperation(updated.operationId).catch(() => updated);
+          setActivePendingOp(null);
           setInspectedOp(detail);
           setStatusMessage(
             "Your export finished before cancellation could take effect. You can download it or delete the server copy below.",
           );
+        } else if (isPendingExportState(updated.lifecycleState)) {
+          setActivePendingOp(updated);
+          setStatusMessage("Canceling export…");
         } else {
+          setActivePendingOp(null);
           setInspectedOp(updated);
-          setStatusMessage(
-            updated.lifecycleState === "canceled" ? "Export canceled." : "Canceling export…",
-          );
+          setStatusMessage("Export canceled.");
         }
         broadcastExportSync(workspaceId, operationId);
-        void refreshRecentExports(operationId);
+        void refreshRecentExports(inspectedOpIdRef.current ?? operationId);
       } catch (err) {
         focusError(err instanceof Error ? err.message : "Could not cancel the export.");
       } finally {
@@ -1498,9 +1308,11 @@ export function CsvExportSettings() {
         const updated = await deleteCsvExportArtifact(op.operationId);
         setInspectedOp(updated);
         setDownloadChallenge(null);
+        setVerifiedDownloadGrant(null);
         setDownloadStartedNote(null);
         clearDownloadStepUpDraft(workspaceId);
         setStatusMessage("Server copy deleted.");
+        setResultFocusToken((prev) => prev + 1);
         broadcastExportSync(workspaceId, op.operationId);
         void refreshRecentExports(op.operationId);
       } catch (err) {
@@ -1512,9 +1324,22 @@ export function CsvExportSettings() {
     [deletingArtifact, focusError, refreshRecentExports, workspaceId],
   );
 
+  // Refresh /catalog before computing retryable failed/blocked categories (A12-06).
   const handleRetryFailedCategories = useCallback(
-    (op: ExportOperationResponse) => {
-      const availableSet = new Set(allAvailableKeys);
+    async (op: ExportOperationResponse) => {
+      let currentCatalog = catalog;
+      try {
+        const latest = await fetchExportCatalog();
+        setCatalog(latest);
+        currentCatalog = latest;
+      } catch {
+        // Fall back to already loaded catalog if refresh is transiently unavailable.
+      }
+      const availableSet = new Set(
+        (currentCatalog?.datasets ?? [])
+          .filter((d) => d.selectable && d.available && !d.requiredDisclosure)
+          .map((d) => d.key),
+      );
       const failedKeys = op.datasets
         .filter(
           (d) =>
@@ -1531,13 +1356,14 @@ export function CsvExportSettings() {
       setDisclosures(DEFAULT_DISCLOSURES);
       invalidateReviewAndVerification();
       chooseSectionRef.current?.scrollIntoView({ behavior: "auto" });
-      void runPreviewForSelection(
+      await runPreviewForSelection(
         failedKeys,
         DEFAULT_DISCLOSURES,
         "Prepared a fresh retry preview for the failed categories with sensitive options reset to off. Verify to create a new snapshot.",
+        currentCatalog?.formatVersion,
       );
     },
-    [allAvailableKeys, focusError, invalidateReviewAndVerification, runPreviewForSelection],
+    [catalog, focusError, invalidateReviewAndVerification, runPreviewForSelection],
   );
 
   const handleExportEverythingAgain = useCallback(
@@ -1622,15 +1448,11 @@ export function CsvExportSettings() {
           ch.reauthUrl ??
           `/auth/start?recent_challenge=${encodeURIComponent(ch.challengeId)}&return_to=${encodeURIComponent("/settings/data/export")}`;
         const popup = window.open(targetUrl, "epm-export-verify", "width=560,height=720");
-        if (!popup) {
-          setStatusMessage(
-            "Popup blocked. Use the verification link below to continue in this tab or paste the verification grant after signing in.",
-          );
-        } else {
-          setStatusMessage(
-            "Complete fresh verification in the sign-in window to start your export.",
-          );
-        }
+        setStatusMessage(
+          popup
+            ? "Complete fresh verification in the sign-in window to start your export."
+            : "Popup blocked. Use the verification link below to continue in this tab or paste the verification grant after signing in.",
+        );
       } catch (err) {
         focusError(
           err instanceof ExportApiError || err instanceof Error
@@ -1800,9 +1622,9 @@ export function CsvExportSettings() {
             </div>
           )}
 
-          {inspectedOp && isPendingExportState(inspectedOp.lifecycleState) && (
+          {activePendingOp && (
             <ActiveExportProgressPanel
-              operation={inspectedOp}
+              operation={activePendingOp}
               canceling={canceling}
               onCancel={(id) => void handleCancelOperation(id)}
             />
@@ -1821,9 +1643,16 @@ export function CsvExportSettings() {
                   ? downloadChallenge.challenge
                   : null
               }
+              verifiedDownloadGrant={
+                verifiedDownloadGrant?.operationId === inspectedOp.operationId
+                  ? verifiedDownloadGrant.grant
+                  : null
+              }
+              focusHeadingToken={resultFocusToken}
               onDownload={(op) => void executeDownload(op)}
+              onDownloadWithVerifiedGrant={(op, grant) => void executeDownload(op, grant)}
               onSubmitDownloadManualGrant={(op, grant) => void executeDownload(op, grant)}
-              onRetryFailed={handleRetryFailedCategories}
+              onRetryFailed={(op) => void handleRetryFailedCategories(op)}
               onExportEverythingAgain={handleExportEverythingAgain}
               onRequestDelete={(op) => setDeleteDialogOp(op)}
               onStartNew={handleStartNewExport}
@@ -2147,7 +1976,7 @@ export function CsvExportSettings() {
 
           <RecentExportsPanel
             operations={recentOperations}
-            selectedOperationId={inspectedOp?.operationId ?? null}
+            selectedOperationId={inspectedOp?.operationId ?? activePendingOp?.operationId ?? null}
             nowMs={nowMs}
             loading={loadingHistory}
             onSelectOperation={(id) => void inspectOperationById(id)}
