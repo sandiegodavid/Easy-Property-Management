@@ -83,14 +83,26 @@ _FORBIDDEN_EXPORT_TABLES = frozenset(
         "access_break_glass_notices",
         "source_login_attempts",
         "source_recent_challenges",
+        "export_admission_receipts",
+        "export_download_grants",
         "access_receipts",
         "access_audit",
         "recovery_meta",
         "recovery_points",
         "recovery_operations",
+        "export_meta",
+        "export_operations",
+        "export_datasets",
+        "export_events",
+        "export_transient_results",
     }
 )
-_FORBIDDEN_ARCHIVE_FILENAMES = ("access.sqlite", "recovery.sqlite", "admin.sqlite")
+_FORBIDDEN_ARCHIVE_FILENAMES = (
+    "access.sqlite",
+    "recovery.sqlite",
+    "admin.sqlite",
+    "exports.sqlite",
+)
 
 
 def provision_shared_export_spool(

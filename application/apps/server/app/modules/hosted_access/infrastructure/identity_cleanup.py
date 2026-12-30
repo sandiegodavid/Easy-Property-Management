@@ -65,18 +65,40 @@ ADMIN_RULES = (
 )
 SOURCE_RULES = (
     (
+        "export_download_grants",
+        "grant_id",
+        "expires_at<=:cutoff",
+    ),
+    (
+        "export_admission_receipts",
+        "receipt_id",
+        "expires_at<=:cutoff "
+        "AND NOT EXISTS (SELECT 1 FROM export_download_grants g WHERE g.receipt_id=t.receipt_id)",
+    ),
+    (
         "source_recent_challenges",
         "challenge_id",
         "expires_at<=:cutoff "
         "AND NOT EXISTS (SELECT 1 FROM primary_transfer_requests r "
         "WHERE r.initiated_challenge_id=t.challenge_id OR r.accepted_challenge_id=t.challenge_id) "
         "AND NOT EXISTS (SELECT 1 FROM access_break_glass_notices n "
-        "WHERE n.veto_challenge_id=t.challenge_id)",
+        "WHERE n.veto_challenge_id=t.challenge_id) "
+        "AND NOT EXISTS (SELECT 1 FROM export_admission_receipts er "
+        "WHERE er.challenge_id=t.challenge_id) "
+        "AND NOT EXISTS (SELECT 1 FROM export_download_grants eg "
+        "WHERE eg.challenge_id=t.challenge_id)",
     ),
     (
         "access_sessions",
         "session_id",
-        "expires_at<=:cutoff AND remembered_until<=:cutoff AND NOT EXISTS (SELECT 1 FROM access_sessions child WHERE child.renewed_from_session_id=t.session_id) AND NOT EXISTS (SELECT 1 FROM draft_leases d WHERE d.session_hash=t.session_hash) AND NOT EXISTS (SELECT 1 FROM source_login_attempts a WHERE a.handoff_id=t.handoff_id AND a.state='redeeming') AND NOT EXISTS (SELECT 1 FROM source_login_attempts a WHERE a.renewal_session_id=t.session_id) AND NOT EXISTS (SELECT 1 FROM source_recent_challenges c WHERE c.session_id=t.session_id)",
+        "expires_at<=:cutoff AND remembered_until<=:cutoff "
+        "AND NOT EXISTS (SELECT 1 FROM access_sessions child WHERE child.renewed_from_session_id=t.session_id) "
+        "AND NOT EXISTS (SELECT 1 FROM draft_leases d WHERE d.session_hash=t.session_hash) "
+        "AND NOT EXISTS (SELECT 1 FROM source_login_attempts a WHERE a.handoff_id=t.handoff_id AND a.state='redeeming') "
+        "AND NOT EXISTS (SELECT 1 FROM source_login_attempts a WHERE a.renewal_session_id=t.session_id) "
+        "AND NOT EXISTS (SELECT 1 FROM source_recent_challenges c WHERE c.session_id=t.session_id) "
+        "AND NOT EXISTS (SELECT 1 FROM export_admission_receipts er WHERE er.session_id=t.session_id) "
+        "AND NOT EXISTS (SELECT 1 FROM export_download_grants eg WHERE eg.session_id=t.session_id)",
     ),
     (
         "source_login_attempts",
@@ -131,7 +153,11 @@ def cleanup_identity(
         "continuations": json.dumps(reconciled_continuations),
     }
     for table, key, predicate in ADMIN_RULES if store == HostedStore.ADMIN else SOURCE_RULES:
-        if store == HostedStore.HOSTED_ACCESS and table != "source_recent_challenges":
+        if store == HostedStore.HOSTED_ACCESS and table not in {
+            "source_recent_challenges",
+            "export_admission_receipts",
+            "export_download_grants",
+        }:
             predicate += " AND (handoff_id IS NULL OR handoff_id IN (SELECT value FROM json_each(:handoffs)))"
             if table == "source_login_attempts":
                 predicate += " AND (continuation_id IS NULL OR continuation_id IN (SELECT value FROM json_each(:continuations)))"

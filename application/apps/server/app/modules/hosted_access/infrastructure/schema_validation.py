@@ -226,6 +226,26 @@ def _source_relationships(connection):
         WHERE s.member_session_generation>wm.session_generation
            OR s.actor_subject!=wm.subject
            OR (s.revoked_at IS NULL AND wm.status='removed' AND s.expires_at>wm.removed_at)
+        UNION ALL
+        SELECT 1 FROM main.export_admission_receipts er
+        LEFT JOIN main.access_meta m ON m.id=1
+        JOIN main.source_recent_challenges rc ON rc.challenge_id=er.challenge_id
+        JOIN main.access_sessions s ON s.session_id=er.session_id
+        WHERE m.id IS NULL
+           OR er.operator_id!=m.operator_id
+           OR rc.consumed_at IS NULL
+           OR rc.session_id!=er.session_id
+           OR s.member_id!=er.member_id
+        UNION ALL
+        SELECT 1 FROM main.export_download_grants eg
+        LEFT JOIN main.access_meta m ON m.id=1
+        JOIN main.source_recent_challenges rc ON rc.challenge_id=eg.challenge_id
+        JOIN main.access_sessions s ON s.session_id=eg.session_id
+        WHERE m.id IS NULL
+           OR eg.operator_id!=m.operator_id
+           OR rc.consumed_at IS NULL
+           OR rc.session_id!=eg.session_id
+           OR s.member_id!=eg.member_id
         LIMIT 1
     """).first()
     if invalid is not None:

@@ -470,3 +470,57 @@ Partial UNIQUE index: `(operator_id) WHERE state='cooldown_pending'`.
 Indexes: `(operator_id, state, cooldown_ends_at)` and `(veto_challenge_id)`.
 Terminal states are immutable and rows are retained.
 
+### `export_admission_receipts` — DATA-004
+
+Bounded 5-minute admission receipt persisted atomically in `access.sqlite` alongside consumption
+of a one-use `source_recent_challenges` step-up challenge for `DATA-004` CSV export generation.
+Enables idempotent cross-store recovery after a lost response without promising a cross-database
+transaction. Excluded from portable workspace backups and cleaned after expiry.
+
+| Column | Type | Nullable | Default | Description / column rules |
+| --- | --- | --- | --- | --- |
+| `receipt_id` | `ID` | No | — | PK. Immutable. |
+| `operator_id` | `ID` | No | — | Owning operator workspace ID. Immutable. |
+| `workspace_generation` | `REV` | No | — | `access_meta.restore_generation` bound at verification time. Immutable. |
+| `member_id` | `ID` | No | — | FK `workspace_members(member_id)` RESTRICT. Immutable. |
+| `session_id` | `ID` | No | — | FK `access_sessions(session_id)` RESTRICT. Immutable. |
+| `access_epoch` | `REV` | No | — | Bound `access_meta.access_epoch`. Immutable. |
+| `session_generation` | `REV` | No | — | Bound `access_meta.session_generation`. Immutable. |
+| `member_session_generation` | `REV` | No | — | Bound `workspace_members.session_generation`. Immutable. |
+| `challenge_id` | `ID` | No | — | UNIQUE FK `source_recent_challenges(challenge_id)` RESTRICT. Immutable. |
+| `request_key_fingerprint` | `HASH` | No | — | Scoped SHA-256 fingerprint of the opaque request key. Immutable. |
+| `selection_digest` | `HASH` | No | — | Frozen normalized `DATA-004` selection digest. Immutable. |
+| `accepted_version` | `REF` | No | — | Accepted CSV contract format version (e.g. `1.0`). Immutable. |
+| `verified_at` | `TIME` | No | — | Step-up verification timestamp. Immutable. |
+| `expires_at` | `TIME` | No | — | Receipt validity deadline (`0 < expires_at - verified_at <= 300000`). Immutable. |
+| `revoked_at` | `TIME` | Yes | — | Optional revocation timestamp (`>= verified_at`); once set, immutable. |
+
+UNIQUE constraint: `(operator_id, workspace_generation, member_id, request_key_fingerprint)`.
+Indexes: `(expires_at)` and `(operator_id, member_id, session_id)`.
+
+### `export_download_grants` — DATA-004
+
+Narrow 5-minute session-bound download authorization grant for `DATA-004` CSV export archives,
+minted either atomically with an `export_admission_receipts` row (same session only) or from a
+fresh `export_csv_download` step-up challenge. Excluded from portable workspace backups.
+
+| Column | Type | Nullable | Default | Description / column rules |
+| --- | --- | --- | --- | --- |
+| `grant_id` | `ID` | No | — | PK. Immutable. |
+| `operator_id` | `ID` | No | — | Owning operator workspace ID. Immutable. |
+| `workspace_generation` | `REV` | No | — | Bound workspace generation. Immutable. |
+| `operation_id` | `ID` | Yes | — | Logical `exports.sqlite` operation ID (`NULL -> ID` once when linked from admission receipt). |
+| `receipt_id` | `ID` | Yes | — | Optional FK `export_admission_receipts(receipt_id)` RESTRICT; at least one of `operation_id`/`receipt_id` must be non-null. |
+| `challenge_id` | `ID` | No | — | FK `source_recent_challenges(challenge_id)` RESTRICT. Immutable. |
+| `member_id` | `ID` | No | — | FK `workspace_members(member_id)` RESTRICT. Immutable. |
+| `session_id` | `ID` | No | — | FK `access_sessions(session_id)` RESTRICT. Immutable. |
+| `access_epoch` | `REV` | No | — | Bound `access_meta.access_epoch`. Immutable. |
+| `session_generation` | `REV` | No | — | Bound `access_meta.session_generation`. Immutable. |
+| `member_session_generation` | `REV` | No | — | Bound `workspace_members.session_generation`. Immutable. |
+| `verified_at` | `TIME` | No | — | Verification timestamp. Immutable. |
+| `expires_at` | `TIME` | No | — | Absolute grant expiry (`0 < expires_at - verified_at <= 300000`, capped at any reactivation deadline). Immutable. |
+| `revoked_at` | `TIME` | Yes | — | Optional revocation timestamp (`>= verified_at`); once set, immutable. |
+
+Indexes: `(operator_id, operation_id, member_id, session_id, expires_at)`, `(receipt_id)`, and `(expires_at)`.
+
+

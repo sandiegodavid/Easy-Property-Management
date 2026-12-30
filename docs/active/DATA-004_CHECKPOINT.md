@@ -10,7 +10,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 | --- | --- | --- | --- | --- |
 | A1 | Registry, selection graph, frozen v1 contract, exclusions, privacy fixtures and module ownership | `d6a2b1dd` → `27c578ca` | **APPROVED** (`8/8` resolved, `0` open, `0` regressed) | Frozen v1.0 contract (50 datasets), 118-table live schema coverage, live-SQLite nullability alignment, build-time `ExportRegistry`, selection/dependency/Tier 2 withholding, deterministic privacy policy; 14 tests green. |
 | A2 | Operational store, state transitions, audit, retention, lifecycle fences and startup reconciliation | `2bf8144c` → `3685ef0c` | **APPROVED** (`8/8` resolved, `0` open, `0` regressed) | `exports.sqlite` (`HostedStore.EXPORTS`, `exports_0001_initial`), 5 tables + terminal/dataset/audit triggers, `ExportsStore`, fences, reconciliation, retention + legal hold, shared `validate_exports_records` + `workspace_audit` coverage, schema docs; 56 tests green. |
-| A3 | Role, verification and admission receipt integration, standalone isolation, status and download authorization | — | pending | — |
+| A3 | Role, verification and admission receipt integration, standalone isolation, status and download authorization | pending commit | pending review | `workspace.export.csv` Primary-only capability, `export_admission_receipts` & `export_download_grants` in `access.sqlite` (+ cleanup, portable export exclusions, schema validation & DB docs), `ExportAuthorizationService`, `HostedExportAuthAdapter` (Google+MFA step-up, cross-store receipt recovery, 5-min download grants, revocation & subscription cap), `StandaloneExportAuthAdapter`; 89 tests green + frontend lint/typecheck green. |
 | A4 | Worker, snapshot and deadline ports, host reservations, cancellation, shutdown and query budgets | — | pending | — |
 | A5 | Streaming serializer, field policies, malicious cell fixtures and independent parser round trips | — | pending | — |
 | A6 | Encrypted staging, validation, README and inventory, atomic publication, authorized delivery and cleanup | — | pending | — |
@@ -60,3 +60,18 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
   - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
   - `.venv/bin/pytest apps/server/app/modules/exports/tests/ apps/server/app/platform/tests/test_schema_resources.py apps/server/app/platform/tests/test_workspace_audit.py -v` — passed (`56 passed, 13 skipped`)
 - **Review trail:** [DATA_004_SLICE_A2_2bf8144c_REVIEW_COMMENTS.txt](../pending_code_review_comments/DATA_004_SLICE_A2_2bf8144c_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/DATA_004_SLICE_A2_2bf8144c_REVIEW_RESPONSE.txt)
+
+## Slice A3 details
+
+- **Deliverables:**
+  - `application/apps/server/app/modules/hosted_access/domain/capabilities.py` & `application/apps/web/src/app/capabilities.ts`: added `Capability.WORKSPACE_EXPORT_CSV = "workspace.export.csv"` (Primary-only in hosted roles, distinct from `workspace.export.full`, granted in `LOCAL_CAPABILITIES`).
+  - `application/database/hosted-access-migrations/versions/access_0001_initial.py`, `hosted_access/infrastructure/identity_cleanup.py`, `hosted_access/infrastructure/schema_validation.py`, `workspace/infrastructure/portable_export.py`, `platform/tests/test_access_schema.py`, `docs/database/overview.md`, `docs/database/operator-access.md`: added `export_admission_receipts` and `export_download_grants` with immutability/revocation/lifetime constraints, cleanup rules, portable backup exclusions, and shared record validation.
+  - `application/apps/server/app/modules/exports/application/store_ports.py` & `authorization.py`: `ExportsStorePort`, `ExportAuthPort`, 9-field step-up challenge hash, `ExportAuthorizationService` (cross-store lost-response lookup → receipt resume → fresh verification → idempotent admission, owner-scoped status/cancel/delete, download authorization with reactivation deadline cap and mandatory audit).
+  - `application/apps/server/app/modules/exports/infrastructure/hosted_auth.py` & `standalone_auth.py`: `HostedExportAuthAdapter` (Destination `access.sqlite` + `SourceSessions` Google+MFA step-up, atomic receipt + 5-min same-session download grant, session/member/workspace revocation, subscription window & Tier 1/maintenance checks) and `StandaloneExportAuthAdapter` (local confirmation, hard-blocked on hosted destinations).
+  - Tests: `application/apps/server/app/modules/exports/tests/test_a3_authorization.py`.
+- **Workspace audit impact:** Extended `hosted_access/infrastructure/schema_validation.py` (`_source_relationships`) to validate `export_admission_receipts` and `export_download_grants` ownership, consumed challenge binding, and session-member alignment; covered by both `validate_schema(HostedStore.HOSTED_ACCESS)` and `workspace_audit`.
+- **Validation:**
+  - `.venv/bin/ruff check` + `ruff format --check` on all changed Python files — passed (`35 files already formatted`)
+  - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
+  - `npm run lint && npm run format:check && npm run typecheck` — passed (`298 source files`)
+  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ apps/server/app/platform/tests/test_access_schema.py apps/server/app/modules/hosted_access/tests/test_sec_002_slice1.py apps/server/app/platform/tests/test_workspace_audit.py -v` — passed (`89 passed`)

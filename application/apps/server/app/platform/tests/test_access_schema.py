@@ -29,6 +29,8 @@ TABLES = {
     "draft_leases",
     "source_login_attempts",
     "source_recent_challenges",
+    "export_admission_receipts",
+    "export_download_grants",
 }
 
 

@@ -24,6 +24,8 @@ TABLES = (
     "draft_leases",
     "source_login_attempts",
     "source_recent_challenges",
+    "export_admission_receipts",
+    "export_download_grants",
 )
 helpers = runpy.run_path(str(Path(__file__).resolve().parents[2] / "hosted_ddl.py"))
 f = helpers["field"]
@@ -39,6 +41,7 @@ def upgrade():
     _usage()
     _attempts()
     _recent_challenges()
+    _export_verification()
     _team_custody()
     _guards()
 
@@ -466,6 +469,104 @@ def _recent_challenges():
     )
 
 
+def _export_verification():
+    op.create_table(
+        "export_admission_receipts",
+        f("receipt_id", "ID", primary=True),
+        f("operator_id", "ID"),
+        f("workspace_generation", "REV"),
+        f("member_id", "ID"),
+        f("session_id", "ID"),
+        f("access_epoch", "REV"),
+        f("session_generation", "REV"),
+        f("member_session_generation", "REV"),
+        f("challenge_id", "ID", unique=True),
+        f("request_key_fingerprint", "HASH"),
+        f("selection_digest", "HASH"),
+        f("accepted_version", "REF"),
+        f("verified_at", "TIME"),
+        f("expires_at", "TIME"),
+        f("revoked_at", "TIME", nullable=True),
+        fk("member_id", "workspace_members.member_id"),
+        fk("session_id", "access_sessions.session_id"),
+        fk("challenge_id", "source_recent_challenges.challenge_id"),
+        sa.UniqueConstraint(
+            "operator_id",
+            "workspace_generation",
+            "member_id",
+            "request_key_fingerprint",
+            name="uq_export_admission_receipt_key",
+        ),
+        sa.CheckConstraint(
+            "expires_at>verified_at AND expires_at-verified_at<=300000",
+            name="ck_export_receipt_lifetime",
+        ),
+        sa.CheckConstraint(
+            "revoked_at IS NULL OR revoked_at>=verified_at",
+            name="ck_export_receipt_revoked",
+        ),
+    )
+    op.create_index(
+        "export_admission_receipts_expiry",
+        "export_admission_receipts",
+        ["expires_at"],
+    )
+    op.create_index(
+        "export_admission_receipts_member",
+        "export_admission_receipts",
+        ["operator_id", "member_id", "session_id"],
+    )
+
+    op.create_table(
+        "export_download_grants",
+        f("grant_id", "ID", primary=True),
+        f("operator_id", "ID"),
+        f("workspace_generation", "REV"),
+        f("operation_id", "ID", nullable=True),
+        f("receipt_id", "ID", nullable=True),
+        f("challenge_id", "ID"),
+        f("member_id", "ID"),
+        f("session_id", "ID"),
+        f("access_epoch", "REV"),
+        f("session_generation", "REV"),
+        f("member_session_generation", "REV"),
+        f("verified_at", "TIME"),
+        f("expires_at", "TIME"),
+        f("revoked_at", "TIME", nullable=True),
+        fk("receipt_id", "export_admission_receipts.receipt_id"),
+        fk("challenge_id", "source_recent_challenges.challenge_id"),
+        fk("member_id", "workspace_members.member_id"),
+        fk("session_id", "access_sessions.session_id"),
+        sa.CheckConstraint(
+            "expires_at>verified_at AND expires_at-verified_at<=300000",
+            name="ck_export_grant_lifetime",
+        ),
+        sa.CheckConstraint(
+            "revoked_at IS NULL OR revoked_at>=verified_at",
+            name="ck_export_grant_revoked",
+        ),
+        sa.CheckConstraint(
+            "operation_id IS NOT NULL OR receipt_id IS NOT NULL",
+            name="ck_export_grant_binding",
+        ),
+    )
+    op.create_index(
+        "export_download_grants_lookup",
+        "export_download_grants",
+        ["operator_id", "operation_id", "member_id", "session_id", "expires_at"],
+    )
+    op.create_index(
+        "export_download_grants_receipt",
+        "export_download_grants",
+        ["receipt_id"],
+    )
+    op.create_index(
+        "export_download_grants_expiry",
+        "export_download_grants",
+        ["expires_at"],
+    )
+
+
 def _team_custody():
     op.create_table(
         "primary_transfer_requests",
@@ -655,6 +756,34 @@ def _guards():
         "BEFORE UPDATE ON source_recent_challenges "
         "WHEN OLD.consumed_at IS NOT NULL AND NEW.consumed_at IS NOT OLD.consumed_at "
         "BEGIN SELECT RAISE(ABORT, 'recent authentication is single use'); END"
+    )
+    helpers["immutable"](
+        op,
+        "export_admission_receipts",
+        "receipt_id operator_id workspace_generation member_id session_id access_epoch "
+        "session_generation member_session_generation challenge_id request_key_fingerprint "
+        "selection_digest accepted_version verified_at expires_at",
+        retain=False,
+    )
+    op.execute(
+        "CREATE TRIGGER export_admission_receipts_revocation_once "
+        "BEFORE UPDATE ON export_admission_receipts "
+        "WHEN OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS NOT OLD.revoked_at "
+        "BEGIN SELECT RAISE(ABORT, 'export admission receipt revocation is final'); END"
+    )
+    helpers["immutable"](
+        op,
+        "export_download_grants",
+        "grant_id operator_id workspace_generation receipt_id challenge_id member_id session_id "
+        "access_epoch session_generation member_session_generation verified_at expires_at",
+        retain=False,
+    )
+    op.execute(
+        "CREATE TRIGGER export_download_grants_transitions "
+        "BEFORE UPDATE ON export_download_grants "
+        "WHEN (OLD.operation_id IS NOT NULL AND NEW.operation_id IS NOT OLD.operation_id) "
+        "OR (OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS NOT OLD.revoked_at) "
+        "BEGIN SELECT RAISE(ABORT, 'invalid export download grant transition'); END"
     )
     op.execute(
         "CREATE TRIGGER access_meta_initial_disabled BEFORE INSERT ON access_meta "

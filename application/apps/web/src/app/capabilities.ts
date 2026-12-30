@@ -52,6 +52,7 @@ export type MemberCapability =
   | "workspace.subscription.manage"
   | "workspace.recovery.restore"
   | "workspace.export.full"
+  | "workspace.export.csv"
   | "workspace.erasure.request";
 
 export const ROLE_LABELS: Record<MemberRole, string> = {
