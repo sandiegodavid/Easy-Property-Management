@@ -1158,6 +1158,35 @@ class ExportsStore:
             load_meta(conn, workspace_id)
             return load_operation(conn, workspace_id, operation_id)
 
+    def get_transient_result(
+        self,
+        workspace_id: str,
+        operation_id: str,
+        *,
+        now_ms: int,
+    ) -> tuple[str, str, bytes | None, bytes | None] | None:
+        self._expire_if_due(workspace_id, now_ms=now_ms)
+        with self._engine.connect() as conn:
+            load_meta(conn, workspace_id)
+            row = (
+                conn.exec_driver_sql(
+                    "SELECT tr.artifact_handle, tr.artifact_sha256, "
+                    "tr.encrypted_summary_blob, tr.summary_nonce "
+                    "FROM main.export_transient_results tr "
+                    "JOIN main.export_operations op ON op.operation_id = tr.operation_id "
+                    "WHERE op.workspace_id=? AND op.operation_id=? "
+                    "AND op.artifact_state='available'",
+                    (workspace_id, operation_id),
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                return None
+            blob = bytes(row["encrypted_summary_blob"]) if row["encrypted_summary_blob"] else None
+            nonce = bytes(row["summary_nonce"]) if row["summary_nonce"] else None
+            return (str(row["artifact_handle"]), str(row["artifact_sha256"]), blob, nonce)
+
     def get_by_request_key(
         self,
         workspace_id: str,

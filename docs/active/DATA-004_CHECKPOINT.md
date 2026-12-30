@@ -13,7 +13,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 | A3 | Role, verification and admission receipt integration, standalone isolation, status and download authorization | `80916bda` → `952d5147` | **APPROVED** (`7/7` resolved, `0` open, `0` regressed) | `workspace.export.csv` Primary-only capability, `export_admission_receipts` & `export_download_grants` in `access.sqlite` (+ cleanup, portable exclusions, schema validation & docs), `ExportAuthorizationService`, `HostedExportAuthAdapter`, `StandaloneExportAuthAdapter`; 93 tests + frontend checks green. |
 | A4 | Worker, snapshot and deadline ports, host reservations, cancellation, shutdown and query budgets | `ed10abdc` → `015f7924` | **APPROVED** (`6/6` resolved, `0` open, `0` regressed) | `SupervisedExportWorker` (`ExportInterruptedError`/`finalize_interrupted`, post-seal orphan sweep, reservation sync, queue drain), `SQLiteSnapshotPort` (deferred query-only + strict read-only SQL allowlist + throttled progress handler), `FileHostCapacityManager`; 40 tests green. |
 | A5 | Streaming serializer, field policies, malicious cell fixtures and independent parser round trips | `4cb9e72b` → `ed6d59a4` | **APPROVED** (`4/4` resolved, `0` open, `0` regressed) | `formatting.py` (all 14 `FieldKind` policies, exact USD/percent/date/UTC/DST local time, formula neutralization, privacy/disclosure integration, binary/control rejection), `csv_serializer.py` (UTF-8 BOM, CRLF, RFC 4180 writer w/ failure poisoning, bounds, validated inventory CSV) & `privacy.py` UUID-safe Luhn scan; 68 tests green. |
-| A6 | Encrypted staging, validation, README and inventory, atomic publication, authorized delivery and cleanup | — | pending | — |
+| A6 | Encrypted staging, validation, README and inventory, atomic publication, authorized delivery and cleanup | in review | in review | `package_docs.py` (`README.txt`, `build_download_filename`, `InventoryRow`, `ExportPackageSummary`), `encrypted_spool.py` (fixed-stride chunked AES-256-GCM spool + O(1)-memory ZIP/BOM/header/row verification), `package_executor.py`, `delivery.py` (2-stream cap, 5-min grace, instant revocation, unknown-delivery reconciliation, backoff cleanup scheduler); 72 tests green. |
 | A7 | Portfolio, ownership, occupancy and availability projections | — | pending | — |
 | A8 | Parties, contacts, owners, tenants, providers and referenced members | — | pending | — |
 | A9 | Leases, participants, terms, charges, renewal and termination | — | pending | — |
@@ -107,3 +107,19 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
   - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
   - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` — passed (`68 passed`)
 - **Review trail:** [DATA_004_SLICE_A5_4cb9e72b_REVIEW_COMMENTS.txt](../pending_code_review_comments/DATA_004_SLICE_A5_4cb9e72b_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/DATA_004_SLICE_A5_4cb9e72b_REVIEW_RESPONSE.txt)
+
+## Slice A6 details
+
+- **Deliverables:**
+  - `application/apps/server/app/modules/exports/domain/package_docs.py`: `build_download_filename()` (`Stedana-Export-[PARTIAL-]YYYY-MM-DD-HHMMSS-UTC.zip`), `InventoryRow`, `FinancialSummarySection`, `ExportPackageSummary`, and `render_readme_txt()` (COMPLETE/PARTIAL header, disclaimers, file/column dictionary, reconciled Money summary only on success, spreadsheet import guidance).
+  - `application/apps/server/app/modules/exports/application/spool_ports.py`: consumer-neutral `EncryptedSpoolPort`, `DeliveryStorePort`, `ZipEntryExpectation`, `SealedSpoolArtifact`.
+  - `application/apps/server/app/modules/exports/infrastructure/encrypted_spool.py`: `EncryptedExportSpool` — fixed-stride chunked AES-256-GCM (`EPMEXP01`) with `0o600`/`O_NOFOLLOW` opaque files, ephemeral per-operation staging keys, per-artifact HKDF-SHA256 derived keys, zero-plaintext streaming ZIP sealing (`<= 128 MiB`), O(1)-memory `_EncryptedSeekableReader` post-seal ZIP/CRC32/inventory/BOM/header/row-count verification, atomic `os.replace`, AEAD summary encryption, and verified cleanup.
+  - `application/apps/server/app/modules/exports/application/package_executor.py`: `ExportPackageExecutor` implementing `ExportJobExecutorPort` (children-before-parents execution, failure isolation & dependent skipping, orphan required-parent pruning, Money summary built inside the same snapshot, ZIP sealing after read-lock release).
+  - `application/apps/server/app/modules/exports/application/delivery.py` & `infrastructure/store.py` (`get_transient_result`): `ExportDeliveryService` (strict `no-store`/`nosniff` ZIP headers, 2-concurrent-download cap, O(1) pre-stream integrity/missing check -> 410 `unavailable`, 5-min active stream grace across natural expiry, instant revocation/deletion/reactivation override, `STREAM_COMPLETED` / `STREAM_ABORTED` / `STREAM_UNKNOWN_DELIVERY` audit) & `CleanupRetryScheduler` (exponential backoff + jitter, reader deferral, reservation retention until verified cleanup).
+  - `application/apps/server/app/modules/exports/tests/test_a6_staging_package_delivery_cleanup.py`.
+- **Workspace audit impact:** No database schema or runtime persistence validation rules changed in Slice A6; `workspace_audit` requires no change in this slice.
+- **Validation:**
+  - `.venv/bin/ruff check apps/server/app/modules/exports` — passed (`0` errors)
+  - `.venv/bin/ruff format --check apps/server/app/modules/exports` — passed (`43 files already formatted`)
+  - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
+  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` — passed (`72 passed`)
