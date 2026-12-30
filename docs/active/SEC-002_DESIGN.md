@@ -539,7 +539,7 @@ Every area below must have executable automated proof before marking `SEC-002` c
   - Review Round 1 fixes (`S2-01`–`S2-07`): guarded `session is not None` in `OperatorSecurity.check_sign_out()`, ensured workspace-wide revocations revoke all members in `CentralSessionAuthority.reconcile_revocation()`, preserved `InsufficientRoleError` in `ManagedBusiness._verify_commit_session()`, isolated auth/capability errors in `POST /api/hosted/recovery/resume`, fixed `/api/maintenance-issues/` + added all 19 missing domain conflict routes in `conflict_attribution.py`, wired `coverage_router` to `coverage.write`, scoped `update_preferences()` idempotency replay by `entity_id`, and expanded `test_sec_002_slice2.py` with targeted regression tests (`305 passed`).
 
 ### Slice 3 — Team lifecycle, workspace-origin invite handshake & two-step Primary transfer
-- **Status:** Review Round 1 findings (`S3-01`–`S3-09`) resolved & validated (2026-12-30); ready for focused re-review.
+- **Status:** **APPROVED** (2026-12-30) — `cb480e2c` (initial), `94dd2ae7` (Review Round 1 fixes `S3-01`–`S3-09`, **0 open, 0 regressed, 9/9 resolved**).
 - **Review trail:** [SEC_002_SLICE3_cb480e2c_REVIEW_COMMENTS.txt](../pending_code_review_comments/SEC_002_SLICE3_cb480e2c_REVIEW_COMMENTS.txt) · [SEC_002_SLICE3_cb480e2c_REVIEW_RESPONSE.txt](../pending_code_review_comments/SEC_002_SLICE3_cb480e2c_REVIEW_RESPONSE.txt)
 - **Delivered:**
   - Initial implementation (`cb480e2c`):
