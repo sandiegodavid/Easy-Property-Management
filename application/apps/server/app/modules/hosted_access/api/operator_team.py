@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
@@ -85,6 +87,7 @@ def _read_cookie_and_origin(request: Request, ctx: _TeamContext, *, write: bool)
     if (
         str(request.base_url).rstrip("/") != ctx.origin
         or request.scope.get("raw_path") != request.url.path.encode("ascii")
+        or request.url.query
         or any(
             len(request.headers.getlist(name)) > 1
             for name in (
@@ -112,12 +115,33 @@ def _read_cookie_and_origin(request: Request, ctx: _TeamContext, *, write: bool)
     return matches[0], csrf
 
 
+def _unique_json_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise TeamError("invalid_request", "Duplicate JSON keys are not permitted.", 400)
+        result[key] = value
+    return result
+
+
 async def _read_json(request: Request, model):
-    raw = await request.body()
-    if len(raw) > MAX_TEAM_BODY:
-        raise TeamError("request_payload_too_large", "Request exceeds its limit.", 413)
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        raise TeamError("invalid_content_type", "Content-Type must be application/json.", 400)
+    raw = bytearray()
+    async with asyncio.timeout(10):
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > MAX_TEAM_BODY:
+                raise TeamError("request_payload_too_large", "Request exceeds its limit.", 413)
     try:
-        return model.model_validate_json(raw)
+        parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json_pairs)
+    except (UnicodeDecodeError, ValueError) as error:
+        raise TeamError("invalid_request", "Invalid team JSON payload.", 400) from error
+    if not isinstance(parsed, dict):
+        raise TeamError("invalid_request", "Team request payload must be a JSON object.", 400)
+    try:
+        return model.model_validate(parsed)
     except ValidationError as error:
         raise TeamError("invalid_request", "Invalid team request payload.", 400) from error
 
@@ -182,7 +206,7 @@ def _error_response(error: Exception) -> JSONResponse:
     raise error
 
 
-def _authorize(
+async def _authorize(
     request: Request,
     ctx: _TeamContext,
     *,
@@ -190,12 +214,21 @@ def _authorize(
     required_capability: Capability | None = None,
 ):
     cookie, csrf = _read_cookie_and_origin(request, ctx, write=write)
-    _, _, member = ctx.sessions.authorize_member_with_restore(
-        cookie,
-        csrf=csrf,
-        write=write,
-        required_capability=required_capability,
-    )
+    if write:
+        _, _, member = await run_in_threadpool(
+            ctx.sessions.authorize_member_with_restore,
+            cookie,
+            csrf=csrf,
+            write=True,
+            required_capability=required_capability,
+        )
+    else:
+        _, _, member = await run_in_threadpool(
+            ctx.sessions.authorize_member_read_with_restore_and_refresh,
+            cookie,
+            ctx.team.central,
+            required_capability=required_capability,
+        )
     return cookie, csrf, member
 
 
@@ -219,7 +252,7 @@ def _register_team_overview_and_invites(router: APIRouter, ctx: _TeamContext) ->
     @router.get("/api/hosted/team")
     async def get_team(request: Request) -> JSONResponse:
         try:
-            _, _, member = _authorize(
+            _, _, member = await _authorize(
                 request, ctx, write=False, required_capability=Capability.TEAM_READ_SUMMARY
             )
             payload = await run_in_threadpool(ctx.team.overview, member)
@@ -230,7 +263,7 @@ def _register_team_overview_and_invites(router: APIRouter, ctx: _TeamContext) ->
     @router.post("/api/hosted/team/invites")
     async def create_invite(request: Request) -> JSONResponse:
         try:
-            _, _, member = _authorize(
+            _, _, member = await _authorize(
                 request, ctx, write=True, required_capability=Capability.TEAM_MANAGE_STANDARD
             )
             body = await _read_json(request, CreateInviteBody)
@@ -253,7 +286,7 @@ def _register_team_overview_and_invites(router: APIRouter, ctx: _TeamContext) ->
     @router.post("/api/hosted/team/invites/{invite_id}/reissue")
     async def reissue_invite(invite_id: CanonicalId, request: Request) -> JSONResponse:
         try:
-            _, _, member = _authorize(
+            _, _, member = await _authorize(
                 request, ctx, write=True, required_capability=Capability.TEAM_MANAGE_STANDARD
             )
             body = await _read_json(request, IdempotencyBody)
@@ -274,7 +307,7 @@ def _register_team_overview_and_invites(router: APIRouter, ctx: _TeamContext) ->
     @router.delete("/api/hosted/team/invites/{invite_id}")
     async def revoke_invite(invite_id: CanonicalId, request: Request) -> JSONResponse:
         try:
-            _, _, member = _authorize(
+            _, _, member = await _authorize(
                 request, ctx, write=True, required_capability=Capability.TEAM_MANAGE_STANDARD
             )
             body = await _read_json(request, IdempotencyBody)
@@ -293,7 +326,7 @@ def _register_team_member_updates(router: APIRouter, ctx: _TeamContext) -> None:
     @router.patch("/api/hosted/team/members/{member_id}/role")
     async def change_role(member_id: CanonicalId, request: Request) -> JSONResponse:
         try:
-            _, _, member = _authorize(
+            _, _, member = await _authorize(
                 request, ctx, write=True, required_capability=Capability.TEAM_MANAGE_STANDARD
             )
             body = await _read_json(request, ChangeRoleBody)
@@ -311,7 +344,7 @@ def _register_team_member_updates(router: APIRouter, ctx: _TeamContext) -> None:
     @router.patch("/api/hosted/team/members/{member_id}/display-name")
     async def update_display_name(member_id: CanonicalId, request: Request) -> JSONResponse:
         try:
-            _, _, member = _authorize(
+            _, _, member = await _authorize(
                 request, ctx, write=True, required_capability=Capability.PROFILE_SELF_WRITE
             )
             body = await _read_json(request, UpdateDisplayNameBody)
@@ -328,7 +361,7 @@ def _register_team_member_updates(router: APIRouter, ctx: _TeamContext) -> None:
     @router.post("/api/hosted/team/members/{member_id}/revoke-sessions")
     async def revoke_member_sessions(member_id: CanonicalId, request: Request) -> JSONResponse:
         try:
-            _, _, member = _authorize(
+            _, _, member = await _authorize(
                 request, ctx, write=True, required_capability=Capability.TEAM_MANAGE_STANDARD
             )
             body = await _read_json(request, IdempotencyBody)
@@ -347,7 +380,7 @@ def _register_team_member_removal(router: APIRouter, ctx: _TeamContext) -> None:
     @router.delete("/api/hosted/team/members/{member_id}")
     async def remove_member(member_id: CanonicalId, request: Request) -> JSONResponse:
         try:
-            _, _, member = _authorize(
+            _, _, member = await _authorize(
                 request, ctx, write=True, required_capability=Capability.TEAM_MANAGE_STANDARD
             )
             body = await _read_json(request, IdempotencyBody)
@@ -364,7 +397,7 @@ def _register_team_member_removal(router: APIRouter, ctx: _TeamContext) -> None:
     @router.post("/api/hosted/team/leave")
     async def leave_workspace(request: Request) -> JSONResponse:
         try:
-            _, _, member = _authorize(
+            _, _, member = await _authorize(
                 request, ctx, write=True, required_capability=Capability.TEAM_READ_SUMMARY
             )
             body = await _read_json(request, IdempotencyBody)
@@ -386,7 +419,7 @@ def _register_transfer_initiate(router: APIRouter, ctx: _TeamContext) -> None:
     @router.post("/api/hosted/team/primary-transfer/begin-initiate")
     async def begin_initiate(request: Request) -> JSONResponse:
         try:
-            cookie, csrf, member = _authorize(
+            cookie, csrf, member = await _authorize(
                 request,
                 ctx,
                 write=True,
@@ -407,7 +440,7 @@ def _register_transfer_initiate(router: APIRouter, ctx: _TeamContext) -> None:
     @router.post("/api/hosted/team/primary-transfer")
     async def initiate_transfer(request: Request) -> JSONResponse:
         try:
-            cookie, csrf, member = _authorize(
+            cookie, csrf, member = await _authorize(
                 request,
                 ctx,
                 write=True,
@@ -437,7 +470,7 @@ def _register_transfer_initiate(router: APIRouter, ctx: _TeamContext) -> None:
     @router.delete("/api/hosted/team/primary-transfer/{transfer_id}")
     async def cancel_transfer(transfer_id: CanonicalId, request: Request) -> JSONResponse:
         try:
-            _, _, member = _authorize(
+            _, _, member = await _authorize(
                 request,
                 ctx,
                 write=True,
@@ -459,7 +492,7 @@ def _register_transfer_response(router: APIRouter, ctx: _TeamContext) -> None:
     @router.post("/api/hosted/team/primary-transfer/{transfer_id}/begin-accept")
     async def begin_accept(transfer_id: CanonicalId, request: Request) -> JSONResponse:
         try:
-            cookie, csrf, member = _authorize(
+            cookie, csrf, member = await _authorize(
                 request, ctx, write=True, required_capability=Capability.WORKSPACE_PRIMARY_ACCEPT
             )
             payload = await run_in_threadpool(
@@ -476,7 +509,7 @@ def _register_transfer_response(router: APIRouter, ctx: _TeamContext) -> None:
     @router.post("/api/hosted/team/primary-transfer/{transfer_id}/accept")
     async def accept_transfer(transfer_id: CanonicalId, request: Request) -> JSONResponse:
         try:
-            cookie, csrf, member = _authorize(
+            cookie, csrf, member = await _authorize(
                 request, ctx, write=True, required_capability=Capability.WORKSPACE_PRIMARY_ACCEPT
             )
             body = await _read_json(request, AcceptTransferBody)
@@ -500,7 +533,7 @@ def _register_transfer_response(router: APIRouter, ctx: _TeamContext) -> None:
     @router.post("/api/hosted/team/primary-transfer/{transfer_id}/decline")
     async def decline_transfer(transfer_id: CanonicalId, request: Request) -> JSONResponse:
         try:
-            _, _, member = _authorize(
+            _, _, member = await _authorize(
                 request, ctx, write=True, required_capability=Capability.WORKSPACE_PRIMARY_ACCEPT
             )
             body = await _read_json(request, IdempotencyBody)

@@ -680,6 +680,42 @@ def _build_team_service(ctx: _TeamComposition) -> TeamService:
     return team_service
 
 
+_TEAM_SYNC_RETRY_DELAYS = (1, 2, 4, 8, 16, 32, 60)
+_TEAM_WATCHDOG_POLL_SECONDS = 1
+_TEAM_WATCHDOG_PERIODIC_SECONDS = 3600
+
+
+async def _team_sync_watchdog(team_service: TeamService, stop: asyncio.Event) -> None:
+    elapsed_clean = 0
+    retry_index = 0
+    while not stop.is_set():
+        if team_service.sync_needed.is_set() or elapsed_clean >= _TEAM_WATCHDOG_PERIODIC_SECONDS:
+            delay = (
+                _TEAM_SYNC_RETRY_DELAYS[min(retry_index, len(_TEAM_SYNC_RETRY_DELAYS) - 1)]
+                if team_service.sync_needed.is_set()
+                else 0
+            )
+            if delay > 0:
+                await _wait_for_stop(stop, delay)
+                if stop.is_set():
+                    return
+            try:
+                outcome = await asyncio.to_thread(team_service.reconcile_workspace_team)
+                if outcome.get("routingSynced"):
+                    retry_index = 0
+                    elapsed_clean = 0
+                else:
+                    retry_index += 1
+            except Exception:
+                retry_index += 1
+                logging.getLogger(__name__).warning(
+                    "Background workspace team reconciliation attempt deferred."
+                )
+        else:
+            await _wait_for_stop(stop, _TEAM_WATCHDOG_POLL_SECONDS)
+            elapsed_clean += _TEAM_WATCHDOG_POLL_SECONDS
+
+
 def _with_team_reconciliation(team_service: TeamService, recovery_mode: bool, scheduled):
     if recovery_mode:
         return scheduled
@@ -690,10 +726,17 @@ def _with_team_reconciliation(team_service: TeamService, recovery_mode: bool, sc
             try:
                 await asyncio.to_thread(team_service.reconcile_workspace_team)
             except Exception:
+                team_service.sync_needed.set()
                 logging.getLogger(__name__).warning(
                     "Startup workspace team reconciliation deferred."
                 )
-            yield
+            stop = asyncio.Event()
+            worker = asyncio.create_task(_team_sync_watchdog(team_service, stop))
+            try:
+                yield
+            finally:
+                stop.set()
+                await worker
 
     return lifespan
 

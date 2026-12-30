@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
+from threading import Event
 from uuid import uuid4
 
 from pydantic import SecretStr
@@ -166,6 +168,23 @@ class BusinessTeamBridge:
                 self.operator_service.sync_member_profile(member_id, display_name, status_label)
         except Exception:
             logger.warning("Deferred workspace_member_profiles sync for member %s", member_id)
+
+    def removed_members_with_active_drafts(self, removed_member_ids: tuple[str, ...]) -> list[str]:
+        """Read-only pre-check avoiding writer locks when removed members have no active drafts."""
+        if not removed_member_ids or not self.database.is_file():
+            return []
+        placeholders = ",".join("?" for _ in removed_member_ids)
+        uri = f"{self.database.resolve().as_uri()}?mode=ro"
+        try:
+            with closing(sqlite3.connect(uri, uri=True)) as conn:
+                rows = conn.execute(
+                    f"SELECT DISTINCT owner_member_id FROM operator_recovery_records "
+                    f"WHERE status = 'active' AND owner_member_id IN ({placeholders})",
+                    removed_member_ids,
+                ).fetchall()
+            return [str(r[0]) for r in rows if r[0]]
+        except sqlite3.Error:
+            return []
 
     def discard_removed_member_drafts(self, actor_member_id: str, removed_member_id: str) -> int:
         try:
@@ -324,6 +343,7 @@ class TeamService:
         self.source_origin = inputs.source_origin
         self.central_origin = inputs.central_origin
         self.business_bridge = inputs.business_bridge
+        self.sync_needed = Event()
 
     def _current(self, conn):
         row = (
@@ -357,6 +377,7 @@ class TeamService:
             )
             return True
         except Exception:
+            self.sync_needed.set()
             logger.warning("Deferred SyncMemberRouting push; will converge on retry/startup.")
             return False
 
@@ -562,7 +583,7 @@ class TeamService:
             replay = _read_receipt(conn, "create_member_invite", idempotency_key, req_hash)
             if replay is not None:
                 return {**replay, "inviteUrl": None, "replayed": True}
-            self._check_invite_admission(conn, meta, ek, now)
+            self._check_invite_admission(conn, meta, actor.role, ek)
             expected_rev = meta["revision"] + 1
         invite_id = str(uuid4())
         raw_token = token_urlsafe(32)
@@ -588,8 +609,25 @@ class TeamService:
             "replayed": False,
         }
 
-    def _check_invite_admission(self, conn, meta, ek: str, now: int) -> None:
+    def _check_invite_admission(self, conn, meta, actor_role: str, ek: str) -> None:
+        now = self.clock()
         op_id = meta["operator_id"]
+        existing_invite = (
+            conn.execute(
+                text(
+                    "SELECT role FROM main.workspace_member_invites "
+                    "WHERE operator_id=:op AND email_key=:ek AND state='pending' "
+                    "AND expires_at>:now LIMIT 1"
+                ),
+                {"op": op_id, "ek": ek, "now": now},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if existing_invite is not None and not can_manage_target_role(
+            actor_role, existing_invite["role"]
+        ):
+            raise InsufficientRoleError()
         if (
             conn.execute(
                 text(
@@ -660,7 +698,7 @@ class TeamService:
             )
             if replay is not None:
                 return {**replay, "inviteUrl": None, "replayed": True}, None
-            self._check_invite_admission(conn, meta, params["ek"], now)
+            self._check_invite_admission(conn, meta, actor.role, params["ek"])
             op_id = meta["operator_id"]
             conn.execute(
                 text(
@@ -1290,6 +1328,13 @@ class TeamService:
                     ),
                     {"now": now, "mid": outgoing["member_id"]},
                 )
+                conn.execute(
+                    text(
+                        "DELETE FROM main.draft_leases WHERE session_hash IN ("
+                        "SELECT session_hash FROM main.access_sessions WHERE member_id=:mid)"
+                    ),
+                    {"mid": outgoing["member_id"]},
+                )
             conn.execute(
                 text(
                     "UPDATE main.workspace_members SET role='primary', revision=revision+1 "
@@ -1335,8 +1380,13 @@ class TeamService:
                 ),
                 now,
             )
+            outgoing_entry = _member_entry({**dict(outgoing), "role": "administrator"}, next_rev)
+            if request.revoke_outgoing_other_sessions:
+                outgoing_entry = outgoing_entry.model_copy(
+                    update={"revoke_sessions_before": now + 1}
+                )
             entries = (
-                _member_entry({**dict(outgoing), "role": "administrator"}, next_rev),
+                outgoing_entry,
                 _member_entry({**dict(incoming), "role": "primary"}, next_rev),
             )
             new_primary_subject = incoming["subject"]
@@ -1416,9 +1466,14 @@ class TeamService:
                     {"op": op_id},
                 ).scalars()
             )
+        if not removed_ids:
+            return 0
+        dirty_ids = self.business_bridge.removed_members_with_active_drafts(tuple(removed_ids))
+        if not dirty_ids:
+            return 0
         actor_id = primary_id or op_id
         total = 0
-        for mid in removed_ids:
+        for mid in dirty_ids:
             total += self.business_bridge.discard_removed_member_drafts(actor_id, mid)
         return total
 
@@ -1447,9 +1502,9 @@ class TeamService:
                 conn.execute(
                     text(
                         "SELECT * FROM main.workspace_member_invites "
-                        "WHERE operator_id=:op AND state='pending' AND expires_at>:now"
+                        "WHERE operator_id=:op AND state IN ('pending', 'revoked', 'expired')"
                     ),
-                    {"op": op_id, "now": now},
+                    {"op": op_id},
                 )
                 .mappings()
                 .all()
@@ -1477,13 +1532,27 @@ class TeamService:
         drafts_discarded = self.sweep_removed_member_drafts()
         rev = int(meta["revision"])
         entries = tuple(_member_entry(row, rev) for row in members) + tuple(
-            _invite_entry(row, meta["issuer"], rev, status="invited") for row in invites
+            _invite_entry(
+                row,
+                meta["issuer"],
+                rev,
+                status=(
+                    "invited"
+                    if row["state"] == "pending" and row["expires_at"] > now
+                    else "removed"
+                ),
+            )
+            for row in invites
         )
         routing_synced = self._sync_best_effort(
             entries,
             primary_subject=primary["subject"] if primary is not None else None,
             primary_email_key=primary["email_key"] if primary is not None else None,
         )
+        if routing_synced:
+            self.sync_needed.clear()
+        else:
+            self.sync_needed.set()
         return {
             "profilesSynced": profiles_synced,
             "draftsDiscarded": drafts_discarded,

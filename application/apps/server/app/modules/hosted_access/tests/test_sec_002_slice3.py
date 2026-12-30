@@ -62,11 +62,12 @@ from app.platform.hosted_contracts.authority import ServiceAuthority
 from app.platform.hosted_contracts.operations import CommandIntent
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.values import WorkspaceScope
-from app.platform.hosted_schema import initialize_store
+from app.platform.hosted_schema import initialize_store, validate_schema
 from app.platform.product_migrations import validate_latest_schema
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 from app.platform.workspace_guard import FileWorkspaceGuard
+from app.workspace_audit import audit_hosted_assignment
 
 pytest_plugins = (
     "app.modules.hosted_access.tests.central_fixtures",
@@ -324,6 +325,62 @@ def test_member_routing_reserve_60s_lease_expiry_reissue_and_subject_uniqueness(
         )
     )
     assert stale.applied_count == 0
+
+    # S3-04 regression: unsynced Workspace C Primary (only in main.operators, not in workspace_member_routing)
+    op_c, ws_c = str(uuid4()), str(uuid4())
+    _insert_operator_in_admin(
+        service.engine,
+        deployment_id=binding.deployment_id,
+        op_id=op_c,
+        ws_id=ws_c,
+        slug="gamma",
+        issuer=binding.issuer,
+        sub="gamma-primary-sub",
+        now=tick[0],
+    )
+    r_unsynced_email = routing.reserve(
+        ReserveMemberRouting(
+            binding=binding,
+            invite_id=str(uuid4()),
+            email_key=f"{binding.issuer}:gamma@example.invalid",
+            role="editor",
+            expires_at=tick[0] + 7 * DAY,
+            source_revision=4,
+        )
+    )
+    assert r_unsynced_email.accepted is False
+    assert r_unsynced_email.rejection_code == "member_email_unavailable"
+
+    invite_gamma_sub = str(uuid4())
+    gamma_alias = f"{binding.issuer}:gamma-alias@example.invalid"
+    assert (
+        routing.reserve(
+            ReserveMemberRouting(
+                binding=binding,
+                invite_id=invite_gamma_sub,
+                email_key=gamma_alias,
+                role="editor",
+                expires_at=tick[0] + 7 * DAY,
+                source_revision=5,
+            )
+        ).accepted
+        is True
+    )
+    act_unsynced_sub = routing.activate(
+        ActivateMemberRouting(
+            binding=binding,
+            invite_id=invite_gamma_sub,
+            member_id=str(uuid4()),
+            issuer=binding.issuer,
+            subject="gamma-primary-sub",
+            email_key=gamma_alias,
+            role="editor",
+            claimed_at=tick[0],
+            source_revision=6,
+        )
+    )
+    assert act_unsynced_sub.activated is False
+    assert act_unsynced_sub.rejection_code == "member_identity_unavailable"
 
     # SyncMemberRouting with primary_subject updates operators.subject WITHOUT bumping operators.revision
     with service.engine.connect() as conn:
@@ -655,6 +712,8 @@ def _build_full_stack(tmp_path: Path, handoffs_fixture, *, max_members: int = 5)
     return {
         "app": app,
         "access_engine": access_engine,
+        "access_db": access_db,
+        "ws_root": ws_root,
         "biz_db": ws_service.paths.database,
         "service": service,
         "central_handoffs": central_handoffs,
@@ -1335,6 +1394,32 @@ def test_two_step_primary_transfer_google_step_up_and_assignment_revision_preser
             assert op_row["revision"] == op_rev_before
             assert op_row["subject"] == "next-primary-sub"
 
+            # S3-05 regression: outgoing Primary's central managed_identity_sessions are revoked
+            with stack["service"].engine.connect() as conn:
+                old_p_sessions = (
+                    conn.execute(
+                        text(
+                            "SELECT revoked_at FROM main.managed_identity_sessions "
+                            "WHERE operator_id=:op AND subject=:sub AND purpose='operator'"
+                        ),
+                        {"op": stack["op_id"], "sub": "uid"},
+                    )
+                    .scalars()
+                    .all()
+                )
+            assert old_p_sessions and all(ts is not None for ts in old_p_sessions)
+
+            # S3-01 regression: HOSTED_ACCESS schema validation & workspace_audit pass after team mutations
+            with stack["access_engine"].connect() as conn:
+                validate_schema(conn, HostedStore.HOSTED_ACCESS, application_directory=APP_DIR)
+            audit_checks = audit_hosted_assignment(
+                stack["ws_root"],
+                access_db=stack["access_db"],
+                application_directory=APP_DIR,
+            )
+            failed_checks = [c for c in audit_checks if c.status == "failed"]
+            assert failed_checks == [], f"Unexpected audit failures: {failed_checks}"
+
         validate_latest_schema(stack["biz_db"], application_directory=APP_DIR)
     finally:
         stack["listener"].close()
@@ -1651,6 +1736,301 @@ def test_invite_reissue_revoke_expiry_transfer_cancel_decline_and_crash_sweep(
             exp_open = client.get(f"{exp_parsed.path}?{exp_parsed.query}", follow_redirects=False)
             assert exp_open.status_code == 410
             assert exp_open.json()["code"] == "invite_expired"
+
+        validate_latest_schema(stack["biz_db"], application_directory=APP_DIR)
+    finally:
+        stack["listener"].close()
+        shutil.rmtree(stack["sock_dir"], ignore_errors=True)
+        stack["access_engine"].dispose()
+
+
+# ---------------------------------------------------------------------------
+# 6. Slice 3 Review Regressions (S3-01, S3-02, S3-03, S3-06, S3-07, S3-08, S3-09)
+# ---------------------------------------------------------------------------
+
+
+def test_slice3_review_regressions_hierarchy_sync_refresh_watchdog_and_boundary(
+    tmp_path: Path, handoffs
+):
+    from unittest.mock import patch
+
+    from app.modules.hosted_access.application.identity_setup import MINUTE
+
+    stack = _build_full_stack(tmp_path, handoffs, max_members=5)
+    try:
+        with TestClient(stack["app"], base_url=ORIGIN) as client:
+            p_cookie = _sign_in_primary(stack, client)
+
+            # Seed an active Administrator
+            inv_a = client.post(
+                "/api/hosted/team/invites",
+                headers=_headers(p_cookie, write=True),
+                json={
+                    "email": "admin-r@example.invalid",
+                    "role": "administrator",
+                    "displayName": "Admin R",
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert inv_a.status_code == 201
+            a_cookie = _claim_invite_via_http(
+                stack,
+                client,
+                inv_a.json()["inviteUrl"],
+                subject="admin-r-sub",
+                email="admin-r@example.invalid",
+            ).cookies[COOKIES.operator]
+
+            # S3-03: Primary invites 'alice' as administrator; Admin CANNOT overwrite it with editor!
+            p_admin_inv = client.post(
+                "/api/hosted/team/invites",
+                headers=_headers(p_cookie, write=True),
+                json={
+                    "email": "alice@example.invalid",
+                    "role": "administrator",
+                    "displayName": "Alice Admin",
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert p_admin_inv.status_code == 201
+            alice_inv_id = p_admin_inv.json()["inviteId"]
+            bypass = client.post(
+                "/api/hosted/team/invites",
+                headers=_headers(a_cookie, write=True),
+                json={
+                    "email": "alice@example.invalid",
+                    "role": "editor",
+                    "displayName": "Hijacked",
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert bypass.status_code == 403, bypass.text
+            assert bypass.json()["detail"]["code"] == "insufficient_role"
+            # Verify Primary's pending administrator invite is untouched in access.sqlite AND admin.sqlite
+            with stack["access_engine"].connect() as conn:
+                st, rl = conn.execute(
+                    text(
+                        "SELECT state, role FROM main.workspace_member_invites WHERE invite_id=:id"
+                    ),
+                    {"id": alice_inv_id},
+                ).one()
+            assert (st, rl) == ("pending", "administrator")
+            with stack["service"].engine.connect() as conn:
+                r_st, r_rl = conn.execute(
+                    text(
+                        "SELECT status, role FROM main.workspace_member_routing WHERE invite_id=:id"
+                    ),
+                    {"id": alice_inv_id},
+                ).one()
+            assert (r_st, r_rl) == ("invited", "administrator")
+
+            # S3-02: Failed SyncMemberRouting during revoke_invite() converges on reconcile_workspace_team(),
+            # AND reconcile_workspace_team() after member removal + revision bump does NOT abort on terminal rows!
+            stack["bridge"].fail_routing = True
+            try:
+                assert (
+                    client.request(
+                        "DELETE",
+                        f"/api/hosted/team/invites/{alice_inv_id}",
+                        headers=_headers(p_cookie, write=True),
+                        json={"idempotencyKey": str(uuid4())},
+                    ).status_code
+                    == 200
+                )
+            finally:
+                stack["bridge"].fail_routing = False
+            assert stack["app"].state.hosted_team_service.sync_needed.is_set() is True
+
+            # Add & remove an Editor, then bump revision with another invite to test S3-02 terminal row safety
+            inv_ed = client.post(
+                "/api/hosted/team/invites",
+                headers=_headers(p_cookie, write=True),
+                json={
+                    "email": "ed-r@example.invalid",
+                    "role": "editor",
+                    "displayName": "Ed R",
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert inv_ed.status_code == 201
+            _claim_invite_via_http(
+                stack,
+                client,
+                inv_ed.json()["inviteUrl"],
+                subject="ed-r-sub",
+                email="ed-r@example.invalid",
+            )
+            ed_id = next(
+                m["memberId"]
+                for m in client.get("/api/hosted/team", headers=_headers(p_cookie)).json()[
+                    "members"
+                ]
+                if m["role"] == "editor"
+            )
+            assert (
+                client.request(
+                    "DELETE",
+                    f"/api/hosted/team/members/{ed_id}",
+                    headers=_headers(p_cookie, write=True),
+                    json={"idempotencyKey": str(uuid4())},
+                ).status_code
+                == 200
+            )
+            # Bump access_meta.revision AFTER ed_id was marked 'removed' in admin.sqlite
+            assert (
+                client.post(
+                    "/api/hosted/team/invites",
+                    headers=_headers(p_cookie, write=True),
+                    json={
+                        "email": "bump@example.invalid",
+                        "role": "reader",
+                        "idempotencyKey": str(uuid4()),
+                    },
+                ).status_code
+                == 201
+            )
+            # Reconcile must succeed (0 trigger aborts) AND mark alice_inv_id 'removed' in admin.sqlite!
+            rec = stack["app"].state.hosted_team_service.reconcile_workspace_team()
+            assert rec["routingSynced"] is True
+            assert stack["app"].state.hosted_team_service.sync_needed.is_set() is False
+            with stack["service"].engine.connect() as conn:
+                alice_routing_status = conn.execute(
+                    text("SELECT status FROM main.workspace_member_routing WHERE invite_id=:id"),
+                    {"id": alice_inv_id},
+                ).scalar_one()
+            assert alice_routing_status == "removed"
+
+            # S3-08: GET /api/operator/recovery skips write lock when removed members have 0 active drafts
+            bridge = stack["app"].state.hosted_team_service.business_bridge
+            with patch.object(
+                bridge, "discard_removed_member_drafts", wraps=bridge.discard_removed_member_drafts
+            ) as spy:
+                assert (
+                    client.get("/api/operator/recovery", headers=_headers(p_cookie)).status_code
+                    == 200
+                )
+                assert spy.call_count == 0
+
+            # S3-06: GET /api/hosted/team transparently refreshes stale >5-minute observations
+            stack["tick"][0] += 6 * MINUTE
+            refreshed_team = client.get("/api/hosted/team", headers=_headers(p_cookie))
+            assert refreshed_team.status_code == 200, refreshed_team.text
+
+            # S3-09: Boundary hardening (query rejection, content-type, duplicate JSON keys, oversized body)
+            assert (
+                client.get("/api/hosted/team?unexpected=1", headers=_headers(p_cookie)).status_code
+                == 403
+            )
+            assert (
+                client.post(
+                    "/api/hosted/team/invites",
+                    headers={
+                        **_headers(p_cookie, write=True),
+                        "Content-Type": "text/plain",
+                    },
+                    content=b"{}",
+                ).status_code
+                == 400
+            )
+            dup_json = (
+                '{"email":"a@example.invalid","email":"b@example.invalid",'
+                '"role":"reader","idempotencyKey":"' + str(uuid4()) + '"}'
+            )
+            assert (
+                client.post(
+                    "/api/hosted/team/invites",
+                    headers={
+                        **_headers(p_cookie, write=True),
+                        "Content-Type": "application/json",
+                    },
+                    content=dup_json.encode("utf-8"),
+                ).status_code
+                == 400
+            )
+            assert (
+                client.post(
+                    "/api/hosted/team/invites",
+                    headers={
+                        **_headers(p_cookie, write=True),
+                        "Content-Type": "application/json",
+                    },
+                    content=b'{"pad":"' + (b"x" * 20_000) + b'"}',
+                ).status_code
+                == 413
+            )
+
+            # S3-07: Transient relay outage during accept_primary_transfer converges automatically on watchdog retry
+            admin_id = next(
+                m["memberId"]
+                for m in refreshed_team.json()["members"]
+                if m["role"] == "administrator"
+            )
+            b_init = client.post(
+                "/api/hosted/team/primary-transfer/begin-initiate",
+                headers=_headers(p_cookie, write=True),
+                json={"toMemberId": admin_id},
+            )
+            cid = b_init.json()["challengeId"]
+            g1 = _complete_step_up(
+                stack, cid, subject=stack["binding"]().subject, email="owner@example.invalid"
+            )
+            tr = client.post(
+                "/api/hosted/team/primary-transfer",
+                headers=_headers(p_cookie, write=True),
+                json={
+                    "toMemberId": admin_id,
+                    "challengeId": cid,
+                    "recentAuthGrant": g1,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert tr.status_code == 201
+            tid = tr.json()["transferId"]
+            # Refresh Admin session observation first (clock advanced +6m above)
+            assert client.get("/api/hosted/team", headers=_headers(a_cookie)).status_code == 200
+            b_acc = client.post(
+                f"/api/hosted/team/primary-transfer/{tid}/begin-accept",
+                headers=_headers(a_cookie, write=True),
+            )
+            assert b_acc.status_code == 200, b_acc.text
+            acid = b_acc.json()["challengeId"]
+            g2 = _complete_step_up(
+                stack, acid, subject="admin-r-sub", email="admin-r@example.invalid"
+            )
+            # Fail relay during accept -> local commit succeeds, sync_needed is set, operators.subject lags
+            stack["bridge"].fail_routing = True
+            try:
+                acc = client.post(
+                    f"/api/hosted/team/primary-transfer/{tid}/accept",
+                    headers=_headers(a_cookie, write=True),
+                    json={
+                        "challengeId": acid,
+                        "recentAuthGrant": g2,
+                        "revokeOutgoingOtherSessions": False,
+                        "idempotencyKey": str(uuid4()),
+                    },
+                )
+                assert acc.status_code == 200, acc.text
+                assert stack["app"].state.hosted_team_service.sync_needed.is_set() is True
+            finally:
+                stack["bridge"].fail_routing = False
+            # Wait briefly for background _team_sync_watchdog to retry (first retry delay is 1s)
+            import time
+
+            deadline = time.monotonic() + 5.0
+            while stack["app"].state.hosted_team_service.sync_needed.is_set():
+                assert time.monotonic() < deadline, "Background team sync watchdog did not converge"
+                time.sleep(0.1)
+            with stack["service"].engine.connect() as conn:
+                synced_sub = conn.execute(
+                    text("SELECT subject FROM main.operators WHERE operator_id=:op"),
+                    {"op": stack["op_id"]},
+                ).scalar_one()
+            assert synced_sub == "admin-r-sub"
+
+            # S3-01: validate_schema(HOSTED_ACCESS) passes after all operations
+            with stack["access_engine"].connect() as conn:
+                validate_schema(conn, HostedStore.HOSTED_ACCESS, application_directory=APP_DIR)
 
         validate_latest_schema(stack["biz_db"], application_directory=APP_DIR)
     finally:

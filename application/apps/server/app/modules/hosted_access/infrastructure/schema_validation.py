@@ -33,6 +33,23 @@ SOURCE_MODELS = {
     "source_login_attempts": SourceLoginAttemptState,
 }
 SESSION_KINDS = {"issue_session", "refresh_session", "revoke_session"}
+TEAM_RECEIPT_KINDS = frozenset(
+    {
+        "create_member_invite",
+        "revoke_member_invite",
+        "claim_member_invite",
+        "change_member_role",
+        "remove_member",
+        "revoke_member_sessions",
+        "initiate_primary_transfer",
+        "cancel_primary_transfer",
+        "decline_primary_transfer",
+        "complete_primary_transfer",
+        "stage_break_glass_notice",
+        "veto_break_glass_transfer",
+        "break_glass_primary_transfer",
+    }
+)
 
 
 def _unique_fields(pairs):
@@ -87,6 +104,33 @@ def _identity_commands(connection):
         IdentityCommandState.model_validate(fields)
 
 
+def _validate_session_receipt(row, fields):
+    receipt = SessionReceipt.model_validate(fields)
+    if (
+        receipt.kind != row["kind"]
+        or receipt.operation_id != row["operation_id"]
+        or receipt.request_hash != row["request_hash"]
+        or receipt.binding.access_epoch != row["access_epoch"]
+        or receipt.source_revision != row["source_revision"]
+    ):
+        raise ValueError("Session receipt does not retain its original intent/fences.")
+
+
+def _validate_control_receipt(row, fields, initialized):
+    result = SourceResult.model_validate(fields)
+    applied = None
+    if row["kind"] in {"initialize_binding", "apply_policy"}:
+        applied = result.applied_policy
+        if applied is None or result.receipt_ref != "source-receipt:" + row["operation_id"]:
+            raise ValueError("Missing policy receipt evidence.")
+        if row["kind"] == "initialize_binding":
+            _require_initial_receipt(row, result, initialized)
+            initialized = True
+    if result.access_epoch != row["access_epoch"]:
+        raise ValueError("Control receipt does not retain its original access fence.")
+    return applied, initialized
+
+
 def _source_receipts(connection, snapshot):
     latest = None
     latest_revision = 0
@@ -94,29 +138,15 @@ def _source_receipts(connection, snapshot):
     for row in connection.exec_driver_sql("SELECT * FROM main.access_receipts").mappings():
         fields = _json(row["result_json"])
         if row["kind"] in SESSION_KINDS:
-            receipt = SessionReceipt.model_validate(fields)
-            if (
-                receipt.kind != row["kind"]
-                or receipt.operation_id != row["operation_id"]
-                or receipt.request_hash != row["request_hash"]
-                or receipt.binding.access_epoch != row["access_epoch"]
-                or receipt.source_revision != row["source_revision"]
-            ):
-                raise ValueError("Session receipt does not retain its original intent/fences.")
+            _validate_session_receipt(row, fields)
+        elif row["kind"] in TEAM_RECEIPT_KINDS:
+            if not isinstance(fields, dict) or not fields:
+                raise ValueError("Team receipt must retain a non-empty JSON object.")
         else:
-            result = SourceResult.model_validate(fields)
-            if row["kind"] in {"initialize_binding", "apply_policy"}:
-                applied = result.applied_policy
-                if applied is None or result.receipt_ref != "source-receipt:" + row["operation_id"]:
-                    raise ValueError("Missing policy receipt evidence.")
-                if row["kind"] == "initialize_binding":
-                    _require_initial_receipt(row, result, initialized)
-                    initialized = True
-                if row["source_revision"] > latest_revision:
-                    latest_revision = row["source_revision"]
-                    latest = applied
-            if result.access_epoch != row["access_epoch"]:
-                raise ValueError("Control receipt does not retain its original access fence.")
+            applied, initialized = _validate_control_receipt(row, fields, initialized)
+            if applied is not None and row["source_revision"] > latest_revision:
+                latest_revision = row["source_revision"]
+                latest = applied
 
     if latest != snapshot or (snapshot is not None and not initialized):
         raise ValueError("Retained policy does not match the latest source receipt.")

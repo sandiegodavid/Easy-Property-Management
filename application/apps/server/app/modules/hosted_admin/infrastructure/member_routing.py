@@ -39,7 +39,7 @@ class MemberRoutingService:
             if existing is not None:
                 return self._replay_reservation(conn, existing, request, now)
             self._supersede_workspace_invites(conn, op_id, request, now)
-            if self._email_taken(conn, request.email_key):
+            if self._email_taken(conn, request.email_key, operator_id=op_id):
                 return ReserveMemberRoutingReply(
                     accepted=False, rejection_code="member_email_unavailable"
                 )
@@ -235,14 +235,27 @@ class MemberRoutingService:
         )
 
     @staticmethod
-    def _email_taken(conn, email_key: str) -> bool:
-        return (
+    def _email_taken(conn, email_key: str, *, operator_id: str) -> bool:
+        in_routing = (
             conn.execute(
                 text(
                     "SELECT 1 FROM main.workspace_member_routing "
                     "WHERE email_key=:ek AND status IN ('active', 'invited') LIMIT 1"
                 ),
                 {"ek": email_key},
+            ).first()
+            is not None
+        )
+        if in_routing:
+            return True
+        return (
+            conn.execute(
+                text(
+                    "SELECT 1 FROM main.operators "
+                    "WHERE email_key=:ek AND operator_id!=:op "
+                    "AND desired_access!='retired' LIMIT 1"
+                ),
+                {"ek": email_key, "op": operator_id},
             ).first()
             is not None
         )
@@ -262,7 +275,7 @@ class MemberRoutingService:
 
     @staticmethod
     def _subject_active_elsewhere(conn, request: ActivateMemberRouting) -> bool:
-        return (
+        in_routing = (
             conn.execute(
                 text(
                     "SELECT 1 FROM main.workspace_member_routing "
@@ -272,12 +285,33 @@ class MemberRoutingService:
             ).first()
             is not None
         )
+        if in_routing:
+            return True
+        return (
+            conn.execute(
+                text(
+                    "SELECT 1 FROM main.operators "
+                    "WHERE issuer=:issuer AND subject=:sub "
+                    "AND operator_id!=:op AND desired_access!='retired' LIMIT 1"
+                ),
+                {
+                    "issuer": request.issuer,
+                    "sub": request.subject,
+                    "op": request.binding.scope.operator_id,
+                },
+            ).first()
+            is not None
+        )
 
     def _apply_sync_entry(
         self, conn, operator_id: str, entry: SyncMemberRoutingEntry, now: int
     ) -> bool:
         existing = self._locate_sync_row(conn, operator_id, entry)
         if existing is not None:
+            if existing["status"] == "removed":
+                if entry.status == "removed":
+                    self._revoke_removed_central_sessions(conn, operator_id, entry, now)
+                return False
             if existing["source_revision"] > entry.source_revision:
                 return False
             if (
