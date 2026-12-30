@@ -1,0 +1,37 @@
+SEC-002 SLICE 6 REVIEW RESPONSE (Round 1 -> Round 2)
+Original Review File: docs/pending_code_review_comments/SEC_002_SLICE6_67f52131_REVIEW_COMMENTS.txt
+Reviewed Commit: 67f52131
+Response Date: 2026-12-30
+
+================================================================================
+SUMMARY OF CHANGES
+================================================================================
+
+[S6-01] [P1] Live Reader PUT /api/operator/preferences proof in multi-user.spec.ts
+- Changed:
+  - application/apps/web/tests-hosted/multi-user.spec.ts:70-83
+- Resolution:
+  Replaced the dead `/Show section shortcuts/i` fallback with a real server-backed navigation preference edit for Reader (`Pat Reader`): asserts the `Providers` navigation checkbox is initially checked, unchecks it, clicks `Save preferences`, awaits `PUT /api/operator/preferences` and asserts HTTP `200`, asserts `"Preferences saved."` is visible, reloads `/settings`, and asserts the `Providers` checkbox remains unchecked.
+
+[S6-02] [P2] Fail-closed explicit opt-in guard on multi_user_harness_server.py
+- Changed:
+  - application/scripts/multi_user_harness_server.py:1-38
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice6_harness.py:39-48
+- Resolution:
+  Removed `os.environ.setdefault(HARNESS_OPT_IN_ENV, "1")` (and unused imports) from `multi_user_harness_server.py` so invoking the server entrypoint directly without explicitly setting `EPM_ENABLE_MULTI_USER_FIXTURE_HARNESS=1` fails closed via `assert_non_production_harness_allowed()`. Added `test_harness_server_entrypoint_fails_closed_without_opt_in` in `test_sec_002_slice6_harness.py` to lock in the behavior.
+
+================================================================================
+VALIDATION RESULTS
+================================================================================
+
+- Python lint/format/complexity:
+  - `.venv/bin/ruff check apps/server/app/modules/hosted_access/tests/test_sec_002_slice6_harness.py scripts/multi_user_harness_server.py` -> All checks passed!
+  - `.venv/bin/ruff format --check ...` -> 2 files already formatted
+  - `.venv/bin/python scripts/check_module_complexity.py` -> Module findings {}
+- Python pytest:
+  - `.venv/bin/python -m pytest apps/server/app/modules/hosted_access/tests/test_sec_002_slice6_harness.py -q` -> 5 passed in 7.20s
+- Frontend lint/format/typecheck & live multi-user Playwright E2E:
+  - `npm run lint` -> passed (0 warnings)
+  - `npm run format:check` -> passed
+  - `npm run typecheck` -> passed
+  - `npm run test:multi-user` -> 3 passed (16.0s), verifying live Reader `PUT /api/operator/preferences` HTTP 200 + reload persistence alongside all 4 roles, downgrade, invite/removal, Primary transfer, break-glass veto, and restore fence.

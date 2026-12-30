@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -34,6 +36,18 @@ def test_harness_requires_explicit_opt_in_flag():
         assert_non_production_harness_allowed({"EPM_ENV": "development"})
     with pytest.raises(RuntimeError, match=HARNESS_OPT_IN_ENV):
         assert_non_production_harness_allowed({})
+
+
+def test_harness_server_entrypoint_fails_closed_without_opt_in(tmp_path, monkeypatch):
+    scripts_dir = str(Path(__file__).resolve().parents[6] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import multi_user_harness_server
+
+    monkeypatch.delenv(HARNESS_OPT_IN_ENV, raising=False)
+    monkeypatch.delenv("EPM_ENV", raising=False)
+    with pytest.raises(RuntimeError, match=HARNESS_OPT_IN_ENV):
+        multi_user_harness_server.test_serve_multi_user_harness(tmp_path)
 
 
 def test_harness_seeds_all_four_roles_and_live_switching(tmp_path):

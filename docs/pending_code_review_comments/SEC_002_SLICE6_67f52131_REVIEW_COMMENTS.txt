@@ -1,0 +1,40 @@
+SEC-002 SLICE 6 CODE REVIEW COMMENTS
+Reviewed Commit: 67f52131 (branch: multi_user_support)
+Design Reference: docs/active/SEC-002_DESIGN.md (Sections 7.5, 8 Slice 6, 9)
+Review Date: 2026-12-30
+Verdict: CHANGES REQUESTED (2 open findings: 0 P0, 1 P1, 1 P2; 0 regressed)
+
+================================================================================
+MODULE / BOUNDARY: Playwright Multi-User E2E — Live Reader Preference Save Proof
+================================================================================
+
+[S6-01] [P1] multi-user.spec.ts does not actually exercise or verify Reader PUT /api/operator/preferences
+- Files & Lines:
+  - application/apps/web/tests-hosted/multi-user.spec.ts:74-86
+  - application/apps/web/src/app/preferences.tsx:100-128,396-412
+  - docs/active/SEC-002_DESIGN.md:505
+- Finding:
+  In the Reader E2E block (`multi-user.spec.ts:74-86`):
+    - The test looks for a non-existent checkbox `/Show section shortcuts/i`, falls into the `else` branch, and clicks the `Dark` radio button.
+    - Clicking `Dark` only calls `changeAppearance("dark")` (`preferences.tsx:100-103`), which writes to browser `localStorage` and does NOT invoke `PUT /api/operator/preferences`.
+    - The subsequent `await expect(readerPage.getByRole("status").first()).toBeVisible()` matches an unrelated `role="status"` element on `/settings` without ever clicking `"Save preferences"` or confirming `"Preferences saved."` / HTTP 200 on `PUT /api/operator/preferences`.
+  As written, the live multi-user E2E suite does not actually prove Reader's `preferences.self.write` backend persistence (`PUT /api/operator/preferences`) required by Section 9 (`MU-01`).
+- Required Action:
+  Update `multi-user.spec.ts:74-86` to select an actual preference change (e.g., `Dark` appearance and/or toggling a navigation destination checkbox), click `getByRole("button", { name: /^Save preferences$/i })`, wait for the `PUT /api/operator/preferences` response (`status === 200`), and assert `getByText("Preferences saved.")` is visible (and persists after reload).
+
+================================================================================
+MODULE / BOUNDARY: Non-Production Harness Entrypoint — Explicit Opt-In Guard
+================================================================================
+
+[S6-02] [P2] multi_user_harness_server.py silently self-enables HARNESS_OPT_IN_ENV via os.environ.setdefault(), bypassing the explicit opt-in requirement
+- Files & Lines:
+  - application/scripts/multi_user_harness_server.py:21-23
+  - application/playwright.multi-user.config.ts:17-19
+  - application/apps/server/app/modules/hosted_access/infrastructure/dev_team_harness.py:103-116
+- Finding:
+  `multi_user_harness_server.py:22` runs:
+    `os.environ.setdefault(HARNESS_OPT_IN_ENV, "1")`
+    `assert_non_production_harness_allowed()`
+  Although `EPM_ENV=production` is still rejected, calling `setdefault(..., "1")` inside the server entrypoint itself defeats the explicit `EPM_ENABLE_MULTI_USER_FIXTURE_HARNESS=1` opt-in guard whenever the script is invoked directly without the env flag (`playwright.multi-user.config.ts:18` already sets `EPM_ENABLE_MULTI_USER_FIXTURE_HARNESS=1` explicitly).
+- Required Action:
+  Remove `os.environ.setdefault(HARNESS_OPT_IN_ENV, "1")` from `multi_user_harness_server.py:22` so invoking the harness server directly without `EPM_ENABLE_MULTI_USER_FIXTURE_HARNESS=1` fails closed via `assert_non_production_harness_allowed()`.

@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import uvicorn
 
 from app.modules.hosted_access.infrastructure.dev_team_harness import (
-    HARNESS_OPT_IN_ENV,
     HARNESS_ORIGIN,
     assert_non_production_harness_allowed,
     multi_user_fixture_harness,
@@ -20,7 +18,6 @@ WEB_DIST = APPLICATION / "apps" / "web" / "dist"
 
 
 def test_serve_multi_user_harness(tmp_path):
-    os.environ.setdefault(HARNESS_OPT_IN_ENV, "1")
     assert_non_production_harness_allowed()
     if not (WEB_DIST / "index.html").is_file():
         raise RuntimeError(

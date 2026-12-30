@@ -68,16 +68,18 @@ test.describe.serial("SEC-002 live multi-user end-to-end suite", () => {
     await expect(readerPage.getByRole("button", { name: /Add unit|Add space/i })).toHaveCount(0);
 
     await readerPage.goto("/settings");
-    const navModeCheckbox = readerPage.getByRole("checkbox", {
-      name: /Show section shortcuts/i,
-    });
-    if ((await navModeCheckbox.count()) > 0) {
-      await navModeCheckbox.click();
-    } else {
-      const darkBtn = readerPage.getByRole("radio", { name: /Dark/i });
-      await darkBtn.click();
-    }
-    await expect(readerPage.getByRole("status").first()).toBeVisible();
+    const providersCheckbox = readerPage.getByRole("checkbox", { name: /^Providers$/i });
+    await expect(providersCheckbox).toBeChecked();
+    await providersCheckbox.uncheck();
+    const savePrefsPromise = readerPage.waitForResponse(
+      (res) => res.url().endsWith("/api/operator/preferences") && res.request().method() === "PUT",
+    );
+    await readerPage.getByRole("button", { name: /^Save preferences$/i }).click();
+    const savePrefsResp = await savePrefsPromise;
+    expect(savePrefsResp.status()).toBe(200);
+    await expect(readerPage.getByText("Preferences saved.")).toBeVisible();
+    await readerPage.reload();
+    await expect(readerPage.getByRole("checkbox", { name: /^Providers$/i })).not.toBeChecked();
     await readerCtx.close();
 
     // 3. Editor cannot add provider categories; Administrator sees Team invite without Primary Custody or Export
