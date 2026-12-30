@@ -8,7 +8,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 
 | Slice | Scope | Commit(s) | Review verdict | Notes |
 | --- | --- | --- | --- | --- |
-| A1 | Registry, selection graph, frozen v1 contract, exclusions, privacy fixtures and module ownership | pending commit | pending review | Frozen v1.0 contract (50 datasets: 27 Milestone A, 23 Milestone B), 118-table live schema coverage, build-time `ExportRegistry` validation, selection/dependency/Tier 2 withholding, deterministic privacy & URL/masked-ref policy, 13 focused tests green. |
+| A1 | Registry, selection graph, frozen v1 contract, exclusions, privacy fixtures and module ownership | `d6a2b1dd` → pending fix commit | pending re-review | Addressed all 8 Round 1 Review findings (`A1-01`–`A1-08`); 14 focused tests green. |
 | A2 | Operational store, state transitions, audit, retention, lifecycle fences and startup reconciliation | — | pending | — |
 | A3 | Role, verification and admission receipt integration, standalone isolation, status and download authorization | — | pending | — |
 | A4 | Worker, snapshot and deadline ports, host reservations, cancellation, shutdown and query budgets | — | pending | — |
@@ -42,4 +42,5 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
   - `.venv/bin/ruff check apps/server/app/modules/exports` — passed (`0` errors)
   - `.venv/bin/ruff format --check apps/server/app/modules/exports` — passed (`17 files already formatted`)
   - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
-  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` — passed (`13 passed`)
+  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` — passed (`14 passed`)
+- **Review trail:** [DATA_004_SLICE_A1_d6a2b1dd_REVIEW_COMMENTS.txt](../pending_code_review_comments/DATA_004_SLICE_A1_d6a2b1dd_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/DATA_004_SLICE_A1_d6a2b1dd_REVIEW_RESPONSE.txt)

@@ -14,25 +14,32 @@ from app.modules.exports.domain.models import (
     FieldSensitivity,
 )
 
-# Query parameter names indicative of signed URLs, credentials, or private access tokens.
-_SECRET_QUERY_PARAMS: frozenset[str] = frozenset(
+# Normalized (lowercased, hyphen-to-underscore) parameter keys indicative of signed URLs,
+# credentials, or private access tokens.
+_SECRET_URL_PARAMS: frozenset[str] = frozenset(
     {
         "token",
         "access_token",
+        "auth_token",
         "id_token",
         "refresh_token",
         "auth",
         "authorization",
+        "bearer",
         "key",
         "api_key",
         "apikey",
+        "client_secret",
         "sig",
         "signature",
-        "x-amz-signature",
-        "x-amz-credential",
-        "x-amz-security-token",
-        "x-goog-signature",
-        "x-goog-credential",
+        "x_amz_signature",
+        "x_amz_credential",
+        "x_amz_security_token",
+        "x_amz_algorithm",
+        "x_goog_signature",
+        "x_goog_credential",
+        "x_goog_algorithm",
+        "googleaccessid",
         "password",
         "passwd",
         "pwd",
@@ -53,14 +60,28 @@ _PRIVATE_HOST_SUFFIXES: tuple[str, ...] = (
     ".home.arpa",
 )
 
-# Deterministic patterns catching prohibited secrets, official IDs, locators and staging paths.
+# Deterministic patterns catching prohibited official IDs, bank/card data, secrets,
+# storage locators and host staging paths while avoiding ordinary-English false positives.
 _SSN_PATTERN = re.compile(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)")
-_MASKED_SSN_PATTERN = re.compile(
-    r"(?i)(?:ssn|sin|itin|ein|tax\s*id)[^a-z0-9]{0,6}[*x•#]{2,}-?\d{4}"
+_LABELED_OFFICIAL_ID_PATTERN = re.compile(
+    r"(?i)\b(?:ssn|sin|itin|ein|tax\s*id|social\s*security(?:\s*(?:number|num|no|#))?)\b"
+    r"\s*[:#=-]?\s*(?:\d{3}[ -]?\d{2}[ -]?\d{4}|\d{2}[ -]?\d{7})(?!\d)"
+)
+_MASKED_OFFICIAL_ID_PATTERN = re.compile(
+    r"(?i)\b(?:ssn|sin|itin|ein|tax\s*id|social\s*security(?:\s*(?:number|num|no|#))?)\b"
+    r"\s*[:#=-]?\s*(?:[*x•#]{2,3}[ -]?[*x•#]{2,3}[ -]?\d{4}|[*x•#]{2,}[ -]?\d{4})(?!\d)"
 )
 _CARD_CANDIDATE_PATTERN = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
-_ROUTING_ACCOUNT_PATTERN = re.compile(
-    r"(?i)\b(?:routing|aba|iban|swift|bic|bank\s*account)\b[^a-z0-9]{0,4}[a-z0-9]{6,}"
+_ROUTING_OR_ACCOUNT_PATTERN = re.compile(
+    r"(?i)\b(?:(?:routing|aba|bank\s*account)(?:\s*(?:number|num|no|#))?"
+    r"|account\s*(?:number|num|no|#))\b\s*[:#=-]?\s*"
+    r"(?:\d[\d -]{5,18}\d|[*x•#]{2,}[ -]?\d{4})(?!\d)"
+)
+_IBAN_PATTERN = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b")
+_LABELED_IBAN_PATTERN = re.compile(r"(?i)\biban\b\s*[:#=-]?\s*[a-z]{2}\d{2}[a-z0-9 ]{10,34}\b")
+_LABELED_BIC_PATTERN = re.compile(
+    r"(?i)\b(?:swift|bic)(?:\s*(?:code|number|num|no|#))?\s*[:#=-]\s*"
+    r"[a-z]{4}[a-z]{2}[a-z0-9]{2}(?:[a-z0-9]{3})?\b"
 )
 _JWT_PATTERN = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 _PEM_PATTERN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
@@ -78,7 +99,9 @@ _HOST_PATH_PATTERN = re.compile(
 )
 
 _SAFE_MASKED_REF_PATTERN = re.compile(r"^[A-Za-z0-9*•# ._-]{1,32}$")
-_RAW_DIGIT_RUN_PATTERN = re.compile(r"\d{7,}")
+_UNMASKED_DIGIT_GROUPS_PATTERN = re.compile(r"^\d+(?:[- .]\d+)+$")
+_NUMERIC_LABEL_PATTERN = re.compile(r"^(?:0x[0-9a-f]+|0[0-7]*|[0-9]+)$")
+_MAX_MASKED_REF_DIGITS = 6
 
 
 @dataclass(frozen=True)
@@ -126,8 +149,12 @@ def _detect_prohibited_pattern(text: str) -> str | None:
         ("prohibited_credential_token", bool(_JWT_PATTERN.search(text))),
         ("prohibited_credential_token", bool(_PROVIDER_SECRET_PATTERN.search(text))),
         ("prohibited_official_identifier", bool(_SSN_PATTERN.search(text))),
-        ("prohibited_official_identifier", bool(_MASKED_SSN_PATTERN.search(text))),
-        ("prohibited_bank_or_card_data", bool(_ROUTING_ACCOUNT_PATTERN.search(text))),
+        ("prohibited_official_identifier", bool(_LABELED_OFFICIAL_ID_PATTERN.search(text))),
+        ("prohibited_official_identifier", bool(_MASKED_OFFICIAL_ID_PATTERN.search(text))),
+        ("prohibited_bank_or_card_data", bool(_ROUTING_OR_ACCOUNT_PATTERN.search(text))),
+        ("prohibited_bank_or_card_data", bool(_IBAN_PATTERN.search(text))),
+        ("prohibited_bank_or_card_data", bool(_LABELED_IBAN_PATTERN.search(text))),
+        ("prohibited_bank_or_card_data", bool(_LABELED_BIC_PATTERN.search(text))),
         ("prohibited_bank_or_card_data", _contains_payment_card_number(text)),
         ("prohibited_storage_locator", bool(_OBJECT_LOCATOR_PATTERN.search(text))),
         ("prohibited_content_hash", bool(_CONTENT_HASH_PATTERN.search(text))),
@@ -139,6 +166,11 @@ def _detect_prohibited_pattern(text: str) -> str | None:
     return None
 
 
+def _is_numeric_host_shorthand(host: str) -> bool:
+    labels = host.split(".")
+    return bool(labels) and all(bool(_NUMERIC_LABEL_PATTERN.match(label)) for label in labels)
+
+
 def _is_private_or_local_host(hostname: str) -> bool:
     host = hostname.strip().lower().rstrip(".")
     if not host or host == "localhost" or host.endswith(_PRIVATE_HOST_SUFFIXES):
@@ -146,15 +178,27 @@ def _is_private_or_local_host(hostname: str) -> bool:
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
+        if _is_numeric_host_shorthand(host):
+            return True
         return "." not in host
-    return (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None and not mapped.is_global:
+        return True
+    return not ip.is_global
+
+
+def _has_secret_params(param_string: str) -> bool:
+    if not param_string:
+        return False
+    for param_name, _ in parse_qsl(param_string, keep_blank_values=True):
+        normalized = param_name.strip().lower().replace("-", "_")
+        if normalized in _SECRET_URL_PARAMS:
+            return True
+    return False
+
+
+def _has_control_or_whitespace(text: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in text)
 
 
 def validate_public_url(value: str | None) -> str | None:
@@ -162,16 +206,21 @@ def validate_public_url(value: str | None) -> str | None:
     if value is None or value == "":
         return None
     stripped = value.strip()
-    parsed = urlsplit(stripped)
+    if _has_control_or_whitespace(stripped):
+        return "prohibited_invalid_url"
+    try:
+        parsed = urlsplit(stripped)
+        _ = parsed.port
+    except ValueError:
+        return "prohibited_invalid_url"
     if parsed.scheme.lower() not in {"http", "https"}:
         return "prohibited_url_scheme"
     if parsed.username is not None or parsed.password is not None:
         return "prohibited_url_credentials"
     if not parsed.hostname or _is_private_or_local_host(parsed.hostname):
         return "prohibited_private_url_host"
-    for param_name, _ in parse_qsl(parsed.query, keep_blank_values=True):
-        if param_name.strip().lower() in _SECRET_QUERY_PARAMS:
-            return "prohibited_url_secret_param"
+    if _has_secret_params(parsed.query) or _has_secret_params(parsed.fragment):
+        return "prohibited_url_secret_param"
     return _detect_prohibited_pattern(stripped)
 
 
@@ -183,9 +232,12 @@ def validate_masked_payment_reference(value: str | None) -> str | None:
     pattern_code = _detect_prohibited_pattern(stripped)
     if pattern_code is not None:
         return pattern_code
-    if _RAW_DIGIT_RUN_PATTERN.search(stripped):
-        return "prohibited_raw_payment_reference"
     if not _SAFE_MASKED_REF_PATTERN.match(stripped):
+        return "prohibited_raw_payment_reference"
+    digit_count = sum(ch.isdigit() for ch in stripped)
+    if digit_count > _MAX_MASKED_REF_DIGITS:
+        return "prohibited_raw_payment_reference"
+    if _UNMASKED_DIGIT_GROUPS_PATTERN.match(stripped):
         return "prohibited_raw_payment_reference"
     return None
 
@@ -231,13 +283,12 @@ def check_field_privacy(
         code = _detect_prohibited_pattern(value)
     if code is None:
         return PrivacyCheckResult(allowed=True, sanitized_value=value)
-    is_required = not field.nullable
     return PrivacyCheckResult(
         allowed=False,
-        sanitized_value=None if not is_required else None,
+        sanitized_value=None,
         violation=PrivacyViolation(
             code=code,
             field_name=field.name,
-            is_required_field=is_required,
+            is_required_field=not field.nullable,
         ),
     )

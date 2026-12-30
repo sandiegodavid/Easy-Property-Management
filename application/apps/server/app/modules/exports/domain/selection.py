@@ -33,20 +33,36 @@ class SelectionPlanContext:
     read_blocked_modules: frozenset[str] = frozenset()
 
 
-def compute_selection_digest(
-    *,
-    contract_digest: str,
-    selected_datasets: tuple[str, ...],
-    required_datasets: tuple[str, ...],
-    disclosures: DisclosureOptions,
-) -> str:
-    """Compute a canonical SHA-256 digest binding the frozen plan and disclosures."""
+@dataclass(frozen=True)
+class SelectionDigestInputs:
+    """Canonical inputs bound into a plan's selection_digest."""
+
+    contract_digest: str
+    requested_datasets: tuple[str, ...]
+    selected_datasets: tuple[str, ...]
+    required_datasets: tuple[str, ...]
+    blocked_datasets: tuple[BlockedDatasetPlan, ...]
+    disclosures: DisclosureOptions
+
+
+def compute_selection_digest(inputs: SelectionDigestInputs) -> str:
+    """Compute a canonical SHA-256 digest binding the frozen plan, blocked state and disclosures."""
     payload = {
         "format_version": FORMAT_VERSION,
-        "contract_digest": contract_digest,
-        "selected_datasets": list(selected_datasets),
-        "required_datasets": list(required_datasets),
-        "disclosures": disclosures.to_dict(),
+        "contract_digest": inputs.contract_digest,
+        "requested_datasets": list(inputs.requested_datasets),
+        "selected_datasets": list(inputs.selected_datasets),
+        "required_datasets": list(inputs.required_datasets),
+        "blocked_datasets": [
+            {
+                "dataset_key": item.dataset_key,
+                "reason_code": item.reason_code,
+                "blocked_by_module": item.blocked_by_module,
+                "blocked_by_dependency": item.blocked_by_dependency,
+            }
+            for item in inputs.blocked_datasets
+        ],
+        "disclosures": inputs.disclosures.to_dict(),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -73,7 +89,7 @@ def applicable_disclosures_for_selection(
     selected_keys: Iterable[str],
     descriptors: Mapping[str, ExportDatasetDescriptor],
 ) -> tuple[DisclosureFlag, ...]:
-    """Return disclosure switches applicable to the explicitly selected datasets."""
+    """Return disclosure switches applicable to the runnable selected datasets."""
     selected = tuple(descriptors[key] for key in selected_keys)
     applicable: list[DisclosureFlag] = []
     if any(item.has_private_fields for item in selected):
@@ -82,11 +98,7 @@ def applicable_disclosures_for_selection(
         applicable.append(DisclosureFlag.COMMUNICATION_CONTENT)
     if any(item.supports_unsent_drafts for item in selected):
         applicable.append(DisclosureFlag.UNSENT_COMMUNICATION_DRAFTS)
-    if any(
-        item.required_disclosure == DisclosureFlag.PROVIDER_REFERENCES
-        or item.key == "people/providers"
-        for item in selected
-    ):
+    if any(item.required_disclosure == DisclosureFlag.PROVIDER_REFERENCES for item in selected):
         applicable.append(DisclosureFlag.PROVIDER_REFERENCES)
     return tuple(applicable)
 
@@ -232,12 +244,15 @@ def build_normalized_plan(
         if item.milestone in context.active_milestones
     )
     ordered_requested = tuple(key for key in canonical_order if key in selected_set)
-    applicable = applicable_disclosures_for_selection(ordered_requested, context.descriptors)
-    _validate_disclosures(disclosures, applicable)
 
+    # Resolve Tier 2 read_blocked withholding before determining applicable disclosures
+    # so blocked datasets never advertise or accept disclosures with zero runnable targets.
     runnable_selected, runnable_required, blocked = _resolve_blocked_datasets(
         canonical_order, selected_set, context
     )
+    applicable = applicable_disclosures_for_selection(runnable_selected, context.descriptors)
+    _validate_disclosures(disclosures, applicable)
+
     included_set = set(runnable_selected) | set(runnable_required)
     blocked_keys = {item.dataset_key for item in blocked}
     excluded = tuple(
@@ -252,10 +267,14 @@ def build_normalized_plan(
         cat.key for cat in context.categories if cat.milestone not in context.active_milestones
     )
     selection_digest = compute_selection_digest(
-        contract_digest=context.contract_digest,
-        selected_datasets=runnable_selected,
-        required_datasets=runnable_required,
-        disclosures=disclosures,
+        SelectionDigestInputs(
+            contract_digest=context.contract_digest,
+            requested_datasets=ordered_requested,
+            selected_datasets=runnable_selected,
+            required_datasets=runnable_required,
+            blocked_datasets=blocked,
+            disclosures=disclosures,
+        )
     )
     return NormalizedExportPlan(
         format_version=FORMAT_VERSION,

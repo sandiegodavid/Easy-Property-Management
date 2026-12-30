@@ -89,6 +89,30 @@ def _index_categories(
     return cat_map
 
 
+def _validate_module_ownership(item: ExportDatasetDescriptor) -> None:
+    if item.owning_module not in ALLOWED_OWNING_MODULES:
+        raise RegistryValidationError(
+            "unknown_owning_module",
+            f"Dataset '{item.key}' declares unknown owning module '{item.owning_module}'.",
+        )
+    if not item.required_modules:
+        raise RegistryValidationError(
+            "empty_required_modules",
+            f"Dataset '{item.key}' must declare at least one required module.",
+        )
+    if not item.source_tables:
+        raise RegistryValidationError(
+            "empty_source_tables",
+            f"Dataset '{item.key}' must declare at least one source table.",
+        )
+    for mod in item.required_modules:
+        if mod not in ALLOWED_REQUIRED_MODULES:
+            raise RegistryValidationError(
+                "unknown_required_module",
+                f"Dataset '{item.key}' declares unknown required module '{mod}'.",
+            )
+
+
 def _validate_single_descriptor(
     item: ExportDatasetDescriptor,
     category_map: Mapping[str, ExportCategoryDescriptor],
@@ -110,17 +134,7 @@ def _validate_single_descriptor(
             "milestone_mismatch",
             f"Dataset '{item.key}' milestone differs from category '{item.category}'.",
         )
-    if item.owning_module not in ALLOWED_OWNING_MODULES:
-        raise RegistryValidationError(
-            "unknown_owning_module",
-            f"Dataset '{item.key}' declares unknown owning module '{item.owning_module}'.",
-        )
-    for mod in item.required_modules:
-        if mod not in ALLOWED_REQUIRED_MODULES:
-            raise RegistryValidationError(
-                "unknown_required_module",
-                f"Dataset '{item.key}' declares unknown required module '{mod}'.",
-            )
+    _validate_module_ownership(item)
 
 
 def _validate_declared_columns(item: ExportDatasetDescriptor) -> set[str]:
@@ -128,6 +142,10 @@ def _validate_declared_columns(item: ExportDatasetDescriptor) -> set[str]:
         raise RegistryValidationError("empty_fields", f"Dataset '{item.key}' has no columns.")
     if not item.row_key:
         raise RegistryValidationError("empty_row_key", f"Dataset '{item.key}' has no row key.")
+    if not item.order_by:
+        raise RegistryValidationError(
+            "empty_order_by", f"Dataset '{item.key}' must declare deterministic order_by columns."
+        )
     col_names: set[str] = set()
     for col in item.fields:
         if not _COLUMN_NAME_RE.match(col.name):
@@ -163,6 +181,11 @@ def _validate_descriptor_fields(item: ExportDatasetDescriptor) -> None:
                 "undeclared_order_column",
                 f"Dataset '{item.key}' order_by references undeclared column '{order_col}'.",
             )
+    if not set(item.row_key).issubset(item.order_by):
+        raise RegistryValidationError(
+            "order_by_missing_row_key",
+            f"Dataset '{item.key}' order_by must include all row_key columns as a tie-breaker.",
+        )
     for ref in item.expected_references:
         if ref.column not in col_names:
             raise RegistryValidationError(
@@ -194,51 +217,86 @@ def _index_descriptors(
     return descriptor_map
 
 
+def _validate_single_dependency(
+    item: ExportDatasetDescriptor,
+    dep: str,
+    descriptors: Mapping[str, ExportDatasetDescriptor],
+    active_milestones: frozenset[Milestone],
+) -> None:
+    if dep == item.key:
+        raise RegistryValidationError(
+            "dependency_cycle", f"Dataset '{item.key}' cannot depend on itself."
+        )
+    target = descriptors.get(dep)
+    if target is None:
+        raise RegistryValidationError(
+            "unknown_dependency",
+            f"Dataset '{item.key}' depends on unknown dataset '{dep}'.",
+        )
+    if item.milestone == Milestone.A and target.milestone != Milestone.A:
+        raise RegistryValidationError(
+            "cross_milestone_dependency",
+            f"Milestone A dataset '{item.key}' cannot depend on Milestone B '{dep}'.",
+        )
+    if item.milestone in active_milestones and target.milestone not in active_milestones:
+        raise RegistryValidationError(
+            "inactive_dependency_for_active_milestone",
+            f"Active dataset '{item.key}' depends on inactive dataset '{dep}'.",
+        )
+    if item.required_disclosure is None and target.required_disclosure is not None:
+        raise RegistryValidationError(
+            "opt_in_dependency_leak",
+            f"Non-opt-in dataset '{item.key}' cannot depend on opt-in dataset '{dep}'.",
+        )
+
+
 def _validate_dataset_edges(
     item: ExportDatasetDescriptor,
     descriptors: Mapping[str, ExportDatasetDescriptor],
+    active_milestones: frozenset[Milestone],
 ) -> set[str]:
     seen_deps: set[str] = set()
     for dep in item.dependencies:
-        if dep == item.key:
-            raise RegistryValidationError(
-                "dependency_cycle", f"Dataset '{item.key}' cannot depend on itself."
-            )
         if dep in seen_deps:
             raise RegistryValidationError(
                 "duplicate_dependency",
                 f"Dataset '{item.key}' lists duplicate dependency '{dep}'.",
             )
-        target = descriptors.get(dep)
-        if target is None:
-            raise RegistryValidationError(
-                "unknown_dependency",
-                f"Dataset '{item.key}' depends on unknown dataset '{dep}'.",
-            )
-        if item.milestone == Milestone.A and target.milestone != Milestone.A:
-            raise RegistryValidationError(
-                "cross_milestone_dependency",
-                f"Milestone A dataset '{item.key}' cannot depend on Milestone B '{dep}'.",
-            )
+        _validate_single_dependency(item, dep, descriptors, active_milestones)
         seen_deps.add(dep)
     for ref in item.expected_references:
-        if ref.target_dataset not in descriptors:
+        ref_target = descriptors.get(ref.target_dataset)
+        if ref_target is None:
             raise RegistryValidationError(
                 "unknown_reference_target",
                 f"Dataset '{item.key}' references unknown dataset '{ref.target_dataset}'.",
             )
+        if item.milestone == Milestone.A and ref_target.milestone != Milestone.A:
+            raise RegistryValidationError(
+                "cross_milestone_reference",
+                f"Milestone A dataset '{item.key}' cannot reference Milestone B '{ref.target_dataset}'.",
+            )
     return seen_deps
 
 
-def _validate_dependency_graph(descriptors: Mapping[str, ExportDatasetDescriptor]) -> None:
+def _validate_dependency_graph(
+    descriptors: Mapping[str, ExportDatasetDescriptor],
+    active_milestones: frozenset[Milestone],
+) -> None:
     referenced_as_parent: set[str] = set()
     for item in descriptors.values():
-        referenced_as_parent.update(_validate_dataset_edges(item, descriptors))
+        referenced_as_parent.update(_validate_dataset_edges(item, descriptors, active_milestones))
     for parent_key in referenced_as_parent:
-        if not descriptors[parent_key].required_only_columns:
+        parent = descriptors[parent_key]
+        if not parent.required_only_columns:
             raise RegistryValidationError(
                 "missing_parent_columns",
                 f"Parent dataset '{parent_key}' must declare required_when_parent columns.",
+            )
+        if not set(parent.row_key).issubset(parent.required_only_columns):
+            raise RegistryValidationError(
+                "parent_missing_row_key_columns",
+                f"Parent dataset '{parent_key}' must mark all row_key columns required_when_parent.",
             )
     _assert_acyclic(descriptors)
 
@@ -301,7 +359,7 @@ class ExportRegistry:
         cfg = config or ExportRegistryConfig()
         cat_map = _index_categories(cfg.categories)
         descriptor_map = _index_descriptors(cfg.datasets, cat_map)
-        _validate_dependency_graph(descriptor_map)
+        _validate_dependency_graph(descriptor_map, cfg.active_milestones)
         reader_map, validator_map = _validate_bindings(descriptor_map, cfg)
 
         self._categories = tuple(sorted(cfg.categories, key=lambda c: c.display_order))
@@ -433,9 +491,32 @@ class ExportRegistry:
             context,
         )
 
+    def _transitive_dependencies(self, key: str) -> frozenset[str]:
+        visited: set[str] = set()
+        stack = list(self._descriptors[key].dependencies)
+        while stack:
+            dep = stack.pop()
+            if dep not in visited:
+                visited.add(dep)
+                stack.extend(self._descriptors[dep].dependencies)
+        return frozenset(visited)
+
     def execution_order(self, dataset_keys: Sequence[str]) -> tuple[str, ...]:
-        """Return dataset keys ordered children-before-parents for minimal reference collection."""
-        key_set = set(dataset_keys)
+        """Return dataset keys ordered children-before-parents across transitive dependencies."""
+        unique_keys: list[str] = []
+        seen: set[str] = set()
+        for key in dataset_keys:
+            if key not in self._descriptors:
+                raise ExportPlanError(
+                    "unknown_dataset",
+                    f"Dataset '{key}' is not part of contract {FORMAT_VERSION}.",
+                    {"dataset": key},
+                )
+            if key not in seen:
+                unique_keys.append(key)
+                seen.add(key)
+
+        ancestors = {key: self._transitive_dependencies(key) for key in unique_keys}
         visited: set[str] = set()
         order: list[str] = []
 
@@ -443,11 +524,11 @@ class ExportRegistry:
             if node in visited:
                 return
             visited.add(node)
-            for other in dataset_keys:
-                if node in self._descriptors[other].dependencies and other in key_set:
+            for other in unique_keys:
+                if node in ancestors[other]:
                     visit(other)
             order.append(node)
 
-        for key in dataset_keys:
+        for key in unique_keys:
             visit(key)
         return tuple(order)

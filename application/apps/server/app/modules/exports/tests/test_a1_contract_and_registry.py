@@ -734,6 +734,45 @@ def test_live_business_sqlite_schema_has_100_percent_inclusion_or_exclusion_cove
     assert "operator_recovery_records" in EXCLUDED_BUSINESS_TABLES
 
 
+def test_single_table_contract_descriptors_align_with_live_sqlite_nullability(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "business_nullability.sqlite"
+    initialize_latest_schema(db_path)
+    engine = create_sqlite_engine(db_path)
+    # Filtered projections that intentionally exclude NULL rows from their source table.
+    filtered_non_null_allowlist = {("people/owners", "party_id")}
+    try:
+        inspector = inspect(engine)
+        for item in DATASETS_V1:
+            if len(item.source_tables) != 1:
+                continue
+            table_name = item.source_tables[0]
+            db_nullable = {c["name"]: c["nullable"] for c in inspector.get_columns(table_name)}
+            for col in item.fields:
+                if (item.key, col.name) in filtered_non_null_allowlist:
+                    continue
+                if not col.nullable and col.name in db_nullable:
+                    assert db_nullable[col.name] is False, (
+                        f"{item.key}.{col.name} marked nullable=False but {table_name}.{col.name} is DB-nullable"
+                    )
+    finally:
+        engine.dispose()
+
+    # Explicitly verify A1-07 columns.
+    reg = ExportRegistry(
+        ExportRegistryConfig(active_milestones=frozenset({Milestone.A, Milestone.B}))
+    )
+    prov_ref = {f.name: f for f in reg.get("people/provider_references").descriptor.fields}
+    assert prov_ref["reference_name"].nullable is True
+    journal = {f.name: f for f in reg.get("maintenance/work_journal").descriptor.fields}
+    assert journal["follow_up_required"].nullable is True
+    assert journal["operator_verified"].nullable is True
+    comm = {f.name: f for f in reg.get("communications/communications").descriptor.fields}
+    assert comm["occurred_at_utc"].nullable is False
+    assert comm["recorded_at_utc"].nullable is True
+
+
 def test_registry_rejects_cycles_missing_readers_and_contract_defects() -> None:
     # 1. Dependency cycle (A -> B -> A)
     ds_a = ExportDatasetDescriptor(
@@ -816,6 +855,69 @@ def test_registry_rejects_cycles_missing_readers_and_contract_defects() -> None:
             ExportRegistryConfig(datasets=(bad_milestone_dep, *DATASETS_V1[1:])),
         )
     assert exc_ms.value.code == "cross_milestone_dependency"
+
+    # 9. Active Milestone B without Milestone A fails dependency closure (A1-08).
+    with pytest.raises(RegistryValidationError) as exc_inactive_dep:
+        ExportRegistry(ExportRegistryConfig(active_milestones=frozenset({Milestone.B})))
+    assert exc_inactive_dep.value.code == "inactive_dependency_for_active_milestone"
+
+    # 10. Non-opt-in dataset depending on opt-in dataset rejected (A1-08).
+    opt_in_leak = replace(
+        DATASETS_V1[0],
+        dependencies=("people/provider_references",),
+    )
+    with pytest.raises(RegistryValidationError) as exc_leak:
+        ExportRegistry(ExportRegistryConfig(datasets=(opt_in_leak, *DATASETS_V1[1:])))
+    assert exc_leak.value.code == "opt_in_dependency_leak"
+
+    # 11. Empty required_modules, empty source_tables, empty order_by, order_by missing row_key.
+    with pytest.raises(RegistryValidationError) as exc_rm:
+        ExportRegistry(
+            ExportRegistryConfig(datasets=(replace(DATASETS_V1[0], required_modules=()),))
+        )
+    assert exc_rm.value.code == "empty_required_modules"
+
+    with pytest.raises(RegistryValidationError) as exc_st:
+        ExportRegistry(ExportRegistryConfig(datasets=(replace(DATASETS_V1[0], source_tables=()),)))
+    assert exc_st.value.code == "empty_source_tables"
+
+    with pytest.raises(RegistryValidationError) as exc_ob:
+        ExportRegistry(ExportRegistryConfig(datasets=(replace(DATASETS_V1[0], order_by=()),)))
+    assert exc_ob.value.code == "empty_order_by"
+
+    with pytest.raises(RegistryValidationError) as exc_ob_rk:
+        ExportRegistry(
+            ExportRegistryConfig(datasets=(replace(DATASETS_V1[0], order_by=("display_name",)),))
+        )
+    assert exc_ob_rk.value.code == "order_by_missing_row_key"
+
+    # 12. Parent missing row_key column in required_when_parent.
+    parent_no_rk = replace(
+        DATASETS_V1[0],
+        fields=(
+            ExportFieldDescriptor("property_id", FieldKind.ID, required_when_parent=False),
+            ExportFieldDescriptor("display_name", FieldKind.TEXT, required_when_parent=True),
+        ),
+        row_key=("property_id",),
+        order_by=("property_id",),
+    )
+    child_ds = replace(
+        DATASETS_V1[1],
+        dependencies=("portfolio/properties",),
+        expected_references=(ExportReferenceExpectation("property_id", "portfolio/properties"),),
+    )
+    with pytest.raises(RegistryValidationError) as exc_parent_rk:
+        ExportRegistry(ExportRegistryConfig(datasets=(parent_no_rk, child_ds)))
+    assert exc_parent_rk.value.code == "parent_missing_row_key_columns"
+
+    # 13. Milestone A expected_references targeting Milestone B rejected.
+    bad_ref_ms = replace(
+        DATASETS_V1[0],
+        expected_references=(ExportReferenceExpectation("property_id", "maintenance/issues"),),
+    )
+    with pytest.raises(RegistryValidationError) as exc_ref_ms:
+        ExportRegistry(ExportRegistryConfig(datasets=(bad_ref_ms, *DATASETS_V1[1:])))
+    assert exc_ref_ms.value.code == "cross_milestone_reference"
 
 
 def test_registry_accepts_full_milestone_a_readers_and_reports_catalog_coverage() -> None:

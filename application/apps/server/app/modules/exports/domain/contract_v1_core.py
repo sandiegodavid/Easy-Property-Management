@@ -483,7 +483,7 @@ _PEOPLE_DATASETS: tuple[ExportDatasetDescriptor, ...] = (
         fields=(
             _f("reference_id", FieldKind.ID, req=True),
             _f("provider_party_id", FieldKind.ID, req=True),
-            _f("reference_name", req=True),
+            _f("reference_name"),
             _f("organization_name"),
             _f("relationship"),
             _f("email"),

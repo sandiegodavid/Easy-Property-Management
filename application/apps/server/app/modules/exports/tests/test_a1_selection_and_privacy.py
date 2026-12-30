@@ -67,6 +67,13 @@ def test_selection_walks_required_parent_edges_only_and_orders_children_first() 
     assert order.index("leases/leases") < order.index("portfolio/spaces")
     assert order.index("portfolio/spaces") < order.index("portfolio/properties")
 
+    # Non-closed subset still orders child before transitive ancestor (A1-08).
+    subset_order = reg.execution_order(["portfolio/properties", "leases/leases"])
+    assert subset_order == ("leases/leases", "portfolio/properties")
+    with pytest.raises(ExportPlanError) as exc_exec_unknown:
+        reg.execution_order(["portfolio/unknown"])
+    assert exc_exec_unknown.value.code == "unknown_dataset"
+
     # Deep chain: recurring_charges -> lease_terms -> leases -> spaces -> properties
     deep_plan = reg.plan_selection(["leases/recurring_charges"])
     assert deep_plan.required_datasets == (
@@ -150,6 +157,16 @@ def test_invalid_selections_and_disclosures_are_rejected() -> None:
         )
     assert exc_no_prov.value.code == "inapplicable_disclosure"
 
+    # A1-03: people/providers alone without opt-in provider files rejects include_provider_references.
+    with pytest.raises(ExportPlanError) as exc_prov_alone:
+        reg_a.plan_selection(
+            ["people/providers"],
+            disclosures=DisclosureOptions(include_provider_references=True),
+        )
+    assert exc_prov_alone.value.code == "inapplicable_disclosure"
+    prov_plan = reg_a.plan_selection(["people/providers"])
+    assert DisclosureFlag.PROVIDER_REFERENCES not in prov_plan.applicable_disclosures
+
     # Resetting sensitive options clears all 4 flags for reuse/retry.
     assert DisclosureOptions.reset_sensitive().any_enabled() is False
 
@@ -190,6 +207,43 @@ def test_tier2_read_blocked_withholds_affected_datasets_and_prunes_orphan_depend
     assert pruned.blocked_datasets[0].reason_code == "required_dependency_blocked"
     assert pruned.blocked_datasets[0].blocked_by_module == "portfolio"
 
+    # A1-01: selection_digest distinguishes blocked plans from unblocked subsets and each other.
+    leases_only = reg.plan_selection(["leases/leases"])
+    assert plan.selection_digest != leases_only.selection_digest
+    all_blocked_leases = reg.plan_selection(
+        ["leases/leases"],
+        read_blocked_modules=frozenset({"portfolio"}),
+    )
+    assert owner_acct_plan.selection_digest != all_blocked_leases.selection_digest
+
+    # A1-02: applicable_disclosures and validation run AFTER Tier 2 withholding.
+    blocked_priv_plan = reg.plan_selection(
+        ["people/parties", "money/financial_activity"],
+        read_blocked_modules=frozenset({"finance"}),
+    )
+    assert blocked_priv_plan.applicable_disclosures == ()
+    with pytest.raises(ExportPlanError) as exc_blocked_priv:
+        reg.plan_selection(
+            ["people/parties", "money/financial_activity"],
+            disclosures=DisclosureOptions(include_private_notes=True),
+            read_blocked_modules=frozenset({"finance"}),
+        )
+    assert exc_blocked_priv.value.code == "inapplicable_disclosure"
+
+    reg_ab = _registry_ab()
+    blocked_comm_plan = reg_ab.plan_selection(
+        ["people/parties", "communications/communications"],
+        read_blocked_modules=frozenset({"communications"}),
+    )
+    assert blocked_comm_plan.applicable_disclosures == ()
+    with pytest.raises(ExportPlanError) as exc_blocked_comm:
+        reg_ab.plan_selection(
+            ["people/parties", "communications/communications"],
+            disclosures=DisclosureOptions(include_communication_content=True),
+            read_blocked_modules=frozenset({"communications"}),
+        )
+    assert exc_blocked_comm.value.code == "inapplicable_disclosure"
+
 
 def test_field_disclosure_rules_and_draft_content_intersection() -> None:
     reg_ab = _registry_ab()
@@ -229,7 +283,7 @@ def test_privacy_fixtures_block_secrets_urls_locators_and_never_echo_raw_values(
     for allowed_entity in ("property", "space", "lease", "maintenance_issue", "expense"):
         assert is_prohibited_entity_type(allowed_entity) is False
 
-    # Public URL allowlist & secret-link rejection
+    # Public URL allowlist & secret-link rejection (including A1-05 edge cases)
     assert validate_public_url("https://www.yelp.com/biz/acme-plumbing") is None
     assert validate_public_url("http://example.org/reviews/123") is None
     assert validate_public_url("file:///etc/passwd") == "prohibited_url_scheme"
@@ -238,6 +292,11 @@ def test_privacy_fixtures_block_secrets_urls_locators_and_never_echo_raw_values(
     assert validate_public_url("https://user:pass@example.com/a") == "prohibited_url_credentials"
     assert validate_public_url("https://127.0.0.1:8080/internal") == "prohibited_private_url_host"
     assert validate_public_url("https://10.0.0.5/doc") == "prohibited_private_url_host"
+    assert validate_public_url("http://127.1/admin") == "prohibited_private_url_host"
+    assert validate_public_url("http://0177.0.0.1/admin") == "prohibited_private_url_host"
+    assert validate_public_url("http://100.64.0.1/internal") == "prohibited_private_url_host"
+    assert validate_public_url("https://[::1/bad") == "prohibited_invalid_url"
+    assert validate_public_url("https://example.com/a\nnewline") == "prohibited_invalid_url"
     assert (
         validate_public_url("https://example.com/file?X-Amz-Signature=deadbeef")
         == "prohibited_url_secret_param"
@@ -246,22 +305,68 @@ def test_privacy_fixtures_block_secrets_urls_locators_and_never_echo_raw_values(
         validate_public_url("https://example.com/file?token=secret123")
         == "prohibited_url_secret_param"
     )
+    assert (
+        validate_public_url("https://example.com/file?api-key=secret123")
+        == "prohibited_url_secret_param"
+    )
+    assert (
+        validate_public_url("https://example.com/file?auth_token=secret123")
+        == "prohibited_url_secret_param"
+    )
+    assert (
+        validate_public_url("https://example.com/file?X-Amz-Algorithm=AWS4-HMAC-SHA256")
+        == "prohibited_url_secret_param"
+    )
+    assert (
+        validate_public_url("https://example.com/callback#access_token=secret123")
+        == "prohibited_url_secret_param"
+    )
 
-    # Masked payment reference allowlist
+    # Masked payment reference allowlist (including A1-06 multi-group raw rejection)
     assert validate_masked_payment_reference("****1234") is None
     assert validate_masked_payment_reference("••••4242") is None
+    assert validate_masked_payment_reference("ACH ****4242") is None
     assert validate_masked_payment_reference("Check #1042") is None
     assert validate_masked_payment_reference("4111111111111111") == "prohibited_bank_or_card_data"
     assert validate_masked_payment_reference("1234567890") == "prohibited_raw_payment_reference"
+    assert validate_masked_payment_reference("1234-5678-9012") == "prohibited_raw_payment_reference"
+    assert validate_masked_payment_reference("021-000-021") == "prohibited_raw_payment_reference"
+    assert (
+        validate_masked_payment_reference("123 456 789 012") == "prohibited_raw_payment_reference"
+    )
+    assert validate_masked_payment_reference("123-456") == "prohibited_raw_payment_reference"
 
-    # Field privacy scanner catches prohibited patterns without echoing raw values.
+    # Field privacy scanner: ordinary English text must NOT false-positive (A1-04).
+    required_summary = ExportFieldDescriptor("summary", FieldKind.TEXT, nullable=False)
+    for safe_english in (
+        "Routing plumber to unit 2B",
+        "Swift response from tenant regarding leak",
+        "Bank account closed by owner last month",
+        "Account manager confirmed move-in inspection",
+        "ABA schedule update for vendor",
+    ):
+        ok = check_field_privacy(required_summary, safe_english)
+        assert ok.allowed is True, (
+            f"False positive on ordinary English: {safe_english!r} -> {ok.violation}"
+        )
+
+    # Field privacy scanner catches prohibited patterns without echoing raw values (A1-04).
     optional_note = ExportFieldDescriptor("notes", FieldKind.TEXT, nullable=True)
     required_url = ExportFieldDescriptor("url", FieldKind.PUBLIC_URL, nullable=False)
     samples = [
         ("SSN 123-45-6789 on file", "prohibited_official_identifier"),
+        ("SSN 123 45 6789 on file", "prohibited_official_identifier"),
+        ("SSN 123456789 on file", "prohibited_official_identifier"),
+        ("EIN 12-3456789", "prohibited_official_identifier"),
         ("SSN ***-**-6789", "prohibited_official_identifier"),
+        ("SSN: XXX-XX-6789", "prohibited_official_identifier"),
+        ("SSN xxx-xx-6789", "prohibited_official_identifier"),
+        ("EIN **-***6789", "prohibited_official_identifier"),
         ("Card 4111-1111-1111-1111", "prohibited_bank_or_card_data"),
         ("Routing 021000021", "prohibited_bank_or_card_data"),
+        ("Bank account 1234567890", "prohibited_bank_or_card_data"),
+        ("IBAN DE89370400440532013000", "prohibited_bank_or_card_data"),
+        ("SWIFT: CHASUS33", "prohibited_bank_or_card_data"),
         ("-----BEGIN RSA PRIVATE KEY-----\nabc", "prohibited_private_key"),
         (
             "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.abcdefghijklmnop",
