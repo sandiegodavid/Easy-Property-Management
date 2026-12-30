@@ -1,152 +1,107 @@
 DATA-004 Slice A12 Code Review
 Commit: e9007f45 (branch CSV-export, parent 87379cc7)
+Re-reviewed Commit: 46f13ce7
 Reviewed: 2026-12-30
+Re-reviewed: 2026-12-30
 Reviewer: Independent Review Subagent
-Verdict: CHANGES REQUESTED (6 open: 1 P0, 4 P1, 1 P2; 0 regressed)
+Verdict: APPROVED (0 open, 0 regressed; 6 resolved on 2026-12-30)
 
 Scope reviewed:
-- DATA-004 Slice A12 ("Progress, cancel, navigation, retry, results, recent exports, download,
-  expiry and deletion") against docs/active/DATA-004_DESIGN.md (Sections 2, 5, 8) and AGENTS.md.
+- Focused re-review of findings A12-01 through A12-06 from commit e9007f45 against
+  commit 46f13ce7 and docs/pending_code_review_comments/DATA_004_SLICE_A12_e9007f45_REVIEW_RESPONSE.txt.
 
 ================================================================================
-1. Download Step-Up & Session Draft Lifecycle (apps/web/src/app/csv-export.tsx)
+OPEN FINDINGS
 ================================================================================
 
-[A12-01] [P0] Same-tab download step-up triggers an unsolicited automatic download in useEffect
-without an explicit click, skips downloading/410 handling, and caches expired 5-minute challenges
-for 15 minutes
+None (0 open, 0 regressed).
+
+================================================================================
+RESOLVED FINDINGS (review date: 2026-12-30; eligible for removal after 30 days)
+================================================================================
+
+--- 1. Download Step-Up & Session Draft Lifecycle (csv-export-storage.ts, csv-export.tsx, csv-export-panels.tsx) ---
+
+[A12-01] [P0] [resolved 2026-12-30] Same-tab download step-up triggers an unsolicited automatic
+download in useEffect without an explicit click, skips downloading/410 handling, and caches
+expired 5-minute challenges for 15 minutes
 - Files:
-  - application/apps/web/src/app/csv-export.tsx:1303-1337 (same-tab download step-up effect)
-  - application/apps/web/src/app/csv-export.tsx:108-137, 219-236 (loadSessionDraft, loadDownloadStepUpDraft)
-- Details:
-  1. When returning from same-tab download verification (`/settings/data/export#recent_auth_grant=...`),
-     the effect at lines 1304-1337 calls `downloadCsvExportArtifact(...)` automatically on mount
-     with no user gesture. This violates DATA-004_DESIGN.md Section 2 ("Require an explicit click...
-     No Home task, unsolicited download or notification email") and risks browsers blocking the
-     programmatic `anchor.click()` download while permanently consuming the single-use grant.
-  2. That effect never sets `downloading`, does not refresh `recentOperations` on HTTP 410, and
-     leaves the consumed/expired `downloadChallenge` in `sessionStorage` when an error occurs
-     (`clearDownloadStepUpDraft` is only called on success).
-  3. Both `loadSessionDraft` (lines 108-137) and `loadDownloadStepUpDraft` (lines 219-236) enforce
-     `DRAFT_TTL_MS` (15 minutes) but never validate `challenge.expiresAt` (5-minute maximum step-up
-     validity), restoring already-expired challenges across reloads for up to 10 extra minutes.
-- Required fix:
-  - On same-tab download step-up return, keep the verified grant in memory only and render an
-    explicit primary button (e.g. "Verification complete — Download export ZIP") that invokes
-    `executeDownload(inspectedOp, verifiedGrant)` on click; clear stale `downloadChallenge` and
-    `downloadDraft` on terminal errors (403/410) and refresh history on 410.
-  - Reject and clear any stored draft challenge whose `challenge.expiresAt <= Date.now()` in
-    `loadSessionDraft` and `loadDownloadStepUpDraft`.
+  - application/apps/web/src/app/csv-export-storage.ts:65-116, 178-200
+  - application/apps/web/src/app/csv-export.tsx:1010-1064, 1140-1240
+  - application/apps/web/src/app/csv-export-panels.tsx:384-403
+- Verification (commit 46f13ce7):
+  - Same-tab redirect return and popup/BroadcastChannel download grant receipt stage the
+    verified grant strictly in memory (`verifiedDownloadGrant`) and render an explicit click
+    button (`data-testid="csv-verified-download-btn"`) calling `executeDownload(op, grant)`—no
+    unsolicited auto-downloads occur in `useEffect`.
+  - `executeDownload` clears `verifiedDownloadGrant`, `downloadChallenge`, and the
+    `sessionStorage` download draft on terminal 403/410 errors, and refreshes history on 410.
+  - `loadSessionDraft` and `loadDownloadStepUpDraft` validate `challenge.expiresAt > Date.now()`
+    via `isChallengeValid` and clear expired challenges.
+  - Verified in Playwright test 5 (`csv-export.spec.ts`).
 
-================================================================================
-2. Active Progress Polling & History Inspection (apps/web/src/app/csv-export.tsx)
-================================================================================
+--- 2. Active Progress Polling & History Inspection (apps/web/src/app/csv-export.tsx) ---
 
-[A12-02] [P1] Live polling overwrites the operator's inspected historical export every 1.5 s and
-can fail to terminate on a raced terminal transition
+[A12-02] [P1] [resolved 2026-12-30] Live polling overwrites the operator's inspected historical
+export every 1.5 s and can fail to terminate on a raced terminal transition
 - Files:
-  - application/apps/web/src/app/csv-export.tsx:862-910 (activePendingOpId & pollOnce effect)
-  - application/apps/web/src/app/csv-export.tsx:1671-1695 (ActiveExportProgressPanel / ExportResultInspectionPanel rendering)
-- Details:
-  1. When an export is pending (`activePendingOpId` falls back to `recentOperations.find(...)` at
-     line 868) and the operator clicks "Inspect" on an earlier completed export in Recent exports,
-     `pollOnce` unconditionally calls `setInspectedOp(latest)` (line 879), replacing the inspected
-     history item with the pending job every 1.5 seconds.
-  2. `if (!isPendingExportState(latest.lifecycleState)) { ... return; }` is nested inside
-     `if (lastStageRef.current !== ...)` (lines 881-899). If `latest` is already terminal and
-     `lastStageRef.current` already matched (e.g. via a focus or BroadcastChannel refresh race),
-     the early `return` is bypassed and the 1.5 s polling loop keeps running unnecessarily.
-- Required fix:
-  - Track the active pending operation independently of the user-selected `inspectedOp` (keep
-    `ActiveExportProgressPanel` visible for the running job and update `recentOperations`, while
-    only updating `inspectedOp` if it refers to that same operation ID—or when it transitions to
-    terminal if no other specific history item is pinned).
-  - Stop polling unconditionally whenever `!isPendingExportState(latest.lifecycleState)`.
+  - application/apps/web/src/app/csv-export.tsx:644-696, 1625-1660
+- Verification (commit 46f13ce7):
+  - Decoupled `activePendingOp` from `inspectedOp` (with `inspectedOpIdRef` preserving the
+    selected history item across 1.5 s polling ticks while `ActiveExportProgressPanel` remains
+    visible for the running job).
+  - Unconditionally exits polling whenever `!isPendingExportState(latest.lifecycleState)`,
+    outside the `stageChanged` guard.
+  - Verified in Playwright test 5 (`csv-export.spec.ts`).
 
-================================================================================
-3. Accessibility & Dialog Semantics (apps/web/src/app/csv-export-panels.tsx, csv-export.tsx)
-================================================================================
+--- 3. Accessibility & Dialog Semantics (csv-export-panels.tsx, csv-export.tsx) ---
 
-[A12-03] [P1] DeleteServerCopyDialog does not return focus after dismissal or deletion
+[A12-03] [P1] [resolved 2026-12-30] DeleteServerCopyDialog does not return focus after
+dismissal or deletion
 - Files:
-  - application/apps/web/src/app/csv-export-panels.tsx:564-620 (DeleteServerCopyDialog)
-  - application/apps/web/src/app/csv-export.tsx:1420-1440, 1678-1695, 2161-2166
-- Details:
-  When the operator closes `DeleteServerCopyDialog` via "Keep server copy" or Escape, focus is
-  not returned to the triggering "Delete server copy" button (because `dialog.showModal()` runs
-  in a `useEffect` and `onDismiss` only clears state). After confirming deletion, the trigger
-  button is unmounted and focus drops to `document.body` instead of moving to a meaningful
-  heading or status target in the result panel.
-- Contract: DATA-004_DESIGN.md Section 2 ("Interaction acceptance: ... error focus and return
-  focus after dialogs.").
-- Required fix:
-  - Capture the previously focused element (or trigger ref) before opening the dialog; restore
-    focus to the trigger button on cancel/Escape, and focus a `tabIndex={-1}` heading/status
-    region in the result panel after deletion succeeds. Cover focus restoration in
-    `csv-export.spec.ts`.
+  - application/apps/web/src/app/csv-export-panels.tsx:210-237, 603-642
+  - application/apps/web/src/app/csv-export.tsx:1310-1325
+- Verification (commit 46f13ce7):
+  - `DeleteServerCopyDialog` captures `document.activeElement` before `showModal()` and restores
+    focus to the trigger button on cancel/Escape.
+  - After confirmed deletion, `resultFocusToken` moves focus to the `tabIndex={-1}` result
+    heading (`data-testid="csv-export-result-heading"`).
+  - Verified in Playwright test 1 (`csv-export.spec.ts`).
 
-================================================================================
-4. Download Stream Error Handling (apps/web/src/app/csv-export-api.ts)
-================================================================================
+--- 4. Download Stream Error Handling (apps/web/src/app/csv-export-api.ts) ---
 
-[A12-04] [P1] Mid-stream download aborts bypass ExportApiError handling because response.blob()
-is outside try/catch
+[A12-04] [P1] [resolved 2026-12-30] Mid-stream download aborts bypass ExportApiError handling
+because response.blob() is outside try/catch
 - Files:
-  - application/apps/web/src/app/csv-export-api.ts:224-256 (downloadCsvExportArtifact)
-- Details:
-  Only `fetch(...)` is inside `try/catch` (lines 225-239); `await response.blob()` (line 244) is
-  outside it. If the connection drops or the server aborts the stream mid-transfer (e.g. session
-  revocation or network reset), a raw browser `TypeError` escapes instead of an `ExportApiError`
-  with `outcomeUnknown = true` and the user-friendly interrupted-download guidance.
-- Required fix:
-  - Wrap `await response.blob()` in `try/catch` and throw `ExportApiError(0, "network_error",
-    "Download interrupted before completing. You can try downloading again before the export
-    expires.", null, true)`.
+  - application/apps/web/src/app/csv-export-api.ts:255-269
+- Verification (commit 46f13ce7):
+  - Wrapped `await response.blob()` in `try/catch` throwing `ExportApiError(0, "network_error",
+    "Download interrupted before completing...", null, true)`.
 
-================================================================================
-5. Shell Status Link Lifecycle (apps/web/src/app/csv-export-shell-link.tsx)
-================================================================================
+--- 5. Shell Status Link Lifecycle (apps/web/src/app/csv-export-shell-link.tsx) ---
 
-[A12-05] [P1] CsvExportShellStatus retains stale status on 401/403 and after archive expiry
+[A12-05] [P1] [resolved 2026-12-30] CsvExportShellStatus retains stale status on 401/403 and
+after archive expiry
 - Files:
-  - application/apps/web/src/app/csv-export-shell-link.tsx:35-84
-- Details:
-  1. In `poll()` (lines 55-68), catching an error—including HTTP 401 (session expired) or 403
-     (role changed / Primary transferred / subscription expired)—leaves the stale `highlightOp`
-     banner visible and continues polling every 30 s indefinitely.
-  2. When a ready export reaches `expiresAt` between 30 s polls, the shell banner continues
-     showing "CSV export ready to download" for up to 30 s past expiry.
-- Required fix:
-  - On `ExportApiError` with status 401 or 403, immediately call `setHighlightOp(null)` and stop
-    scheduling further polls.
-  - For a ready export with numeric `expiresAt`, cap the next poll delay to
-    `Math.min(30_000, Math.max(1_000, picked.expiresAt - Date.now()))` and avoid rendering a
-    ready banner once `expiresAt <= Date.now()`.
+  - application/apps/web/src/app/csv-export-shell-link.tsx:35-110
+- Verification (commit 46f13ce7):
+  - On `ExportApiError` with status 401 or 403, immediately sets `stopped = true`, clears
+    `highlightOp`, stops polling, and ignores BroadcastChannel nudges.
+  - Caps ready-archive poll delay to `Math.min(30_000, Math.max(1_000, picked.expiresAt - now))`
+    and refuses to render once `highlightOp.expiresAt <= nowMs`.
+  - Verified 401 clearing in Playwright test 5 (`csv-export.spec.ts`).
 
-================================================================================
-6. Recovery Edge Cases & Maintainability (apps/web/src/app/csv-export.tsx)
-================================================================================
+--- 6. Recovery Edge Cases & Maintainability (csv-export-storage.ts, csv-export.tsx) ---
 
-[A12-06] [P2] Uncertain-submission auto-resolution duplicates resolveUncertainSubmission without
-a resolvingUncertain guard; handleRetryFailedCategories checks stale catalog availability
+[A12-06] [P2] [resolved 2026-12-30] Uncertain-submission auto-resolution duplicates
+resolveUncertainSubmission without a resolvingUncertain guard; handleRetryFailedCategories
+checks stale catalog availability
 - Files:
-  - application/apps/web/src/app/csv-export.tsx:744-827 (resolveUncertainSubmission & auto-resolve effect)
-  - application/apps/web/src/app/csv-export.tsx:1441-1467 (handleRetryFailedCategories)
-- Details:
-  1. The auto-resolve `useEffect` (lines 782-827) duplicates `resolveUncertainSubmission` (lines
-     744-780) without setting `resolvingUncertain = true`, leaving the "Check submission status"
-     button enabled while `/by-key/{key}` is already in flight and allowing duplicate concurrent
-     lookups.
-  2. `handleRetryFailedCategories` filters failed/blocked datasets against `allAvailableKeys` from
-     the initially mounted `catalog` state. If a previously Tier-2 `read_blocked` module became
-     readable after the page opened, clicking "Retry failed categories" rejects locally with
-     "None of the failed categories are currently selectable to retry" without refreshing
-     `/catalog`.
-  3. (Clean Code / SRP) `csv-export.tsx` is now 2,167 lines with ~1,700 lines in
-     `CsvExportSettings`. Extracting session-draft storage helpers and selection/review
-     sub-components will improve readability and testability before A13/A14.
-- Required fix:
-  - Deduplicate uncertain-submission resolution so the auto-resolve effect shares the
-    `resolvingUncertain`-guarded flow (with cancellation safety).
-  - Refresh `fetchExportCatalog()` in `handleRetryFailedCategories` (updating `catalog`) before
-    determining which failed/blocked categories are currently selectable to retry.
+  - application/apps/web/src/app/csv-export-storage.ts:1-232
+  - application/apps/web/src/app/csv-export.tsx:555-610, 1327-1367
+- Verification (commit 46f13ce7):
+  - Deduplicated uncertain-submission resolution into a single `resolveUncertainSubmission`
+    guarded by `inFlightUncertainKeyRef` and `resolvingUncertain`.
+  - `handleRetryFailedCategories` refreshes `/catalog` before evaluating selectable failed or
+    previously Tier-2 read-blocked datasets (verified in Playwright test 5).
+  - Extracted session/draft/step-up storage helpers into `csv-export-storage.ts`.
