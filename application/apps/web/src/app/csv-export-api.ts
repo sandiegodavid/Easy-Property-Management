@@ -16,6 +16,9 @@ export type ExportCreateRequest = components["schemas"]["ExportCreateRequest"];
 export type ExportOperationResponse = components["schemas"]["ExportOperationResponse"];
 export type ExportOperationListResponse = components["schemas"]["ExportOperationListResponse"];
 export type ExportDownloadRequest = components["schemas"]["ExportDownloadRequest"];
+export type ExportDatasetOutcomeContract = components["schemas"]["ExportDatasetOutcomeContract"];
+
+export const CSV_EXPORT_SYNC_CHANNEL = "epm-csv-export-sync";
 
 export const DEFAULT_DISCLOSURES: ExportDisclosureOptionsBody = {
   includePrivateNotes: false,
@@ -28,18 +31,37 @@ export class ExportApiError extends Error {
   status: number;
   code: string;
   retryAfterSeconds: number | null;
+  outcomeUnknown: boolean;
 
   constructor(
     status: number,
     code: string,
     message: string,
     retryAfterSeconds: number | null = null,
+    outcomeUnknown = false,
   ) {
     super(message);
     this.name = "ExportApiError";
     this.status = status;
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.outcomeUnknown = outcomeUnknown;
+  }
+}
+
+export function broadcastExportSync(workspaceId: string, operationId?: string): void {
+  if (typeof BroadcastChannel === "undefined") return;
+  try {
+    const channel = new BroadcastChannel(CSV_EXPORT_SYNC_CHANNEL);
+    channel.postMessage({
+      type: "csv-export-changed",
+      workspaceId,
+      operationId: operationId ?? null,
+      at: Date.now(),
+    });
+    channel.close();
+  } catch {
+    // Ignore broadcast errors in restricted environments.
   }
 }
 
@@ -72,11 +94,11 @@ async function parseError(response: Response, fallback: string): Promise<ExportA
   const retryRaw = payload?.retryAfterSeconds;
   const retryAfterSeconds =
     typeof retryRaw === "number" && Number.isFinite(retryRaw) ? retryRaw : null;
-  return new ExportApiError(response.status, code, message, retryAfterSeconds);
+  return new ExportApiError(response.status, code, message, retryAfterSeconds, false);
 }
 
-function requestHeaders(mutating: boolean): Record<string, string> {
-  const headers: Record<string, string> = { Accept: "application/json" };
+function requestHeaders(mutating: boolean, accept = "application/json"): Record<string, string> {
+  const headers: Record<string, string> = { Accept: accept };
   if (mutating) {
     headers["Content-Type"] = "application/json";
     const csrf = hostedCsrfToken();
@@ -97,17 +119,36 @@ async function requestJson<T>(
       "Your session needs to be refreshed before continuing.",
     );
   }
-  const response = await fetch(`${EXPORTS_BASE}${path}`, {
-    method: options.method,
-    credentials: "same-origin",
-    headers: requestHeaders(mutating),
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${EXPORTS_BASE}${path}`, {
+      method: options.method,
+      credentials: "same-origin",
+      headers: requestHeaders(mutating),
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch {
+    throw new ExportApiError(
+      0,
+      "network_error",
+      "Connection was interrupted before the server response arrived.",
+      null,
+      true,
+    );
+  }
   await checkHostedResponse(response);
   if (!response.ok) {
     throw await parseError(response, options.fallbackError);
   }
   return (await response.json()) as T;
+}
+
+function extractFilename(contentDisposition: string | null): string {
+  if (!contentDisposition) return "Stedana-Export.zip";
+  const match = /filename="([^"]+)"/i.exec(contentDisposition);
+  if (match && match[1]) return match[1];
+  const bare = /filename=([^\s;]+)/i.exec(contentDisposition);
+  return bare && bare[1] ? bare[1] : "Stedana-Export.zip";
 }
 
 export function fetchExportCatalog(): Promise<ExportCatalogResponse> {
@@ -161,5 +202,74 @@ export function fetchExportOperation(operationId: string): Promise<ExportOperati
   return requestJson<ExportOperationResponse>(`/${encodeURIComponent(operationId)}`, {
     method: "GET",
     fallbackError: "Export status could not be loaded.",
+  });
+}
+
+export function cancelCsvExport(operationId: string): Promise<ExportOperationResponse> {
+  return requestJson<ExportOperationResponse>(`/${encodeURIComponent(operationId)}/cancel`, {
+    method: "POST",
+    fallbackError: "Could not cancel the pending export.",
+  });
+}
+
+export function beginDownloadChallenge(operationId: string): Promise<ExportChallengeResponse> {
+  return requestJson<ExportChallengeResponse>(
+    `/${encodeURIComponent(operationId)}/challenges/download`,
+    {
+      method: "POST",
+      fallbackError: "Could not start fresh download verification.",
+    },
+  );
+}
+
+export async function downloadCsvExportArtifact(
+  operationId: string,
+  body: ExportDownloadRequest,
+): Promise<{ filename: string; sizeBytes: number }> {
+  if (hostedMode() && !hostedCsrfToken()) {
+    throw new ExportApiError(
+      401,
+      "session_expired",
+      "Your session needs to be refreshed before downloading.",
+    );
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${EXPORTS_BASE}/${encodeURIComponent(operationId)}/download`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: requestHeaders(true, "application/zip, application/json"),
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new ExportApiError(
+      0,
+      "network_error",
+      "Download interrupted before completing. You can try downloading again before the export expires.",
+      null,
+      true,
+    );
+  }
+  await checkHostedResponse(response);
+  if (!response.ok) {
+    throw await parseError(response, "Export download could not be started.");
+  }
+  const filename = extractFilename(response.headers.get("content-disposition"));
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+  return { filename, sizeBytes: blob.size };
+}
+
+export function deleteCsvExportArtifact(operationId: string): Promise<ExportOperationResponse> {
+  return requestJson<ExportOperationResponse>(`/${encodeURIComponent(operationId)}/artifact`, {
+    method: "DELETE",
+    fallbackError: "Could not delete the server copy of this export.",
   });
 }

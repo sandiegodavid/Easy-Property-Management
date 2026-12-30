@@ -71,6 +71,7 @@ import { ContactList } from "../workflows/identity-detail";
 import { HostedMaintenanceBanner } from "./hosted-settings";
 import { HostedTeamSettings } from "./hosted-team";
 import { CsvExportSettings } from "./csv-export";
+import { CsvExportShellStatus } from "./csv-export-shell-link";
 import { hostedMode, supportContact } from "./hosted-session-state";
 import { useFeedbackAvailability } from "./product-feedback";
 import { useCapability, useCurrentMember, useIsReader } from "./capabilities";
@@ -767,6 +768,7 @@ function Layout() {
           </aside>
         )}
         <CapacityDraftReturn />
+        <CsvExportShellStatus />
         {(bootstrap.degradedModules?.length ?? 0) > 0 && (
           <div role="status" className="workspace-degraded-banner">
             {(bootstrap.degradedModules ?? []).map((item) => (
