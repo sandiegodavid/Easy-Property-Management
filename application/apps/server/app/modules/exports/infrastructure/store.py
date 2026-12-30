@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import uuid
@@ -48,6 +49,8 @@ from app.modules.exports.infrastructure.store_models import (
     AdmitOperationResult,
     DatasetOutcomeUpdate,
     ExportActor,
+    FailOperationRequest,
+    LegalHoldRequest,
     PublishOperationRequest,
     RetentionMaintenanceReport,
     SecurityAuditEventRequest,
@@ -67,6 +70,17 @@ from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine
 
 _DESCRIPTORS_BY_KEY = {item.key: item for item in DATASETS_V1}
+
+
+@dataclass(frozen=True)
+class _DatasetStats:
+    included: int
+    failed: int
+    skipped: int
+    warnings: int
+    pending: int
+    selected_included: int
+    selected_skipped: int
 
 
 def _check_admission_quotas(conn: Connection, workspace_id: str, *, now_ms: int) -> None:
@@ -177,13 +191,20 @@ def _apply_dataset_updates(
     updates: Sequence[DatasetOutcomeUpdate],
     *,
     now_ms: int,
-) -> tuple[int, int, int, int]:
+) -> _DatasetStats:
+    seen: set[str] = set()
     for item in updates:
-        conn.exec_driver_sql(
+        if item.dataset_key in seen:
+            raise ExportStoreError(
+                "duplicate_dataset_update",
+                f"Duplicate dataset outcome update for '{item.dataset_key}'.",
+            )
+        seen.add(item.dataset_key)
+        result = conn.exec_driver_sql(
             "UPDATE main.export_datasets "
             "SET outcome_status=?, row_count=?, warning_count=?, reason_code=?, "
             "dependency_reason_code=?, updated_at=? "
-            "WHERE operation_id=? AND dataset_key=?",
+            "WHERE operation_id=? AND dataset_key=? AND outcome_status='pending'",
             (
                 item.outcome_status.value,
                 item.row_count,
@@ -195,12 +216,20 @@ def _apply_dataset_updates(
                 item.dataset_key,
             ),
         )
+        if result.rowcount != 1:
+            raise ExportStoreError(
+                "invalid_dataset_update",
+                f"Dataset '{item.dataset_key}' is not a pending dataset for this operation.",
+            )
     stats = (
         conn.exec_driver_sql(
             "SELECT "
             "SUM(CASE WHEN outcome_status='included' THEN 1 ELSE 0 END) AS inc_cnt, "
             "SUM(CASE WHEN outcome_status='failed' THEN 1 ELSE 0 END) AS fail_cnt, "
             "SUM(CASE WHEN outcome_status='skipped' THEN 1 ELSE 0 END) AS skip_cnt, "
+            "SUM(CASE WHEN outcome_status='pending' THEN 1 ELSE 0 END) AS pend_cnt, "
+            "SUM(CASE WHEN selection_origin='selected' AND outcome_status='included' THEN 1 ELSE 0 END) AS sel_inc_cnt, "
+            "SUM(CASE WHEN selection_origin='selected' AND outcome_status='skipped' THEN 1 ELSE 0 END) AS sel_skip_cnt, "
             "COALESCE(SUM(warning_count), 0) AS warn_cnt "
             "FROM main.export_datasets WHERE operation_id=?",
             (operation_id,),
@@ -208,12 +237,64 @@ def _apply_dataset_updates(
         .mappings()
         .one()
     )
-    return (
-        int(stats["inc_cnt"] or 0),
-        int(stats["fail_cnt"] or 0),
-        int(stats["skip_cnt"] or 0),
-        int(stats["warn_cnt"] or 0),
+    return _DatasetStats(
+        included=int(stats["inc_cnt"] or 0),
+        failed=int(stats["fail_cnt"] or 0),
+        skipped=int(stats["skip_cnt"] or 0),
+        warnings=int(stats["warn_cnt"] or 0),
+        pending=int(stats["pend_cnt"] or 0),
+        selected_included=int(stats["sel_inc_cnt"] or 0),
+        selected_skipped=int(stats["sel_skip_cnt"] or 0),
     )
+
+
+def _validate_publish_preconditions(
+    meta: ExportMetaRecord,
+    op: ExportOperationRecord,
+    request: PublishOperationRequest,
+) -> None:
+    if (
+        meta.workspace_generation != request.expected_workspace_generation
+        or op.workspace_generation != meta.workspace_generation
+    ):
+        raise ExportStoreError(
+            "stale_workspace_generation",
+            "Workspace generation advanced before publication.",
+        )
+    if op.authority_revision != request.expected_authority_revision:
+        raise ExportStoreError(
+            "authority_changed",
+            "Member authority changed before publication.",
+        )
+    if op.lifecycle_state == ExportJobState.CANCELING:
+        raise ExportStoreError(
+            "operation_canceled",
+            "Export operation is canceling; abort publication and clean up.",
+        )
+    if op.lifecycle_state != ExportJobState.VALIDATING:
+        raise ExportStoreError(
+            "publication_blocked",
+            f"Operation cannot publish from state '{op.lifecycle_state.value}'.",
+        )
+
+
+def _validate_publish_dataset_stats(stats: _DatasetStats, *, is_partial: bool) -> None:
+    if stats.pending != 0:
+        raise ExportStoreError(
+            "unresolved_pending_datasets",
+            "Cannot publish while pending datasets remain unresolved.",
+        )
+    if stats.selected_included < 1:
+        raise ExportStoreError(
+            "no_included_selected_datasets",
+            "Cannot publish an export with zero included selected datasets.",
+        )
+    has_incomplete = stats.failed > 0 or stats.selected_skipped > 0
+    if is_partial != has_incomplete:
+        raise ExportStoreError(
+            "incoherent_partial_status",
+            "Declared complete/partial status disagrees with dataset outcomes.",
+        )
 
 
 class ExportsStore:
@@ -238,6 +319,18 @@ class ExportsStore:
             conn.info["sqlite_immediate"] = True
             with conn.begin():
                 yield conn
+
+    def _expire_if_due(self, workspace_id: str, *, now_ms: int) -> None:
+        with self._engine.connect() as conn:
+            load_meta(conn, workspace_id)
+            has_due = conn.exec_driver_sql(
+                "SELECT 1 FROM main.export_operations "
+                "WHERE workspace_id=? AND artifact_state='available' AND expires_at<=? LIMIT 1",
+                (workspace_id, now_ms),
+            ).first()
+        if has_due is not None:
+            with self._write_tx() as conn:
+                expire_due_artifacts(conn, workspace_id, now_ms=now_ms)
 
     def ensure_binding(self, workspace_id: str, *, now_ms: int) -> ExportMetaRecord:
         with self._write_tx() as conn:
@@ -328,9 +421,8 @@ class ExportsStore:
             _check_admission_quotas(conn, request.workspace_id, now_ms=now_ms)
 
             op_id = str(uuid.uuid4())
-            reusable = dump_json(
-                {"datasets": _reusable_non_sensitive_datasets(request.plan.selected_datasets)}
-            )
+            reusable_list = _reusable_non_sensitive_datasets(request.plan.selected_datasets)
+            reusable = dump_json({"datasets": reusable_list}) if reusable_list else None
             disclosures_json = dump_json(request.plan.disclosures.to_dict())
             try:
                 conn.exec_driver_sql(
@@ -474,8 +566,7 @@ class ExportsStore:
         workspace_id: str,
         operation_id: str,
         *,
-        actor_kind: ExportActorKind,
-        actor_id: str,
+        actor: ExportActor,
         now_ms: int,
     ) -> ExportOperationRecord:
         """Idempotent pending cancellation; returns actual state if already terminal."""
@@ -491,7 +582,7 @@ class ExportsStore:
                 "UPDATE main.export_operations "
                 "SET lifecycle_state='canceling', stage='canceling', "
                 "updated_at=?, revision=revision+1 WHERE operation_id=?",
-                (now_ms, now_ms, operation_id),
+                (now_ms, operation_id),
             )
             append_event(
                 conn,
@@ -500,8 +591,9 @@ class ExportsStore:
                     workspace_generation=op.workspace_generation,
                     operation_id=operation_id,
                     event_type=ExportEventType.OPERATION_CANCEL_REQUESTED,
-                    actor_kind=actor_kind,
-                    actor_id=actor_id,
+                    actor_kind=actor.actor_kind,
+                    actor_id=actor.actor_id,
+                    session_id=actor.session_id,
                     correlation_id=f"cancel_req:{operation_id}",
                 ),
                 now_ms=now_ms,
@@ -517,6 +609,7 @@ class ExportsStore:
         *,
         reason_code: str = "operator_canceled",
         now_ms: int,
+        release_reservation: bool = False,
     ) -> ExportOperationRecord:
         with self._write_tx() as conn:
             op = load_operation(conn, workspace_id, operation_id)
@@ -529,12 +622,14 @@ class ExportsStore:
                     "invalid_state_transition",
                     f"Cannot finalize cancel from '{op.lifecycle_state.value}'.",
                 )
+            new_reserved = 0 if release_reservation else op.reserved_bytes
+            cleaned_at = now_ms if release_reservation else op.artifact_cleaned_at
             conn.exec_driver_sql(
                 "UPDATE main.export_operations "
                 "SET lifecycle_state='canceled', stage='terminal', completed_at=?, "
-                "updated_at=?, reserved_bytes=0, reason_code=?, revision=revision+1 "
-                "WHERE operation_id=?",
-                (now_ms, now_ms, reason_code, operation_id),
+                "updated_at=?, reserved_bytes=?, artifact_cleaned_at=?, reason_code=?, "
+                "revision=revision+1 WHERE operation_id=?",
+                (now_ms, now_ms, new_reserved, cleaned_at, reason_code, operation_id),
             )
             append_event(
                 conn,
@@ -557,14 +652,12 @@ class ExportsStore:
     def finalize_failed(
         self,
         workspace_id: str,
-        operation_id: str,
+        request: FailOperationRequest,
         *,
-        reason_code: str,
-        dataset_updates: Sequence[DatasetOutcomeUpdate] = (),
         now_ms: int,
     ) -> ExportOperationRecord:
         with self._write_tx() as conn:
-            op = load_operation(conn, workspace_id, operation_id)
+            op = load_operation(conn, workspace_id, request.operation_id)
             if op is None:
                 raise ExportStoreError("operation_not_found", "Export operation not found.")
             if op.lifecycle_state not in PENDING_JOB_STATES:
@@ -572,24 +665,28 @@ class ExportsStore:
                     "invalid_state_transition",
                     f"Cannot fail terminal operation '{op.lifecycle_state.value}'.",
                 )
-            inc_cnt, fail_cnt, skip_cnt, warn_cnt = _apply_dataset_updates(
-                conn, operation_id, dataset_updates, now_ms=now_ms
+            stats = _apply_dataset_updates(
+                conn, request.operation_id, request.dataset_updates, now_ms=now_ms
             )
+            new_reserved = 0 if request.release_reservation else op.reserved_bytes
+            cleaned_at = now_ms if request.release_reservation else op.artifact_cleaned_at
             conn.exec_driver_sql(
                 "UPDATE main.export_operations "
                 "SET lifecycle_state='failed', stage='terminal', completed_at=?, "
-                "updated_at=?, reserved_bytes=0, included_dataset_count=?, "
-                "failed_dataset_count=?, skipped_dataset_count=?, warning_count=?, "
-                "reason_code=?, revision=revision+1 WHERE operation_id=?",
+                "updated_at=?, reserved_bytes=?, artifact_cleaned_at=?, "
+                "included_dataset_count=?, failed_dataset_count=?, skipped_dataset_count=?, "
+                "warning_count=?, reason_code=?, revision=revision+1 WHERE operation_id=?",
                 (
                     now_ms,
                     now_ms,
-                    inc_cnt,
-                    fail_cnt,
-                    skip_cnt,
-                    warn_cnt,
-                    reason_code,
-                    operation_id,
+                    new_reserved,
+                    cleaned_at,
+                    stats.included,
+                    stats.failed,
+                    stats.skipped,
+                    stats.warnings,
+                    request.reason_code,
+                    request.operation_id,
                 ),
             )
             append_event(
@@ -597,16 +694,16 @@ class ExportsStore:
                 SecurityAuditEventRequest(
                     workspace_id=workspace_id,
                     workspace_generation=op.workspace_generation,
-                    operation_id=operation_id,
+                    operation_id=request.operation_id,
                     event_type=ExportEventType.OPERATION_FAILED,
                     actor_kind=ExportActorKind.SYSTEM,
                     actor_id="system:worker",
-                    correlation_id=f"failed:{operation_id}",
-                    reason_code=reason_code,
+                    correlation_id=f"failed:{request.operation_id}",
+                    reason_code=request.reason_code,
                 ),
                 now_ms=now_ms,
             )
-            updated = load_operation(conn, workspace_id, operation_id)
+            updated = load_operation(conn, workspace_id, request.operation_id)
             assert updated is not None
             return updated
 
@@ -623,24 +720,12 @@ class ExportsStore:
             op = load_operation(conn, workspace_id, request.operation_id)
             if op is None:
                 raise ExportStoreError("operation_not_found", "Export operation not found.")
-            if meta.workspace_generation != request.expected_workspace_generation:
-                raise ExportStoreError(
-                    "stale_workspace_generation",
-                    "Workspace generation advanced before publication.",
-                )
-            if op.authority_revision != request.expected_authority_revision:
-                raise ExportStoreError(
-                    "authority_changed",
-                    "Member authority changed before publication.",
-                )
-            if op.lifecycle_state not in {ExportJobState.VALIDATING, ExportJobState.CANCELING}:
-                raise ExportStoreError(
-                    "publication_blocked",
-                    f"Operation cannot publish from state '{op.lifecycle_state.value}'.",
-                )
-            inc_cnt, fail_cnt, skip_cnt, warn_cnt = _apply_dataset_updates(
+            _validate_publish_preconditions(meta, op, request)
+            stats = _apply_dataset_updates(
                 conn, request.operation_id, request.dataset_updates, now_ms=now_ms
             )
+            _validate_publish_dataset_stats(stats, is_partial=request.is_partial)
+
             final_state = ExportJobState.PARTIAL if request.is_partial else ExportJobState.COMPLETE
             expires_at = now_ms + ARTIFACT_LIFETIME_MS
             conn.exec_driver_sql(
@@ -659,10 +744,10 @@ class ExportsStore:
                     request.package_bytes,
                     request.package_bytes,
                     request.total_rows,
-                    inc_cnt,
-                    fail_cnt,
-                    skip_cnt,
-                    warn_cnt,
+                    stats.included,
+                    stats.failed,
+                    stats.skipped,
+                    stats.warnings,
                     request.reason_code,
                     request.artifact_handle,
                     request.operation_id,
@@ -691,10 +776,10 @@ class ExportsStore:
             measurements: dict[str, object] = {
                 "package_bytes": request.package_bytes,
                 "total_rows": request.total_rows,
-                "included_datasets": inc_cnt,
-                "failed_datasets": fail_cnt,
-                "skipped_datasets": skip_cnt,
-                "warning_count": warn_cnt,
+                "included_datasets": stats.included,
+                "failed_datasets": stats.failed,
+                "skipped_datasets": stats.skipped,
+                "warning_count": stats.warnings,
             }
             if request.measurements:
                 measurements.update(request.measurements)
@@ -724,7 +809,7 @@ class ExportsStore:
         *,
         actor: ExportActor,
         now_ms: int,
-        release_reservation: bool = True,
+        release_reservation: bool = False,
     ) -> ExportOperationRecord:
         with self._write_tx() as conn:
             op = load_operation(conn, workspace_id, operation_id)
@@ -771,9 +856,16 @@ class ExportsStore:
         *,
         now_ms: int,
     ) -> None:
+        """Idempotently release reserved_bytes after verified physical removal."""
         with self._write_tx() as conn:
             op = load_operation(conn, workspace_id, operation_id)
-            if op is None or op.artifact_state == ArtifactState.AVAILABLE:
+            if (
+                op is None
+                or op.lifecycle_state in PENDING_JOB_STATES
+                or op.artifact_state == ArtifactState.AVAILABLE
+            ):
+                return
+            if op.reserved_bytes == 0 and op.artifact_cleaned_at is not None:
                 return
             conn.exec_driver_sql(
                 "UPDATE main.export_operations "
@@ -840,21 +932,40 @@ class ExportsStore:
     def set_legal_hold(
         self,
         workspace_id: str,
-        operation_id: str,
+        request: LegalHoldRequest,
         *,
-        legal_hold: bool,
         now_ms: int,
     ) -> ExportOperationRecord:
+        if not request.actor_id or not request.reason_code:
+            raise ExportStoreError(
+                "reason_required",
+                "Changing legal_hold requires an explicit actor and reason code.",
+            )
         with self._write_tx() as conn:
-            op = load_operation(conn, workspace_id, operation_id)
+            op = load_operation(conn, workspace_id, request.operation_id)
             if op is None:
                 raise ExportStoreError("operation_not_found", "Export operation not found.")
             conn.exec_driver_sql(
                 "UPDATE main.export_operations "
                 "SET legal_hold=?, updated_at=?, revision=revision+1 WHERE operation_id=?",
-                (1 if legal_hold else 0, now_ms, operation_id),
+                (1 if request.legal_hold else 0, now_ms, request.operation_id),
             )
-            updated = load_operation(conn, workspace_id, operation_id)
+            append_event(
+                conn,
+                SecurityAuditEventRequest(
+                    workspace_id=workspace_id,
+                    workspace_generation=op.workspace_generation,
+                    operation_id=request.operation_id,
+                    event_type=ExportEventType.ADMIN_INTERVENTION,
+                    actor_kind=ExportActorKind.ADMIN,
+                    actor_id=request.actor_id,
+                    correlation_id=f"hold:{request.operation_id}:{now_ms}",
+                    reason_code=request.reason_code,
+                    measurements={"legal_hold": request.legal_hold},
+                ),
+                now_ms=now_ms,
+            )
+            updated = load_operation(conn, workspace_id, request.operation_id)
             assert updated is not None
             return updated
 
@@ -966,9 +1077,9 @@ class ExportsStore:
         *,
         now_ms: int,
     ) -> ExportOperationRecord | None:
-        with self._write_tx() as conn:
+        self._expire_if_due(workspace_id, now_ms=now_ms)
+        with self._engine.connect() as conn:
             load_meta(conn, workspace_id)
-            expire_due_artifacts(conn, workspace_id, now_ms=now_ms)
             return load_operation(conn, workspace_id, operation_id)
 
     def get_by_request_key(
@@ -986,9 +1097,9 @@ class ExportsStore:
             initiating_member_id=initiating_member_id,
             raw_request_key=raw_request_key,
         )
-        with self._write_tx() as conn:
+        self._expire_if_due(workspace_id, now_ms=now_ms)
+        with self._engine.connect() as conn:
             load_meta(conn, workspace_id)
-            expire_due_artifacts(conn, workspace_id, now_ms=now_ms)
             op_id = conn.exec_driver_sql(
                 "SELECT operation_id FROM main.export_operations "
                 "WHERE workspace_id=? AND workspace_generation=? "
@@ -1008,9 +1119,9 @@ class ExportsStore:
         limit: int = RECENT_OPERATIONS_LIMIT,
     ) -> tuple[ExportOperationRecord, ...]:
         bounded = max(1, min(limit, RECENT_OPERATIONS_LIMIT))
-        with self._write_tx() as conn:
+        self._expire_if_due(workspace_id, now_ms=now_ms)
+        with self._engine.connect() as conn:
             load_meta(conn, workspace_id)
-            expire_due_artifacts(conn, workspace_id, now_ms=now_ms)
             rows = (
                 conn.exec_driver_sql(
                     "SELECT * FROM main.export_operations "

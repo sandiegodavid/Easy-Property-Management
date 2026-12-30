@@ -310,8 +310,19 @@ def _triggers():
     op.execute(
         "CREATE TRIGGER export_operations_terminal_immutable BEFORE UPDATE ON export_operations "
         "WHEN OLD.lifecycle_state IN ('complete','partial','canceled','failed','interrupted') "
-        "AND NEW.lifecycle_state != OLD.lifecycle_state "
-        "BEGIN SELECT RAISE(ABORT, 'terminal export operation is immutable'); END"
+        "AND ("
+        "NEW.lifecycle_state != OLD.lifecycle_state "
+        "OR NEW.started_at IS NOT OLD.started_at "
+        "OR NEW.snapshot_at_utc IS NOT OLD.snapshot_at_utc "
+        "OR NEW.completed_at IS NOT OLD.completed_at "
+        "OR NEW.package_bytes IS NOT OLD.package_bytes "
+        "OR NEW.total_rows IS NOT OLD.total_rows "
+        "OR NEW.included_dataset_count != OLD.included_dataset_count "
+        "OR NEW.failed_dataset_count != OLD.failed_dataset_count "
+        "OR NEW.skipped_dataset_count != OLD.skipped_dataset_count "
+        "OR NEW.warning_count != OLD.warning_count "
+        "OR NEW.artifact_handle IS NOT OLD.artifact_handle"
+        ") BEGIN SELECT RAISE(ABORT, 'terminal export operation is immutable'); END"
     )
     op.execute(
         "CREATE TRIGGER export_operations_job_transitions BEFORE UPDATE ON export_operations "
@@ -323,7 +334,7 @@ def _triggers():
         "OR (OLD.lifecycle_state='validating' "
         "AND NEW.lifecycle_state IN ('complete','partial','canceling','failed','interrupted')) "
         "OR (OLD.lifecycle_state='canceling' "
-        "AND NEW.lifecycle_state IN ('canceled','complete','partial','failed','interrupted'))"
+        "AND NEW.lifecycle_state IN ('canceled','failed','interrupted'))"
         ") BEGIN SELECT RAISE(ABORT, 'invalid export lifecycle transition'); END"
     )
     op.execute(
@@ -356,6 +367,32 @@ def _triggers():
         "WHERE op.operation_id = OLD.operation_id "
         "AND op.lifecycle_state IN ('complete','partial','canceled','failed','interrupted')"
         ") BEGIN SELECT RAISE(ABORT, 'terminal export datasets are immutable'); END"
+    )
+    op.execute(
+        "CREATE TRIGGER export_datasets_no_replace BEFORE INSERT ON export_datasets "
+        "WHEN EXISTS ("
+        "SELECT 1 FROM export_datasets d "
+        "WHERE d.operation_id = NEW.operation_id AND d.dataset_key = NEW.dataset_key"
+        ") BEGIN SELECT RAISE(ABORT, 'retained export dataset identity'); END"
+    )
+    op.execute(
+        "CREATE TRIGGER export_datasets_no_insert_on_terminal BEFORE INSERT ON export_datasets "
+        "WHEN EXISTS ("
+        "SELECT 1 FROM export_operations op "
+        "WHERE op.operation_id = NEW.operation_id "
+        "AND op.lifecycle_state IN ('complete','partial','canceled','failed','interrupted')"
+        ") BEGIN SELECT RAISE(ABORT, 'terminal export datasets are immutable'); END"
+    )
+    op.execute(
+        "CREATE TRIGGER export_datasets_protect_delete BEFORE DELETE ON export_datasets "
+        "WHEN EXISTS ("
+        "SELECT 1 FROM export_operations op "
+        "WHERE op.operation_id = OLD.operation_id "
+        "AND (op.legal_hold = 1 "
+        "OR op.lifecycle_state IN ('queued','generating','validating','canceling') "
+        "OR op.artifact_state = 'available' "
+        "OR op.reserved_bytes > 0)"
+        ") BEGIN SELECT RAISE(ABORT, 'export datasets protected from deletion'); END"
     )
     helpers["immutable"](op, "export_events", retain=False)
     op.execute(

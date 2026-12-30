@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 
+from app.modules.exports.domain.contract_v1 import DATASETS_V1
 from app.modules.exports.domain.lifecycle import (
     ArtifactState,
     ExportStoreError,
@@ -12,6 +14,9 @@ from app.modules.exports.domain.lifecycle import (
 from app.modules.exports.domain.models import DisclosureFlag
 
 _ALLOWED_DISCLOSURE_KEYS: frozenset[str] = frozenset(flag.value for flag in DisclosureFlag)
+_SELECTABLE_NON_OPT_IN_KEYS: frozenset[str] = frozenset(
+    item.key for item in DATASETS_V1 if item.selectable and item.required_disclosure is None
+)
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -47,8 +52,14 @@ def _validate_reusable_selection_json(raw: str | None) -> None:
     if set(obj) != {"datasets"}:
         raise ValueError("reusable_selection_json must contain only non-sensitive datasets.")
     datasets = obj["datasets"]
-    if not isinstance(datasets, list) or any(not isinstance(item, str) for item in datasets):
-        raise ValueError("reusable_selection_json.datasets must be a list of strings.")
+    if not isinstance(datasets, list) or not datasets:
+        raise ValueError("reusable_selection_json.datasets must be a non-empty list.")
+    if any(not isinstance(item, str) for item in datasets):
+        raise ValueError("reusable_selection_json.datasets must contain strings.")
+    if len(set(datasets)) != len(datasets):
+        raise ValueError("reusable_selection_json.datasets contains duplicates.")
+    if any(item not in _SELECTABLE_NON_OPT_IN_KEYS for item in datasets):
+        raise ValueError("reusable_selection_json.datasets contains invalid or opt-in dataset.")
 
 
 def _validate_safe_json(raw: str | None, *, label: str) -> None:
@@ -61,32 +72,100 @@ def _validate_safe_json(raw: str | None, *, label: str) -> None:
         raise ValueError(exc.message) from exc
 
 
-def _validate_operations_and_transients(connection) -> None:
+def _validate_operation_dataset_coherence(
+    op: Mapping[str, object],
+    stats: Mapping[str, int],
+) -> None:
+    state = str(op["lifecycle_state"])
+    if state in {"complete", "partial"}:
+        if stats["pending"] != 0:
+            raise ValueError("Deliverable export operation retains pending dataset rows.")
+        if stats["selected_included"] < 1:
+            raise ValueError("Deliverable export operation has zero included selected datasets.")
+        has_incomplete = stats["failed"] > 0 or stats["selected_skipped"] > 0
+        if (state == "partial") != has_incomplete:
+            raise ValueError("Deliverable export lifecycle_state disagrees with dataset outcomes.")
+    if state in {"complete", "partial", "failed"}:
+        if (
+            int(op["included_dataset_count"]) != stats["included"]
+            or int(op["failed_dataset_count"]) != stats["failed"]
+            or int(op["skipped_dataset_count"]) != stats["skipped"]
+            or int(op["warning_count"]) != stats["warnings"]
+        ):
+            raise ValueError("Export operation summary counts mismatch export_datasets.")
+
+
+def _load_dataset_stats_by_operation(connection) -> dict[str, dict[str, int]]:
+    stats_by_op: dict[str, dict[str, int]] = {}
+    for row in connection.exec_driver_sql(
+        "SELECT operation_id, selection_origin, disclosure_flags_json, outcome_status, warning_count "
+        "FROM main.export_datasets"
+    ).mappings():
+        _validate_disclosures_json(row["disclosure_flags_json"])
+        op_id = str(row["operation_id"])
+        bucket = stats_by_op.setdefault(
+            op_id,
+            {
+                "pending": 0,
+                "included": 0,
+                "failed": 0,
+                "skipped": 0,
+                "warnings": 0,
+                "selected_included": 0,
+                "selected_skipped": 0,
+            },
+        )
+        status = str(row["outcome_status"])
+        origin = str(row["selection_origin"])
+        if status in {"pending", "included", "failed", "skipped"}:
+            bucket[status] += 1
+        if origin == "selected" and status == "included":
+            bucket["selected_included"] += 1
+        if origin == "selected" and status == "skipped":
+            bucket["selected_skipped"] += 1
+        bucket["warnings"] += int(row["warning_count"])
+    return stats_by_op
+
+
+def _validate_operations_and_transients(
+    connection,
+    meta: Mapping[str, object] | None,
+    stats_by_op: Mapping[str, Mapping[str, int]],
+) -> None:
     transients = {
         row["operation_id"]: dict(row)
         for row in connection.exec_driver_sql(
             "SELECT operation_id, artifact_handle, expires_at FROM main.export_transient_results"
         ).mappings()
     }
-    meta = (
-        connection.exec_driver_sql(
-            "SELECT workspace_id, workspace_generation FROM main.export_meta WHERE id=1"
-        )
-        .mappings()
-        .one_or_none()
-    )
     seen_transients: set[str] = set()
     for row in connection.exec_driver_sql(
-        "SELECT operation_id, workspace_id, workspace_generation, artifact_state, "
-        "artifact_handle, expires_at, reusable_selection_json, disclosures_json "
+        "SELECT operation_id, workspace_id, workspace_generation, lifecycle_state, "
+        "artifact_state, artifact_handle, expires_at, included_dataset_count, "
+        "failed_dataset_count, skipped_dataset_count, warning_count, "
+        "reusable_selection_json, disclosures_json "
         "FROM main.export_operations"
     ).mappings():
-        if meta is not None and row["workspace_id"] != meta["workspace_id"]:
+        if meta is None:
+            raise ValueError("Unbound export_meta with existing export_operations.")
+        if row["workspace_id"] != meta["workspace_id"]:
             raise ValueError("Export operation workspace_id mismatches export_meta.")
-        if meta is not None and row["workspace_generation"] > meta["workspace_generation"]:
+        if row["workspace_generation"] > meta["workspace_generation"]:
             raise ValueError("Export operation generation exceeds export_meta.")
         _validate_reusable_selection_json(row["reusable_selection_json"])
         _validate_disclosures_json(row["disclosures_json"])
+        empty_stats = {
+            "pending": 0,
+            "included": 0,
+            "failed": 0,
+            "skipped": 0,
+            "warnings": 0,
+            "selected_included": 0,
+            "selected_skipped": 0,
+        }
+        _validate_operation_dataset_coherence(
+            row, stats_by_op.get(str(row["operation_id"]), empty_stats)
+        )
         transient = transients.get(row["operation_id"])
         if row["artifact_state"] == ArtifactState.AVAILABLE.value:
             if transient is None:
@@ -103,20 +182,21 @@ def _validate_operations_and_transients(connection) -> None:
         raise ValueError("Orphan transient result row without available export operation.")
 
 
-def _validate_datasets_and_events(connection) -> None:
-    for row in connection.exec_driver_sql(
-        "SELECT disclosure_flags_json FROM main.export_datasets"
-    ).mappings():
-        _validate_disclosures_json(row["disclosure_flags_json"])
-
+def _validate_events(connection, meta: Mapping[str, object] | None) -> None:
     last_seq_by_ws: dict[str, int] = {}
     for row in connection.exec_driver_sql(
-        "SELECT workspace_id, sequence_no, measurements_json "
+        "SELECT workspace_id, workspace_generation, sequence_no, measurements_json "
         "FROM main.export_events ORDER BY workspace_id, sequence_no"
     ).mappings():
+        if meta is None:
+            raise ValueError("Unbound export_meta with existing export_events.")
+        if row["workspace_id"] != meta["workspace_id"]:
+            raise ValueError("Export event workspace_id mismatches export_meta.")
+        if row["workspace_generation"] > meta["workspace_generation"]:
+            raise ValueError("Export event generation exceeds export_meta.")
         _validate_safe_json(row["measurements_json"], label="export_events.measurements_json")
-        ws_id = row["workspace_id"]
-        seq = row["sequence_no"]
+        ws_id = str(row["workspace_id"])
+        seq = int(row["sequence_no"])
         prev = last_seq_by_ws.get(ws_id, 0)
         if seq <= prev:
             raise ValueError("Non-monotonic export_events sequence.")
@@ -125,5 +205,13 @@ def _validate_datasets_and_events(connection) -> None:
 
 def validate_exports_records(connection) -> None:
     """Validate retained exports.sqlite rows read-only inside caller's snapshot."""
-    _validate_operations_and_transients(connection)
-    _validate_datasets_and_events(connection)
+    meta = (
+        connection.exec_driver_sql(
+            "SELECT workspace_id, workspace_generation FROM main.export_meta WHERE id=1"
+        )
+        .mappings()
+        .one_or_none()
+    )
+    stats_by_op = _load_dataset_stats_by_operation(connection)
+    _validate_operations_and_transients(connection, meta, stats_by_op)
+    _validate_events(connection, meta)

@@ -9,6 +9,7 @@ import stat
 import uuid
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.exports.application.registry import ExportRegistry
@@ -31,6 +32,8 @@ from app.modules.exports.infrastructure.store_models import (
     AdmitOperationRequest,
     DatasetOutcomeUpdate,
     ExportActor,
+    FailOperationRequest,
+    LegalHoldRequest,
     PublishOperationRequest,
     SecurityAuditEventRequest,
 )
@@ -66,11 +69,17 @@ def _make_store(tmp_path: Path) -> tuple[ExportsStore, Path]:
     return store, db_path
 
 
-def _plan(datasets: list[str] | None = None, *, disclosures: DisclosureOptions | None = None):
+def _plan(
+    datasets: list[str] | None = None,
+    *,
+    disclosures: DisclosureOptions | None = None,
+    read_blocked_modules: frozenset[str] = frozenset(),
+):
     reg = ExportRegistry()
     return reg.plan_selection(
         datasets or ["portfolio/properties"],
         disclosures=disclosures,
+        read_blocked_modules=read_blocked_modules,
     )
 
 
@@ -82,6 +91,7 @@ def _admit(
     generation: int = 1,
     datasets: list[str] | None = None,
     disclosures: DisclosureOptions | None = None,
+    read_blocked_modules: frozenset[str] = frozenset(),
     now_ms: int = BASE_MS,
     reserved_bytes: int = 4096,
 ):
@@ -92,7 +102,11 @@ def _admit(
             initiating_member_id=member_id,
             authority_revision=1,
             raw_request_key=key,
-            plan=_plan(datasets, disclosures=disclosures),
+            plan=_plan(
+                datasets,
+                disclosures=disclosures,
+                read_blocked_modules=read_blocked_modules,
+            ),
             reserved_bytes=reserved_bytes,
             actor_kind=ExportActorKind.PRIMARY,
             session_id="sess-1",
@@ -162,7 +176,9 @@ def test_exports_store_initializes_privately_and_revalidates_read_only(tmp_path:
         engine.dispose()
 
 
-def test_happy_path_idempotent_replay_and_key_conflict(tmp_path: Path) -> None:
+def test_happy_path_idempotent_replay_key_conflict_and_read_only_status_queries(
+    tmp_path: Path,
+) -> None:
     store, _ = _make_store(tmp_path)
     try:
         first = _admit(store, key="req-key-alpha", now_ms=BASE_MS)
@@ -193,6 +209,23 @@ def test_happy_path_idempotent_replay_and_key_conflict(tmp_path: Path) -> None:
         assert published.reserved_bytes == 1024
         assert published.included_dataset_count == 1
 
+        # A2-06: non-expired read queries do NOT open BEGIN IMMEDIATE write transactions.
+        seen_sql: list[str] = []
+        event.listen(store._engine, "before_cursor_execute", lambda *args: seen_sql.append(args[2]))
+        assert store.get_operation(WS_ID, published.operation_id, now_ms=BASE_MS + 3000) is not None
+        assert (
+            store.get_by_request_key(
+                WS_ID,
+                workspace_generation=1,
+                initiating_member_id=MEMBER_A,
+                raw_request_key="req-key-alpha",
+                now_ms=BASE_MS + 3000,
+            )
+            is not None
+        )
+        assert len(store.list_recent_for_member(WS_ID, MEMBER_A, now_ms=BASE_MS + 3000)) == 1
+        assert not any("BEGIN IMMEDIATE" in stmt for stmt in seen_sql)
+
         # Late replay after expiry still returns retained outcome, never creates a new job.
         expired_now = published.expires_at + 1
         late_replay = _admit(store, key="req-key-alpha", now_ms=expired_now)
@@ -212,8 +245,200 @@ def test_happy_path_idempotent_replay_and_key_conflict(tmp_path: Path) -> None:
         store.close()
 
 
-def test_archive_slot_limit_rolling_quotas_and_failed_runs_exempt(tmp_path: Path) -> None:
+def test_cancel_publish_races_and_publish_invariants(tmp_path: Path) -> None:
+    """Covers A2-01 (cancel execution & fencing) and A2-02 (publication invariants)."""
     store, _ = _make_store(tmp_path)
+    actor = ExportActor(ExportActorKind.PRIMARY, MEMBER_A, session_id="sess-1")
+    try:
+        # 1. Cancel wins before publication: request_cancel -> canceling blocks publish_result.
+        op1 = _admit(store, key="cancel-1", now_ms=BASE_MS).operation.operation_id
+        store.mark_started(WS_ID, op1, snapshot_at_utc="2026-12-29T20:00:00Z", now_ms=BASE_MS + 100)
+        store.mark_validating(WS_ID, op1, now_ms=BASE_MS + 200)
+        canceling = store.request_cancel(WS_ID, op1, actor=actor, now_ms=BASE_MS + 300)
+        assert canceling.lifecycle_state == ExportJobState.CANCELING
+        # Idempotent cancel retry stays canceling without duplicating events.
+        assert (
+            store.request_cancel(WS_ID, op1, actor=actor, now_ms=BASE_MS + 310).lifecycle_state
+            == ExportJobState.CANCELING
+        )
+        with pytest.raises(ExportStoreError) as exc_pub_canceled:
+            store.publish_result(
+                WS_ID,
+                PublishOperationRequest(
+                    operation_id=op1,
+                    expected_workspace_generation=1,
+                    expected_authority_revision=1,
+                    is_partial=False,
+                    artifact_handle="h-never",
+                    artifact_sha256="b" * 64,
+                    package_bytes=512,
+                    total_rows=1,
+                    dataset_updates=(
+                        DatasetOutcomeUpdate(
+                            dataset_key="portfolio/properties",
+                            outcome_status=DatasetExecutionStatus.INCLUDED,
+                            row_count=1,
+                        ),
+                    ),
+                ),
+                now_ms=BASE_MS + 350,
+            )
+        assert exc_pub_canceled.value.code == "operation_canceled"
+        # Finalize canceled retains reserved_bytes until verified cleanup (A2-03).
+        canceled = store.finalize_canceled(WS_ID, op1, now_ms=BASE_MS + 400)
+        assert canceled.lifecycle_state == ExportJobState.CANCELED
+        assert canceled.reserved_bytes == 4096
+        store.mark_artifact_cleaned(WS_ID, op1, now_ms=BASE_MS + 450)
+        assert store.get_operation(WS_ID, op1, now_ms=BASE_MS + 460).reserved_bytes == 0
+
+        # 2. Publish wins before cancel: request_cancel returns actual published operation.
+        op2 = _admit(store, key="pub-wins", now_ms=BASE_MS + 500).operation.operation_id
+        published = _publish(store, op2, handle="h-win", now_ms=BASE_MS + 1_500)
+        assert published.lifecycle_state == ExportJobState.COMPLETE
+        cancel_after = store.request_cancel(WS_ID, op2, actor=actor, now_ms=BASE_MS + 1_600)
+        assert cancel_after.lifecycle_state == ExportJobState.COMPLETE
+        assert cancel_after.artifact_state == ArtifactState.AVAILABLE
+        store.delete_artifact(
+            WS_ID, op2, actor=actor, now_ms=BASE_MS + 1_700, release_reservation=True
+        )
+
+        # 3. A2-02: publish rejects unknown dataset, pending remaining, zero selected included,
+        # and incoherent is_partial vs Tier 2 blocked / failed datasets.
+        op3 = _admit(
+            store,
+            key="partial-check",
+            datasets=["portfolio/properties", "money/financial_activity"],
+            read_blocked_modules=frozenset({"finance"}),
+            now_ms=BASE_MS + 2_000,
+        ).operation.operation_id
+        store.mark_started(
+            WS_ID, op3, snapshot_at_utc="2026-12-29T20:00:00Z", now_ms=BASE_MS + 2_100
+        )
+        store.mark_validating(WS_ID, op3, now_ms=BASE_MS + 2_200)
+
+        # Unknown dataset key rejected.
+        with pytest.raises(ExportStoreError) as exc_unk:
+            store.publish_result(
+                WS_ID,
+                PublishOperationRequest(
+                    operation_id=op3,
+                    expected_workspace_generation=1,
+                    expected_authority_revision=1,
+                    is_partial=True,
+                    artifact_handle="h-unk",
+                    artifact_sha256="c" * 64,
+                    package_bytes=128,
+                    total_rows=1,
+                    dataset_updates=(
+                        DatasetOutcomeUpdate(
+                            "portfolio/nonexistent", DatasetExecutionStatus.INCLUDED, 1
+                        ),
+                    ),
+                ),
+                now_ms=BASE_MS + 2_300,
+            )
+        assert exc_unk.value.code == "invalid_dataset_update"
+
+        # Unresolved pending dataset rejected.
+        with pytest.raises(ExportStoreError) as exc_pend:
+            store.publish_result(
+                WS_ID,
+                PublishOperationRequest(
+                    operation_id=op3,
+                    expected_workspace_generation=1,
+                    expected_authority_revision=1,
+                    is_partial=True,
+                    artifact_handle="h-pend",
+                    artifact_sha256="c" * 64,
+                    package_bytes=128,
+                    total_rows=0,
+                    dataset_updates=(),
+                ),
+                now_ms=BASE_MS + 2_310,
+            )
+        assert exc_pend.value.code == "unresolved_pending_datasets"
+
+        # Zero included selected datasets rejected.
+        with pytest.raises(ExportStoreError) as exc_zero:
+            store.publish_result(
+                WS_ID,
+                PublishOperationRequest(
+                    operation_id=op3,
+                    expected_workspace_generation=1,
+                    expected_authority_revision=1,
+                    is_partial=True,
+                    artifact_handle="h-zero",
+                    artifact_sha256="c" * 64,
+                    package_bytes=128,
+                    total_rows=0,
+                    dataset_updates=(
+                        DatasetOutcomeUpdate(
+                            "portfolio/properties",
+                            DatasetExecutionStatus.FAILED,
+                            None,
+                            reason_code="reader_error",
+                        ),
+                    ),
+                ),
+                now_ms=BASE_MS + 2_320,
+            )
+        assert exc_zero.value.code == "no_included_selected_datasets"
+
+        # Incoherent is_partial=False when Tier 2 blocked selected money dataset is skipped.
+        with pytest.raises(ExportStoreError) as exc_incoh:
+            store.publish_result(
+                WS_ID,
+                PublishOperationRequest(
+                    operation_id=op3,
+                    expected_workspace_generation=1,
+                    expected_authority_revision=1,
+                    is_partial=False,
+                    artifact_handle="h-incoh",
+                    artifact_sha256="c" * 64,
+                    package_bytes=128,
+                    total_rows=5,
+                    dataset_updates=(
+                        DatasetOutcomeUpdate(
+                            "portfolio/properties", DatasetExecutionStatus.INCLUDED, 5
+                        ),
+                    ),
+                ),
+                now_ms=BASE_MS + 2_330,
+            )
+        assert exc_incoh.value.code == "incoherent_partial_status"
+
+        # With is_partial=True it publishes cleanly as partial!
+        pub_partial = store.publish_result(
+            WS_ID,
+            PublishOperationRequest(
+                operation_id=op3,
+                expected_workspace_generation=1,
+                expected_authority_revision=1,
+                is_partial=True,
+                artifact_handle="h-part",
+                artifact_sha256="c" * 64,
+                package_bytes=256,
+                total_rows=5,
+                dataset_updates=(
+                    DatasetOutcomeUpdate(
+                        "portfolio/properties", DatasetExecutionStatus.INCLUDED, 5
+                    ),
+                ),
+                reason_code="source_module_read_blocked",
+            ),
+            now_ms=BASE_MS + 2_340,
+        )
+        assert pub_partial.lifecycle_state == ExportJobState.PARTIAL
+        assert pub_partial.skipped_dataset_count == 1
+    finally:
+        store.close()
+
+
+def test_archive_slot_limit_rolling_quotas_and_reservation_cleanup_idempotency(
+    tmp_path: Path,
+) -> None:
+    store, _ = _make_store(tmp_path)
+    actor = ExportActor(ExportActorKind.PRIMARY, MEMBER_A)
     try:
         # 2 available archives fill the workspace archive slots.
         op1 = _admit(store, key="k1", now_ms=BASE_MS).operation.operation_id
@@ -225,27 +450,59 @@ def test_archive_slot_limit_rolling_quotas_and_failed_runs_exempt(tmp_path: Path
             _admit(store, key="k3", now_ms=BASE_MS + 4_000)
         assert exc_slots.value.code == "archive_slots_full"
 
-        # Deleting one frees a slot immediately without evicting the other unexpired archive.
-        actor = ExportActor(ExportActorKind.PRIMARY, MEMBER_A)
+        # A2-03: default delete_artifact fences access but retains reserved_bytes until cleanup.
         deleted = store.delete_artifact(WS_ID, op1, actor=actor, now_ms=BASE_MS + 5_000)
         assert deleted.artifact_state == ArtifactState.DELETED
-        assert deleted.reserved_bytes == 0
+        assert deleted.reserved_bytes == 1024
+        assert deleted.artifact_cleaned_at is None
         # Idempotent retry of delete is safe.
         assert (
             store.delete_artifact(WS_ID, op1, actor=actor, now_ms=BASE_MS + 5_100).artifact_state
             == ArtifactState.DELETED
         )
+        # Verified cleanup releases reservation once; retry is idempotent (no duplicate event).
+        store.mark_artifact_cleaned(WS_ID, op1, now_ms=BASE_MS + 5_200)
+        cleaned = store.get_operation(WS_ID, op1, now_ms=BASE_MS + 5_250)
+        assert cleaned.reserved_bytes == 0
+        assert cleaned.artifact_cleaned_at == BASE_MS + 5_200
+        rev_after_clean = cleaned.revision
+        store.mark_artifact_cleaned(WS_ID, op1, now_ms=BASE_MS + 5_300)
+        assert store.get_operation(WS_ID, op1, now_ms=BASE_MS + 5_350).revision == rev_after_clean
+        cleanup_events = [
+            e
+            for e in store.list_events(WS_ID, operation_id=op1)
+            if e.event_type == ExportEventType.CLEANUP_COMPLETED
+        ]
+        assert len(cleanup_events) == 1
 
-        # Failed runs do NOT consume the 5/hour success quota.
+        # Failed runs do NOT consume the 5/hour success quota and retain reservation until cleaned.
         op_fail = _admit(store, key="kfail", now_ms=BASE_MS + 6_000).operation.operation_id
-        store.finalize_failed(WS_ID, op_fail, reason_code="snapshot_lost", now_ms=BASE_MS + 7_000)
+        failed = store.finalize_failed(
+            WS_ID,
+            FailOperationRequest(op_fail, reason_code="snapshot_lost"),
+            now_ms=BASE_MS + 7_000,
+        )
+        assert failed.reserved_bytes == 4096
+        store.mark_artifact_cleaned(WS_ID, op_fail, now_ms=BASE_MS + 7_100)
+        assert store.get_operation(WS_ID, op_fail, now_ms=BASE_MS + 7_200).reserved_bytes == 0
 
         # Complete 3 more (total 5 completed/partial in rolling hour).
         for idx in range(3, 6):
             t = BASE_MS + idx * 10_000
-            op_id = _admit(store, key=f"k{idx}", now_ms=t).operation.operation_id
+            if idx == 5:
+                op_id = _admit(
+                    store,
+                    key=f"k{idx}",
+                    datasets=["portfolio/properties", "money/financial_activity"],
+                    read_blocked_modules=frozenset({"finance"}),
+                    now_ms=t,
+                ).operation.operation_id
+            else:
+                op_id = _admit(store, key=f"k{idx}", now_ms=t).operation.operation_id
             _publish(store, op_id, handle=f"h{idx}", is_partial=(idx == 5), now_ms=t + 1_000)
-            store.delete_artifact(WS_ID, op_id, actor=actor, now_ms=t + 2_000)
+            store.delete_artifact(
+                WS_ID, op_id, actor=actor, now_ms=t + 2_000, release_reservation=True
+            )
 
         # 6th attempt inside rolling hour hits quota_exceeded with retry_after_ms.
         with pytest.raises(ExportStoreError) as exc_quota:
@@ -262,9 +519,10 @@ def test_archive_slot_limit_rolling_quotas_and_failed_runs_exempt(tmp_path: Path
         store.close()
 
 
-def test_db_triggers_enforce_terminal_immutability_expiry_and_append_only_audit(
+def test_db_triggers_enforce_terminal_outcome_freeze_dataset_guards_and_audit(
     tmp_path: Path,
 ) -> None:
+    """Covers A2-07 terminal outcome freeze and export_datasets INSERT OR REPLACE / DELETE guards."""
     store, db_path = _make_store(tmp_path)
     try:
         op_id = _admit(store, key="imm-1", now_ms=BASE_MS).operation.operation_id
@@ -275,34 +533,56 @@ def test_db_triggers_enforce_terminal_immutability_expiry_and_append_only_audit(
 
     engine = create_sqlite_engine(db_path)
     try:
-        # 1. Cannot mutate terminal lifecycle_state.
-        with pytest.raises(IntegrityError):
-            with engine.begin() as conn:
-                conn.exec_driver_sql(
-                    "UPDATE main.export_operations SET lifecycle_state='failed', revision=revision+1 "
-                    "WHERE operation_id=?",
-                    (op_id,),
-                )
-        # 2. Cannot extend absolute expires_at.
-        with pytest.raises(IntegrityError):
-            with engine.begin() as conn:
-                conn.exec_driver_sql(
-                    "UPDATE main.export_operations SET expires_at=expires_at+60000, revision=revision+1 "
-                    "WHERE operation_id=?",
-                    (op_id,),
-                )
-        # 3. Cannot mutate export_datasets after terminal state.
+        # 1. Cannot mutate terminal lifecycle_state OR terminal package_bytes/total_rows/handle.
+        for sql in (
+            "UPDATE main.export_operations SET lifecycle_state='failed', revision=revision+1 WHERE operation_id=?",
+            "UPDATE main.export_operations SET package_bytes=9999, revision=revision+1 WHERE operation_id=?",
+            "UPDATE main.export_operations SET total_rows=999, revision=revision+1 WHERE operation_id=?",
+            "UPDATE main.export_operations SET artifact_handle='h-tamper', revision=revision+1 WHERE operation_id=?",
+            "UPDATE main.export_operations SET expires_at=expires_at+60000, revision=revision+1 WHERE operation_id=?",
+        ):
+            with pytest.raises(IntegrityError):
+                with engine.begin() as conn:
+                    conn.exec_driver_sql(sql, (op_id,))
+
+        # 2. Cannot UPDATE, INSERT OR REPLACE, INSERT new row, or DELETE on terminal/available export_datasets.
         with pytest.raises(IntegrityError):
             with engine.begin() as conn:
                 conn.exec_driver_sql(
                     "UPDATE main.export_datasets SET row_count=99 WHERE operation_id=?",
                     (op_id,),
                 )
-        # 4. Cannot update export_events (strictly append-only).
+        with pytest.raises(IntegrityError):
+            with engine.begin() as conn:
+                conn.exec_driver_sql(
+                    "INSERT OR REPLACE INTO main.export_datasets ("
+                    "operation_id, dataset_key, category, selection_origin, disclosure_flags_json, "
+                    "outcome_status, row_count, warning_count, reason_code, dependency_reason_code, updated_at"
+                    ") VALUES (?,?, 'portfolio', 'selected', '{}', 'included', 999, 0, NULL, NULL, ?)",
+                    (op_id, "portfolio/properties", BASE_MS + 2_000),
+                )
+        with pytest.raises(IntegrityError):
+            with engine.begin() as conn:
+                conn.exec_driver_sql(
+                    "INSERT INTO main.export_datasets ("
+                    "operation_id, dataset_key, category, selection_origin, disclosure_flags_json, "
+                    "outcome_status, row_count, warning_count, reason_code, dependency_reason_code, updated_at"
+                    ") VALUES (?,?, 'portfolio', 'selected', '{}', 'included', 1, 0, NULL, NULL, ?)",
+                    (op_id, "portfolio/extra", BASE_MS + 2_000),
+                )
+        with pytest.raises(IntegrityError):
+            with engine.begin() as conn:
+                conn.exec_driver_sql(
+                    "DELETE FROM main.export_datasets WHERE operation_id=?",
+                    (op_id,),
+                )
+
+        # 3. Cannot update export_events (strictly append-only).
         with pytest.raises(IntegrityError):
             with engine.begin() as conn:
                 conn.exec_driver_sql("UPDATE main.export_events SET reason_code='tampered'")
-        # 5. Cannot resurrect available after expired.
+
+        # 4. Cannot resurrect available after expired.
         with engine.begin() as conn:
             conn.exec_driver_sql(
                 "DELETE FROM main.export_transient_results WHERE operation_id=?",
@@ -324,8 +604,11 @@ def test_db_triggers_enforce_terminal_immutability_expiry_and_append_only_audit(
         engine.dispose()
 
 
-def test_fences_suspension_reconciliation_retention_and_member_isolation(tmp_path: Path) -> None:
+def test_fences_suspension_reconciliation_retention_legal_hold_and_opt_in_reuse(
+    tmp_path: Path,
+) -> None:
     store, _ = _make_store(tmp_path)
+    actor = ExportActor(ExportActorKind.PRIMARY, MEMBER_A)
     try:
         # Reusable selection strips opt-in provider datasets and isolates per initiating member.
         res = _admit(
@@ -344,7 +627,7 @@ def test_fences_suspension_reconciliation_retention_and_member_isolation(tmp_pat
         assert len(store.list_recent_for_member(WS_ID, MEMBER_A, now_ms=BASE_MS + 10)) == 1
         assert store.list_recent_for_member(WS_ID, MEMBER_B, now_ms=BASE_MS + 10) == ()
 
-        # Fence member A: interrupts pending job immediately.
+        # Fence member A: interrupts pending job immediately, retaining reserved_bytes until cleanup (A2-03).
         interrupted, invalidated = store.fence_member_authority(
             WS_ID,
             MEMBER_A,
@@ -353,6 +636,30 @@ def test_fences_suspension_reconciliation_retention_and_member_isolation(tmp_pat
         )
         assert interrupted == (res.operation.operation_id,)
         assert invalidated == ()
+        assert (
+            store.get_operation(
+                WS_ID, res.operation.operation_id, now_ms=BASE_MS + 110
+            ).reserved_bytes
+            == 4096
+        )
+        store.mark_artifact_cleaned(WS_ID, res.operation.operation_id, now_ms=BASE_MS + 120)
+
+        # A2-05: opt-in-only export stores NULL reusable_selection_json and does NOT shadow prior selection.
+        opt_only = _admit(
+            store,
+            key="opt-only-1",
+            member_id=MEMBER_A,
+            datasets=["people/provider_references"],
+            disclosures=DisclosureOptions(include_provider_references=True),
+            now_ms=BASE_MS + 150,
+        ).operation
+        assert opt_only.reusable_selected_datasets is None
+        assert store.get_latest_reusable_selection(WS_ID, MEMBER_A, now_ms=BASE_MS + 160) == (
+            "portfolio/properties",
+        )
+        store.finalize_canceled(
+            WS_ID, opt_only.operation_id, now_ms=BASE_MS + 170, release_reservation=True
+        )
 
         # Publish an artifact for member B, then advance workspace generation (e.g. restore).
         op_b = _admit(
@@ -391,8 +698,8 @@ def test_fences_suspension_reconciliation_retention_and_member_isolation(tmp_pat
             now_ms=BASE_MS + 2_800,
         )
 
-        # Startup reconciliation: one surviving valid handle, one abandoned job, one orphan disk file;
-        # then a second reconcile verifying missing-on-disk handle becomes unavailable while preserving history.
+        # Startup reconciliation: surviving valid handle, abandoned job (keeps reservation until cleaned),
+        # orphan disk handle, and missing handle becoming unavailable while preserving history.
         op_ok = _admit(
             store, key="ok-2", generation=2, now_ms=BASE_MS + 3_000
         ).operation.operation_id
@@ -410,6 +717,8 @@ def test_fences_suspension_reconciliation_retention_and_member_isolation(tmp_pat
         assert report.interrupted_operation_ids == (op_pending,)
         assert report.unavailable_operation_ids == ()
         assert report.orphan_artifact_handles == ("h-orphan-junk",)
+        assert store.get_operation(WS_ID, op_pending, now_ms=BASE_MS + 6_050).reserved_bytes == 4096
+        store.mark_artifact_cleaned(WS_ID, op_pending, now_ms=BASE_MS + 6_060)
         assert (
             store.get_operation(WS_ID, op_ok, now_ms=BASE_MS + 6_100).artifact_state
             == ArtifactState.AVAILABLE
@@ -431,14 +740,31 @@ def test_fences_suspension_reconciliation_retention_and_member_isolation(tmp_pat
             == ArtifactState.UNAVAILABLE
         )
 
-        # Legal hold protects op_ok while 30-day compaction & 12-month purge clean older non-held ops.
+        # A2-04: set_legal_hold requires actor + reason_code and appends ADMIN_INTERVENTION event.
         store.delete_artifact(
-            WS_ID,
-            op_ok,
-            actor=ExportActor(ExportActorKind.PRIMARY, MEMBER_A),
-            now_ms=BASE_MS + 9_000,
+            WS_ID, op_ok, actor=actor, now_ms=BASE_MS + 9_000, release_reservation=True
         )
-        store.set_legal_hold(WS_ID, op_ok, legal_hold=True, now_ms=BASE_MS + 9_100)
+        with pytest.raises(ExportStoreError) as exc_hold_reason:
+            store.set_legal_hold(
+                WS_ID,
+                LegalHoldRequest(op_ok, True, actor_id="admin-1", reason_code=""),
+                now_ms=BASE_MS + 9_050,
+            )
+        assert exc_hold_reason.value.code == "reason_required"
+        store.set_legal_hold(
+            WS_ID,
+            LegalHoldRequest(op_ok, True, actor_id="admin-1", reason_code="litigation_hold"),
+            now_ms=BASE_MS + 9_100,
+        )
+        hold_events = [
+            e
+            for e in store.list_events(WS_ID, operation_id=op_ok)
+            if e.event_type == ExportEventType.ADMIN_INTERVENTION
+        ]
+        assert len(hold_events) == 1
+        assert hold_events[0].actor_id == "admin-1"
+        assert hold_events[0].reason_code == "litigation_hold"
+        assert hold_events[0].measurements == {"legal_hold": True}
 
         # At 31 days: compaction clears reusable_selection_json and disclosures_json.
         at_31d = BASE_MS + DETAIL_RETENTION_MS + 100_000
@@ -458,9 +784,50 @@ def test_fences_suspension_reconciliation_retention_and_member_isolation(tmp_pat
         store.close()
 
 
-def test_forbidden_metadata_keys_are_rejected_and_workspace_audit_validates_exports_db(
+def _create_business_db(tmp_path: Path) -> Path:
+    biz_dir = tmp_path / "biz"
+    biz_dir.mkdir(exist_ok=True)
+    biz_db = biz_dir / "workspace.sqlite"
+    initialize_latest_schema(biz_db)
+    biz_engine = create_sqlite_engine(biz_db)
+    try:
+        with biz_engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO workspace_metadata (singleton, workspace_id, format_version, created_at) "
+                "VALUES (1, ?, 1, '2026-12-29T00:00:00Z')",
+                (WS_ID,),
+            )
+    finally:
+        biz_engine.dispose()
+    return biz_db
+
+
+def _assert_exports_audit_fails(biz_db: Path, exports_db: Path) -> None:
+    failed_checks = audit_hosted_assignment(
+        biz_db,
+        exports_db=exports_db,
+        application_directory=APPLICATION,
+    )
+    failed_exports = next(c for c in failed_checks if c.name == "exports_store")
+    assert failed_exports.status == "failed"
+    assert failed_exports.reason == "incompatible_schema_or_records"
+
+    exp_engine = create_sqlite_engine(exports_db)
+    try:
+        with exp_engine.begin() as conn:
+            with pytest.raises(HostedSchemaError):
+                validate_schema(conn, HostedStore.EXPORTS, application_directory=APPLICATION)
+    finally:
+        exp_engine.dispose()
+
+
+def test_shared_validator_and_workspace_audit_reject_inconsistent_exports_stores(
     tmp_path: Path,
 ) -> None:
+    """Covers A2-08: unbound meta, foreign events, opt-in reusable selection, count drift."""
+    biz_db = _create_business_db(tmp_path)
+
+    # Valid bound store passes.
     store, exports_db = _make_store(tmp_path)
     try:
         with pytest.raises(ExportStoreError) as exc_forbid:
@@ -477,34 +844,75 @@ def test_forbidden_metadata_keys_are_rejected_and_workspace_audit_validates_expo
                 now_ms=BASE_MS,
             )
         assert exc_forbid.value.code == "forbidden_metadata_key"
+        op_id = _admit(store, key="valid-1", now_ms=BASE_MS).operation.operation_id
+        _publish(store, op_id, handle="h-valid", now_ms=BASE_MS + 1_000)
     finally:
         store.close()
-
-    # Build matching business workspace SQLite with WS_ID to exercise workspace_audit.
-    biz_dir = tmp_path / "biz"
-    biz_dir.mkdir()
-    biz_db = biz_dir / "workspace.sqlite"
-    initialize_latest_schema(biz_db)
-    biz_engine = create_sqlite_engine(biz_db)
-    try:
-        with biz_engine.begin() as conn:
-            conn.exec_driver_sql(
-                "INSERT INTO workspace_metadata (singleton, workspace_id, format_version, created_at) "
-                "VALUES (1, ?, 1, '2026-12-29T00:00:00Z')",
-                (WS_ID,),
-            )
-    finally:
-        biz_engine.dispose()
 
     checks = audit_hosted_assignment(
         biz_db,
         exports_db=exports_db,
         application_directory=APPLICATION,
     )
-    exports_check = next(c for c in checks if c.name == "exports_store")
-    assert exports_check.status == "passed"
+    assert next(c for c in checks if c.name == "exports_store").status == "passed"
 
-    # Injecting a forbidden telemetry key directly into SQLite must fail validate_schema & workspace_audit!
+    # Case 1: Unbound export_meta with an event row fails validation & workspace_audit.
+    unbound_db = _private_db(tmp_path, "unbound.sqlite")
+    initialize_store(HostedStore.EXPORTS, unbound_db, application_directory=APPLICATION)
+    raw = sqlite3.connect(unbound_db)
+    try:
+        raw.execute(
+            "INSERT INTO export_events ("
+            "event_id, workspace_id, workspace_generation, operation_id, sequence_no, "
+            "correlation_id, event_type, actor_kind, actor_id, session_id, occurred_at, "
+            "reason_code, measurements_json, retain_until"
+            ") VALUES (?,?,1,NULL,1,'c','access_denied','system','system:test',NULL,?,NULL,NULL,?)",
+            (str(uuid.uuid4()), MEMBER_B, BASE_MS, BASE_MS + AUDIT_RETENTION_MS),
+        )
+        raw.commit()
+    finally:
+        raw.close()
+    _assert_exports_audit_fails(biz_db, unbound_db)
+
+    # Case 2: Foreign workspace_id in export_events on a bound store fails.
+    foreign_ev_db = _private_db(tmp_path, "foreign_ev.sqlite")
+    s2 = ExportsStore(foreign_ev_db, application_directory=APPLICATION)
+    s2.ensure_binding(WS_ID, now_ms=BASE_MS)
+    s2.close()
+    raw = sqlite3.connect(foreign_ev_db)
+    try:
+        raw.execute(
+            "INSERT INTO export_events ("
+            "event_id, workspace_id, workspace_generation, operation_id, sequence_no, "
+            "correlation_id, event_type, actor_kind, actor_id, session_id, occurred_at, "
+            "reason_code, measurements_json, retain_until"
+            ") VALUES (?,?,1,NULL,1,'c','access_denied','system','system:test',NULL,?,NULL,NULL,?)",
+            (str(uuid.uuid4()), MEMBER_B, BASE_MS, BASE_MS + AUDIT_RETENTION_MS),
+        )
+        raw.commit()
+    finally:
+        raw.close()
+    _assert_exports_audit_fails(biz_db, foreign_ev_db)
+
+    # Case 3: Opt-in sensitive dataset injected into reusable_selection_json fails.
+    bad_reuse_db = _private_db(tmp_path, "bad_reuse.sqlite")
+    s3 = ExportsStore(bad_reuse_db, application_directory=APPLICATION)
+    s3.ensure_binding(WS_ID, now_ms=BASE_MS)
+    op3 = _admit(s3, key="reuse-bad", now_ms=BASE_MS).operation.operation_id
+    s3.close()
+    raw = sqlite3.connect(bad_reuse_db)
+    try:
+        raw.execute(
+            "UPDATE export_operations SET reusable_selection_json=?, revision=revision+1 "
+            "WHERE operation_id=?",
+            ('{"datasets":["people/provider_references"]}', op3),
+        )
+        raw.commit()
+    finally:
+        raw.close()
+    _assert_exports_audit_fails(biz_db, bad_reuse_db)
+
+    # Case 4: Forbidden telemetry key in export_events fails.
     raw = sqlite3.connect(exports_db)
     try:
         raw.execute(
@@ -524,20 +932,4 @@ def test_forbidden_metadata_keys_are_rejected_and_workspace_audit_validates_expo
         raw.commit()
     finally:
         raw.close()
-
-    failed_checks = audit_hosted_assignment(
-        biz_db,
-        exports_db=exports_db,
-        application_directory=APPLICATION,
-    )
-    failed_exports = next(c for c in failed_checks if c.name == "exports_store")
-    assert failed_exports.status == "failed"
-    assert failed_exports.reason == "incompatible_schema_or_records"
-
-    exp_engine = create_sqlite_engine(exports_db)
-    try:
-        with exp_engine.begin() as conn:
-            with pytest.raises(HostedSchemaError):
-                validate_schema(conn, HostedStore.EXPORTS, application_directory=APPLICATION)
-    finally:
-        exp_engine.dispose()
+    _assert_exports_audit_fails(biz_db, exports_db)

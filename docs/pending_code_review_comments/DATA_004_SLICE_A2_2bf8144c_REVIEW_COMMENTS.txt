@@ -1,0 +1,229 @@
+DATA-004 Slice A2 Code Review Comments
+======================================
+Commit reviewed: 2bf8144c (branch: CSV-export)
+Review date: 2026-12-29
+Verdict: CHANGES REQUESTED (8 open: 1 P0, 5 P1, 2 P2; 0 regressed)
+
+Verified passing areas (no action needed):
+- Private store initialization (`0o600`), resource-derived `HostedStore.EXPORTS`
+  registration, Alembic baseline structure, scoped idempotency replay after
+  expiry and 30-day compaction, single-active-per-workspace partial unique index,
+  2-archive slot limit, rolling hourly/daily quotas with failed-run exemption,
+  member-scoped history isolation, and `docs/database/` index linkages are solid.
+- `check_module_complexity.py` and Ruff checks pass with zero suppressions.
+
+
+Boundary 1: Operational Store State Machine, Cancellation & Publication
+(infrastructure/store.py, infrastructure/store_maintenance.py)
+-----------------------------------------------------------------------
+
+[A2-01] [P0] request_cancel() crashes unconditionally with SQLite binding error
+and publish_result() still publishes after cancellation
+Files:
+- application/apps/server/app/modules/exports/infrastructure/store.py:472-511, 636-640
+- application/database/exports-migrations/versions/exports_0001_initial.py:320
+Problem:
+1. `request_cancel()` (store.py:490-495) runs:
+     `UPDATE main.export_operations SET lifecycle_state='canceling', stage='canceling', updated_at=?, revision=revision+1 WHERE operation_id=?`
+   with 3 bound arguments `(now_ms, now_ms, operation_id)` for 2 placeholders,
+   raising `sqlite3.ProgrammingError: Incorrect number of bindings supplied` on
+   every non-terminal cancel call. (`request_cancel` and `finalize_canceled`
+   have zero test coverage in `test_a2_operational_store.py`.)
+2. `publish_result()` (store.py:636-640) permits publication from
+   `ExportJobState.CANCELING` (and `exports_0001_initial.py:320` allows
+   `canceling -> complete | partial`). Per DATA-004_DESIGN.md Section 4 step 5
+   ("Recheck authority, expiry budget, workspace generation and cancellation.
+   Seal privately, then publish") and Section 5 ("Serialize with publication. If
+   already published, return the actual result and offer deletion"), once
+   `request_cancel()` wins the SQLite lock and persists `canceling`,
+   `publish_result()` must refuse publication so the worker cleans up staged
+   files and calls `finalize_canceled()`. (When publication wins the lock first,
+   `request_cancel()` sees `complete`/`partial` and returns the published op.)
+Action:
+- Fix `request_cancel()` parameter tuple to `(now_ms, operation_id)`.
+- Restrict `publish_result()` to `op.lifecycle_state == ExportJobState.VALIDATING`
+  (raising a typed error such as `operation_canceled` when `CANCELING`), and
+  remove `'complete','partial'` from the `OLD.lifecycle_state='canceling'`
+  branch of `export_operations_job_transitions` in `exports_0001_initial.py`.
+- Add focused tests covering `request_cancel`, idempotent cancel retry,
+  `finalize_canceled`, publish-wins-race, and cancel-wins-race.
+
+[A2-02] [P1] publish_result() misses stale op.workspace_generation, un-updated
+pending datasets, zero included selected datasets, and complete-vs-partial coherence
+File: application/apps/server/app/modules/exports/infrastructure/store.py:169-207, 614-660
+Problem:
+1. Stale generation gap: line 626 checks
+   `meta.workspace_generation != request.expected_workspace_generation` but
+   never checks `op.workspace_generation != meta.workspace_generation`, so a
+   stale-generation operation can still publish if the caller passes the current
+   generation.
+2. Silent update drift: `_apply_dataset_updates()` runs `UPDATE ... WHERE
+   operation_id=? AND dataset_key=?` without verifying `rowcount == 1`, silently
+   ignoring unknown dataset keys.
+3. Invalid terminal publication states accepted:
+   - `publish_result()` allows publishing when `export_datasets` rows are still
+     in `outcome_status='pending'` (which then become permanently frozen).
+   - `publish_result()` does not require at least one `selection_origin='selected'`
+     dataset to have `outcome_status='included'`, violating DATA-004_DESIGN.md
+     Section 4 ("No successful explicitly selected dataset -> Failed. No ZIP of
+     helper tables or diagnostics alone").
+   - `publish_result(..., is_partial=False)` succeeds even when a dataset failed
+     or a Tier 2 blocked `selected` dataset is `skipped`, marking an incomplete
+     export as `complete`.
+Action:
+- Reject publication when `op.workspace_generation != meta.workspace_generation`.
+- Verify every `DatasetOutcomeUpdate` matches an existing `pending` row (no
+  unknown keys or duplicates), assert zero `pending` rows remain, require at
+  least one `selected` + `included` dataset, and enforce `is_partial` coherence
+  (`is_partial=True` iff any dataset is `failed` or any `selected` dataset is
+  `skipped`).
+- Add regression tests for each invalid publication combination.
+
+[A2-03] [P1] Disk reservations (reserved_bytes) are zeroed before verified
+physical file cleanup, and mark_artifact_cleaned() is not idempotent
+Files:
+- application/apps/server/app/modules/exports/infrastructure/store_maintenance.py:52-58
+- application/apps/server/app/modules/exports/infrastructure/store.py:530-536, 576-584, 722-770, 777-810
+Problem:
+1. DATA-004_DESIGN.md Section 6 requires: "Process exit alone cannot free disk.
+   Reduce peak reservation to actual retained size after staging cleanup.
+   Release the remainder only after the last reader and verified removal."
+   Currently:
+   - `_interrupt_matching_pending()` (called by `reconcile_on_startup`,
+     `fence_member_authority`, and `advance_workspace_generation`) immediately
+     sets `reserved_bytes=0` even though crashed/fenced staging files on disk
+     have not been verified removed.
+   - `finalize_canceled()` (line 533) and `finalize_failed()` (line 579)
+     unconditionally zero `reserved_bytes=0` before verified staging cleanup.
+   - `delete_artifact()` defaults to `release_reservation: bool = True`
+     (line 728), zeroing `reserved_bytes` and setting `artifact_cleaned_at`
+     during the DB access-fencing step before physical unlink/reader drain.
+2. `mark_artifact_cleaned()` (lines 777-810) increments `revision` and appends
+   a duplicate `CLEANUP_COMPLETED` audit event when retried on an already
+   cleaned operation (`reserved_bytes == 0` and `artifact_cleaned_at is not None`).
+Action:
+- Retain `reserved_bytes` on `_interrupt_matching_pending()` (and default
+  `release_reservation: bool = False` on `delete_artifact`, `finalize_canceled`,
+  `finalize_failed`, releasing only once physical removal is verified or via
+  `mark_artifact_cleaned()`).
+- Make `mark_artifact_cleaned()` a no-op when `op.reserved_bytes == 0 and
+  op.artifact_cleaned_at is not None`.
+- Add focused tests confirming reservations persist across interruption/fence/
+  delete until verified cleanup and that cleanup retries are idempotent.
+
+[A2-04] [P1] set_legal_hold() mutates retention protection silently without
+actor, reason, or ADMIN_INTERVENTION audit event
+File: application/apps/server/app/modules/exports/infrastructure/store.py:847-863
+Problem:
+`set_legal_hold()` updates `export_operations.legal_hold` with no actor, no
+reason code, and no audit event. Per DATA-004_DESIGN.md Section 7, administrative
+interventions require an explicit reason and durable attributed audit event;
+clearing `legal_hold` enables permanent deletion of the operation and its audit
+history.
+Action:
+- Require `actor_id` and non-empty `reason_code` on `set_legal_hold()` and
+  append an `ExportEventType.ADMIN_INTERVENTION` event with
+  `measurements={"legal_hold": legal_hold}` in the same transaction (mirroring
+  `set_admissions_suspended()`). Add a test asserting the audit event.
+
+[A2-05] [P2] Opt-in-only export stores empty reusable_selection_json
+({"datasets":[]}), making get_latest_reusable_selection() return invalid ()
+File: application/apps/server/app/modules/exports/infrastructure/store.py:368-371, 1022-1037
+Problem:
+When an operator exports only opt-in datasets (e.g. `["people/provider_references"]`),
+`_reusable_non_sensitive_datasets()` returns `[]` and `admit_operation()` stores
+`'{"datasets":[]}'` (non-NULL). `get_latest_reusable_selection()` matches
+`reusable_selection_json IS NOT NULL` and returns `()`, which is an invalid
+empty selection and shadows any prior valid reusable selection.
+Action:
+- Store `reusable_selection_json=None` when `_reusable_non_sensitive_datasets()`
+  returns an empty list, and add a focused test verifying opt-in-only exports do
+  not overwrite or produce an empty reusable selection.
+
+[A2-06] [P2] Read-only status queries unconditionally open BEGIN IMMEDIATE
+write transactions on every call
+File: application/apps/server/app/modules/exports/infrastructure/store.py:936-1020
+Problem:
+`get_operation()`, `get_by_request_key()`, and `list_recent_for_member()` always
+open `self._write_tx()` (`BEGIN IMMEDIATE`) to call `expire_due_artifacts()`
+even when no artifact is due for expiry, unnecessarily serializing every status
+poll behind the single SQLite writer lock (impacting the 300 ms p95 status
+target under concurrent worker/cleanup commits).
+Action:
+- Check with a read query first whether any `artifact_state='available'` row has
+  `expires_at <= now_ms` and only open `_write_tx()` to sweep expiry when due.
+
+
+Boundary 2: Database DDL & Immutability Triggers
+(application/database/exports-migrations/versions/exports_0001_initial.py,
+ docs/database/operator-exports.md)
+-----------------------------------------------------------------------
+
+[A2-07] [P1] Terminal export_operations outcome fields remain mutable, and
+export_datasets lacks INSERT OR REPLACE / terminal-INSERT / DELETE protection
+Files:
+- application/database/exports-migrations/versions/exports_0001_initial.py:303-307, 345-351
+- docs/database/operator-exports.md:18-19
+Problem:
+1. `export_operations_terminal_immutable` only guards `NEW.lifecycle_state !=
+   OLD.lifecycle_state`. Once terminal, `started_at`, `snapshot_at_utc`,
+   `completed_at`, `package_bytes`, `total_rows`, `included_dataset_count`,
+   `failed_dataset_count`, `skipped_dataset_count`, `warning_count`, and
+   `artifact_handle` can all be freely overwritten in SQLite (confirmed).
+2. `export_datasets` only defines `BEFORE UPDATE` (`export_datasets_freeze_on_terminal`)
+   with no `BEFORE INSERT` / `no_replace` / `BEFORE DELETE` guards. Confirmed:
+   `INSERT OR REPLACE INTO export_datasets ...` on a `complete` operation
+   bypasses `BEFORE UPDATE` and overwrites `row_count`, and `DELETE FROM
+   export_datasets` on active/held/available operations is unrestricted.
+Action:
+- Extend `export_operations_terminal_immutable` to freeze all terminal outcome
+  and artifact identity columns (`lifecycle_state`, `started_at`,
+  `snapshot_at_utc`, `completed_at`, `package_bytes`, `total_rows`,
+  `included_dataset_count`, `failed_dataset_count`, `skipped_dataset_count`,
+  `warning_count`, `artifact_handle`) once `OLD.lifecycle_state` is terminal.
+- Add `export_datasets` `BEFORE INSERT` (blocking inserts for terminal ops and
+  blocking `INSERT OR REPLACE` on existing `(operation_id, dataset_key)`) and
+  `BEFORE DELETE` (blocking deletion while parent operation is protected:
+  `legal_hold=1`, active, `artifact_state='available'`, or `reserved_bytes > 0`)
+  triggers.
+- Keep `docs/database/operator-exports.md` synchronized with the updated DDL
+  triggers and add bypass tests in `test_a2_operational_store.py`.
+
+
+Boundary 3: Shared Read-Only Record Validation & workspace_audit
+(infrastructure/schema_validation.py, app/workspace_audit.py)
+----------------------------------------------------------------
+
+[A2-08] [P1] validate_exports_records and _audit_exports_store miss unbound-meta
+data, export_events workspace/generation mismatches, sensitive reusable selections,
+and export_datasets coherence
+Files:
+- application/apps/server/app/modules/exports/infrastructure/schema_validation.py:42-50, 63-129
+- application/apps/server/app/workspace_audit.py:524-531
+Problem:
+1. If `export_meta` has no row (`meta is None`), both `validate_exports_records`
+   and `_audit_exports_store` pass silently even when `export_operations` or
+   `export_events` contain rows (including rows for a foreign `workspace_id`).
+2. `_validate_datasets_and_events` never checks `export_events.workspace_id ==
+   meta["workspace_id"]` or `export_events.workspace_generation <=
+   meta["workspace_generation"]`.
+3. `_validate_reusable_selection_json` only checks `list[str]` and does not
+   reject empty lists, unknown dataset keys, non-selectable keys
+   (`people/workspace_members`), or opt-in sensitive keys
+   (`people/provider_references`, `people/provider_reputation_links`).
+4. `validate_exports_records` never checks coherence between terminal
+   `export_operations` and `export_datasets` (zero `pending` rows on terminal
+   `complete`/`partial` ops, at least one `selected` + `included` row, and
+   matching `included_dataset_count` / `failed_dataset_count` /
+   `skipped_dataset_count` / `warning_count`).
+Action:
+- Fail validation in `validate_exports_records` when `meta is None` and any row
+  exists in `export_operations` or `export_events`, and verify
+  `export_events.workspace_id` / `workspace_generation` against `export_meta`.
+- Validate `reusable_selection_json.datasets` against non-empty unique selectable
+  non-opt-in keys in `DATASETS_V1`.
+- Validate `export_datasets` coherence and summary counts against terminal
+  `export_operations`.
+- Add negative tests verifying both `validate_schema(HostedStore.EXPORTS)` and
+  `workspace_audit.audit_hosted_assignment(..., exports_db=...)` reject these
+  inconsistent stored states.

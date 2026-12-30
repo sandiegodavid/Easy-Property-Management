@@ -52,7 +52,7 @@ def _interrupt_matching_pending(conn: Connection, target: _FenceFilter) -> tuple
         conn.exec_driver_sql(
             "UPDATE main.export_operations "
             "SET lifecycle_state='interrupted', stage='terminal', completed_at=?, "
-            "updated_at=?, reason_code=?, reserved_bytes=0, revision=revision+1 "
+            "updated_at=?, reason_code=?, revision=revision+1 "
             "WHERE operation_id=?",
             (target.now_ms, target.now_ms, target.reason_code, op_id),
         )

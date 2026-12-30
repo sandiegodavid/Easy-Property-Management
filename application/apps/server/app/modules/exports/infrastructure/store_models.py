@@ -83,6 +83,22 @@ class SecurityAuditEventRequest:
 
 
 @dataclass(frozen=True)
+class FailOperationRequest:
+    operation_id: str
+    reason_code: str
+    dataset_updates: tuple[DatasetOutcomeUpdate, ...] = ()
+    release_reservation: bool = False
+
+
+@dataclass(frozen=True)
+class LegalHoldRequest:
+    operation_id: str
+    legal_hold: bool
+    actor_id: str
+    reason_code: str
+
+
+@dataclass(frozen=True)
 class RetentionMaintenanceReport:
     compacted_operation_ids: tuple[str, ...] = field(default_factory=tuple)
     purged_operation_ids: tuple[str, ...] = field(default_factory=tuple)
