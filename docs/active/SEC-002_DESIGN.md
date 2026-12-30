@@ -562,7 +562,7 @@ Every area below must have executable automated proof before marking `SEC-002` c
   - Added focused Slice 4 suite `application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice4.py` (`154 passed, 1 skipped` across Slice 1–4, `hosted_admin`, `workspace`, `storage_001_3`, and `workspace_audit`).
 
 ### Slice 5 — Operator UI & Admin UI
-- **Status:** **REVIEW ROUND 1 FIXES APPLIED — AWAITING RE-REVIEW** (2026-12-30).
+- **Status:** **APPROVED** (2026-12-30) — `185efc15` (initial), `ebf5a0b7` (Review Round 1 fixes `S5-01`–`S5-05`, **0 open, 0 regressed, 5/5 resolved**).
 - **Review trail:** [SEC_002_SLICE5_185efc15_REVIEW_COMMENTS.txt](../pending_code_review_comments/SEC_002_SLICE5_185efc15_REVIEW_COMMENTS.txt) · [SEC_002_SLICE5_185efc15_REVIEW_RESPONSE.txt](../pending_code_review_comments/SEC_002_SLICE5_185efc15_REVIEW_RESPONSE.txt)
 - **Delivered:**
   - Regenerated OpenAPI snapshot and TypeScript contracts (`application/packages/contracts/openapi.json`, `application/packages/contracts/src/generated/schema.ts`) exposing `BootstrapResponse.currentMember`, `CurrentMemberSummary`, `PendingPrimaryTransferSummary`, `PendingBreakGlassSummary`, and `GET /api/operator/recovery?orphaned=true` (fixed missing `Request` type annotation on `_ai_governance_capability` in `application/apps/server/app/bootstrap/api.py`).
