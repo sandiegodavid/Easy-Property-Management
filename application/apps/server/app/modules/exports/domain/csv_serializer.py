@@ -16,12 +16,16 @@ from app.modules.exports.domain.formatting import (
     neutralize_formula_cell,
 )
 from app.modules.exports.domain.models import (
+    DatasetOutcomeStatus,
     DisclosureOptions,
     ExportDatasetDescriptor,
+    SelectionOrigin,
 )
 
 UTF8_BOM = b"\xef\xbb\xbf"
 CRLF = "\r\n"
+_VALID_SELECTIONS: frozenset[str] = frozenset(item.value for item in SelectionOrigin)
+_VALID_STATUSES: frozenset[str] = frozenset(item.value for item in DatasetOutcomeStatus)
 
 
 @dataclass
@@ -92,9 +96,19 @@ class StreamingCsvDatasetWriter:
         self._allowed_columns = frozenset(descriptor.column_names)
         self._header_written = False
         self._finished = False
+        self._failed = False
         self._row_count = 0
         self._bytes_written = 0
         self._warning_counts: dict[str, int] = {}
+
+    def _assert_open(self) -> None:
+        if self._failed:
+            raise ExportSerializationError(
+                "writer_failed",
+                "CSV writer failed on an earlier row and cannot continue or finish.",
+            )
+        if self._finished:
+            raise ExportSerializationError("writer_closed", "CSV writer is already finished.")
 
     def _write_bytes(self, payload: bytes) -> None:
         if self._byte_budget is not None:
@@ -103,13 +117,16 @@ class StreamingCsvDatasetWriter:
         self._bytes_written += len(payload)
 
     def write_header(self) -> None:
-        if self._finished:
-            raise ExportSerializationError("writer_closed", "CSV writer is already finished.")
+        self._assert_open()
         if self._header_written:
             return
-        header_bytes = UTF8_BOM + encode_csv_record(self._descriptor.column_names)
-        self._write_bytes(header_bytes)
-        self._header_written = True
+        try:
+            header_bytes = UTF8_BOM + encode_csv_record(self._descriptor.column_names)
+            self._write_bytes(header_bytes)
+            self._header_written = True
+        except Exception:
+            self._failed = True
+            raise
 
     def write_row(
         self,
@@ -118,41 +135,47 @@ class StreamingCsvDatasetWriter:
         is_required_only_row: bool = False,
         is_unsent_draft: bool = False,
     ) -> None:
-        if self._finished:
-            raise ExportSerializationError("writer_closed", "CSV writer is already finished.")
-        if not self._header_written:
-            self.write_header()
-        if self._row_count + 1 >= self._max_rows_including_header:
-            raise ExportSerializationError(
-                "csv_row_limit_exceeded",
-                f"CSV dataset '{self._descriptor.key}' exceeded row bound "
-                f"({self._max_rows_including_header} rows including header).",
-            )
-        extra_keys = set(row.keys()) - self._allowed_columns
-        if extra_keys:
-            raise ExportSerializationError(
-                "undeclared_column",
-                f"Row contains undeclared column(s) for '{self._descriptor.key}'.",
-            )
+        self._assert_open()
+        try:
+            if not self._header_written:
+                self.write_header()
+            if self._row_count + 1 >= self._max_rows_including_header:
+                raise ExportSerializationError(
+                    "csv_row_limit_exceeded",
+                    f"CSV dataset '{self._descriptor.key}' exceeded row bound "
+                    f"({self._max_rows_including_header} rows including header).",
+                )
+            extra_keys = set(row.keys()) - self._allowed_columns
+            if extra_keys:
+                raise ExportSerializationError(
+                    "undeclared_column",
+                    f"Row contains undeclared column(s) for '{self._descriptor.key}'.",
+                )
 
-        encoded_cells: list[str] = []
-        for field_desc in self._descriptor.fields:
-            raw_val = row.get(field_desc.name)
-            formatted = format_field_value(
-                field_desc,
-                raw_val,
-                self._disclosures,
-                is_required_only_row=is_required_only_row,
-                is_unsent_draft=is_unsent_draft,
-            )
-            encoded_cells.append(formatted.value)
-            for warning in formatted.warnings:
-                self._warning_counts[warning.code] = self._warning_counts.get(warning.code, 0) + 1
+            encoded_cells: list[str] = []
+            for field_desc in self._descriptor.fields:
+                raw_val = row.get(field_desc.name)
+                formatted = format_field_value(
+                    field_desc,
+                    raw_val,
+                    self._disclosures,
+                    is_required_only_row=is_required_only_row,
+                    is_unsent_draft=is_unsent_draft,
+                )
+                encoded_cells.append(formatted.value)
+                for warning in formatted.warnings:
+                    self._warning_counts[warning.code] = (
+                        self._warning_counts.get(warning.code, 0) + 1
+                    )
 
-        self._write_bytes(encode_csv_record(encoded_cells))
-        self._row_count += 1
+            self._write_bytes(encode_csv_record(encoded_cells))
+            self._row_count += 1
+        except Exception:
+            self._failed = True
+            raise
 
     def finish(self) -> DatasetSerializationStats:
+        self._assert_open()
         if not self._header_written:
             self.write_header()
         self._finished = True
@@ -163,6 +186,73 @@ class StreamingCsvDatasetWriter:
             warning_count=sum(self._warning_counts.values()),
             warning_counts_by_code=dict(self._warning_counts),
         )
+
+
+def _is_non_negative_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _require_inv(condition: bool, message: str, *, field_name: str) -> None:
+    if not condition:
+        raise ExportSerializationError("invalid_inventory_row", message, field_name=field_name)
+
+
+def _validate_inventory_row(row: Mapping[str, object]) -> None:
+    dataset = row.get("dataset")
+    category = row.get("category")
+    selection = row.get("selection")
+    status = row.get("status")
+    row_count = row.get("row_count")
+    file_path = row.get("file")
+    warning_count = row.get("warning_count")
+
+    _require_inv(
+        isinstance(dataset, str) and bool(dataset),
+        "Inventory row requires non-empty dataset.",
+        field_name="dataset",
+    )
+    _require_inv(
+        isinstance(category, str) and bool(category),
+        "Inventory row requires non-empty category.",
+        field_name="category",
+    )
+    _require_inv(
+        selection in _VALID_SELECTIONS,
+        "Inventory selection must be selected, required, or excluded.",
+        field_name="selection",
+    )
+    _require_inv(
+        status in _VALID_STATUSES,
+        "Inventory status must be included, failed, skipped, or excluded.",
+        field_name="status",
+    )
+    _require_inv(
+        _is_non_negative_int(warning_count),
+        "Inventory warning_count must be a non-negative integer.",
+        field_name="warning_count",
+    )
+    if status == DatasetOutcomeStatus.INCLUDED.value:
+        _require_inv(
+            _is_non_negative_int(row_count),
+            "Included inventory row requires a non-negative integer row_count.",
+            field_name="row_count",
+        )
+        _require_inv(
+            isinstance(file_path, str) and file_path.endswith(".csv"),
+            "Included inventory row requires a relative .csv file path.",
+            field_name="file",
+        )
+        return
+    _require_inv(
+        row_count in (None, ""),
+        "Absent inventory row must leave row_count blank.",
+        field_name="row_count",
+    )
+    _require_inv(
+        file_path in (None, ""),
+        "Absent inventory row must leave file path blank.",
+        field_name="file",
+    )
 
 
 def serialize_inventory_csv(
@@ -189,6 +279,7 @@ def serialize_inventory_csv(
                 "undeclared_column",
                 "Inventory row contains undeclared column.",
             )
+        _validate_inventory_row(row)
         cells: list[str] = []
         for col in SUMMARY_COLUMNS:
             val = row.get(col)

@@ -1,0 +1,118 @@
+DATA-004 Slice A5 Code Review Comments
+======================================
+Commit reviewed: 4cb9e72b (branch: CSV-export)
+Review date: 2026-12-29
+Verdict: CHANGES REQUESTED (4 open: 0 P0, 2 P1, 2 P2; 1 regressed [A5-01])
+
+Verified passing areas (no action needed):
+- Wire format matches `DATA-004_CSV_CONTRACT.md` Section 7: UTF-8 BOM, CRLF
+  endings, RFC 4180 quoting/doubled quotes, header-only zero-row CSVs,
+  independent state-machine parser and stdlib `csv.reader` round-trip parity.
+- Exact `BOOL` (`TRUE`/`FALSE`), `INT`, `format_usd_cents`,
+  `format_basis_points_percent`, DST spring-forward/fall-back local datetime
+  formatting, `derive_last_included_on`, negative typed money preservation
+  without apostrophe, disclosure + unsent-draft/content intersection, required-
+  only parent blanking, `oversized_cell` (>32,767 chars) warning without
+  truncation, and non-echoing binary/control/surrogate rejection are solid.
+- Per-CSV row bound (1,000,000 including header) and `PackageByteBudget`
+  (512 MiB) fail explicitly before writing over-limit bytes.
+- Ruff, format, complexity, and module boundary checks pass with zero issues.
+
+
+Boundary 1: Privacy Boundary Regression (domain/privacy.py)
+-----------------------------------------------------------
+
+[A5-01] [P1] [regressed] Tightened _CARD_CANDIDATE_PATTERN allows real Luhn
+payment card numbers adjacent to hyphens or letters
+File: application/apps/server/app/modules/exports/domain/privacy.py:74, 128-133
+Problem:
+Commit `4cb9e72b` changed `_CARD_CANDIDATE_PATTERN` to
+`r"(?<![0-9A-Za-z-])\d(?:[ -]?\d){12,18}(?![0-9A-Za-z-])"` to prevent all-digit
+canonical UUIDs from matching Luhn. Because `[A-Za-z-]` is forbidden before and
+after the digits, real payment card numbers next to hyphens or labels now bypass
+privacy detection completely. Confirmed reproductions returning `allowed=True`:
+- `"CC-4111-1111-1111-1111"`
+- `"4111-1111-1111-1111-08/29"`
+- `"Pay-4111111111111111"`
+- `"Visa4111111111111111"`
+Action:
+- Restore digit-only boundaries on `_CARD_CANDIDATE_PATTERN`
+  (`r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)"`), and in
+  `_contains_payment_card_number(text)` strip or skip canonical UUID spans
+  (`r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"`)
+  before scanning for payment cards.
+- Add regression tests verifying both all-digit UUIDs (`allowed=True`) and
+  hyphen/label-adjacent Luhn card numbers (`"CC-4111-1111-1111-1111"`,
+  `"4111-1111-1111-1111-08/29"`, `"Visa4111111111111111"` -> `allowed=False`).
+
+
+Boundary 2: Typed Field Formatting & Formula Safety (domain/formatting.py)
+--------------------------------------------------------------------------
+
+[A5-02] [P1] _format_fixed_two_decimals raises uncaught decimal.InvalidOperation
+on large Decimals, and _to_exact_decimal accepts Python underscore literals
+File: application/apps/server/app/modules/exports/domain/formatting.py:216-270
+Problem:
+1. Confirmed reproduction: `format_field_value(f_money, Decimal("1e30"), opts)`
+   and `format_field_value(f_money, "1e30", opts)` raise an uncaught
+   `decimal.InvalidOperation` inside `dec.quantize(_TWO_PLACES)` instead of
+   raising a non-PII `ExportSerializationError` (and `_format_decimal` with
+   `"1e50000"` expands to a 50,000-character string).
+2. Python's `Decimal()` accepts underscore-separated strings like `"1_000.00"`,
+   which `_to_exact_decimal()` silently converts to `"1000.00"`.
+Action:
+- Reject `"_"` in decimal strings inside `_to_exact_decimal()`, bound exponent/
+  magnitude (or catch `InvalidOperation` around `quantize()` and `normalize()`),
+  and raise `ExportSerializationError` (`invalid_decimal_value` /
+  `invalid_money_value` / `invalid_percent_value`) without echoing the raw value.
+- Add focused tests for `"1e30"`, `Decimal("1e30")`, and `"1_000.00"`.
+
+[A5-03] [P2] Loose ISO date / local-datetime string parsing and Hangul-filler
+leading-control gap in neutralize_formula_cell
+File: application/apps/server/app/modules/exports/domain/formatting.py:165-179, 273-366
+Problem:
+1. `_parse_iso_date()` relies on `len(raw) == 10` + `date.fromisoformat(raw)`;
+   in Python 3.11+, ISO week strings like `"2026-W01-1"` also have length 10
+   and are silently accepted (`2025-12-29`) instead of enforcing `YYYY-MM-DD`.
+2. `_format_local_datetime()` calls `datetime.fromisoformat(raw)` without
+   requiring a time component (`"T"` or `" "`), so date-only `"2026-03-08"`
+   silently coerces to `"2026-03-08T00:00:00"`.
+3. `neutralize_formula_cell()` (lines 170-174) only skips
+   `_is_invisible_format_char(ch) or ch.isspace()` before checking
+   `_LEADING_CONTROL_TRIGGERS` (`\t`, `\r`, `\n`), omitting the other ignorable
+   fillers in `_is_ignorable_prefix_char()` (confirmed: `"\u3164\tHarmless"` is
+   not prefixed).
+Action:
+- Enforce `^\d{4}-\d{2}-\d{2}$` in `_parse_iso_date()` and require a time
+  component (`T` or space + `HH:MM`) in `_format_local_datetime()`.
+- Use `_is_ignorable_prefix_char(ch)` in `neutralize_formula_cell()`'s
+  leading-control scan.
+- Add focused regression assertions for `"2026-W01-1"`, `"2026-03-08"` in
+  `LOCAL_DATETIME`, and `"\u3164\tHarmless"`.
+
+
+Boundary 3: Streaming Writer Poisoning & Inventory Contract Validation
+(domain/csv_serializer.py)
+----------------------------------------------------------------------
+
+[A5-04] [P2] StreamingCsvDatasetWriter allows finish() after write_row() error,
+and serialize_inventory_csv omits export_summary.csv contract invariants
+File: application/apps/server/app/modules/exports/domain/csv_serializer.py:72-209
+Problem:
+1. If `write_row()` raises `ExportSerializationError` mid-stream (e.g.,
+   `csv_row_limit_exceeded`, `prohibited_official_identifier`, or
+   `uncompressed_size_limit_exceeded`), the writer does not mark itself failed;
+   a subsequent `finish()` call succeeds and returns `DatasetSerializationStats`
+   for a truncated dataset.
+2. `serialize_inventory_csv()` accepts arbitrary strings/negative integers for
+   `selection`, `status`, `row_count`, `file`, and `warning_count` without
+   checking `DATA-004_CSV_CONTRACT.md` Section 1 invariants (`selection` in
+   `selected|required|excluded`, `status` in `included|failed|skipped|excluded`,
+   `row_count >= 0` & non-blank `file` iff `status == "included"`, blank
+   `row_count` and `file` when absent, and `warning_count >= 0`).
+Action:
+- Track `self._failed = True` on any serialization failure in
+  `StreamingCsvDatasetWriter` so `write_row()` and `finish()` fail closed with
+  `ExportSerializationError("writer_failed", ...)`.
+- Validate `export_summary.csv` row invariants in `serialize_inventory_csv()`
+  and add focused tests for poisoned-writer rejection and invalid inventory rows.

@@ -1,0 +1,31 @@
+DATA-004 Slice A5 Code Review Response
+======================================
+Original review: DATA_004_SLICE_A5_4cb9e72b_REVIEW_COMMENTS.txt (commit 4cb9e72b)
+Response date: 2026-12-29
+
+Summary of changes addressing all 4 findings (A5-01 through A5-04)
+------------------------------------------------------------------
+
+- [A5-01] [P1] [regressed] Restore card-number privacy detection without UUID false positives:
+  - Restored digit-only boundaries on `_CARD_CANDIDATE_PATTERN` (`application/apps/server/app/modules/exports/domain/privacy.py`, lines 74-77), stripped canonical UUID spans inside `_contains_payment_card_number()`, and checked contiguous group runs (`_group_span_contains_luhn_card()`, lines 131-147) so both `"CC-4111-1111-1111-1111"`, `"4111-1111-1111-1111-08/29"`, `"Pay-4111111111111111"`, and `"Visa4111111111111111"` are blocked while all-digit canonical UUIDs remain allowed.
+  - Regression test: `test_a5_review_regressions_cards_decimals_dates_fillers_poisoning_and_inventory` in `application/apps/server/app/modules/exports/tests/test_a5_serializer_and_roundtrip.py` (lines 558-573).
+
+- [A5-02] [P1] Reject underscore decimal literals and catch/bound huge Decimal overflow:
+  - Updated `_to_exact_decimal()`, `_format_decimal()`, and `_format_fixed_two_decimals()` in `application/apps/server/app/modules/exports/domain/formatting.py` (lines 36, 229-292) to reject `"_"` in decimal strings, bound `abs(dec.adjusted()) <= 18`, and catch `InvalidOperation` around `normalize()`/`quantize()` to always raise non-PII `ExportSerializationError`.
+  - Regression test: `test_a5_review_regressions_cards_decimals_dates_fillers_poisoning_and_inventory` in `test_a5_serializer_and_roundtrip.py` (lines 575-584).
+
+- [A5-03] [P2] Strict ISO YYYY-MM-DD dates, local datetime time component & Hangul filler leading-control protection:
+  - Enforced `^\d{4}-\d{2}-\d{2}$` (`_ISO_DATE_RE`) in `_parse_iso_date()`, enforced `^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$` (`_LOCAL_DATETIME_RE`) in `_format_local_datetime()`, and switched `neutralize_formula_cell()`'s leading-control scan to `_is_ignorable_prefix_char()` (`formatting.py`, lines 37-38, 169-174, 303, 360).
+  - Regression test: `test_a5_review_regressions_cards_decimals_dates_fillers_poisoning_and_inventory` in `test_a5_serializer_and_roundtrip.py` (lines 586-597).
+
+- [A5-04] [P2] Poison StreamingCsvDatasetWriter on failure & validate export_summary.csv contract invariants:
+  - Added `self._failed` poisoning in `StreamingCsvDatasetWriter` (`application/apps/server/app/modules/exports/domain/csv_serializer.py`, lines 84-169) so any failure in `write_header()`/`write_row()` causes subsequent `write_row()` and `finish()` calls to fail closed with `ExportSerializationError("writer_failed", ...)`.
+  - Added `_validate_inventory_row()` in `csv_serializer.py` (lines 186-254) enforcing `selection`, `status`, non-negative `warning_count`, and `row_count`/`file` presence iff `status == "included"` (and blank when absent).
+  - Regression test: `test_a5_review_regressions_cards_decimals_dates_fillers_poisoning_and_inventory` in `test_a5_serializer_and_roundtrip.py` (lines 599-676).
+
+Validation Results
+------------------
+- `.venv/bin/ruff check apps/server/app/modules/exports` — passed (`0` errors)
+- `.venv/bin/ruff format --check apps/server/app/modules/exports` — passed (`37 files already formatted`)
+- `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
+- `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` — passed (`68 passed`)

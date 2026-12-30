@@ -71,7 +71,10 @@ _MASKED_OFFICIAL_ID_PATTERN = re.compile(
     r"(?i)\b(?:ssn|sin|itin|ein|tax\s*id|social\s*security(?:\s*(?:number|num|no|#))?)\b"
     r"\s*[:#=-]?\s*(?:[*x•#]{2,3}[ -]?[*x•#]{2,3}[ -]?\d{4}|[*x•#]{2,}[ -]?\d{4})(?!\d)"
 )
-_CARD_CANDIDATE_PATTERN = re.compile(r"(?<![0-9A-Za-z-])\d(?:[ -]?\d){12,18}(?![0-9A-Za-z-])")
+_CARD_CANDIDATE_PATTERN = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,}(?!\d)")
+_CANONICAL_UUID_PATTERN = re.compile(
+    r"(?i)(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])"
+)
 _ROUTING_OR_ACCOUNT_PATTERN = re.compile(
     r"(?i)\b(?:(?:routing|aba|bank\s*account)(?:\s*(?:number|num|no|#))?"
     r"|account\s*(?:number|num|no|#))\b\s*[:#=-]?\s*"
@@ -135,10 +138,23 @@ def _passes_luhn(digits: str) -> bool:
     return total % 10 == 0
 
 
+def _group_span_contains_luhn_card(groups: list[str]) -> bool:
+    for start in range(len(groups)):
+        combined = ""
+        for end in range(start, len(groups)):
+            combined += groups[end]
+            if len(combined) > 19:
+                break
+            if len(combined) >= 13 and _passes_luhn(combined):
+                return True
+    return False
+
+
 def _contains_payment_card_number(text: str) -> bool:
-    for match in _CARD_CANDIDATE_PATTERN.finditer(text):
-        digits = "".join(ch for ch in match.group(0) if ch.isdigit())
-        if 13 <= len(digits) <= 19 and _passes_luhn(digits):
+    cleaned = _CANONICAL_UUID_PATTERN.sub(" ", text)
+    for match in _CARD_CANDIDATE_PATTERN.finditer(cleaned):
+        groups = [part for part in re.split(r"[ -]+", match.group(0)) if part]
+        if _group_span_contains_luhn_card(groups):
             return True
     return False
 

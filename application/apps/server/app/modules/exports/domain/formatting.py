@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+import re
 import unicodedata
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -32,6 +33,9 @@ _TEXT_LIKE_KINDS: frozenset[FieldKind] = frozenset(
     }
 )
 _TWO_PLACES = Decimal("0.01")
+_MAX_DECIMAL_ADJUSTED_EXPONENT = 18
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_LOCAL_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$")
 
 
 class ExportSerializationError(ValueError):
@@ -164,11 +168,11 @@ def neutralize_formula_cell(text: str) -> str:
     """Prefix risky text cells with an ASCII apostrophe without normalizing source text."""
     if not text:
         return text
-    # Protect leading tab, CR or LF (even after invisible format characters or leading spaces).
+    # Protect leading tab, CR or LF (even after invisible fillers or leading whitespace).
     for ch in text:
         if ch in _LEADING_CONTROL_TRIGGERS:
             return f"'{text}"
-        if not (_is_invisible_format_char(ch) or ch.isspace()):
+        if not _is_ignorable_prefix_char(ch):
             break
     # Check leading formula triggers after whitespace/control/invisible prefixes and NFKC.
     first_raw = _first_significant_char(text)
@@ -214,10 +218,10 @@ def _to_exact_decimal(raw: object, *, field_name: str) -> Decimal:
         dec = Decimal(raw)
     elif isinstance(raw, str):
         stripped = raw.strip()
-        if not stripped:
+        if not stripped or "_" in stripped:
             raise ExportSerializationError(
                 "invalid_decimal_value",
-                "Empty decimal string is not valid.",
+                "Empty or underscore-formatted decimal string is not valid.",
                 field_name=field_name,
             )
         try:
@@ -240,12 +244,25 @@ def _to_exact_decimal(raw: object, *, field_name: str) -> Decimal:
             "Decimal value must be finite.",
             field_name=field_name,
         )
+    if dec != 0 and abs(dec.adjusted()) > _MAX_DECIMAL_ADJUSTED_EXPONENT:
+        raise ExportSerializationError(
+            "invalid_decimal_value",
+            "Decimal value exceeds supported exact magnitude.",
+            field_name=field_name,
+        )
     return dec
 
 
 def _format_decimal(raw: object, *, field_name: str) -> str:
     dec = _to_exact_decimal(raw, field_name=field_name)
-    normalized = dec.normalize()
+    try:
+        normalized = dec.normalize()
+    except InvalidOperation as exc:
+        raise ExportSerializationError(
+            "invalid_decimal_value",
+            "Decimal value could not be normalized within precision bounds.",
+            field_name=field_name,
+        ) from exc
     if normalized == 0:
         return "0"
     return format(normalized, "f")
@@ -253,15 +270,22 @@ def _format_decimal(raw: object, *, field_name: str) -> str:
 
 def _format_fixed_two_decimals(raw: object, *, field_name: str, err_code: str) -> str:
     dec = _to_exact_decimal(raw, field_name=field_name)
-    # Never silently round away sub-cent / sub-basis-point precision.
-    exponent = dec.normalize().as_tuple().exponent
-    if isinstance(exponent, int) and exponent < -2:
+    try:
+        # Never silently round away sub-cent / sub-basis-point precision.
+        exponent = dec.normalize().as_tuple().exponent
+        if isinstance(exponent, int) and exponent < -2:
+            raise ExportSerializationError(
+                err_code,
+                "Value exceeds exact two-decimal-place precision.",
+                field_name=field_name,
+            )
+        quantized = dec.quantize(_TWO_PLACES)
+    except InvalidOperation as exc:
         raise ExportSerializationError(
             err_code,
-            "Value exceeds exact two-decimal-place precision.",
+            "Value exceeds exact two-decimal-place formatting bounds.",
             field_name=field_name,
-        )
-    quantized = dec.quantize(_TWO_PLACES)
+        ) from exc
     if quantized == 0:
         quantized = Decimal("0.00")
     return format(quantized, "f")
@@ -276,7 +300,7 @@ def _parse_iso_date(raw: object, *, field_name: str) -> date:
         )
     if isinstance(raw, date):
         return raw
-    if isinstance(raw, str) and len(raw) == 10:
+    if isinstance(raw, str) and _ISO_DATE_RE.match(raw):
         try:
             return date.fromisoformat(raw)
         except ValueError as exc:
@@ -342,10 +366,10 @@ def _format_local_datetime(raw: object, *, field_name: str) -> str:
         return raw.strftime("%Y-%m-%dT%H:%M:%S")
     if isinstance(raw, str):
         assert_safe_text_characters(raw, allow_multiline=False, field_name=field_name)
-        if raw.endswith("Z"):
+        if raw.endswith("Z") or not _LOCAL_DATETIME_RE.match(raw):
             raise ExportSerializationError(
                 "invalid_local_datetime",
-                "Local date-time must not carry a UTC Z suffix.",
+                "Local date-time must be YYYY-MM-DDTHH:MM[:SS] without UTC offset or Z.",
                 field_name=field_name,
             )
         try:

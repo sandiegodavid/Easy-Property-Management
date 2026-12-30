@@ -549,3 +549,123 @@ def test_row_bound_byte_budget_undeclared_columns_and_inventory_csv() -> None:
         "money_reconciliation_failed",
         "0",
     ]
+
+
+def test_a5_review_regressions_cards_decimals_dates_fillers_poisoning_and_inventory() -> None:
+    opts = DisclosureOptions()
+
+    # A5-01: All-digit UUID is allowed, while hyphen/label-adjacent Luhn card numbers are blocked.
+    f_id = ExportFieldDescriptor("property_id", FieldKind.ID, nullable=False)
+    assert format_field_value(f_id, "11111111-1111-4111-8111-111111111111", opts).value == (
+        "11111111-1111-4111-8111-111111111111"
+    )
+    f_text = ExportFieldDescriptor("notes", FieldKind.TEXT, nullable=True)
+    for leaky_card in (
+        "CC-4111-1111-1111-1111",
+        "4111-1111-1111-1111-08/29",
+        "Pay-4111111111111111",
+        "Visa4111111111111111",
+    ):
+        res = format_field_value(f_text, leaky_card, opts)
+        assert res.value == ""
+        assert [w.code for w in res.warnings] == ["prohibited_bank_or_card_data"]
+
+    # A5-02: Huge decimals and underscore literals raise non-PII ExportSerializationError.
+    f_money = ExportFieldDescriptor("amt", FieldKind.MONEY, nullable=True)
+    f_dec = ExportFieldDescriptor("qty", FieldKind.DECIMAL, nullable=True)
+    for bad_num in (Decimal("1e30"), "1e30", "1_000.00"):
+        with pytest.raises(ExportSerializationError) as exc_m:
+            format_field_value(f_money, bad_num, opts)
+        assert exc_m.value.code == "invalid_decimal_value"
+        assert "1_000" not in str(exc_m.value)
+    with pytest.raises(ExportSerializationError):
+        format_field_value(f_dec, "1e50000", opts)
+
+    # A5-03: Strict YYYY-MM-DD date, local datetime time component, and Hangul filler + tab.
+    f_date = ExportFieldDescriptor("d", FieldKind.DATE, nullable=False)
+    with pytest.raises(ExportSerializationError) as exc_week:
+        format_field_value(f_date, "2026-W01-1", opts)
+    assert exc_week.value.code == "invalid_date_value"
+
+    f_local = ExportFieldDescriptor("loc", FieldKind.LOCAL_DATETIME, nullable=False)
+    with pytest.raises(ExportSerializationError) as exc_dt:
+        format_field_value(f_local, "2026-03-08", opts)
+    assert exc_dt.value.code == "invalid_local_datetime"
+
+    assert neutralize_formula_cell("\u3164\tHarmless") == "'\u3164\tHarmless"
+
+    # A5-04: Writer poisons itself after write_row failure and rejects finish().
+    parties = DATASET_BY_KEY_V1["people/parties"]
+    sample = {
+        "party_id": "22222222-2222-4222-8222-222222222222",
+        "party_kind": "person",
+        "display_name": "Alice",
+        "status": "active",
+        "archived_at_utc": None,
+    }
+    w_poison = StreamingCsvDatasetWriter(parties, io.BytesIO(), opts, max_rows_including_header=2)
+    w_poison.write_row(sample)
+    with pytest.raises(ExportSerializationError) as exc_lim:
+        w_poison.write_row(sample)
+    assert exc_lim.value.code == "csv_row_limit_exceeded"
+    with pytest.raises(ExportSerializationError) as exc_fin:
+        w_poison.finish()
+    assert exc_fin.value.code == "writer_failed"
+
+    # A5-04: Inventory CSV enforces contract invariants on selection, status, counts & file path.
+    bad_inventory_rows = [
+        {
+            "dataset": "portfolio/properties",
+            "category": "portfolio",
+            "selection": "bogus",
+            "status": "included",
+            "row_count": 0,
+            "file": "portfolio/properties.csv",
+            "reason_code": None,
+            "warning_count": 0,
+        },
+        {
+            "dataset": "portfolio/properties",
+            "category": "portfolio",
+            "selection": "selected",
+            "status": "included",
+            "row_count": None,
+            "file": "portfolio/properties.csv",
+            "reason_code": None,
+            "warning_count": 0,
+        },
+        {
+            "dataset": "portfolio/properties",
+            "category": "portfolio",
+            "selection": "selected",
+            "status": "failed",
+            "row_count": 5,
+            "file": None,
+            "reason_code": "err",
+            "warning_count": 0,
+        },
+        {
+            "dataset": "portfolio/properties",
+            "category": "portfolio",
+            "selection": "selected",
+            "status": "failed",
+            "row_count": None,
+            "file": "portfolio/properties.csv",
+            "reason_code": "err",
+            "warning_count": 0,
+        },
+        {
+            "dataset": "portfolio/properties",
+            "category": "portfolio",
+            "selection": "selected",
+            "status": "included",
+            "row_count": 0,
+            "file": "portfolio/properties.csv",
+            "reason_code": None,
+            "warning_count": -1,
+        },
+    ]
+    for bad_row in bad_inventory_rows:
+        with pytest.raises(ExportSerializationError) as exc_inv:
+            serialize_inventory_csv([bad_row], io.BytesIO())
+        assert exc_inv.value.code == "invalid_inventory_row"
