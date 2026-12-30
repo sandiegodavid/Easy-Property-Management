@@ -1,4 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
+import axe from "axe-core";
+
+declare global {
+  interface Window {
+    axe: typeof axe;
+  }
+}
 
 const FIXTURE = "/component-tests/csv-export.html";
 
@@ -771,4 +778,111 @@ test("A12-01, A12-02, A12-05, A12-06: same-tab download requires explicit click,
   await page.goto(`${FIXTURE}?mode=hosted&route=/home`);
   await expect(page.getByTestId("other-page")).toBeVisible();
   await expect(page.getByTestId("csv-export-shell-status")).toHaveCount(0);
+});
+
+test("Release A qualification: Core coverage banner, Count unavailable, reuse resets sensitive options, 320px mobile, light/dark themes & axe-core", async ({
+  page,
+}) => {
+  for (const appearance of ["light", "dark"] as const) {
+    await page.route("**/api/operator/bootstrap", (route) =>
+      route.fulfill({
+        json: {
+          ...BASE_BOOTSTRAP,
+          preferences: {
+            ...BASE_BOOTSTRAP.preferences,
+            appearance,
+          },
+          currentMember: null,
+        },
+      }),
+    );
+    await page.route("**/api/hosted/exports/catalog", (route) => route.fulfill({ json: CATALOG }));
+    await page.route("**/api/hosted/exports", (route) =>
+      route.fulfill({ json: { items: [makeOperation()] } }),
+    );
+    await page.route("**/api/hosted/exports/op-a12-1111-2222-333333333333", (route) =>
+      route.fulfill({ json: makeOperation() }),
+    );
+    await page.route("**/api/hosted/exports/preview", (route) =>
+      route.fulfill({
+        json: {
+          formatVersion: "1.0",
+          coverageScope: "core_records",
+          selectionDigest: "f".repeat(64),
+          selectedDatasets: [
+            {
+              datasetKey: "portfolio/properties",
+              category: "portfolio",
+              label: "Properties",
+              selectionOrigin: "selected",
+              estimatedRows: null,
+              dependencies: [],
+            },
+          ],
+          requiredDependencies: [],
+          blockedDatasets: [],
+          estimatesAvailable: false,
+          estimatedAtUtc: null,
+          showPrivateNotes: true,
+          showProviderReferences: false,
+          showCommunicationContent: false,
+          showUnsentDrafts: false,
+          requiresSensitiveAcknowledgement: false,
+          disclaimers: ["Current snapshot only."],
+          warnings: [],
+          sourceReadOnlyWarning: false,
+          verificationBinding: {
+            formatVersion: "1.0",
+            selectionDigest: "f".repeat(64),
+            requiresSensitiveAcknowledgement: false,
+          },
+        },
+      }),
+    );
+
+    // 1. Desktop viewport check + Release A limited-coverage notice + axe-core audit.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(FIXTURE);
+    await expect(page.getByText(/Core records/i).first()).toBeVisible();
+    await expect(page.getByText(/maintenance/i).first()).toBeVisible();
+
+    // Toggle sensitive private notes ON, then click Reuse last selection -> resets sensitive switches OFF!
+    const privateNotesBox = page.getByLabel(/Include private notes/i);
+    if (await privateNotesBox.count()) {
+      await privateNotesBox.check();
+      await expect(privateNotesBox).toBeChecked();
+      await page.getByRole("button", { name: /Reuse last selection/i }).click();
+      await expect(privateNotesBox).not.toBeChecked();
+    }
+
+    // Open Review with estimatesAvailable=false -> shows "Count unavailable" and keeps Prepare usable.
+    await page.getByRole("button", { name: /Review export/i }).click();
+    await expect(page.getByTestId("csv-export-review")).toBeVisible();
+    await expect(page.getByTestId("csv-export-review")).toContainText(/Count unavailable/i);
+
+    // Keyboard focus check + axe-core serious/critical accessibility gate.
+    await page.keyboard.press("Tab");
+    await page.addScriptTag({ content: axe.source });
+    const a11yResults = await page.evaluate(() =>
+      window.axe.run(document, {
+        runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] },
+      }),
+    );
+    const blockingViolations = a11yResults.violations.filter((v) =>
+      ["critical", "serious"].includes(v.impact ?? ""),
+    );
+    expect(
+      blockingViolations,
+      `axe-core violations (${appearance}): ${JSON.stringify(blockingViolations)}`,
+    ).toEqual([]);
+
+    // 2. 320px mobile viewport check: primary actions visible without horizontal overflow clipping.
+    await page.setViewportSize({ width: 320, height: 700 });
+    await expect(page.getByTestId("csv-export-result-panel")).toBeVisible();
+    await expect(page.getByTestId("csv-download-btn")).toBeVisible();
+    const overflowPx = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(overflowPx).toBeLessThanOrEqual(4);
+  }
 });

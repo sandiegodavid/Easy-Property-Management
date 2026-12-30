@@ -103,6 +103,26 @@ Export is also passphrase-encrypted. It does not mean an unencrypted spreadsheet
 
 In **hosted workspaces**, the **Primary** owner can also download a passphrase-encrypted portable export (`.epmb`) directly from **Settings → Portable workspace export** (**Administrator**, **Editor**, and **Reader** members cannot run full workspace exports). Hosted portable exports include `workspace_member_profiles` (sanitized display names and active/former/legacy status labels so record **History** remains readable after offline restore) while excluding all hosted auth/control stores, emails, subjects, sessions, and invitations.
 
+## Export CSV (spreadsheet copy)
+
+Open **Settings → Data & Backup → Export CSV** (`/settings/data/export`) to download a spreadsheet-readable ZIP of selected current business records for portfolio review, accountant handoff, or migration.
+
+| | Export CSV (`.zip`) | Encrypted backup / portable export (`.epmb`) |
+| --- | --- | --- |
+| **Purpose** | Human-readable spreadsheets for Excel or Google Sheets. | Full workspace disaster recovery and relocation. |
+| **Encryption** | **Unencrypted** ZIP once downloaded to your device. | Passphrase-encrypted archive. |
+| **What is included** | Selected current business records (including retained archived records and recorded future schedules) plus `README.txt` and `export_summary.csv`. | Complete SQLite business database and managed evidence files. |
+| **What is omitted** | Photos/attachments/evidence bytes, edit history, audit logs, unfinished forms, and system/auth tables. | Auth/control stores and temporary export files. |
+
+> **Important:** A CSV export cannot restore a workspace and does not satisfy a recovery backup or full-export requirement. Always keep verified encrypted backups (or hosted off-host recovery points) separately.
+
+- **Who can export:** In **hosted workspaces**, only the **Primary** owner can preview, generate, inspect, download, or delete CSV exports (**Administrator** sees an explanation that only the Primary can export; **Editor** and **Reader** do not have access). In **local / standalone mode**, the local workspace owner uses the same workflow with local confirmation.
+- **Release A coverage (“Core records”):** Release A exports **Portfolio** (properties, spaces, ownerships, occupancy, availability), **People** (parties, contacts, owners, tenants, providers, referenced workspace members), **Leases** (leases, terms, recurring charges, participants, operating notes, renewal options, termination cases/proposals), and **Money** (one consolidated `money/financial_activity.csv` with independent exact-cents reconciliation). **Milestone B** will add Maintenance, Inspections, Tasks, Communications, owner concerns, information reviews, and logical document metadata.
+- **Choosing records & sensitive options:** All available categories start selected, and all sensitive options (**private notes**, **provider references**, and in Milestone B communication content/drafts) start **off**. Selecting a child record automatically includes only the minimal parent rows needed to interpret it (for example, choosing Leases and Money includes only the referenced Spaces and Properties). **Reuse last selection** restores your non-sensitive selections from the last 30 days and always resets sensitive switches back to **off**. Any enabled sensitive option requires a separate acknowledgement before preparing.
+- **Verification, progress & partial results:** In hosted workspaces, each new export requires fresh Google verification (5-minute validity) bound to your exact selection and acknowledgements. Preparation runs asynchronously — closing the tab or navigating away is safe, and a quiet status link in the navigation shell lets the initiating Primary return at any time. If Money cannot be verified while other categories succeed, you receive a **Partial** export warning with **Download partial export**, **Retry failed categories**, and **Export everything again**.
+- **Downloading, expiry & deleting the server copy:** Downloads require an explicit click on **Download ZIP** (and fresh verification if more than 5 minutes have passed since verification or on another device). Each prepared archive expires **15 minutes** after publication and is deleted automatically. You can also choose **Delete server copy** immediately after verifying your local copy. **Recent exports** keeps your last 10 sanitized operation records (without financial totals or CSV contents); a new Primary never inherits a previous Primary's archives.
+- **Support requests:** Never email or attach your CSV export ZIP to a support request. Share only the safe **Support reference** shown in **Recent exports**.
+
 ## Optional automatic daily backups
 
 ```bash
