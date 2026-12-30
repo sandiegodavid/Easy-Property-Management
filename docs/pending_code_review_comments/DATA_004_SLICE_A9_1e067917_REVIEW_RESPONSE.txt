@@ -1,0 +1,35 @@
+DATA-004 Slice A9 Review Response — Addressing Commit 1e067917 Review Findings
+Date: 2026-12-30
+Review File: docs/pending_code_review_comments/DATA_004_SLICE_A9_1e067917_REVIEW_COMMENTS.txt
+
+Summary of Changes
+==================
+
+[A9-01] [P0] Allow unneeded REQUIRED parents skipped as dependency_unneeded with zero demanded refs
+- `application/apps/server/app/modules/exports/application/package_executor.py:298-317`:
+  Updated `ExportPackageExecutor._find_missing_parent_reference` so when `dep in pending_keys and dep not in state.included_stats`, it allows `dep` to remain absent when `not demanded` AND `state.dataset_outcomes.get(dep)` has `reason_code == "dependency_unneeded"`. Failed/blocked parents and any parent with demanded references still fail/skip the dependent dataset cleanly.
+- Verified end-to-end that `leases/lease_operating_notes` with only `local_operator`/`system` notes (zero `hosted_operator` refs) succeeds while skipping `people/workspace_members` as `dependency_unneeded`, and that a zero-row leaf dataset (`leases/renewal_options`) produces a header-only CSV (`row_count == "0"`) while skipping `leases/leases` as `dependency_unneeded`.
+
+[A9-02] [P1] Single joined term-metadata query & conservative SQL pruning on RecurringChargesExportReader
+- `application/apps/server/app/modules/leases/infrastructure/export_readers.py:103-147`:
+  Merged `_load_lease_meta_map` into `_load_eligible_terms_for_leases` using one joined query (`lease_term_versions JOIN leases JOIN spaces JOIN properties`) per chunk instead of two separate queries.
+- `application/apps/server/app/modules/leases/infrastructure/export_readers.py:451-505`:
+  Added `JOIN leases l ON l.id = t.lease_id` and a conservative timezone-safe SQL filter using `min_possible_local_day(as_of_dt)` to prune strictly superseded historical executed-lease terms' recurring charges before pagination, while retaining exact per-lease eligibility verification in Python.
+- Verified under `SQLiteSnapshotPort` + `QueryBudgetTracker` with 40 historical superseded terms (80 historical charges) + 1 current term charge at `max_batch_rows=1`: returns only the current charge in <= 5 total SQL queries.
+
+[A9-03] [P1] Preserve operative holdover term when executed lease has a gap before a future scheduled term
+- `application/apps/server/app/modules/leases/infrastructure/export_readers.py:83-100`:
+  Partitioned executed-lease terms into `current`, `scheduled`, and `past` lists in `_classify_one_lease_terms`; when `current` is empty and `past` is non-empty, returns `[(past[-1], "final"), *scheduled]` in `(effective_on, id)` order so the operative holdover term is never dropped alongside future scheduled terms.
+
+[A9-04] [P2] Targeted Slice A9 regression test coverage
+- `application/apps/server/app/modules/exports/tests/test_a9_leases_projections.py`:
+  1. Added `test_leases_unneeded_dependencies_zero_row_leaf_holdover_gap_void_and_rescinded` covering `local_operator`/`system`-only `lease_operating_notes`, zero-row leaf `renewal_options` (`row_count == "0"`), executed holdover + future scheduled gap terms (`final` + `scheduled`, older superseded excluded), `void` lease terms (`state_at_export == "final"`), and rescinded termination proposal (`withdrawn_unsigned`).
+  2. Added `test_recurring_charges_sql_pruning_stays_within_query_budget` verifying `QueryBudgetTracker` resilience across 80 historical superseded recurring charges (`total_queries <= 5`).
+  3. Added direct `SelectionOrigin.REQUIRED` unit checks on `LeasesExportReader`, `LeaseTermsExportReader`, and `TerminationCasesExportReader` verifying non-parent columns are `None` at the reader boundary.
+
+Validation Results
+==================
+- `ruff format --check` on all 3 modified Python files: PASSED (`3 files already formatted`)
+- `ruff check` on all 3 modified Python files: PASSED (`All checks passed!`)
+- `.venv/bin/python scripts/check_module_complexity.py`: PASSED (`Module findings {}`)
+- `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q`: PASSED (`83 passed in 8.61s`)

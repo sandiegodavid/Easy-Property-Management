@@ -835,5 +835,391 @@ def test_leases_readers_blocked_modules_warnings_and_keyset_pagination(tmp_path:
                 for r in b.rows
             ]
             assert prop_ids == [PROP_V2_ACCEPTED, PROP_V3_OPEN, PROP_D2_REJECTED]
+
+            # 5. Direct SelectionOrigin.REQUIRED reader boundary minimization!
+            req_leases = [
+                r
+                for b in readers["leases/leases"].read_batches(
+                    conn,
+                    unblocked,
+                    DatasetReadScope(
+                        "leases/leases",
+                        SelectionOrigin.REQUIRED,
+                        required_keys=frozenset({(LEASE_LA_ACTIVE,)}),
+                    ),
+                )
+                for r in b.rows
+            ]
+            assert len(req_leases) == 1
+            assert req_leases[0]["lease_id"] == LEASE_LA_ACTIVE
+            assert req_leases[0]["utilities"] is None
+            assert req_leases[0]["contract_starts_on"] is None
+            assert req_leases[0]["early_termination_terms"] is None
+            assert req_leases[0]["notes"] is None
+
+            req_terms = [
+                r
+                for b in readers["leases/lease_terms"].read_batches(
+                    conn,
+                    unblocked,
+                    DatasetReadScope(
+                        "leases/lease_terms",
+                        SelectionOrigin.REQUIRED,
+                        required_keys=frozenset({(TERM_LA_CURR,)}),
+                    ),
+                )
+                for r in b.rows
+            ]
+            assert len(req_terms) == 1
+            assert req_terms[0]["state_at_export"] == "current"
+            assert req_terms[0]["base_rent"] is None
+            assert req_terms[0]["notice_clause"] is None
+
+            req_cases = [
+                r
+                for b in readers["leases/termination_cases"].read_batches(
+                    conn,
+                    unblocked,
+                    DatasetReadScope(
+                        "leases/termination_cases",
+                        SelectionOrigin.REQUIRED,
+                        required_keys=frozenset({(CASE_REPL,)}),
+                    ),
+                )
+                for r in b.rows
+            ]
+            assert len(req_cases) == 1
+            assert req_cases[0]["case_id"] == CASE_REPL
+            assert req_cases[0]["notice_received_on"] is None
+            assert req_cases[0]["operator_notes"] is None
     finally:
         ro.dispose()
+
+
+def test_leases_unneeded_dependencies_zero_row_leaf_holdover_gap_void_and_rescinded(
+    tmp_path: Path,
+) -> None:
+    biz_db = tmp_path / "edge.sqlite"
+    initialize_latest_schema(biz_db)
+    raw = sqlite3.connect(biz_db)
+    try:
+        raw.execute("PRAGMA journal_mode=WAL")
+    finally:
+        raw.close()
+
+    lease_gap = "50000000-0000-4000-8000-0000000000a1"
+    lease_void = "50000000-0000-4000-8000-0000000000a2"
+    term_gap_old = "51000000-0000-4000-8000-0000000000a1"
+    term_gap_hold = "51000000-0000-4000-8000-0000000000a2"
+    term_gap_sched = "51000000-0000-4000-8000-0000000000a3"
+    term_void = "51000000-0000-4000-8000-0000000000a4"
+    case_resc = "56000000-0000-4000-8000-0000000000a1"
+    prop_resc = "57000000-0000-4000-8000-0000000000a1"
+
+    engine = create_sqlite_engine(biz_db)
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO workspace_metadata (singleton, workspace_id, format_version, created_at) "
+                "VALUES (1, ?, 1, '2026-01-01T00:00:00Z')",
+                (WS_ID,),
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO properties ("
+                "id, display_name, address_line_1, city, country_code, time_zone, status, "
+                "created_at, updated_at, property_type, inventory_layout, property_revision) VALUES "
+                "(?, 'LA House', '100 Sunset', 'Los Angeles', 'US', 'America/Los_Angeles', 'active', "
+                "'2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'single_family_home', 'single_space', 1)",
+                (PROP_LA,),
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO spaces ("
+                "id, property_id, display_name, normalized_name, space_kind, status, status_revision, "
+                "created_at, updated_at) VALUES "
+                "(?, ?, 'Main Home', 'main home', 'whole_home', 'active', 1, "
+                "'2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                (SPACE_LA, PROP_LA),
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO leases ("
+                "id, lease_revision, space_id, lease_kind, status, contract_starts_on, contract_ends_on, "
+                "occupancy_starts_on, executed_on, actual_move_out_on, end_reason, notes, created_at, updated_at) VALUES "
+                "(?, 1, ?, 'residential', 'executed', '2024-01-01', '2028-02-01', '2024-01-01', '2023-12-15', "
+                "NULL, NULL, NULL, '2024-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),"
+                "(?, 1, ?, 'residential', 'void', '2026-01-01', '2027-01-01', '2026-01-01', NULL, "
+                "NULL, NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z')",
+                (lease_gap, SPACE_LA, lease_void, SPACE_LA),
+            )
+            # Holdover + scheduled gap: old superseded (2024..2025), holdover (2025..2026-06), scheduled (2027..2028)!
+            conn.exec_driver_sql(
+                "INSERT INTO lease_term_versions ("
+                "id, lease_id, effective_on, ends_on, base_rent_minor, currency_code, "
+                "payment_frequency, payment_due_day, agreed_security_deposit_minor, created_at) VALUES "
+                "(?, ?, '2024-01-01', '2025-01-01', 180000, 'USD', 'monthly', 1, 180000, '2024-01-01T00:00:00Z'),"
+                "(?, ?, '2025-01-01', '2026-06-01', 190000, 'USD', 'monthly', 1, 180000, '2025-01-01T00:00:00Z'),"
+                "(?, ?, '2027-02-01', '2028-02-01', 210000, 'USD', 'monthly', 1, 180000, '2026-12-01T00:00:00Z'),"
+                "(?, ?, '2026-01-01', '2027-01-01', 200000, 'USD', 'monthly', 1, 200000, '2026-01-01T00:00:00Z')",
+                (
+                    term_gap_old,
+                    lease_gap,
+                    term_gap_hold,
+                    lease_gap,
+                    term_gap_sched,
+                    lease_gap,
+                    term_void,
+                    lease_void,
+                ),
+            )
+            # Only local_operator & system operating notes (ZERO hosted_operator refs!)
+            conn.exec_driver_sql(
+                "INSERT INTO lease_operating_notes ("
+                "id, lease_id, category, effective_on, note, source_reference, actor_kind, actor_reference, "
+                "recorded_at, supersedes_id, correction_reason) VALUES "
+                "(?, ?, 'utilities', '2026-03-01', 'Local note', NULL, 'local_operator', NULL, "
+                "'2026-03-01T10:00:00Z', NULL, NULL),"
+                "(?, ?, 'other', '2026-03-02', 'System note', NULL, 'system', 'admin:ops-1', "
+                "'2026-03-02T10:00:00Z', NULL, NULL)",
+                (NOTE_LOCAL, lease_gap, NOTE_SYS, lease_gap),
+            )
+            # Rescinded / withdrawn termination case & withdrawn proposal
+            conn.exec_driver_sql(
+                "INSERT INTO lease_termination_cases ("
+                "id, lease_id, status, reason, notice_received_on, requested_termination_on, "
+                "expected_move_out_on, created_at, updated_at) VALUES "
+                "(?, ?, 'withdrawn', 'mutual', '2026-07-01', '2026-08-31', '2026-08-31', "
+                "'2026-07-01T00:00:00Z', '2026-07-10T00:00:00Z')",
+                (case_resc, lease_gap),
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO lease_termination_proposals ("
+                "id, termination_case_id, proposal_version, proposed_termination_on, expected_move_out_on, "
+                "rent_responsibility_ends_on, termination_fee_minor, currency_code, fee_waived, "
+                "status, decided_on, created_at) VALUES "
+                "(?, ?, 1, '2026-08-31', '2026-08-31', '2026-08-31', 0, 'USD', 1, 'withdrawn', "
+                "'2026-07-10', '2026-07-02T00:00:00Z')",
+                (prop_resc, case_resc),
+            )
+    finally:
+        engine.dispose()
+
+    priv = tmp_path / "priv_edge"
+    priv.mkdir(mode=0o700)
+    os.chmod(priv, 0o700)
+    spool_dir = tmp_path / "spool_edge"
+    spool_dir.mkdir(mode=0o700)
+    os.chmod(spool_dir, 0o700)
+    store = ExportsStore(priv / "exports.sqlite", application_directory=APPLICATION)
+    store.ensure_binding(WS_ID, now_ms=BASE_MS)
+    cap = FileHostCapacityManager(
+        HostCapacityConfig(
+            spool_dir=spool_dir,
+            spool_budget_bytes=50 * 1024 * 1024,
+            min_free_disk_bytes=1024 * 1024,
+            free_disk_probe=lambda _p: 500 * 1024 * 1024,
+        )
+    )
+    spool = EncryptedExportSpool(
+        EncryptedSpoolConfig(spool_dir=spool_dir, workspace_id=WS_ID, master_key=b"\x55" * 32)
+    )
+    registry = ExportRegistry(ExportRegistryConfig(readers=_build_readers()))
+    executor = ExportPackageExecutor(
+        registry, spool, PackageExecutorConfig(workspace_display_name="Cascade Rentals LLC")
+    )
+    snap_port = SQLiteSnapshotPort(
+        SQLiteSnapshotConfig(database_path=biz_db, utc_now_fn=lambda: AS_OF_UTC)
+    )
+    try:
+        # 1. local_operator/system-only lease_operating_notes succeeds when workspace_members is unneeded!
+        raw_notes = _run_and_read_zip(
+            store,
+            spool,
+            cap,
+            snap_port,
+            executor,
+            registry.plan_selection(["leases/lease_operating_notes"]),
+            key="a9-local-only-notes",
+            now_ms=BASE_MS,
+        )
+        with zipfile.ZipFile(io.BytesIO(raw_notes), "r") as zf:
+            assert "leases/lease_operating_notes.csv" in zf.namelist()
+            assert "people/workspace_members.csv" not in zf.namelist()
+            summary = {r["dataset"]: r for r in _parse_csv(zf, "export_summary.csv")}
+            assert summary["leases/lease_operating_notes"]["status"] == "included"
+            assert summary["leases/lease_operating_notes"]["row_count"] == "2"
+            assert summary["people/workspace_members"]["reason_code"] == "dependency_unneeded"
+
+        # 2. Zero-row leaf dataset (leases/renewal_options) produces header-only CSV with row_count == "0"!
+        raw_zero = _run_and_read_zip(
+            store,
+            spool,
+            cap,
+            snap_port,
+            executor,
+            registry.plan_selection(["leases/renewal_options"]),
+            key="a9-zero-row-leaf",
+            now_ms=BASE_MS + 300,
+        )
+        with zipfile.ZipFile(io.BytesIO(raw_zero), "r") as zf:
+            assert "leases/renewal_options.csv" in zf.namelist()
+            assert _parse_csv(zf, "leases/renewal_options.csv") == []
+            summary = {r["dataset"]: r for r in _parse_csv(zf, "export_summary.csv")}
+            assert summary["leases/renewal_options"]["status"] == "included"
+            assert summary["leases/renewal_options"]["row_count"] == "0"
+            assert summary["leases/leases"]["reason_code"] == "dependency_unneeded"
+
+        # 3. Holdover + scheduled gap, void lease term & withdrawn_unsigned rescinded proposal!
+        raw_terms = _run_and_read_zip(
+            store,
+            spool,
+            cap,
+            snap_port,
+            executor,
+            registry.plan_selection(["leases/lease_terms", "leases/termination_proposals"]),
+            key="a9-gap-void-rescinded",
+            now_ms=BASE_MS + 600,
+        )
+        with zipfile.ZipFile(io.BytesIO(raw_terms), "r") as zf:
+            terms = {r["term_id"]: r for r in _parse_csv(zf, "leases/lease_terms.csv")}
+            assert set(terms.keys()) == {term_gap_hold, term_gap_sched, term_void}
+            assert terms[term_gap_hold]["state_at_export"] == "final"
+            assert terms[term_gap_sched]["state_at_export"] == "scheduled"
+            assert terms[term_void]["state_at_export"] == "final"
+            props = {
+                r["proposal_id"]: r for r in _parse_csv(zf, "leases/termination_proposals.csv")
+            }
+            assert list(props.keys()) == [prop_resc]
+            assert props[prop_resc]["status"] == "withdrawn_unsigned"
+    finally:
+        store.close()
+
+
+def test_recurring_charges_sql_pruning_stays_within_query_budget(tmp_path: Path) -> None:
+    biz_db = tmp_path / "budget.sqlite"
+    initialize_latest_schema(biz_db)
+    raw = sqlite3.connect(biz_db)
+    try:
+        raw.execute("PRAGMA journal_mode=WAL")
+    finally:
+        raw.close()
+
+    lease_id = "50000000-0000-4000-8000-0000000000b1"
+    curr_term_id = "51000000-0000-4000-8000-000000009999"
+    curr_chg_id = "52000000-0000-4000-8000-000000009999"
+    engine = create_sqlite_engine(biz_db)
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO workspace_metadata (singleton, workspace_id, format_version, created_at) "
+                "VALUES (1, ?, 1, '2020-01-01T00:00:00Z')",
+                (WS_ID,),
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO properties ("
+                "id, display_name, address_line_1, city, country_code, time_zone, status, "
+                "created_at, updated_at, property_type, inventory_layout, property_revision) VALUES "
+                "(?, 'LA House', '100 Sunset', 'Los Angeles', 'US', 'America/Los_Angeles', 'active', "
+                "'2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z', 'single_family_home', 'single_space', 1)",
+                (PROP_LA,),
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO spaces ("
+                "id, property_id, display_name, normalized_name, space_kind, status, status_revision, "
+                "created_at, updated_at) VALUES "
+                "(?, ?, 'Main Home', 'main home', 'whole_home', 'active', 1, "
+                "'2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z')",
+                (SPACE_LA, PROP_LA),
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO leases ("
+                "id, lease_revision, space_id, lease_kind, status, contract_starts_on, contract_ends_on, "
+                "occupancy_starts_on, executed_on, created_at, updated_at) VALUES "
+                "(?, 1, ?, 'residential', 'executed', '2020-01-01', '2028-01-01', '2020-01-01', "
+                "'2019-12-15', '2020-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                (lease_id, SPACE_LA),
+            )
+            # 40 historical superseded terms (80 historical recurring charges) + 1 current term!
+            for idx in range(40):
+                tid = f"51000000-0000-4000-8000-{idx:012d}"
+                year = 2020 + (idx // 12)
+                month = (idx % 12) + 1
+                next_year = 2020 + ((idx + 1) // 12)
+                next_month = ((idx + 1) % 12) + 1
+                conn.exec_driver_sql(
+                    "INSERT INTO lease_term_versions ("
+                    "id, lease_id, effective_on, ends_on, base_rent_minor, currency_code, "
+                    "payment_frequency, payment_due_day, agreed_security_deposit_minor, created_at) "
+                    "VALUES (?, ?, ?, ?, 150000, 'USD', 'monthly', 1, 150000, '2020-01-01T00:00:00Z')",
+                    (
+                        tid,
+                        lease_id,
+                        f"{year:04d}-{month:02d}-01",
+                        f"{next_year:04d}-{next_month:02d}-01",
+                    ),
+                )
+                for sub in range(2):
+                    cid = f"52000000-0000-4000-8000-{idx * 2 + sub:012d}"
+                    conn.exec_driver_sql(
+                        "INSERT INTO lease_term_recurring_charges ("
+                        "id, lease_term_id, charge_kind, label, amount_minor, prorate, sort_order, created_at) "
+                        "VALUES (?, ?, 'parking', 'Historical Parking', 5000, 1, ?, '2020-01-01T00:00:00Z')",
+                        (cid, tid, sub),
+                    )
+            conn.exec_driver_sql(
+                "INSERT INTO lease_term_versions ("
+                "id, lease_id, effective_on, ends_on, base_rent_minor, currency_code, "
+                "payment_frequency, payment_due_day, agreed_security_deposit_minor, created_at) "
+                "VALUES (?, ?, '2026-01-01', '2028-01-01', 220000, 'USD', 'monthly', 1, 220000, '2026-01-01T00:00:00Z')",
+                (curr_term_id, lease_id),
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO lease_term_recurring_charges ("
+                "id, lease_term_id, charge_kind, label, amount_minor, prorate, sort_order, created_at) "
+                "VALUES (?, ?, 'pet_rent', 'Active Pet Rent', 5000, 1, 0, '2026-01-01T00:00:00Z')",
+                (curr_chg_id, curr_term_id),
+            )
+    finally:
+        engine.dispose()
+
+    from app.modules.exports.application.worker_ports import (
+        DeadlineBudget,
+        QueryBudgetTracker,
+        SnapshotOpenRequest,
+    )
+
+    snap_port = SQLiteSnapshotPort(
+        SQLiteSnapshotConfig(database_path=biz_db, utc_now_fn=lambda: AS_OF_UTC)
+    )
+    reader = build_leases_export_readers()["leases/recurring_charges"]
+    qbudget = QueryBudgetTracker(max_queries_per_dataset=10, max_total_queries=20)
+    with snap_port.open_pinned_snapshot(
+        SnapshotOpenRequest(
+            workspace_id=WS_ID,
+            workspace_generation=1,
+            budget=DeadlineBudget(clock=lambda: 0.0),
+            query_budget=qbudget,
+            check_cancel=lambda: None,
+            check_progress=lambda: None,
+        )
+    ) as snap:
+        qbudget.enter_dataset("leases/recurring_charges")
+        ctx = SnapshotContext(
+            workspace_id=WS_ID,
+            workspace_generation="1",
+            as_of_utc="2026-12-30T03:00:00Z",
+            format_version="1.0",
+            disclosures=DisclosureOptions(),
+            read_blocked_modules=frozenset(),
+            max_batch_rows=1,
+        )
+        rows = [
+            r
+            for b in reader.read_batches(
+                snap.connection,
+                ctx,
+                DatasetReadScope("leases/recurring_charges", SelectionOrigin.SELECTED),
+            )
+            for r in b.rows
+        ]
+        assert [r["charge_id"] for r in rows] == [curr_chg_id]
+        # 80 historical recurring charges pruned in SQL -> <= 5 total queries (2 pages + 1 joined term check)!
+        assert qbudget.total_queries <= 5

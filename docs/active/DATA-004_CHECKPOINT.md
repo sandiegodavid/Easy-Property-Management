@@ -160,8 +160,9 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 - **Deliverables:**
   - `application/apps/server/app/modules/leases/infrastructure/export_readers.py`: all 8 Milestone A Leases projection readers (`LeasesExportReader`, `LeaseTermsExportReader`, `RecurringChargesExportReader`, `LeaseParticipantsExportReader`, `LeaseOperatingNotesExportReader`, `RenewalOptionsExportReader`, `TerminationCasesExportReader`, `TerminationProposalsExportReader`) with SQLite tuple keyset pagination, required-only parent minimization, timezone-exact current/scheduled/final/draft term classification, eligible-term recurring charge filtering, non-superseded operating notes with `workspace_member_profiles` attribution and `operator`-blocked warning fallback, explicit unsigned proposal status labels (`pending_unsigned`, `rejected_unsigned`, etc.), and verbatim inclusive move-out / rent-responsibility dates.
   - `application/apps/server/app/modules/exports/tests/test_a9_leases_projections.py`.
+- **Review trail:** [DATA_004_SLICE_A9_1e067917_REVIEW_COMMENTS.txt](../pending_code_review_comments/DATA_004_SLICE_A9_1e067917_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/DATA_004_SLICE_A9_1e067917_REVIEW_RESPONSE.txt)
 - **Workspace audit impact:** No database schema or runtime persistence validation rules changed in Slice A9; `workspace_audit` requires no change in this slice.
 - **Validation:**
-  - `.venv/bin/ruff check` & `ruff format --check` on all changed Python files — passed (`2 files already formatted`, `0` errors)
+  - `.venv/bin/ruff check` & `ruff format --check` on all changed Python files — passed (`3 files already formatted`, `0` errors)
   - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
-  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q` — passed (`81 passed`)
+  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q` — passed (`83 passed`)

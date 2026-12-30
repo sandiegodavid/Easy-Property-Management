@@ -302,12 +302,18 @@ class ExportPackageExecutor:
         state: _StagedPackageState,
     ) -> tuple[str, str] | None:
         desc = self._registry.get(ds_key).descriptor
-        for dep in desc.dependencies:
-            if dep in pending_keys and dep not in state.included_stats:
-                return ("dependency_failed", dep)
         child_refs = state.child_refs_by_dataset.get(ds_key, {})
         for dep in desc.dependencies:
             demanded = child_refs.get(dep)
+            if dep in pending_keys and dep not in state.included_stats:
+                outcome = state.dataset_outcomes.get(dep)
+                if (
+                    not demanded
+                    and outcome is not None
+                    and outcome.reason_code == "dependency_unneeded"
+                ):
+                    continue
+                return ("dependency_failed", dep)
             if not demanded:
                 continue
             parent_keys = state.seen_keys_by_dataset.get(dep, set())

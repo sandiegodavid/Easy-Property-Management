@@ -19,6 +19,7 @@ from app.modules.exports.application.reader_helpers import (
     assert_modules_readable,
     chunked_ids,
     local_day_iso,
+    min_possible_local_day,
     parse_as_of_utc,
     yield_byte_bounded_batches,
 )
@@ -83,36 +84,24 @@ def _classify_one_lease_terms(
         return [(final_term, "final")]
 
     # Executed lease: include current operative and independently scheduled terms;
-    # fall back to final term if all recorded terms ended on or before local_day (holdover).
-    selected: list[tuple[Mapping[str, object], str]] = []
+    # if no current term covers local_day, preserve the latest expired (holdover) term as final.
+    current: list[tuple[Mapping[str, object], str]] = []
+    scheduled: list[tuple[Mapping[str, object], str]] = []
+    past: list[Mapping[str, object]] = []
     for term in terms:
         eff = str(term["effective_on"])
         ends = str(term["ends_on"]) if term["ends_on"] is not None else None
         if eff <= local_day and (ends is None or ends > local_day):
-            selected.append((term, "current"))
+            current.append((term, "current"))
         elif eff > local_day:
-            selected.append((term, "scheduled"))
-    if selected:
-        return selected
-    return [(terms[-1], "final")]
-
-
-def _load_lease_meta_map(
-    connection,
-    lease_ids: Sequence[str],
-) -> dict[str, Mapping[str, object]]:
-    stmt = text(
-        "SELECT l.id, l.status, l.actual_move_out_on, l.contract_ends_on, p.time_zone "
-        "FROM leases l "
-        "JOIN spaces s ON s.id = l.space_id "
-        "JOIN properties p ON p.id = s.property_id "
-        "WHERE l.id IN :lids"
-    ).bindparams(bindparam("lids", expanding=True))
-    result: dict[str, Mapping[str, object]] = {}
-    for chunk in chunked_ids(lease_ids):
-        for row in connection.execute(stmt, {"lids": chunk}).mappings().all():
-            result[str(row["id"])] = row
-    return result
+            scheduled.append((term, "scheduled"))
+        else:
+            past.append(term)
+    if current:
+        return [*current, *scheduled]
+    if past:
+        return [(past[-1], "final"), *scheduled]
+    return scheduled
 
 
 def _load_eligible_terms_for_leases(
@@ -124,18 +113,24 @@ def _load_eligible_terms_for_leases(
 ) -> dict[str, list[tuple[Mapping[str, object], str]]]:
     if not lease_ids:
         return {}
-    meta_by_lease = _load_lease_meta_map(connection, lease_ids)
-    cols = (
-        "id, lease_id, effective_on, ends_on, base_rent_minor, currency_code, "
-        "payment_frequency, payment_due_day, agreed_security_deposit_minor, "
-        "proration_method, notice_clause, end_of_term_behavior, "
-        "deposit_return_window_days, deposit_interest_rate_basis_points, deposit_rule_reference"
+    term_cols = (
+        "t.id, t.lease_id, t.effective_on, t.ends_on, t.base_rent_minor, t.currency_code, "
+        "t.payment_frequency, t.payment_due_day, t.agreed_security_deposit_minor, "
+        "t.proration_method, t.notice_clause, t.end_of_term_behavior, "
+        "t.deposit_return_window_days, t.deposit_interest_rate_basis_points, "
+        "t.deposit_rule_reference"
         if full_columns
-        else "id, lease_id, effective_on, ends_on"
+        else "t.id, t.lease_id, t.effective_on, t.ends_on"
     )
     stmt = text(
-        f"SELECT {cols} FROM lease_term_versions "
-        "WHERE lease_id IN :lids ORDER BY lease_id ASC, effective_on ASC, id ASC"
+        f"SELECT {term_cols}, l.status AS lease_status, l.actual_move_out_on, "
+        "l.contract_ends_on, p.time_zone "
+        "FROM lease_term_versions t "
+        "JOIN leases l ON l.id = t.lease_id "
+        "JOIN spaces s ON s.id = l.space_id "
+        "JOIN properties p ON p.id = s.property_id "
+        "WHERE t.lease_id IN :lids "
+        "ORDER BY t.lease_id ASC, t.effective_on ASC, t.id ASC"
     ).bindparams(bindparam("lids", expanding=True))
     grouped: dict[str, list[Mapping[str, object]]] = {lid: [] for lid in lease_ids}
     for chunk in chunked_ids(lease_ids):
@@ -144,15 +139,16 @@ def _load_eligible_terms_for_leases(
 
     eligible: dict[str, list[tuple[Mapping[str, object], str]]] = {}
     for lid in lease_ids:
-        meta = meta_by_lease.get(lid)
-        if meta is None:
+        rows = grouped[lid]
+        if not rows:
             eligible[lid] = []
             continue
-        cutoff_raw = meta["actual_move_out_on"] or meta["contract_ends_on"]
+        head = rows[0]
+        cutoff_raw = head["actual_move_out_on"] or head["contract_ends_on"]
         cutoff = str(cutoff_raw) if cutoff_raw is not None else None
-        local_day = local_day_iso(as_of_dt, str(meta["time_zone"]))
+        local_day = local_day_iso(as_of_dt, str(head["time_zone"]))
         eligible[lid] = _classify_one_lease_terms(
-            str(meta["status"]), cutoff, local_day, grouped[lid]
+            str(head["lease_status"]), cutoff, local_day, rows
         )
     return eligible
 
@@ -499,12 +495,24 @@ class RecurringChargesExportReader:
         _ = scope
         assert_modules_readable(context, ("leases", "portfolio"))
         as_of_dt = parse_as_of_utc(context.as_of_utc)
+        min_local_day = min_possible_local_day(as_of_dt)
         batch_limit = max(1, context.max_batch_rows)
+        # Conservative timezone-safe SQL filter excludes strictly superseded historical
+        # executed-lease terms before pagination while exact per-lease evaluation runs in Python.
         base_sql = (
             "SELECT c.id, c.lease_term_id, c.charge_kind, c.label, c.amount_minor, "
             "c.prorate, c.sort_order, t.lease_id, t.currency_code "
             "FROM lease_term_recurring_charges c "
-            "JOIN lease_term_versions t ON t.id = c.lease_term_id"
+            "JOIN lease_term_versions t ON t.id = c.lease_term_id "
+            "JOIN leases l ON l.id = t.lease_id "
+            "WHERE NOT ("
+            "l.status = 'executed' AND t.ends_on IS NOT NULL AND t.ends_on <= :min_local_day "
+            "AND EXISTS ("
+            "SELECT 1 FROM lease_term_versions later "
+            "WHERE later.lease_id = t.lease_id "
+            "AND later.effective_on <= :min_local_day "
+            "AND (later.effective_on, later.id) > (t.effective_on, t.id)"
+            "))"
         )
         eligible_cache: dict[str, set[str]] = {}
         cursor: tuple[str, int, str] | None = None
@@ -513,13 +521,19 @@ class RecurringChargesExportReader:
                 stmt = text(
                     f"{base_sql} ORDER BY c.lease_term_id ASC, c.sort_order ASC, c.id ASC LIMIT :lim"
                 )
-                params: dict[str, object] = {"lim": batch_limit}
+                params: dict[str, object] = {"min_local_day": min_local_day, "lim": batch_limit}
             else:
                 stmt = text(
-                    f"{base_sql} WHERE (c.lease_term_id, c.sort_order, c.id) > (:tid, :ord, :cid) "
+                    f"{base_sql} AND (c.lease_term_id, c.sort_order, c.id) > (:tid, :ord, :cid) "
                     "ORDER BY c.lease_term_id ASC, c.sort_order ASC, c.id ASC LIMIT :lim"
                 )
-                params = {"tid": cursor[0], "ord": cursor[1], "cid": cursor[2], "lim": batch_limit}
+                params = {
+                    "min_local_day": min_local_day,
+                    "tid": cursor[0],
+                    "ord": cursor[1],
+                    "cid": cursor[2],
+                    "lim": batch_limit,
+                }
             rows = connection.execute(stmt, params).mappings().all()
             if not rows:
                 break
