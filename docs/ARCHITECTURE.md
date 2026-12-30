@@ -80,6 +80,12 @@ Store monetary values as integer USD cents and exact formatted decimal strings. 
 
 One server process per workspace owns the writer lock. SQLite in WAL mode suits the single-operator hosted container workload; network shares/cloud-synchronized live database access are unsupported operating assumptions. Backups use validated consistent snapshots rather than copying live journal files independently. No distributed queue or background job framework is assumed; hosted containers run internal jittered backup/watchdog loops and local dev uses an explicit optional backup scheduler.
 
+## Planned workspace CSV export
+
+[DATA-004](active/DATA-004_DESIGN.md) adds an operator-side `exports` module. A verified Primary selects [allowlisted business projections](active/DATA-004_CSV_CONTRACT.md). A supervised worker reads one pinned snapshot through source-owned ports. Finance independently reconciles the consolidated Money projection on that snapshot. Isolated failures can produce an explicitly partial package of complete files.
+
+The destination runtime owns fresh authorization. A separate protected operational store owns idempotent jobs, audit and expiry. Host admission accounts for private encrypted staging alongside portable export capacity. The ordinary ZIP is delivered only on authorized request. Exclude artifacts and grants from backup and restore. Keep encrypted recovery, document content delivery and import independent.
+
 ## Optional AI and future integrations
 
 The production AI action/adapter/redaction/source registries are currently empty. Governance infrastructure, configuration and synthetic tests do not establish production model or assistant capability. Built-in models use registered provider-neutral ports and explicit cloud/device disclosure. Assistant transports require separate grants/adapters and reviewed proposals; no vendor is mandatory.

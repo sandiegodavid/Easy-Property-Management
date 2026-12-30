@@ -17,6 +17,7 @@ Stedana is **hosted-first**: production customers run in isolated hosted workspa
 Deliver complete, understandable workflows for:
 
 - One verified operator per isolated hosted workspace with managed sign-in, off-host encrypted recovery, and portable encrypted export (with local external-workspace mode retained for development, testing, and demos).
+- Planned [DATA-004 workspace CSV export](active/DATA-004_DESIGN.md) gives the Primary a current spreadsheet snapshot. Qualify core records and consolidated Money first, then operational records and document metadata.
 - Portfolio setup for self-owned and client-managed properties.
 - Reviewed Excel and read-only Google Sheets snapshot imports for properties, owners, and providers, with explicit create/link/skip and duplicate-safe retries.
 - The confirmed [operator experience](ui/operator-experience.md): configurable navigation, property/owner directories, Providers, system-default appearance with Light/Dark override in Settings, full-summary-bar inline expansion, drafts, information reviews, and visible waiting/follow-up work.
@@ -54,7 +55,7 @@ Success means a small operator can complete monthly rent, vacancy-to-lease, and 
 - Multi-unit apartment-building support, including common areas, turnovers, and bulk actions.
 - Trust accounting, automated owner fund transfers, advanced commercial leases, CAM/NNN reconciliation, and accounting integrations.
 - Live reputation integrations and vendor monitoring.
-- Custom reports, scheduled exports, advanced permissions, public API, and advanced lease/balance/history migration or update imports. Initial property/owner/provider create/link/skip intake is MVP scope.
+- Custom reports, scheduled exports, detailed financial CSVs (DATA-005), advanced permissions, public API, and advanced lease/balance/history migration or update imports. Initial property/owner/provider create/link/skip intake is MVP scope.
 
 ## Later hosted extensions — Collaboration and interoperability
 

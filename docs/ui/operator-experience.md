@@ -55,6 +55,12 @@ record drill-downs. Current deposit obligations and outstanding balances each
 show their capture time. For detailed workflow and acceptance, see
 [Money reports](../active/OWNER-005_AND_MONEY_REPORTS_DESIGN.md#money--reports).
 
+## Planned spreadsheet export
+
+[DATA-004](../active/DATA-004_DESIGN.md#2-operator-journey) places **Export CSV** in Settings → Data & Backup beside encrypted recovery. The Primary chooses records, reviews required relationships and private options, verifies identity and prepares a current snapshot. Permit navigation and cancellation. Show file counts, omissions, expiry and explicit download or deletion. Offer a new snapshot after an interrupted run.
+
+If Money fails, clearly label the remaining ZIP **Partial**, withhold totals and offer retry of failed categories or the entire selection. Distinguish a missing file from a successful empty one. Explain that the downloaded ZIP is unencrypted and cannot restore a workspace. Keep this activity out of Unfinished forms.
+
 ## Availability, progressive setup and information review
 
 Loading, successful empty, unavailable, partial and retained stale results have distinct presentations. Failed money reads never show zero balances. Independent section failures preserve unaffected sections. Counts/timestamps/continuations and domain classifications come from the server. Unknown occupancy is not vacancy; no empty issue list proves a property is problem-free.

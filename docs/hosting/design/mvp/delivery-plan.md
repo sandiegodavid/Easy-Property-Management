@@ -107,4 +107,6 @@ follows from Pilot 0 alone.
 
 ## Separate AI and recovery gates
 
+[DATA-004](../../../active/DATA-004_DESIGN.md#8-delivery-order) has independent core and operational release gates. Qualify destination verification, role revocation, protected control headroom, shared export spool and cleanup before enabling CSV. Keep commercial recovery and full-export acceptance independent of spreadsheet availability.
+
 [Managed AI delivery](../../../active/ai/delivery-plan.md) does not gate core HOSTED-001 or portals. Require current host identity, entitlements, scoped secrets, recovery fences, redacted operations and all five deployment smoke checks before separate capability activation. Require warm capacity before continuous monitoring. Reassess migration safety before durable customer admission. [SUB-011](../../../active/SUB-011_DESIGN.md) targets read-only independent continuity outside commercial rollout.

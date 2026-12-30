@@ -36,6 +36,10 @@ Shared async regions distinguish loading, successful empty, unavailable, partial
 - **Dates and timezones:** Use ISO 8601 instants with an offset on the wire, rendering operational dates in the property's timezone when context exists and labeling the zone where ambiguity matters. Keep calendar dates (`YYYY-MM-DD`) distinct from instants—never round-trip an all-day due date through browser-local midnight. Task display uses its stored due timezone.
 - **Money precision:** Store and calculate money on the server in its declared decimal/minor-unit representation. The browser formats returned amounts with `Intl.NumberFormat`, keeps entered monetary values as decimal strings without lossy JavaScript `Number` conversion, never computes authoritative floating-point totals and validates precision/currency through the domain API.
 
+## Planned export state
+
+[DATA-004](../active/DATA-004_DESIGN.md#5-api-and-state) owns `/settings/data/export`, the Settings entry, generated contracts and a small shell progress link. Gate visibility by capability and keep authorization on the server. Keep choices in the page and recover ambiguous submissions by the scoped request key. Poll only while useful, back off with jitter and refresh on return. Scope and clear state on identity, workspace or security revision changes. Do not reuse unfinished-form persistence or cache archives, totals or verification material. Require an explicit download and use the browser's attachment handling without buffering a full ZIP in application memory.
+
 ## Build and delivery
 
 Browser API calls use relative `/api`. In hosted production, each container serves the packaged React assets behind the Cloudflare Tunnel + Caddy gateway with registered origins and managed sessions; in local development, Vite's explicit loopback dev origin proxies to local FastAPI. `npm run package:web` stages trusted compiled assets into the Python wheel. Entry HTML is not cached; fingerprint assets are immutable. Restricted SPA serving and CSP keep API/errors/assets distinct. See [transport and security](../platform/security-and-audit.md).

@@ -81,6 +81,7 @@ Authorization is enforced strictly server-side through a single centralized capa
 | **Manage `Administrator`** | `team.manage_admin` (invite as `administrator`, promote/demote `administrator`, member-scoped sign out all devices, remove `administrator`) | ✅ | ❌ (`403`) | ❌ | ❌ |
 | **Primary Custody** | `workspace.primary.transfer` (initiate/cancel Primary transfer, veto break-glass cooldown), `workspace.primary.accept` (only when caller is the named pending transferee) | ✅ *(initiate/cancel/veto)* | ✅ *(accept only if named)* | ✅ *(accept only if named)* | ✅ *(accept only if named)* |
 | **Workspace Protection & Billing** | `workspace.subscription.manage` (view/request plan changes, cancellation), `workspace.recovery.restore` (`/api/hosted/recovery/*` backup points, preview & execute restore with step-up), `workspace.export.full` (`POST /api/hosted/settings/export`), `workspace.erasure.request` (`POST /api/hosted/settings/erasure` `STORAGE-001` true erasure) | ✅ | ❌ (`403`) | ❌ | ❌ |
+| **Spreadsheet portability (planned DATA-004)** | `workspace.export.csv` covers the [CSV workflow](DATA-004_DESIGN.md#3-authority-and-lifecycle) and has its own verification policy. | ✅ | ❌ (explanation only) | ❌ | ❌ |
 
 ### 3.3 Runtime Enforcement Boundaries (All Hosted Routers + Commit Guards)
 
@@ -91,6 +92,7 @@ Authorization is enforced strictly server-side through a single centralized capa
      - `POST /api/hosted/settings/verify-evidence` → `files.write` (`primary`, `administrator`, `editor`; `reader` receives `403`).
      - `GET /api/hosted/settings` → any active authenticated member (filtering sensitive custody/billing/export affordances by capability).
      - `POST /api/hosted/settings/export` & `POST /api/hosted/settings/erasure` → `workspace.export.full` / `workspace.erasure.request` (`primary`-only).
+     - Planned DATA-004 mounts `/api/hosted/exports` under `DestinationHTTP`. Require `workspace.export.csv` for catalog, preview, admission, status, cancellation, download and deletion. Bind jobs to the initiating Primary. Recheck at publication and transfer. Revoke jobs and artifacts on custody loss. This addition is outside the completed SEC-002 slices.
      - `SECURITY_ROUTES` (`/api/hosted/session`, `/api/hosted/session/refresh`, `/api/hosted/session/logout`, `/api/hosted/session/logout/check`, `/api/hosted/sessions`) → `sessions.self.manage` (strictly scoped to `current_member.member_id`).
 2. **`ManagedBusiness`, draft-lease router & commit-time role re-verification (`managed_business.py`, `draft_leases.py`):**
    - Every business FastAPI route declares its required capability dependency.

@@ -59,6 +59,8 @@ For a specific change, read its owning module, relevant shared platform contract
 
 ## Delivery, decisions and research
 
+[Workspace CSV export](active/DATA-004_DESIGN.md) and its [file and field contract](active/DATA-004_CSV_CONTRACT.md) describe planned spreadsheet portability. For encrypted backup and restore see [hosted recovery](hosting/design/mvp/recovery.md).
+
 [Feature backlog](FEATURE_BACKLOG.md) owns feature status, outcome and dependencies. [Current UI guides](ui/operator-experience.md), [workflows](ui/workflows.md), [frontend architecture](ui/frontend-architecture.md) and [validation evidence](ui/validation.md) describe completed core browser and Home delivery. [Active designs](active/README.md) contain proposed domain changes, feature-owned spreadsheet/issue-review, connected-assistant and deferred legal/HOA workflows. The [AI architecture](active/ai/README.md) and [delivery gates](active/ai/delivery-plan.md) guide managed workflows and future interoperability. Completion requires its acceptance gate, not merely a guide or design approval.
 
 [Decisions](DECISIONS.md) preserves agreed rationale, including future product decisions. [Roadmap](ROADMAP.md) groups intended delivery. [Research](research/README.md) contains dated external investigations and experiments; findings need verification before implementing a changing provider/runtime capability.

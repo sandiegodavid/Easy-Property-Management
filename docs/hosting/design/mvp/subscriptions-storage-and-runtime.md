@@ -155,6 +155,8 @@ requires applicable remeasurement/requalification before promising that capacity
 
 Follow the [Operator workflows](workspace-subscriptions.md#operator-workflows). Keep billing repair, cancellation, recovery, export and original status checks accessible during restrictions.
 
+For planned [CSV exports](../../../active/DATA-004_DESIGN.md#6-capacity-and-cleanup), account for the private host spool separately from evidence quotas. Preserve running work and authorized transfers through ordinary idle handling. Enforce absolute expiry and host-side cleanup even during suspension. Show a capacity retry message when admission fails.
+
 ## Idle workspaces, sessions and multiple devices
 
 <a id="7-idle-workspaces-sessions-and-multiple-devices"></a>

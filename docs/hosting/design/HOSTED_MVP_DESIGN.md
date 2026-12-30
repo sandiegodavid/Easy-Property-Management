@@ -32,6 +32,8 @@ This is the master navigation index for the accepted `HOSTED-001` specification 
 
 ## Related References
 
+- [DATA-004 spreadsheet export](../../active/DATA-004_DESIGN.md) covers planned Primary access, host resource limits and ephemeral downloads. Full encrypted export remains a separate recovery requirement.
+
 - [Database schema catalog](../../database/overview.md): owning stores and complete executable DDL dictionaries.
 - [Feature backlog](../../FEATURE_BACKLOG.md): feature scope and priority.
 - [Pilot 0 Exit Review](../qualification/reports/HOSTED_MVP_H06_10_EXIT_REVIEW.md) & [Cost & Ops Worksheet](../qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md).

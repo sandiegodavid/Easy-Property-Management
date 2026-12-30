@@ -219,6 +219,10 @@ into their registered operator runtime; any missing catalog reconstruction occur
 after fresh operator authentication, through verified own-workspace manifests. No
 permanently running outside workspace recovery service is required.
 
+#### Spreadsheet boundary
+
+[DATA-004](../../../active/DATA-004_DESIGN.md) provides a separate current-record snapshot for spreadsheet use. Never treat it as a restore input, verified complete export or evidence backup. Keep its operational store, transient files and grants out of business recovery packages. Before restore, fence jobs and downloads, invalidate old-generation grants and drain readers. Preserve required security evidence separately. Never revive a download from a restored snapshot.
+
 #### Recovery security release gate
 
 Require current own-workspace identity, recent strong step-up authentication qualified

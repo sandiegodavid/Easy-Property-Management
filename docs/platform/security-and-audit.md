@@ -28,6 +28,10 @@ AI calls require explicit capabilities, redacted governed inputs and destination
 
 [Audit](../modules/audit.md) applies distinct contextual/global disclosure policies. [Intake](../modules/intake.md) commits a fail-closed sensitive-read event before returning evidence; caller-owned source adapters expose only safe facts. Metadata search does not index raw source text, documents or recovered form payloads.
 
+## Planned bulk disclosure
+
+[DATA-004](../active/DATA-004_DESIGN.md#7-audit-and-support) requires fresh Primary verification, per-operation authority and durable operational audit before releasing spreadsheet data. Keep admission receipts, audit and transient output separate from the source business snapshot. Record scoped outcomes without cell contents, filenames, grants or financial totals. Revoke delivery on authority loss. Support staff can intervene without reading the data.
+
 ## Code and validation
 
 - [Transport tests](../../application/apps/server/app/platform/tests/test_browser_transport.py).

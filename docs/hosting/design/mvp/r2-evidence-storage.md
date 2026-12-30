@@ -288,6 +288,8 @@ Portable exports must produce a self-contained, locally restorable archive with 
    - **Fail closed on any late error** (missing blob, corrupt chunk, KEK/proxy outage, disk error): immediately abort, unlink `<export_id>.epm-export.tmp`, and delete the detached SQLite snapshot in `scratch`, leaving zero partial published export and the live hosted source untouched.
 7. Run a **streamed archive validation pass** (streaming decrypt of the temporary archive verifying header, manifest inventory, SQLite schema/data, and every entry's SHA-256/size in constant `O(1)` scratch space/inodes) and atomically publish the validated export artifact only after complete validation succeeds.
 
+**Separate planned spreadsheet workflow.** [DATA-004](../../../active/DATA-004_DESIGN.md#6-capacity-and-cleanup) shares the host's admission budget for private encrypted export staging. Account for concurrent portable exports, retained CSV files, cleanup and control-store headroom before enabling it. CSV reads logical metadata only. It never fetches evidence bytes or writes artifacts into R2. Partial spreadsheet results have no effect on the full portable archive's all-or-nothing validation.
+
 ---
 
 ### Decision 5 — Deletion, Fenced Garbage Collection & Verified True Erasure
