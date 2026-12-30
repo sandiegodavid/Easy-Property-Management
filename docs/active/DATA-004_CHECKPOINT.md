@@ -11,7 +11,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 | A1 | Registry, selection graph, frozen v1 contract, exclusions, privacy fixtures and module ownership | `d6a2b1dd` → `27c578ca` | **APPROVED** (`8/8` resolved, `0` open, `0` regressed) | Frozen v1.0 contract (50 datasets), 118-table live schema coverage, live-SQLite nullability alignment, build-time `ExportRegistry`, selection/dependency/Tier 2 withholding, deterministic privacy policy; 14 tests green. |
 | A2 | Operational store, state transitions, audit, retention, lifecycle fences and startup reconciliation | `2bf8144c` → `3685ef0c` | **APPROVED** (`8/8` resolved, `0` open, `0` regressed) | `exports.sqlite` (`HostedStore.EXPORTS`, `exports_0001_initial`), 5 tables + terminal/dataset/audit triggers, `ExportsStore`, fences, reconciliation, retention + legal hold, shared `validate_exports_records` + `workspace_audit` coverage, schema docs; 56 tests green. |
 | A3 | Role, verification and admission receipt integration, standalone isolation, status and download authorization | `80916bda` → `952d5147` | **APPROVED** (`7/7` resolved, `0` open, `0` regressed) | `workspace.export.csv` Primary-only capability, `export_admission_receipts` & `export_download_grants` in `access.sqlite` (+ cleanup, portable exclusions, schema validation & docs), `ExportAuthorizationService`, `HostedExportAuthAdapter`, `StandaloneExportAuthAdapter`; 93 tests + frontend checks green. |
-| A4 | Worker, snapshot and deadline ports, host reservations, cancellation, shutdown and query budgets | — | pending | — |
+| A4 | Worker, snapshot and deadline ports, host reservations, cancellation, shutdown and query budgets | in review | in review | `SupervisedExportWorker`, `SQLiteSnapshotPort` (deferred query-only + `sqlite_deadline` + WAL/headroom/query-budget/read-only guards + bounded pre-pin busy retry), `FileHostCapacityManager` (`flock` active slots + durable atomic byte reservations), 35 tests green. |
 | A5 | Streaming serializer, field policies, malicious cell fixtures and independent parser round trips | — | pending | — |
 | A6 | Encrypted staging, validation, README and inventory, atomic publication, authorized delivery and cleanup | — | pending | — |
 | A7 | Portfolio, ownership, occupancy and availability projections | — | pending | — |
@@ -76,3 +76,18 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
   - `npm run lint && npm run format:check && npm run typecheck` — passed (`298 source files`)
   - `.venv/bin/pytest apps/server/app/modules/exports/tests/ apps/server/app/platform/tests/test_access_schema.py apps/server/app/modules/hosted_access/tests/test_sec_002_slice1.py apps/server/app/platform/tests/test_workspace_audit.py -v` — passed (`93 passed`)
 - **Review trail:** [DATA_004_SLICE_A3_80916bda_REVIEW_COMMENTS.txt](../pending_code_review_comments/DATA_004_SLICE_A3_80916bda_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/DATA_004_SLICE_A3_80916bda_REVIEW_RESPONSE.txt)
+
+## Slice A4 details
+
+- **Deliverables:**
+  - `application/apps/server/app/modules/exports/application/worker_ports.py`: `DeadlineBudget` (120 s total, 60 s pinned read, 5/15/30 s observation checkpoints), `QueryBudgetTracker` (per-dataset & total N+1 caps), `SnapshotReadHandle`, `StagedExportResult`, `SealedExportArtifact`, `ActiveSlotLease`, `HostCapacityPort`, `SnapshotPort`, `ExportJobExecutorPort`, `WorkerStorePort`, and typed worker errors.
+  - `application/apps/server/app/modules/exports/infrastructure/host_capacity.py`: `FileHostCapacityManager` — non-blocking kernel `fcntl.flock` crash-released active generation slots (`.slot-<n>.lock`, default 2) + durable atomic byte reservations (`.res-<op_id>.json`) enforced against both 2 GiB spool budget and free disk headroom (`os.statvfs`), with `reduce_reservation()`, `release_reservation()`, and `list_reservation_operation_ids()`.
+  - `application/apps/server/app/modules/exports/infrastructure/snapshot_runner.py`: `SQLiteSnapshotPort` — query-only deferred SQLite transaction (`read_only=True`, `PRAGMA query_only=1`, no attached DBs, `workspace_metadata.workspace_id` check), `sqlite_deadline` + WAL growth ceiling + disk headroom + read-only SQL statement guard & `QueryBudgetTracker` hook, and ≤ 2 pre-pin busy retries with jitter inside deadline (zero retries post-pin).
+  - `application/apps/server/app/modules/exports/application/worker.py`: `SupervisedExportWorker` — single background worker thread off the event loop per workspace, bounded pre-pin slot retry, two-phase execution releasing the pinned business read transaction before sealing, heartbeat/cancel/generation/authority guards, staging-verified reservation reduction on publish, reservation retention on unverified cleanup, and clean `shutdown()`.
+  - `application/apps/server/app/modules/exports/tests/test_a4_worker_snapshot_capacity.py`.
+- **Workspace audit impact:** No database schema or runtime persistence validation rules changed in Slice A4; `workspace_audit` requires no change in this slice.
+- **Validation:**
+  - `.venv/bin/ruff check apps/server/app/modules/exports` — passed (`0` errors)
+  - `.venv/bin/ruff format --check apps/server/app/modules/exports` — passed (`34 files already formatted`)
+  - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
+  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` — passed (`35 passed`)
