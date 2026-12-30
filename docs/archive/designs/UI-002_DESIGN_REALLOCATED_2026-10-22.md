@@ -40,8 +40,8 @@ Dedicated contracts take precedence over product descriptions where they provide
 
 | Backlog item | Dedicated design | Owns |
 | --- | --- | --- |
-| DATA-002 | [Spreadsheet Intake](../../active/DATA-002_DESIGN.md) | Excel snapshot intake, create/link/skip decisions, commits, and outcomes. |
-| DATA-003 | [Read-Only Google Sheets Intake](../../active/DATA-003_DESIGN.md) | Google Sheets authorization and immutable source snapshots. |
+| DATA-002 | [Spreadsheet Intake](../superseded-designs/DATA-002_DESIGN.md) | Excel snapshot intake, create/link/skip decisions, commits, and outcomes. |
+| DATA-003 | [Read-Only Google Sheets Intake](../superseded-designs/DATA-003_DESIGN.md) | Google Sheets authorization and immutable source snapshots. |
 | INGEST-002 | [Issue Proposal Review](../../active/INGEST-002_DESIGN.md) | Retained-evidence comparison, operator decisions, and atomic issue-review outcomes. |
 
 DATA-003 owns temporary read-only Sheets authorization during onboarding intake. DATA-001 retains broader later import/update scope. Moving a UI workflow does not mark a backend feature implemented.

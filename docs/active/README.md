@@ -15,7 +15,7 @@ Start with the [accepted AI architecture](ai/README.md), [phased delivery gates]
 - [Hosted Operator Post-Deployment Smoke Tests Design](HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md): mandatory 5-check, self-cleaning Operator workflow smoke gate (`SMOKE-01`..`SMOKE-05`) run after every hosted deployment.
 - [PORTAL-001/002 plan](PORTALS_IMPLEMENTATION_PLAN.md): tenant/owner workflows using the delivered Finance late-fee source contract.
 - [PAY-001](PAY-001_DESIGN.md): accepted hosted premium tenant rent-payment design (tenant/operator UI, identity/entitlement, processor qualification, Finance extensions, lifecycle/recovery, nine ordered slices; design only).
-- [SEC-002 Multi-User Role-Based Workspace Access](SEC-002_DESIGN.md): **Completed (Slices 1–6 Approved, 0 open / 0 regressed)** (2026-12-30; Phase 0 Design Approved `16/16` resolved; Slices 1–6 implemented, locally verified via live multi-user Playwright E2E & pytest, and Approved by independent Review; Pilot 0 remains single-operator `max_members = 1`) for hosted portfolio teams (`Primary`, `Administrator`, `Editor`, `Reader`), two-step Primary transfer, immediate revocation, `max_members` policy caps, per-member audit/state, and UI/acceptance across 6 cohesive slices.
+- [SEC-002 Multi-User Role-Based Workspace Access](SEC-002_DESIGN.md): **Completed (Slices 1–6 Approved, 0 open / 0 regressed)** (2026-12-30; Phase 0 Design Approved `16/16` resolved; Slices 1–6 implemented, locally verified via live multi-user Playwright E2E & pytest, and Approved by independent Review; current Pilot cap 1, target 2 at onboarding S1 after hosted qualification) for hosted portfolio teams (`Primary`, `Administrator`, `Editor`, `Reader`), two-step Primary transfer, immediate revocation, `max_members` policy caps, per-member audit/state, and UI/acceptance across 6 cohesive slices.
 
 ## Active operator & reporting proposals
 
@@ -31,8 +31,7 @@ Each functional backlog includes its own UI and browser acceptance. Completed mo
 These retain their domain contracts. Stedana is **hosted-first** (December 11, 2026; see [system boundaries](ai/architecture.md)): HOSTED-001 and the portals above have immediate priority; other statuses/dependencies remain in the backlog. Local-first transport, file-bridge, and local-installation assumptions in October 2026 designs are superseded for production; any feature requires explicit hosted actor, secret/storage, source-fence, and recovery qualification before availability there. Imports remain all-tier when delivered. Older baseline observations are design-time context.
 
 - [Shared notification service and delivery plan](NOTIFY-001_DESIGN.md) and [automated rent notices](RENT_NOTICES_DESIGN.md) cover planned paid hosted delivery and lease workflows.
-- [DATA-002](DATA-002_DESIGN.md).
-- [DATA-003](DATA-003_DESIGN.md).
+- [Hosted onboarding and implementation sequence](onboarding/README.md) · [001 portfolio and assistance](onboarding/ONBOARD-001_DESIGN.md) · [002 tenancies and rent](onboarding/ONBOARD-002_DESIGN.md) · [003 financial cutover](onboarding/ONBOARD-003_DESIGN.md).
 - [HOA-001](HOA-001_DESIGN.md).
 - [HOA-002](HOA-002_DESIGN.md).
 - [INGEST-002](INGEST-002_DESIGN.md).
@@ -41,7 +40,7 @@ These retain their domain contracts. Stedana is **hosted-first** (December 11, 2
 - [Managed intake and lifecycle](ai/maintenance-intake.md), [lease intelligence](ai/document-intelligence.md), [owner updates](ai/owner-narratives.md) and [future external interoperability](ai/external-agents.md).
 - [OBS-001](OBS-001_DESIGN.md): local diagnostics and opt-in usage aggregation (hosted operational observability is owned by HOSTED-001).
 
-Universal Reader has a [UR-001 baseline technical design](UR-001_DESIGN.md), with seven implementation slices and twelve proposed decisions, supported by [research](../research/universal-reader/UNIVERSAL_READER_RESEARCH.md); its parallel work does not replace DATA scopes/dependencies. See [backlog](../FEATURE_BACKLOG.md) for all undesigned/planned features and hard dependencies.
+[Universal Reader](../research/universal-reader/README.md) is suspended research. [Onboarding](onboarding/README.md) supersedes the standalone spreadsheet designs.
 
 ## Open validation & revalidation follow-ups
 

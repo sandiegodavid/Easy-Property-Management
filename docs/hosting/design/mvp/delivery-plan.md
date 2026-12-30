@@ -8,6 +8,10 @@ In this guide: [Suggested delivery and acceptance order](#suggested-delivery-and
 
 The [shared notification delivery plan](../../../active/NOTIFY-001_DESIGN.md) consumes effective channel permissions. The [SUB roadmap](../../../FEATURE_BACKLOG.md#workspace-subscriptions) sequences H08 and H09. H12 approval governs real charges including manually arranged service.
 
+## Portfolio onboarding gate
+
+Workspace provisioning gets a customer signed in. [Portfolio setup](../../../active/onboarding/README.md) begins after claim. Before the first assisted workspace, qualify SEC-002 in hosted operation, identity allowlist capacity and MFA, the two-member Pilot policy, time-limited restricted Editor admission, immediate revocation, transfer, restoration and truthful attribution. Preserve the existing live backup and smoke gates. Start with a manual appointment and customer-controlled invitation. No Admin entry or spreadsheet dependency. Self-service can proceed separately.
+
 ## Suggested delivery and acceptance order
 
 <a id="11-suggested-delivery-and-acceptance-order"></a>

@@ -13,7 +13,7 @@ Core experience terms and domain UI invariants:
 - **Property / Owner workspace:** Contextual views composing authoritative records rather than copying them. Owner workspaces distinguish property-level facts from amounts attributable to that owner; multiple owners do not imply known financial shares.
 - **Distinct lifecycles and money categories:** Unknown occupancy/availability is never vacant/available. Task completion, reminder dismissal, appointment completion and issue/concern resolution remain distinct actions. Scheduled checks, received rent, held deposits, quotes and paid expenses remain distinct financial concepts.
 
-Core browser workflows are delivered. Home provides live Needs action, Waiting, Upcoming, appointments, information review, the Money snapshot and active vacant/unknown Space drill-downs. [DASH-001](../archive/designs/DASH-001_DESIGN_COMPLETED_2026-10-14.md) records completed aggregation; [functional intake/review backlogs](../active/DATA-002_DESIGN.md) owns legal/HOA, spreadsheet imports, issue-proposal review and connected assistants. Configurable AI controls do not imply registered production models/actions.
+Core browser workflows are delivered. Home provides live Needs action, Waiting, Upcoming, appointments, information review, the Money snapshot and active vacant/unknown Space drill-downs. [DASH-001](../archive/designs/DASH-001_DESIGN_COMPLETED_2026-10-14.md) records completed aggregation; [functional backlogs](../FEATURE_BACKLOG.md) own legal/HOA, issue-proposal review and connected assistants. Configurable AI controls do not imply registered production models/actions.
 
 ## Navigation and scope
 
@@ -54,6 +54,10 @@ Security deposits and Outstanding balances. Property and date filters carry into
 record drill-downs. Current deposit obligations and outstanding balances each
 show their capture time. For detailed workflow and acceptance, see
 [Money reports](../active/OWNER-005_AND_MONEY_REPORTS_DESIGN.md#money--reports).
+
+## Planned portfolio setup
+
+[Onboarding](../active/onboarding/README.md) offers personal assistance, paste, upload, manual entry or skip. A temporary Home card and Settings → Portfolio setup show objective-based progress, remaining coverage and one grouped request for input. Keep assistance status, expiry and removal visible. Distinguish immediate manual edits from reviewed imports. Show tracked periods and unresolved balances beside financial totals.
 
 ## Planned spreadsheet export
 

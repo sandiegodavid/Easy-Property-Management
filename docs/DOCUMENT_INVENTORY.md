@@ -40,8 +40,8 @@ its recorded paths and pins.
 | AUDIT-001_DESIGN.md | ✅ Done | [audit.md](modules/audit.md) | — | [AUDIT-001_DESIGN.md](archive/designs/AUDIT-001_DESIGN.md) |
 | COM-001_COMMAND_READINESS.md | Historical delivery / validation evidence | — | — | [COM-001_COMMAND_READINESS.md](archive/implementation-plans/COM-001_COMMAND_READINESS.md) |
 | COM-001_DESIGN.md | ✅ Done | [communications.md](modules/communications.md) | — | [Completed acceptance](archive/designs/COM-001_DESIGN_COMPLETED_2026-10-13.md); [original design](archive/designs/COM-001_DESIGN.md) |
-| DATA-002_DESIGN.md | Active proposal / see backlog | — | [DATA-002_DESIGN.md](active/DATA-002_DESIGN.md) | — |
-| DATA-003_DESIGN.md | Active proposal / see backlog | — | [DATA-003_DESIGN.md](active/DATA-003_DESIGN.md) | — |
+| DATA-002_DESIGN.md | Superseded | [Onboarding](active/onboarding/README.md) | [Historical proposal](archive/superseded-designs/DATA-002_DESIGN.md) | — |
+| DATA-003_DESIGN.md | Superseded | [Onboarding](active/onboarding/README.md) | [Historical proposal](archive/superseded-designs/DATA-003_DESIGN.md) | — |
 | DASH-001_DESIGN.md | ✅ Done October 14, 2026 | [operator.md](modules/operator.md), [browser validation](ui/validation.md#dash-001-slice-21-acceptance-handoff) | Conditional snapshots skipped; independent cron post-MVP | [Completed acceptance](archive/designs/DASH-001_DESIGN_COMPLETED_2026-10-14.md) |
 | DASH-001_CONTRACT_EXAMPLES.md | Completed backend contracts and validation evidence | [operator.md](modules/operator.md) | — | [Contract and validation record](archive/validation/DASH-001_CONTRACT_EXAMPLES_COMPLETED_2026-10-14.md) |
 | FILE-001_DESIGN.md | ✅ Done | [files.md](modules/files.md) | — | [FILE-001_DESIGN.md](archive/designs/FILE-001_DESIGN.md) |

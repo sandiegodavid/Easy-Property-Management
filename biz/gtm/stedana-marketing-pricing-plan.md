@@ -52,7 +52,7 @@ Do not run broad ads yet. Without payments, broad traffic will churn on that mis
 
 ### The offer
 
-Invite ten managers to Pilot 0 with unlimited units, personal migration help and a first owner statement. Observe one full rent cycle. Give at least 30 days from formal transition notice and a full evaluation rent cycle before restrictions. No automatic charges. Offer the first ten qualifying customers half price for their first 12 paid months and lock the underlying list price for 24 months from activation. Invite voluntary feedback and testimonials. Confirm migration and export readiness before promising either.
+Invite ten managers to Pilot 0 with unlimited units, complimentary [portfolio setup](../../docs/active/onboarding/README.md) and a first-cycle activity review. Offer verified statements only after OWNER-001, OWNER-002 and ONBOARD-003 S12D pass. Start with addresses and measure customer and specialist effort separately. Observe one full rent cycle. Give at least 30 days from formal transition notice and a full evaluation rent cycle before restrictions. No automatic charges. Offer the first ten qualifying customers half price for their first 12 paid months and lock the underlying list price for 24 months from activation. Invite voluntary feedback and testimonials. Confirm migration and export readiness before promising either.
 
 ### Demand check
 
@@ -119,10 +119,10 @@ For positioning, compare [Avail](https://www.avail.co/pricing) with its free unl
 ## 6. What to measure
 
 - Pilot conversion: how many of the 10 pay after one rent cycle (kill criterion: zero)
-- Time to first owner statement, per manager
+- Time to first recorded activity review, then first owner statement when qualified
 - Owner-statement opens and owner questions per statement (the trust signal)
 - Deposit disputes on pilot portfolios versus before
-- Setup time from export to first statement (import quality signal)
+- Time to establish the portfolio, customer review time and staff minutes per 25 units
 - Churn reason, in the manager's own words, for anyone who leaves
 
 ## 7. Open decisions for David

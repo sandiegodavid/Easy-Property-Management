@@ -1,5 +1,7 @@
 # Owner-reported rent
 
+**Planned [ONBOARD-003](../active/onboarding/ONBOARD-003_DESIGN.md).** Owner opening balances and first statement readiness depend on OWNER-002 and OWNER-001 respectively. A review of recorded activity is the interim offering.
+
 ## Responsibility and money boundary
 
 An owner rent report preserves one client owner's claim of one payment for one Lease/date, its evidence and verification decision. A pending/rejected report is provenance, not received income. Finance remains the sole receipt/allocation authority.

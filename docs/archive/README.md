@@ -1,5 +1,7 @@
 # Historical design and delivery archive
 
+**Superseded onboarding proposals.** [Excel](superseded-designs/DATA-002_DESIGN.md) and [Sheets](superseded-designs/DATA-003_DESIGN.md) were replaced by [hosted onboarding](../active/onboarding/README.md).
+
 **Superseded AI plans.** See the current [AI program](../active/ai/README.md). Historical references include [triage](designs/agent-triage-design.md), [assistant grants](designs/ASST-001_DESIGN.md), [assistant intake](designs/ASST-INTAKE-001_DESIGN.md), [local MCP](designs/MCP-001_DESIGN.md) and [file exchange](designs/ASST-FILE-001_DESIGN.md).
 
 Use [current module guides](../README.md#current-modules) to understand today's implementation and [active designs](../active/README.md) for remaining work.

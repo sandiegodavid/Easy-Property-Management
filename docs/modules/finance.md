@@ -1,5 +1,7 @@
 # Rent, late fees, expenses, deposits and money summaries
 
+**Planned [ONBOARD-003](../active/onboarding/ONBOARD-003_DESIGN.md).** Opening positions require separate noncash source records and explicit coverage. Keep them distinct from receipts, allocated income and generated rent expectations.
+
 ## Authority and money representation
 
 Finance owns immutable rent expectations, recorded receipts/allocations, actual paid expenses/refunds, prepaid checks, deposit accounts/settlements and financial summaries. Currency is USD. Store integer cents, calculate with exact decimal rules and expose canonical decimal strings; browser floating-point sums are not authoritative.

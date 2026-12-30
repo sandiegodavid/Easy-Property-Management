@@ -1,5 +1,7 @@
 # Developer documentation
 
+**Planned customer setup** · [Hosted onboarding, design and release gates](active/onboarding/README.md) covers personal assistance, portfolio intake, existing tenancies and financial cutover.
+
 Operators should start with the separate [operator manual](../manual/README.md), which covers installation/setup and task-based use. This directory is the developer reference.
 
 ## Start here

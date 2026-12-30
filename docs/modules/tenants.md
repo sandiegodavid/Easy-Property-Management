@@ -1,5 +1,7 @@
 # Tenant profiles
 
+**Planned [ONBOARD-002](../active/onboarding/ONBOARD-002_DESIGN.md).** The planned existing-agreement form can omit ID. Keep ordinary signing checks. Exclude identification from specialist preparation.
+
 ## Responsibility
 
 A Tenant profile designates an existing shared Party and owns tenant-specific notes, state and contact preference. It is independent of the Lease participant record: a tenant can exist before signing or after move-out, and profile creation does not assign a lease.

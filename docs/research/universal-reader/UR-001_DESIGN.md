@@ -1,8 +1,10 @@
 # UR-001 — Universal Reader baseline experiment
 
+> **Suspended research.** Historical experiment only. See [current onboarding](../../active/onboarding/README.md).
+
 ## Status and purpose
 
-Proposed technical design, October 23, 2026. The ten directions in [Universal Reader research](../research/universal-reader/UNIVERSAL_READER_RESEARCH.md#parallel-experimental-backlog-and-confirmed-design-decisions) were accepted October 6; the additional decisions below remain proposed. This design specifies a local XLSX reader and measurable deterministic/manual baseline, not an import implementation or production compatibility claim.
+Proposed technical design, October 23, 2026. The ten directions in [Universal Reader research](UNIVERSAL_READER_RESEARCH.md#parallel-experimental-backlog-and-confirmed-design-decisions) were accepted October 6; the additional decisions below remain proposed. This design specifies a local XLSX reader and measurable deterministic/manual baseline, not an import implementation or production compatibility claim.
 
 The output is source-grounded JSON arrays of candidate properties, Parties, owners, providers and relationships, with explicit uncertainty and coverage. Nothing writes official records. A candidate may be incomplete and must never be labeled import-ready merely because it passes the reader schema. No model, live database, DATA service, Google account or running server is needed.
 
@@ -25,18 +27,18 @@ Keep all DATA scopes and dependencies unchanged. UR must not import their schema
 
 | Current evidence | Design consequence |
 | --- | --- |
-| [Python dependencies](../../application/pyproject.toml) contain no spreadsheet parser. No Universal Reader module or import route was found in the current checkout. | Parser qualification, contracts and harness are new work. Recommend a separate optional experimental dependency set, not mandatory startup cost for all operators. |
-| [Portfolio create contract](../../application/apps/server/app/modules/portfolio/api/router.py) requires structured address, type, ownership and supported inventory. | Extract these as explicit candidates; do not infer missing ownership, default to a property type, or create occupancy/lease history from spreadsheet hints. Domain validation is later. |
-| [Party model](../../application/apps/server/app/modules/parties/domain/models.py) separates identity and contact methods; [Provider create contract](../../application/apps/server/app/modules/vendors/api/router.py) combines Party/profile/category inputs. | A shared Party candidate can have owner and provider projections. A provider is not a duplicate independent person; category strings are unresolved labels, not catalog IDs. |
-| [AI registries](../../application/apps/server/app/modules/ai_governance/application/registry.py) have no production reader action. | No AI dependency or provider call in UR-001. UR-002 owns registration, exact disclosure, model qualification and evaluation. |
-| [Workspace recovery](../modules/workspace.md) and [Files](../modules/files.md) govern canonical evidence and archives. | Standalone artifacts are not automatically managed evidence or backed up. UR-004 must register their retained form and linkage; no hidden workspace writes now. |
-| [Architecture](../ARCHITECTURE.md) requires source ownership, bounded work and one writer. | Pure parsing/profiling/extraction operates outside database transactions; later integration does not add a second writer or use message Intake as spreadsheet storage. |
+| [Python dependencies](../../../application/pyproject.toml) contain no spreadsheet parser. No Universal Reader module or import route was found in the current checkout. | Parser qualification, contracts and harness are new work. Recommend a separate optional experimental dependency set, not mandatory startup cost for all operators. |
+| [Portfolio create contract](../../../application/apps/server/app/modules/portfolio/api/router.py) requires structured address, type, ownership and supported inventory. | Extract these as explicit candidates; do not infer missing ownership, default to a property type, or create occupancy/lease history from spreadsheet hints. Domain validation is later. |
+| [Party model](../../../application/apps/server/app/modules/parties/domain/models.py) separates identity and contact methods; [Provider create contract](../../../application/apps/server/app/modules/vendors/api/router.py) combines Party/profile/category inputs. | A shared Party candidate can have owner and provider projections. A provider is not a duplicate independent person; category strings are unresolved labels, not catalog IDs. |
+| [AI registries](../../../application/apps/server/app/modules/ai_governance/application/registry.py) have no production reader action. | No AI dependency or provider call in UR-001. UR-002 owns registration, exact disclosure, model qualification and evaluation. |
+| [Workspace recovery](../../modules/workspace.md) and [Files](../../modules/files.md) govern canonical evidence and archives. | Standalone artifacts are not automatically managed evidence or backed up. UR-004 must register their retained form and linkage; no hidden workspace writes now. |
+| [Architecture](../../ARCHITECTURE.md) requires source ownership, bounded work and one writer. | Pure parsing/profiling/extraction operates outside database transactions; later integration does not add a second writer or use message Intake as spreadsheet storage. |
 
 These observations are design-time evidence, not tests or proof of parser safety.
 
 ## How the attached research informs the design
 
-Reviewed all eight pages and Figures 1–6 of [Spreadsheet Import Approach](../research/universal-reader/Spreadsheet_Import_Approach.pdf). It is comparative research, not implementation authority.
+Reviewed all eight pages and Figures 1–6 of [Spreadsheet Import Approach](Spreadsheet_Import_Approach.pdf). It is comparative research, not implementation authority.
 
 | PDF proposal | UR-001 disposition |
 | --- | --- |

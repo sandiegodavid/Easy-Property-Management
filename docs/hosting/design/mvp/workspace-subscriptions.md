@@ -20,6 +20,10 @@ All commercial tiers include the same core records, imports when available, owne
 
 Local unlimited policy is a development, test and synthetic demo fixture. No supported standalone commercial edition, BYOK or automatic local sync. Future [SUB-011](../../../active/SUB-011_DESIGN.md) provides a separate protected export and independent read-only reader. Hosted backup references alone are insufficient.
 
+## Planned onboarding policy
+
+[ONBOARD-001](../../../active/onboarding/ONBOARD-001_DESIGN.md) requires a qualified change from one to two regular Pilot 0 seats. SUB-001 publishes the policy through bootstrap and assignment. SUB-002 exposes the applied limit and unit preview. SUB-003 enforces active-unit capacity transactionally on every group. SEC-002 checks active plus pending members. Assistance occupies a regular seat and releases it on removal. No special unit exemption or surcharge. Keep Pilot 0 unlimited units. Publish only after the catalog, provisioning, existing assignment, access snapshot, UI and restore tests agree. Self-service spans all hosted tiers. Commercial assistance pricing is undecided.
+
 ## Count the resulting portfolio
 
 `SUB-002` delivered Operator Settings, the Admin unit projection, account views, and the unfiltered Properties breakdown. Portfolio owns one unfiltered workspace count of active rentable Spaces with an active parent property. Reuse the directory definition without pagination, search or owner filters. Each home or whole-office rental counts once. Four active suites count four. Count every rentable Space once even in a mixed portfolio. This decision adds no new property types or large-commercial accounting.

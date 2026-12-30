@@ -1,5 +1,7 @@
 # Leases, renewals and termination
 
+**Planned [ONBOARD-002](../active/onboarding/ONBOARD-002_DESIGN.md).** A separate Primary command will record an already signed agreement with immutable origin, evidence or explanation and occupancy review. Ordinary execution checks stay in place.
+
 ## Responsibility and records
 
 Leases owns a contract for one rentable Space, effective term snapshots, Tenant participants and roles, renewal options, and negotiated termination cases/proposals. Files owns documents. Inspections owns condition evidence. Portfolio owns physical occupancy; Finance owns money expectations and actual receipts.
