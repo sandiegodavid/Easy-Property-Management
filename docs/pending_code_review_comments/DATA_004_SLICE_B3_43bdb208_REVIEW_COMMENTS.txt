@@ -1,9 +1,16 @@
 DATA-004 B3 independent review — CSV-export at 43bdb208 — 2026-12-30
-CHANGES REQUESTED (3 open, 0 regressed)
+Focused re-review of b89d628c on 2026-12-30
+APPROVED (0 open, 0 regressed)
 Paths relative to application/apps/server/app/modules/.
+Independent validation — all four tests in exports/tests/test_b3_documents.py passed.
+
+Resolved findings
 
 Document privacy
-[B3-01] [P1] MIME parameters bypass filename consent
+[B3-01] [P1] resolved — 2026-12-30
+files/infrastructure/export_readers.py:87-95 strips MIME parameters for both
+explicitly selected files and required parents. Filenames remain opt-in.
+Original finding — MIME parameters bypass filename consent
 files/infrastructure/export_readers.py:85-100
 Files accepts application/pdf;name=confidential.pdf (files/application/errors.py:68-74).
 I reproduced complete ZIPs for both files-only and links-only selections with
@@ -13,7 +20,11 @@ for selected and required rows. Test both paths and keep filenames confined to
 the opted-in field (CSV contract §§2, 6).
 
 Financial document links
-[B3-02] [P1] Excluded financial records make files eligible
+[B3-02] [P1] resolved — 2026-12-30
+files/infrastructure/export_readers.py:17-25,60-74 requires approved or
+completed settlements for both link types and current verified owner reports
+with nonvoid receipts. Blocking Finance excludes these targets in preview and ZIP.
+Original finding — Excluded financial records make files eligible
 files/infrastructure/export_readers.py:17-25,60-64,96-104
 A draft settlement has no void timestamp, so it and its deductions pass.
 An unreplaced pending owner rent report also passes. Both expose excluded
@@ -24,7 +35,11 @@ preview and ZIP output for excluded-only and mixed links, including transition
 to approval or verification.
 
 Preview and generation
-[B3-03] [P2] Metadata selection repeatedly scans every file link
+[B3-03] [P2] resolved — 2026-12-30
+files/infrastructure/export_readers.py:99-105 groups link eligibility by file
+before joining. The query plan test confirms one link scan with 1,000 added
+files. Unlinked, archived-only and mixed-link visibility checks passed.
+Original finding — Metadata selection repeatedly scans every file link
 files/infrastructure/export_readers.py:98-100
 EXPLAIN QUERY PLAN on the latest schema showed two correlated SCAN l steps
 under SCAN f. The file_id-leading index covers only active links
