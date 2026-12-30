@@ -49,9 +49,9 @@ def list_recent_admin_tx(
         rows = (
             conn.exec_driver_sql(
                 "SELECT * FROM main.export_operations "
-                "WHERE workspace_id=? AND lower(operation_id) LIKE ? "
+                "WHERE workspace_id=? AND substr(lower(operation_id), 1, length(?)) = ? "
                 "ORDER BY created_at DESC, operation_id DESC LIMIT ?",
-                (workspace_id, f"{cleaned}%", bounded),
+                (workspace_id, cleaned, cleaned, bounded),
             )
             .mappings()
             .all()
@@ -97,6 +97,30 @@ def count_recent_anomalies_tx(
     return denials, failures
 
 
+def count_workspace_live_states_tx(
+    conn: Connection,
+    workspace_id: str,
+) -> tuple[int, int]:
+    """Return exact workspace-wide (active_operation_count, available_artifact_count)."""
+    load_meta(conn, workspace_id)
+    active = int(
+        conn.exec_driver_sql(
+            "SELECT COUNT(*) FROM main.export_operations "
+            "WHERE workspace_id=? "
+            "AND lifecycle_state IN ('queued','generating','validating','canceling')",
+            (workspace_id,),
+        ).scalar_one()
+    )
+    available = int(
+        conn.exec_driver_sql(
+            "SELECT COUNT(*) FROM main.export_operations "
+            "WHERE workspace_id=? AND artifact_state='available'",
+            (workspace_id,),
+        ).scalar_one()
+    )
+    return active, available
+
+
 def list_uncleaned_terminal_artifacts_tx(
     conn: Connection,
     workspace_id: str,
@@ -115,18 +139,46 @@ def list_uncleaned_terminal_artifacts_tx(
 def admin_cancel_operation_tx(
     conn: Connection,
     action: AdminOperationAction,
-) -> ExportOperationRecord:
+) -> tuple[ExportOperationRecord, bool]:
     load_meta(conn, action.workspace_id)
     op = load_operation(conn, action.workspace_id, action.operation_id)
     if op is None:
         raise ExportStoreError("operation_not_found", "Export operation not found.")
-    if op.lifecycle_state in PENDING_JOB_STATES and op.lifecycle_state != ExportJobState.CANCELING:
+    applied = False
+    if op.lifecycle_state == ExportJobState.QUEUED:
+        completed_ts = max(action.now_ms, op.created_at)
+        conn.exec_driver_sql(
+            "UPDATE main.export_operations "
+            "SET lifecycle_state='canceled', stage='terminal', completed_at=?, "
+            "reserved_bytes=0, reason_code=?, updated_at=?, revision=revision+1 "
+            "WHERE operation_id=?",
+            (completed_ts, action.reason_code, completed_ts, action.operation_id),
+        )
+        append_event(
+            conn,
+            SecurityAuditEventRequest(
+                workspace_id=action.workspace_id,
+                workspace_generation=op.workspace_generation,
+                operation_id=action.operation_id,
+                event_type=ExportEventType.OPERATION_CANCELED,
+                actor_kind=ExportActorKind.ADMIN,
+                actor_id=action.actor_id,
+                correlation_id=f"admin_canceled:{action.operation_id}:{action.now_ms}",
+                reason_code=action.reason_code,
+            ),
+            now_ms=action.now_ms,
+        )
+        applied = True
+    elif (
+        op.lifecycle_state in PENDING_JOB_STATES and op.lifecycle_state != ExportJobState.CANCELING
+    ):
         conn.exec_driver_sql(
             "UPDATE main.export_operations "
             "SET lifecycle_state='canceling', stage='canceling', "
             "reason_code=?, updated_at=?, revision=revision+1 WHERE operation_id=?",
             (action.reason_code, action.now_ms, action.operation_id),
         )
+        applied = True
     append_event(
         conn,
         SecurityAuditEventRequest(
@@ -138,23 +190,28 @@ def admin_cancel_operation_tx(
             actor_id=action.actor_id,
             correlation_id=f"admin_cancel:{action.operation_id}:{action.now_ms}",
             reason_code=action.reason_code,
-            measurements={"action": "cancel", "previous_state": op.lifecycle_state.value},
+            measurements={
+                "action": "cancel",
+                "previous_state": op.lifecycle_state.value,
+                "applied": applied,
+            },
         ),
         now_ms=action.now_ms,
     )
     updated = load_operation(conn, action.workspace_id, action.operation_id)
     assert updated is not None
-    return updated
+    return updated, applied
 
 
 def admin_invalidate_artifact_tx(
     conn: Connection,
     action: AdminOperationAction,
-) -> ExportOperationRecord:
+) -> tuple[ExportOperationRecord, bool]:
     load_meta(conn, action.workspace_id)
     op = load_operation(conn, action.workspace_id, action.operation_id)
     if op is None:
         raise ExportStoreError("operation_not_found", "Export operation not found.")
+    applied = False
     if op.artifact_state == ArtifactState.AVAILABLE:
         conn.exec_driver_sql(
             "DELETE FROM main.export_transient_results WHERE operation_id=?",
@@ -180,6 +237,7 @@ def admin_invalidate_artifact_tx(
             ),
             now_ms=action.now_ms,
         )
+        applied = True
     append_event(
         conn,
         SecurityAuditEventRequest(
@@ -194,10 +252,11 @@ def admin_invalidate_artifact_tx(
             measurements={
                 "action": "invalidate",
                 "previous_artifact_state": op.artifact_state.value,
+                "applied": applied,
             },
         ),
         now_ms=action.now_ms,
     )
     updated = load_operation(conn, action.workspace_id, action.operation_id)
     assert updated is not None
-    return updated
+    return updated, applied

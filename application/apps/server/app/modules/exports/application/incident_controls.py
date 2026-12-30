@@ -21,7 +21,8 @@ from app.modules.exports.domain.lifecycle import (
 
 AdminIncidentActionKind = Literal["cancel", "invalidate", "retry_cleanup", "suspend", "resume"]
 
-_REASON_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_:-]{2,63}$")
+_REASON_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
+_SUPPORT_REF_RE = re.compile(r"^[0-9a-fA-F-]{1,36}$")
 ANOMALY_WINDOW_MS = 15 * 60 * 1000
 DENIAL_SPIKE_THRESHOLD = 5
 FAILURE_SPIKE_THRESHOLD = 3
@@ -29,13 +30,28 @@ CAPACITY_ALERT_RATIO = 0.80
 
 
 def validate_incident_reason(reason_code: str | None) -> str:
-    """Require a safe, non-PII reason code for every Admin incident action."""
+    """Require a safe, DDL-valid CODE reason for every Admin incident action."""
     if not isinstance(reason_code, str) or not _REASON_CODE_RE.match(reason_code):
         raise ExportStoreError(
             "reason_required",
-            "Admin export incident actions require a valid reason code (3-64 safe chars).",
+            "Admin export incident actions require a valid reason code (^[a-z][a-z0-9_]{2,63}$).",
         )
     return reason_code
+
+
+def validate_support_reference(support_reference: str | None) -> str | None:
+    """Validate optional hex/UUID support reference prefix (reject wildcards & non-hex)."""
+    if support_reference is None:
+        return None
+    cleaned = support_reference.strip()
+    if not cleaned:
+        return None
+    if not _SUPPORT_REF_RE.match(cleaned):
+        raise ExportStoreError(
+            "invalid_support_reference",
+            "support_reference must contain only hexadecimal characters and hyphens (1-36 chars).",
+        )
+    return cleaned
 
 
 @dataclass(frozen=True)
@@ -144,9 +160,10 @@ class AdminIncidentActionResult:
     cleaned_count: int = 0
     deferred_count: int = 0
     reserved_bytes_after: int = 0
+    error_code: str | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "action": self.action,
             "applied": self.applied,
             "reasonCode": self.reason_code,
@@ -158,6 +175,9 @@ class AdminIncidentActionResult:
             "deferredCount": self.deferred_count,
             "reservedBytesAfter": self.reserved_bytes_after,
         }
+        if self.error_code is not None:
+            payload["errorCode"] = self.error_code
+        return payload
 
 
 @dataclass(frozen=True)
@@ -207,6 +227,13 @@ class IncidentStorePort(Protocol):
         now_ms: int,
     ) -> tuple[int, int]: ...
 
+    def count_workspace_live_states(
+        self,
+        workspace_id: str,
+        *,
+        now_ms: int,
+    ) -> tuple[int, int]: ...
+
     def list_uncleaned_terminal_artifacts(
         self,
         workspace_id: str,
@@ -216,9 +243,13 @@ class IncidentStorePort(Protocol):
 
     def sweep_expired_artifacts(self, workspace_id: str, *, now_ms: int) -> tuple[str, ...]: ...
 
-    def admin_cancel_operation(self, action: AdminOperationAction) -> ExportOperationRecord: ...
+    def admin_cancel_operation(
+        self, action: AdminOperationAction
+    ) -> tuple[ExportOperationRecord, bool]: ...
 
-    def admin_invalidate_artifact(self, action: AdminOperationAction) -> ExportOperationRecord: ...
+    def admin_invalidate_artifact(
+        self, action: AdminOperationAction
+    ) -> tuple[ExportOperationRecord, bool]: ...
 
     def record_admin_cleanup_retry(self, audit: AdminCleanupRetryAudit) -> None: ...
 
@@ -293,22 +324,16 @@ class ExportIncidentControlService:
         now_ms: int | None = None,
     ) -> AdminExportStatusSummary:
         ts = self._now_ms() if now_ms is None else now_ms
+        validated_ref = validate_support_reference(support_reference)
         meta = self._store.get_meta(self._workspace_id)
-        all_recent = self._store.list_recent_admin(
+        ops = self._store.list_recent_admin(
             self._workspace_id,
-            support_reference=None,
+            support_reference=validated_ref,
             now_ms=ts,
-            limit=50,
+            limit=20,
         )
-        ops = (
-            self._store.list_recent_admin(
-                self._workspace_id,
-                support_reference=support_reference,
-                now_ms=ts,
-                limit=20,
-            )
-            if support_reference
-            else all_recent[:20]
+        active_cnt, avail_cnt = self._store.count_workspace_live_states(
+            self._workspace_id, now_ms=ts
         )
         denials, failures = self._store.count_recent_security_anomalies(
             self._workspace_id,
@@ -318,18 +343,6 @@ class ExportIncidentControlService:
         uncleaned = self._store.list_uncleaned_terminal_artifacts(self._workspace_id, now_ms=ts)
         reserved = self._capacity.committed_bytes()
         backlog = max(self._cleanup.pending_backlog_count, len(uncleaned))
-        active_cnt = sum(
-            1
-            for op in all_recent
-            if op.lifecycle_state
-            in {
-                ExportJobState.QUEUED,
-                ExportJobState.GENERATING,
-                ExportJobState.VALIDATING,
-                ExportJobState.CANCELING,
-            }
-        )
-        avail_cnt = sum(1 for op in all_recent if op.artifact_state == ArtifactState.AVAILABLE)
         capacity_alert = (reserved / self._spool_budget_bytes) >= CAPACITY_ALERT_RATIO
         return AdminExportStatusSummary(
             workspace_id=self._workspace_id,
@@ -383,7 +396,7 @@ class ExportIncidentControlService:
         now_ms: int,
     ) -> AdminIncidentActionResult:
         op_id = self._require_op_id(request.operation_id)
-        op = self._store.admin_cancel_operation(
+        op, applied = self._store.admin_cancel_operation(
             AdminOperationAction(
                 workspace_id=self._workspace_id,
                 operation_id=op_id,
@@ -392,14 +405,17 @@ class ExportIncidentControlService:
                 now_ms=now_ms,
             )
         )
+        if applied and op.lifecycle_state == ExportJobState.CANCELED:
+            self._capacity.release_reservation(op.operation_id)
         return AdminIncidentActionResult(
             action="cancel",
-            applied=True,
+            applied=applied,
             reason_code=reason,
             operation_id=op.operation_id,
             lifecycle_state=op.lifecycle_state.value,
             artifact_state=op.artifact_state.value,
             reserved_bytes_after=self._capacity.committed_bytes(),
+            error_code=None if applied else "operation_not_pending",
         )
 
     def _do_invalidate(
@@ -410,8 +426,7 @@ class ExportIncidentControlService:
         now_ms: int,
     ) -> AdminIncidentActionResult:
         op_id = self._require_op_id(request.operation_id)
-        self._delivery.signal_operation_revoked(op_id)
-        op = self._store.admin_invalidate_artifact(
+        op, applied = self._store.admin_invalidate_artifact(
             AdminOperationAction(
                 workspace_id=self._workspace_id,
                 operation_id=op_id,
@@ -422,20 +437,22 @@ class ExportIncidentControlService:
         )
         cleaned: tuple[str, ...] = ()
         deferred: tuple[str, ...] = ()
-        if op.artifact_handle is not None:
-            self._cleanup.schedule(
-                self._workspace_id,
-                op.operation_id,
-                artifact_handle=op.artifact_handle,
-                now_ms=now_ms,
-            )
-            cleaned, deferred = self._cleanup.run_due(
-                now_ms=now_ms,
-                active_readers_fn=self._delivery.active_downloads_for_operation,
-            )
+        if applied:
+            self._delivery.signal_operation_revoked(op_id)
+            if op.artifact_handle is not None:
+                self._cleanup.schedule(
+                    self._workspace_id,
+                    op.operation_id,
+                    artifact_handle=op.artifact_handle,
+                    now_ms=now_ms,
+                )
+                cleaned, deferred = self._cleanup.run_due(
+                    now_ms=now_ms,
+                    active_readers_fn=self._delivery.active_downloads_for_operation,
+                )
         return AdminIncidentActionResult(
             action="invalidate",
-            applied=True,
+            applied=applied,
             reason_code=reason,
             operation_id=op.operation_id,
             lifecycle_state=op.lifecycle_state.value,
@@ -443,6 +460,7 @@ class ExportIncidentControlService:
             cleaned_count=len(cleaned),
             deferred_count=len(deferred),
             reserved_bytes_after=self._capacity.committed_bytes(),
+            error_code=None if applied else "artifact_not_available",
         )
 
     def _do_retry_cleanup(

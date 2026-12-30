@@ -6,6 +6,7 @@ from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections.abc import Awaitable, Callable
 from hmac import compare_digest
 from pathlib import Path
+import re
 from typing import Any
 from uuid import UUID, uuid4, uuid5
 
@@ -1000,6 +1001,12 @@ class _AdminLiteHandlers:
             support_ref = request.query_params.get("support_reference")
             if support_ref is not None:
                 support_ref = support_ref.strip() or None
+                if support_ref is not None and not _EXPORT_SUPPORT_REF_RE.match(support_ref):
+                    raise AdminControlError(
+                        "invalid_support_reference",
+                        "support_reference must contain only hexadecimal characters and hyphens (1-36 chars).",
+                        status=400,
+                    )
             workspace_id, _comp_id, _rev, access_epoch = await run_in_threadpool(
                 _workspace_context, self.control, canonical_id
             )
@@ -1282,6 +1289,8 @@ def build_admin_lite_router(
 
 
 _EXPORT_INCIDENT_ACTIONS = frozenset({"cancel", "invalidate", "retry_cleanup", "suspend", "resume"})
+_EXPORT_REASON_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
+_EXPORT_SUPPORT_REF_RE = re.compile(r"^[0-9a-fA-F-]{1,36}$")
 
 
 def _parse_export_incident_action(data: dict[str, Any]) -> tuple[str, str, str | None]:
@@ -1295,10 +1304,10 @@ def _parse_export_incident_action(data: dict[str, Any]) -> tuple[str, str, str |
             status=400,
         )
     reason = reason_code.strip()
-    if not 3 <= len(reason) <= 64:
+    if not _EXPORT_REASON_CODE_RE.match(reason):
         raise AdminControlError(
             "reason_required",
-            "reasonCode must be 3-64 safe characters.",
+            "reasonCode must match ^[a-z][a-z0-9_]{2,63}$.",
             status=400,
         )
     canonical_op = _canonical_uuid(operation_id) if operation_id is not None else None

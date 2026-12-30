@@ -23,6 +23,7 @@ from app.modules.exports.application.delivery import (
 from app.modules.exports.application.incident_controls import (
     AdminIncidentActionRequest,
     validate_incident_reason,
+    validate_support_reference,
 )
 from app.modules.exports.application.service import AdmitExportInput, ExportRequestCredentials
 from app.modules.exports.application.store_ports import SecurityAuditEventRequest
@@ -40,7 +41,9 @@ from app.modules.exports.tests.test_a11_api_and_contracts import (
     _build_hosted_test_app,
     _init_standalone_workspace,
 )
-from app.modules.exports.tests.test_a3_authorization import _HostedFixture
+from app.modules.exports.tests.test_a3_authorization import _HostedFixture, _h
+from app.modules.hosted_access.application.identity_setup import DAY
+from app.modules.hosted_access.infrastructure.destination_identity import DestinationIdentity
 from app.modules.host_agent.infrastructure.identity_relay import (
     IdentityRelay,
 )
@@ -50,9 +53,14 @@ from app.modules.hosted_access.application.handoff_channel import (
 )
 from app.modules.hosted_access.application.source_contracts import (
     Disable,
+    Drain,
+    Enable,
+    MaintenanceFence,
     Revoke,
     SourceCommand,
+    VerifyRestoreBinding,
 )
+from app.modules.hosted_access.infrastructure.source_lifecycle import LifecycleProof
 from app.modules.hosted_access.infrastructure.team_service import (
     AcceptTransferInput,
     InitiateTransferInput,
@@ -76,6 +84,61 @@ from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_schema import initialize_store
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine
+
+
+def _seed_live_session(
+    fixture: _HostedFixture, member_id: str, subject: str
+) -> tuple[str, str, str]:
+    import secrets
+
+    token = secrets.token_urlsafe(32)
+    session_id = str(uuid4())
+    csrf = DestinationIdentity.csrf_token(token)
+    with fixture.access_engine.begin() as conn:
+        meta = (
+            conn.execute(
+                text("SELECT session_generation, access_epoch FROM main.access_meta WHERE id=1")
+            )
+            .mappings()
+            .one()
+        )
+        m_gen = int(
+            conn.execute(
+                text("SELECT session_generation FROM main.workspace_members WHERE member_id=:mid"),
+                {"mid": member_id},
+            ).scalar_one()
+        )
+        conn.execute(
+            text(
+                "INSERT INTO main.access_sessions ("
+                "session_hash, csrf_hash, member_id, member_session_generation, "
+                "actor_subject, handoff_id, generation, access_epoch, issued_at, "
+                "expires_at, managed_valid_until, last_seen_at, revoked_at, "
+                "session_id, managed_session_id, managed_observation_revision, "
+                "revocation_valid_until, remembered_until, remembered, display_label, "
+                "renewed_from_session_id"
+                ") VALUES ("
+                ":sh, :ch, :mid, :mgen, :sub, :hid, :gen, :epoch, :now, "
+                ":exp, :exp, :now, NULL, :sid, :msid, 1, :rev_until, :rem, 0, 'Browser', NULL)"
+            ),
+            {
+                "sh": _h(token),
+                "ch": _h(csrf),
+                "mid": member_id,
+                "mgen": m_gen,
+                "sub": subject,
+                "hid": str(uuid4()),
+                "gen": int(meta["session_generation"]),
+                "epoch": int(meta["access_epoch"]),
+                "now": fixture.now[0],
+                "exp": fixture.now[0] + DAY,
+                "sid": session_id,
+                "msid": str(uuid4()),
+                "rev_until": fixture.now[0] + DAY,
+                "rem": fixture.now[0] + 7 * DAY,
+            },
+        )
+    return session_id, token, csrf
 
 
 def _wait_terminal(client: TestClient, op_id: str, headers: dict[str, str]) -> dict:
@@ -103,6 +166,7 @@ def _admit_hosted_export(
     headers: dict[str, str],
     *,
     request_key: str,
+    subject: str = "sub-primary",
 ) -> dict:
     prev = client.post(
         f"{EXPORTS_ROUTE_PREFIX}/preview",
@@ -127,6 +191,7 @@ def _admit_hosted_export(
         challenge_id=ch_body["challengeId"],
         session_id=primary_sid,
         request_hash=ch_body["requestHash"],
+        subject=subject,
     )
 
     admit = client.post(
@@ -145,11 +210,29 @@ def _admit_hosted_export(
 
 
 def test_validate_incident_reason_rules() -> None:
-    assert validate_incident_reason("inc_2026_spool:1") == "inc_2026_spool:1"
-    for bad in ("", "ab", "Has Uppercase", "contains space", "bad;drop", None):
+    """A13-02 & A13-04: reason_code matches SQLite CODE DDL and support_reference forbids wildcards."""
+    assert validate_incident_reason("inc_2026_spool_1") == "inc_2026_spool_1"
+    for bad in (
+        "",
+        "ab",
+        "1starts_with_digit",
+        "inc_2026_spool:1",
+        "inc-2026-dash",
+        "Has Uppercase",
+        "contains space",
+        "bad;drop",
+        None,
+    ):
         with pytest.raises(ExportStoreError) as exc:
             validate_incident_reason(bad)
         assert exc.value.code == "reason_required"
+
+    assert validate_support_reference(None) is None
+    assert validate_support_reference("A1B2C3D4-E5F6") == "A1B2C3D4-E5F6"
+    for bad_ref in ("%", "abc%", "abc_123", "a;drop", "z" * 37):
+        with pytest.raises(ExportStoreError) as exc:
+            validate_support_reference(bad_ref)
+        assert exc.value.code == "invalid_support_reference"
 
 
 def test_admin_incident_controls_sanitized_alerts_and_actions(tmp_path: Path) -> None:
@@ -531,13 +614,42 @@ def test_admin_http_router_and_unix_identity_relay_end_to_end(tmp_path: Path) ->
             assert len(body["operations"]) == 1
             assert body["operations"][0]["operationId"] == op_id
 
-            # 4. Missing reasonCode or operationId -> 400.
+            # 4. Missing operationId, invalid reasonCode, or wildcard support_reference -> 400.
+            r_bad_ref = admin_client.get(
+                f"/api/admin/operators/{fixture.op_id}/exports",
+                params={"support_reference": "%"},
+            )
+            assert r_bad_ref.status_code == 400
+            assert r_bad_ref.json()["code"] == "invalid_support_reference"
+
+            r_bad_reason = admin_client.post(
+                f"/api/admin/operators/{fixture.op_id}/exports/actions",
+                headers={"X-CSRF-Token": "admin-csrf-ok"},
+                json={"action": "suspend", "reasonCode": "inc_2026_spool:1"},
+            )
+            assert r_bad_reason.status_code == 400
+            assert r_bad_reason.json()["code"] == "reason_required"
+
             r_bad = admin_client.post(
                 f"/api/admin/operators/{fixture.op_id}/exports/actions",
                 headers={"X-CSRF-Token": "admin-csrf-ok"},
                 json={"action": "invalidate", "reasonCode": "inc_no_op"},
             )
             assert r_bad.status_code == 400
+
+            # 4b. A13-05: Cancel on an already-complete operation returns 409 applied=False.
+            r_noop_cancel = admin_client.post(
+                f"/api/admin/operators/{fixture.op_id}/exports/actions",
+                headers={"X-CSRF-Token": "admin-csrf-ok"},
+                json={
+                    "action": "cancel",
+                    "operationId": op_id,
+                    "reasonCode": "inc_late_cancel",
+                },
+            )
+            assert r_noop_cancel.status_code == 409, r_noop_cancel.text
+            assert r_noop_cancel.json()["applied"] is False
+            assert r_noop_cancel.json()["errorCode"] == "operation_not_pending"
 
             # 5. Admin invalidates artifact -> 200 + recorded in admin_audit.
             r_inv = admin_client.post(
@@ -553,6 +665,20 @@ def test_admin_http_router_and_unix_identity_relay_end_to_end(tmp_path: Path) ->
             assert r_inv.json()["applied"] is True
             assert r_inv.json()["artifactState"] == "invalidated"
 
+            # 5b. A13-05: Repeating invalidate on already-invalidated artifact -> 409 applied=False.
+            r_inv_again = admin_client.post(
+                f"/api/admin/operators/{fixture.op_id}/exports/actions",
+                headers={"X-CSRF-Token": "admin-csrf-ok"},
+                json={
+                    "action": "invalidate",
+                    "operationId": op_id,
+                    "reasonCode": "inc_repeat_invalidate",
+                },
+            )
+            assert r_inv_again.status_code == 409, r_inv_again.text
+            assert r_inv_again.json()["applied"] is False
+            assert r_inv_again.json()["errorCode"] == "artifact_not_available"
+
             with admin_engine.connect() as conn:
                 audit_rows = conn.execute(
                     text(
@@ -560,7 +686,7 @@ def test_admin_http_router_and_unix_identity_relay_end_to_end(tmp_path: Path) ->
                         "WHERE action = 'csv_export_invalidate'"
                     )
                 ).fetchall()
-            assert len(audit_rows) == 1
+            assert len(audit_rows) == 2
             assert audit_rows[0][0] == "csv_export_invalidate"
             assert audit_rows[0][1] == fixture.op_id
             assert op_id in str(audit_rows[0][2])
@@ -740,7 +866,25 @@ def test_revocation_matrix_single_session_vs_member_vs_transfer_vs_lifecycle(
             assert unrevoked_receipts == 0
             assert unrevoked_grants == 0
 
-            # 3. Workspace disable lifecycle fence advances workspace_generation & invalidates artifacts.
+            # 3. A13-01 & A13-03: Workspace disable fences active/available artifacts & revokes
+            #    tokens atomically WITHOUT drifting export_meta.workspace_generation ahead of
+            #    access_meta.restore_generation, so re-enable + new exports work cleanly.
+            fixture.binding = fixture.binding.model_copy(update={"subject": "sub-admin"})
+            admin_headers = {
+                "Origin": origin,
+                "Cookie": f"{COOKIE_NAME}={admin_tok}",
+                "X-EPM-CSRF": admin_csrf,
+            }
+            op2 = _admit_hosted_export(
+                client,
+                fixture,
+                admin_sid,
+                admin_headers,
+                request_key="a13-before-disable-0001",
+                subject="sub-admin",
+            )
+            _wait_terminal(client, op2["operationId"], admin_headers)
+
             gen_before = svc._store.get_meta(fixture.ws_id).workspace_generation  # noqa: SLF001
             with fixture.access_engine.connect() as conn:
                 rev_now = int(
@@ -770,8 +914,365 @@ def test_revocation_matrix_single_session_vs_member_vs_transfer_vs_lifecycle(
                     intent=disable_intent,
                 ),
             )
-            gen_after = svc._store.get_meta(fixture.ws_id).workspace_generation  # noqa: SLF001
-            assert gen_after == gen_before + 1
+            # Generation stayed synchronized with access_meta.restore_generation (1)!
+            assert svc._store.get_meta(fixture.ws_id).workspace_generation == gen_before  # noqa: SLF001
+            op2_after = svc._store.get_operation(  # noqa: SLF001
+                fixture.ws_id, op2["operationId"], now_ms=fixture.now[0]
+            )
+            assert op2_after is not None
+            assert op2_after.artifact_state == ArtifactState.INVALIDATED
+            with fixture.access_engine.connect() as conn:
+                assert (
+                    conn.execute(
+                        text(
+                            "SELECT COUNT(*) FROM main.export_admission_receipts "
+                            "WHERE revoked_at IS NULL"
+                        )
+                    ).scalar_one()
+                    == 0
+                )
+                assert (
+                    conn.execute(
+                        text(
+                            "SELECT COUNT(*) FROM main.export_download_grants "
+                            "WHERE revoked_at IS NULL"
+                        )
+                    ).scalar_one()
+                    == 0
+                )
+
+            # Re-enable workspace -> new Primary (admin_mid) can immediately run a fresh export
+            # without 409 stale_workspace_generation!
+            with fixture.access_engine.connect() as conn:
+                rev_after_disable = int(
+                    conn.execute(
+                        text("SELECT revision FROM main.access_meta WHERE id=1")
+                    ).scalar_one()
+                )
+            enable_intent = CommandIntent(
+                deployment_id=fixture.binding.deployment_id,
+                scope=fixture.binding.scope,
+                access_epoch=fixture.binding.access_epoch,
+                expected_revision=rev_after_disable,
+                kind="enable",
+                payload=Enable(readiness_proof_ref="ready-after-disable"),
+            )
+
+            class _AllowEnableProof:
+                def verify(self, cmd, bnd):
+                    return LifecycleProof(
+                        binding=bnd,
+                        request_hash=cmd.request_hash,
+                        expires_at=fixture.now[0] + 60_000,
+                        email_key="identity-epmdemo-v1:admin@example.test",
+                    )
+
+            lifecycle.proof_owner = _AllowEnableProof()
+            lifecycle.execute(
+                ServiceAuthority(
+                    deployment_id=fixture.binding.deployment_id,
+                    scope=fixture.binding.scope,
+                    service="admin",
+                    authenticated_channel_ref="test",
+                ),
+                SourceCommand(
+                    operation_id=str(uuid4()),
+                    idempotency_key=str(uuid4()),
+                    request_hash=semantic_hash(enable_intent),
+                    intent=enable_intent,
+                ),
+            )
+            fixture.now[0] += 100
+            new_sid, new_tok, new_csrf = _seed_live_session(fixture, admin_mid, "sub-admin")
+            new_headers = {
+                "Origin": origin,
+                "Cookie": f"{COOKIE_NAME}={new_tok}",
+                "X-EPM-CSRF": new_csrf,
+            }
+            op3 = _admit_hosted_export(
+                client,
+                fixture,
+                new_sid,
+                new_headers,
+                request_key="a13-after-reenable-0001",
+                subject="sub-admin",
+            )
+            op3_done = _wait_terminal(client, op3["operationId"], new_headers)
+            assert op3_done["lifecycleState"] == "complete"
+            assert op3_done["artifactState"] == "available"
+
+            # 4. A13-01: maintenance_fence -> drain -> verify_restore_binding increments
+            #    restore_generation to 2 while resource_generation stays 1 -> exports.sqlite
+            #    syncs to 2, restart reconciliation succeeds, and a subsequent export completes!
+            restore_op_id = str(uuid4())
+            with fixture.access_engine.connect() as conn:
+                rev_before_fence = int(
+                    conn.execute(
+                        text("SELECT revision FROM main.access_meta WHERE id=1")
+                    ).scalar_one()
+                )
+            fence_intent = CommandIntent(
+                deployment_id=fixture.binding.deployment_id,
+                scope=fixture.binding.scope,
+                access_epoch=fixture.binding.access_epoch,
+                expected_revision=rev_before_fence,
+                kind="maintenance_fence",
+                payload=MaintenanceFence(maintenance_id=restore_op_id),
+            )
+            lifecycle.execute(
+                ServiceAuthority(
+                    deployment_id=fixture.binding.deployment_id,
+                    scope=fixture.binding.scope,
+                    service="admin",
+                    authenticated_channel_ref="test",
+                ),
+                SourceCommand(
+                    operation_id=str(uuid4()),
+                    idempotency_key=str(uuid4()),
+                    request_hash=semantic_hash(fence_intent),
+                    intent=fence_intent,
+                ),
+            )
+            with fixture.access_engine.connect() as conn:
+                rev_before_drain = int(
+                    conn.execute(
+                        text("SELECT revision FROM main.access_meta WHERE id=1")
+                    ).scalar_one()
+                )
+            drain_intent = CommandIntent(
+                deployment_id=fixture.binding.deployment_id,
+                scope=fixture.binding.scope,
+                access_epoch=fixture.binding.access_epoch,
+                expected_revision=rev_before_drain,
+                kind="drain",
+                payload=Drain(maintenance_id=restore_op_id),
+            )
+            lifecycle.execute(
+                ServiceAuthority(
+                    deployment_id=fixture.binding.deployment_id,
+                    scope=fixture.binding.scope,
+                    service="admin",
+                    authenticated_channel_ref="test",
+                ),
+                SourceCommand(
+                    operation_id=str(uuid4()),
+                    idempotency_key=str(uuid4()),
+                    request_hash=semantic_hash(drain_intent),
+                    intent=drain_intent,
+                ),
+            )
+            # Drain fences op3 without bumping export_meta.workspace_generation.
+            assert svc._store.get_meta(fixture.ws_id).workspace_generation == 1  # noqa: SLF001
+
+            with fixture.access_engine.connect() as conn:
+                rev_before_restore = int(
+                    conn.execute(
+                        text("SELECT revision FROM main.access_meta WHERE id=1")
+                    ).scalar_one()
+                )
+            new_epoch = fixture.binding.access_epoch + 1
+            restore_intent = CommandIntent(
+                deployment_id=fixture.binding.deployment_id,
+                scope=fixture.binding.scope,
+                access_epoch=new_epoch,
+                expected_revision=rev_before_restore,
+                kind="verify_restore_binding",
+                payload=VerifyRestoreBinding(
+                    point_id=str(uuid4()),
+                    restore_operation_id=restore_op_id,
+                ),
+            )
+            lifecycle.execute(
+                ServiceAuthority(
+                    deployment_id=fixture.binding.deployment_id,
+                    scope=fixture.binding.scope,
+                    service="operator_recovery",
+                    authenticated_channel_ref="test",
+                ),
+                SourceCommand(
+                    operation_id=str(uuid4()),
+                    idempotency_key=str(uuid4()),
+                    request_hash=semantic_hash(restore_intent),
+                    intent=restore_intent,
+                ),
+            )
+            fixture.binding = fixture.binding.model_copy(update={"access_epoch": new_epoch})
+            assert svc._store.get_meta(fixture.ws_id).workspace_generation == 2  # noqa: SLF001
+            # Simulate container restart: shutdown & re-run startup reconciliation cleanly.
+            rt.shutdown()
+            rt.reconcile_if_existing()
+            fixture.now[0] += 100
+            post_restore_sid, post_restore_tok, post_restore_csrf = _seed_live_session(
+                fixture, admin_mid, "sub-admin"
+            )
+            post_restore_headers = {
+                "Origin": origin,
+                "Cookie": f"{COOKIE_NAME}={post_restore_tok}",
+                "X-EPM-CSRF": post_restore_csrf,
+            }
+            op4 = _admit_hosted_export(
+                client,
+                fixture,
+                post_restore_sid,
+                post_restore_headers,
+                request_key="a13-after-restore-gen2",
+                subject="sub-admin",
+            )
+            op4_done = _wait_terminal(client, op4["operationId"], post_restore_headers)
+            assert op4_done["lifecycleState"] == "complete"
+            assert op4_done["artifactState"] == "available"
+    finally:
+        app.state.hosted_exports_runtime.shutdown()
+        listener.close()
+        shutil.rmtree(sock_dir, ignore_errors=True)
+
+
+def test_admin_cancel_unstarted_queued_and_exact_live_counts_beyond_50_rows(
+    tmp_path: Path,
+) -> None:
+    """A13-04 & A13-05: Direct queued->canceled releases slot/bytes; exact COUNT(*) past 50 rows."""
+    app, fixture, listener, sock_dir, _serve = _build_hosted_test_app(tmp_path, recovery_mode=False)
+    origin = fixture.binding.target_origin
+    sid, tok, csrf = fixture.seed_session(fixture.primary_member_id, "sub-primary")
+    headers = {"Origin": origin, "Cookie": f"{COOKIE_NAME}={tok}", "X-EPM-CSRF": csrf}
+    try:
+        with TestClient(app, base_url=origin) as client:
+            rt = app.state.hosted_exports_runtime
+            svc = rt.get_service()
+            # 1. Create one available archive.
+            op1 = _admit_hosted_export(
+                client, fixture, sid, headers, request_key="a13-old-available-0001"
+            )
+            _wait_terminal(client, op1["operationId"], headers)
+
+            # 2. Seed 55 newer failed operations directly in exports.sqlite so op1 falls past row 50.
+            from app.modules.exports.domain.lifecycle import DatasetExecutionStatus
+            from app.modules.exports.infrastructure.store_models import (
+                AdmitOperationRequest,
+                DatasetOutcomeUpdate,
+                FailOperationRequest,
+            )
+
+            plan = svc._registry.plan_selection(  # noqa: SLF001
+                ["portfolio/properties"], disclosures=DisclosureOptions()
+            )
+            for idx in range(55):
+                ts = fixture.now[0] + idx + 1
+                admitted = svc._store.admit_operation(  # noqa: SLF001
+                    AdmitOperationRequest(
+                        workspace_id=fixture.ws_id,
+                        workspace_generation=1,
+                        initiating_member_id=fixture.primary_member_id,
+                        authority_revision=1,
+                        raw_request_key=f"burst-fail-{idx:03d}",
+                        plan=plan,
+                        reserved_bytes=0,
+                        actor_kind=ExportActorKind.PRIMARY,
+                    ),
+                    now_ms=ts,
+                )
+                svc._store.finalize_failed(  # noqa: SLF001
+                    fixture.ws_id,
+                    FailOperationRequest(
+                        operation_id=admitted.operation.operation_id,
+                        reason_code="synthetic_burst_fail",
+                        dataset_updates=(
+                            DatasetOutcomeUpdate(
+                                dataset_key="portfolio/properties",
+                                outcome_status=DatasetExecutionStatus.FAILED,
+                                row_count=None,
+                                reason_code="synthetic_burst_fail",
+                            ),
+                        ),
+                        release_reservation=True,
+                    ),
+                    now_ms=ts,
+                )
+
+            # A13-04: Exact workspace-wide SQL COUNT(*) still sees availableArtifactCount == 1.
+            summary = svc.incidents.inspect_status()
+            assert summary.available_artifact_count == 1
+            assert summary.active_operation_count == 0
+
+            # 3. A13-05: Insert an unstarted queued job (no worker running) with a host reservation.
+            baseline_reserved = rt._capacity.committed_bytes()  # noqa: SLF001
+            fixture.now[0] += 100
+            queued_admit = svc._store.admit_operation(  # noqa: SLF001
+                AdmitOperationRequest(
+                    workspace_id=fixture.ws_id,
+                    workspace_generation=1,
+                    initiating_member_id=fixture.primary_member_id,
+                    authority_revision=1,
+                    raw_request_key="unstarted-queued-job-001",
+                    plan=plan,
+                    reserved_bytes=1_048_576,
+                    actor_kind=ExportActorKind.PRIMARY,
+                ),
+                now_ms=fixture.now[0],
+            )
+            queued_op_id = queued_admit.operation.operation_id
+            rt._capacity.reserve_bytes(queued_op_id, 1_048_576)  # noqa: SLF001
+            assert svc.incidents.inspect_status().active_operation_count == 1
+
+            # Admin cancel transitions unstarted queued -> canceled directly & releases slot/bytes!
+            res = svc.incidents.execute_action(
+                AdminIncidentActionRequest(
+                    action="cancel",
+                    actor_id="admin:sec-ops",
+                    reason_code="inc_cancel_unstarted",
+                    operation_id=queued_op_id,
+                )
+            )
+            assert res.applied is True
+            assert res.lifecycle_state == "canceled"
+            assert res.reserved_bytes_after == baseline_reserved
+            assert svc.incidents.inspect_status().active_operation_count == 0
+
+            # A13-03: Even if post-commit hook raises, SourceLifecycle.disable still commits & succeeds.
+            def _broken_fence(*_args, **_kwargs):
+                raise RuntimeError("simulated export store outage")
+
+            rt.fence_workspace_operations = _broken_fence  # type: ignore[method-assign]
+            lifecycle = app.state.hosted_source_lifecycle
+            with fixture.access_engine.connect() as conn:
+                rev_now = int(
+                    conn.execute(
+                        text("SELECT revision FROM main.access_meta WHERE id=1")
+                    ).scalar_one()
+                )
+            disable_intent = CommandIntent(
+                deployment_id=fixture.binding.deployment_id,
+                scope=fixture.binding.scope,
+                access_epoch=fixture.binding.access_epoch,
+                expected_revision=rev_now,
+                kind="disable",
+                payload=Disable(reason="hook_isolation_check"),
+            )
+            outcome = lifecycle.execute(
+                ServiceAuthority(
+                    deployment_id=fixture.binding.deployment_id,
+                    scope=fixture.binding.scope,
+                    service="admin",
+                    authenticated_channel_ref="test",
+                ),
+                SourceCommand(
+                    operation_id=str(uuid4()),
+                    idempotency_key=str(uuid4()),
+                    request_hash=semantic_hash(disable_intent),
+                    intent=disable_intent,
+                ),
+            )
+            assert outcome.state.value == "succeeded"
+            with fixture.access_engine.connect() as conn:
+                assert (
+                    conn.execute(
+                        text(
+                            "SELECT COUNT(*) FROM main.export_admission_receipts "
+                            "WHERE revoked_at IS NULL"
+                        )
+                    ).scalar_one()
+                    == 0
+                )
     finally:
         app.state.hosted_exports_runtime.shutdown()
         listener.close()

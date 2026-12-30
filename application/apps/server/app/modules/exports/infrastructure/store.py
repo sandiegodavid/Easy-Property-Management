@@ -46,14 +46,17 @@ from app.modules.exports.infrastructure.store_admin import (
     admin_cancel_operation_tx,
     admin_invalidate_artifact_tx,
     count_recent_anomalies_tx,
+    count_workspace_live_states_tx,
     list_recent_admin_tx,
     list_uncleaned_terminal_artifacts_tx,
 )
 from app.modules.exports.infrastructure.store_maintenance import (
     advance_workspace_generation_tx,
     fence_member_authority_tx,
+    fence_workspace_operations_tx,
     reconcile_startup_tx,
     run_retention_maintenance_tx,
+    sync_workspace_generation_tx,
 )
 from app.modules.exports.infrastructure.store_models import (
     AdmitOperationRequest,
@@ -1111,6 +1114,38 @@ class ExportsStore:
                 now_ms=now_ms,
             )
 
+    def fence_workspace_operations(
+        self,
+        workspace_id: str,
+        *,
+        reason_code: str,
+        now_ms: int,
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        with self._write_tx() as conn:
+            return fence_workspace_operations_tx(
+                conn,
+                workspace_id=workspace_id,
+                reason_code=reason_code,
+                now_ms=now_ms,
+            )
+
+    def sync_workspace_generation(
+        self,
+        workspace_id: str,
+        *,
+        target_generation: int,
+        reason_code: str,
+        now_ms: int,
+    ) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
+        with self._write_tx() as conn:
+            return sync_workspace_generation_tx(
+                conn,
+                workspace_id=workspace_id,
+                target_generation=target_generation,
+                reason_code=reason_code,
+                now_ms=now_ms,
+            )
+
     def advance_workspace_generation(
         self,
         workspace_id: str,
@@ -1184,6 +1219,16 @@ class ExportsStore:
         with self._engine.connect() as conn:
             return count_recent_anomalies_tx(conn, workspace_id, window_ms=window_ms, now_ms=now_ms)
 
+    def count_workspace_live_states(
+        self,
+        workspace_id: str,
+        *,
+        now_ms: int,
+    ) -> tuple[int, int]:
+        self._expire_if_due(workspace_id, now_ms=now_ms)
+        with self._engine.connect() as conn:
+            return count_workspace_live_states_tx(conn, workspace_id)
+
     def list_uncleaned_terminal_artifacts(
         self,
         workspace_id: str,
@@ -1194,11 +1239,15 @@ class ExportsStore:
         with self._engine.connect() as conn:
             return list_uncleaned_terminal_artifacts_tx(conn, workspace_id)
 
-    def admin_cancel_operation(self, action: AdminOperationAction) -> ExportOperationRecord:
+    def admin_cancel_operation(
+        self, action: AdminOperationAction
+    ) -> tuple[ExportOperationRecord, bool]:
         with self._write_tx() as conn:
             return admin_cancel_operation_tx(conn, action)
 
-    def admin_invalidate_artifact(self, action: AdminOperationAction) -> ExportOperationRecord:
+    def admin_invalidate_artifact(
+        self, action: AdminOperationAction
+    ) -> tuple[ExportOperationRecord, bool]:
         with self._write_tx() as conn:
             return admin_invalidate_artifact_tx(conn, action)
 

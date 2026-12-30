@@ -318,6 +318,8 @@ class SourceLifecycle:
         if kind in _BREAK_GLASS_KINDS:
             return self._break_glass(connection, ctx.meta, ctx.intent, ctx.binding, ctx.now)
         mutation = self._changes(ctx.meta, ctx.intent, ctx.binding, ctx.now)
+        if kind in {"disable", "rebind"}:
+            _revoke_workspace_export_tokens(connection, ctx.now)
         _apply_proof(mutation, ctx.proof, kind)
         return mutation, None
 
@@ -1144,6 +1146,7 @@ def _execute_promote_admin_break_glass(connection, op_id: str, payload, now: int
             ),
             {"mid": old_primary["member_id"]},
         )
+        _revoke_member_export_tokens(connection, old_primary["member_id"], now)
         revocation = SourceRevocation(
             managed_session_id=None,
             not_before=now + 1,
@@ -1166,6 +1169,40 @@ def _execute_promote_admin_break_glass(connection, op_id: str, payload, now: int
         {"now": now, "bg": payload.break_glass_id},
     )
     return {"email_key": target["email_key"], "subject": target["subject"]}, revocation
+
+
+def _revoke_workspace_export_tokens(connection, now: int) -> None:
+    connection.execute(
+        text(
+            "UPDATE main.export_download_grants SET revoked_at=MAX(:now, verified_at) "
+            "WHERE revoked_at IS NULL"
+        ),
+        {"now": now},
+    )
+    connection.execute(
+        text(
+            "UPDATE main.export_admission_receipts SET revoked_at=MAX(:now, verified_at) "
+            "WHERE revoked_at IS NULL"
+        ),
+        {"now": now},
+    )
+
+
+def _revoke_member_export_tokens(connection, member_id: str, now: int) -> None:
+    connection.execute(
+        text(
+            "UPDATE main.export_download_grants SET revoked_at=MAX(:now, verified_at) "
+            "WHERE member_id=:mid AND revoked_at IS NULL"
+        ),
+        {"mid": member_id, "now": now},
+    )
+    connection.execute(
+        text(
+            "UPDATE main.export_admission_receipts SET revoked_at=MAX(:now, verified_at) "
+            "WHERE member_id=:mid AND revoked_at IS NULL"
+        ),
+        {"mid": member_id, "now": now},
+    )
 
 
 def _revoke_removed_member_sessions(connection, operator_id: str, now: int) -> None:

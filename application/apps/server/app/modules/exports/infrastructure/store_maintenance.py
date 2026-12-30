@@ -154,6 +154,96 @@ def fence_member_authority_tx(
     return interrupted, invalidated
 
 
+def fence_workspace_operations_tx(
+    conn: Connection,
+    *,
+    workspace_id: str,
+    reason_code: str,
+    now_ms: int,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Interrupt all pending jobs and invalidate all available artifacts at current generation."""
+    meta = load_meta(conn, workspace_id)
+    ws_filter = _FenceFilter(
+        workspace_id=workspace_id,
+        where_clause="1=1",
+        params=(),
+        reason_code=reason_code,
+        now_ms=now_ms,
+    )
+    interrupted = _interrupt_matching_pending(conn, ws_filter)
+    invalidated = _invalidate_matching_artifacts(conn, ws_filter)
+    append_event(
+        conn,
+        SecurityAuditEventRequest(
+            workspace_id=workspace_id,
+            workspace_generation=meta.workspace_generation,
+            event_type=ExportEventType.GENERATION_FENCED,
+            actor_kind=ExportActorKind.SYSTEM,
+            actor_id="system:workspace_fence",
+            correlation_id=f"ws_fence:{meta.workspace_generation}:{now_ms}",
+            reason_code=reason_code,
+            measurements={
+                "workspace_generation": meta.workspace_generation,
+                "interrupted_count": len(interrupted),
+                "invalidated_count": len(invalidated),
+            },
+        ),
+        now_ms=now_ms,
+    )
+    return interrupted, invalidated
+
+
+def sync_workspace_generation_tx(
+    conn: Connection,
+    *,
+    workspace_id: str,
+    target_generation: int,
+    reason_code: str,
+    now_ms: int,
+) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
+    """Sync export_meta.workspace_generation to authoritative restore_generation & fence work."""
+    meta = load_meta(conn, workspace_id)
+    if target_generation < meta.workspace_generation:
+        raise ExportStoreError(
+            "stale_workspace_generation",
+            "Target workspace generation cannot move backwards.",
+        )
+    if target_generation > meta.workspace_generation:
+        conn.exec_driver_sql(
+            "UPDATE main.export_meta "
+            "SET workspace_generation=?, updated_at=?, revision=revision+1 WHERE id=1",
+            (target_generation, now_ms),
+        )
+    ws_filter = _FenceFilter(
+        workspace_id=workspace_id,
+        where_clause="1=1",
+        params=(),
+        reason_code=reason_code,
+        now_ms=now_ms,
+    )
+    interrupted = _interrupt_matching_pending(conn, ws_filter)
+    invalidated = _invalidate_matching_artifacts(conn, ws_filter)
+    append_event(
+        conn,
+        SecurityAuditEventRequest(
+            workspace_id=workspace_id,
+            workspace_generation=target_generation,
+            event_type=ExportEventType.GENERATION_FENCED,
+            actor_kind=ExportActorKind.SYSTEM,
+            actor_id="system:generation",
+            correlation_id=f"gen:{target_generation}:{now_ms}",
+            reason_code=reason_code,
+            measurements={
+                "workspace_generation": target_generation,
+                "interrupted_count": len(interrupted),
+                "invalidated_count": len(invalidated),
+            },
+        ),
+        now_ms=now_ms,
+    )
+    return target_generation, interrupted, invalidated
+
+
 def advance_workspace_generation_tx(
     conn: Connection,
     *,

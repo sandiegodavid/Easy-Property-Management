@@ -229,7 +229,7 @@ def _build_hosted_worker_authority_checker(cfg: ExportsRuntimeConfig):
             meta = (
                 conn.execute(
                     text(
-                        "SELECT effective_access, resource_generation, maintenance_operation_id "
+                        "SELECT effective_access, restore_generation, maintenance_operation_id "
                         "FROM main.access_meta WHERE id=1"
                     )
                 )
@@ -240,7 +240,7 @@ def _build_hosted_worker_authority_checker(cfg: ExportsRuntimeConfig):
                 meta is None
                 or meta["effective_access"] != "enabled"
                 or meta["maintenance_operation_id"] is not None
-                or int(meta["resource_generation"]) != operation.workspace_generation
+                or int(meta["restore_generation"]) != operation.workspace_generation
             ):
                 raise ExportAuthError(
                     "workspace_authority_fenced",
@@ -289,15 +289,18 @@ def _build_auth_port(cfg: ExportsRuntimeConfig, workspace_id: str):
 
 
 def _current_workspace_generation(cfg: ExportsRuntimeConfig) -> int:
+    """Return authoritative workspace generation (access_meta.restore_generation in hosted mode)."""
     if cfg.mode == "hosted" and cfg.hosted_sessions is not None:
-        destination = getattr(cfg.hosted_sessions, "destination", None)
-        binding_fn = getattr(destination, "binding", None)
-        if callable(binding_fn):
-            try:
-                binding = binding_fn()
-                return int(getattr(binding, "resource_generation", 1))
-            except Exception:
-                return 1
+        engine = getattr(cfg.hosted_sessions, "engine", None)
+        if engine is not None:
+            from sqlalchemy import text
+
+            with engine.connect() as conn:
+                val = conn.execute(
+                    text("SELECT restore_generation FROM main.access_meta WHERE id=1")
+                ).scalar_one_or_none()
+                if val is not None:
+                    return int(val)
     return 1
 
 
@@ -384,11 +387,13 @@ class LazyWorkspaceExportsRuntime:
         self._store.run_retention_maintenance(self._workspace_id, now_ms=now_ms)
         return len(cleaned), len(deferred)
 
-    def revoke_session(self, session_id: str) -> None:
+    def revoke_session(self, session_id: str, *, revoke_access_tokens: bool = True) -> None:
         """Revoke export grants/receipts and active streams for one signed-out session."""
         now_ms = self._cfg.now_ms()
         if self._service is not None:
             self._service.delivery.signal_session_revoked(session_id)
+        if not revoke_access_tokens:
+            return
         if isinstance(self._auth_port, HostedExportAuthAdapter):
             self._auth_port.revoke_session_grants(session_id, now_ms=now_ms)
         elif self._cfg.mode == "hosted" and self._cfg.hosted_sessions is not None:
@@ -397,11 +402,19 @@ class LazyWorkspaceExportsRuntime:
             )
 
     def fence_member(
-        self, member_id: str, *, reason_code: str
+        self,
+        member_id: str,
+        *,
+        reason_code: str,
+        revoke_access_tokens: bool = True,
     ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """Revoke member export grants/receipts, interrupt jobs, abort streams & schedule cleanup."""
+        """Revoke member export tokens, interrupt jobs, abort streams & schedule cleanup."""
         now_ms = self._cfg.now_ms()
-        if self._cfg.mode == "hosted" and self._cfg.hosted_sessions is not None:
+        if (
+            revoke_access_tokens
+            and self._cfg.mode == "hosted"
+            and self._cfg.hosted_sessions is not None
+        ):
             adapter = (
                 self._auth_port
                 if isinstance(self._auth_port, HostedExportAuthAdapter)
@@ -418,12 +431,19 @@ class LazyWorkspaceExportsRuntime:
         self._abort_and_schedule_cleanup(svc, (*interrupted, *invalidated), now_ms=now_ms)
         return interrupted, invalidated
 
-    def fence_workspace_generation(
-        self, *, reason_code: str
-    ) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
-        """Revoke workspace export grants/receipts, advance generation & invalidate prior artifacts."""
+    def fence_workspace_operations(
+        self,
+        *,
+        reason_code: str,
+        revoke_access_tokens: bool = True,
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Fence active jobs & available artifacts at current generation without bumping generation."""
         now_ms = self._cfg.now_ms()
-        if self._cfg.mode == "hosted" and self._cfg.hosted_sessions is not None:
+        if (
+            revoke_access_tokens
+            and self._cfg.mode == "hosted"
+            and self._cfg.hosted_sessions is not None
+        ):
             adapter = (
                 self._auth_port
                 if isinstance(self._auth_port, HostedExportAuthAdapter)
@@ -431,14 +451,47 @@ class LazyWorkspaceExportsRuntime:
             )
             adapter.revoke_workspace_all(now_ms=now_ms)
         if not self.has_existing_store():
-            return 1, (), ()
+            return (), ()
         svc = self.get_service()
         assert self._store is not None and self._workspace_id is not None
-        new_gen, interrupted, invalidated = self._store.advance_workspace_generation(
+        interrupted, invalidated = self._store.fence_workspace_operations(
             self._workspace_id, reason_code=reason_code, now_ms=now_ms
         )
         self._abort_and_schedule_cleanup(svc, (*interrupted, *invalidated), now_ms=now_ms)
-        return new_gen, interrupted, invalidated
+        return interrupted, invalidated
+
+    def sync_workspace_generation(
+        self,
+        *,
+        reason_code: str,
+        revoke_access_tokens: bool = True,
+    ) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
+        """Sync exports.sqlite workspace_generation to authoritative restore_generation & fence."""
+        now_ms = self._cfg.now_ms()
+        if (
+            revoke_access_tokens
+            and self._cfg.mode == "hosted"
+            and self._cfg.hosted_sessions is not None
+        ):
+            adapter = (
+                self._auth_port
+                if isinstance(self._auth_port, HostedExportAuthAdapter)
+                else HostedExportAuthAdapter(self._cfg.hosted_sessions)
+            )
+            adapter.revoke_workspace_all(now_ms=now_ms)
+        target_gen = _current_workspace_generation(self._cfg)
+        if not self.has_existing_store():
+            return target_gen, (), ()
+        svc = self.get_service()
+        assert self._store is not None and self._workspace_id is not None
+        synced_gen, interrupted, invalidated = self._store.sync_workspace_generation(
+            self._workspace_id,
+            target_generation=target_gen,
+            reason_code=reason_code,
+            now_ms=now_ms,
+        )
+        self._abort_and_schedule_cleanup(svc, (*interrupted, *invalidated), now_ms=now_ms)
+        return synced_gen, interrupted, invalidated
 
     def _abort_and_schedule_cleanup(
         self,

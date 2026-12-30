@@ -1,0 +1,166 @@
+DATA-004 Slice A13 Code Review
+Commit: ebf980b9 (branch CSV-export, base e09a8099)
+Reviewed: 2026-12-30
+Reviewer: Independent Review Subagent
+Verdict: CHANGES REQUESTED (5 open: 2 P0, 2 P1, 1 P2; 0 regressed)
+
+Scope reviewed:
+- DATA-004 Slice A13 ("Admin incident controls, capacity alerts, revocation, backup exclusions,
+  expiry policy and support instructions") against docs/active/DATA-004_DESIGN.md (Sections 3,
+  6, 7, 8), docs/hosting/operations/csv-export-incidents.md, and AGENTS.md.
+
+================================================================================
+1. Workspace Generation & Lifecycle Fencing (runtime_factory.py, operator_identity_runtime.py)
+================================================================================
+
+[A13-01] [P0] workspace_generation desynchronizes across access_meta.restore_generation,
+runtime_factory.py (resource_generation), and fence_workspace_generation—permanently breaking
+CSV exports after restore, disable/enable, drain, rebind, or break-glass transfer
+- Files:
+  - application/apps/server/app/modules/exports/infrastructure/runtime_factory.py:232-248 (_build_hosted_worker_authority_checker)
+  - application/apps/server/app/modules/exports/infrastructure/runtime_factory.py:290-300 (_current_workspace_generation)
+  - application/apps/server/app/modules/exports/infrastructure/runtime_factory.py:424-440 (fence_workspace_generation)
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:863-880 (_wire_exports_revocation)
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:919 (_empty_exports_status)
+- Details:
+  1. `HostedExportAuthAdapter` (hosted_auth.py:144, 255) and `schema_validation.py:238, 255`
+     authoritatively bind `workspace_generation = access_meta.restore_generation`. However,
+     `_build_hosted_worker_authority_checker` checks `access_meta.resource_generation !=
+     operation.workspace_generation` (line 243), and `_current_workspace_generation` reads
+     `binding.resource_generation` (line 298). After `verify_restore_binding` increments
+     `restore_generation` to 2 while `resource_generation` stays 1:
+     - every newly admitted export (`workspace_generation=2`) is immediately aborted by the
+       worker with `workspace_authority_fenced`; and
+     - on the next container restart, `reconcile_startup_tx` receives `current_generation=1 <
+       export_meta.workspace_generation (2)` and crashes `get_service()` with
+       `ExportStoreError("stale_workspace_generation", "Startup generation cannot move backwards.")`.
+  2. `_on_lifecycle_revocation` (operator_identity_runtime.py:878) calls
+     `exports_rt.fence_workspace_generation` -> `store.advance_workspace_generation` on
+     `disable`, `rebind`, `drain`, `break_glass_primary_transfer`, and workspace-wide `revoke`,
+     incrementing `export_meta.workspace_generation` in `exports.sqlite` even though
+     `access_meta.restore_generation` does NOT increment for those events. Once the workspace is
+     re-enabled or a new Primary takes over via break-glass transfer:
+     - `HostedExportAuthAdapter` still supplies `principal.workspace_generation = 1`
+       (`restore_generation`), so `ExportsStore.admit_operation` (store.py:424) permanently
+       rejects every subsequent export with `409 stale_workspace_generation`; and
+     - startup reconciliation fails on restart because `current_generation < export_meta.workspace_generation`.
+- Required fix:
+  - Read `access_meta.restore_generation` consistently in `_current_workspace_generation`,
+    `_build_hosted_worker_authority_checker`, and `_empty_exports_status`.
+  - Separate **fencing active jobs & available artifacts at the current generation** (for
+    `disable`, `rebind`, `drain`, `break_glass_primary_transfer`, and workspace-wide `revoke`)
+    from **advancing `export_meta.workspace_generation`** (only when `access_meta.restore_generation`
+    actually advances, e.g. `verify_restore_binding`, syncing `export_meta.workspace_generation`
+    to `restore_generation`).
+  - Add regression tests proving: (a) a Primary can admit and complete a new export after
+    `disable` -> `enable` or `break_glass_primary_transfer`; and (b) after `verify_restore_binding`
+    (`restore_generation=2, resource_generation=1`), startup reconciliation and a subsequent
+    export succeed cleanly.
+
+================================================================================
+2. Incident Reason Code Validation & SQLite DDL Alignment (incident_controls.py, router.py)
+================================================================================
+
+[A13-02] [P0] validate_incident_reason and Admin router accept reasonCode characters (`:`, `-`,
+leading digits) that violate SQLite's CODE CHECK constraint and crash with IntegrityError
+- Files:
+  - application/apps/server/app/modules/exports/application/incident_controls.py:24-35 (_REASON_CODE_RE, validate_incident_reason)
+  - application/apps/server/app/modules/hosted_admin/api/router.py:1287-1303 (_parse_export_incident_action)
+  - application/database/hosted_ddl.py:68-69 (CODE CHECK: `substr(col,1,1) GLOB '[a-z]' AND col NOT GLOB '*[^a-z0-9_]*'`)
+  - docs/hosting/operations/csv-export-incidents.md:14
+- Details:
+  `_REASON_CODE_RE` allows `^[a-z0-9][a-z0-9_:-]{2,63}$` (and `_parse_export_incident_action`
+  only checks `3 <= len(reason) <= 64`), whereas `export_meta.suspension_reason_code`,
+  `export_operations.reason_code`, and `export_events.reason_code` use the `CODE` SQLite CHECK
+  constraint (`^[a-z][a-z0-9_]{0,79}$`). Empirically verified: passing `"inc_2026_spool:1"`
+  (the exact string accepted by `test_validate_incident_reason_rules`) into
+  `store.set_admissions_suspended` raises `sqlite3.IntegrityError: CHECK constraint failed:
+  ck_suspension_reason_code`. Because `execute_exports_incident` (operator_identity_runtime.py:949)
+  only catches `ExportStoreError`, any reason code containing `:`, `-`, or a leading digit
+  causes an unhandled 500/503 failure.
+- Required fix:
+  - Tighten `_REASON_CODE_RE`, `_parse_export_incident_action`, and
+    `docs/hosting/operations/csv-export-incidents.md` to `^[a-z][a-z0-9_]{2,63}$` (matching the
+    executable `CODE` DDL constraint) and add a test executing a store-backed incident action
+    with boundary valid/invalid reason codes.
+
+================================================================================
+3. Atomic Token Revocation & Lifecycle Hook Safety (source_lifecycle.py, runtime_factory.py)
+================================================================================
+
+[A13-03] [P1] source_lifecycle.py does not revoke export_download_grants /
+export_admission_receipts atomically inside disable, rebind, and break-glass promote_admin,
+and post-commit hook errors can fail already-committed lifecycle commands
+- Files:
+  - application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:290-299, 546-565, 1098-1158
+  - application/apps/server/app/modules/exports/infrastructure/runtime_factory.py:391-445
+- Details:
+  1. `_drain`, `_verify_restore_binding`, `_revoke_member`, and `_revoke` all revoke
+     `export_download_grants` and `export_admission_receipts` inside the same `access.sqlite`
+     transaction, but `disable`, `rebind`, and `_execute_promote_admin_break_glass` do not—
+     relying solely on the post-commit `on_lifecycle_revocation` hook. A crash or error between
+     the `access.sqlite` commit and the post-commit hook leaves those rows unrevoked.
+  2. `LazyWorkspaceExportsRuntime.revoke_session`, `fence_member`, and
+     `fence_workspace_generation` invoke `HostedExportAuthAdapter.revoke_*`, which opens a new
+     `self._sessions.mutation()` transaction (requiring `runtime.ready and runtime.can_write`).
+     If `runtime.can_write` is False or the post-commit export fence raises, `SourceLifecycle.execute`
+     propagates an exception *after* `access.sqlite` has already committed.
+- Required fix:
+  - Revoke `export_download_grants` and `export_admission_receipts` inside the `access.sqlite`
+    transaction for `disable`, `rebind`, and `_execute_promote_admin_break_glass` (scoped to
+    `old_primary["member_id"]` for `promote_admin`).
+  - Guard post-commit export revocation hooks in `_wire_exports_revocation` against raising out
+    of an already-committed lifecycle mutation (log a structured warning; tokens are already
+    atomically revoked in `access.sqlite`, and worker/download authority checks still enforce
+    live state).
+
+================================================================================
+4. Admin Inspection Query Hygiene & Exact Counts (store_admin.py, incident_controls.py)
+================================================================================
+
+[A13-04] [P1] list_recent_admin_tx allows unescaped SQL LIKE wildcards in support_reference and
+inspect_status undercounts workspace-wide active/available operations beyond the newest 50 rows
+- Files:
+  - application/apps/server/app/modules/exports/infrastructure/store_admin.py:49-58 (list_recent_admin_tx)
+  - application/apps/server/app/modules/exports/application/incident_controls.py:297-335 (inspect_status)
+  - application/apps/server/app/modules/hosted_admin/api/router.py:998-1000
+- Details:
+  1. `list_recent_admin_tx` binds `f"{cleaned}%"` into `WHERE lower(operation_id) LIKE ?`
+     without validating `support_reference` or escaping `%`/`_`, allowing SQL wildcard queries
+     via `?support_reference=%` or `_`.
+  2. `inspect_status` computes `active_operation_count` and `available_artifact_count` by
+     scanning only `all_recent = list_recent_admin(..., limit=50)`. After a burst of >50 failed
+     or canceled attempts, an active job or available archive older than the 50 newest rows is
+     misreported as `0`.
+- Required fix:
+  - Validate `support_reference` against `^[0-9a-fA-F-]{1,36}$` (reject invalid characters with
+    400) and match using `substr(lower(operation_id), 1, length(?)) = ?` (or escaped `LIKE`).
+  - Compute `active_operation_count` and `available_artifact_count` with exact workspace-wide
+    SQL `COUNT(*)` queries in `store_admin.py`.
+
+================================================================================
+5. Admin Cancel / Invalidate Semantics (store_admin.py, incident_controls.py)
+================================================================================
+
+[A13-05] [P2] Admin cancel leaves an unstarted queued job stuck in canceling without a running
+worker, and cancel/invalidate return applied=True even on no-op terminal operations
+- Files:
+  - application/apps/server/app/modules/exports/infrastructure/store_admin.py:119-203
+  - application/apps/server/app/modules/exports/application/incident_controls.py:390-447
+- Details:
+  1. If a `queued` operation has not been picked up by the worker (or the worker is not running),
+     `admin_cancel_operation_tx` sets `lifecycle_state='canceling'` rather than transitioning an
+     unstarted `queued` job directly to `canceled` (or draining it). That leaves the workspace's
+     single active slot occupied indefinitely in `canceling`.
+  2. Calling `cancel` on an already-terminal operation (e.g., lost race against publication) or
+     `invalidate` on an already-expired/deleted artifact still returns `applied=True` (HTTP 200),
+     making it easy for operators/automation to miss that `cancel` did not stop publication or
+     that `invalidate` had no active artifact to revoke.
+- Required fix:
+  - When `admin_cancel_operation_tx` cancels a `queued` operation that has not started
+    (`lifecycle_state='queued'`), transition it directly to `canceled` (with `stage='terminal'`,
+    `completed_at=now_ms`, `reserved_bytes=0`, releasing any host reservation) so the active
+    slot is freed immediately; keep `canceling` for actively `generating`/`validating` jobs.
+  - Return `applied=False` (or an explicit no-op state while still recording the `ADMIN_INTERVENTION`
+    audit event) when `cancel` targets an already-terminal operation or `invalidate` targets a
+    non-available artifact, and document that behavior in `csv-export-incidents.md`.

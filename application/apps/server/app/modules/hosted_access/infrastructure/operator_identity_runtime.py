@@ -864,23 +864,52 @@ def _wire_exports_revocation(app, lifecycle: SourceLifecycle, team_service: Team
     exports_rt = getattr(app.state, "hosted_exports_runtime", None)
     if exports_rt is None:
         return
+    log = logging.getLogger(__name__)
 
     def _on_lifecycle_revocation(kind: str, revocation: object) -> None:
-        if kind == "revoke":
-            session_id = getattr(revocation, "session_id", None)
-            if session_id is not None:
-                exports_rt.revoke_session(session_id)
+        try:
+            if kind == "revoke":
+                session_id = getattr(revocation, "session_id", None)
+                if session_id is not None:
+                    exports_rt.revoke_session(session_id, revoke_access_tokens=False)
+                    return
+                member_id = getattr(revocation, "member_id", None)
+                if member_id is not None:
+                    exports_rt.fence_member(
+                        member_id,
+                        reason_code="sign_out_everywhere",
+                        revoke_access_tokens=False,
+                    )
+                    return
+            if kind == "verify_restore_binding":
+                exports_rt.sync_workspace_generation(
+                    reason_code="lifecycle_verify_restore_binding",
+                    revoke_access_tokens=False,
+                )
                 return
-            member_id = getattr(revocation, "member_id", None)
-            if member_id is not None:
-                exports_rt.fence_member(member_id, reason_code="sign_out_everywhere")
-                return
-        exports_rt.fence_workspace_generation(reason_code=f"lifecycle_{kind}")
+            exports_rt.fence_workspace_operations(
+                reason_code=f"lifecycle_{kind}",
+                revoke_access_tokens=False,
+            )
+        except Exception:
+            log.warning("Deferred post-commit CSV export fence for lifecycle kind=%s", kind)
+
+    def _on_member_authority_changed(member_id: str, reason_code: str) -> None:
+        try:
+            exports_rt.fence_member(member_id, reason_code=reason_code, revoke_access_tokens=False)
+        except Exception:
+            log.warning("Deferred post-commit CSV export member fence for reason=%s", reason_code)
 
     lifecycle.on_lifecycle_revocation = _on_lifecycle_revocation
-    team_service.on_member_authority_changed = lambda member_id, reason_code: (
-        exports_rt.fence_member(member_id, reason_code=reason_code)
-    )
+    team_service.on_member_authority_changed = _on_member_authority_changed
+
+
+def _read_restore_generation(engine: Engine) -> int:
+    with engine.connect() as conn:
+        val = conn.execute(
+            text("SELECT restore_generation FROM main.access_meta WHERE id=1")
+        ).scalar_one_or_none()
+    return int(val) if val is not None else 1
 
 
 def _empty_exports_status(workspace_id: str, generation: int) -> dict[str, object]:
@@ -916,7 +945,9 @@ def _exports_incident_handlers(app, inputs, current_binding):
         if exports_rt is None:
             raise ProviderUnavailable()
         if not exports_rt.has_existing_store():
-            status = _empty_exports_status(binding.scope.workspace_id, binding.resource_generation)
+            status = _empty_exports_status(
+                binding.scope.workspace_id, _read_restore_generation(inputs.engine)
+            )
         else:
             status = (
                 exports_rt.get_service()
