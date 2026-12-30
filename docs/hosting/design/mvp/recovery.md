@@ -1,5 +1,7 @@
 # Backup, recovery and retirement
 
+**Planned portfolio setup.** [ONBOARD-001](../../../active/onboarding/ONBOARD-001_DESIGN.md) excludes temporary uploads, unapproved preparation, previews and download grants from business backups. Preserve committed records and minimal import receipts. Fence workers, revoke assistance and pending invitations, invalidate approvals and reconcile restored receipts before reopening. Require fresh preview and approval. Never replay lost work automatically. Preserve ordinary SEC-002 membership treatment. This is separate from automated workspace provisioning.
+
 [Hosted MVP design index](../HOSTED_MVP_DESIGN.md) · [Schema catalog](../../../database/overview.md)
 
 Part of the accepted HOSTED-001 design. Requirements here do not establish implementation, deployment or qualification; Pilot 0 exceptions are in the [delivery plan](delivery-plan.md).

@@ -19,7 +19,7 @@ Deliver complete, understandable workflows for:
 - One verified operator per isolated hosted workspace with managed sign-in, off-host encrypted recovery, and portable encrypted export (with local external-workspace mode retained for development, testing, and demos).
 - Planned [DATA-004 workspace CSV export](active/DATA-004_DESIGN.md) gives the Primary a current spreadsheet snapshot. Qualify core records and consolidated Money first, then operational records and document metadata.
 - Portfolio setup for self-owned and client-managed properties.
-- Reviewed Excel and read-only Google Sheets snapshot imports for properties, owners, and providers, with explicit create/link/skip and duplicate-safe retries.
+- [Hosted onboarding](active/onboarding/README.md) starts with hosted team qualification and a manual assistance pilot. Follow with address paste, approved CSV/XLSX portfolio intake, existing lease recording and forward rent tracking. Qualify opening positions and owner statements separately.
 - The confirmed [operator experience](ui/operator-experience.md): configurable navigation, property/owner directories, Providers, system-default appearance with Light/Dark override in Settings, full-summary-bar inline expansion, drafts, information reviews, and visible waiting/follow-up work.
 - Manual eviction/legal-matter tracking with attorney links and sourced milestone/deadline records, plus property-linked HOA violation notices with explicit response and closure.
 - Single-family homes, condos, townhomes, and offices.
@@ -35,7 +35,7 @@ Deliver complete, understandable workflows for:
 - Repair intake, quotes, configurable provider categories, vendor history, and work journals.
 - Action dashboard and drill-down reporting.
 
-Success means a small operator can complete monthly rent, vacancy-to-lease, and repair-to-completion workflows, review legal/HOA next actions, and migrate initial property/owner/provider records without maintaining a parallel tracking spreadsheet. Legal outcomes, actual move-out, repairs, and financial actions remain separately confirmed facts.
+Success means a small operator can complete monthly rent, vacancy-to-lease, and repair-to-completion workflows, review legal/HOA next actions, and establish properties and owners without maintaining a parallel tracking spreadsheet. Legal outcomes, actual move-out, repairs, and financial actions remain separately confirmed facts.
 
 ## Other planned functional extensions
 
@@ -59,7 +59,7 @@ Success means a small operator can complete monthly rent, vacancy-to-lease, and 
 
 ## Later hosted extensions — Collaboration and interoperability
 
-- Multi-user role-based portfolio teams beyond the single-operator hosted foundation ([SEC-002](active/SEC-002_DESIGN.md), design proposed).
+- Advanced staff roles beyond [SEC-002](active/SEC-002_DESIGN.md). Hosted team qualification moves earlier for assisted onboarding. Bulk provider intake stays in DATA-001.
 - Remote hosted MCP gateway (Streamable HTTP + per-workspace OAuth) for external-agent interoperability if requested by operators.
 - Portable workspace export and import safeguards preserving stable IDs, history, attachments, and financial totals without lock-in.
 - Secure direct intake from owners and tenants.

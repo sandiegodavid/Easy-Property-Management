@@ -1,7 +1,22 @@
 # Universal Reader research
 
+> **Suspended.** [Hosted onboarding](../../active/onboarding/README.md) now owns delivery. The experimental sequence below is preserved for research only.
+
 - [Universal Reader research and accepted directions](UNIVERSAL_READER_RESEARCH.md): architecture, provider comparison, experimental scope and design handoffs.
 - [Spreadsheet Import Approach](Spreadsheet_Import_Approach.pdf): supplied comparative research, preserved unchanged.
-- [UR-001 technical design](../../active/UR-001_DESIGN.md): baseline implementation proposal, open decisions and sequential slices.
+- [UR-001 technical design](UR-001_DESIGN.md): baseline implementation proposal, open decisions and sequential slices.
 
 The UR experimental track is independent of the DATA backlog. Research does not authorize official imports or establish implemented capabilities.
+
+## Suspended backlog
+
+Preserve the original sequence for reference. The experiment has no dependency on production import contracts.
+
+| Sequence | ID | Area | Original proposal | Experimental dependencies | Status |
+| --- | --- | --- | --- | --- | --- |
+| E1 | UR-001 | Reader experiment | Deliver the standalone deterministic/manual XLSX reader and CLI in the [design](UR-001_DESIGN.md): isolated bounded capture, faithful typed/layout snapshots with explicit display/formula limitations, profiling and region discovery, closed selectors/transform recipes, JSON candidate arrays with shared Party references, field/span provenance and complete source accounting. No workspace/database, AI, DATA dependency or official-record writes. Establish a 30-workbook family-separated corpus (18 development/12 held out), report automatic versus repaired fidelity/recall, relationship errors, omissions, resources and measured or unmeasured operator effort. Follow seven sequential slices; twelve additional recommendations remain proposed. Durable FILE retention/review belongs to UR-004 and the explicitly deferred browser pilot to UR-006. | None |  |
+| E2 | UR-002 | Reader AI evaluation | Compare governed schema-constrained LLM planning, Jev closed-set selection, and optional combined verification against UR-001's baseline on the same held-out corpus. Register bounded experimental actions/adapters, retain exact governed inputs and provenance, enforce disclosure/pause/budgets, and report calibration, correction effort, latency, cost, and data disclosure. No automatic import or vendor commitment. | UR-001, AI-GOV-001 |  |
+| E3 | UR-003 | Reader Sheets source | During an experimental new-workspace onboarding run, independently authorize and acquire selected read-only Google Sheets values and layout metadata into the reader's snapshot contract, with bounded retrieval, capture-consistency handling, temporary secure-store credentials/recovery, and no source writes or synchronization. Reuse shared local credential mechanics without calling DATA-003 or DATA-002. | UR-001, LOCAL-001, AUDIT-001 |  |
+| E4 | UR-004 | Reader review staging | Persist experimental sources/snapshots, plan/candidate revisions, safe reusable recipes, coverage/exclusion decisions, and explicit create/link/skip proposals. Provide bounded CLI/API review and correction, stale-revision checks, provenance, audit, and backup/restore validation. Mapping acceptance changes previews only; no official-record writes. AI/Sheets branches are enabled only when their own experiments are qualified. | UR-001, LOCAL-001, LOCAL-002, AUDIT-001, <span style="background-color: #dcfce7; color: #166534; border-radius: 999px; padding: 0 0.35em;">FILE-001</span> |  |
+| E5 | UR-005 | Reader authorized import | Implement an independent, operator-confirmed import of reviewed property/owner/provider candidates through owning-domain application operations, with shared identity handling, explicit category/relationship decisions, coordinated atomic units, durable outcomes, and duplicate-safe recovery. Bind authorization to the exact reviewed snapshot/operation revisions. Do not depend on DATA services or extend to leases, balances, history, or arbitrary updates. | UR-004, PORT-002, TEN-001, VEND-001, <span style="background-color: #dcfce7; color: #166534; border-radius: 999px; padding: 0 0.35em;">VEND-CAT-001</span> |  |
+| E6 | UR-006 | Reader onboarding pilot | Add an opt-in experimental source/preview/questions/review/confirmation/outcome UI and resumable onboarding entry point after UI-001. Keep experimental routes and staging independent of existing DATA workflows; show source coverage, unresolved/excluded information, truthful capability readiness, and manual fallback. Measure upload-to-confirmation time and post-import errors before any adoption decision. | UR-005, UI-001 |  |

@@ -39,7 +39,7 @@ Pilot 0 (`H01–H06` LIVE / GO, with `H07` automated Add Operator deployed and l
 
 ## Hosted offering and future tenant payments
 
-One verified operator identity owns one hosted workspace and one subscription. The same operator can work from multiple devices with full business permissions, subject to account, maintenance, storage and record-revision checks. [SEC-002](active/SEC-002_DESIGN.md) team roles are locally verified. Pilot 0 stays single-member pending hosted rollout. Admin provisions operators within measured capacity; the target grows from a few toward 100 operators, without a fixed operator count or property/space allowance.
+One verified operator identity owns one hosted workspace and one subscription. The same operator can work from multiple devices with full business permissions, subject to account, maintenance, storage and record-revision checks. [SEC-002](active/SEC-002_DESIGN.md) team roles are locally verified. Pilot 0 currently has one seat. Assisted onboarding requires hosted team qualification and a two-seat policy. Admin provisions operators within measured capacity; the target grows from a few toward 100 operators, without a fixed operator count or property/space allowance.
 
 The [workspace subscriptions](hosting/design/mvp/workspace-subscriptions.md) design prices a workspace by active Spaces including vacant suites. Pilot 0 remains unlimited. A 30-day trial starts at claim with 100 units. Commercial tiers cover 10, 25, 50, 100 or a negotiated number. All include core tools, fair-use evidence storage and common recovery. Email and basic portals are included when qualified. SMS, managed AI and agent services are separate future options.
 
@@ -97,7 +97,7 @@ Home separates actionable, waiting, and upcoming work, with visible appointments
 
 Planned post-MVP workflows include manual eviction/legal-matter preparation and process tracking with attorney/provider links, evidence, dated milestones, confirmed deadline sources, and explicit closure outcomes. It does not infer legal eligibility or automatically change leases, occupancy, or money. Property-linked HOA work covers violation notices and narrow coordination of an HOA-covered common-element repair: one Maintenance-owned case can appear across affected managed condo units while retaining every association contact and follow-up until physical verification. Standing rules management, architectural approvals, assessments, and broader HOA administration remain post-MVP.
 
-Planned onboarding imports support Excel uploads and direct read-only Google Sheets snapshots for properties, owners, and providers on all tiers. These imports are not implemented and are outside the hosting task. The operator maps columns and relationships, reviews validation/duplicates, and confirms create/link/skip operations. Import does not silently merge or overwrite records, write to source sheets, or continuously synchronize. Broader lease/balance/history migration remains later scope.
+[Planned onboarding](active/onboarding/README.md) starts with an address list. Offer guided manual entry, paste, CSV and Excel across hosted tiers. The Primary can invite a temporary restricted Editor for personal assistance. Manual changes take effect immediately. The Primary reviews and approves bulk creation. Establish maintenance first, then record existing leases and track rent prospectively. Qualify opening positions and owner statements separately. Direct Sheets access, provider bulk intake and historical migration are outside the pilot.
 
 ## Future accessibility for complete beginners
 
@@ -121,7 +121,7 @@ This catalog describes business areas, not a claim that every workflow is delive
 12. **Reports** — occupancy, rent roll, delinquency, income/expenses, owner balances/disbursements, leasing funnel, and repair cost, all with drill-down.
 13. **Lease intelligence** — review cited extracted fields, discrepancies, amendments and scoped questions. Owner statement explanations and remote assistants remain conditional. Generic document drafting, autonomous actions and legal research are excluded.
 
-In the single-operator hosted MVP (and local dev/demo mode), the operator records or approves rent receipts and rental/property issues reported by owners or tenants and identifies who raised each item. Direct tenant and owner sign-in follow immediately after hosting: PAY-001 supplies the paid payment engine for PORTAL-001, and PORTAL-002 supplies owner access. The initial portal plan includes their required workflows and source prerequisites after hosting.
+In the core operator workflow, the operator records or approves rent receipts and rental/property issues reported by owners or tenants and identifies who raised each item. Direct tenant and owner sign-in follow immediately after hosting: PAY-001 supplies the paid payment engine for PORTAL-001, and PORTAL-002 supplies owner access. The initial portal plan includes their required workflows and source prerequisites after hosting.
 
 The [AI architecture](active/ai/README.md) governs optional capabilities. Enable on informed opt-in only. Stedana owns monitoring of its configured sources. Operator-authorized deterministic alerts are separate from external business actions.
 
@@ -134,7 +134,7 @@ The current operator application records payment methods, including externally a
 These boundaries apply to the initial hosted MVP (Pilot 0 and core operator workflows). The hosted platform includes managed operator identity, subscriptions, automated provisioning/recovery, and operational email. PAY-001 defines planned hosted tenant rent payments, individual tenant access, and payment-specific transactional email; PORTAL-001/002 define scoped tenant/owner portals; NOTIFY-001 and RENT-NOTICE-001 define paid automated notices; FIN-004 separately owns planned bank feeds/reconciliation. The backlog schedules hosted and portal delivery explicitly; design approval alone does not establish payment or portal availability.
 
 - Initiating online rent payments or autopay, bank feeds, or reconciliation (planned in PAY-001 and FIN-004). The current operator app may record an externally arranged automatic-payment method.
-- Multi-user staff roles, shared-portfolio collaboration, or unscheduled public intake (deferred beyond the single-operator hosted MVP). Tenant and owner portals follow in PORTAL-001/002.
+- Advanced configurable roles and unscheduled public intake. SEC-002 team access is a hosted prerequisite for assisted setup. Tenant and owner portals remain separate.
 - Unqualified automated email/SMS sending (planned in NOTIFY-001 and RENT-NOTICE-001).
 - Listing syndication, automated or third-party tenant-screening integrations, or e-signature. Manual application and approval records are included.
 - AI-assisted showing coordination, negotiation drafting, rent or renewal recommendations, and vacancy or delinquency risk scoring. AI-assisted documents and listing drafts are included with operator approval.

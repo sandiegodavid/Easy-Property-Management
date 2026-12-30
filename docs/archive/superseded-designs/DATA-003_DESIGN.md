@@ -1,5 +1,7 @@
 # DATA-003 — Read-Only Google Sheets Intake Design
 
+> **Superseded.** Historical proposal only. Use [the onboarding plan](../../active/onboarding/README.md) for delivery scope and acceptance.
+
 ## Purpose
 
 `DATA-003` adds a read-only Google Sheets source to the DATA-002 review/commit pipeline during new-workspace onboarding. It changes source acquisition only: mapping, validation, duplicate handling, confirmation, commit, audit, and outcomes remain DATA-002 contracts.

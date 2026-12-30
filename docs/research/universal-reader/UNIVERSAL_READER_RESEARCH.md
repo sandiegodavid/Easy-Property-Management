@@ -1,5 +1,7 @@
 # Universal Reader for spreadsheet import and onboarding
 
+> **Suspended.** [Hosted onboarding](../../active/onboarding/README.md) now owns delivery. The experimental sequence below is preserved for research only.
+
 October 6, 2026
 
 ## Recommendation
@@ -16,13 +18,13 @@ This research supports the separate UR-001–UR-006 experimental track in [FEATU
 
 ## Individual design handoff
 
-The [UR-001 technical design](../../active/UR-001_DESIGN.md) expands the accepted baseline into source/snapshot/plan/candidate contracts, safe execution, span-aware coverage, CLI artifacts, evaluation and seven implementation slices. Its twelve additional recommendations remain proposed. Standalone UR-001 retains a frozen local input and private experiment artifacts without requiring FILE-001 or a workspace; UR-004 supplies the managed FILE source link and durable backup/restore contract shown in the full pipeline below. Exact rendered display values may be unavailable for XLSX; preserve source/derived/unavailable fidelity rather than claiming a guessed display is exact. The separate UR-006 browser pilot remains explicitly deferred; UI-001 itself is already delivered.
+The [UR-001 technical design](UR-001_DESIGN.md) expands the accepted baseline into source/snapshot/plan/candidate contracts, safe execution, span-aware coverage, CLI artifacts, evaluation and seven implementation slices. Its twelve additional recommendations remain proposed. Standalone UR-001 retains a frozen local input and private experiment artifacts without requiring FILE-001 or a workspace; UR-004 supplies the managed FILE source link and durable backup/restore contract shown in the full pipeline below. Exact rendered display values may be unavailable for XLSX; preserve source/derived/unavailable fidelity rather than claiming a guessed display is exact. The separate UR-006 browser pilot remains explicitly deferred; UI-001 itself is already delivered.
 
 ## Existing contracts and implementation
 
-The current [DATA-002 design](../../active/DATA-002_DESIGN.md) supports properties, shared Party identities for owners/providers, provider profiles/categories, and explicit property-owner relationships. It requires worksheet selection, column mapping, create/link/skip decisions, immutable source snapshots, durable outcomes, and duplicate-safe retries. It prohibits silent overwrite, merge, category creation, and fuzzy category assignment.
+The current [DATA-002 design](../../archive/superseded-designs/DATA-002_DESIGN.md) supports properties, shared Party identities for owners/providers, provider profiles/categories, and explicit property-owner relationships. It requires worksheet selection, column mapping, create/link/skip decisions, immutable source snapshots, durable outcomes, and duplicate-safe retries. It prohibits silent overwrite, merge, category creation, and fuzzy category assignment.
 
-[DATA-003](../../active/DATA-003_DESIGN.md) changes source acquisition only: a read-only Google Sheets snapshot enters the DATA-002 pipeline. [DATA-001 in the backlog](../../FEATURE_BACKLOG.md) retains later lease, balance, history, and advanced update workflows. The experimental reader may recognize these entity types, but UR-005 imports only properties, owners, providers, and their reviewed relationships. Any broader experimental import needs a new item and domain design; DATA-001 does not implicitly supply that extension.
+[DATA-003](../../archive/superseded-designs/DATA-003_DESIGN.md) changes source acquisition only: a read-only Google Sheets snapshot enters the DATA-002 pipeline. [DATA-001 in the backlog](../../FEATURE_BACKLOG.md) retains later lease, balance, history, and advanced update workflows. The experimental reader may recognize these entity types, but UR-005 imports only properties, owners, providers, and their reviewed relationships. Any broader experimental import needs a new item and domain design; DATA-001 does not implicitly supply that extension.
 
 The [architecture](../../ARCHITECTURE.md) requires owning-domain rules, transaction-aware application protocols, short SQLite transactions, optional provider-neutral AI, explicit cloud disclosure, and no provider call during a database transaction. The [product brief](../../PRODUCT_BRIEF.md) emphasizes small portfolios, local records, and approval before AI consequences. These are suitable foundations for this proposal.
 
@@ -320,7 +322,7 @@ These refinements are recorded in UR-001/004/006 and do not amend DATA designs, 
 
 ## Parallel experimental backlog and confirmed design decisions
 
-The [experimental backlog](../../FEATURE_BACKLOG.md#experimental--universal-reader-parallel-track) uses a separate UR prefix. Existing DATA scopes, dependency lists, and production paths remain unchanged. Existing items do not acquire UR prerequisites.
+The [experimental backlog](README.md#suspended-backlog) uses a separate UR prefix. Existing DATA scopes, dependency lists, and production paths remain unchanged. Existing items do not acquire UR prerequisites.
 
 | Item | Experimental responsibility | Boundary |
 | --- | --- | --- |

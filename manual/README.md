@@ -40,6 +40,6 @@ Home now provides live Needs action, Waiting, Upcoming, appointments, informatio
 
 Current workflows include manual records, source evidence and AI configuration/review infrastructure. The current production AI registries have no qualified production adapters/actions/approval handlers. A configuration screen is not a promise that generation or approval is available.
 
-Do not use the visual demo as a list of working features. Legal/HOA workflows, Excel/Google Sheets imports, connected assistants, issue-proposal review, showing integration and broader owner accounting retain separate delivery scope. Instructions here do not describe those future screens as available.
+Do not use the visual demo as a list of working features. Legal/HOA workflows, assisted portfolio setup and spreadsheet imports, connected assistants, issue-proposal review, showing integration and broader owner accounting retain separate delivery scope. Instructions here do not describe those future screens as available.
 
 This is an operator guide. Developers can use the separate [developer documentation](../docs/README.md); release builders can use the [build/package instructions](../README.md#production-build-and-packaging-instructions).

@@ -2,7 +2,7 @@
 
 ## System at a glance
 
-Easy Property Management (Stedana) is a **hosted-first** single-operator modular monolith for US portfolios. It uses React/Vite/TypeScript, FastAPI/Python, SQLAlchemy, a current Alembic SQLite baseline, and a private workspace file store. In production, each operator runs in an isolated hosted container behind the Cloudflare Tunnel + Caddy gateway with managed identity, Admin provisioning, and off-host encrypted Cloudflare R2 + GCP Cloud KMS recovery (see [Hosted Live Architecture](hosting/ARCHITECTURE.md)). Local mode remains supported for development, testing, and synthetic demos. Modules deploy together and keep separate business ownership.
+Easy Property Management (Stedana) is a **hosted-first** modular monolith with one isolated workspace per operator business for US portfolios. It uses React/Vite/TypeScript, FastAPI/Python, SQLAlchemy, a current Alembic SQLite baseline, and a private workspace file store. In production, each operator runs in an isolated hosted container behind the Cloudflare Tunnel + Caddy gateway with managed identity, Admin provisioning, and off-host encrypted Cloudflare R2 + GCP Cloud KMS recovery (see [Hosted Live Architecture](hosting/ARCHITECTURE.md)). Local mode remains supported for development, testing, and synthetic demos. Modules deploy together and keep separate business ownership.
 
 ```text
 Browser (Operator / Admin · HTTPS via Cloudflare + Caddy · or local dev loopback)
@@ -19,7 +19,7 @@ FastAPI · hosted origin/session policy (or local dev loopback) · packaged web 
     └─ off-host encrypted recovery (Cloudflare R2 + GCP Cloud KMS; platform secret custody)
 ```
 
-The backend and core UI-001 browser workflows are implemented, including Money, Maintenance, Tasks/communications, search and information review, manual Intake and capability-gated AI Settings/review. [Current UI guides](ui/operator-experience.md) describe behavior; [validation evidence](ui/validation.md) records completed packaged-browser and restart/restore acceptance. DASH-001 Home aggregation is delivered. DATA-002/003 and INGEST-002 include their intake/review UI; ASST-001 and its transport/source features include assistant setup and health. LEGAL-001 and HOA-001 include their deferred interfaces. A bounded EPM-invoked drafting action may be delivered independently of assistant connection. The [product brief](PRODUCT_BRIEF.md) describes intended scope and the [backlog](FEATURE_BACKLOG.md) tracks delivery; production AI availability remains separately registered and gated.
+The backend and core UI-001 browser workflows are implemented, including Money, Maintenance, Tasks/communications, search and information review, manual Intake and capability-gated AI Settings/review. [Current UI guides](ui/operator-experience.md) describe behavior; [validation evidence](ui/validation.md) records completed packaged-browser and restart/restore acceptance. DASH-001 Home aggregation is delivered. [Onboarding](active/onboarding/README.md) and INGEST-002 own their respective intake and review UI; ASST-001 and its transport/source features include assistant setup and health. LEGAL-001 and HOA-001 include their deferred interfaces. A bounded EPM-invoked drafting action may be delivered independently of assistant connection. The [product brief](PRODUCT_BRIEF.md) describes intended scope and the [backlog](FEATURE_BACKLOG.md) tracks delivery; production AI availability remains separately registered and gated.
 
 ## Ownership map
 
@@ -78,7 +78,11 @@ Source authority must remain visible across coordination:
 
 Store monetary values as integer USD cents and exact formatted decimal strings. Use stored Property zones for business dates, aware UTC instants for event time and explicit captured `asOf` for read classifications. Keep aggregate revisions, append markers and runtime epochs distinct.
 
-One server process per workspace owns the writer lock. SQLite in WAL mode suits the single-operator hosted container workload; network shares/cloud-synchronized live database access are unsupported operating assumptions. Backups use validated consistent snapshots rather than copying live journal files independently. No distributed queue or background job framework is assumed; hosted containers run internal jittered backup/watchdog loops and local dev uses an explicit optional backup scheduler.
+One server process per workspace owns the writer lock. SQLite in WAL mode suits the per-workspace hosted container workload; network shares/cloud-synchronized live database access are unsupported operating assumptions. Backups use validated consistent snapshots rather than copying live journal files independently. No distributed queue or background job framework is assumed; hosted containers run internal jittered backup/watchdog loops and local dev uses an explicit optional backup scheduler.
+
+## Planned hosted portfolio setup
+
+[ONBOARD-001–003](active/onboarding/README.md) coordinate source-owned commands inside each hosted workspace. Access controls the temporary Editor and live revocation. Platform Admin receives operational metadata only. Encrypted temporary sources and unapproved preparation survive restarts outside FILE and business backups. Committed operations, provenance and receipts share business recovery. A bounded workspace job applies Primary-approved groups. Restore fences jobs and revokes assistance. Lease and Finance own agreement origin, coverage and opening positions.
 
 ## Planned workspace CSV export
 
@@ -90,7 +94,7 @@ The destination runtime owns fresh authorization. A separate protected operation
 
 The production AI action/adapter/redaction/source registries are currently empty. Governance infrastructure, configuration and synthetic tests do not establish production model or assistant capability. Built-in models use registered provider-neutral ports and explicit cloud/device disclosure. Assistant transports require separate grants/adapters and reviewed proposals; no vendor is mandatory.
 
-The [accepted AI design](active/ai/README.md) adds bounded workspace jobs, host-managed inference and Gmail connectivity, review in Home and qualified activation. Redact all PII before egress. Remote MCP is conditional. Local runtime is for development, testing and demos. [Offline recovery](active/SUB-011_DESIGN.md) is a separate future reader. Read-only Sheets and Universal Reader remain independent.
+The [accepted AI design](active/ai/README.md) adds bounded workspace jobs, host-managed inference and Gmail connectivity, review in Home and qualified activation. Redact all PII before egress. Remote MCP is conditional. Local runtime is for development, testing and demos. [Offline recovery](active/SUB-011_DESIGN.md) is a separate future reader. Sheets acquisition is deferred and Universal Reader research is suspended.
 
 ## Frontend and deployment
 

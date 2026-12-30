@@ -1,5 +1,7 @@
 # DATA-004 — CSV contract 1.0
 
+**Onboarding coverage decision.** Export committed properties, owners, units, participants and agreements through their ordinary current rows and field selections. Exclude setup goals, specialist notes, invitations, staging, mappings, candidates, approvals, import receipts and original source bytes. These are operational or temporary. Provide a separate Primary outcome report. [Financial cutover](onboarding/ONBOARD-003_DESIGN.md) must qualify any new monetary types before release. Opening positions cannot appear as cash receipts.
+
 **Accepted design • implementation pending.** Companion to the [workspace export design](DATA-004_DESIGN.md). The contract defines public fields and their meaning independently of storage names. The [business dictionary](../database/operator-business.md) and source modules own the underlying facts.
 
 [Package](#1-package) · [Selection and privacy](#2-selection-and-privacy) · [Core files](#3-core-files) · [Financial activity](#4-financial-activity) · [Reconciliation](#5-financial-controls) · [Operations](#6-operations-files) · [Spreadsheet rules](#7-spreadsheet-rules)

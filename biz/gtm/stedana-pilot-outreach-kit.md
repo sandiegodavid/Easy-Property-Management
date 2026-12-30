@@ -10,15 +10,15 @@ Prepared 2026-12-09 after David approved starting the pilot cohort; updated 2026
 - 10 to 100 units under management, for 5 or more separate owners
 - Currently on spreadsheets, Avail, RentRedi, Buildium, or AppFolio, and feeling owner-reporting pain
 - Willing to run one full rent cycle and give monthly feedback
-- A mixed book is a plus: small office suites, retail bays, or mixed-use buildings alongside homes, managed for the same owners. Stedana treats suites as first-class units, so the whole portfolio reports from one system
+- A mixed book is a plus: small office suites, retail bays, or mixed-use buildings alongside homes, managed for the same owners. Confirm supported property classifications before promising coverage. Stedana supports office suites. Do not force unsupported layouts into office or residential categories
 
 Disqualify: fewer than 10 units, a single owner only, 200 or more units, a first question about listings, banking, or screening, or a large commercial portfolio needing CAM reconciliation or percentage-rent accounting. Those are not Stedana's wedge today. Small commercial inside a mixed residential book is a fit, not a disqualifier.
 
-## The offer (refreshed 2026-12-23; confirm before sending)
+## The offer (confirm before sending)
 
 - Free for one full rent cycle, targeted to start with the February 2027 rent cycle for January recruits
-- Free migration from Excel, Buildium, or AppFolio exports, done for them
-- Their first owner statement hand-produced in Stedana
+- Free personal portfolio setup from a property list or a supported export, starting with addresses
+- A guided review of recorded property activity after the first cycle. Offer formal statements only when qualified.
 - No storage-tier pricing: eventual paid pricing is based mainly on number of units. Exact unit-tier amounts are not yet decided, so do not quote a monthly price in outreach until David approves the amounts
 - Founding terms to confirm before sending: whether pilot graduates receive a founding unit-tier price locked for 24 months, a first-year discount, or both, in exchange for a testimonial and monthly feedback
 - Optional future surcharges, such as AI operations, SMS communications, or agent/API access, are not decided and should not be promised or priced in pilot outreach
@@ -41,7 +41,7 @@ Timing principle: do not burn cold prospects during the holiday break or Decembe
 - Friday, January 15, 2027: hosting keep, migrate, or shut-down decision. Outreach sent is not enough by itself to justify keeping hosting; look for booked calls, qualified prospects, or a scheduled demo.
 - Monday, January 18 to Wednesday, January 20, 2027: follow up non-responders once, run qualification calls, and execute the hosting decision by January 20.
 - Friday, January 22, 2027: GCP credit or trial end date on record. Do not let expiry make the hosting decision by default.
-- Monday, January 25 to Friday, January 29, 2027: migration preparation for qualified pilots, data-export collection, and first owner-statement setup.
+- Monday, January 25 to Friday, January 29, 2027: schedule setup, request a minimal property list and agree on first-cycle goals.
 - Monday, February 1, 2027: target start for the first full pilot rent cycle for January recruits.
 
 Decision gates before any send:
@@ -113,7 +113,7 @@ Subject: A pilot for owner reports your owners stop questioning
 
 Hi [Name] — I am building Stedana, property management software for small portfolios and their owners. Its strength is records an owner can verify: rent allocations, expenses, inspections, and deposit settlements with the evidence attached.
 
-I am seating a small group of San Diego-area managers for a free pilot starting with the February rent cycle: one full rent cycle, free migration from your current system, and your first owner statement produced in Stedana, by hand, with you. Paid pricing after the pilot will be based mainly on number of units, not storage.
+I am seating a small group of San Diego-area managers for a free pilot starting with the February rent cycle: one full rent cycle, personal help setting up your properties from an address list, and a review of the activity you record. Paid pricing after the pilot will be based mainly on number of units, not storage.
 
 One honest note: Stedana does not have online payments yet. This pilot is for managers whose pain is owner reporting and documentation, not payments.
 
@@ -135,14 +135,14 @@ De Cai, DC Technology Consulting
 
 ### C. Referral partner ask (CPA, attorney, vendor)
 
-Hi [Name] — quick ask. I am seating a free pilot of Stedana, software that gives small property managers owner reports and deposit files an owner (or a court) can verify. If you have a client managing 10 to 100 units for several owners who dreads month-end reporting, an introduction would help them and I will credit you when we publish the pilot results. I do the migration and their first statement myself, and it costs them nothing for the first rent cycle.
+Hi [Name] — quick ask. I am seating a free pilot of Stedana, software that gives small property managers owner reports and deposit files an owner (or a court) can verify. If you have a client managing 10 to 100 units for several owners who dreads month-end reporting, an introduction would help them and I will credit you when we publish the pilot results. I help set up their portfolio and review the first cycle with them, and it costs them nothing for the first rent cycle.
 
 ### D. The 20-minute call
 
 - Minutes 0 to 3: How many units, how many owners, what do you use today? Any small commercial in the book — office suites, retail bays, mixed-use — and how do you track those today?
 - Minutes 3 to 10: Walk me through your last owner statement. What did owners question? What took longest to assemble?
-- Minutes 10 to 15: Show one Stedana owner-report view and one deposit settlement with evidence attached. Nothing else.
-- Minutes 15 to 20: If I produce your next statement in Stedana from your export, free, will you run the cycle with me and tell me monthly what is missing?
+- Minutes 10 to 15: Show a supported property activity view and deposit workflow using synthetic data. Explain the limits of reporting coverage.
+- Minutes 15 to 20: If I help you set up your properties and review your first cycle for free, will you run the cycle with me and tell me monthly what is missing?
 
 Qualify on: unit count, owner count, current tool, owner-question pain, deposit or inspection dispute history, and whether a mixed residential-plus-small-commercial book is forcing a second system today. Log every answer in the tracker.
 

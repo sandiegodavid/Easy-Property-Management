@@ -6,7 +6,7 @@
 
 This post-MVP design preserves the LEGAL-001 and HOA-001 interaction decisions previously allocated to UI-002. It is a preliminary interface handoff, not an implementation-complete specification. The [backlog](../../FEATURE_BACKLOG.md) owns phase and dependencies; [LEGAL-001](../../active/LEGAL-001_DESIGN.md) and [HOA-001](../../active/HOA-001_DESIGN.md) own domain policy. Original decision IDs and validation scenario numbers remain stable.
 
-UI-004 follows UI-001 and DASH-001, then delivers contextual legal matters and HOA violation/shared-repair workflows when both domain contracts are ready. It reuses the current shell, full-summary-bar disclosure, accessibility, recovery, Home composition, search and information-review patterns. Spreadsheet intake and issue-proposal review remain [UI-002](../../active/DATA-002_DESIGN.md); connected-assistant setup and health remain [UI-003](ASST-001_DESIGN.md).
+UI-004 follows UI-001 and DASH-001, then delivers contextual legal matters and HOA violation/shared-repair workflows when both domain contracts are ready. It reuses the current shell, full-summary-bar disclosure, accessibility, recovery, Home composition, search and information-review patterns. Spreadsheet intake and issue-proposal review remain [UI-002](UI-002_DESIGN_REALLOCATED_2026-10-22.md); connected-assistant setup and health remain [UI-003](ASST-001_DESIGN.md).
 
 ## Domain terms
 

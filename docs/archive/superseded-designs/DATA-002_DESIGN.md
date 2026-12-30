@@ -1,5 +1,7 @@
 # DATA-002 — Spreadsheet Intake Design
 
+> **Superseded.** Historical proposal only. Use [the onboarding plan](../../active/onboarding/README.md) for delivery scope and acceptance.
+
 ## Purpose
 
 `DATA-002` imports properties, owners, providers, and explicit property-owner relationships from a local Excel snapshot. It is a review-first create/link/skip capability, not a general migration, spreadsheet synchronization, or overwrite tool.
