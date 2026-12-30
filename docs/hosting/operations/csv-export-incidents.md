@@ -147,3 +147,12 @@ Confirm `admissionsSuspended: false`, `capacityAlertActive: false`, and `cleanup
 | **Primary ownership transfer** (`accept_primary_transfer`) | Outgoing Primary's grants/receipts revoked (even if other sessions kept) | Interrupted & fenced | Aborted immediately | Outgoing Primary's artifacts invalidated; new Primary never inherits them |
 | **Workspace disable / rebind / drain / restore / break-glass transfer** | All workspace export grants/receipts revoked | Interrupted & fenced (workspace generation advances) | Aborted immediately | All prior-generation artifacts invalidated & cleaned |
 | **Periodic ~60s sweep & startup reconciliation** | Expired receipts/grants ignored on lookup | Abandoned jobs marked `interrupted` on boot | Natural expiry honors 5-min active-stream grace | Expired artifacts marked `expired`, cleaned up, reservations released; 30-day detail compaction & 12-month retention applied |
+
+## 5. Full records and partial exports
+
+Full records describes catalog availability. A custom selection or a partial result can still show that heading. Ask the Primary to check the inventory locally. Use only the support reference and sanitized diagnostics.
+
+- For missing message text, check whether content was selected. Draft text also requires unsent drafts. Required parent rows contain only identifying fields.
+- For missing files, distinguish attachment bytes from metadata. Only permitted associations are listed. Storage availability reflects the last recorded state. For integrity issues use the separate evidence verification workflow.
+- For a blocked source or failed reference, follow the incident procedure above. Preserve independent successful datasets. A missing Money file means unavailable financial results, never zero income. Once the source is healthy the Primary can retry failed categories from a fresh snapshot.
+- Never reconstruct records from audit history or ask for screenshots containing private data. Confirm cleanup releases the reservation and verify independent recovery before closing the incident.

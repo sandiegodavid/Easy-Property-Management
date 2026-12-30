@@ -25,7 +25,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 | B1 | Maintenance projections & Settings coverage | 96f67b71, 690ef475 | APPROVED (0 open, 0 regressed) | `maintenance/infrastructure/export_readers.py` (all 7 Maintenance readers: `issues`, `cost_contexts`, `quotes`, `assignments`, `appointments`, `work_journal`, `issue_expenses`), incremental `active_categories` support in `selection.py`/`registry.py`, live Settings wiring in `runtime_factory.py` + `csv-export.tsx` (fixing `owners`/`reviews` labels & operational coverage heading), and `test_b1_maintenance_projections.py` + Playwright Settings picker test; 113 export tests + 7 Playwright tests green. |
 | B2 | Inspections, tasks, communications, concerns & information reviews | a0644ef4, a12d212d | APPROVED (0 open, 0 regressed) | 14 operational datasets and Settings privacy choices |
 | B3 | Document metadata & links | 43bdb208, b89d628c | APPROVED (0 open, 0 regressed) | Logical metadata, link policies and parent closure |
-| B4 | Release B qualification | — | pending | — |
+| B4 | Release B qualification | implementation | awaiting review | Mixed Release B matrix, Core regression, manual and support |
 
 ## Slice A1 details
 
@@ -297,3 +297,20 @@ The SQLite authorizer test prohibits hash, locator and blocked target reads. Sha
 Validation passed — 119 export tests, two focused Files tests, nine CSV Playwright tests, Ruff lint and formatting, module complexity, frontend lint, formatting, typecheck and build. Vite reported the 582.89 kB index warning.
 
 [B3 fixes](../pending_code_review_comments/DATA_004_SLICE_B3_43bdb208_REVIEW_RESPONSE.txt) — MIME parameter removal, financial target eligibility and a single link scan. 121 export tests passed.
+
+## B4 — Release B qualification
+
+The [operator manual](../../manual/data-and-recovery.md#export-csv-spreadsheet-copy) and [support runbook](../hosting/operations/csv-export-incidents.md#5-full-records-and-partial-exports) now cover Full records. Full refers to catalog availability. It does not guarantee every source was selected or successfully exported.
+
+| Evidence | Scope |
+| --- | --- |
+| B4 mixed ZIP | All 16 combinations of private notes, provider references, message content and drafts. Independent CSV parser, BOM and CRLF, contract headers, inventory counts, key uniqueness, operational ordering, raw entry privacy canaries and ZIP integrity. |
+| Empty and custom | Fresh stores retain built-in provider categories. A blocked Finance run preserves independent work and minimal parents. A fresh retry includes Money. |
+| B4 scale | 10/50/100 Core fixture units plus the Maintenance fixture and 100/500/1,000 extra journal entries. Single runs took 0.513/0.457/0.805 seconds and 107/108/109 snapshot SQL calls. These are local regression checks, not production p95 or memory measurements. |
+| Release A regression | Export module tests retain authorization, replay, rollback, cancellation, WAL consistency, financial reconciliation, partial failure, expiry, incident response, backup exclusion and recovery coverage. |
+| Settings | CSV component suite covers role boundaries, cancellation, retry, expiry, disclosure reset, mobile layout, both themes, automated accessibility, independent message switches and filename consent. |
+| Data integrity | No schema or persisted validation changes. No new workspace audit rule. |
+
+**Before rollout** retain A14's manual spreadsheet sign-off. Import synthetic UTF-8 CSVs in Excel on Windows and macOS and in Google Sheets. Check leading zeros as text, Unicode, embedded lines, signed money, local dates and inert formula-like titles. Confirm keyboard and screen-reader announcements through completion and partial download. Record client versions and outcomes before enabling rollout. No live deployment or customer data was used.
+
+Validation — 142 export tests and nine Settings Playwright tests passed. Ruff lint, format and module complexity passed. Excel for Mac timed out opening the synthetic CSV and checking the sample workbook. Its import and close state are unverified. Windows Excel, Google Sheets and manual screen-reader checks remain unsigned.
