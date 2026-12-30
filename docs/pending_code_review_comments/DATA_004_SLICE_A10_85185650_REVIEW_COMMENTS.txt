@@ -1,69 +1,33 @@
-DATA-004 Slice A10 Code Review — Commit 85185650 (branch: CSV-export)
-Review Date: 2026-12-30
+DATA-004 Slice A10 Code Review — Commit 85185650 -> Re-review Commit 0f2fedd3 (branch: CSV-export)
+Initial Review Date: 2026-12-30
+Re-Review Date: 2026-12-30
 Reviewer: Persistent Independent Review Subagent
-Scope: Consolidated Money, independent totals, financial failure isolation and cross-module fixtures (DATA-004_DESIGN.md Sections 3, 4, 8, 9; DATA-004_CSV_CONTRACT.md Sections 4, 5, 7; docs/modules/finance.md; AGENTS.md)
+Scope: Focused re-review of findings A10-01 through A10-04
 
-Verdict: CHANGES REQUESTED (4 open: 2 P0, 1 P1, 1 P2; 0 regressed)
-
-================================================================================
-MODULE / BOUNDARY: Finance Money Reconciliation & Invariant Controls
-(application/apps/server/app/modules/finance/infrastructure/export_reconciliation.py,
- application/apps/server/app/modules/finance/infrastructure/export_money_rows.py)
-================================================================================
-
-[A10-01] [P0] [OPEN] Reconciliation does not detect inconsistent deposit funding or orphan/non-USD rows on expectations, assessments, checks, and transfers
-- File/Lines:
-  - application/apps/server/app/modules/finance/infrastructure/export_reconciliation.py:200-296
-  - application/apps/server/app/modules/finance/infrastructure/export_money_rows.py:513-522
-- Problem:
-  `DATA-004_CSV_CONTRACT.md` Section 5 requires checking for "duplicated keys, missing valid sources, inconsistent deposit funding, orphan references and row multiplication from joins":
-  1. **Inconsistent deposit funding goes undetected and can inflate external cash inflow:**
-     - `_independent_auxiliary_checks` (`lines 204-215`) uses the exact same `st.status IN ('approved', 'completed') AND r.voided_at IS NULL` filter as `_extract_fee_received` (`export_money_rows.py:513-522`), making the internal-fee check tautological.
-     - If a `voided` or `draft` settlement's `security_deposit_deduction_sources` row still points to an active `applied_late_fee_receipt_id` (`r.voided_at IS NULL`), `_extract_fee_received` silently misclassifies that deposit-funded receipt as `funding_source = 'external'` and counts it in external `money_in`, while reconciliation passes.
-     - If an `approved`/`completed` settlement's `applied` deduction source points to a voided `late_fee_receipt` or voided `rent_expectation_adjustment`, or if multiple deduction sources reference the same `applied_late_fee_receipt_id` (silently collapsed by `MIN(sds.deduction_id)` at `export_money_rows.py:514`), reconciliation passes silently.
-  2. **Orphan references and non-USD currencies outside `SQLiteMoneyReadTransaction.validate_integrity()`:**
-     - `SQLiteMoneyReadTransaction.validate_integrity()` validates `rent_receipts`, `late_fee_receipts`, `expenses`, `expense_refunds`, `security_deposit_accounts`, `security_deposit_receipts`, `security_deposit_refunds`, and `security_deposit_settlements`, but does NOT check `rent_expectations`, `late_fee_assessments`, `prepaid_checks`, or `security_deposit_transfers`.
-     - Because `export_money_rows.py` uses `INNER JOIN` on those four tables, an orphan row is silently omitted from both CSV and reconciliation, and a non-USD row in those tables is formatted as USD cents without failing reconciliation.
-- Required Fix:
-  Add explicit integrity checks in `export_reconciliation.py` that fail closed with `ExportSerializationError("money_reconciliation_failed", ...)` when:
-  - any `security_deposit_deduction_sources` row has inconsistent funding: (`application_status = 'applied'` on an `approved`/`completed` settlement pointing to a missing/voided `late_fee_receipt` or `rent_expectation_adjustment`, OR a `draft`/`voided` settlement pointing to a non-voided `applied_late_fee_receipt_id` or `applied_rent_adjustment_id`, OR duplicate deduction sources claiming the same `applied_late_fee_receipt_id` or `applied_rent_adjustment_id`, OR a linked `applied_late_fee_receipt_id` whose `amount_minor` exceeds its deduction's `amount_minor`);
-  - any active `rent_expectations`, `late_fee_assessments`, `prepaid_checks` (`status = 'scheduled'`), or `security_deposit_transfers` row has an orphan location/account reference or `currency_code != 'USD'`.
-
-[A10-02] [P0] [OPEN] Security deposit reconciliation checks only portfolio-wide sums instead of reconciling per deposit account
-- File/Lines:
-  - application/apps/server/app/modules/finance/infrastructure/export_reconciliation.py:134-160, 424-432
-  - application/apps/server/app/modules/finance/infrastructure/export_money_rows.py:55-62, 92-95
-- Problem:
-  `DATA-004_CSV_CONTRACT.md` Section 5 mandates: "Reconcile deposit receipts, approved credits, approved deductions, actual refunds and transfers by account." Currently `_verify_all_invariants` (`lines 424-432`) only compares portfolio-wide `pos_exported`, `neg_exported`, and `net_exported` totals (plus portfolio-wide receipt/refund/credit/deduction sums). Offsetting cross-account misattributions between two positive accounts (e.g., +$300 / +$700 instead of +$400 / +$600) leave portfolio-wide positive, negative, and net totals identical and pass reconciliation undetected.
-- Required Fix:
-  Track per-account `(receipts, refunds, credits, deductions, obligation)` in `MoneyExportAccumulator` and, once per property batch in `reconcile_money_export`, query Finance's per-account component view (`tx._accounts(query)` or an equivalent same-snapshot account query) and assert exact equality for every `account_id` (treating zero-activity accounts as zero across all five components).
+Verdict: APPROVED (0 open, 0 regressed; 4 resolved)
 
 ================================================================================
-MODULE / BOUNDARY: Finance Money Row Extractors
-(application/apps/server/app/modules/finance/infrastructure/export_money_rows.py)
+OPEN FINDINGS
 ================================================================================
 
-[A10-03] [P1] [OPEN] _load_context_maps materializes the entire parties table into Python memory unconditionally
-- File/Lines:
-  - application/apps/server/app/modules/finance/infrastructure/export_money_rows.py:173-176
-- Problem:
-  Per `DATA-004_DESIGN.md` Section 4 ("No per-row calls, HTTP aggregation, dashboard caches, full in-memory tables or live evidence probes"), `_load_context_maps` executes `SELECT id, display_name FROM parties` across the entire `parties` table into a Python dict even when Money has zero rows or only references a small fraction of workspace parties.
-- Required Fix:
-  Eliminate the full-table `parties` load by either using guarded `LEFT JOIN parties` directly inside the queries that need party display names (matching Slices A7–A9) or resolving only the distinct referenced `party_id`s in `DEFAULT_ID_CHUNK_SIZE` chunks when `not parties_blocked`.
+(None)
 
 ================================================================================
-MODULE / BOUNDARY: Slice A10 Tests
-(application/apps/server/app/modules/exports/tests/test_a10_money_projections.py)
+RESOLVED FINDINGS (remove 30 days after review date: 2026-12-30)
 ================================================================================
 
-[A10-04] [P2] [OPEN] Missing regression tests for inconsistent deposit funding, per-account mismatch detection, orphan/non-USD source checks, coverage annotations, and private-notes disclosure across Money † fields
-- File/Lines:
-  - application/apps/server/app/modules/exports/tests/test_a10_money_projections.py:375-1029
-- Problem:
-  Add focused regression tests verifying:
-  1. Inconsistent deposit funding triggers `money_reconciliation_failed` (e.g., `voided` settlement referencing a live `late_fee_receipt`, and `approved` settlement deduction referencing a voided `late_fee_receipt`).
-  2. Per-account deposit reconciliation catches offsetting cross-account discrepancies even when portfolio-wide positive/negative/net totals still match.
-  3. Non-USD currency or broken reference on an active `rent_expectation` / `prepaid_check` / `security_deposit_transfer` fails reconciliation cleanly.
-  4. `include_private_notes=True` exposes `description` and `notes` across `expense_paid`, `fee_assessed`, `rent_received`, `deposit_credit`, `deposit_deduction`, and `deposit_transfer`, and an `operator_coverage_reviews` record populates `coverage_status` and triggers the coverage caveat in `README.txt`.
-- Required Fix:
-  Add targeted test cases covering items 1–4 alongside fixes for A10-01 through A10-03.
+[A10-01] [P0] [RESOLVED 2026-12-30] Reconciliation does not detect inconsistent deposit funding or orphan/non-USD rows on expectations, assessments, checks, and transfers
+- Resolution verified on commit 0f2fedd3:
+  `_assert_extended_financial_integrity(connection)` (`export_reconciliation.py:210-295, 693`) now fails closed with `money_reconciliation_failed` on orphan references, self-transfers, or non-USD currencies in active `rent_expectations`, `late_fee_assessments`, `prepaid_checks`, and `security_deposit_transfers`, as well as inconsistent deposit funding (approved/completed `applied` deduction pointing to missing/voided/excess receipt or adjustment, draft/voided settlement pointing to still-active receipt or adjustment, and duplicate deduction sources claiming the same applied receipt or adjustment).
+
+[A10-02] [P0] [RESOLVED 2026-12-30] Security deposit reconciliation checks only portfolio-wide sums instead of reconciling per deposit account
+- Resolution verified on commit 0f2fedd3:
+  `AccountDepositTotals` (`export_money_rows.py:23-32, 74, 102-133`) tracks per-account `(receipts, refunds, credits, deductions, obligation)`, and `export_reconciliation.py:167-186, 551-573` queries Finance's `tx._accounts(batch_query)` once per property batch and asserts exact per-account equality across all five components in `_verify_per_account_deposits`.
+
+[A10-03] [P1] [RESOLVED 2026-12-30] _load_context_maps materializes the entire parties table into Python memory unconditionally
+- Resolution verified on commit 0f2fedd3:
+  Removed full-table `SELECT id, display_name FROM parties` from `_load_context_maps` (`export_money_rows.py:190-258`) and replaced with guarded `LEFT JOIN parties` inside extractor queries, skipped completely when `parties` is read-blocked.
+
+[A10-04] [P2] [RESOLVED 2026-12-30] Missing regression tests for inconsistent deposit funding, per-account mismatch detection, orphan/non-USD source checks, coverage annotations, and private-notes disclosure across Money † fields
+- Resolution verified on commit 0f2fedd3:
+  `test_money_inconsistent_funding_per_account_mismatch_orphans_private_notes_and_coverage` (`test_a10_money_projections.py:1036-1225`) exercises all requested regression cases and passes cleanly (`88 passed`).
