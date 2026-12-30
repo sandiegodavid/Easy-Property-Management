@@ -1,8 +1,8 @@
 # DATA-004 — Workspace CSV export
 
-**Accepted design • implementation pending • format 1.0**
+**Accepted design • in progress (Slice A1 pending review) • format 1.0**
 
-[Backlog 34](../FEATURE_BACKLOG.md#mvp--core-single-operator-workflows) · [CSV contract](DATA-004_CSV_CONTRACT.md) · [Architecture](../ARCHITECTURE.md) · [Roles](SEC-002_DESIGN.md) · [Hosted recovery](../hosting/design/mvp/recovery.md) · [Subscription lifecycle](../hosting/design/mvp/workspace-subscriptions.md)
+[Backlog 34](../FEATURE_BACKLOG.md#mvp--core-single-operator-workflows) · [CSV contract](DATA-004_CSV_CONTRACT.md) · [Checkpoint](DATA-004_CHECKPOINT.md) · [Architecture](../ARCHITECTURE.md) · [Roles](SEC-002_DESIGN.md) · [Hosted recovery](../hosting/design/mvp/recovery.md) · [Subscription lifecycle](../hosting/design/mvp/workspace-subscriptions.md)
 
 A Primary can take a spreadsheet-readable copy of selected business records away from Stedana, understand how they relate and tell exactly what succeeded. Typical uses are checking a portfolio, preparing a handoff to an accountant and moving data to another system. One request produces one ZIP from one consistent snapshot. Every delivered CSV is complete for its declared selection. If Money fails, the Primary can still download the other successful selections.
 
@@ -160,7 +160,7 @@ Admin sees scoped operation status, timings, capacity, cleanup backlog, denial s
 
 ## 8. Delivery order
 
-One backlog item with two release gates. Each slice includes its own fixtures, failure behavior, UI where applicable, documentation and checkpoint. All slices are pending. Estimates assume a focused three-hour session for one engineer, existing hosted auth, storage and Finance services, and access to spreadsheet clients. No live rollout, identity-provider qualification delays or unrelated platform remediation is included.
+One backlog item with two release gates. Each slice includes its own fixtures, failure behavior, UI where applicable, documentation and checkpoint. Track slice status and review verdicts in the [DATA-004 checkpoint](DATA-004_CHECKPOINT.md). Estimates assume a focused three-hour session for one engineer, existing hosted auth, storage and Finance services, and access to spreadsheet clients. No live rollout, identity-provider qualification delays or unrelated platform remediation is included.
 
 | Slice | Deliverable and acceptance | Sessions |
 | --- | --- | --- |

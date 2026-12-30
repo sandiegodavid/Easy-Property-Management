@@ -1,0 +1,45 @@
+# DATA-004 — Implementation checkpoint
+
+[Design](DATA-004_DESIGN.md) · [CSV contract](DATA-004_CSV_CONTRACT.md) · [Active index](README.md)
+
+Tracks per-slice delivery, validation evidence, and persistent independent `Review` verdicts on branch `CSV-export`.
+
+## Slice progress
+
+| Slice | Scope | Commit(s) | Review verdict | Notes |
+| --- | --- | --- | --- | --- |
+| A1 | Registry, selection graph, frozen v1 contract, exclusions, privacy fixtures and module ownership | pending commit | pending review | Frozen v1.0 contract (50 datasets: 27 Milestone A, 23 Milestone B), 118-table live schema coverage, build-time `ExportRegistry` validation, selection/dependency/Tier 2 withholding, deterministic privacy & URL/masked-ref policy, 13 focused tests green. |
+| A2 | Operational store, state transitions, audit, retention, lifecycle fences and startup reconciliation | — | pending | — |
+| A3 | Role, verification and admission receipt integration, standalone isolation, status and download authorization | — | pending | — |
+| A4 | Worker, snapshot and deadline ports, host reservations, cancellation, shutdown and query budgets | — | pending | — |
+| A5 | Streaming serializer, field policies, malicious cell fixtures and independent parser round trips | — | pending | — |
+| A6 | Encrypted staging, validation, README and inventory, atomic publication, authorized delivery and cleanup | — | pending | — |
+| A7 | Portfolio, ownership, occupancy and availability projections | — | pending | — |
+| A8 | Parties, contacts, owners, tenants, providers and referenced members | — | pending | — |
+| A9 | Leases, participants, terms, charges, renewal and termination | — | pending | — |
+| A10 | Consolidated Money, independent totals, financial failure isolation and cross-module fixtures | — | pending | — |
+| A11 | Settings selection, preview, acknowledgements, fresh verification, permission states and generated API integration | — | pending | — |
+| A12 | Progress, cancel, navigation, retry, results, recent exports, download, expiry and deletion | — | pending | — |
+| A13 | Admin incident controls, capacity alerts, revocation, backup exclusions, expiry policy and support instructions | — | pending | — |
+| A14 | Release A qualification | — | pending | — |
+| B1 | Maintenance projections & Settings coverage | — | pending | — |
+| B2 | Inspections, tasks, communications, concerns & information reviews | — | pending | — |
+| B3 | Document metadata & links | — | pending | — |
+| B4 | Release B qualification | — | pending | — |
+
+## Slice A1 details
+
+- **Deliverables:**
+  - `application/apps/server/app/modules/exports/domain/models.py`: frozen v1.0 descriptors, `DisclosureOptions`, `NormalizedExportPlan`, `BlockedDatasetPlan`, typed domain errors.
+  - `application/apps/server/app/modules/exports/domain/contract_v1_core.py`, `contract_v1_operations.py`, `contract_v1.py`: all 11 categories and 50 datasets matching `DATA-004_CSV_CONTRACT.md`, canonical `SUMMARY_COLUMNS`, disclaimers, module ownership allowlists, and `frozen_contract_digest`.
+  - `application/apps/server/app/modules/exports/domain/exclusions.py`: explicit classification for all 53 excluded business/platform tables, prohibited entity link types, prohibited control stores, and live-schema coverage classifier.
+  - `application/apps/server/app/modules/exports/domain/privacy.py`: field disclosure evaluator (including required-only parent rows and unsent communication draft/content intersection), public URL validator, masked payment reference validator, and non-echoing deterministic sensitive-pattern scanner.
+  - `application/apps/server/app/modules/exports/domain/selection.py`: selection validation, minimal parent-only dependency expansion, disclosure applicability enforcement, Tier 2 `read_blocked` withholding with orphan dependency pruning, and `selection_digest`.
+  - `application/apps/server/app/modules/exports/application/ports.py`, `registry.py`: consumer-neutral `DatasetReaderPort` / `DatasetValidatorPort` protocols and build-time validated `ExportRegistry`.
+  - `application/apps/server/app/modules/exports/tests/test_a1_contract_and_registry.py`, `test_a1_selection_and_privacy.py`.
+- **Workspace audit impact:** No database schema or runtime persistence validation rules changed in Slice A1; `workspace_audit` requires no change in this slice.
+- **Validation:**
+  - `.venv/bin/ruff check apps/server/app/modules/exports` — passed (`0` errors)
+  - `.venv/bin/ruff format --check apps/server/app/modules/exports` — passed (`17 files already formatted`)
+  - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
+  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` — passed (`13 passed`)
