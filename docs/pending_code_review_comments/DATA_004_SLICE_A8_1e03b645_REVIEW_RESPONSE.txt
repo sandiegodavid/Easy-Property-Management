@@ -1,0 +1,42 @@
+DATA-004 Slice A8 Review Response — Addressing Commit 1e03b645 Review Findings
+Date: 2026-12-30
+Review File: docs/pending_code_review_comments/DATA_004_SLICE_A8_1e03b645_REVIEW_COMMENTS.txt
+
+Summary of Changes
+==================
+
+[A8-01] [P1] Optional-enrichment warning propagation in ProviderWorkHistoryExportReader
+- `application/apps/server/app/modules/exports/application/reader_helpers.py:55-86`:
+  Added optional `warning_extractor: Callable[[Sequence[Mapping[str, object]]], tuple[str, ...]] | None = None` parameter to `yield_byte_bounded_batches`, passing extracted warnings into each yielded `DatasetBatch`.
+- `application/apps/server/app/modules/vendors/infrastructure/export_readers.py:385-451`:
+  Added `ProviderWorkHistoryExportReader._enrichment_warnings` returning `"optional_enrichment_unavailable"` for every row in a batch where `property_id is not None and property_name is None`, wired through `yield_byte_bounded_batches(..., warning_extractor=self._enrichment_warnings)`.
+- End-to-end verified in `test_a8_people_projections.py` that when `portfolio` is read-blocked, `people/provider_work_history.csv` leaves `property_name` blank, `export_summary.csv` records `warning_count == "1"`, and `README.txt` surfaces `optional_enrichment_unavailable`.
+
+[A8-02] [P1] Enforce context.read_blocked_modules before executing SQL across Slice A8 readers
+- `application/apps/server/app/modules/exports/application/reader_helpers.py:15-24`:
+  Added shared `assert_modules_readable(context, required_modules)` raising `ExportSerializationError("source_module_read_blocked", ...)` if any required module is present in `context.read_blocked_modules`.
+- Invoked `assert_modules_readable` at the entry of `read_batches` across all Slice A8 readers:
+  - `parties/infrastructure/export_readers.py:56,120`: `("parties",)` in `PartiesExportReader` and `PartyContactsExportReader`.
+  - `portfolio/infrastructure/export_readers.py:604`: `("portfolio", "parties")` in `OwnersExportReader`.
+  - `tenants/infrastructure/export_readers.py:37`: `("tenants", "parties")` in `TenantsExportReader`.
+  - `vendors/infrastructure/export_readers.py:68,167,231,286,336,399,465,529`: `("vendors", "parties")` in `ProvidersExportReader` and `("vendors",)` in the remaining 7 vendor readers.
+  - `operator/infrastructure/export_readers.py:31`: `("operator",)` in `WorkspaceMembersExportReader`.
+
+[A8-03] [P2] Deterministic ExportSerializationError("disclosure_required") on opt-in provider readers
+- `application/apps/server/app/modules/vendors/infrastructure/export_readers.py:466-470,530-534`:
+  Replaced `PermissionError` with `ExportSerializationError("disclosure_required", ...)` in both `ProviderReferencesExportReader` and `ProviderReputationLinksExportReader`, ensuring `ExportPackageExecutor` and direct callers receive a deterministic, non-PII reason code rather than generic `"reader_error"`.
+
+[A8-04] [P2] Expanded Slice A8 projection & boundary test coverage
+- `application/apps/server/app/modules/exports/tests/test_a8_people_projections.py`:
+  1. Asserted `people/provider_category_assignments.csv` and `people/provider_services.csv` outputs and added end-to-end leaf-only `people/provider_category_assignments` selection asserting minimal required-only closure across `people/parties`, `people/providers`, and `people/provider_categories` (minimizing parent columns).
+  2. Asserted unblocked `people/provider_work_history.csv` (`property_name == "LA House"`, `warning_count == "0"`) and end-to-end blocked-portfolio `people/provider_work_history` (`property_name == ""`, `warning_count == "1"`, `optional_enrichment_unavailable` in `README.txt`).
+  3. Exercised `include_private_notes=True` + `include_provider_references=True` across all People `†` fields (`tenants.notes`, `providers.selection_reason`, `providers.notes`, `provider_categories.description`, `provider_work_history.outcome_notes`, `provider_references.notes`, `provider_reputation_links.notes`).
+  4. Added multiline `mailing_address` + archived contact method assertions, `tenants.identification_recorded=FALSE`, mixed-timezone multi-ownership (`PARTY_OWNER_MIXED` with expired Tokyo + scheduled LA), cancelled future ownership (`PARTY_OWNER_CANCELLED`, `ends_on == starts_on`), and multi-owner keyset pagination at `max_batch_rows=1`.
+  5. Added unit assertions for `ExportSerializationError("source_module_read_blocked")` across `parties`, `party_contacts`, `owners`, `tenants`, and `providers`, plus `ExportSerializationError("disclosure_required")` for opt-in provider readers.
+
+Validation Results
+==================
+- `ruff format --check` on all 7 modified Python files: PASSED (`7 files already formatted`)
+- `ruff check` on all 7 modified Python files: PASSED (`All checks passed!`)
+- `.venv/bin/python scripts/check_module_complexity.py`: PASSED (`Module findings {}`)
+- `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q`: PASSED (`79 passed in 8.11s`)

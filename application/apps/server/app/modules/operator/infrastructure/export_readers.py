@@ -14,6 +14,7 @@ from app.modules.exports.application.ports import (
 )
 from app.modules.exports.application.reader_helpers import (
     DEFAULT_ID_CHUNK_SIZE,
+    assert_modules_readable,
     chunked_ids,
     yield_byte_bounded_batches,
 )
@@ -32,6 +33,7 @@ class WorkspaceMembersExportReader:
         context: SnapshotContext,
         scope: DatasetReadScope,
     ) -> Iterator[DatasetBatch]:
+        assert_modules_readable(context, ("operator",))
         # References-only dataset: NEVER dump unreferenced members or join live identity tables.
         if not scope.is_required_only or not scope.required_keys:
             return

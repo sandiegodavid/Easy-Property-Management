@@ -12,7 +12,10 @@ from app.modules.exports.application.ports import (
     DatasetReadScope,
     SnapshotContext,
 )
-from app.modules.exports.application.reader_helpers import yield_byte_bounded_batches
+from app.modules.exports.application.reader_helpers import (
+    assert_modules_readable,
+    yield_byte_bounded_batches,
+)
 
 
 class TenantsExportReader:
@@ -35,6 +38,7 @@ class TenantsExportReader:
         scope: DatasetReadScope,
     ) -> Iterator[DatasetBatch]:
         _ = scope
+        assert_modules_readable(context, ("tenants", "parties"))
         batch_limit = max(1, context.max_batch_rows)
         # Never select official_ids_json text; evaluate presence boolean strictly inside SQL.
         base_sql = (

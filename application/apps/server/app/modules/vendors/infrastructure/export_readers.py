@@ -14,9 +14,11 @@ from app.modules.exports.application.ports import (
 )
 from app.modules.exports.application.reader_helpers import (
     DEFAULT_ID_CHUNK_SIZE,
+    assert_modules_readable,
     chunked_ids,
     yield_byte_bounded_batches,
 )
+from app.modules.exports.domain.formatting import ExportSerializationError
 
 
 def _provider_refs(batch: Sequence[Mapping[str, object]]) -> dict[str, frozenset[tuple[str, ...]]]:
@@ -68,6 +70,7 @@ class ProvidersExportReader:
         context: SnapshotContext,
         scope: DatasetReadScope,
     ) -> Iterator[DatasetBatch]:
+        assert_modules_readable(context, ("vendors", "parties"))
         batch_limit = max(1, context.max_batch_rows)
         if scope.is_required_only:
             ids = sorted(key[0] for key in (scope.required_keys or ()))
@@ -171,6 +174,7 @@ class ProviderCategoriesExportReader:
         context: SnapshotContext,
         scope: DatasetReadScope,
     ) -> Iterator[DatasetBatch]:
+        assert_modules_readable(context, ("vendors",))
         batch_limit = max(1, context.max_batch_rows)
         if scope.is_required_only:
             chunk_size = min(DEFAULT_ID_CHUNK_SIZE, batch_limit)
@@ -237,6 +241,7 @@ class ProviderCategoryAssignmentsExportReader:
         scope: DatasetReadScope,
     ) -> Iterator[DatasetBatch]:
         _ = scope
+        assert_modules_readable(context, ("vendors",))
         batch_limit = max(1, context.max_batch_rows)
         base_sql = (
             "SELECT a.id, a.provider_party_id, a.category_id, c.display_name AS category_name, "
@@ -298,6 +303,7 @@ class ProviderServicesExportReader:
         scope: DatasetReadScope,
     ) -> Iterator[DatasetBatch]:
         _ = scope
+        assert_modules_readable(context, ("vendors",))
         batch_limit = max(1, context.max_batch_rows)
         base_sql = "SELECT id, party_id, display_name, archived_at FROM provider_services"
         cursor: tuple[str, str] | None = None
@@ -346,6 +352,7 @@ class ProviderServiceAreasExportReader:
         scope: DatasetReadScope,
     ) -> Iterator[DatasetBatch]:
         _ = scope
+        assert_modules_readable(context, ("vendors",))
         batch_limit = max(1, context.max_batch_rows)
         base_sql = (
             "SELECT id, party_id, display_name, country_code, archived_at "
@@ -391,6 +398,14 @@ class ProviderWorkHistoryExportReader:
     def owning_module(self) -> str:
         return "vendors"
 
+    @staticmethod
+    def _enrichment_warnings(batch: Sequence[Mapping[str, object]]) -> tuple[str, ...]:
+        return tuple(
+            "optional_enrichment_unavailable"
+            for item in batch
+            if item["property_id"] is not None and item["property_name"] is None
+        )
+
     def read_batches(
         self,
         connection,
@@ -398,6 +413,7 @@ class ProviderWorkHistoryExportReader:
         scope: DatasetReadScope,
     ) -> Iterator[DatasetBatch]:
         _ = scope
+        assert_modules_readable(context, ("vendors",))
         batch_limit = max(1, context.max_batch_rows)
         portfolio_blocked = "portfolio" in context.read_blocked_modules
         join_props = "" if portfolio_blocked else " LEFT JOIN properties p ON p.id = w.property_id"
@@ -443,6 +459,7 @@ class ProviderWorkHistoryExportReader:
                 projected,
                 max_batch_bytes=context.max_batch_bytes,
                 ref_extractor=_provider_refs,
+                warning_extractor=self._enrichment_warnings,
             )
 
 
@@ -460,9 +477,11 @@ class ProviderReferencesExportReader:
         scope: DatasetReadScope,
     ) -> Iterator[DatasetBatch]:
         _ = scope
+        assert_modules_readable(context, ("vendors",))
         if not context.disclosures.include_provider_references:
-            raise PermissionError(
-                "Provider references require explicit provider_references opt-in."
+            raise ExportSerializationError(
+                "disclosure_required",
+                "Provider references require explicit provider_references opt-in.",
             )
         batch_limit = max(1, context.max_batch_rows)
         base_sql = (
@@ -519,9 +538,11 @@ class ProviderReputationLinksExportReader:
         scope: DatasetReadScope,
     ) -> Iterator[DatasetBatch]:
         _ = scope
+        assert_modules_readable(context, ("vendors",))
         if not context.disclosures.include_provider_references:
-            raise PermissionError(
-                "Provider reputation links require explicit provider_references opt-in."
+            raise ExportSerializationError(
+                "disclosure_required",
+                "Provider reputation links require explicit provider_references opt-in.",
             )
         batch_limit = max(1, context.max_batch_rows)
         base_sql = (

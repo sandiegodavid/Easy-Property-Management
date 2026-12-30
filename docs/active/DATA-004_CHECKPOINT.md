@@ -148,8 +148,9 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
   - `application/apps/server/app/modules/vendors/infrastructure/export_readers.py`: all 8 Provider readers (`providers`, `provider_categories`, `provider_category_assignments`, `provider_services`, `provider_service_areas`, `provider_work_history`, opt-in `provider_references`, opt-in `provider_reputation_links`) with SQLite tuple keyset pagination, required-only parent minimization, `read_blocked_modules` guard on optional `properties` join, and explicit opt-in disclosure enforcement.
   - `application/apps/server/app/modules/operator/infrastructure/export_readers.py`: `WorkspaceMembersExportReader` (`people/workspace_members`, strictly references-only from `workspace_member_profiles`).
   - `application/apps/server/app/modules/exports/tests/test_a8_people_projections.py`.
+- **Review trail:** [DATA_004_SLICE_A8_1e03b645_REVIEW_COMMENTS.txt](../pending_code_review_comments/DATA_004_SLICE_A8_1e03b645_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/DATA_004_SLICE_A8_1e03b645_REVIEW_RESPONSE.txt)
 - **Workspace audit impact:** No database schema or runtime persistence validation rules changed in Slice A8; `workspace_audit` requires no change in this slice.
 - **Validation:**
-  - `.venv/bin/ruff check` & `ruff format --check` on all changed Python files — passed (`51 files already formatted`)
+  - `.venv/bin/ruff check` & `ruff format --check` on all changed Python files — passed (`7 files already formatted`, `0` errors)
   - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
   - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q` — passed (`79 passed`)

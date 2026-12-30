@@ -14,6 +14,7 @@ from app.modules.exports.application.ports import (
 )
 from app.modules.exports.application.reader_helpers import (
     DEFAULT_ID_CHUNK_SIZE,
+    assert_modules_readable,
     chunked_ids,
     yield_byte_bounded_batches,
 )
@@ -43,6 +44,7 @@ class PartiesExportReader:
         context: SnapshotContext,
         scope: DatasetReadScope,
     ) -> Iterator[DatasetBatch]:
+        assert_modules_readable(context, ("parties",))
         batch_limit = max(1, context.max_batch_rows)
         if scope.is_required_only:
             ids = sorted(key[0] for key in (scope.required_keys or ()))
@@ -102,6 +104,7 @@ class PartyContactsExportReader:
         scope: DatasetReadScope,
     ) -> Iterator[DatasetBatch]:
         _ = scope
+        assert_modules_readable(context, ("parties",))
         batch_limit = max(1, context.max_batch_rows)
         base_sql = (
             "SELECT c.id, c.party_id, p.display_name AS party_name, c.method_kind, c.label, "

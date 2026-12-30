@@ -15,6 +15,7 @@ from app.modules.exports.application.ports import (
 )
 from app.modules.exports.application.reader_helpers import (
     DEFAULT_ID_CHUNK_SIZE as _ID_CHUNK_SIZE,
+    assert_modules_readable,
     chunked_ids as _chunked_ids,
     local_day_iso as _local_day_iso,
     min_possible_local_day as _min_possible_local_day,
@@ -604,6 +605,7 @@ class OwnersExportReader:
         scope: DatasetReadScope,
     ) -> Iterator[DatasetBatch]:
         _ = scope
+        assert_modules_readable(context, ("portfolio", "parties"))
         as_of_dt = _parse_as_of_utc(context.as_of_utc)
         min_local_day = _min_possible_local_day(as_of_dt)
         batch_limit = max(1, context.max_batch_rows)
