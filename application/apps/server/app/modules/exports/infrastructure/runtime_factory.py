@@ -63,6 +63,14 @@ from app.modules.exports.infrastructure.standalone_auth import StandaloneExportA
 from app.modules.exports.infrastructure.store import ExportsStore
 from app.modules.finance.infrastructure.export_readers import build_finance_export_components
 from app.modules.leases.infrastructure.export_readers import build_leases_export_readers
+from app.modules.communications.infrastructure.export_readers import (
+    build_communication_export_readers,
+)
+from app.modules.tasks.infrastructure.export_readers import build_task_export_readers
+from app.modules.operator.infrastructure.review_export_reader import build_review_export_readers
+from app.modules.owner_management.infrastructure.export_readers import build_concern_export_readers
+from app.modules.inspections.infrastructure.export_readers import build_inspection_export_readers
+from app.modules.exports.domain.models import DisclosureOptions
 from app.modules.maintenance.infrastructure.export_readers import build_maintenance_export_readers
 from app.modules.operator.infrastructure.export_readers import build_operator_export_readers
 from app.modules.parties.infrastructure.export_readers import build_parties_export_readers
@@ -153,6 +161,22 @@ class ExportsRuntimeConfig:
     now_ms: Callable[[], int] = lambda: int(datetime.now(UTC).timestamp() * 1000)
 
 
+@dataclass(frozen=True)
+class _PreviewScope:
+    disclosures: DisclosureOptions
+    read_blocked_modules: frozenset[str]
+
+
+def _operational_readers():
+    return {
+        **build_communication_export_readers(),
+        **build_task_export_readers(),
+        **build_review_export_readers(),
+        **build_concern_export_readers(),
+        **build_inspection_export_readers(),
+    }
+
+
 class SQLiteExportCountEstimator:
     """Best-effort query-only row estimator that never opens read-blocked modules."""
 
@@ -164,6 +188,7 @@ class SQLiteExportCountEstimator:
         descriptors: Sequence[ExportDatasetDescriptor],
         *,
         read_blocked_modules: frozenset[str],
+        disclosures: DisclosureOptions = DisclosureOptions(),
     ) -> DatasetCountEstimate:
         if not self._database_path.exists():
             return DatasetCountEstimate({}, None, False)
@@ -172,11 +197,17 @@ class SQLiteExportCountEstimator:
         try:
             with closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as conn:
                 conn.execute("PRAGMA query_only = ON")
+                operational = _operational_readers()
+                scope = _PreviewScope(disclosures, read_blocked_modules)
                 for desc in descriptors:
                     if any(mod in read_blocked_modules for mod in desc.required_modules):
                         counts[desc.key] = None
                         continue
                     sql = _COUNT_SQL_BY_DATASET.get(desc.key)
+                    if desc.key == "tasks/tasks":
+                        sql = "SELECT COUNT(*) FROM tasks WHERE deleted_at_utc IS NULL"
+                    elif desc.key in operational:
+                        sql = f"SELECT COUNT(*) FROM ({operational[desc.key].query(scope)})"
                     if sql is None:
                         counts[desc.key] = None
                         continue
@@ -221,10 +252,13 @@ def build_runtime_registry() -> tuple[ExportRegistry, Callable]:
         **build_leases_export_readers(),
         **fin_readers,
         **build_maintenance_export_readers(),
+        **_operational_readers(),
     }
     registry = ExportRegistry(
         ExportRegistryConfig(
-            active_categories=frozenset({"maintenance"}),
+            active_categories=frozenset(
+                {"maintenance", "inspections", "tasks", "communications", "owners", "reviews"}
+            ),
             readers=readers,
             validators=fin_validators,
             require_readers=True,

@@ -783,7 +783,7 @@ export function CsvExportSettings() {
       privateNotes: chosen.some((d) => d.hasPrivateFields),
       providerReferences:
         selectedSet.has("people/providers") && availableProviderOptInKeys.length > 0,
-      communicationContent: chosen.some((d) => d.category === "communications"),
+      communicationContent: selectedSet.has("communications/communications"),
       unsentDrafts: chosen.some((d) => d.category === "communications"),
     };
   }, [availableProviderOptInKeys.length, catalog, selectedSet]);
@@ -1767,7 +1767,9 @@ export function CsvExportSettings() {
                           );
                         }}
                       />
-                      <label htmlFor="csv-opt-comm-content">Include message bodies</label>
+                      <label htmlFor="csv-opt-comm-content">
+                        Include message subjects and bodies
+                      </label>
                     </div>
                   )}
                   {applicableLocalSwitches.unsentDrafts && (

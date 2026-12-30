@@ -23,7 +23,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 | A13 | Admin incident controls, capacity alerts, revocation, backup exclusions, expiry policy and support instructions | `ebf980b9` → `63844129` | **APPROVED** (`5/5` resolved, `0` open, `0` regressed) | `ExportIncidentControlService`, `store_admin.py`, Host Agent `IdentityRelay` (`InspectExports`/`ExecuteExportsIncidentAction`), Admin router (`/api/admin/operators/{id}/exports` & `/actions` w/ dual audit & DDL-exact `reasonCode`/prefix validation), exact SQL `COUNT(*)` live counts, direct `queued -> canceled` & `409 applied=false` no-ops, unified `restore_generation` fencing vs sync, atomic in-tx revocation + hook isolation, ~60s ±10s periodic sweep, `spool.key`/`.epmb` exclusions & `csv-export-incidents.md`; 131 tests green. |
 | A14 | **Release A** qualification gate (core matrix, spreadsheet, performance, manual & browser/a11y evidence) | `cf8d12b4` → `00e7276f` | **APPROVED** (`3/3` resolved, `0` open, `0` regressed) | `test_a14_release_a_qualification.py` (empty/single/custom/all-Core, invalid matrix, raw-ZIP/history privacy canary scan, mid-export concurrent WAL snapshot isolation, 10/50/100-unit scale `0.21s`/`0.26s`/`0.29s` with flat `73` SQL queries & zero N+1, Unicode/formula/DST/leading-zero/exclusive-end round-trips, 2-slot host cap), `csv-export.spec.ts` (Core banner, Count unavailable, reuse sensitive reset, desktop + 320px mobile, light/dark themes, 0 `axe-core` critical/serious violations), and `manual/` operator documentation (`data-and-recovery.md`, `settings-and-ai.md`, `README.md`). |
 | B1 | Maintenance projections & Settings coverage | 96f67b71, 690ef475 | APPROVED (0 open, 0 regressed) | `maintenance/infrastructure/export_readers.py` (all 7 Maintenance readers: `issues`, `cost_contexts`, `quotes`, `assignments`, `appointments`, `work_journal`, `issue_expenses`), incremental `active_categories` support in `selection.py`/`registry.py`, live Settings wiring in `runtime_factory.py` + `csv-export.tsx` (fixing `owners`/`reviews` labels & operational coverage heading), and `test_b1_maintenance_projections.py` + Playwright Settings picker test; 113 export tests + 7 Playwright tests green. |
-| B2 | Inspections, tasks, communications, concerns & information reviews | — | pending | — |
+| B2 | Inspections, tasks, communications, concerns & information reviews | implementation | awaiting review | 14 operational datasets and Settings privacy choices |
 | B3 | Document metadata & links | — | pending | — |
 | B4 | Release B qualification | — | pending | — |
 
@@ -277,3 +277,11 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 [Response](../pending_code_review_comments/DATA_004_SLICE_B1_96f67b71_REVIEW_RESPONSE.txt) covers orphan references, quote time zone warnings and package coverage. All 113 export tests passed including six B1 tests. Ruff lint, format and module complexity passed.
 
 Independent GPT-6.3 Astra Medium re-review of 690ef475 — APPROVED (0 open, 0 regressed). [Review](../pending_code_review_comments/DATA_004_SLICE_B1_96f67b71_REVIEW_COMMENTS.txt). Next slice is B2.
+
+## B2 — operational records
+
+Settings exposes seven inspection files, tasks and reminders, three communication files, concerns and information reviews. Estimates use the same visibility predicates as the snapshot. Communication content and draft eligibility are independent. Hidden targets lose both their ID and label. Reminder-only and observation-only packages exercise minimal parent closure. Review actors stay blank because the business table has no member attribution.
+
+Tests exercise real SQLite snapshots, ZIP output, local all-day dates, hidden draft references, deleted tasks, latest reviews, read-blocked enrichments and separate Settings switches. No DDL, stored validation or audit rule changes.
+
+Validation passed — 115 export tests, Ruff lint and formatting, module complexity, frontend lint, format, typecheck, build and eight CSV Playwright tests. Vite warned about the 582.84 kB index chunk.

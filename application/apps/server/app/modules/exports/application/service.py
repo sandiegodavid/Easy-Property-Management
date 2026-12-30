@@ -65,6 +65,7 @@ class CountEstimatorPort(Protocol):
         descriptors: Sequence[ExportDatasetDescriptor],
         *,
         read_blocked_modules: frozenset[str],
+        disclosures: DisclosureOptions = DisclosureOptions(),
     ) -> DatasetCountEstimate: ...
 
 
@@ -371,7 +372,7 @@ class WorkspaceExportsService:
         plan = self._plan(request.selected_datasets, request.disclosures, request.format_version)
         included_descs = [self._registry.get(key).descriptor for key in plan.runnable_datasets]
         estimates = self._estimator.estimate_counts(
-            included_descs, read_blocked_modules=read_blocked
+            included_descs, read_blocked_modules=read_blocked, disclosures=request.disclosures
         )
         applicable = set(plan.applicable_disclosures)
         ro_warn = bool(self._config.source_read_only_reader())

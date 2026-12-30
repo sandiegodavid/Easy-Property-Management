@@ -971,3 +971,46 @@ test("Slice B1 Settings coverage: Maintenance category picker, dependencies & fo
   await expect(maintCat).toContainText("Maintenance issue expense links");
   await expect(maintCat).toContainText("maintenance/issues");
 });
+
+test("Operational messages require separate draft and content choices", async ({ page }) => {
+  await mockBootstrap(page, { role: "primary", capabilities: ["workspace.export.csv"] });
+  const catalog = {
+    ...CATALOG,
+    outstandingMilestoneBCategories: ["documents"],
+    categories: [
+      ...CATALOG.categories,
+      {
+        key: "communications",
+        label: "Communications",
+        description: "Messages",
+        milestone: "B",
+        available: true,
+      },
+    ],
+    datasets: [
+      ...CATALOG.datasets,
+      {
+        ...CATALOG.datasets[0],
+        key: "communications/communications",
+        category: "communications",
+        label: "Communications",
+        milestone: "B",
+        dependencies: [],
+        hasPrivateFields: false,
+      },
+    ],
+  };
+  await page.route("**/api/hosted/exports/catalog", (route) => route.fulfill({ json: catalog }));
+  await page.route("**/api/hosted/exports", (route) => route.fulfill({ json: { items: [] } }));
+  await page.goto(FIXTURE);
+  const content = page.getByLabel("Include message subjects and bodies");
+  const drafts = page.getByLabel("Include unsent message drafts");
+  await expect(content).not.toBeChecked();
+  await drafts.check();
+  await expect(content).not.toBeChecked();
+  await content.check();
+  await expect(drafts).toBeChecked();
+  await page.locator("#csv-cat-communications").uncheck();
+  await expect(content).toHaveCount(0);
+  await expect(drafts).toHaveCount(0);
+});

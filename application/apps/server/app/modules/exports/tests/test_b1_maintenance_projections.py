@@ -708,13 +708,13 @@ def test_b1_settings_http_catalog_preview_estimates_and_end_to_end_zip(tmp_path:
             "leases",
             "money",
             "maintenance",
-        ]
-        assert cat["outstandingMilestoneBCategories"] == [
             "inspections",
             "tasks",
             "communications",
             "owners",
             "reviews",
+        ]
+        assert cat["outstandingMilestoneBCategories"] == [
             "documents",
         ]
 
@@ -775,7 +775,7 @@ def test_b1_settings_http_catalog_preview_estimates_and_end_to_end_zip(tmp_path:
                 assert f"{key}.csv" in names
             readme = zf.read("README.txt").decode("utf-8")
             assert "Coverage scope: Core records + available operational records" in readme
-            assert "inspections, tasks, communications, owners, reviews, documents" in readme
+            assert "documents" in readme
 
 
 def test_b1_orphan_quote_and_expense_link_validation_and_quote_tz_fallback_warning(

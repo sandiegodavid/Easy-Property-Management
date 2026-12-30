@@ -2,7 +2,7 @@
 
 [Portfolio onboarding](onboarding/README.md) has separate temporary sources and an outcome report. The [CSV contract](DATA-004_CSV_CONTRACT.md) limits coverage to committed in-scope business records.
 
-**Accepted design • in progress (Release A Slices A1–A14 approved; Milestone B Slice B1 approved, B2 next) • format 1.0**
+**Accepted design • in progress (Release A Slices A1–A14 approved; Milestone B Slice B1 approved, B2 in review) • format 1.0**
 
 [Backlog 34](../FEATURE_BACKLOG.md#mvp--core-operator-workflows) · [CSV contract](DATA-004_CSV_CONTRACT.md) · [Checkpoint](DATA-004_CHECKPOINT.md) · [Architecture](../ARCHITECTURE.md) · [Roles](SEC-002_DESIGN.md) · [Hosted recovery](../hosting/design/mvp/recovery.md) · [Subscription lifecycle](../hosting/design/mvp/workspace-subscriptions.md)
 

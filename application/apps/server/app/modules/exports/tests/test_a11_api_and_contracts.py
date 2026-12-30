@@ -150,10 +150,21 @@ def test_standalone_full_slice_a11_lifecycle_preview_admit_download_delete(tmp_p
         assert cat["formatVersion"] == "1.0"
         assert cat["coverageScope"] == "core_records"
         assert cat["accessMode"] == "standalone"
-        assert len(cat["outstandingMilestoneBCategories"]) >= 5
+        assert cat["outstandingMilestoneBCategories"] == ["documents"]
         assert cat["reusableSelection"] is None
         avail_cats = [c["key"] for c in cat["categories"] if c["available"]]
-        assert avail_cats == ["portfolio", "people", "leases", "money", "maintenance"]
+        assert avail_cats == [
+            "portfolio",
+            "people",
+            "leases",
+            "money",
+            "maintenance",
+            "inspections",
+            "tasks",
+            "communications",
+            "owners",
+            "reviews",
+        ]
 
         # Preview with Portfolio + Leases verifies count estimates & dependency expansion.
         prev_resp = client.post(
