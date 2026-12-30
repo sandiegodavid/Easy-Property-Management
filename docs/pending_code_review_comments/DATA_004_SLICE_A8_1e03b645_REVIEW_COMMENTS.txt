@@ -1,74 +1,33 @@
-DATA-004 Slice A8 Code Review — Commit 1e03b645 (branch: CSV-export)
-Review Date: 2026-12-29
+DATA-004 Slice A8 Code Review — Commit 1e03b645 -> Re-review Commit 84e50cbc (branch: CSV-export)
+Initial Review Date: 2026-12-29
+Re-Review Date: 2026-12-30
 Reviewer: Persistent Independent Review Subagent
-Scope: Parties, contacts, owners, tenants, providers and referenced members (DATA-004_DESIGN.md Sections 3, 4, 8; DATA-004_CSV_CONTRACT.md Sections 2, 3, 7; AGENTS.md)
+Scope: Focused re-review of findings A8-01 through A8-04
 
-Verdict: CHANGES REQUESTED (4 open: 2 P1, 2 P2; 0 regressed)
-
-================================================================================
-MODULE / BOUNDARY: Shared Reader Helpers & Vendors Export Readers
-(application/apps/server/app/modules/exports/application/reader_helpers.py,
- application/apps/server/app/modules/vendors/infrastructure/export_readers.py)
-================================================================================
-
-[A8-01] [P1] [OPEN] ProviderWorkHistoryExportReader omits property_name when portfolio is read-blocked without reporting an optional-enrichment warning
-- File/Lines:
-  - application/apps/server/app/modules/vendors/infrastructure/export_readers.py:382-430
-  - application/apps/server/app/modules/exports/application/reader_helpers.py:41-64
-- Problem:
-  Per `DATA-004_DESIGN.md` Section 4 ("Optional display enrichment unavailable: Preserve the stable reference if safe, leave the label blank and report a warning"), omitting an optional display enrichment label must surface a warning in `DatasetBatch.warnings` so `export_summary.csv` records `warning_count > 0` and `README.txt` reports the omission. Currently, when `"portfolio" in context.read_blocked_modules` and a `provider_work_history` row has a non-null `property_id`, `ProviderWorkHistoryExportReader` sets `property_name = None` while `yield_byte_bounded_batches` always emits `DatasetBatch(..., warnings=())`, yielding `warning_count = 0` and zero warnings in `README.txt`.
-- Required Fix:
-  Add an optional `warning_extractor` callback (default `None`) to `yield_byte_bounded_batches` in `reader_helpers.py`, and pass a warning extractor in `ProviderWorkHistoryExportReader` that emits a safe warning code (e.g., `"optional_enrichment_unavailable"`) for each row in the batch where `property_id is not None and property_name is None`.
+Verdict: APPROVED (0 open, 0 regressed; 4 resolved)
 
 ================================================================================
-MODULE / BOUNDARY: Cross-Module Read-Blocked Enforcement
-(application/apps/server/app/modules/exports/application/reader_helpers.py,
- application/apps/server/app/modules/portfolio/infrastructure/export_readers.py,
- application/apps/server/app/modules/tenants/infrastructure/export_readers.py,
- application/apps/server/app/modules/vendors/infrastructure/export_readers.py,
- application/apps/server/app/modules/parties/infrastructure/export_readers.py,
- application/apps/server/app/modules/operator/infrastructure/export_readers.py)
+OPEN FINDINGS
 ================================================================================
 
-[A8-02] [P1] [OPEN] Slice A8 readers do not enforce context.read_blocked_modules before executing SQL against required/joined modules
-- File/Lines:
-  - application/apps/server/app/modules/portfolio/infrastructure/export_readers.py:604-631
-  - application/apps/server/app/modules/tenants/infrastructure/export_readers.py:34-46
-  - application/apps/server/app/modules/vendors/infrastructure/export_readers.py:64-97
-  - application/apps/server/app/modules/exports/application/reader_helpers.py:1-70
-- Problem:
-  `ExportPackageExecutor.stage_snapshot` re-reads live `read_blocked_modules` via `read_blocked_modules_reader` at snapshot execution time and passes the set on `SnapshotContext.read_blocked_modules`, without blocking datasets inside `_execute_dataset_step`. Per `DATA-004_DESIGN.md` Section 3 ("Do not open blocked readers even for previews or optional labels"), if `"parties"` (or a reader's own owning module) becomes `read_blocked` between admission and execution — or on direct reader invocation — `OwnersExportReader`, `TenantsExportReader`, and `ProvidersExportReader` still execute `JOIN parties` directly against the blocked module.
-- Required Fix:
-  Add a shared `assert_modules_readable(context, required_modules)` helper in `reader_helpers.py` that raises `ExportSerializationError("source_module_read_blocked", ...)` if any required module is in `context.read_blocked_modules`, and invoke it at the start of `read_batches` in Slice A8 readers (checking `("portfolio", "parties")` in `OwnersExportReader`, `("tenants", "parties")` in `TenantsExportReader`, `("vendors", "parties")` in `ProvidersExportReader`, and the owning module in the remaining Slice A8 readers).
+(None)
 
 ================================================================================
-MODULE / BOUNDARY: Vendors Opt-In Disclosure Readers
-(application/apps/server/app/modules/vendors/infrastructure/export_readers.py)
+RESOLVED FINDINGS (remove 30 days after review date: 2026-12-30)
 ================================================================================
 
-[A8-03] [P2] [OPEN] Opt-in provider readers raise PermissionError instead of ExportSerializationError, collapsing pipeline reason codes to generic reader_error
-- File/Lines:
-  - application/apps/server/app/modules/vendors/infrastructure/export_readers.py:446-450
-  - application/apps/server/app/modules/vendors/infrastructure/export_readers.py:508-512
-- Problem:
-  `ProviderReferencesExportReader` and `ProviderReputationLinksExportReader` raise `PermissionError` when `context.disclosures.include_provider_references` is False. Inside `ExportPackageExecutor._execute_dataset_step`, `PermissionError` is caught by the generic `except Exception:` branch and recorded as `"reader_error"` rather than preserving a specific safe disclosure reason code.
-- Required Fix:
-  Raise `ExportSerializationError("disclosure_required", ...)` instead of `PermissionError` so both direct callers and `ExportPackageExecutor` receive a deterministic, non-PII reason code.
+[A8-01] [P1] [RESOLVED 2026-12-30] ProviderWorkHistoryExportReader omits property_name when portfolio is read-blocked without reporting an optional-enrichment warning
+- Resolution verified on commit 84e50cbc:
+  `yield_byte_bounded_batches` (`reader_helpers.py:64,74-88`) now accepts an optional `warning_extractor` callback, and `ProviderWorkHistoryExportReader._enrichment_warnings` (`vendors/infrastructure/export_readers.py:401-407,462`) emits `"optional_enrichment_unavailable"` for every row where `property_id is not None and property_name is None`. Verified end-to-end in `export_summary.csv` (`warning_count == "1"`) and `README.txt`.
 
-================================================================================
-MODULE / BOUNDARY: Slice A8 Tests
-(application/apps/server/app/modules/exports/tests/test_a8_people_projections.py)
-================================================================================
+[A8-02] [P1] [RESOLVED 2026-12-30] Slice A8 readers do not enforce context.read_blocked_modules before executing SQL against required/joined modules
+- Resolution verified on commit 84e50cbc:
+  Added shared `assert_modules_readable(context, required_modules)` in `reader_helpers.py:15-25` raising `ExportSerializationError("source_module_read_blocked", ...)` and invoked it at the start of `read_batches` across all 13 Slice A8 readers (`parties`, `portfolio` owners, `tenants`, `vendors`, `operator`).
 
-[A8-04] [P2] [OPEN] Missing test assertions across provider_category_assignments, provider_services, unblocked/blocked work_history warnings, include_private_notes=True, multiline mailing addresses, and multi-owner timezone edge cases
-- File/Lines:
-  - application/apps/server/app/modules/exports/tests/test_a8_people_projections.py:247-599
-- Problem:
-  Several Slice A8 datasets and boundary cases are not yet asserted in tests:
-  1. `people/provider_category_assignments` and `people/provider_services` CSV outputs are never asserted, and leaf-only selection of `people/provider_category_assignments` is not tested for minimal required-only closure across `providers`, `provider_categories`, and `parties`.
-  2. `people/provider_work_history` is not asserted in the unblocked ZIP (`property_name == "LA House"`), and blocked-portfolio `warning_count > 0` / warning code propagation is not tested end-to-end.
-  3. `include_private_notes=True` is not exercised across People `†` fields (`tenants.notes`, `providers.selection_reason/notes`, `provider_categories.description`, `provider_work_history.outcome_notes`, `provider_references.notes`, `provider_reputation_links.notes`).
-  4. `people/party_contacts` does not test a multiline `mailing_address` or archived contact method; `people/owners` does not test a party with both an expired Tokyo ownership and an active/scheduled LA ownership, a cancelled future ownership (`ends_on == starts_on`), or multi-owner keyset pagination at `max_batch_rows=1`; `people/tenants` does not test `identification_recorded=FALSE`.
-  5. `read_blocked_modules` enforcement on `OwnersExportReader`, `TenantsExportReader`, and `ProvidersExportReader` is not tested.
-- Required Fix:
-  Add focused assertions/tests covering items 1–5 alongside fixes for A8-01 through A8-03.
+[A8-03] [P2] [RESOLVED 2026-12-30] Opt-in provider readers raise PermissionError instead of ExportSerializationError, collapsing pipeline reason codes to generic reader_error
+- Resolution verified on commit 84e50cbc:
+  `ProviderReferencesExportReader` (`vendors/infrastructure/export_readers.py:481-485`) and `ProviderReputationLinksExportReader` (`lines 542-546`) now raise `ExportSerializationError("disclosure_required", ...)`.
+
+[A8-04] [P2] [RESOLVED 2026-12-30] Missing test assertions across provider_category_assignments, provider_services, unblocked/blocked work_history warnings, include_private_notes=True, multiline mailing addresses, and multi-owner timezone edge cases
+- Resolution verified on commit 84e50cbc:
+  `test_a8_people_projections.py` now asserts all requested outputs and boundary scenarios (`79 passed`).
