@@ -34,14 +34,33 @@ class ExportVerificationPurpose(StrEnum):
     DOWNLOAD = "export_csv_download"
 
 
+@dataclass(frozen=True)
+class AuditDenialContext:
+    """Non-PII actor context attached to authenticated denials for ACCESS_DENIED audit."""
+
+    workspace_id: str
+    workspace_generation: int
+    actor_kind: ExportActorKind
+    actor_id: str
+    session_id: str | None = None
+
+
 class ExportAuthError(PermissionError):
     """Safe non-PII authorization/verification error mapped cleanly to HTTP status codes."""
 
-    def __init__(self, code: str, status_code: int, message: str) -> None:
+    def __init__(
+        self,
+        code: str,
+        status_code: int,
+        message: str,
+        *,
+        audit_context: AuditDenialContext | None = None,
+    ) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
         self.status_code = status_code
         self.message = message
+        self.audit_context = audit_context
 
 
 @dataclass(frozen=True)
@@ -173,6 +192,8 @@ class ExportAuthPort(Protocol):
         self,
         principal: ExportAuthPrincipal,
         request_key_fingerprint: str,
+        *,
+        now_ms: int,
     ) -> AdmissionReceiptRecord | None: ...
 
     def verify_and_record_admission(
@@ -209,10 +230,16 @@ class ExportAuthPort(Protocol):
     ) -> tuple[str | None, int]: ...
 
 
-def _require_sensitive_acknowledgement(
+def _require_runnable_and_acknowledged(
     plan: NormalizedExportPlan,
     sensitive_acknowledged: bool,
 ) -> None:
+    if not plan.has_runnable_selection:
+        raise ExportAuthError(
+            "no_runnable_selected_datasets",
+            422,
+            "No runnable selected datasets remain to export.",
+        )
     if plan.disclosures.any_enabled() and not sensitive_acknowledged:
         raise ExportAuthError(
             "sensitive_acknowledgement_required",
@@ -221,12 +248,23 @@ def _require_sensitive_acknowledgement(
         )
 
 
-def _check_existing_receipt(
+def _has_fresh_verification_proof(
+    principal: ExportAuthPrincipal,
+    credentials: ExportRequestCredentials,
+) -> bool:
+    if principal.mode == "standalone":
+        return credentials.local_confirmed
+    return bool(credentials.signed_grant)
+
+
+def _can_resume_existing_receipt(
     receipt: AdmissionReceiptRecord,
+    principal: ExportAuthPrincipal,
     request: VerifyAndAdmitRequest,
     *,
     now_ms: int,
-) -> None:
+) -> bool:
+    """Validate an existing receipt: 409 on conflict, True to resume, False to re-verify."""
     if (
         receipt.selection_digest != request.plan.selection_digest
         or receipt.accepted_version != request.plan.format_version
@@ -236,12 +274,18 @@ def _check_existing_receipt(
             409,
             "Request key was already verified with different export inputs.",
         )
-    if receipt.revoked_at is not None or now_ms >= receipt.expires_at:
-        raise ExportAuthError(
-            "verification_required",
-            403,
-            "Previous verification receipt expired; complete fresh verification.",
-        )
+    same_session = receipt.session_id == principal.session_id
+    still_valid = receipt.revoked_at is None and now_ms < receipt.expires_at
+    if same_session and still_valid:
+        return True
+    if _has_fresh_verification_proof(principal, request.credentials):
+        return False
+    raise ExportAuthError(
+        "verification_required",
+        403,
+        "Previous verification receipt expired, was revoked, or belongs to another session; "
+        "complete fresh verification.",
+    )
 
 
 class ExportAuthorizationService:
@@ -251,9 +295,9 @@ class ExportAuthorizationService:
         self._auth = auth
         self._store = store
 
-    def _audit_denial(
+    def _record_denial(
         self,
-        principal: ExportAuthPrincipal,
+        ctx: AuditDenialContext,
         *,
         event_type: ExportEventType,
         operation_id: str | None,
@@ -262,18 +306,50 @@ class ExportAuthorizationService:
     ) -> None:
         self._store.record_security_event(
             SecurityAuditEventRequest(
-                workspace_id=principal.workspace_id,
-                workspace_generation=principal.workspace_generation,
+                workspace_id=ctx.workspace_id,
+                workspace_generation=ctx.workspace_generation,
                 operation_id=operation_id,
                 event_type=event_type,
-                actor_kind=principal.actor_kind,
-                actor_id=principal.member_id,
-                session_id=principal.session_id,
+                actor_kind=ctx.actor_kind,
+                actor_id=ctx.actor_id,
+                session_id=ctx.session_id,
                 correlation_id=f"deny:{operation_id or 'none'}:{now_ms}",
                 reason_code=reason_code,
             ),
             now_ms=now_ms,
         )
+
+    def _principal_audit_context(self, principal: ExportAuthPrincipal) -> AuditDenialContext:
+        return AuditDenialContext(
+            workspace_id=principal.workspace_id,
+            workspace_generation=principal.workspace_generation,
+            actor_kind=principal.actor_kind,
+            actor_id=principal.member_id,
+            session_id=principal.session_id,
+        )
+
+    def _authenticate_primary_or_audit(
+        self,
+        credentials: ExportRequestCredentials,
+        *,
+        require_csrf: bool,
+        now_ms: int,
+        operation_id: str | None = None,
+    ) -> ExportAuthPrincipal:
+        try:
+            return self._auth.authenticate_primary(
+                credentials, require_csrf=require_csrf, now_ms=now_ms
+            )
+        except ExportAuthError as exc:
+            if exc.audit_context is not None:
+                self._record_denial(
+                    exc.audit_context,
+                    event_type=ExportEventType.ACCESS_DENIED,
+                    operation_id=operation_id,
+                    reason_code=exc.code,
+                    now_ms=now_ms,
+                )
+            raise
 
     def begin_generation_challenge(
         self,
@@ -281,8 +357,8 @@ class ExportAuthorizationService:
         *,
         now_ms: int,
     ) -> ExportChallengeResult:
-        _require_sensitive_acknowledgement(request.plan, request.sensitive_acknowledged)
-        principal = self._auth.authenticate_primary(
+        _require_runnable_and_acknowledged(request.plan, request.sensitive_acknowledged)
+        principal = self._authenticate_primary_or_audit(
             request.credentials, require_csrf=True, now_ms=now_ms
         )
         key_fp = fingerprint_request_key(
@@ -304,15 +380,56 @@ class ExportAuthorizationService:
         )
         return self._auth.begin_challenge(request.credentials, spec, now_ms=now_ms)
 
+    def _resolve_or_verify_receipt(
+        self,
+        principal: ExportAuthPrincipal,
+        request: VerifyAndAdmitRequest,
+        key_fp: str,
+        *,
+        now_ms: int,
+    ) -> AdmissionReceiptRecord:
+        existing_receipt = self._auth.find_admission_receipt(principal, key_fp, now_ms=now_ms)
+        if existing_receipt is not None and _can_resume_existing_receipt(
+            existing_receipt, principal, request, now_ms=now_ms
+        ):
+            return existing_receipt
+        try:
+            receipt = self._auth.verify_and_record_admission(
+                principal, request, key_fp, now_ms=now_ms
+            )
+        except ExportAuthError as exc:
+            self._record_denial(
+                self._principal_audit_context(principal),
+                event_type=ExportEventType.VERIFICATION_FAILED,
+                operation_id=None,
+                reason_code=exc.code,
+                now_ms=now_ms,
+            )
+            raise
+        self._store.record_security_event(
+            SecurityAuditEventRequest(
+                workspace_id=principal.workspace_id,
+                workspace_generation=principal.workspace_generation,
+                event_type=ExportEventType.VERIFICATION_SUCCEEDED,
+                actor_kind=principal.actor_kind,
+                actor_id=principal.member_id,
+                session_id=principal.session_id,
+                correlation_id=f"ver:{receipt.receipt_id}",
+                reason_code="generation_verified",
+            ),
+            now_ms=now_ms,
+        )
+        return receipt
+
     def admit_verified_export(
         self,
         request: VerifyAndAdmitRequest,
         *,
         now_ms: int,
     ) -> AdmitOperationResult:
-        """Cross-store idempotent admission: check operation -> resume receipt -> verify fresh."""
-        _require_sensitive_acknowledgement(request.plan, request.sensitive_acknowledged)
-        principal = self._auth.authenticate_primary(
+        """Cross-store idempotent admission: check operation -> resume/verify receipt -> admit."""
+        _require_runnable_and_acknowledged(request.plan, request.sensitive_acknowledged)
+        principal = self._authenticate_primary_or_audit(
             request.credentials, require_csrf=True, now_ms=now_ms
         )
         key_fp = fingerprint_request_key(
@@ -340,43 +457,13 @@ class ExportAuthorizationService:
                     409,
                     "Request key was already used with different export inputs.",
                 )
-            receipt = self._auth.find_admission_receipt(principal, key_fp)
+            receipt = self._auth.find_admission_receipt(principal, key_fp, now_ms=now_ms)
             if receipt is not None:
                 self._auth.bind_receipt_operation(receipt.receipt_id, existing.operation_id)
             return AdmitOperationResult(operation=existing, replayed=True)
 
-        # Step 2: Check for an already-persisted bounded admission receipt in access.sqlite.
-        receipt = self._auth.find_admission_receipt(principal, key_fp)
-        if receipt is not None:
-            _check_existing_receipt(receipt, request, now_ms=now_ms)
-        else:
-            # Step 3: Fresh step-up verification & atomic receipt persistence in access.sqlite.
-            try:
-                receipt = self._auth.verify_and_record_admission(
-                    principal, request, key_fp, now_ms=now_ms
-                )
-            except ExportAuthError as exc:
-                self._audit_denial(
-                    principal,
-                    event_type=ExportEventType.VERIFICATION_FAILED,
-                    operation_id=None,
-                    reason_code=exc.code,
-                    now_ms=now_ms,
-                )
-                raise
-            self._store.record_security_event(
-                SecurityAuditEventRequest(
-                    workspace_id=principal.workspace_id,
-                    workspace_generation=principal.workspace_generation,
-                    event_type=ExportEventType.VERIFICATION_SUCCEEDED,
-                    actor_kind=principal.actor_kind,
-                    actor_id=principal.member_id,
-                    session_id=principal.session_id,
-                    correlation_id=f"ver:{receipt.receipt_id}",
-                    reason_code="generation_verified",
-                ),
-                now_ms=now_ms,
-            )
+        # Step 2 & 3: Resume valid same-session receipt or complete fresh step-up verification.
+        receipt = self._resolve_or_verify_receipt(principal, request, key_fp, now_ms=now_ms)
 
         # Step 4: Idempotent admission in exports.sqlite + bind initial narrow download grant.
         admitted = self._store.admit_operation(
@@ -405,7 +492,16 @@ class ExportAuthorizationService:
         now_ms: int,
     ) -> ExportOperationRecord:
         op = self._store.get_operation(principal.workspace_id, operation_id, now_ms=now_ms)
-        if op is None or op.initiating_member_id != principal.member_id:
+        if op is None:
+            raise ExportAuthError("operation_not_found", 404, "Export operation not found.")
+        if op.initiating_member_id != principal.member_id:
+            self._record_denial(
+                self._principal_audit_context(principal),
+                event_type=ExportEventType.ACCESS_DENIED,
+                operation_id=op.operation_id,
+                reason_code="foreign_operation",
+                now_ms=now_ms,
+            )
             raise ExportAuthError("operation_not_found", 404, "Export operation not found.")
         return op
 
@@ -416,7 +512,9 @@ class ExportAuthorizationService:
         *,
         now_ms: int,
     ) -> ExportOperationRecord:
-        principal = self._auth.authenticate_primary(credentials, require_csrf=False, now_ms=now_ms)
+        principal = self._authenticate_primary_or_audit(
+            credentials, require_csrf=False, now_ms=now_ms, operation_id=operation_id
+        )
         return self._require_owned_operation(principal, operation_id, now_ms=now_ms)
 
     def get_by_request_key(
@@ -426,7 +524,9 @@ class ExportAuthorizationService:
         *,
         now_ms: int,
     ) -> ExportOperationRecord:
-        principal = self._auth.authenticate_primary(credentials, require_csrf=False, now_ms=now_ms)
+        principal = self._authenticate_primary_or_audit(
+            credentials, require_csrf=False, now_ms=now_ms
+        )
         op = self._store.get_by_request_key(
             principal.workspace_id,
             workspace_generation=principal.workspace_generation,
@@ -436,6 +536,11 @@ class ExportAuthorizationService:
         )
         if op is None:
             raise ExportAuthError("operation_not_found", 404, "Export operation not found.")
+        receipt = self._auth.find_admission_receipt(
+            principal, op.request_key_fingerprint, now_ms=now_ms
+        )
+        if receipt is not None:
+            self._auth.bind_receipt_operation(receipt.receipt_id, op.operation_id)
         return op
 
     def list_recent(
@@ -445,7 +550,9 @@ class ExportAuthorizationService:
         now_ms: int,
         limit: int = RECENT_OPERATIONS_LIMIT,
     ) -> tuple[ExportOperationRecord, ...]:
-        principal = self._auth.authenticate_primary(credentials, require_csrf=False, now_ms=now_ms)
+        principal = self._authenticate_primary_or_audit(
+            credentials, require_csrf=False, now_ms=now_ms
+        )
         return self._store.list_recent_for_member(
             principal.workspace_id,
             principal.member_id,
@@ -460,7 +567,9 @@ class ExportAuthorizationService:
         *,
         now_ms: int,
     ) -> ExportOperationRecord:
-        principal = self._auth.authenticate_primary(credentials, require_csrf=True, now_ms=now_ms)
+        principal = self._authenticate_primary_or_audit(
+            credentials, require_csrf=True, now_ms=now_ms, operation_id=operation_id
+        )
         self._require_owned_operation(principal, operation_id, now_ms=now_ms)
         return self._store.request_cancel(
             principal.workspace_id,
@@ -476,7 +585,9 @@ class ExportAuthorizationService:
         *,
         now_ms: int,
     ) -> ExportOperationRecord:
-        principal = self._auth.authenticate_primary(credentials, require_csrf=True, now_ms=now_ms)
+        principal = self._authenticate_primary_or_audit(
+            credentials, require_csrf=True, now_ms=now_ms, operation_id=operation_id
+        )
         self._require_owned_operation(principal, operation_id, now_ms=now_ms)
         return self._store.delete_artifact(
             principal.workspace_id,
@@ -492,8 +603,12 @@ class ExportAuthorizationService:
         *,
         now_ms: int,
     ) -> ExportChallengeResult:
-        principal = self._auth.authenticate_primary(credentials, require_csrf=True, now_ms=now_ms)
+        principal = self._authenticate_primary_or_audit(
+            credentials, require_csrf=True, now_ms=now_ms, operation_id=operation_id
+        )
         op = self._require_owned_operation(principal, operation_id, now_ms=now_ms)
+        if op.workspace_generation != principal.workspace_generation:
+            raise ExportAuthError("artifact_unavailable", 410, "Export archive was invalidated.")
         if op.artifact_state != ArtifactState.AVAILABLE:
             raise ExportAuthError(
                 "artifact_unavailable", 410, "Export archive is no longer available."
@@ -511,6 +626,54 @@ class ExportAuthorizationService:
         )
         return self._auth.begin_challenge(credentials, spec, now_ms=now_ms)
 
+    def _resolve_download_grant(
+        self,
+        principal: ExportAuthPrincipal,
+        op: ExportOperationRecord,
+        credentials: ExportRequestCredentials,
+        *,
+        now_ms: int,
+    ) -> tuple[str | None, int]:
+        ctx = self._principal_audit_context(principal)
+        try:
+            if credentials.signed_grant is not None:
+                grant_id, grant_until = self._auth.verify_download_step_up(
+                    principal, op, credentials, now_ms=now_ms
+                )
+                self._store.record_security_event(
+                    SecurityAuditEventRequest(
+                        workspace_id=principal.workspace_id,
+                        workspace_generation=principal.workspace_generation,
+                        operation_id=op.operation_id,
+                        event_type=ExportEventType.VERIFICATION_SUCCEEDED,
+                        actor_kind=principal.actor_kind,
+                        actor_id=principal.member_id,
+                        session_id=principal.session_id,
+                        correlation_id=f"ver_dl:{grant_id}",
+                        reason_code="download_verified",
+                    ),
+                    now_ms=now_ms,
+                )
+                return grant_id, grant_until
+            return self._auth.check_download_grant(principal, op, credentials, now_ms=now_ms)
+        except ExportAuthError as exc:
+            if credentials.signed_grant is not None:
+                self._record_denial(
+                    ctx,
+                    event_type=ExportEventType.VERIFICATION_FAILED,
+                    operation_id=op.operation_id,
+                    reason_code=exc.code,
+                    now_ms=now_ms,
+                )
+            self._record_denial(
+                ctx,
+                event_type=ExportEventType.DOWNLOAD_DENIED,
+                operation_id=op.operation_id,
+                reason_code=exc.code,
+                now_ms=now_ms,
+            )
+            raise
+
     def authorize_download(
         self,
         operation_id: str,
@@ -519,11 +682,14 @@ class ExportAuthorizationService:
         now_ms: int,
     ) -> DownloadAuthorizationResult:
         """Check Primary authority, owner, generation, artifact availability & 5-min grant."""
-        principal = self._auth.authenticate_primary(credentials, require_csrf=True, now_ms=now_ms)
+        principal = self._authenticate_primary_or_audit(
+            credentials, require_csrf=True, now_ms=now_ms, operation_id=operation_id
+        )
         op = self._require_owned_operation(principal, operation_id, now_ms=now_ms)
+        ctx = self._principal_audit_context(principal)
         if op.workspace_generation != principal.workspace_generation:
-            self._audit_denial(
-                principal,
+            self._record_denial(
+                ctx,
                 event_type=ExportEventType.DOWNLOAD_DENIED,
                 operation_id=op.operation_id,
                 reason_code="stale_workspace_generation",
@@ -531,8 +697,8 @@ class ExportAuthorizationService:
             )
             raise ExportAuthError("artifact_unavailable", 410, "Export archive was invalidated.")
         if op.artifact_state != ArtifactState.AVAILABLE or op.expires_at is None:
-            self._audit_denial(
-                principal,
+            self._record_denial(
+                ctx,
                 event_type=ExportEventType.DOWNLOAD_DENIED,
                 operation_id=op.operation_id,
                 reason_code=f"artifact_{op.artifact_state.value}",
@@ -542,31 +708,15 @@ class ExportAuthorizationService:
                 "artifact_unavailable", 410, "Export archive is no longer available."
             )
 
-        try:
-            if credentials.signed_grant is not None:
-                grant_id, grant_until = self._auth.verify_download_step_up(
-                    principal, op, credentials, now_ms=now_ms
-                )
-            else:
-                grant_id, grant_until = self._auth.check_download_grant(
-                    principal, op, credentials, now_ms=now_ms
-                )
-        except ExportAuthError as exc:
-            self._audit_denial(
-                principal,
-                event_type=ExportEventType.DOWNLOAD_DENIED,
-                operation_id=op.operation_id,
-                reason_code=exc.code,
-                now_ms=now_ms,
-            )
-            raise
-
+        grant_id, grant_until = self._resolve_download_grant(
+            principal, op, credentials, now_ms=now_ms
+        )
         authorized_until = min(grant_until, op.expires_at)
         if principal.reactivation_deadline_ms is not None:
             authorized_until = min(authorized_until, principal.reactivation_deadline_ms)
         if now_ms >= authorized_until:
-            self._audit_denial(
-                principal,
+            self._record_denial(
+                ctx,
                 event_type=ExportEventType.DOWNLOAD_DENIED,
                 operation_id=op.operation_id,
                 reason_code="download_window_elapsed",

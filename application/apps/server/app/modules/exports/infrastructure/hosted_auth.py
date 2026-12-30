@@ -12,6 +12,7 @@ from sqlalchemy import text
 from app.modules.exports.application.authorization import (
     MAX_STEP_UP_VALIDITY_MS,
     AdmissionReceiptRecord,
+    AuditDenialContext,
     ExportAuthError,
     ExportAuthPrincipal,
     ExportChallengeResult,
@@ -23,6 +24,7 @@ from app.modules.exports.application.authorization import (
     security_revision_tag,
 )
 from app.modules.exports.domain.lifecycle import ExportActorKind, ExportOperationRecord
+from app.modules.hosted_access.application.identity_setup import DAY
 from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
@@ -34,6 +36,9 @@ from app.modules.hosted_access.infrastructure.source_sessions import (
     check_csrf,
     session_row,
 )
+
+GRACE_EXPORT_WINDOW_MS = 30 * DAY
+REACTIVATION_EXPORT_WINDOW_MS = 90 * DAY
 
 
 @dataclass(frozen=True)
@@ -50,21 +55,61 @@ def _check_subscription_window(
     *,
     now_ms: int,
     reactivation_deadline_ms: int | None,
+    audit_context: AuditDenialContext,
 ) -> int | None:
+    effective_at = int(meta["subscription_effective_at"])
     lifecycle = str(meta["subscription_lifecycle"])
-    if lifecycle in {"active", "trial", "grace"}:
-        return None
-    if reactivation_deadline_ms is not None and now_ms < reactivation_deadline_ms:
-        return reactivation_deadline_ms
+    expires_at = meta["subscription_expires_at"]
+    if now_ms < effective_at or lifecycle == "cancelled":
+        raise ExportAuthError(
+            "subscription_export_denied",
+            403,
+            "Workspace subscription does not permit CSV export.",
+            audit_context=audit_context,
+        )
+    if expires_at is None:
+        if lifecycle in {"active", "trial", "grace"}:
+            return None
+        if reactivation_deadline_ms is not None and now_ms < reactivation_deadline_ms:
+            return reactivation_deadline_ms
+        raise ExportAuthError(
+            "subscription_export_denied",
+            403,
+            "Workspace subscription requires verified reactivation before exporting.",
+            audit_context=audit_context,
+        )
+
+    exp = int(expires_at)
+    day_30 = exp + GRACE_EXPORT_WINDOW_MS
+    day_90 = exp + REACTIVATION_EXPORT_WINDOW_MS
+    if now_ms < exp and lifecycle in {"active", "trial", "grace"}:
+        return day_30
+    if now_ms < day_30:
+        # Days 1-30 post-expiry: self-service read/export allowed, capped at Day 30.
+        return day_30
+    if now_ms < day_90:
+        # Days 31-90 post-expiry: requires SUB-006 verified export-only reactivation.
+        if reactivation_deadline_ms is not None and now_ms < reactivation_deadline_ms:
+            return min(reactivation_deadline_ms, day_90)
+        raise ExportAuthError(
+            "subscription_export_denied",
+            403,
+            "Workspace subscription requires verified reactivation before exporting.",
+            audit_context=audit_context,
+        )
     raise ExportAuthError(
         "subscription_export_denied",
         403,
-        "Workspace subscription requires verified reactivation before exporting.",
+        "Workspace export window has ended under the retention policy.",
+        audit_context=audit_context,
     )
 
 
 def _cap_expiry(
-    verified_at: int, *, session_expires_at: int, reactivation_deadline_ms: int | None
+    verified_at: int,
+    *,
+    session_expires_at: int,
+    reactivation_deadline_ms: int | None,
 ) -> int:
     deadline = min(verified_at + MAX_STEP_UP_VALIDITY_MS, session_expires_at)
     if reactivation_deadline_ms is not None:
@@ -88,6 +133,21 @@ def _translate_hosted_error(exc: Exception) -> ExportAuthError:
     return ExportAuthError("verification_denied", 403, "Fresh verification failed or was denied.")
 
 
+def _denial_context(meta, sess, member) -> AuditDenialContext:
+    actor_kind = (
+        ExportActorKind.PRIMARY
+        if member is not None and str(member["role"]) == "primary"
+        else ExportActorKind.MEMBER
+    )
+    return AuditDenialContext(
+        workspace_id=str(meta["workspace_id"]),
+        workspace_generation=int(meta["restore_generation"]),
+        actor_kind=actor_kind,
+        actor_id=str(sess["member_id"]),
+        session_id=str(sess["session_id"]),
+    )
+
+
 class HostedExportAuthAdapter:
     """Destination-owned hosted authorization & step-up receipt backend using access.sqlite."""
 
@@ -106,14 +166,13 @@ class HostedExportAuthAdapter:
                 "Workspace integrity checks failed; CSV export is unavailable.",
             )
 
-    def _load_active_primary(
+    def _load_session_and_member(
         self,
         connection,
         credentials: ExportRequestCredentials,
         *,
-        require_csrf: bool,
         now_ms: int,
-    ) -> tuple[dict, dict, dict, ExportAuthPrincipal]:
+    ) -> tuple[dict, dict, dict]:
         self._check_runtime_health()
         if not credentials.cookie:
             raise ExportAuthError("session_expired", 401, "Authentication is required.")
@@ -132,13 +191,6 @@ class HostedExportAuthAdapter:
             ) from exc
         except ProviderUnavailable as exc:
             raise _translate_hosted_error(exc) from exc
-        if require_csrf:
-            try:
-                check_csrf(row, credentials.csrf or "")
-            except (ProviderDenied, PermissionError) as exc:
-                raise ExportAuthError(
-                    "csrf_failed", 403, "CSRF verification failed; refresh and retry."
-                ) from exc
 
         member = (
             connection.execute(
@@ -156,11 +208,34 @@ class HostedExportAuthAdapter:
             )
         if row["member_session_generation"] != member["session_generation"]:
             raise ExportAuthError("session_expired", 401, "Session has been revoked.")
+        return dict(meta), dict(row), dict(member)
+
+    def _load_active_primary(
+        self,
+        connection,
+        credentials: ExportRequestCredentials,
+        *,
+        require_csrf: bool,
+        now_ms: int,
+    ) -> tuple[dict, dict, dict, ExportAuthPrincipal]:
+        meta, row, member = self._load_session_and_member(connection, credentials, now_ms=now_ms)
+        audit_ctx = _denial_context(meta, row, member)
+        if require_csrf:
+            try:
+                check_csrf(row, credentials.csrf or "")
+            except (ProviderDenied, PermissionError) as exc:
+                raise ExportAuthError(
+                    "csrf_failed",
+                    403,
+                    "CSRF verification failed; refresh and retry.",
+                    audit_context=audit_ctx,
+                ) from exc
         if not has_capability(str(member["role"]), Capability.WORKSPACE_EXPORT_CSV):
             raise ExportAuthError(
                 "insufficient_role",
                 403,
                 "Only the workspace Primary can export workspace records to CSV.",
+                audit_context=audit_ctx,
             )
 
         reactivation = (
@@ -169,7 +244,10 @@ class HostedExportAuthAdapter:
             else None
         )
         deadline_cap = _check_subscription_window(
-            meta, now_ms=now_ms, reactivation_deadline_ms=reactivation
+            meta,
+            now_ms=now_ms,
+            reactivation_deadline_ms=reactivation,
+            audit_context=audit_ctx,
         )
         principal = ExportAuthPrincipal(
             mode="hosted",
@@ -185,7 +263,7 @@ class HostedExportAuthAdapter:
             member_session_generation=int(member["session_generation"]),
             reactivation_deadline_ms=deadline_cap,
         )
-        return dict(meta), dict(row), dict(member), principal
+        return meta, row, member, principal
 
     def authenticate_primary(
         self,
@@ -207,7 +285,7 @@ class HostedExportAuthAdapter:
         *,
         now_ms: int,
     ) -> ExportChallengeResult:
-        self.authenticate_primary(credentials, require_csrf=True, now_ms=now_ms)
+        principal = self.authenticate_primary(credentials, require_csrf=True, now_ms=now_ms)
         request_hash = compute_export_challenge_hash(spec)
         try:
             challenge_id, deadline = self._sessions.begin_recent(
@@ -215,6 +293,14 @@ class HostedExportAuthAdapter:
             )
         except (SessionExpired, ProviderDenied, ProviderUnavailable, PermissionError) as exc:
             raise _translate_hosted_error(exc) from exc
+        if principal.reactivation_deadline_ms is not None:
+            deadline = min(deadline, principal.reactivation_deadline_ms)
+        if deadline <= now_ms:
+            raise ExportAuthError(
+                "subscription_export_denied",
+                403,
+                "Workspace export window has elapsed.",
+            )
         return ExportChallengeResult(
             challenge_id=challenge_id,
             request_hash=request_hash,
@@ -225,15 +311,21 @@ class HostedExportAuthAdapter:
         self,
         principal: ExportAuthPrincipal,
         request_key_fingerprint: str,
+        *,
+        now_ms: int,
     ) -> AdmissionReceiptRecord | None:
         with self._sessions.engine.connect() as conn, conn.begin():
             _, meta = self._sessions.destination._current(conn, enabled=True)
             row = (
                 conn.execute(
                     text(
-                        "SELECT * FROM main.export_admission_receipts "
-                        "WHERE operator_id=:oid AND workspace_generation=:gen "
-                        "AND member_id=:mid AND request_key_fingerprint=:fp"
+                        "SELECT er.*, s.revoked_at AS sess_revoked_at, "
+                        "s.expires_at AS sess_expires_at "
+                        "FROM main.export_admission_receipts er "
+                        "JOIN main.access_sessions s ON s.session_id = er.session_id "
+                        "WHERE er.operator_id=:oid AND er.workspace_generation=:gen "
+                        "AND er.member_id=:mid AND er.request_key_fingerprint=:fp "
+                        "ORDER BY er.verified_at DESC LIMIT 1"
                     ),
                     {
                         "oid": meta["operator_id"],
@@ -247,14 +339,17 @@ class HostedExportAuthAdapter:
             )
             if row is None:
                 return None
-            # Receipts from a superseded security revision are treated as revoked.
             revoked = row["revoked_at"]
-            if revoked is None and (
+            session_dead = row["sess_revoked_at"] is not None or now_ms >= int(
+                row["sess_expires_at"]
+            )
+            revision_superseded = (
                 row["access_epoch"] != principal.access_epoch
                 or row["session_generation"] != principal.session_generation
                 or row["member_session_generation"] != principal.member_session_generation
-            ):
-                revoked = row["verified_at"]
+            )
+            if revoked is None and (session_dead or revision_superseded):
+                revoked = max(now_ms, int(row["verified_at"]))
             return AdmissionReceiptRecord(
                 receipt_id=str(row["receipt_id"]),
                 workspace_generation=int(row["workspace_generation"]),
@@ -266,6 +361,47 @@ class HostedExportAuthAdapter:
                 verified_at=int(row["verified_at"]),
                 expires_at=int(row["expires_at"]),
                 revoked_at=None if revoked is None else int(revoked),
+            )
+
+    def _retire_prior_active_receipts(
+        self,
+        conn,
+        operator_id: str,
+        principal: ExportAuthPrincipal,
+        request_key_fingerprint: str,
+        now_ms: int,
+    ) -> None:
+        prior_ids = (
+            conn.execute(
+                text(
+                    "SELECT receipt_id FROM main.export_admission_receipts "
+                    "WHERE operator_id=:oid AND workspace_generation=:gen "
+                    "AND member_id=:mid AND request_key_fingerprint=:fp AND revoked_at IS NULL"
+                ),
+                {
+                    "oid": operator_id,
+                    "gen": principal.workspace_generation,
+                    "mid": principal.member_id,
+                    "fp": request_key_fingerprint,
+                },
+            )
+            .scalars()
+            .all()
+        )
+        for rid in prior_ids:
+            conn.execute(
+                text(
+                    "UPDATE main.export_download_grants SET revoked_at=MAX(:now, verified_at) "
+                    "WHERE receipt_id=:rid AND revoked_at IS NULL"
+                ),
+                {"now": now_ms, "rid": rid},
+            )
+            conn.execute(
+                text(
+                    "UPDATE main.export_admission_receipts SET revoked_at=MAX(:now, verified_at) "
+                    "WHERE receipt_id=:rid AND revoked_at IS NULL"
+                ),
+                {"now": now_ms, "rid": rid},
             )
 
     def verify_and_record_admission(
@@ -328,6 +464,13 @@ class HostedExportAuthAdapter:
                     403,
                     "Session or reactivation window is too short for export verification.",
                 )
+            self._retire_prior_active_receipts(
+                conn,
+                str(meta["operator_id"]),
+                current,
+                request_key_fingerprint,
+                now_ms,
+            )
             receipt_id = str(uuid4())
             conn.execute(
                 text(
@@ -356,7 +499,6 @@ class HostedExportAuthAdapter:
                     "exp": expires_at,
                 },
             )
-            # Mint narrow same-session 5-min download grant atomically with receipt.
             conn.execute(
                 text(
                     "INSERT INTO main.export_download_grants ("
@@ -501,10 +643,24 @@ class HostedExportAuthAdapter:
         *,
         now_ms: int,
     ) -> tuple[str | None, int]:
+        unbound_receipt_id: str | None = None
+        result: tuple[str, int] | None = None
         with self._sessions.engine.connect() as conn, conn.begin():
             meta, sess, _, current = self._load_active_primary(
                 conn, credentials, require_csrf=True, now_ms=now_ms
             )
+            params = {
+                "oid": meta["operator_id"],
+                "gen": current.workspace_generation,
+                "op_id": operation.operation_id,
+                "fp": operation.request_key_fingerprint,
+                "mid": current.member_id,
+                "sid": sess["session_id"],
+                "ep": current.access_epoch,
+                "sg": current.session_generation,
+                "mg": current.member_session_generation,
+                "now": now_ms,
+            }
             row = (
                 conn.execute(
                     text(
@@ -515,42 +671,58 @@ class HostedExportAuthAdapter:
                         "AND member_session_generation=:mg AND revoked_at IS NULL "
                         "AND expires_at>:now ORDER BY expires_at DESC LIMIT 1"
                     ),
-                    {
-                        "oid": meta["operator_id"],
-                        "gen": current.workspace_generation,
-                        "op_id": operation.operation_id,
-                        "mid": current.member_id,
-                        "sid": sess["session_id"],
-                        "ep": current.access_epoch,
-                        "sg": current.session_generation,
-                        "mg": current.member_session_generation,
-                        "now": now_ms,
-                    },
+                    params,
                 )
                 .mappings()
                 .one_or_none()
             )
-            if row is None:
-                raise ExportAuthError(
-                    "download_verification_required",
-                    403,
-                    "Fresh step-up verification is required to download this export.",
+            if row is not None:
+                return str(row["grant_id"]), int(row["expires_at"])
+            # Fallback reconciliation if a crash occurred between admit_operation and bind_receipt_operation.
+            fallback = (
+                conn.execute(
+                    text(
+                        "SELECT g.grant_id, g.expires_at, g.receipt_id "
+                        "FROM main.export_download_grants g "
+                        "JOIN main.export_admission_receipts r ON r.receipt_id = g.receipt_id "
+                        "WHERE g.operator_id=:oid AND g.workspace_generation=:gen "
+                        "AND g.operation_id IS NULL AND g.member_id=:mid AND g.session_id=:sid "
+                        "AND g.access_epoch=:ep AND g.session_generation=:sg "
+                        "AND g.member_session_generation=:mg AND g.revoked_at IS NULL "
+                        "AND g.expires_at>:now AND r.revoked_at IS NULL "
+                        "AND r.request_key_fingerprint=:fp "
+                        "ORDER BY g.expires_at DESC LIMIT 1"
+                    ),
+                    params,
                 )
-            return str(row["grant_id"]), int(row["expires_at"])
+                .mappings()
+                .one_or_none()
+            )
+            if fallback is not None:
+                unbound_receipt_id = str(fallback["receipt_id"])
+                result = (str(fallback["grant_id"]), int(fallback["expires_at"]))
+        if unbound_receipt_id is not None and result is not None:
+            self.bind_receipt_operation(unbound_receipt_id, operation.operation_id)
+            return result
+        raise ExportAuthError(
+            "download_verification_required",
+            403,
+            "Fresh step-up verification is required to download this export.",
+        )
 
     def revoke_session_grants(self, session_id: str, *, now_ms: int) -> None:
         """Revoke all export download grants and unadmitted receipts for one signed-out session."""
         with self._sessions.mutation() as conn:
             conn.execute(
                 text(
-                    "UPDATE main.export_download_grants SET revoked_at=:now "
+                    "UPDATE main.export_download_grants SET revoked_at=MAX(:now, verified_at) "
                     "WHERE session_id=:sid AND revoked_at IS NULL"
                 ),
                 {"now": now_ms, "sid": session_id},
             )
             conn.execute(
                 text(
-                    "UPDATE main.export_admission_receipts SET revoked_at=:now "
+                    "UPDATE main.export_admission_receipts SET revoked_at=MAX(:now, verified_at) "
                     "WHERE session_id=:sid AND revoked_at IS NULL"
                 ),
                 {"now": now_ms, "sid": session_id},
@@ -561,14 +733,14 @@ class HostedExportAuthAdapter:
         with self._sessions.mutation() as conn:
             conn.execute(
                 text(
-                    "UPDATE main.export_download_grants SET revoked_at=:now "
+                    "UPDATE main.export_download_grants SET revoked_at=MAX(:now, verified_at) "
                     "WHERE member_id=:mid AND revoked_at IS NULL"
                 ),
                 {"now": now_ms, "mid": member_id},
             )
             conn.execute(
                 text(
-                    "UPDATE main.export_admission_receipts SET revoked_at=:now "
+                    "UPDATE main.export_admission_receipts SET revoked_at=MAX(:now, verified_at) "
                     "WHERE member_id=:mid AND revoked_at IS NULL"
                 ),
                 {"now": now_ms, "mid": member_id},
@@ -579,14 +751,14 @@ class HostedExportAuthAdapter:
         with self._sessions.mutation() as conn:
             conn.execute(
                 text(
-                    "UPDATE main.export_download_grants SET revoked_at=:now "
+                    "UPDATE main.export_download_grants SET revoked_at=MAX(:now, verified_at) "
                     "WHERE revoked_at IS NULL"
                 ),
                 {"now": now_ms},
             )
             conn.execute(
                 text(
-                    "UPDATE main.export_admission_receipts SET revoked_at=:now "
+                    "UPDATE main.export_admission_receipts SET revoked_at=MAX(:now, verified_at) "
                     "WHERE revoked_at IS NULL"
                 ),
                 {"now": now_ms},

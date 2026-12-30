@@ -853,3 +853,453 @@ def test_standalone_adapter_isolation_and_local_confirmation(tmp_path: Path) -> 
         assert dl.operation.operation_id == op_id
     finally:
         store.close()
+
+
+def test_a3_01_a3_02_a3_05_session_bound_receipt_fresh_recovery_and_unbound_grant(
+    tmp_path: Path,
+) -> None:
+    """Covers A3-01 (cross-session receipt block), A3-02 (expired re-verify), A3-05 (unbound grant)."""
+    from app.modules.exports.domain.lifecycle import fingerprint_request_key
+
+    fix = _HostedFixture(tmp_path)
+    reg = ExportRegistry()
+    plan = reg.plan_selection(["portfolio/properties"])
+    try:
+        sid1, c1, csrf1 = fix.seed_session(fix.primary_member_id, "sub-primary")
+        sid2, c2, csrf2 = fix.seed_session(fix.primary_member_id, "sub-primary")
+        creds1 = ExportRequestCredentials(cookie=c1, csrf=csrf1)
+        creds2 = ExportRequestCredentials(cookie=c2, csrf=csrf2)
+
+        # 1. A3-01: Session 1 creates an unadmitted receipt, then signs out.
+        req1 = VerifyAndAdmitRequest("sess-key", plan, False, 2048, creds1)
+        ch1 = fix.service.begin_generation_challenge(req1, now_ms=fix.now[0])
+        g1 = fix.sign_recent_grant(
+            challenge_id=ch1.challenge_id, session_id=sid1, request_hash=ch1.request_hash
+        )
+        p1 = fix.auth_adapter.authenticate_primary(creds1, require_csrf=True, now_ms=fix.now[0])
+        fp1 = fingerprint_request_key(
+            workspace_id=fix.ws_id,
+            workspace_generation=1,
+            initiating_member_id=fix.primary_member_id,
+            raw_request_key="sess-key",
+        )
+        fix.auth_adapter.verify_and_record_admission(
+            p1,
+            VerifyAndAdmitRequest(
+                "sess-key",
+                plan,
+                False,
+                2048,
+                ExportRequestCredentials(cookie=c1, csrf=csrf1, signed_grant=g1.get_secret_value()),
+            ),
+            fp1,
+            now_ms=fix.now[0],
+        )
+        # Sign out Session 1 in access_sessions directly.
+        with immediate_transaction(fix.access_engine) as conn:
+            conn.execute(
+                text("UPDATE main.access_sessions SET revoked_at=:now WHERE session_id=:sid"),
+                {"now": fix.now[0] + 100, "sid": sid1},
+            )
+        # Session 2 MUST NOT resume Session 1's receipt without fresh verification!
+        with pytest.raises(ExportAuthError) as exc_cross:
+            fix.service.admit_verified_export(
+                VerifyAndAdmitRequest("sess-key", plan, False, 2048, creds2),
+                now_ms=fix.now[0] + 200,
+            )
+        assert exc_cross.value.status_code == 403
+        assert exc_cross.value.code == "verification_required"
+
+        # 2. A3-02: Fresh step-up on the SAME key (even after prior receipt expired/revoked) SUCCEEDS!
+        fix.now[0] += MAX_STEP_UP_VALIDITY_MS + 10_000
+        req2 = VerifyAndAdmitRequest("sess-key", plan, False, 2048, creds2)
+        ch2 = fix.service.begin_generation_challenge(req2, now_ms=fix.now[0])
+        g2 = fix.sign_recent_grant(
+            challenge_id=ch2.challenge_id, session_id=sid2, request_hash=ch2.request_hash
+        )
+        admitted = fix.service.admit_verified_export(
+            VerifyAndAdmitRequest(
+                "sess-key",
+                plan,
+                False,
+                2048,
+                ExportRequestCredentials(cookie=c2, csrf=csrf2, signed_grant=g2.get_secret_value()),
+            ),
+            now_ms=fix.now[0],
+        )
+        assert admitted.replayed is False
+        assert admitted.operation.lifecycle_state == ExportJobState.QUEUED
+    finally:
+        fix.close()
+
+
+def test_a3_05_unbound_grant_recovered_after_crash_between_admit_and_bind(tmp_path: Path) -> None:
+    """Prove 5-min download grant still works when crash skips bind_receipt_operation."""
+    from app.modules.exports.application.store_ports import AdmitOperationRequest
+    from app.modules.exports.domain.lifecycle import ExportActorKind, fingerprint_request_key
+
+    fix = _HostedFixture(tmp_path)
+    reg = ExportRegistry()
+    plan = reg.plan_selection(["portfolio/properties"])
+    try:
+        sid, cookie, csrf = fix.seed_session(fix.primary_member_id, "sub-primary")
+        creds = ExportRequestCredentials(cookie=cookie, csrf=csrf)
+        req = VerifyAndAdmitRequest("crash-bind-key", plan, False, 2048, creds)
+        ch = fix.service.begin_generation_challenge(req, now_ms=fix.now[0])
+        signed = fix.sign_recent_grant(
+            challenge_id=ch.challenge_id, session_id=sid, request_hash=ch.request_hash
+        )
+        principal = fix.auth_adapter.authenticate_primary(
+            creds, require_csrf=True, now_ms=fix.now[0]
+        )
+        fp = fingerprint_request_key(
+            workspace_id=fix.ws_id,
+            workspace_generation=1,
+            initiating_member_id=fix.primary_member_id,
+            raw_request_key="crash-bind-key",
+        )
+        # Persist receipt + grant (operation_id=NULL) in access.sqlite.
+        fix.auth_adapter.verify_and_record_admission(
+            principal,
+            VerifyAndAdmitRequest(
+                "crash-bind-key",
+                plan,
+                False,
+                2048,
+                ExportRequestCredentials(
+                    cookie=cookie, csrf=csrf, signed_grant=signed.get_secret_value()
+                ),
+            ),
+            fp,
+            now_ms=fix.now[0],
+        )
+        # Commit operation in exports.sqlite WITHOUT calling bind_receipt_operation (simulated crash).
+        admitted = fix.store.admit_operation(
+            AdmitOperationRequest(
+                workspace_id=fix.ws_id,
+                workspace_generation=1,
+                initiating_member_id=fix.primary_member_id,
+                authority_revision=1,
+                raw_request_key="crash-bind-key",
+                plan=plan,
+                reserved_bytes=2048,
+                actor_kind=ExportActorKind.PRIMARY,
+                session_id=sid,
+            ),
+            now_ms=fix.now[0],
+        )
+        op_id = admitted.operation.operation_id
+        fix.publish_operation(op_id, handle="h-unbound")
+
+        # Client recovers via GET /by-key/{key} and downloads within 5 minutes: MUST SUCCEED!
+        recovered = fix.service.get_by_request_key(
+            "crash-bind-key", creds, now_ms=fix.now[0] + 1_000
+        )
+        assert recovered.operation_id == op_id
+        dl = fix.service.authorize_download(op_id, creds, now_ms=fix.now[0] + 2_000)
+        assert dl.grant_id is not None
+    finally:
+        fix.close()
+
+
+def test_a3_03_a3_04_a3_07_subscription_windows_access_denied_audit_and_guards(
+    tmp_path: Path,
+) -> None:
+    """Covers A3-03 (Days 1-30 / 31-90 / 91+ / stale trial), A3-04 (ACCESS_DENIED), A3-07."""
+    reactivation: list[int | None] = [None]
+    fix = _HostedFixture(
+        tmp_path,
+        policy=HostedExportAuthPolicy(reactivation_deadline_reader=lambda: reactivation[0]),
+    )
+    reg = ExportRegistry()
+    plan = reg.plan_selection(["portfolio/properties"])
+    try:
+        sid, cookie, csrf = fix.seed_session(fix.primary_member_id, "sub-primary")
+        creds = ExportRequestCredentials(cookie=cookie, csrf=csrf)
+        admin_mid = fix.seed_member(
+            "administrator", "sub-admin2", "admin2@example.invalid", "Admin2"
+        )
+        _, a_cookie, a_csrf = fix.seed_session(admin_mid, "sub-admin2")
+
+        # A3-04: Non-Primary role denial records ACCESS_DENIED audit event.
+        with pytest.raises(ExportAuthError) as exc_admin:
+            fix.service.list_recent(
+                ExportRequestCredentials(cookie=a_cookie, csrf=a_csrf), now_ms=fix.now[0]
+            )
+        assert exc_admin.value.code == "insufficient_role"
+        denied_events = [
+            e
+            for e in fix.store.list_events(fix.ws_id)
+            if e.event_type == ExportEventType.ACCESS_DENIED
+        ]
+        assert any(e.reason_code == "insufficient_role" for e in denied_events)
+
+        # A3-07: All-blocked plan rejected 422 BEFORE issuing challenge.
+        blocked_plan = reg.plan_selection(
+            ["money/financial_activity"], read_blocked_modules=frozenset({"finance"})
+        )
+        with pytest.raises(ExportAuthError) as exc_unrunnable:
+            fix.service.begin_generation_challenge(
+                VerifyAndAdmitRequest("blk-key", blocked_plan, False, 1024, creds),
+                now_ms=fix.now[0],
+            )
+        assert exc_unrunnable.value.status_code == 422
+        assert exc_unrunnable.value.code == "no_runnable_selected_datasets"
+
+        # A3-03 Case 1: Trial expired 100 days ago (even if lifecycle still 'trial') -> DENIED.
+        with immediate_transaction(fix.access_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE main.access_meta SET subscription_lifecycle='trial', "
+                    "subscription_effective_at=:eff, subscription_expires_at=:exp WHERE id=1"
+                ),
+                {"eff": fix.now[0] - 130 * DAY, "exp": fix.now[0] - 100 * DAY},
+            )
+        with pytest.raises(ExportAuthError) as exc_stale_trial:
+            fix.service.list_recent(creds, now_ms=fix.now[0])
+        assert exc_stale_trial.value.code == "subscription_export_denied"
+
+        # A3-03 Case 2: Days 1-30 post-expiry (expired 5 days ago) -> ALLOWED, capped at Day 30!
+        exp_5d_ago = fix.now[0] - 5 * DAY
+        with immediate_transaction(fix.access_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE main.access_meta SET subscription_lifecycle='expired', "
+                    "subscription_effective_at=:eff, subscription_expires_at=:exp WHERE id=1"
+                ),
+                {"eff": fix.now[0] - 35 * DAY, "exp": exp_5d_ago},
+            )
+        principal_d5 = fix.auth_adapter.authenticate_primary(
+            creds, require_csrf=False, now_ms=fix.now[0]
+        )
+        assert principal_d5.reactivation_deadline_ms == exp_5d_ago + 30 * DAY
+
+        # A3-03 Case 3: Days 31-90 (expired 45 days ago) -> denied without reactivation, allowed with cap.
+        exp_45d_ago = fix.now[0] - 45 * DAY
+        with immediate_transaction(fix.access_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE main.access_meta SET subscription_lifecycle='expired', "
+                    "subscription_effective_at=:eff, subscription_expires_at=:exp WHERE id=1"
+                ),
+                {"eff": fix.now[0] - 75 * DAY, "exp": exp_45d_ago},
+            )
+        with pytest.raises(ExportAuthError) as exc_d45:
+            fix.service.list_recent(creds, now_ms=fix.now[0])
+        assert exc_d45.value.code == "subscription_export_denied"
+
+        # With SUB-006 reactivation 60 seconds from now -> begin_challenge deadline is capped (A3-07)!
+        reactivation[0] = fix.now[0] + 60_000
+        ch_cap = fix.service.begin_generation_challenge(
+            VerifyAndAdmitRequest("cap-key", plan, False, 1024, creds),
+            now_ms=fix.now[0],
+        )
+        assert ch_cap.expires_at == reactivation[0]
+
+        # A3-03 Case 4: Day 91+ -> DENIED even if reactivation_deadline_ms is set.
+        with immediate_transaction(fix.access_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE main.access_meta SET subscription_lifecycle='expired', "
+                    "subscription_effective_at=:eff, subscription_expires_at=:exp WHERE id=1"
+                ),
+                {"eff": fix.now[0] - 120 * DAY, "exp": fix.now[0] - 91 * DAY},
+            )
+        with pytest.raises(ExportAuthError) as exc_d91:
+            fix.service.list_recent(creds, now_ms=fix.now[0])
+        assert exc_d91.value.code == "subscription_export_denied"
+
+        # Restore active subscription, admit & publish an op, then test A3-04 foreign Primary &
+        # stale generation on begin_download_challenge, plus A3-07 clock-skew revocation!
+        with immediate_transaction(fix.access_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE main.access_meta SET subscription_lifecycle='active', "
+                    "subscription_expires_at=NULL WHERE id=1"
+                )
+            )
+        reactivation[0] = None
+        ch_ok = fix.service.begin_generation_challenge(
+            VerifyAndAdmitRequest("ok-key", plan, False, 1024, creds),
+            now_ms=fix.now[0],
+        )
+        g_ok = fix.sign_recent_grant(
+            challenge_id=ch_ok.challenge_id, session_id=sid, request_hash=ch_ok.request_hash
+        )
+        op_id = fix.service.admit_verified_export(
+            VerifyAndAdmitRequest(
+                "ok-key",
+                plan,
+                False,
+                1024,
+                ExportRequestCredentials(
+                    cookie=cookie, csrf=csrf, signed_grant=g_ok.get_secret_value()
+                ),
+            ),
+            now_ms=fix.now[0],
+        ).operation.operation_id
+        fix.publish_operation(op_id, handle="h-a304")
+
+        # A3-07: Revoking with slightly skewed clock (now < verified_at) succeeds without CHECK abort.
+        fix.auth_adapter.revoke_session_grants(sid, now_ms=fix.now[0] - 5_000)
+
+        # A3-04: Fresh download step-up records VERIFICATION_SUCCEEDED.
+        dl_ch = fix.service.begin_download_challenge(op_id, creds, now_ms=fix.now[0] + 1_000)
+        dl_g = fix.sign_recent_grant(
+            challenge_id=dl_ch.challenge_id, session_id=sid, request_hash=dl_ch.request_hash
+        )
+        fix.service.authorize_download(
+            op_id,
+            ExportRequestCredentials(
+                cookie=cookie, csrf=csrf, signed_grant=dl_g.get_secret_value()
+            ),
+            now_ms=fix.now[0] + 1_000,
+        )
+        op_events = fix.store.list_events(fix.ws_id, operation_id=op_id)
+        assert any(
+            e.event_type == ExportEventType.VERIFICATION_SUCCEEDED
+            and e.reason_code == "download_verified"
+            for e in op_events
+        )
+
+        # A3-04: Stale workspace generation rejected by begin_download_challenge (410).
+        with immediate_transaction(fix.access_engine) as conn:
+            conn.execute(text("UPDATE main.access_meta SET restore_generation=2 WHERE id=1"))
+        with pytest.raises(ExportAuthError) as exc_stale_gen:
+            fix.service.begin_download_challenge(op_id, creds, now_ms=fix.now[0] + 2_000)
+        assert exc_stale_gen.value.status_code == 410
+
+        # A3-04: Foreign Primary requesting prior Primary's operation -> 404 + ACCESS_DENIED audit.
+        new_primary_mid = fix.seed_member("editor", "sub-new-prim", "newp@example.invalid", "NewP")
+        with immediate_transaction(fix.access_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE main.workspace_members SET role='administrator', revision=revision+1 "
+                    "WHERE member_id=:old_mid"
+                ),
+                {"old_mid": fix.primary_member_id},
+            )
+            conn.execute(
+                text(
+                    "UPDATE main.workspace_members SET role='primary', revision=revision+1 "
+                    "WHERE member_id=:new_mid"
+                ),
+                {"new_mid": new_primary_mid},
+            )
+        _, np_cookie, np_csrf = fix.seed_session(new_primary_mid, "sub-new-prim")
+        with pytest.raises(ExportAuthError) as exc_foreign:
+            fix.service.get_operation(
+                op_id,
+                ExportRequestCredentials(cookie=np_cookie, csrf=np_csrf),
+                now_ms=fix.now[0] + 3_000,
+            )
+        assert exc_foreign.value.status_code == 404
+        assert any(
+            e.event_type == ExportEventType.ACCESS_DENIED and e.reason_code == "foreign_operation"
+            for e in fix.store.list_events(fix.ws_id, operation_id=op_id)
+        )
+    finally:
+        fix.close()
+
+
+def test_a3_06_download_grant_unique_challenge_and_schema_validation(tmp_path: Path) -> None:
+    """Covers A3-06: UNIQUE(challenge_id) on export_download_grants and _source_relationships."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.platform.hosted_schema import HostedSchemaError
+
+    fix = _HostedFixture(tmp_path)
+    reg = ExportRegistry()
+    plan = reg.plan_selection(["portfolio/properties"])
+    try:
+        sid, cookie, csrf = fix.seed_session(fix.primary_member_id, "sub-primary")
+        creds = ExportRequestCredentials(cookie=cookie, csrf=csrf)
+        ch = fix.service.begin_generation_challenge(
+            VerifyAndAdmitRequest("uniq-ch-key", plan, False, 1024, creds),
+            now_ms=fix.now[0],
+        )
+        grant = fix.sign_recent_grant(
+            challenge_id=ch.challenge_id, session_id=sid, request_hash=ch.request_hash
+        )
+        op_id = fix.service.admit_verified_export(
+            VerifyAndAdmitRequest(
+                "uniq-ch-key",
+                plan,
+                False,
+                1024,
+                ExportRequestCredentials(
+                    cookie=cookie, csrf=csrf, signed_grant=grant.get_secret_value()
+                ),
+            ),
+            now_ms=fix.now[0],
+        ).operation.operation_id
+
+        # 1. Duplicate challenge_id in export_download_grants is blocked by UNIQUE constraint.
+        with pytest.raises(IntegrityError):
+            with immediate_transaction(fix.access_engine) as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO main.export_download_grants ("
+                        "grant_id, operator_id, workspace_generation, operation_id, receipt_id, "
+                        "challenge_id, member_id, session_id, access_epoch, session_generation, "
+                        "member_session_generation, verified_at, expires_at"
+                        ") VALUES ("
+                        ":gid, :oid, 1, :op_id, NULL, :cid, :mid, :sid, 1, 1, 1, :now, :exp"
+                        ")"
+                    ),
+                    {
+                        "gid": str(uuid4()),
+                        "oid": fix.op_id,
+                        "op_id": op_id,
+                        "cid": ch.challenge_id,
+                        "mid": fix.primary_member_id,
+                        "sid": sid,
+                        "now": fix.now[0],
+                        "exp": fix.now[0] + 60_000,
+                    },
+                )
+
+        # 2. Out-of-bounds workspace_generation (> access_meta.restore_generation) fails validate_schema.
+        bad_ch = str(uuid4())
+        with immediate_transaction(fix.access_engine) as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO main.source_recent_challenges "
+                    "(challenge_id, session_id, request_hash, created_at, expires_at, consumed_at) "
+                    "VALUES (:cid, :sid, :rh, :now, :exp, :now)"
+                ),
+                {
+                    "cid": bad_ch,
+                    "sid": sid,
+                    "rh": "f" * 64,
+                    "now": fix.now[0],
+                    "exp": fix.now[0] + 60_000,
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO main.export_admission_receipts ("
+                    "receipt_id, operator_id, workspace_generation, member_id, session_id, "
+                    "access_epoch, session_generation, member_session_generation, challenge_id, "
+                    "request_key_fingerprint, selection_digest, accepted_version, verified_at, expires_at"
+                    ") VALUES ("
+                    ":rid, :oid, 99, :mid, :sid, 1, 1, 1, :cid, :fp, :sd, '1.0', :now, :exp"
+                    ")"
+                ),
+                {
+                    "rid": str(uuid4()),
+                    "oid": fix.op_id,
+                    "mid": fix.primary_member_id,
+                    "sid": sid,
+                    "cid": bad_ch,
+                    "fp": "e" * 64,
+                    "sd": "d" * 64,
+                    "now": fix.now[0],
+                    "exp": fix.now[0] + 60_000,
+                },
+            )
+        with fix.access_engine.begin() as conn:
+            with pytest.raises(HostedSchemaError):
+                validate_schema(conn, HostedStore.HOSTED_ACCESS, application_directory=APPLICATION)
+    finally:
+        fix.close()

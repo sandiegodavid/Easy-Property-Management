@@ -83,6 +83,8 @@ class StandaloneExportAuthAdapter:
         self,
         principal: ExportAuthPrincipal,
         request_key_fingerprint: str,
+        *,
+        now_ms: int,
     ) -> AdmissionReceiptRecord | None:
         return self._receipts.get(request_key_fingerprint)
 

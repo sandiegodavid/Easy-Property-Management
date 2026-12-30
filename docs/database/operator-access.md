@@ -495,7 +495,8 @@ transaction. Excluded from portable workspace backups and cleaned after expiry.
 | `expires_at` | `TIME` | No | — | Receipt validity deadline (`0 < expires_at - verified_at <= 300000`). Immutable. |
 | `revoked_at` | `TIME` | Yes | — | Optional revocation timestamp (`>= verified_at`); once set, immutable. |
 
-UNIQUE constraint: `(operator_id, workspace_generation, member_id, request_key_fingerprint)`.
+Partial UNIQUE index: `(operator_id, workspace_generation, member_id, request_key_fingerprint) WHERE revoked_at IS NULL`
+(allowing fresh step-up verification to supersede an expired or revoked unadmitted receipt).
 Indexes: `(expires_at)` and `(operator_id, member_id, session_id)`.
 
 ### `export_download_grants` — DATA-004
@@ -511,7 +512,7 @@ fresh `export_csv_download` step-up challenge. Excluded from portable workspace 
 | `workspace_generation` | `REV` | No | — | Bound workspace generation. Immutable. |
 | `operation_id` | `ID` | Yes | — | Logical `exports.sqlite` operation ID (`NULL -> ID` once when linked from admission receipt). |
 | `receipt_id` | `ID` | Yes | — | Optional FK `export_admission_receipts(receipt_id)` RESTRICT; at least one of `operation_id`/`receipt_id` must be non-null. |
-| `challenge_id` | `ID` | No | — | FK `source_recent_challenges(challenge_id)` RESTRICT. Immutable. |
+| `challenge_id` | `ID` | No | — | UNIQUE FK `source_recent_challenges(challenge_id)` RESTRICT. Immutable. |
 | `member_id` | `ID` | No | — | FK `workspace_members(member_id)` RESTRICT. Immutable. |
 | `session_id` | `ID` | No | — | FK `access_sessions(session_id)` RESTRICT. Immutable. |
 | `access_epoch` | `REV` | No | — | Bound `access_meta.access_epoch`. Immutable. |

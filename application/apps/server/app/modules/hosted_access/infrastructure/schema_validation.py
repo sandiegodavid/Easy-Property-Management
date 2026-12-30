@@ -231,8 +231,14 @@ def _source_relationships(connection):
         LEFT JOIN main.access_meta m ON m.id=1
         JOIN main.source_recent_challenges rc ON rc.challenge_id=er.challenge_id
         JOIN main.access_sessions s ON s.session_id=er.session_id
+        JOIN main.workspace_members wm ON wm.member_id=er.member_id
         WHERE m.id IS NULL
            OR er.operator_id!=m.operator_id
+           OR er.workspace_generation>m.restore_generation
+           OR er.access_epoch>m.access_epoch
+           OR er.session_generation>m.session_generation
+           OR er.member_session_generation>wm.session_generation
+           OR er.expires_at>s.expires_at
            OR rc.consumed_at IS NULL
            OR rc.session_id!=er.session_id
            OR s.member_id!=er.member_id
@@ -241,11 +247,31 @@ def _source_relationships(connection):
         LEFT JOIN main.access_meta m ON m.id=1
         JOIN main.source_recent_challenges rc ON rc.challenge_id=eg.challenge_id
         JOIN main.access_sessions s ON s.session_id=eg.session_id
+        JOIN main.workspace_members wm ON wm.member_id=eg.member_id
+        LEFT JOIN main.export_admission_receipts er ON er.receipt_id=eg.receipt_id
         WHERE m.id IS NULL
            OR eg.operator_id!=m.operator_id
+           OR eg.workspace_generation>m.restore_generation
+           OR eg.access_epoch>m.access_epoch
+           OR eg.session_generation>m.session_generation
+           OR eg.member_session_generation>wm.session_generation
+           OR eg.expires_at>s.expires_at
            OR rc.consumed_at IS NULL
            OR rc.session_id!=eg.session_id
            OR s.member_id!=eg.member_id
+           OR (
+               eg.receipt_id IS NOT NULL AND (
+                   er.receipt_id IS NULL
+                   OR eg.operator_id!=er.operator_id
+                   OR eg.workspace_generation!=er.workspace_generation
+                   OR eg.member_id!=er.member_id
+                   OR eg.session_id!=er.session_id
+                   OR eg.challenge_id!=er.challenge_id
+                   OR eg.access_epoch!=er.access_epoch
+                   OR eg.session_generation!=er.session_generation
+                   OR eg.member_session_generation!=er.member_session_generation
+               )
+           )
         LIMIT 1
     """).first()
     if invalid is not None:

@@ -490,13 +490,6 @@ def _export_verification():
         fk("member_id", "workspace_members.member_id"),
         fk("session_id", "access_sessions.session_id"),
         fk("challenge_id", "source_recent_challenges.challenge_id"),
-        sa.UniqueConstraint(
-            "operator_id",
-            "workspace_generation",
-            "member_id",
-            "request_key_fingerprint",
-            name="uq_export_admission_receipt_key",
-        ),
         sa.CheckConstraint(
             "expires_at>verified_at AND expires_at-verified_at<=300000",
             name="ck_export_receipt_lifetime",
@@ -505,6 +498,13 @@ def _export_verification():
             "revoked_at IS NULL OR revoked_at>=verified_at",
             name="ck_export_receipt_revoked",
         ),
+    )
+    op.create_index(
+        "export_admission_receipts_active_key",
+        "export_admission_receipts",
+        ["operator_id", "workspace_generation", "member_id", "request_key_fingerprint"],
+        unique=True,
+        sqlite_where=sa.text("revoked_at IS NULL"),
     )
     op.create_index(
         "export_admission_receipts_expiry",
@@ -524,7 +524,7 @@ def _export_verification():
         f("workspace_generation", "REV"),
         f("operation_id", "ID", nullable=True),
         f("receipt_id", "ID", nullable=True),
-        f("challenge_id", "ID"),
+        f("challenge_id", "ID", unique=True),
         f("member_id", "ID"),
         f("session_id", "ID"),
         f("access_epoch", "REV"),
