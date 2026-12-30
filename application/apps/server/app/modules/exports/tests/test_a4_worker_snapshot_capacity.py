@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.modules.exports.application.authorization import ExportAuthError
 from app.modules.exports.application.registry import ExportRegistry
 from app.modules.exports.application.store_ports import (
     AdmitOperationRequest,
@@ -40,6 +41,7 @@ from app.modules.exports.domain.lifecycle import (
     ExportActorKind,
     ExportJobState,
     ExportOperationRecord,
+    ExportStoreError,
 )
 from app.modules.exports.infrastructure.host_capacity import (
     FileHostCapacityManager,
@@ -132,13 +134,20 @@ class _FakeExecutor:
         on_stage=None,
         on_seal=None,
         cleanup_succeeds: bool = True,
+        artifact_cleanup_succeeds: bool = True,
         has_runnable_output: bool = True,
+        stage_updates: tuple[DatasetOutcomeUpdate, ...] | None = None,
+        stage_reason_code: str | None = None,
     ) -> None:
         self.on_stage = on_stage
         self.on_seal = on_seal
         self.cleanup_succeeds = cleanup_succeeds
+        self.artifact_cleanup_succeeds = artifact_cleanup_succeeds
         self.has_runnable_output = has_runnable_output
+        self.stage_updates = stage_updates
+        self.stage_reason_code = stage_reason_code
         self.cleaned_tokens: list[tuple[str, str | None]] = []
+        self.cleaned_artifacts: list[tuple[str, str | None]] = []
         self.last_snapshot_connection = None
         self.connection_closed_during_seal: bool | None = None
 
@@ -160,18 +169,20 @@ class _FakeExecutor:
             check_guard()
         finally:
             snapshot.query_budget.leave_dataset()
+        updates = self.stage_updates or (
+            DatasetOutcomeUpdate(
+                dataset_key="portfolio/properties",
+                outcome_status=DatasetExecutionStatus.INCLUDED,
+                row_count=len(rows),
+            ),
+        )
         return StagedExportResult(
             staging_token=f"stg-{operation.operation_id}",
-            dataset_updates=(
-                DatasetOutcomeUpdate(
-                    dataset_key="portfolio/properties",
-                    outcome_status=DatasetExecutionStatus.INCLUDED,
-                    row_count=len(rows),
-                ),
-            ),
-            total_rows=len(rows),
+            dataset_updates=updates,
+            total_rows=len(rows) if self.has_runnable_output else 0,
             is_partial=False,
             has_runnable_output=self.has_runnable_output,
+            reason_code=self.stage_reason_code,
         )
 
     def seal_and_verify(
@@ -200,6 +211,10 @@ class _FakeExecutor:
     def cleanup_staging(self, operation_id: str, staging_token: str | None) -> bool:
         self.cleaned_tokens.append((operation_id, staging_token))
         return self.cleanup_succeeds
+
+    def cleanup_artifact(self, operation_id: str, artifact_handle: str | None) -> bool:
+        self.cleaned_artifacts.append((operation_id, artifact_handle))
+        return self.artifact_cleanup_succeeds
 
 
 def test_pinned_snapshot_isolates_concurrent_writes_closes_before_seal_and_blocks_mutations(
@@ -577,5 +592,351 @@ def test_pre_pin_transient_retry_bounded_to_two_attempts(tmp_path: Path) -> None
         assert res_fail.final_state == ExportJobState.FAILED
         assert res_fail.reason_code == "staging_open_failed"
         assert attempts[0] == 3
+    finally:
+        store.close()
+
+
+def test_a4_01_non_operator_interrupts_and_pre_start_cancel_race_never_wedge(
+    tmp_path: Path,
+) -> None:
+    biz_db, _, store, cap = _setup_workspace(tmp_path)
+    snap_port = SQLiteSnapshotPort(SQLiteSnapshotConfig(database_path=biz_db))
+    actor = ExportActor(ExportActorKind.PRIMARY, MEMBER_ID)
+    try:
+        # 1. Mid-stage stale_workspace_generation transitions to INTERRUPTED and frees workspace.
+        gen = [1]
+        op1 = _admit_props(store, "gen-bump-mid-stage", reserved_bytes=4096)
+
+        def _bump_gen(_op, _snap, _guard) -> None:
+            gen[0] = 2
+
+        worker1 = SupervisedExportWorker(
+            ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + 100),
+            ExportWorkerDeps(
+                store=store,
+                snapshot_port=snap_port,
+                capacity=cap,
+                executor=_FakeExecutor(on_stage=_bump_gen),
+                generation_reader=lambda: gen[0],
+            ),
+        )
+        out1 = worker1.execute_operation(op1)
+        assert out1.final_state == ExportJobState.INTERRUPTED
+        assert out1.reason_code == "stale_workspace_generation"
+        assert cap.committed_bytes() == 0
+        rec1 = store.get_operation(WS_ID, op1, now_ms=BASE_MS + 110)
+        assert rec1 is not None
+        assert rec1.lifecycle_state == ExportJobState.INTERRUPTED
+        assert rec1.reserved_bytes == 0
+
+        # Workspace is NOT wedged: a new export admits cleanly immediately afterwards.
+        op2 = _admit_props(store, "after-interrupt-shutdown", reserved_bytes=4096)
+        worker2 = SupervisedExportWorker(
+            ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + 200),
+            ExportWorkerDeps(
+                store=store,
+                snapshot_port=snap_port,
+                capacity=cap,
+                executor=_FakeExecutor(on_stage=lambda _o, _s, _g: worker2._stop_event.set()),
+            ),
+        )
+        out2 = worker2.execute_operation(op2)
+        assert out2.final_state == ExportJobState.INTERRUPTED
+        assert out2.reason_code == "worker_shutdown"
+        assert store.get_operation(WS_ID, op2, now_ms=BASE_MS + 210).lifecycle_state == (
+            ExportJobState.INTERRUPTED
+        )
+
+        # 3. Pre-mark_started() operator cancel race finalizes as CANCELED (not FAILED).
+        op3 = _admit_props(store, "pre-start-cancel-race", reserved_bytes=4096)
+
+        class _RacingStoreProxy:
+            def __init__(self, inner: ExportsStore) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+            def mark_started(self, workspace_id: str, operation_id: str, **kwargs):
+                self._inner.request_cancel(
+                    workspace_id, operation_id, actor=actor, now_ms=BASE_MS + 305
+                )
+                return self._inner.mark_started(workspace_id, operation_id, **kwargs)
+
+        worker3 = SupervisedExportWorker(
+            ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + 310),
+            ExportWorkerDeps(
+                store=_RacingStoreProxy(store),
+                snapshot_port=snap_port,
+                capacity=cap,
+                executor=_FakeExecutor(),
+            ),
+        )
+        out3 = worker3.execute_operation(op3)
+        assert out3.final_state == ExportJobState.CANCELED
+        assert out3.reason_code == "operator_canceled"
+        assert store.get_operation(WS_ID, op3, now_ms=BASE_MS + 320).lifecycle_state == (
+            ExportJobState.CANCELED
+        )
+    finally:
+        store.close()
+
+
+def test_a4_02_read_only_sql_allowlist_blocks_newline_pragma_and_dml(tmp_path: Path) -> None:
+    biz_db, _, store, cap = _setup_workspace(tmp_path)
+    snap_port = SQLiteSnapshotPort(SQLiteSnapshotConfig(database_path=biz_db))
+    try:
+        for idx, bad_sql in enumerate(
+            (
+                "PRAGMA\nquery_only = OFF",
+                "/* sneaky */\nDELETE\nFROM properties",
+                "EXPLAIN\nDELETE FROM properties",
+            )
+        ):
+            op_id = _admit_props(store, f"bad-sql-{idx}", reserved_bytes=4096)
+            worker = SupervisedExportWorker(
+                ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + idx * 10),
+                ExportWorkerDeps(
+                    store=store,
+                    snapshot_port=snap_port,
+                    capacity=cap,
+                    executor=_FakeExecutor(
+                        on_stage=lambda _o, snap, _g, sql=bad_sql: snap.connection.exec_driver_sql(
+                            sql
+                        )
+                    ),
+                ),
+            )
+            out = worker.execute_operation(op_id)
+            assert out.final_state == ExportJobState.FAILED
+            assert out.reason_code == "snapshot_write_forbidden"
+
+        # EXPLAIN QUERY PLAN SELECT remains allowed.
+        op_ok = _admit_props(store, "explain-select-ok", reserved_bytes=4096)
+        worker_ok = SupervisedExportWorker(
+            ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + 90),
+            ExportWorkerDeps(
+                store=store,
+                snapshot_port=snap_port,
+                capacity=cap,
+                executor=_FakeExecutor(
+                    on_stage=lambda _o, snap, _g: snap.connection.exec_driver_sql(
+                        "EXPLAIN QUERY PLAN SELECT id FROM properties"
+                    ).all()
+                ),
+            ),
+        )
+        assert worker_ok.execute_operation(op_ok).final_state == ExportJobState.COMPLETE
+    finally:
+        store.close()
+
+
+def test_a4_03_progress_handler_throttles_io_and_preserves_authority_error(tmp_path: Path) -> None:
+    biz_db, _, store, cap = _setup_workspace(tmp_path)
+    try:
+        # 1. Seed 5,000-row scan via recursive CTE and count store.get_operation() calls.
+        get_op_calls = [0]
+
+        class _CountingStore:
+            def __init__(self, inner: ExportsStore) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+            def get_operation(self, workspace_id: str, operation_id: str, *, now_ms: int):
+                get_op_calls[0] += 1
+                return self._inner.get_operation(workspace_id, operation_id, now_ms=now_ms)
+
+        snap_port = SQLiteSnapshotPort(
+            SQLiteSnapshotConfig(database_path=biz_db, progress_io_interval_s=0.5)
+        )
+        op_scan = _admit_props(store, "large-scan", reserved_bytes=4096)
+
+        def _big_scan(_op, snap: SnapshotReadHandle, _guard) -> None:
+            rows = snap.connection.exec_driver_sql(
+                "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < 5000) "
+                "SELECT COUNT(*) FROM cnt"
+            ).scalar_one()
+            assert rows == 5000
+
+        worker_scan = SupervisedExportWorker(
+            ExportWorkerConfig(
+                workspace_id=WS_ID,
+                guard_io_poll_interval_s=0.5,
+                wall_clock_ms=lambda: BASE_MS + 100,
+            ),
+            ExportWorkerDeps(
+                store=_CountingStore(store),
+                snapshot_port=snap_port,
+                capacity=cap,
+                executor=_FakeExecutor(on_stage=_big_scan),
+            ),
+        )
+        assert worker_scan.execute_operation(op_scan).final_state == ExportJobState.COMPLETE
+        # Bounded to boundary checks (<= 10), NOT 100+ per-1000-opcode calls!
+        assert get_op_calls[0] <= 10
+
+        # 2. ExportAuthError raised mid-query inside SQLite progress handler is preserved verbatim.
+        op_auth = _admit_props(store, "mid-query-auth-loss", reserved_bytes=4096)
+        auth_calls = [0]
+
+        def _revoke_mid_query(_op: ExportOperationRecord) -> None:
+            auth_calls[0] += 1
+            if auth_calls[0] >= 4:
+                raise ExportAuthError("primary_authority_revoked", 403, "Primary revoked.")
+
+        snap_fast = SQLiteSnapshotPort(
+            SQLiteSnapshotConfig(database_path=biz_db, progress_io_interval_s=0.0)
+        )
+        worker_auth = SupervisedExportWorker(
+            ExportWorkerConfig(
+                workspace_id=WS_ID,
+                guard_io_poll_interval_s=0.0,
+                wall_clock_ms=lambda: BASE_MS + 200,
+            ),
+            ExportWorkerDeps(
+                store=store,
+                snapshot_port=snap_fast,
+                capacity=cap,
+                executor=_FakeExecutor(on_stage=_big_scan),
+                authority_checker=_revoke_mid_query,
+            ),
+        )
+        out_auth = worker_auth.execute_operation(op_auth)
+        assert out_auth.final_state == ExportJobState.INTERRUPTED
+        assert out_auth.reason_code == "primary_authority_revoked"
+    finally:
+        store.close()
+
+
+def test_a4_04_and_a4_05_orphan_sweep_reservation_sync_and_dataset_failure_recording(
+    tmp_path: Path,
+) -> None:
+    biz_db, _, store, cap = _setup_workspace(tmp_path)
+    snap_port = SQLiteSnapshotPort(SQLiteSnapshotConfig(database_path=biz_db))
+    try:
+        # 1. A4-05: has_runnable_output=False forwards dataset_updates to export_datasets.
+        op_no_out = _admit_props(store, "no-runnable-output", reserved_bytes=4096)
+        exec_no_out = _FakeExecutor(
+            has_runnable_output=False,
+            stage_reason_code="money_reconciliation_failed",
+            stage_updates=(
+                DatasetOutcomeUpdate(
+                    dataset_key="portfolio/properties",
+                    outcome_status=DatasetExecutionStatus.FAILED,
+                    row_count=None,
+                    reason_code="reader_error",
+                ),
+            ),
+        )
+        worker_no_out = SupervisedExportWorker(
+            ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + 100),
+            ExportWorkerDeps(
+                store=store, snapshot_port=snap_port, capacity=cap, executor=exec_no_out
+            ),
+        )
+        out_no_out = worker_no_out.execute_operation(op_no_out)
+        assert out_no_out.final_state == ExportJobState.FAILED
+        rec_no_out = store.get_operation(WS_ID, op_no_out, now_ms=BASE_MS + 110)
+        assert rec_no_out is not None
+        props_ds = next(d for d in rec_no_out.datasets if d.dataset_key == "portfolio/properties")
+        assert props_ds.outcome_status == DatasetExecutionStatus.FAILED
+        assert props_ds.reason_code == "reader_error"
+
+        # 2. A4-04 (publish rollback): cleans BOTH staging & unpublished sealed artifact;
+        # retains reservations if artifact cleanup fails.
+        op_rb = _admit_props(store, "publish-rollback", reserved_bytes=6000)
+        exec_rb = _FakeExecutor(cleanup_succeeds=True, artifact_cleanup_succeeds=False)
+
+        class _FailingPublishStore:
+            def __init__(self, inner: ExportsStore) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+            def publish_result(self, workspace_id: str, request, *, now_ms: int):
+                raise ExportStoreError("audit_write_failed", "Simulated publish rollback.")
+
+        worker_rb = SupervisedExportWorker(
+            ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + 200),
+            ExportWorkerDeps(
+                store=_FailingPublishStore(store),
+                snapshot_port=snap_port,
+                capacity=cap,
+                executor=exec_rb,
+            ),
+        )
+        out_rb = worker_rb.execute_operation(op_rb)
+        assert out_rb.final_state == ExportJobState.FAILED
+        assert out_rb.cleanup_verified is False
+        assert exec_rb.cleaned_artifacts == [(op_rb, f"art-{op_rb[:8]}")]
+        assert cap.committed_bytes() == 6000
+        assert store.get_operation(WS_ID, op_rb, now_ms=BASE_MS + 210).reserved_bytes == 6000
+        cap.release_reservation(op_rb)
+        store.mark_artifact_cleaned(WS_ID, op_rb, now_ms=BASE_MS + 220)
+
+        # 3. A4-04 (failed post-publish staging cleanup): BOTH host and DB retain peak reservation.
+        op_post = _admit_props(store, "post-pub-dirty-stage", reserved_bytes=8192)
+        exec_post = _FakeExecutor(cleanup_succeeds=False)
+        worker_post = SupervisedExportWorker(
+            ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + 300),
+            ExportWorkerDeps(
+                store=store, snapshot_port=snap_port, capacity=cap, executor=exec_post
+            ),
+        )
+        out_post = worker_post.execute_operation(op_post)
+        assert out_post.final_state == ExportJobState.COMPLETE
+        assert out_post.cleanup_verified is False
+        assert cap.committed_bytes() == 8192
+        assert store.get_operation(WS_ID, op_post, now_ms=BASE_MS + 310).reserved_bytes == 8192
+    finally:
+        store.close()
+
+
+def test_a4_06_queue_full_shutdown_drain_and_capacity_reservation_growth(tmp_path: Path) -> None:
+    biz_db, spool, store, cap = _setup_workspace(tmp_path)
+    snap_port = SQLiteSnapshotPort(SQLiteSnapshotConfig(database_path=biz_db))
+    try:
+        # 1. Non-blocking enqueue fails fast when queue full & shutdown drains queued ops.
+        worker = SupervisedExportWorker(
+            ExportWorkerConfig(workspace_id=WS_ID, wall_clock_ms=lambda: BASE_MS + 100),
+            ExportWorkerDeps(
+                store=store, snapshot_port=snap_port, capacity=cap, executor=_FakeExecutor()
+            ),
+        )
+        op_queued = _admit_props(store, "queued-before-shutdown", reserved_bytes=4096)
+        worker.enqueue(op_queued)
+        worker.enqueue("dummy-2")
+        worker.enqueue("dummy-3")
+        worker.enqueue("dummy-4")
+        with pytest.raises(ExportCapacityExhaustedError) as exc_full:
+            worker.enqueue("dummy-5")
+        assert exc_full.value.code == "worker_queue_full"
+
+        worker.shutdown(timeout_s=2.0)
+        drained = worker.wait_for_operation(op_queued, timeout_s=1.0)
+        assert drained is not None
+        assert drained.final_state == ExportJobState.INTERRUPTED
+        assert drained.reason_code == "worker_shutdown"
+
+        # 2. reduce_reservation accurately tracks actual_bytes > current and enforces budget.
+        cap_small = FileHostCapacityManager(
+            HostCapacityConfig(
+                spool_dir=spool,
+                spool_budget_bytes=10_000,
+                min_free_disk_bytes=1_000,
+                free_disk_probe=lambda _p: 500_000,
+            )
+        )
+        op_grow = str(uuid4())
+        cap_small.reserve_bytes(op_grow, 4_000)
+        cap_small.reduce_reservation(op_grow, 7_500)
+        assert cap_small.committed_bytes() == 7_500
+        with pytest.raises(ExportCapacityExhaustedError) as exc_over:
+            cap_small.reduce_reservation(op_grow, 12_000)
+        assert exc_over.value.code == "spool_budget_exhausted"
+        cap_small.release_reservation(op_grow)
     finally:
         store.close()

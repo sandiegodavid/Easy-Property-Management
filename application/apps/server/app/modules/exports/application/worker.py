@@ -9,7 +9,9 @@ import random
 import threading
 import time
 
+from app.modules.exports.application.authorization import ExportAuthError
 from app.modules.exports.application.store_ports import (
+    DatasetOutcomeUpdate,
     FailOperationRequest,
     PublishOperationRequest,
 )
@@ -25,11 +27,13 @@ from app.modules.exports.application.worker_ports import (
     ExportCapacityExhaustedError,
     ExportDeadlineExceededError,
     ExportExecutionError,
+    ExportInterruptedError,
     ExportJobExecutorPort,
     ExportPrePinTransientError,
     ExportQueryBudgetExceededError,
     HostCapacityPort,
     QueryBudgetTracker,
+    SnapshotOpenRequest,
     SnapshotPort,
     StagedExportResult,
     WorkerStorePort,
@@ -47,6 +51,7 @@ class ExportWorkerConfig:
     total_deadline_s: float = GENERATION_DEADLINE_S
     read_deadline_s: float = PINNED_READ_DEADLINE_S
     heartbeat_interval_s: float = 2.0
+    guard_io_poll_interval_s: float = 0.25
     max_total_queries: int = DEFAULT_MAX_TOTAL_QUERIES
     max_queries_per_dataset: int = DEFAULT_MAX_QUERIES_PER_DATASET
     pre_pin_retry_base_s: float = 0.05
@@ -76,6 +81,15 @@ class WorkerRunOutcome:
     observed_checkpoints_s: tuple[float, ...] = ()
     total_queries: int = 0
     cleanup_verified: bool = True
+
+
+@dataclass
+class _OperationRunState:
+    op_id: str
+    budget: DeadlineBudget
+    query_budget: QueryBudgetTracker
+    staging_token: str | None = None
+    sealed_handle: str | None = None
 
 
 class SupervisedExportWorker:
@@ -113,7 +127,13 @@ class SupervisedExportWorker:
             raise ExportExecutionError("worker_shutting_down", "Export worker is shutting down.")
         with self._lock:
             self._done_events.setdefault(operation_id, threading.Event())
-        self._queue.put(operation_id)
+        try:
+            self._queue.put_nowait(operation_id)
+        except queue.Full as exc:
+            raise ExportCapacityExhaustedError(
+                "worker_queue_full",
+                "Workspace export worker queue is full.",
+            ) from exc
 
     def wait_for_operation(
         self, operation_id: str, *, timeout_s: float = 10.0
@@ -134,20 +154,53 @@ class SupervisedExportWorker:
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=timeout_s)
+        self._drain_queued_on_shutdown()
+
+    def _record_outcome(self, outcome: WorkerRunOutcome) -> None:
+        with self._lock:
+            self._outcomes[outcome.operation_id] = outcome
+            evt = self._done_events.setdefault(outcome.operation_id, threading.Event())
+            evt.set()
+
+    def _drain_queued_on_shutdown(self) -> None:
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                return
+            if item is None:
+                continue
+            run = self._new_run_state(item)
+            outcome = self._finalize_interrupted(run, reason_code="worker_shutdown")
+            self._record_outcome(outcome)
 
     def _run_loop(self) -> None:
-        while not self._stop_event.is_set():
-            try:
-                item = self._queue.get(timeout=0.05)
-            except queue.Empty:
-                continue
-            if item is None:
-                return
-            outcome = self.execute_operation(item)
-            with self._lock:
-                self._outcomes[item] = outcome
-                evt = self._done_events.setdefault(item, threading.Event())
-                evt.set()
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    item = self._queue.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    return
+                outcome = self.execute_operation(item)
+                self._record_outcome(outcome)
+        finally:
+            self._drain_queued_on_shutdown()
+
+    def _new_run_state(self, operation_id: str) -> _OperationRunState:
+        return _OperationRunState(
+            op_id=operation_id,
+            budget=DeadlineBudget(
+                clock=self._config.monotonic_clock,
+                total_deadline_s=self._config.total_deadline_s,
+                read_deadline_s=self._config.read_deadline_s,
+            ),
+            query_budget=QueryBudgetTracker(
+                max_total_queries=self._config.max_total_queries,
+                max_queries_per_dataset=self._config.max_queries_per_dataset,
+            ),
+        )
 
     def _acquire_slot_with_pre_pin_retry(self, budget: DeadlineBudget) -> ActiveSlotLease:
         attempt = 0
@@ -164,142 +217,207 @@ class SupervisedExportWorker:
                 self._config.sleep_fn(min(delay, budget.remaining_total_s()))
                 attempt += 1
 
-    def _make_guard(
+    def _run_io_checks(
+        self,
+        op: ExportOperationRecord,
+        now_mono: float,
+        last_hb: list[float],
+    ) -> None:
+        self._capacity.check_headroom()
+        if (
+            self._generation_reader is not None
+            and self._generation_reader() != op.workspace_generation
+        ):
+            raise ExportInterruptedError(
+                "stale_workspace_generation", "Workspace generation changed."
+            )
+        if self._authority_checker is not None:
+            self._authority_checker(op)
+        now_ms = self._config.wall_clock_ms()
+        current = self._store.get_operation(
+            self._config.workspace_id, op.operation_id, now_ms=now_ms
+        )
+        if current is None or current.lifecycle_state == ExportJobState.CANCELING:
+            raise ExportCanceledError("operator_canceled", "Export operation canceled.")
+        if current.lifecycle_state == ExportJobState.INTERRUPTED:
+            raise ExportInterruptedError("operation_interrupted", "Export operation interrupted.")
+        if now_mono - last_hb[0] >= self._config.heartbeat_interval_s:
+            self._store.record_heartbeat(self._config.workspace_id, op.operation_id, now_ms=now_ms)
+            last_hb[0] = now_mono
+
+    def _make_guards(
         self,
         op: ExportOperationRecord,
         budget: DeadlineBudget,
         *,
         in_read: bool,
-    ) -> Callable[[], None]:
-        last_hb = [self._config.monotonic_clock()]
+    ) -> tuple[Callable[[], None], Callable[[], None]]:
+        now0 = self._config.monotonic_clock()
+        last_hb = [now0]
+        last_io = [now0]
 
-        def _guard() -> None:
+        def _fast_check() -> None:
             if self._stop_event.is_set():
-                raise ExportCanceledError("worker_shutdown", "Worker shutting down.")
+                raise ExportInterruptedError("worker_shutdown", "Worker shutting down.")
             if in_read:
                 budget.check_read()
             else:
                 budget.check_total()
-            self._capacity.check_headroom()
-            if (
-                self._generation_reader is not None
-                and self._generation_reader() != op.workspace_generation
-            ):
-                raise ExportCanceledError(
-                    "stale_workspace_generation", "Workspace generation changed."
-                )
-            if self._authority_checker is not None:
-                self._authority_checker(op)
+
+        def _boundary_guard() -> None:
+            _fast_check()
             now_mono = self._config.monotonic_clock()
-            now_ms = self._config.wall_clock_ms()
-            current = self._store.get_operation(
-                self._config.workspace_id, op.operation_id, now_ms=now_ms
-            )
-            if current is None or current.lifecycle_state == ExportJobState.CANCELING:
-                raise ExportCanceledError("operator_canceled", "Export operation canceled.")
-            if current.lifecycle_state == ExportJobState.INTERRUPTED:
-                raise ExportCanceledError("operation_interrupted", "Export operation interrupted.")
-            if now_mono - last_hb[0] >= self._config.heartbeat_interval_s:
-                self._store.record_heartbeat(
-                    self._config.workspace_id, op.operation_id, now_ms=now_ms
-                )
-                last_hb[0] = now_mono
+            last_io[0] = now_mono
+            self._run_io_checks(op, now_mono, last_hb)
 
-        return _guard
+        def _progress_guard() -> None:
+            _fast_check()
+            now_mono = self._config.monotonic_clock()
+            if now_mono - last_io[0] >= self._config.guard_io_poll_interval_s:
+                last_io[0] = now_mono
+                self._run_io_checks(op, now_mono, last_hb)
 
-    def _cleanup_and_finalize_cancel(
-        self,
-        op_id: str,
-        staging_token: str | None,
-        *,
-        reason_code: str,
-        budget: DeadlineBudget,
-        query_budget: QueryBudgetTracker,
-    ) -> WorkerRunOutcome:
-        cleaned = self._executor.cleanup_staging(op_id, staging_token)
+        return _boundary_guard, _progress_guard
+
+    def _cleanup_pending_files(self, run: _OperationRunState) -> bool:
+        staging_ok = self._executor.cleanup_staging(run.op_id, run.staging_token)
+        artifact_ok = (
+            True
+            if run.sealed_handle is None
+            else self._executor.cleanup_artifact(run.op_id, run.sealed_handle)
+        )
+        cleaned = staging_ok and artifact_ok
         if cleaned:
-            self._capacity.release_reservation(op_id)
+            self._capacity.release_reservation(run.op_id)
+        return cleaned
+
+    def _make_outcome(
+        self,
+        run: _OperationRunState,
+        final_state: ExportJobState,
+        *,
+        reason_code: str | None,
+        cleanup_verified: bool,
+    ) -> WorkerRunOutcome:
+        return WorkerRunOutcome(
+            operation_id=run.op_id,
+            final_state=final_state,
+            reason_code=reason_code,
+            observed_checkpoints_s=tuple(run.budget.observed_checkpoints_s),
+            total_queries=run.query_budget.total_queries,
+            cleanup_verified=cleanup_verified,
+        )
+
+    def _finalize_cancel(self, run: _OperationRunState, *, reason_code: str) -> WorkerRunOutcome:
+        cleaned = self._cleanup_pending_files(run)
         now_ms = self._config.wall_clock_ms()
         try:
             self._store.finalize_canceled(
                 self._config.workspace_id,
-                op_id,
+                run.op_id,
                 reason_code=reason_code,
                 now_ms=now_ms,
                 release_reservation=cleaned,
             )
             final = ExportJobState.CANCELED
         except ExportStoreError:
-            # Operation may already be interrupted by an external authority fence.
-            current = self._store.get_operation(self._config.workspace_id, op_id, now_ms=now_ms)
+            current = self._store.get_operation(self._config.workspace_id, run.op_id, now_ms=now_ms)
             if cleaned and current is not None:
-                self._store.mark_artifact_cleaned(self._config.workspace_id, op_id, now_ms=now_ms)
+                self._store.mark_artifact_cleaned(
+                    self._config.workspace_id, run.op_id, now_ms=now_ms
+                )
             final = current.lifecycle_state if current is not None else ExportJobState.INTERRUPTED
-        return WorkerRunOutcome(
-            operation_id=op_id,
-            final_state=final,
-            reason_code=reason_code,
-            observed_checkpoints_s=tuple(budget.observed_checkpoints_s),
-            total_queries=query_budget.total_queries,
-            cleanup_verified=cleaned,
-        )
+        return self._make_outcome(run, final, reason_code=reason_code, cleanup_verified=cleaned)
 
-    def _cleanup_and_finalize_failure(
+    def _finalize_interrupted(
+        self, run: _OperationRunState, *, reason_code: str
+    ) -> WorkerRunOutcome:
+        cleaned = self._cleanup_pending_files(run)
+        now_ms = self._config.wall_clock_ms()
+        try:
+            self._store.finalize_interrupted(
+                self._config.workspace_id,
+                run.op_id,
+                reason_code=reason_code,
+                now_ms=now_ms,
+                release_reservation=cleaned,
+            )
+            final = ExportJobState.INTERRUPTED
+        except ExportStoreError:
+            current = self._store.get_operation(self._config.workspace_id, run.op_id, now_ms=now_ms)
+            if cleaned and current is not None:
+                self._store.mark_artifact_cleaned(
+                    self._config.workspace_id, run.op_id, now_ms=now_ms
+                )
+            final = current.lifecycle_state if current is not None else ExportJobState.INTERRUPTED
+        return self._make_outcome(run, final, reason_code=reason_code, cleanup_verified=cleaned)
+
+    def _finalize_failure(
         self,
-        op_id: str,
-        staging_token: str | None,
+        run: _OperationRunState,
         *,
         reason_code: str,
-        budget: DeadlineBudget,
-        query_budget: QueryBudgetTracker,
+        dataset_updates: tuple[DatasetOutcomeUpdate, ...] = (),
     ) -> WorkerRunOutcome:
-        cleaned = self._executor.cleanup_staging(op_id, staging_token)
-        if cleaned:
-            self._capacity.release_reservation(op_id)
+        cleaned = self._cleanup_pending_files(run)
         now_ms = self._config.wall_clock_ms()
         try:
             self._store.finalize_failed(
                 self._config.workspace_id,
                 FailOperationRequest(
-                    operation_id=op_id,
+                    operation_id=run.op_id,
                     reason_code=reason_code,
+                    dataset_updates=dataset_updates,
                     release_reservation=cleaned,
                 ),
                 now_ms=now_ms,
             )
             final = ExportJobState.FAILED
         except ExportStoreError:
-            current = self._store.get_operation(self._config.workspace_id, op_id, now_ms=now_ms)
+            current = self._store.get_operation(self._config.workspace_id, run.op_id, now_ms=now_ms)
             if cleaned and current is not None:
-                self._store.mark_artifact_cleaned(self._config.workspace_id, op_id, now_ms=now_ms)
+                self._store.mark_artifact_cleaned(
+                    self._config.workspace_id, run.op_id, now_ms=now_ms
+                )
             final = current.lifecycle_state if current is not None else ExportJobState.FAILED
-        return WorkerRunOutcome(
-            operation_id=op_id,
-            final_state=final,
-            reason_code=reason_code,
-            observed_checkpoints_s=tuple(budget.observed_checkpoints_s),
-            total_queries=query_budget.total_queries,
-            cleanup_verified=cleaned,
-        )
+        return self._make_outcome(run, final, reason_code=reason_code, cleanup_verified=cleaned)
+
+    def _handle_store_error(
+        self, run: _OperationRunState, exc: ExportStoreError
+    ) -> WorkerRunOutcome:
+        now_ms = self._config.wall_clock_ms()
+        current = self._store.get_operation(self._config.workspace_id, run.op_id, now_ms=now_ms)
+        if exc.code == "operation_canceled" or (
+            current is not None
+            and current.lifecycle_state in {ExportJobState.CANCELING, ExportJobState.CANCELED}
+        ):
+            return self._finalize_cancel(run, reason_code="operator_canceled")
+        if exc.code in {"stale_workspace_generation", "authority_changed"} or (
+            current is not None and current.lifecycle_state == ExportJobState.INTERRUPTED
+        ):
+            reason = "operation_interrupted" if exc.code == "invalid_state_transition" else exc.code
+            return self._finalize_interrupted(run, reason_code=reason)
+        return self._finalize_failure(run, reason_code=exc.code)
 
     def _run_staged_pipeline(
         self,
         op: ExportOperationRecord,
-        budget: DeadlineBudget,
-        query_budget: QueryBudgetTracker,
-        staging_ref: list[str | None],
+        run: _OperationRunState,
     ) -> WorkerRunOutcome:
-        read_guard = self._make_guard(op, budget, in_read=True)
-        post_read_guard = self._make_guard(op, budget, in_read=False)
+        read_boundary, read_progress = self._make_guards(op, run.budget, in_read=True)
+        post_boundary, _ = self._make_guards(op, run.budget, in_read=False)
 
         # Phase 1: Pin one query-only deferred business snapshot and stage rows.
         staged: StagedExportResult
         with self._snapshot_port.open_pinned_snapshot(
-            workspace_id=op.workspace_id,
-            workspace_generation=op.workspace_generation,
-            budget=budget,
-            query_budget=query_budget,
-            check_cancel=read_guard,
+            SnapshotOpenRequest(
+                workspace_id=op.workspace_id,
+                workspace_generation=op.workspace_generation,
+                budget=run.budget,
+                query_budget=run.query_budget,
+                check_cancel=read_boundary,
+                check_progress=read_progress,
+            )
         ) as snapshot:
             self._store.mark_started(
                 op.workspace_id,
@@ -307,31 +425,30 @@ class SupervisedExportWorker:
                 snapshot_at_utc=snapshot.as_of_utc,
                 now_ms=self._config.wall_clock_ms(),
             )
-            staged = self._executor.stage_snapshot(op, snapshot, check_guard=read_guard)
-            staging_ref[0] = staged.staging_token
+            staged = self._executor.stage_snapshot(op, snapshot, check_guard=read_boundary)
+            run.staging_token = staged.staging_token
         # Pinned SQLite business read transaction is now CLOSED before compression/sealing!
 
         if not staged.has_runnable_output:
-            return self._cleanup_and_finalize_failure(
-                op.operation_id,
-                staging_ref[0],
+            return self._finalize_failure(
+                run,
                 reason_code=staged.reason_code or "no_included_selected_datasets",
-                budget=budget,
-                query_budget=query_budget,
+                dataset_updates=staged.dataset_updates,
             )
 
         # Phase 2: Validate, compress & seal privately off the business read transaction.
-        post_read_guard()
+        post_boundary()
         self._store.mark_validating(
             op.workspace_id, op.operation_id, now_ms=self._config.wall_clock_ms()
         )
-        sealed = self._executor.seal_and_verify(op, staged, check_guard=post_read_guard)
+        sealed = self._executor.seal_and_verify(op, staged, check_guard=post_boundary)
+        run.sealed_handle = sealed.artifact_handle
 
         # Phase 3: Final authority/cancellation recheck & atomic publication.
-        post_read_guard()
+        post_boundary()
         measurements = dict(sealed.measurements)
-        measurements["total_queries"] = query_budget.total_queries
-        measurements["elapsed_ms"] = int(budget.elapsed_total_s() * 1000)
+        measurements["total_queries"] = run.query_budget.total_queries
+        measurements["elapsed_ms"] = int(run.budget.elapsed_total_s() * 1000)
         published = self._store.publish_result(
             op.workspace_id,
             PublishOperationRequest(
@@ -348,79 +465,55 @@ class SupervisedExportWorker:
                 summary_nonce=sealed.summary_nonce,
                 reason_code=sealed.reason_code,
                 measurements=measurements,
+                retain_peak_reservation=True,
             ),
             now_ms=self._config.wall_clock_ms(),
         )
-        # Shrink peak staging reservation down to retained final archive size ONLY after
-        # verified staging cleanup; otherwise retain peak reservation for cleanup retry.
-        staging_cleaned = self._executor.cleanup_staging(op.operation_id, staging_ref[0])
+        run.sealed_handle = None
+
+        # Reduce BOTH host and DB reservations down to retained size ONLY after staging cleanup.
+        staging_cleaned = self._executor.cleanup_staging(op.operation_id, run.staging_token)
         if staging_cleaned:
-            self._capacity.reduce_reservation(op.operation_id, sealed.package_bytes)
-        return WorkerRunOutcome(
-            operation_id=op.operation_id,
-            final_state=published.lifecycle_state,
+            try:
+                self._capacity.reduce_reservation(op.operation_id, sealed.package_bytes)
+                self._store.reduce_reserved_bytes(
+                    op.workspace_id,
+                    op.operation_id,
+                    actual_bytes=sealed.package_bytes,
+                    now_ms=self._config.wall_clock_ms(),
+                )
+            except ExportCapacityExhaustedError, ExportStoreError:
+                staging_cleaned = False
+        return self._make_outcome(
+            run,
+            published.lifecycle_state,
             reason_code=published.reason_code,
-            observed_checkpoints_s=tuple(budget.observed_checkpoints_s),
-            total_queries=query_budget.total_queries,
             cleanup_verified=staging_cleaned,
         )
 
     def execute_operation(self, operation_id: str) -> WorkerRunOutcome:
         """Run one admitted operation end to end with host slot, reservation & deadline guards."""
-        budget = DeadlineBudget(
-            clock=self._config.monotonic_clock,
-            total_deadline_s=self._config.total_deadline_s,
-            read_deadline_s=self._config.read_deadline_s,
-        )
-        query_budget = QueryBudgetTracker(
-            max_total_queries=self._config.max_total_queries,
-            max_queries_per_dataset=self._config.max_queries_per_dataset,
-        )
+        run = self._new_run_state(operation_id)
         op = self._store.get_operation(
             self._config.workspace_id, operation_id, now_ms=self._config.wall_clock_ms()
         )
         if op is None:
             return WorkerRunOutcome(operation_id, ExportJobState.FAILED, "operation_not_found")
         if op.lifecycle_state == ExportJobState.CANCELING:
-            return self._cleanup_and_finalize_cancel(
-                operation_id,
-                None,
-                reason_code="operator_canceled",
-                budget=budget,
-                query_budget=query_budget,
-            )
+            return self._finalize_cancel(run, reason_code="operator_canceled")
         if op.lifecycle_state != ExportJobState.QUEUED:
             return WorkerRunOutcome(operation_id, op.lifecycle_state, op.reason_code)
 
-        staging_ref: list[str | None] = [None]
         try:
-            with self._acquire_slot_with_pre_pin_retry(budget):
+            with self._acquire_slot_with_pre_pin_retry(run.budget):
                 self._capacity.reserve_bytes(operation_id, max(1, op.reserved_bytes))
-                return self._run_staged_pipeline(op, budget, query_budget, staging_ref)
+                return self._run_staged_pipeline(op, run)
         except ExportCanceledError as exc:
-            return self._cleanup_and_finalize_cancel(
-                operation_id,
-                staging_ref[0],
-                reason_code=exc.code,
-                budget=budget,
-                query_budget=query_budget,
-            )
+            return self._finalize_cancel(run, reason_code=exc.code)
+        except (ExportInterruptedError, ExportAuthError) as exc:
+            return self._finalize_interrupted(run, reason_code=exc.code)
         except ExportStoreError as exc:
-            if exc.code == "operation_canceled":
-                return self._cleanup_and_finalize_cancel(
-                    operation_id,
-                    staging_ref[0],
-                    reason_code="operator_canceled",
-                    budget=budget,
-                    query_budget=query_budget,
-                )
-            return self._cleanup_and_finalize_failure(
-                operation_id,
-                staging_ref[0],
-                reason_code=exc.code,
-                budget=budget,
-                query_budget=query_budget,
-            )
+            return self._handle_store_error(run, exc)
         except (
             ExportDeadlineExceededError,
             ExportCapacityExhaustedError,
@@ -428,18 +521,6 @@ class SupervisedExportWorker:
             ExportPrePinTransientError,
             ExportExecutionError,
         ) as exc:
-            return self._cleanup_and_finalize_failure(
-                operation_id,
-                staging_ref[0],
-                reason_code=exc.code,
-                budget=budget,
-                query_budget=query_budget,
-            )
+            return self._finalize_failure(run, reason_code=exc.code)
         except Exception:
-            return self._cleanup_and_finalize_failure(
-                operation_id,
-                staging_ref[0],
-                reason_code="unexpected_worker_error",
-                budget=budget,
-                query_budget=query_budget,
-            )
+            return self._finalize_failure(run, reason_code="unexpected_worker_error")

@@ -649,6 +649,53 @@ class ExportsStore:
             assert updated is not None
             return updated
 
+    def finalize_interrupted(
+        self,
+        workspace_id: str,
+        operation_id: str,
+        *,
+        reason_code: str = "operation_interrupted",
+        now_ms: int,
+        release_reservation: bool = False,
+    ) -> ExportOperationRecord:
+        with self._write_tx() as conn:
+            op = load_operation(conn, workspace_id, operation_id)
+            if op is None:
+                raise ExportStoreError("operation_not_found", "Export operation not found.")
+            if op.lifecycle_state == ExportJobState.INTERRUPTED:
+                return op
+            if op.lifecycle_state not in PENDING_JOB_STATES:
+                raise ExportStoreError(
+                    "invalid_state_transition",
+                    f"Cannot interrupt terminal operation '{op.lifecycle_state.value}'.",
+                )
+            new_reserved = 0 if release_reservation else op.reserved_bytes
+            cleaned_at = now_ms if release_reservation else op.artifact_cleaned_at
+            conn.exec_driver_sql(
+                "UPDATE main.export_operations "
+                "SET lifecycle_state='interrupted', stage='terminal', completed_at=?, "
+                "updated_at=?, reserved_bytes=?, artifact_cleaned_at=?, reason_code=?, "
+                "revision=revision+1 WHERE operation_id=?",
+                (now_ms, now_ms, new_reserved, cleaned_at, reason_code, operation_id),
+            )
+            append_event(
+                conn,
+                SecurityAuditEventRequest(
+                    workspace_id=workspace_id,
+                    workspace_generation=op.workspace_generation,
+                    operation_id=operation_id,
+                    event_type=ExportEventType.OPERATION_INTERRUPTED,
+                    actor_kind=ExportActorKind.SYSTEM,
+                    actor_id="system:worker",
+                    correlation_id=f"interrupted:{operation_id}",
+                    reason_code=reason_code,
+                ),
+                now_ms=now_ms,
+            )
+            updated = load_operation(conn, workspace_id, operation_id)
+            assert updated is not None
+            return updated
+
     def finalize_failed(
         self,
         workspace_id: str,
@@ -728,6 +775,11 @@ class ExportsStore:
 
             final_state = ExportJobState.PARTIAL if request.is_partial else ExportJobState.COMPLETE
             expires_at = now_ms + ARTIFACT_LIFETIME_MS
+            retained_reserved = (
+                max(op.reserved_bytes, request.package_bytes)
+                if request.retain_peak_reservation
+                else request.package_bytes
+            )
             conn.exec_driver_sql(
                 "UPDATE main.export_operations "
                 "SET lifecycle_state=?, stage='ready', artifact_state='available', "
@@ -741,7 +793,7 @@ class ExportsStore:
                     now_ms,
                     now_ms,
                     expires_at,
-                    request.package_bytes,
+                    retained_reserved,
                     request.package_bytes,
                     request.total_rows,
                     stats.included,
@@ -801,6 +853,30 @@ class ExportsStore:
             published = load_operation(conn, workspace_id, request.operation_id)
             assert published is not None
             return published
+
+    def reduce_reserved_bytes(
+        self,
+        workspace_id: str,
+        operation_id: str,
+        *,
+        actual_bytes: int,
+        now_ms: int,
+    ) -> None:
+        """Update DB reserved_bytes to retained archive size after verified staging cleanup."""
+        if actual_bytes <= 0:
+            raise ValueError("actual_bytes must be positive.")
+        with self._write_tx() as conn:
+            op = load_operation(conn, workspace_id, operation_id)
+            if op is None or op.artifact_state != ArtifactState.AVAILABLE:
+                return
+            if op.reserved_bytes == actual_bytes:
+                return
+            conn.exec_driver_sql(
+                "UPDATE main.export_operations "
+                "SET reserved_bytes=?, updated_at=?, revision=revision+1 "
+                "WHERE operation_id=?",
+                (actual_bytes, now_ms, operation_id),
+            )
 
     def delete_artifact(
         self,

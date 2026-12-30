@@ -68,6 +68,7 @@ class PublishOperationRequest:
     summary_nonce: bytes | None = None
     reason_code: str | None = None
     measurements: Mapping[str, object] | None = None
+    retain_peak_reservation: bool = False
 
 
 @dataclass(frozen=True)

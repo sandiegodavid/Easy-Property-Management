@@ -1,0 +1,195 @@
+DATA-004 Slice A4 Code Review Comments
+======================================
+Commit reviewed: ed10abdc (branch: CSV-export)
+Review date: 2026-12-29
+Verdict: CHANGES REQUESTED (6 open: 3 P0, 2 P1, 1 P2; 0 regressed)
+
+Verified passing areas (no action needed):
+- Pinned read-only deferred SQLite snapshot properly isolates concurrent WAL
+  writers, closes the business read connection before sealing/compression, and
+  enforces `PRAGMA query_only`, attached-DB rejection, and `workspace_id` check.
+- `DeadlineBudget` enforces 120s total / 60s pinned read deadlines and records
+  5s/15s/30s checkpoints; `QueryBudgetTracker` enforces per-dataset and total
+  query budgets; pre-pin busy/staging-open retries are bounded to 2 attempts.
+- `FileHostCapacityManager` uses crash-released `fcntl.flock` slots, durable
+  reconciled JSON byte reservations, and rejects world-accessible/symlink spool
+  directories.
+- Domain/application module boundaries, Ruff, and complexity checks pass cleanly.
+
+
+Boundary 1: Worker Lifecycle, Cancellation & Shutdown State Machine
+(application/worker.py, application/worker_ports.py)
+--------------------------------------------------------------------
+
+[A4-01] [P0] Non-operator aborts (worker_shutdown, stale_workspace_generation)
+during generating/validating leave operations permanently wedged in pending state
+Files:
+- application/apps/server/app/modules/exports/application/worker.py:165-185, 200-237, 390-416
+- application/apps/server/app/modules/exports/application/worker_ports.py:42-48, 290-330
+Problem:
+1. Confirmed reproduction: when `generation_reader()` changes (or `shutdown()`
+   sets `_stop_event`) while an operation is in `GENERATING` or `VALIDATING`,
+   `_guard()` raises `ExportCanceledError("stale_workspace_generation")` or
+   `ExportCanceledError("worker_shutdown")`. `execute_operation()` routes all
+   `ExportCanceledError` exceptions to `_cleanup_and_finalize_cancel()`, which
+   calls `self._store.finalize_canceled()`. Because `ExportsStore.finalize_canceled()`
+   only permits `QUEUED | CANCELING`, it raises
+   `ExportStoreError("invalid_state_transition")`, which lines 224-228 swallow.
+   Result: the operation remains PERMANENTLY WEDGED in `GENERATING` (or
+   `VALIDATING`) in `exports.sqlite` with its `reserved_bytes` unreleased,
+   blocking `export_operations_one_active_per_workspace` for all subsequent
+   exports until a process restart runs `reconcile_on_startup()`.
+2. Similarly, if an operator requests cancel between `get_operation()` (line 371)
+   and `mark_started()` (line 275), `mark_started()` raises
+   `ExportStoreError("invalid_state_transition")` (not `"operation_canceled"`),
+   so lines 398-415 misclassify the operator cancellation as `FAILED`
+   (`reason_code="invalid_state_transition"`) instead of `CANCELED`.
+Action:
+- Distinguish operator cancellation (`ExportCanceledError` -> `finalize_canceled`
+  for `QUEUED | CANCELING`) from worker/generation/authority interruption
+  (`ExportInterruptedError` -> new `finalize_interrupted()` method on
+  `ExportsStore` and `WorkerStorePort` transitioning any `PENDING_JOB_STATES`
+  to `interrupted` + `OPERATION_INTERRUPTED` event + `release_reservation`).
+- When `mark_started()` or `mark_validating()` raises `ExportStoreError`,
+  inspect the current operation state so a concurrent `CANCELING` transitions
+  cleanly to `CANCELED` (and `INTERRUPTED` stays `INTERRUPTED`).
+- Add regression tests for mid-stage `shutdown()`, mid-stage
+  `stale_workspace_generation`, and pre-`mark_started()` operator cancel race.
+
+[A4-04] [P1] Post-seal publication failure orphans sealed artifacts on disk
+while releasing reservations, and failed staging cleanup desyncs DB reserved_bytes
+Files:
+- application/apps/server/app/modules/exports/application/worker.py:299-355
+- application/apps/server/app/modules/exports/application/worker_ports.py:254-269
+Problem:
+1. After `sealed = self._executor.seal_and_verify(...)` creates the sealed
+   archive on disk (`sealed.artifact_handle`), if the final `post_read_guard()`
+   or `self._store.publish_result(...)` fails (e.g., cancel race, generation
+   bump, or DB/audit error), the `except` handlers only call
+   `self._executor.cleanup_staging(op_id, staging_ref[0])`. The unpublished
+   sealed artifact (`sealed.artifact_handle`) is never removed, yet both
+   `FileHostCapacityManager` and `exports.sqlite` reservations are released!
+   This violates DATA-004_DESIGN.md Section 4 step 5 ("Sweep orphan files if
+   publication rolls back") and Section 6 ("Release the remainder only after
+   the last reader and verified removal").
+2. When `publish_result()` succeeds and `cleanup_staging()` returns `False`,
+   `FileHostCapacityManager` retains the peak staging reservation while
+   `ExportsStore.publish_result()` (`store.py:745`) already shrank
+   `export_operations.reserved_bytes` to `sealed.package_bytes`, desyncing the
+   two reservation ledgers.
+Action:
+- Track `sealed_handle_ref` alongside `staging_ref`, add
+  `cleanup_artifact(operation_id, artifact_handle) -> bool` on
+  `ExportJobExecutorPort`, and require BOTH staging and unpublished sealed
+  artifact cleanup to return `True` before releasing host/DB reservations on
+  post-seal failure or cancel.
+- Ensure `ExportsStore` retains peak `reserved_bytes` until staging cleanup is
+  verified (e.g., `publish_result()` keeps `reserved_bytes = MAX(reserved_bytes,
+  package_bytes)` or accepts a `staging_cleaned` transition via a store helper
+  called only when `staging_cleaned` is `True`).
+- Add regression tests for publish-rollback orphan artifact sweep and failed
+  post-publish staging cleanup.
+
+[A4-05] [P1] has_runnable_output=False drops staged.dataset_updates, freezing
+export_datasets rows in pending
+File: application/apps/server/app/modules/exports/application/worker.py:290-297
+Problem:
+Confirmed reproduction: when `stage_snapshot()` returns `StagedExportResult`
+with `has_runnable_output=False` (e.g., Money-only export fails reconciliation),
+`worker.py:290-297` calls `_cleanup_and_finalize_failure()` without forwarding
+`staged.dataset_updates`. As a result, `export_datasets` rows remain permanently
+frozen in `outcome_status='pending'` with `reason_code=NULL` instead of
+recording which dataset(s) failed/skipped.
+Action:
+- Forward `dataset_updates=staged.dataset_updates` through
+  `_cleanup_and_finalize_failure()` into `FailOperationRequest`, and add a
+  focused test verifying dataset failure statuses and reason codes are stored
+  when `has_runnable_output=False`.
+
+
+Boundary 2: Pinned Snapshot Safety, Progress Handler & Guard Performance
+(infrastructure/snapshot_runner.py, application/worker.py)
+------------------------------------------------------------------------
+
+[A4-02] [P0] _assert_read_only_statement allows newline-delimited PRAGMA and
+DML statements, letting a reader execute `PRAGMA\nquery_only = OFF`
+File: application/apps/server/app/modules/exports/infrastructure/snapshot_runner.py:85-97
+Problem:
+`_assert_read_only_statement()` only checks `stripped.startswith(f"{prefix} ")`
+and `stripped.startswith(f"{prefix}\t")`, missing `\n`, `\r`, and punctuation.
+Confirmed reproduction:
+  `snap.connection.exec_driver_sql("PRAGMA\nquery_only = OFF")`
+bypassed `_assert_read_only_statement()` completely and changed `PRAGMA
+query_only` from `1` to `0` on the snapshot connection!
+Action:
+- Extract the leading SQL keyword with a regex (e.g. `re.match(r"^[A-Z]+",
+  stripped)`) and enforce a strict read-only allowlist (`SELECT`, `WITH`,
+  `VALUES`, `EXPLAIN`) while also rejecting any forbidden keyword prefix across
+  all whitespace/punctuation delimiters.
+- Add regression tests verifying `"PRAGMA\nquery_only = OFF"` and
+  `"DELETE\nFROM properties"` both fail with `"snapshot_write_forbidden"`.
+
+[A4-03] [P0] SQLite progress handler runs full cross-DB/filesystem checks on
+every 1,000 VM opcodes and swallows non-allowlisted guard exceptions
+Files:
+- application/apps/server/app/modules/exports/infrastructure/snapshot_runner.py:165-189, 200-222
+- application/apps/server/app/modules/exports/application/worker.py:157-198
+Problem:
+1. `SQLiteSnapshotPort` passes `_sqlite_check()` to `sqlite_deadline()`, which
+   installs a SQLite progress handler firing every 1,000 VM opcodes. On EVERY
+   invocation, `_sqlite_check()` calls `read_guard()`, which calls
+   `self._store.get_operation()` (opening a new `exports.sqlite` connection and
+   running 3-4 SQL queries), `authority_checker(op)`, `statvfs()`, and WAL
+   `stat()`. Confirmed reproduction: a single 5,000-row `SELECT` query
+   triggered **104 calls to `store.get_operation()`** (~400 cross-DB queries
+   for one read query!), threatening the 5s/15s/30s p95 latency targets and
+   causing heavy SQLite contention.
+2. `_sqlite_check()` (lines 170-179) only translates
+   `(ExportCanceledError, ExportDeadlineExceededError,
+   ExportCapacityExhaustedError)` into `TimeoutError`. If `authority_checker(op)`
+   raises `ExportAuthError` or `ExportExecutionError` inside the progress
+   handler, SQLite aborts with `OperationalError: user-defined function raised
+   exception`, which line 223 misclassifies as `snapshot_read_failed` instead
+   of preserving the real error.
+Action:
+- Split fast in-memory checks (stop event + `budget.check_read()`) that run on
+  every progress-handler tick from throttled I/O checks (`store.get_operation`,
+  `authority_checker`, `check_headroom`, WAL stat, heartbeat) gated by a
+  monotonic poll interval (e.g., 250-500 ms), while keeping explicit phase
+  boundaries (pre-pin, batch/query boundary, pre-seal, pre-publish) unthrottled.
+- Capture any `ExportExecutionError` / `ExportAuthError` raised inside
+  `_sqlite_check()` into a local slot before raising `TimeoutError`, and
+  re-raise that exact exception in `except TimeoutError`.
+- Add regression tests bounding `store.get_operation()` calls during a large
+  SQL scan and preserving `authority_checker` exceptions raised mid-query.
+
+
+Boundary 3: Worker Queue Shutdown & Host Capacity Hygiene
+(application/worker.py, infrastructure/host_capacity.py)
+------------------------------------------------------------------------
+
+[A4-06] [P2] Queued operations hang wait_for_operation on shutdown, and
+FileHostCapacityManager reduce_reservation / temp-file error cleanup edge cases
+Files:
+- application/apps/server/app/modules/exports/application/worker.py:100-141
+- application/apps/server/app/modules/exports/infrastructure/host_capacity.py:84-94, 211-220
+Problem:
+1. `SupervisedExportWorker.enqueue()` blocks indefinitely if `self._queue` is
+   full (`maxsize=4`), and when `shutdown()` runs while an operation is still
+   sitting in `self._queue`, `_run_loop()` exits without signaling that
+   operation's `_done_events` entry, causing `wait_for_operation()` to hang
+   until timeout.
+2. `_atomic_write_json()` (`host_capacity.py:84-94`) does not unlink `tmp_path`
+   if `os.write()` or `os.fsync()` fails.
+3. `FileHostCapacityManager.reduce_reservation()` (`host_capacity.py:211-220`)
+   clamps `min(current, actual_bytes)`, silently under-accounting disk usage if
+   `actual_bytes` ever exceeds the initial peak estimate.
+Action:
+- On `_run_loop()` exit / `shutdown()`, drain any remaining queued operation
+  IDs and set their `_done_events` (recording an interrupted/shutdown outcome
+  or signaling waiters), and fail fast in `enqueue()` with
+  `ExportCapacityExhaustedError` if the queue is full.
+- Unlink `tmp_path` on exception inside `_atomic_write_json()`.
+- In `reduce_reservation()`, update to `actual_bytes` (validating against
+  `spool_budget_bytes` if `actual_bytes > current` rather than silently
+  under-reporting retained disk usage).

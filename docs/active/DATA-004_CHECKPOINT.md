@@ -90,4 +90,5 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
   - `.venv/bin/ruff check apps/server/app/modules/exports` — passed (`0` errors)
   - `.venv/bin/ruff format --check apps/server/app/modules/exports` — passed (`34 files already formatted`)
   - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
-  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` — passed (`35 passed`)
+  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` — passed (`40 passed`)
+- **Review trail:** [DATA_004_SLICE_A4_ed10abdc_REVIEW_COMMENTS.txt](../pending_code_review_comments/DATA_004_SLICE_A4_ed10abdc_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/DATA_004_SLICE_A4_ed10abdc_REVIEW_RESPONSE.txt)

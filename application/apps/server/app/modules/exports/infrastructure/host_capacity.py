@@ -85,11 +85,18 @@ def _atomic_write_json(target: Path, payload: dict[str, object]) -> None:
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     try:
-        os.write(fd, raw)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp_path, target)
+        try:
+            os.write(fd, raw)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 class FileHostCapacityManager:
@@ -215,7 +222,7 @@ class FileHostCapacityManager:
             _atomic_write_json(res_path, {"operation_id": operation_id, "bytes": byte_count})
 
     def reduce_reservation(self, operation_id: str, actual_bytes: int) -> None:
-        """Shrink peak staging reservation down to final retained artifact size."""
+        """Update reservation to exact retained artifact size after verified staging cleanup."""
         if actual_bytes <= 0:
             raise ValueError("actual_bytes must be positive; use release_reservation to free.")
         res_path = self._reservation_path(operation_id)
@@ -223,8 +230,14 @@ class FileHostCapacityManager:
             if not res_path.exists():
                 return
             current = _read_reservation_file(res_path)
-            reduced = min(current, actual_bytes)
-            _atomic_write_json(res_path, {"operation_id": operation_id, "bytes": reduced})
+            if actual_bytes > current:
+                other_committed = self._scan_committed_unlocked(exclude_operation_id=operation_id)
+                if other_committed + actual_bytes > self._config.spool_budget_bytes:
+                    raise ExportCapacityExhaustedError(
+                        "spool_budget_exhausted",
+                        "Retained export artifact exceeds host spool budget.",
+                    )
+            _atomic_write_json(res_path, {"operation_id": operation_id, "bytes": actual_bytes})
 
     def release_reservation(self, operation_id: str) -> None:
         """Remove durable reservation ONLY after verified physical cleanup."""

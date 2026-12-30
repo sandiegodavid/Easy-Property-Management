@@ -43,9 +43,18 @@ class ExportPrePinTransientError(ExportExecutionError):
 
 
 class ExportCanceledError(ExportExecutionError):
-    """Raised when an operator or shutdown cancels an in-flight export job."""
+    """Raised when an operator cancels an in-flight export job."""
 
     def __init__(self, code: str = "operator_canceled", message: str = "Export canceled.") -> None:
+        super().__init__(code, message)
+
+
+class ExportInterruptedError(ExportExecutionError):
+    """Raised when shutdown, generation advance, or authority loss interrupts an in-flight job."""
+
+    def __init__(
+        self, code: str = "operation_interrupted", message: str = "Export interrupted."
+    ) -> None:
         super().__init__(code, message)
 
 
@@ -227,17 +236,24 @@ class HostCapacityPort(Protocol):
     def check_headroom(self) -> None: ...
 
 
+@dataclass(frozen=True)
+class SnapshotOpenRequest:
+    """Parameters required to open one pinned query-only business snapshot."""
+
+    workspace_id: str
+    workspace_generation: int
+    budget: DeadlineBudget
+    query_budget: QueryBudgetTracker
+    check_cancel: Callable[[], None]
+    check_progress: Callable[[], None] | None = None
+
+
 class SnapshotPort(Protocol):
     """Opens one query-only pinned business snapshot with deadline, WAL & query-budget guards."""
 
     def open_pinned_snapshot(
         self,
-        *,
-        workspace_id: str,
-        workspace_generation: int,
-        budget: DeadlineBudget,
-        query_budget: QueryBudgetTracker,
-        check_cancel: Callable[[], None],
+        request: SnapshotOpenRequest,
     ) -> AbstractContextManager[SnapshotReadHandle]: ...
 
 
@@ -261,6 +277,8 @@ class ExportJobExecutorPort(Protocol):
     ) -> SealedExportArtifact: ...
 
     def cleanup_staging(self, operation_id: str, staging_token: str | None) -> bool: ...
+
+    def cleanup_artifact(self, operation_id: str, artifact_handle: str | None) -> bool: ...
 
 
 class WorkerStorePort(Protocol):
@@ -311,6 +329,16 @@ class WorkerStorePort(Protocol):
         release_reservation: bool = False,
     ) -> ExportOperationRecord: ...
 
+    def finalize_interrupted(
+        self,
+        workspace_id: str,
+        operation_id: str,
+        *,
+        reason_code: str = "operation_interrupted",
+        now_ms: int,
+        release_reservation: bool = False,
+    ) -> ExportOperationRecord: ...
+
     def finalize_failed(
         self,
         workspace_id: str,
@@ -318,6 +346,15 @@ class WorkerStorePort(Protocol):
         *,
         now_ms: int,
     ) -> ExportOperationRecord: ...
+
+    def reduce_reserved_bytes(
+        self,
+        workspace_id: str,
+        operation_id: str,
+        *,
+        actual_bytes: int,
+        now_ms: int,
+    ) -> None: ...
 
     def mark_artifact_cleaned(
         self,

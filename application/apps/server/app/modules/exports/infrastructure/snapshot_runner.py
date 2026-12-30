@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 import random
+import re
 import sqlite3
 import time
 
@@ -18,35 +19,19 @@ from app.modules.exports.application.worker_ports import (
     DEFAULT_MAX_WAL_BYTES,
     MAX_PRE_PIN_RETRIES,
     DeadlineBudget,
-    ExportCanceledError,
     ExportCapacityExhaustedError,
     ExportDeadlineExceededError,
     ExportExecutionError,
     ExportPrePinTransientError,
-    QueryBudgetTracker,
+    SnapshotOpenRequest,
     SnapshotReadHandle,
 )
 from app.platform.sqlite_engine import create_sqlite_engine, sqlite_deadline
 
-_FORBIDDEN_SQL_PREFIXES: tuple[str, ...] = (
-    "INSERT",
-    "UPDATE",
-    "DELETE",
-    "REPLACE",
-    "CREATE",
-    "DROP",
-    "ALTER",
-    "ATTACH",
-    "DETACH",
-    "VACUUM",
-    "REINDEX",
-    "PRAGMA",
-    "BEGIN",
-    "COMMIT",
-    "ROLLBACK",
-    "SAVEPOINT",
-    "RELEASE",
-)
+_ALLOWED_SQL_KEYWORDS: frozenset[str] = frozenset({"SELECT", "WITH", "VALUES", "EXPLAIN"})
+_ALLOWED_INNER_SQL_KEYWORDS: frozenset[str] = frozenset({"SELECT", "WITH", "VALUES"})
+_LEADING_WORD_RE = re.compile(r"^[A-Z]+")
+_EXPLAIN_PREFIX_RE = re.compile(r"^EXPLAIN(?:\s+QUERY\s+PLAN)?(?:\s+|$)")
 
 
 @dataclass(frozen=True)
@@ -55,7 +40,9 @@ class SQLiteSnapshotConfig:
     max_wal_bytes: int = DEFAULT_MAX_WAL_BYTES
     pre_pin_retry_base_s: float = 0.05
     pre_pin_retry_jitter_s: float = 0.05
+    progress_io_interval_s: float = 0.25
     sleep_fn: Callable[[float], None] = time.sleep
+    monotonic_clock: Callable[[], float] = time.monotonic
     utc_now_fn: Callable[[], datetime] = lambda: datetime.now(UTC)
     wal_size_probe: Callable[[Path], int] | None = None
     headroom_check: Callable[[], None] | None = None
@@ -92,16 +79,23 @@ def _strip_leading_sql_comments(statement: str) -> str:
 
 def _assert_read_only_statement(statement: str) -> None:
     stripped = _strip_leading_sql_comments(statement).upper()
-    if any(
-        stripped == prefix
-        or stripped.startswith(f"{prefix} ")
-        or stripped.startswith(f"{prefix}\t")
-        for prefix in _FORBIDDEN_SQL_PREFIXES
-    ):
+    match = _LEADING_WORD_RE.match(stripped)
+    keyword = match.group(0) if match is not None else ""
+    if keyword not in _ALLOWED_SQL_KEYWORDS:
         raise ExportExecutionError(
             "snapshot_write_forbidden",
-            "Business snapshot readers may not issue write, transaction, or PRAGMA statements.",
+            "Business snapshot readers may only execute read-only SELECT/WITH/VALUES queries.",
         )
+    if keyword == "EXPLAIN":
+        rest = _EXPLAIN_PREFIX_RE.sub("", stripped, count=1)
+        inner_stripped = _strip_leading_sql_comments(rest)
+        inner_match = _LEADING_WORD_RE.match(inner_stripped)
+        inner_kw = inner_match.group(0) if inner_match is not None else ""
+        if inner_kw not in _ALLOWED_INNER_SQL_KEYWORDS:
+            raise ExportExecutionError(
+                "snapshot_write_forbidden",
+                "EXPLAIN inside business snapshot may only inspect read-only queries.",
+            )
 
 
 def _format_utc_instant(dt: datetime) -> str:
@@ -158,69 +152,93 @@ class SQLiteSnapshotPort:
             budget.check_total()
         self._config.sleep_fn(min(delay, remaining))
 
-    @contextmanager
-    def open_pinned_snapshot(
+    def _make_snapshot_guards(
         self,
-        *,
-        workspace_id: str,
-        workspace_generation: int,
         budget: DeadlineBudget,
-        query_budget: QueryBudgetTracker,
+        *,
         check_cancel: Callable[[], None],
-    ) -> Iterator[SnapshotReadHandle]:
-        """Pin one read-only deferred snapshot with <= 2 pre-pin busy retries inside deadline."""
+        check_progress: Callable[[], None] | None,
+    ) -> tuple[Callable[[], None], Callable[[], None], list[BaseException | None]]:
+        last_io_mono = [self._config.monotonic_clock()]
+        captured_exc: list[BaseException | None] = [None]
 
-        def _guard_read() -> None:
+        def _guard_boundary() -> None:
             check_cancel()
             budget.check_read()
             self._check_wal_and_headroom()
+            last_io_mono[0] = self._config.monotonic_clock()
 
         def _sqlite_check() -> None:
             try:
-                _guard_read()
-            except (
-                ExportCanceledError,
-                ExportDeadlineExceededError,
-                ExportCapacityExhaustedError,
-            ) as exc:
-                raise TimeoutError(exc.code) from exc
+                budget.check_read()
+                if check_progress is not None:
+                    check_progress()
+                now_mono = self._config.monotonic_clock()
+                if now_mono - last_io_mono[0] >= self._config.progress_io_interval_s:
+                    last_io_mono[0] = now_mono
+                    if check_progress is None:
+                        check_cancel()
+                    self._check_wal_and_headroom()
+            except Exception as exc:
+                captured_exc[0] = exc
+                raise TimeoutError(str(exc)) from exc
 
+        return _guard_boundary, _sqlite_check, captured_exc
+
+    @contextmanager
+    def open_pinned_snapshot(
+        self,
+        request: SnapshotOpenRequest,
+    ) -> Iterator[SnapshotReadHandle]:
+        """Pin one read-only deferred snapshot with <= 2 pre-pin busy retries inside deadline."""
+        guard_boundary, sqlite_check, captured_exc = self._make_snapshot_guards(
+            request.budget,
+            check_cancel=request.check_cancel,
+            check_progress=request.check_progress,
+        )
         engine = create_sqlite_engine(self._config.database_path, read_only=True)
         pinned = False
         retries = 0
         try:
             while True:
-                _guard_read()
+                captured_exc[0] = None
+                guard_boundary()
                 try:
                     with engine.connect() as conn:
-                        budget.begin_pinned_read()
-                        with sqlite_deadline(conn, _sqlite_check):
+                        request.budget.begin_pinned_read()
+                        with sqlite_deadline(conn, sqlite_check):
                             with conn.begin():
                                 as_of_utc = self._pin_connection(
-                                    conn, workspace_id=workspace_id, check_guard=_guard_read
+                                    conn,
+                                    workspace_id=request.workspace_id,
+                                    check_guard=guard_boundary,
                                 )
                                 pinned = True
 
                                 def _count_and_guard(_c, _cur, stmt, _p, _ctx, _many) -> None:
                                     _assert_read_only_statement(stmt)
-                                    _guard_read()
-                                    query_budget.record_query()
+                                    guard_boundary()
+                                    request.query_budget.record_query()
 
                                 event.listen(engine, "before_cursor_execute", _count_and_guard)
                                 try:
                                     yield SnapshotReadHandle(
                                         connection=conn,
-                                        workspace_id=workspace_id,
-                                        workspace_generation=workspace_generation,
+                                        workspace_id=request.workspace_id,
+                                        workspace_generation=request.workspace_generation,
                                         as_of_utc=as_of_utc,
-                                        query_budget=query_budget,
+                                        query_budget=request.query_budget,
                                         pin_retries_used=retries,
                                     )
                                 finally:
                                     event.remove(engine, "before_cursor_execute", _count_and_guard)
                                 return
                 except TimeoutError as exc:
-                    _guard_read()
+                    if captured_exc[0] is not None:
+                        err = captured_exc[0]
+                        captured_exc[0] = None
+                        raise err from exc
+                    guard_boundary()
                     raise ExportDeadlineExceededError(
                         "snapshot_read_deadline_exceeded",
                         "Pinned SQLite snapshot exceeded its deadline.",
@@ -232,7 +250,7 @@ class SQLiteSnapshotPort:
                         and retries < MAX_PRE_PIN_RETRIES
                     ):
                         retries += 1
-                        self._sleep_pre_pin_retry(retries - 1, budget)
+                        self._sleep_pre_pin_retry(retries - 1, request.budget)
                         continue
                     if not pinned and _is_busy_or_locked_error(exc):
                         raise ExportPrePinTransientError(
