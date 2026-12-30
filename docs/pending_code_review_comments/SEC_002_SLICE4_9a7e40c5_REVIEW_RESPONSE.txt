@@ -1,0 +1,114 @@
+SEC-002 SLICE 4 REVIEW RESPONSE (Round 1)
+Original Review: docs/pending_code_review_comments/SEC_002_SLICE4_9a7e40c5_REVIEW_COMMENTS.txt
+Reviewed Commit: 9a7e40c5
+Branch: multi_user_support
+Date: 2026-12-30
+
+================================================================================
+SUMMARY OF CHANGES BY FINDING
+================================================================================
+
+[S4-01] [P0] Resolved — Add "{break_glass_id}" to Caddy ingress UUID_PLACEHOLDERS
+- application/apps/server/app/modules/host_agent/infrastructure/auth_projection.py:82
+  Added "{break_glass_id}" to UUID_PLACEHOLDERS so _uri_pattern() substitutes
+  CANONICAL_UUID_PATTERN for ADMIN_SEC002_ROUTES /execute and /cancel paths.
+- application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice4.py
+  Added test_auth_projection_uri_pattern_covers_all_admin_sec002_routes verifying
+  canonical UUID matching and non-UUID rejection across all four ADMIN_SEC002_ROUTES.
+
+[S4-02] [P0] Resolved — Hosted portable export resolved path & maintenance guard
+- application/apps/server/app/modules/hosted_access/api/operator_settings.py:130-143, 270-360
+  - Added maintenance_active callback to OperatorSettingsInputs and rejected
+    POST /api/hosted/settings/export with HTTP 503 maintenance_in_progress when
+    maintenance/restore drain is active.
+  - Changed staging filename to epm-workspace-export.epm-backup and added
+    _resolve_exported_path() to accept the returned Path / .archive_path inside
+    tmp_dir from export_runner while still streaming filename="epm-workspace-export.epmb".
+- application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:1365-1410
+  - Updated _build_export_runner() to return backups.create_backup(...).archive_path
+    and wired inputs.business.maintenance_active into OperatorSettingsInputs.
+- application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice4.py
+  Added test_hosted_export_default_backup_service_runner_and_maintenance_guard
+  exercising the production default _build_export_runner() -> BackupService path
+  plus the 503 maintenance_in_progress guard.
+
+[S4-03] [P0] Resolved — End-to-end break-glass rebind_email claim & re-enable
+- application/apps/server/app/modules/hosted_access/application/source_contracts.py:212-227
+  Added optional target_email_key to BreakGlassPrimaryTransfer (forbidding it on
+  promote_admin).
+- application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:56-62, 232-270, 626-662, 780-810, 1110-1180
+  - Applied payload.target_email_key onto access_meta.email_key during rebind_email.
+  - Updated _sync_primary_member() so claim (as well as rebind) atomically marks
+    the unreachable active Primary row 'removed', revokes its sessions, and inserts
+    the new Primary using deterministic uuid5(NAMESPACE_URL, f"primary-claim:{op_id}").
+  - Updated _revision_mismatch() so fenced claim/enable on a disabled workspace with
+    a break_glass_primary_transfer receipt at the current access_epoch succeeds.
+- application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:618-634
+  Updated _live_binding() to track access_epoch advances backed by
+  kind IN ('restore_binding', 'break_glass_primary_transfer') and reflect subject=None
+  when awaiting break-glass claim.
+- application/apps/server/app/modules/hosted_access/application/central_login.py:45-51
+  Added optional member_id: CanonicalId | None = None to ClaimSourceReceipt.
+- application/apps/server/app/modules/hosted_access/infrastructure/claim_source.py:114-253
+  Added BreakGlassSourceClaim adapter executing signed claim + enable through
+  SourceBrowserDirectory.execute_control() and returning ClaimSourceReceipt with
+  the deterministic new primary member_id.
+- application/apps/server/app/modules/hosted_access/infrastructure/shared_identity_entry.py:570-585
+  Wired BreakGlassSourceClaim into CentralInvitations(..., source_claim=...).
+- application/apps/server/app/modules/hosted_access/infrastructure/central_invitations.py:124-152, 260-285, 370-480
+  Routed pending_claim break-glass invitations cleanly through _legacy_claim (even
+  when provisioning_jobs has a row for the workspace) and added
+  _complete_pending_break_glass_claim() in _acknowledge() to re-activate operators,
+  mark old Primary routing 'removed', insert the new active Primary routing row,
+  transition break_glass_primary_transfers to 'completed', and write admin_audit.
+- application/apps/server/app/modules/hosted_admin/infrastructure/break_glass.py:806-816
+  Passed target_email_key=plan.target_email_key on BreakGlassPrimaryTransfer.
+- application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice4.py
+  Added test_break_glass_rebind_email_end_to_end_claim_and_reenable proving the
+  full rebind_email -> _live_binding() -> CentralInvitations + BreakGlassSourceClaim
+  -> execute_grant -> SourceLifecycle claim+enable lifecycle with a provisioning_jobs
+  row and validate_schema on both HOSTED_ACCESS and ADMIN.
+
+[S4-04] [P1] Resolved — promote_admin cross-store reconciliation & unrouted session revocation
+- application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:56-62, 108-112, 270-276
+  Added on_break_glass_committed hook invoked outside the access.sqlite transaction
+  after break_glass_primary_transfer / claim / enable commits.
+- application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:665-672
+  Wired lifecycle.on_break_glass_committed to team_service.reconcile_workspace_team()
+  so removed Primary profiles are archived ('former') and active drafts discarded
+  immediately in property-management.sqlite.
+- application/apps/server/app/modules/hosted_admin/infrastructure/break_glass.py:855-995
+  - In _apply_promote_admin_db(), excluded target_member_id from old_primaries query
+    (preventing a race when SyncMemberRouting already promoted the target) and
+    collected old Primary (issuer, subject) from workspace_member_routing,
+    pre-update main.operators, AND outcome.result.revocation.actor_subject before
+    revoking all matching central managed_identity_sessions.
+- application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice4.py
+  Added test_break_glass_promote_admin_reconciles_profile_drafts_audit_and_unrouted_central_session
+  verifying profile archival ('former'), active draft discard, unrouted central
+  session revocation, validate_schema(ADMIN), and audit_hosted_assignment() clean.
+
+[S4-05] [P1] Resolved — Restore profile reconciliation timestamp clamping
+- application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:3125-3245
+  Added _parse_utc() and _clamped_profile_timestamps() in
+  reconcile_restored_member_profiles() so existing rows on conflict clamp
+  created_at = min(existing_created, joined_at), archived_at = max(removed_at, created_at),
+  and updated_at = max(existing_updated, now, archived_at) unconditionally.
+- application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice4.py
+  Updated test_restore_preserves_removed_member_cancels_open_transfer_and_reconciles_profiles
+  with a restored profile row having created_at (2099) > removed_at and verified
+  validate_latest_schema(restored_db) passes cleanly after reconciliation.
+
+================================================================================
+VALIDATION RESULTS
+================================================================================
+1. ruff format --check (13 changed files): 13 files already formatted
+2. ruff check (13 changed files): All checks passed!
+3. .venv/bin/python scripts/check_module_complexity.py: Module findings {}
+4. .venv/bin/python -m pytest apps/server/app/modules/hosted_access/tests/test_sec_002_slice4.py \
+     apps/server/app/modules/host_agent/tests/test_assignment_host.py \
+     apps/server/app/modules/hosted_access/tests/test_central_login.py -q: 27 passed
+5. .venv/bin/python -m pytest apps/server/app/modules/host_agent/tests/test_h04_manual_provision.py -q: 4 passed
+6. Regression run across slice1..3, admin_lite_http, admin_control, host_agent/tests,
+   storage_001_3, workspace/tests, workspace_audit: 537 passed, 1 skipped (prior to
+   fixing claim_source.py activate placement, which was then verified green in #4 & #5).

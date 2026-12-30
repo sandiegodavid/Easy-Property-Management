@@ -119,6 +119,7 @@ class OperatorSettingsInputs:
     evidence_verifier: Callable[[], dict[str, object]] | None = None
     export_runner: Callable[[str, Path], object] | None = None
     export_staging_dir: Path | None = None
+    maintenance_active: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
         _EMAIL_ADAPTER.validate_python(self.support_contact)
@@ -297,7 +298,32 @@ def _register_export_route(
                 status_code=503,
                 headers=HEADERS,
             )
+        if inputs.maintenance_active is not None and inputs.maintenance_active():
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "maintenance_in_progress",
+                        "message": "Workspace maintenance is currently in progress.",
+                    }
+                },
+                status_code=503,
+                headers=HEADERS,
+            )
         return await _stream_portable_export(inputs, body.passphrase.get_secret_value())
+
+
+def _resolve_exported_path(result: object, default_path: Path, staging_dir: Path) -> Path | None:
+    candidate = default_path
+    if isinstance(result, Path):
+        candidate = result
+    elif hasattr(result, "archive_path") and isinstance(result.archive_path, Path):
+        candidate = result.archive_path
+    try:
+        resolved = candidate.resolve(strict=True)
+        resolved.relative_to(staging_dir.resolve())
+    except OSError, ValueError:
+        return None
+    return resolved if resolved.is_file() else None
 
 
 async def _stream_portable_export(inputs: OperatorSettingsInputs, passphrase: str):
@@ -310,10 +336,10 @@ async def _stream_portable_export(inputs: OperatorSettingsInputs, passphrase: st
             dir=str(staging_parent) if staging_parent is not None else None,
         )
     )
-    output_path = tmp_dir / "epm-workspace-export.epmb"
+    output_path = tmp_dir / "epm-workspace-export.epm-backup"
     try:
         assert inputs.export_runner is not None
-        await run_in_threadpool(inputs.export_runner, passphrase, output_path)
+        result = await run_in_threadpool(inputs.export_runner, passphrase, output_path)
     except BackupError as error:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         message = str(error)
@@ -330,7 +356,8 @@ async def _stream_portable_export(inputs: OperatorSettingsInputs, passphrase: st
             status_code=503,
             headers=HEADERS,
         )
-    if not output_path.is_file():
+    resolved_path = _resolve_exported_path(result, output_path, tmp_dir)
+    if resolved_path is None:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         return JSONResponse(
             {"error": {"code": "portable_export_unavailable"}},
@@ -338,7 +365,7 @@ async def _stream_portable_export(inputs: OperatorSettingsInputs, passphrase: st
             headers=HEADERS,
         )
     return FileResponse(
-        path=output_path,
+        path=resolved_path,
         media_type="application/octet-stream",
         filename="epm-workspace-export.epmb",
         headers={**HEADERS, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},

@@ -1,0 +1,96 @@
+SEC-002 SLICE 4 CODE REVIEW COMMENTS
+Reviewed Commit: 9a7e40c5 (branch: multi_user_support, diff: 4495f5da..9a7e40c5)
+Design Reference: docs/active/SEC-002_DESIGN.md (Sections 5.4, 6.2, 8 Slice 4, 9)
+Review Date: 2026-12-30
+Verdict: CHANGES REQUESTED (5 open findings: 3 P0, 2 P1, 0 P2; 0 regressed)
+
+================================================================================
+MODULE / BOUNDARY: host_agent — Caddy Ingress Route Projection
+================================================================================
+
+[S4-01] [P0] auth_projection.py UUID_PLACEHOLDERS omits "{break_glass_id}", causing Caddy ingress to reject all live break-glass execute and cancel requests
+- Files & Lines:
+  - application/apps/server/app/modules/host_agent/infrastructure/auth_projection.py:79-86
+  - application/apps/server/app/modules/host_agent/application/auth_routes.py:72-78
+  - application/apps/server/app/modules/hosted_admin/api/router.py:1138-1149
+- Finding:
+  `ADMIN_SEC002_ROUTES` registers:
+    - `("POST", "/api/admin/operators/{operator_id}/break-glass/{break_glass_id}/execute")`
+    - `("POST", "/api/admin/operators/{operator_id}/break-glass/{break_glass_id}/cancel")`
+  However, `auth_projection.py:80` defines:
+    `UUID_PLACEHOLDERS = ("{operator_id}", "{invitation_id}", "{operation_id}")`
+  When `_uri_pattern()` builds the Caddy exact-URI regex for `SharedIdentityManifest(route_policy="separate_exact_host_method_allowlists_v5")`, `{break_glass_id}` is not substituted with `CANONICAL_UUID_PATTERN` and remains the literal escaped string `\{break_glass_id\}`. Every live hosted call to `/execute` or `/cancel` is rejected by Caddy before reaching the Admin service.
+- Required Action:
+  Add `"{break_glass_id}"` to `UUID_PLACEHOLDERS` in `auth_projection.py:80`, and add a focused regression test verifying `_uri_pattern()` / `auth_config()` matches canonical UUIDs for all four `ADMIN_SEC002_ROUTES`.
+
+================================================================================
+MODULE / BOUNDARY: hosted_access & workspace — Hosted Portable Export
+================================================================================
+
+[S4-02] [P0] POST /api/hosted/settings/export always fails with HTTP 503 on the production _build_export_runner() path because BackupService.create_backup() rewrites .epmb to .epm-backup
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/api/operator_settings.py:268-343
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:1364-1376
+  - application/apps/server/app/modules/workspace/application/backup_policy.py:53-65
+  - application/apps/server/app/modules/hosted_access/tests/test_sec_002_slice4.py:617
+- Finding:
+  1. `_stream_portable_export()` (`operator_settings.py:310`) passes `output_path = tmp_dir / "epm-workspace-export.epmb"` into `inputs.export_runner(passphrase, output_path)` and then checks `if not output_path.is_file(): return 503` (line 331).
+  2. In production, `_build_export_runner()` (`operator_identity_runtime.py:1373-1374`) invokes `backups.create_backup(passphrase, package_type="export", output_path=output_path)`. Inside `BackupService.create_backup()`, `BackupDestinationPolicy.resolve_output()` (`backup_policy.py:61-62`) rewrites any non-`.epm-backup` suffix:
+         if destination.suffix != ".epm-backup":
+             destination = destination.with_suffix(".epm-backup")
+     The archive is therefore written to `epm-workspace-export.epm-backup`, leaving `output_path` (`epm-workspace-export.epmb`) absent so `_stream_portable_export()` deletes `tmp_dir` and returns `503 portable_export_unavailable` on every production export! `test_sec_002_slice4.py:617` masked this by injecting a custom `export_runner=lambda pp, out: exporter.export(pp, out)`.
+  3. `_register_export_route()` also does not check `maintenance_active` (allowing an export to race an active restore/maintenance drain).
+- Required Action:
+  Have `export_runner` return the resolved archive `Path` (from `result.archive_path` when invoking `backups.create_backup()`, or pass `.epm-backup` and stream the returned path), reject export with `503 maintenance_in_progress` when `maintenance_active` is active, and add a Slice 4 test exercising `POST /api/hosted/settings/export` through the default `_build_export_runner()` (without overriding `export_runner`).
+
+================================================================================
+MODULE / BOUNDARY: hosted_admin & hosted_access — Break-Glass Primary Custody
+================================================================================
+
+[S4-03] [P0] Break-glass rebind_email leaves the workspace wedged in pending_claim and cannot be claimed or re-enabled end-to-end
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:604-631
+  - application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:264,626-636,1100-1155
+  - application/apps/server/app/modules/hosted_admin/infrastructure/break_glass.py:926-995
+  - application/apps/server/app/modules/hosted_access/infrastructure/central_invitations.py:124-135,263-267
+  - application/apps/server/app/modules/hosted_access/infrastructure/claim_source.py:29
+  - docs/active/SEC-002_DESIGN.md:429
+- Finding:
+  Executing `break_glass_primary_transfer(target_kind="rebind_email")` disables the workspace, bumps `access_epoch` to `N+1`, sets `subject=NULL`, and creates an invitation in `main.invitations`, but the replacement Primary cannot actually complete the claim because of four broken links:
+  1. `_live_binding()` (`operator_entry.py:616-625`) only tracks `access_epoch > binding.access_epoch` when a `kind = 'restore_binding'` receipt exists, ignoring `kind = 'break_glass_primary_transfer'`. After `rebind_email` bumps `access_meta.access_epoch`, `current_binding()` stays on the old epoch and rejects every `/auth/start` and relay call with `ProviderDenied`.
+  2. `SourceLifecycle._execute_break_glass_transfer()` (`source_lifecycle.py:634`) never updates `access_meta.email_key` to the replacement Primary's email (and `BreakGlassPrimaryTransfer` carries no `target_email_key`), so `SourceLifecycle.execute()` (`line 264`: `proof.email_key != meta["email_key"]`) rejects `claim` for the replacement email.
+  3. `SourceLifecycle._sync_primary_member()` (`source_lifecycle.py:1106`) only marks the unreachable active `primary` row `'removed'` when `context.ref.kind == "rebind"`, NOT on `"claim"`; claiming with a new `(issuer, subject)` hits `UNIQUE constraint failed: workspace_members_one_active_primary`.
+  4. `AdminBreakGlassService._apply_rebind_email_db()` inserts only into `main.invitations` (`state='pending_delivery'`), which `CentralInvitations._legacy_claim()` rejects whenever `provisioning_jobs` has a row for that `operator_id` (`central_invitations.py:265`), while `AutomaticClaim` / `claim_source.py` expects an `invitation_outbox` row and hardcodes `expected_revision=1`/`2`. Additionally, nothing transitions `break_glass_primary_transfers.state` from `'pending_claim'` to `'completed'` (with `resolved_at`) or marks the old Primary `'removed'` and the new Primary `'active'` in `workspace_member_routing` when the replacement Primary claims.
+- Required Action:
+  Complete the fenced `rebind_email` claim lifecycle end-to-end:
+  1. Teach `_live_binding()` to advance `access_epoch` (and `subject=None` / `claim_assignment_revision`) for `kind IN ('restore_binding', 'break_glass_primary_transfer')` receipts.
+  2. Update `SourceLifecycle` so `rebind_email` carries/applies the replacement `email_key` (or accepts a fenced `rebind` + `enable` sequence on claim) and `_sync_primary_member()` atomically marks the unreachable Primary `'removed'` when the replacement Primary claims.
+  3. Wire replacement claim completion in `CentralInvitations` / break-glass claim service so a `pending_claim` break-glass invitation can be claimed on a hosted workspace (including one with a `provisioning_jobs` row), re-enables the workspace, updates `workspace_member_routing`, and transitions `break_glass_primary_transfers.state` → `'completed'`.
+  4. Add an end-to-end Slice 4 test proving a `rebind_email` break-glass workspace is claimed by the replacement Primary, re-enabled, marks the unreachable Primary `'removed'`, transitions `break_glass_primary_transfers` to `'completed'`, and passes `validate_schema` on both `HOSTED_ACCESS` and `ADMIN`.
+
+[S4-04] [P1] Break-glass promote_admin leaves the removed Primary's workspace_member_profiles 'active' (failing workspace_audit), leaves their active drafts stranded, and skips revoking central managed_identity_sessions if the old Primary was not yet in workspace_member_routing
+- Files & Lines:
+  - application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:1005-1070
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:460-476
+  - application/apps/server/app/modules/hosted_admin/infrastructure/break_glass.py:850-885
+  - application/apps/server/app/workspace_audit.py:275-305
+- Finding:
+  1. On the Operator side, `SourceLifecycle._execute_promote_admin_break_glass()` marks the unreachable Primary `status='removed'` in `access.sqlite`, but never runs `BusinessTeamBridge.sync_profile(..., 'former')` or `discard_removed_member_drafts(...)` in `property-management.sqlite`. Immediately after `promote_admin`, `workspace_audit` fails with `member_profile_mismatch`, and any active recovery drafts owned by the removed Primary remain active.
+  2. On the Admin side, `AdminBreakGlassService._apply_promote_admin_db()` (`break_glass.py:853-884`) revokes central `managed_identity_sessions` only inside `for old in old_primaries:` queried from `workspace_member_routing`. If the unreachable Primary existed only in `main.operators` (not yet synced into `workspace_member_routing`), `old_primaries` is empty and their central `managed_identity_sessions` remain unrevoked.
+- Required Action:
+  1. Trigger `BusinessTeamBridge` profile archival (`'former'`) and active-draft discard (or `team_service.reconcile_workspace_team()`) after `break_glass_primary_transfer` (`promote_admin`) commits on the Operator.
+  2. In `AdminBreakGlassService._apply_promote_admin_db()`, also gather the old Primary's `(issuer, subject)` from `outcome.result.revocation.actor_subject` and `main.operators` (before overwriting `main.operators`) and revoke all matching `managed_identity_sessions` even when `workspace_member_routing` has no row for the old Primary.
+  3. Add regression assertions verifying `audit_hosted_assignment(...)` passes after `promote_admin`, active drafts of the removed Primary are discarded, and central `managed_identity_sessions` are revoked even when the old Primary was absent from `workspace_member_routing`.
+
+================================================================================
+MODULE / BOUNDARY: workspace — Post-Restore Member Profile Reconciliation
+================================================================================
+
+[S4-05] [P1] reconcile_restored_member_profiles() can violate Tier-1 archived_at >= created_at on restored former member profiles
+- Files & Lines:
+  - application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:3129-3217
+  - application/apps/server/app/modules/operator/infrastructure/schema_validation.py:595-610
+- Finding:
+  When a restored `property-management.sqlite` already contains a `workspace_member_profiles` row for a member whose `created_at` (set to `now_iso` by `OperatorService.sync_member_profile()`) is later than `access.sqlite`'s `workspace_members.removed_at` (or if clock/sync ordering placed `created_at > removed_at`), `reconcile_restored_member_profiles()` runs `ON CONFLICT(member_id) DO UPDATE SET ... archived_at = excluded.archived_at` without updating `created_at` or clamping `archived_at`. This produces `archived_at < created_at`, which causes Tier-1 `validate_workspace_member_profiles_data()` (`schema_validation.py:606`) and `validate_latest_schema()` to fail with `Former member profile requires valid archived_at.`.
+- Required Action:
+  In the `ON CONFLICT(member_id) DO UPDATE` clause, ensure `created_at <= archived_at <= updated_at` holds unconditionally (for example, clamp `created_at = min(workspace_member_profiles.created_at, excluded.created_at)` since `excluded.created_at` is `joined_at <= removed_at`, and `updated_at = max(workspace_member_profiles.updated_at, excluded.updated_at)`), and add a regression test where a restored DB has a profile row with `created_at > removed_at` verifying `validate_latest_schema(restored_db)` passes after `reconcile_restored_member_profiles()`.

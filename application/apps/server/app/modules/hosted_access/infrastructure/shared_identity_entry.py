@@ -567,9 +567,21 @@ def _central_services(context: _CentralRuntime):
 
     attempts = CentralAttempts(context.engine, context.setup, context.source, clock=context.clock)
     readiness = AdminWorkspaceReadiness(context.engine)
-    invitations = CentralInvitations(context.engine, None, clock=context.clock, readiness=readiness)
-    from app.modules.hosted_access.infrastructure.claim_source import ManagedSource
+    from app.modules.hosted_access.infrastructure.claim_source import (
+        BreakGlassSourceClaim,
+        ManagedSource,
+    )
     from app.modules.hosted_access.infrastructure.automatic_claim import Claims
+
+    invitations = CentralInvitations(
+        context.engine,
+        None,
+        clock=context.clock,
+        readiness=readiness,
+        source_claim=BreakGlassSourceClaim(
+            context.engine, context.source, context.signer, context.clock
+        ),
+    )
 
     invitations.automatic = Claims(
         context.engine,

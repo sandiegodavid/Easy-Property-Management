@@ -3126,6 +3126,41 @@ def _iso_ms(epoch_ms: int) -> str:
     return datetime.fromtimestamp(epoch_ms / 1000, tz=UTC).isoformat()
 
 
+def _parse_utc(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    return parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _clamped_profile_timestamps(
+    *,
+    existing_created: str | None,
+    existing_updated: str | None,
+    joined_ms: int,
+    removed_ms: int | None,
+    now_ms: int,
+) -> tuple[str, str, str | None]:
+    joined_dt = datetime.fromtimestamp(joined_ms / 1000, tz=UTC)
+    created_dt = (
+        min(_parse_utc(existing_created), joined_dt) if existing_created is not None else joined_dt
+    )
+    archived_dt = (
+        max(datetime.fromtimestamp(removed_ms / 1000, tz=UTC), created_dt)
+        if removed_ms is not None
+        else None
+    )
+    candidates = [datetime.fromtimestamp(now_ms / 1000, tz=UTC), created_dt]
+    if existing_updated is not None:
+        candidates.append(_parse_utc(existing_updated))
+    if archived_dt is not None:
+        candidates.append(archived_dt)
+    updated_dt = max(candidates)
+    return (
+        created_dt.isoformat(),
+        updated_dt.isoformat(),
+        archived_dt.isoformat() if archived_dt is not None else None,
+    )
+
+
 def reconcile_restored_member_profiles(
     access_engine: Engine,
     restored_db_path: Path,
@@ -3159,8 +3194,8 @@ def reconcile_restored_member_profiles(
         return 0
     from app.modules.hosted_access.domain.team import sanitize_display_name
 
-    now_iso = _iso_ms(clock())
-    rows_to_upsert: list[tuple[str, str, str, str, str, str | None]] = []
+    now_ms = clock()
+    desired: list[tuple[str, str, str, int, int | None]] = []
     has_op_row = False
     primary = None
     for row in members:
@@ -3170,25 +3205,23 @@ def reconcile_restored_member_profiles(
         if row["role"] == "primary" and row["status"] == "active":
             primary = row
         label = "active" if row["status"] == "active" else "former"
-        archived = _iso_ms(int(row["removed_at"])) if row["removed_at"] is not None else None
-        rows_to_upsert.append(
+        removed_ms = int(row["removed_at"]) if row["removed_at"] is not None else None
+        desired.append(
             (
                 mid,
                 sanitize_display_name(str(row["display_name"])),
                 label,
-                _iso_ms(int(row["joined_at"])),
-                now_iso,
-                archived,
+                int(row["joined_at"]),
+                removed_ms,
             )
         )
     if not has_op_row and primary is not None:
-        rows_to_upsert.append(
+        desired.append(
             (
                 op_id,
                 sanitize_display_name(str(primary["display_name"])),
                 "legacy_operator",
-                _iso_ms(int(primary["joined_at"])),
-                now_iso,
+                int(primary["joined_at"]),
                 None,
             )
         )
@@ -3201,6 +3234,25 @@ def reconcile_restored_member_profiles(
         if has_table is None:
             return 0
         conn.execute("BEGIN IMMEDIATE")
+        existing_rows = {
+            str(r[0]): (str(r[1]), str(r[2]))
+            for r in conn.execute(
+                "SELECT member_id, created_at, updated_at FROM workspace_member_profiles"
+            ).fetchall()
+        }
+        rows_to_upsert: list[tuple[str, str, str, str, str, str | None]] = []
+        for mid, display_name, label, joined_ms, removed_ms in desired:
+            ex_created, ex_updated = existing_rows.get(mid, (None, None))
+            created_iso, updated_iso, archived_iso = _clamped_profile_timestamps(
+                existing_created=ex_created,
+                existing_updated=ex_updated,
+                joined_ms=joined_ms,
+                removed_ms=removed_ms,
+                now_ms=now_ms,
+            )
+            rows_to_upsert.append(
+                (mid, display_name, label, created_iso, updated_iso, archived_iso)
+            )
         conn.executemany(
             "INSERT INTO workspace_member_profiles "
             "(member_id, display_name, status_label, created_at, updated_at, archived_at) "
@@ -3208,6 +3260,7 @@ def reconcile_restored_member_profiles(
             "ON CONFLICT(member_id) DO UPDATE SET "
             "display_name = excluded.display_name, "
             "status_label = excluded.status_label, "
+            "created_at = excluded.created_at, "
             "updated_at = excluded.updated_at, "
             "archived_at = excluded.archived_at",
             rows_to_upsert,

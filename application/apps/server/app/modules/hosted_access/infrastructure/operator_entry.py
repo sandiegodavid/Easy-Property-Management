@@ -616,17 +616,20 @@ def _live_binding(binding, engine):
                     )
                 )
             if live_epoch is not None and int(live_epoch) > binding.access_epoch:
-                has_restore_receipt = conn.execute(
+                has_epoch_receipt = conn.execute(
                     text(
                         "SELECT 1 FROM main.access_receipts "
-                        "WHERE kind = 'restore_binding' AND access_epoch >= :live_epoch "
+                        "WHERE kind IN ('restore_binding', 'break_glass_primary_transfer') "
+                        "AND access_epoch >= :live_epoch "
                         "LIMIT 1"
                     ),
                     {"live_epoch": int(live_epoch)},
                 ).first()
-                if has_restore_receipt is not None:
+                if has_epoch_receipt is not None:
                     updates: dict[str, object] = {"access_epoch": int(live_epoch)}
-                    if meta and meta.subject and meta.claim_assignment_revision:
+                    if meta and meta.subject is None:
+                        updates["subject"] = None
+                    elif meta and meta.subject and meta.claim_assignment_revision:
                         updates["subject"] = meta.subject
                         updates["assignment_revision"] = meta.claim_assignment_revision
                     return binding.model_copy(update=updates)

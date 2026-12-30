@@ -821,6 +821,7 @@ class AdminBreakGlassService:
             break_glass_id=plan.break_glass_id,
             target_kind=plan.target_kind,
             target_member_id=plan.target_member_id,
+            target_email_key=plan.target_email_key,
             emergency_override=plan.emergency_override,
         )
         intent = CommandIntent[BreakGlassPrimaryTransfer](
@@ -852,7 +853,18 @@ class AdminBreakGlassService:
             if plan.target_kind == "promote_admin":
                 result_rev = plan.operator_revision
                 next_setup = plan.setup_state
-                self._apply_promote_admin_db(conn, plan, source_rev, now)
+                revoked_actor_subject = (
+                    outcome.result.revocation.actor_subject
+                    if outcome.result.revocation is not None
+                    else None
+                )
+                self._apply_promote_admin_db(
+                    conn,
+                    plan,
+                    source_rev,
+                    now,
+                    revoked_actor_subject=revoked_actor_subject,
+                )
             else:
                 result_rev = plan.operator_revision + 1
                 next_setup = "ready_for_claim"
@@ -916,44 +928,22 @@ class AdminBreakGlassService:
         return {**_format_transfer(row), **invitation_info, "replayed": False}
 
     def _apply_promote_admin_db(
-        self, conn: Connection, plan: _ExecuteBreakGlassPlan, source_rev: int, now: int
+        self,
+        conn: Connection,
+        plan: _ExecuteBreakGlassPlan,
+        source_rev: int,
+        now: int,
+        *,
+        revoked_actor_subject: str | None = None,
     ) -> None:
-        old_primaries = (
+        current_op = (
             conn.execute(
-                text(
-                    "SELECT routing_id, issuer, subject FROM main.workspace_member_routing "
-                    "WHERE operator_id=:op AND role='primary' AND status='active'"
-                ),
+                text("SELECT issuer, subject FROM main.operators WHERE operator_id=:op"),
                 {"op": plan.operator_id},
             )
             .mappings()
-            .all()
+            .one()
         )
-        for old in old_primaries:
-            conn.execute(
-                text(
-                    "UPDATE main.workspace_member_routing "
-                    "SET status='removed', updated_at=:now, "
-                    "source_revision=max(source_revision, :rev) "
-                    "WHERE routing_id=:rid"
-                ),
-                {"now": now, "rev": source_rev, "rid": old["routing_id"]},
-            )
-            if old["subject"]:
-                conn.execute(
-                    text(
-                        "UPDATE main.managed_identity_sessions "
-                        "SET revoked_at=:now, revision=revision+1 "
-                        "WHERE operator_id=:op AND issuer=:issuer AND subject=:sub "
-                        "AND purpose='operator' AND revoked_at IS NULL"
-                    ),
-                    {
-                        "now": now,
-                        "op": plan.operator_id,
-                        "issuer": old["issuer"],
-                        "sub": old["subject"],
-                    },
-                )
         target = (
             conn.execute(
                 text(
@@ -965,6 +955,45 @@ class AdminBreakGlassService:
             .mappings()
             .one()
         )
+        old_primaries = (
+            conn.execute(
+                text(
+                    "SELECT routing_id, issuer, subject FROM main.workspace_member_routing "
+                    "WHERE operator_id=:op AND role='primary' AND status='active' "
+                    "AND (member_id IS NULL OR member_id != :target_mid)"
+                ),
+                {"op": plan.operator_id, "target_mid": plan.target_member_id},
+            )
+            .mappings()
+            .all()
+        )
+        subjects_to_revoke: set[tuple[str, str]] = set()
+        for old in old_primaries:
+            conn.execute(
+                text(
+                    "UPDATE main.workspace_member_routing "
+                    "SET status='removed', updated_at=:now, "
+                    "source_revision=max(source_revision, :rev) "
+                    "WHERE routing_id=:rid"
+                ),
+                {"now": now, "rev": source_rev, "rid": old["routing_id"]},
+            )
+            if old["subject"]:
+                subjects_to_revoke.add((str(old["issuer"]), str(old["subject"])))
+        if current_op["subject"] and current_op["subject"] != target["subject"]:
+            subjects_to_revoke.add((str(current_op["issuer"]), str(current_op["subject"])))
+        if revoked_actor_subject and revoked_actor_subject != target["subject"]:
+            subjects_to_revoke.add((str(current_op["issuer"]), revoked_actor_subject))
+        for issuer, subject in subjects_to_revoke:
+            conn.execute(
+                text(
+                    "UPDATE main.managed_identity_sessions "
+                    "SET revoked_at=:now, revision=revision+1 "
+                    "WHERE operator_id=:op AND issuer=:issuer AND subject=:sub "
+                    "AND purpose='operator' AND revoked_at IS NULL"
+                ),
+                {"now": now, "op": plan.operator_id, "issuer": issuer, "sub": subject},
+            )
         conn.execute(
             text(
                 "UPDATE main.workspace_member_routing "

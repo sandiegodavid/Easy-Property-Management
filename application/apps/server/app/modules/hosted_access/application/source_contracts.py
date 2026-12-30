@@ -216,12 +216,15 @@ class BreakGlassPrimaryTransfer(SemanticRequest):
     break_glass_id: CanonicalId
     target_kind: Literal["promote_admin", "rebind_email"]
     target_member_id: CanonicalId | None = None
+    target_email_key: Annotated[str, Field(strict=True, min_length=3, max_length=254)] | None = None
     emergency_override: bool = False
 
     @model_validator(mode="after")
     def valid_target(self):
         if (self.target_kind == "promote_admin") != (self.target_member_id is not None):
             raise ValueError("promote_admin requires target_member_id; rebind_email forbids it.")
+        if self.target_kind == "promote_admin" and self.target_email_key is not None:
+            raise ValueError("promote_admin forbids target_email_key.")
         return self
 
 

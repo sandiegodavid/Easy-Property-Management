@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TypedDict, Unpack
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from pydantic import TypeAdapter
 from sqlalchemy import text
@@ -66,6 +66,7 @@ class LifecycleOptions(TypedDict, total=False):
     proof_owner: object
     workspace_guard: WorkspaceGuard | None
     active_unit_count: Callable[[], int] | None
+    on_break_glass_committed: Callable[[str], None] | None
 
 
 class LifecycleAuthorization(TypedDict, total=False):
@@ -128,6 +129,7 @@ class SourceLifecycle:
         self.proof_owner = options.get("proof_owner")
         self.workspace_guard = options.get("workspace_guard")
         self.active_unit_count = options.get("active_unit_count")
+        self.on_break_glass_committed = options.get("on_break_glass_committed")
 
     @staticmethod
     def _scope(meta, actor, ref):
@@ -252,7 +254,7 @@ class SourceLifecycle:
                 )
             if previous is not None:
                 return previous
-            self._require_current_binding(binding, intent, meta)
+            self._require_current_binding(connection, binding, intent, meta)
             now = self.clock()
             if proof is not None and (
                 proof.binding != binding
@@ -274,11 +276,16 @@ class SourceLifecycle:
                     actor_member_id=actor_member_id,
                 ),
             )
-            return self._commit(
+            outcome = self._commit(
                 connection,
                 _LifecycleCommit(ref=ref, meta=meta, mutation=mutation, now=now),
                 revocation=revocation,
             )
+        if intent.kind in {"break_glass_primary_transfer", "claim", "enable"} and (
+            self.on_break_glass_committed is not None
+        ):
+            self.on_break_glass_committed(intent.kind)
+        return outcome
 
     def _dispatch_intent(self, connection, ctx: _IntentDispatch):
         kind = ctx.intent.kind
@@ -633,6 +640,11 @@ class SourceLifecycle:
         )
         if admin_count > 0:
             raise ProviderDenied()
+        rebind_email_update: dict[str, object] = {}
+        if payload.target_email_key is not None:
+            if not payload.target_email_key.startswith(meta["issuer"] + ":"):
+                raise ProviderDenied()
+            rebind_email_update["email_key"] = payload.target_email_key
         self._revoke_live_sessions(connection, meta, now)
         connection.execute(text("DELETE FROM main.draft_leases"))
         fence = self._fence(meta, now, meta["access_epoch"] + 1)
@@ -645,7 +657,7 @@ class SourceLifecycle:
             {"now": now, "bg": payload.break_glass_id},
         )
         return (
-            fence | {"effective_access": "disabled", "subject": None},
+            fence | {"effective_access": "disabled", "subject": None} | rebind_email_update,
             SourceRevocation(managed_session_id=None, not_before=fence["not_before"]),
         )
 
@@ -834,7 +846,7 @@ class SourceLifecycle:
                 raise ProviderDenied()
         return proof
 
-    def _require_current_binding(self, binding, intent, meta):
+    def _require_current_binding(self, connection, binding, intent, meta):
         if intent.kind == "apply_policy" and meta["maintenance_operation_id"] is not None:
             raise PolicyMaintenanceDeferred()
         epoch_mismatch = (
@@ -842,11 +854,7 @@ class SourceLifecycle:
             if intent.kind == "verify_restore_binding"
             else intent.access_epoch != binding.access_epoch
         )
-        revision_mismatch = (
-            intent.expected_revision != meta["revision"]
-            if intent.kind not in _BREAK_GLASS_KINDS
-            else False
-        )
+        revision_mismatch = _revision_mismatch(connection, intent, meta)
         if (
             self.binding() != binding
             or revision_mismatch
@@ -855,6 +863,27 @@ class SourceLifecycle:
             or binding.scope != intent.scope
         ):
             raise ProviderDenied()
+
+
+def _revision_mismatch(connection, intent, meta) -> bool:
+    if intent.kind in _BREAK_GLASS_KINDS:
+        return False
+    if intent.expected_revision == meta["revision"]:
+        return False
+    if intent.kind in {"claim", "enable"} and meta["effective_access"] == "disabled":
+        has_bg_rebind = (
+            connection.execute(
+                text(
+                    "SELECT 1 FROM main.access_receipts "
+                    "WHERE kind='break_glass_primary_transfer' AND access_epoch=:ep LIMIT 1"
+                ),
+                {"ep": meta["access_epoch"]},
+            ).first()
+            is not None
+        )
+        if has_bg_rebind:
+            return False
+    return True
 
 
 def _require_revoke_binding(binding, intent, meta):
@@ -1099,7 +1128,7 @@ def _sync_primary_member(connection, context: _LifecycleCommit) -> None:
         "subject": subject,
         "email_key": email_key,
     }
-    if context.ref.kind == "rebind":
+    if context.ref.kind in {"rebind", "claim"}:
         connection.execute(
             text(
                 "UPDATE main.workspace_members SET status='removed', removed_at=:now, "
@@ -1134,7 +1163,7 @@ def _sync_primary_member(connection, context: _LifecycleCommit) -> None:
                 {"mid": exact["member_id"]},
             )
         return
-    if context.ref.kind == "rebind":
+    if context.ref.kind in {"rebind", "claim"}:
         connection.execute(
             text(
                 "UPDATE main.workspace_members SET status='removed', removed_at=:now, "
@@ -1149,7 +1178,11 @@ def _sync_primary_member(connection, context: _LifecycleCommit) -> None:
         text("SELECT 1 FROM main.workspace_members WHERE member_id=:id"),
         {"id": operator_id},
     ).scalar_one_or_none()
-    member_id = operator_id if operator_id_used is None else str(uuid4())
+    member_id = (
+        operator_id
+        if operator_id_used is None
+        else str(uuid5(NAMESPACE_URL, f"primary-claim:{context.ref.operation_id}"))
+    )
     connection.execute(
         text(
             "INSERT INTO main.workspace_members ("

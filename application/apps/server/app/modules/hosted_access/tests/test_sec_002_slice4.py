@@ -21,7 +21,11 @@ from pydantic import SecretStr
 from sqlalchemy import text
 
 from app.bootstrap.api import create_app
-from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
+from app.modules.host_agent.application.auth_routes import (
+    ADMIN_SEC002_ROUTES,
+    IdentityCookiePolicy,
+)
+from app.modules.host_agent.infrastructure.auth_projection import _uri_pattern
 from app.modules.hosted_access.api.admin_identity import build_admin_identity_app
 from app.modules.hosted_access.api.managed_business import ManagedBusinessInputs
 from app.modules.hosted_access.application.identity_evidence import (
@@ -40,8 +44,12 @@ from app.modules.hosted_access.application.source_contracts import (
     SourceCommand,
     VerifyRestoreBinding,
 )
+from app.modules.hosted_access.infrastructure.central_invitations import CentralInvitations
+from app.modules.hosted_access.infrastructure.claim_grant import execute_grant
+from app.modules.hosted_access.infrastructure.claim_source import BreakGlassSourceClaim
 from app.modules.hosted_access.infrastructure.destination_identity import DestinationIdentity
 from app.modules.hosted_access.infrastructure.handoff_signing import IdentitySigner
+from app.modules.hosted_access.infrastructure.operator_entry import _live_binding
 from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
     OperatorIdentityInputs,
 )
@@ -74,10 +82,14 @@ from app.platform.hosted_contracts.operations import CommandIntent
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.values import WorkspaceScope
 from app.platform.hosted_schema import initialize_store, validate_schema
-from app.platform.product_migrations import build_file_link_policy_registry
+from app.platform.product_migrations import (
+    build_file_link_policy_registry,
+    validate_latest_schema,
+)
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 from app.platform.workspace_guard import FileWorkspaceGuard
+from app.workspace_audit import audit_hosted_assignment
 
 pytest_plugins = ("app.modules.hosted_access.tests.test_admin_sessions",)
 
@@ -119,7 +131,12 @@ def _admin_service_actor(binding: IdentityBinding) -> ServiceAuthority:
 
 
 def _make_hosted_operator(
-    tmp_path: Path, tick: list[int], *, max_members: int = 5, ws_id: str | None = None
+    tmp_path: Path,
+    tick: list[int],
+    *,
+    max_members: int = 5,
+    ws_id: str | None = None,
+    policy_id: str | None = None,
 ):
     dep_id, op_id, binding_id = (str(uuid4()) for _ in range(3))
     ws_id = ws_id or str(uuid4())
@@ -156,11 +173,11 @@ def _make_hosted_operator(
             )
 
     policy = AdmittedWorkspacePolicy(
-        policy_id=str(uuid4()),
-        plan_code="starter",
+        policy_id=policy_id or str(uuid4()),
+        plan_code="starter" if policy_id is None else "pilot",
         policy_version=1,
-        max_units=25,
-        max_members=max_members,
+        max_units=25 if policy_id is None else None,
+        max_members=max_members if policy_id is None else 1,
         storage_mode="unmetered_fair_use",
         usable_bytes=None,
         subscription_lifecycle="active",
@@ -499,6 +516,7 @@ def test_restore_preserves_removed_member_cancels_open_transfer_and_reconciles_p
         validate_schema(conn, HostedStore.HOSTED_ACCESS, application_directory=APP_DIR)
 
     # Restored business DB snapshot from earlier point: missing Admin, Removed Editor still 'active'
+    # with a later created_at (> removed_at) to verify S4-05 timestamp clamping.
     ws_root = tmp_path / "restored-ws"
     ws_service = WorkspaceService(
         LocalConfig(config_path=tmp_path / "c.json", workspace_path=ws_root)
@@ -509,13 +527,14 @@ def test_restore_preserves_removed_member_cancels_open_transfer_and_reconciles_p
         bconn.execute(
             "INSERT INTO workspace_member_profiles "
             "(member_id, display_name, status_label, created_at, updated_at, archived_at) "
-            "VALUES (?, ?, 'active', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', NULL)",
+            "VALUES (?, ?, 'active', '2099-01-01T00:00:00+00:00', '2099-01-01T00:00:00+00:00', NULL)",
             (removed_id, "Former Editor"),
         )
         bconn.commit()
 
     upserted = reconcile_restored_member_profiles(access_engine, restored_db, clock=lambda: tick[0])
     assert upserted == 3
+    validate_latest_schema(restored_db)
     with closing(sqlite3.connect(restored_db)) as bconn:
         profiles = {
             row[0]: (row[1], row[2], row[3])
@@ -732,19 +751,20 @@ def test_portable_export_validator_rejects_email_in_profiles_and_hosted_tables(t
 
 
 def _build_admin_and_operator_pair(
-    composition_fixture, tmp_path: Path, *, ws_id: str | None = None
+    composition_fixture,
+    tmp_path: Path,
+    *,
+    ws_id: str | None = None,
+    seed_primary_routing: bool = True,
 ):
     sessions, token, tick, _status, _change = composition_fixture
     sessions.provider.setup = identity_setup()
-    binding, access_engine, lifecycle = _make_hosted_operator(tmp_path, tick, ws_id=ws_id)
-    op_id = binding.scope.operator_id
-    ws_id = binding.scope.workspace_id
-
+    dep_id = str(uuid4())
     with immediate_transaction(sessions.engine) as conn:
         bind_deployment(
             conn,
             DeploymentMetadata(
-                deployment_id=binding.deployment_id,
+                deployment_id=dep_id,
                 public_base_domain="stedana.com",
                 login_origin=CENTRAL_ORIGIN,
                 registry_generation=1,
@@ -753,6 +773,22 @@ def _build_admin_and_operator_pair(
             application_directory=APP_DIR,
         )
         policy, _ = bootstrap_pilot_v1_policy(conn, created_at=100, application_directory=APP_DIR)
+
+    binding, access_engine, lifecycle = _make_hosted_operator(
+        tmp_path, tick, ws_id=ws_id, policy_id=policy.policy_id
+    )
+    # Align deployment_id in access_meta & binding with control_meta
+    binding = binding.model_copy(update={"deployment_id": dep_id})
+    with immediate_transaction(access_engine) as conn:
+        conn.execute(
+            text("UPDATE main.access_meta SET deployment_id=:dep WHERE id=1"),
+            {"dep": dep_id},
+        )
+    lifecycle.binding = lambda: binding
+    op_id = binding.scope.operator_id
+    ws_id = binding.scope.workspace_id
+
+    with immediate_transaction(sessions.engine) as conn:
         conn.execute(
             text(
                 "INSERT INTO main.operators ("
@@ -791,25 +827,26 @@ def _build_admin_and_operator_pair(
             ),
             {"op": op_id, "ws": ws_id, "pol": policy.policy_id, "now": tick[0]},
         )
-        conn.execute(
-            text(
-                "INSERT INTO main.workspace_member_routing ("
-                "routing_id, operator_id, invite_id, member_id, issuer, subject, "
-                "email_key, role, status, expires_at, reservation_expires_at, "
-                "claimed_at, updated_at, source_revision"
-                ") VALUES ("
-                ":rid, :op, NULL, :mid, :issuer, 'primary-sub', :ek, 'primary', 'active', "
-                "NULL, NULL, :now, :now, 3)"
-            ),
-            {
-                "rid": str(uuid4()),
-                "op": op_id,
-                "mid": op_id,
-                "issuer": ISSUER,
-                "ek": f"{ISSUER}:primary@example.invalid",
-                "now": tick[0],
-            },
-        )
+        if seed_primary_routing:
+            conn.execute(
+                text(
+                    "INSERT INTO main.workspace_member_routing ("
+                    "routing_id, operator_id, invite_id, member_id, issuer, subject, "
+                    "email_key, role, status, expires_at, reservation_expires_at, "
+                    "claimed_at, updated_at, source_revision"
+                    ") VALUES ("
+                    ":rid, :op, NULL, :mid, :issuer, 'primary-sub', :ek, 'primary', 'active', "
+                    "NULL, NULL, :now, :now, 3)"
+                ),
+                {
+                    "rid": str(uuid4()),
+                    "op": op_id,
+                    "mid": op_id,
+                    "issuer": ISSUER,
+                    "ek": f"{ISSUER}:primary@example.invalid",
+                    "now": tick[0],
+                },
+            )
         conn.execute(
             text(
                 "INSERT INTO main.managed_identity_sessions ("
@@ -1423,4 +1460,638 @@ def test_break_glass_promote_admin_auto_cancels_if_target_demoted_during_cooldow
                 assert op_state == "cancelled"
                 validate_schema(conn, HostedStore.HOSTED_ACCESS, application_directory=APP_DIR)
     finally:
+        access_engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# 4. S4-01..S4-04 regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_auth_projection_uri_pattern_covers_all_admin_sec002_routes():
+    import re
+
+    op_id = str(uuid4())
+    bg_id = str(uuid4())
+    sec002_paths = [
+        "/api/admin/operators/{operator_id}/team",
+        "/api/admin/operators/{operator_id}/break-glass/stage",
+        "/api/admin/operators/{operator_id}/break-glass/{break_glass_id}/execute",
+        "/api/admin/operators/{operator_id}/break-glass/{break_glass_id}/cancel",
+    ]
+    declared = {path for _method, path in ADMIN_SEC002_ROUTES}
+    for template in sec002_paths:
+        assert template in declared
+        pattern = _uri_pattern(template)
+        assert "{break_glass_id}" not in pattern
+        assert "{operator_id}" not in pattern
+        concrete = template.replace("{operator_id}", op_id).replace("{break_glass_id}", bg_id)
+        assert re.fullmatch(pattern, concrete), f"Pattern failed to match {concrete}"
+        bad = template.replace("{operator_id}", op_id).replace("{break_glass_id}", "not-a-uuid")
+        if "{break_glass_id}" in template:
+            assert not re.fullmatch(pattern, bad)
+
+
+def test_hosted_export_default_backup_service_runner_and_maintenance_guard(tmp_path):
+    tick = [1_750_000_000_000]
+    ws_root = tmp_path / "workspace"
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"localWorkspacePath": str(ws_root)}), encoding="utf-8")
+    ws_service = WorkspaceService(LocalConfig(config_path=cfg_path, workspace_path=ws_root))
+    manifest = ws_service.initialize()
+    binding, access_engine, _lifecycle = _make_hosted_operator(
+        tmp_path, tick, ws_id=manifest.workspace_id
+    )
+    op_id = binding.scope.operator_id
+    primary_cookie = "P" * 43
+    _seed_session(
+        access_engine, member_id=op_id, subject="primary-sub", cookie=primary_cookie, now=tick[0]
+    )
+    reconcile_restored_member_profiles(
+        access_engine, ws_service.paths.database, clock=lambda: tick[0]
+    )
+
+    op_key = Ed25519PrivateKey.generate()
+    central_key = Ed25519PrivateKey.generate()
+    sock_dir = Path(tempfile.mkdtemp(prefix="epm-s4-defexp-"))
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(sock_dir / "op.sock"))
+    in_maintenance = [False]
+
+    try:
+        # No custom export_runner override: exercises production _build_export_runner() -> BackupService
+        app = create_app(
+            cfg_path,
+            operator_identity_inputs=OperatorIdentityInputs(
+                engine=access_engine,
+                binding=lambda: binding,
+                signer=IdentitySigner("op-k1", op_key),
+                central_key=lambda *_a: central_key.public_key(),
+                central=MagicMock(),
+                clock=lambda: tick[0],
+                listener=listener,
+                relay_uid=0,
+                source_origin=ORIGIN,
+                central_origin=CENTRAL_ORIGIN,
+                support_contact="support@epmdemo.xyz",
+                business=ManagedBusinessInputs(
+                    readiness=lambda: True,
+                    storage=MagicMock(),
+                    maintenance_active=lambda: in_maintenance[0],
+                ),
+                usage_reader=lambda: None,
+            ),
+        )
+        with TestClient(app, base_url=ORIGIN) as client:
+            in_maintenance[0] = True
+            blocked = client.post(
+                "/api/hosted/settings/export",
+                headers=_op_headers(primary_cookie, write=True),
+                json={"passphrase": "correct-horse-battery-staple"},
+            )
+            assert blocked.status_code == 503
+            assert blocked.json()["error"]["code"] == "maintenance_in_progress"
+
+            in_maintenance[0] = False
+            ok = client.post(
+                "/api/hosted/settings/export",
+                headers=_op_headers(primary_cookie, write=True),
+                json={"passphrase": "correct-horse-battery-staple"},
+            )
+            assert ok.status_code == 200
+            exported_file = tmp_path / "default-export.epmb"
+            exported_file.write_bytes(ok.content)
+            decrypted_zip = tmp_path / "default-decrypted.zip"
+            decrypt_archive_to_zip(exported_file, "correct-horse-battery-staple", decrypted_zip)
+            with zipfile.ZipFile(decrypted_zip) as zf:
+                assert "workspace/database/property-management.sqlite" in zf.namelist()
+    finally:
+        listener.close()
+        shutil.rmtree(sock_dir, ignore_errors=True)
+        access_engine.dispose()
+
+
+def test_break_glass_rebind_email_end_to_end_claim_and_reenable(composition, tmp_path):
+    from app.modules.host_agent.infrastructure.identity_relay import IdentityRelayCall
+
+    sessions, _token_raw, _tick_raw, _status, _change = composition
+    ws_root = tmp_path / "ws"
+    cfg_path = tmp_path / "cfg.json"
+    cfg_path.write_text(json.dumps({"localWorkspacePath": str(ws_root)}), encoding="utf-8")
+    manifest = WorkspaceService(
+        LocalConfig(config_path=cfg_path, workspace_path=ws_root)
+    ).initialize()
+    binding, access_engine, _lifecycle, _control, admin_app, _routing, token, tick = (
+        _build_admin_and_operator_pair(composition, tmp_path, ws_id=manifest.workspace_id)
+    )
+    op_id = binding.scope.operator_id
+
+    # Seed a provisioning_jobs row so we verify real hosted workspaces with provisioning_jobs work too.
+    with immediate_transaction(sessions.engine) as conn:
+        prov_op_id = str(uuid4())
+        rel_id = str(uuid4())
+        cd_id = str(uuid4())
+        conn.execute(
+            text(
+                "INSERT INTO main.qualified_releases ("
+                "release_id, component, artifact_kind, artifact_digest, artifact_ref, "
+                "compatibility_manifest_ref, compatibility_manifest_sha256, "
+                "business_schema_revision, access_schema_revision, recovery_schema_revision, "
+                "qualification_ref, state, qualified_at, revision"
+                ") VALUES ("
+                ":rid, 'operator', 'oci_image', :dig, 'op-img:v1', 'compat:v1', :dig, "
+                "'biz_1', 'access_0001_initial', 'rec_1', 'qual:1', 'qualified', :now, 1)"
+            ),
+            {"rid": rel_id, "dig": "a" * 64, "now": tick[0]},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO main.component_deployments ("
+                "component_deployment_id, deployment_id, component, scope_kind, "
+                "operator_id, workspace_id, desired_release_id, observed_release_id, "
+                "operation_id, state, observation_ref, observed_at, revision"
+                ") VALUES ("
+                ":cd, :dep, 'operator', 'workspace', :op, :ws, :rid, :rid, "
+                "NULL, 'applied', 'obs:1', :now, 1)"
+            ),
+            {
+                "cd": cd_id,
+                "dep": binding.deployment_id,
+                "op": op_id,
+                "ws": binding.scope.workspace_id,
+                "rid": rel_id,
+                "now": tick[0],
+            },
+        )
+        conn.execute(
+            text("UPDATE main.operators SET setup_state='pending' WHERE operator_id=:op"),
+            {"op": op_id},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO main.operations ("
+                "operation_id, operator_id, component_deployment_id, kind, idempotency_key, "
+                "request_hash, request_json, actor_principal_id, system_actor, "
+                "expected_revision, access_epoch, state, effect_reference, result_json, "
+                "error_code, created_at, updated_at, revision"
+                ") VALUES ("
+                ":op_id, :op, :cd, 'provision', :key, :hash, '{}', NULL, 'provision-worker', "
+                "1, 1, 'pending', NULL, NULL, NULL, :now, :now, 1)"
+            ),
+            {
+                "op_id": prov_op_id,
+                "op": op_id,
+                "cd": cd_id,
+                "key": f"prov-{op_id}",
+                "hash": "b" * 64,
+                "now": tick[0],
+            },
+        )
+        conn.execute(
+            text(
+                "INSERT INTO main.provisioning_jobs ("
+                "operation_id, deployment_id, profile, operator_id, workspace_id, host_id, "
+                "mode, assignment_revision, access_epoch, release_id, seed_digest, "
+                "authorization_ref, stage, state, attempt, next_due_at, lease_owner, "
+                "lease_until, fence, last_reason, revision"
+                ") VALUES ("
+                ":op_id, :dep, 'hosted', :op, :ws, :hid, 'automatic', 1, 1, :rid, NULL, "
+                "'auth:1', 'activate', 'succeeded', 1, NULL, NULL, NULL, 1, NULL, 1)"
+            ),
+            {
+                "op_id": prov_op_id,
+                "dep": binding.deployment_id,
+                "op": op_id,
+                "ws": binding.scope.workspace_id,
+                "hid": str(uuid4()),
+                "rid": rel_id,
+            },
+        )
+        conn.execute(
+            text(
+                "UPDATE main.operations SET state='succeeded', result_json=:res, revision=2 "
+                "WHERE operation_id=:op_id"
+            ),
+            {
+                "res": json.dumps(
+                    {"version": 1, "resource_id": op_id, "revision": 1, "state": "active"}
+                ),
+                "op_id": prov_op_id,
+            },
+        )
+        conn.execute(
+            text("UPDATE main.operators SET setup_state='active' WHERE operator_id=:op"),
+            {"op": op_id},
+        )
+
+    admin_cookie, admin_csrf = _sign_in_admin(sessions, sessions.provider, tick, token)
+    central_key = Ed25519PrivateKey.generate()
+    central_signer = IdentitySigner("central-k1", central_key)
+    live_binding = _live_binding(binding, access_engine)
+
+    @contextmanager
+    def _mut():
+        with immediate_transaction(access_engine) as conn:
+            yield conn
+
+    live_lifecycle = SourceLifecycle(
+        access_engine,
+        mutation=_mut,
+        binding=live_binding,
+        clock=lambda: tick[0],
+    )
+
+    class _MockInputs:
+        engine = access_engine
+
+        @staticmethod
+        def central_key(_b, _iss, _kid):
+            return central_key.public_key()
+
+        @staticmethod
+        def clock():
+            return tick[0]
+
+    class _DirectDirectory:
+        def execute_control(self, cmd: SourceCommand, proof=None):
+            call = IdentityRelayCall(method="execute", command=cmd, claim_proof=proof)
+            return execute_grant(
+                live_lifecycle, _MockInputs, _admin_service_actor(live_lifecycle.binding()), call
+            )
+
+        def original_control(self, cmd: SourceCommand):
+            return live_lifecycle.original(
+                _admin_service_actor(live_lifecycle.binding()), cmd.reference()
+            )
+
+    try:
+        with TestClient(admin_app, base_url=ADMIN_ORIGIN) as admin_client:
+            st = admin_client.post(
+                f"/api/admin/operators/{op_id}/break-glass/stage",
+                headers=_admin_headers(admin_cookie, admin_csrf, write=True),
+                json={
+                    "targetKind": "rebind_email",
+                    "targetEmail": "replacement@example.invalid",
+                    "reasonRef": "h06-d10-e2e-rebind",
+                    "emergencyOverride": True,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert st.status_code == 201
+            bg_id = st.json()["breakGlassId"]
+
+            ex = admin_client.post(
+                f"/api/admin/operators/{op_id}/break-glass/{bg_id}/execute",
+                headers=_admin_headers(admin_cookie, admin_csrf, write=True),
+                json={"idempotencyKey": str(uuid4())},
+            )
+            assert ex.status_code == 200
+            inv_id = ex.json()["invitationId"]
+            raw_token = ex.json()["token"]
+            assert ex.json()["state"] == "pending_claim"
+
+        b_after = live_binding()
+        assert b_after.access_epoch == 2
+        assert b_after.subject is None
+
+        attempt_id = str(uuid4())
+        managed_id = str(uuid4())
+        central_cookie = SecretStr("C" * 43)
+        with immediate_transaction(sessions.engine) as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO main.managed_identity_sessions ("
+                    "managed_session_id, cookie_hash, purpose, operator_id, issuer, subject, "
+                    "email_key, method, authenticated_at, mfa_verified_at, provider_valid_until, "
+                    "remembered_until, revocation_checked_at, revocation_valid_until, issued_at, "
+                    "revoked_at, revision"
+                    ") VALUES ("
+                    ":msid, :ch, 'operator', :op, :issuer, 'replacement-sub', :ek, 'google', "
+                    ":now, NULL, :pvu, :rem, :now, :rvu, :now, NULL, 1)"
+                ),
+                {
+                    "msid": managed_id,
+                    "ch": _h(central_cookie.get_secret_value()),
+                    "op": op_id,
+                    "issuer": ISSUER,
+                    "ek": f"{ISSUER}:replacement@example.invalid",
+                    "now": tick[0],
+                    "pvu": tick[0] + 7 * DAY,
+                    "rem": tick[0] + 7 * DAY,
+                    "rvu": tick[0] + 5 * MINUTE,
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO main.login_attempts ("
+                    "attempt_id, purpose, operator_id, parent_managed_session_id, "
+                    "completed_managed_session_id, source_attempt_id, source_browser_hash, "
+                    "central_browser_hash, method, email_key, target_origin, return_path, "
+                    "confirmed_request_hash, delivery_attempts, last_delivery_at, "
+                    "last_delivery_code, state, created_at, expires_at, revision"
+                    ") VALUES ("
+                    ":aid, 'operator_login', :op, NULL, :msid, :said, :sbh, :cbh, 'google', "
+                    ":ek, :origin, '/', NULL, 0, NULL, NULL, 'completed', :now, :exp, 1)"
+                ),
+                {
+                    "aid": attempt_id,
+                    "op": op_id,
+                    "msid": managed_id,
+                    "said": str(uuid4()),
+                    "sbh": _h("src-browser-1"),
+                    "cbh": _h("browser-1"),
+                    "ek": f"{ISSUER}:replacement@example.invalid",
+                    "origin": "https://alpha.stedana.com",
+                    "now": tick[0],
+                    "exp": tick[0] + 10 * MINUTE,
+                },
+            )
+
+        with immediate_transaction(sessions.engine) as conn:
+            conn.execute(
+                text("UPDATE main.operators SET workspace_slug='alpha' WHERE operator_id=:op"),
+                {"op": op_id},
+            )
+        live_lifecycle.binding = lambda: live_binding().model_copy(
+            update={"target_origin": "https://alpha.stedana.com"}
+        )
+
+        readiness = MagicMock()
+        readiness.ready.return_value = True
+        inv_service = CentralInvitations(
+            sessions.engine,
+            None,
+            clock=lambda: tick[0],
+            readiness=readiness,
+            source_claim=BreakGlassSourceClaim(
+                sessions.engine, _DirectDirectory(), central_signer, lambda: tick[0]
+            ),
+        )
+        inv_service.automatic = MagicMock()
+        claim_result = inv_service.claim(
+            attempt_id, managed_id, inv_id, SecretStr(raw_token), central_cookie=central_cookie
+        )
+        assert claim_result["kind"] == "claim"
+        assert claim_result["result_id"] == inv_id
+
+        with access_engine.connect() as conn:
+            meta = (
+                conn.execute(
+                    text(
+                        "SELECT effective_access, access_epoch, subject, email_key "
+                        "FROM main.access_meta"
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            assert meta["effective_access"] == "enabled"
+            assert meta["access_epoch"] == 2
+            assert meta["subject"] == "replacement-sub"
+            assert meta["email_key"] == f"{ISSUER}:replacement@example.invalid"
+            members = (
+                conn.execute(
+                    text("SELECT member_id, subject, role, status FROM main.workspace_members")
+                )
+                .mappings()
+                .all()
+            )
+            by_sub = {m["subject"]: (m["role"], m["status"], m["member_id"]) for m in members}
+            assert by_sub["primary-sub"][1] == "removed"
+            assert by_sub["replacement-sub"][:2] == ("primary", "active")
+            new_primary_mid = by_sub["replacement-sub"][2]
+            assert (
+                conn.scalar(
+                    text(
+                        "SELECT count(*) FROM main.workspace_members "
+                        "WHERE role='primary' AND status='active'"
+                    )
+                )
+                == 1
+            )
+            validate_schema(conn, HostedStore.HOSTED_ACCESS, application_directory=APP_DIR)
+
+        with sessions.engine.connect() as conn:
+            bg_row = (
+                conn.execute(
+                    text(
+                        "SELECT state, resolved_at FROM main.break_glass_primary_transfers "
+                        "WHERE break_glass_id=:bg"
+                    ),
+                    {"bg": bg_id},
+                )
+                .mappings()
+                .one()
+            )
+            assert bg_row["state"] == "completed"
+            assert bg_row["resolved_at"] is not None
+            op_row = (
+                conn.execute(
+                    text("SELECT setup_state, subject FROM main.operators WHERE operator_id=:op"),
+                    {"op": op_id},
+                )
+                .mappings()
+                .one()
+            )
+            assert (op_row["setup_state"], op_row["subject"]) == ("active", "replacement-sub")
+            routing_rows = (
+                conn.execute(
+                    text(
+                        "SELECT member_id, subject, role, status FROM main.workspace_member_routing "
+                        "WHERE operator_id=:op"
+                    ),
+                    {"op": op_id},
+                )
+                .mappings()
+                .all()
+            )
+            routing_by_sub = {
+                r["subject"]: (r["role"], r["status"], r["member_id"]) for r in routing_rows
+            }
+            assert routing_by_sub["primary-sub"][1] == "removed"
+            assert routing_by_sub["replacement-sub"] == ("primary", "active", new_primary_mid)
+            validate_schema(conn, HostedStore.ADMIN, application_directory=APP_DIR)
+    finally:
+        access_engine.dispose()
+
+
+def test_break_glass_promote_admin_reconciles_profile_drafts_audit_and_unrouted_central_session(
+    composition, tmp_path
+):
+    sessions, _token_raw, _tick_raw, _status, _change = composition
+    ws_root = tmp_path / "ws"
+    cfg_path = tmp_path / "cfg.json"
+    cfg_path.write_text(json.dumps({"localWorkspacePath": str(ws_root)}), encoding="utf-8")
+    ws_service = WorkspaceService(LocalConfig(config_path=cfg_path, workspace_path=ws_root))
+    manifest = ws_service.initialize()
+    # Omit old Primary from workspace_member_routing to test S4-04 unrouted central revocation!
+    binding, access_engine, _init_lc, _control, admin_app, routing, token, tick = (
+        _build_admin_and_operator_pair(
+            composition, tmp_path, ws_id=manifest.workspace_id, seed_primary_routing=False
+        )
+    )
+    op_id = binding.scope.operator_id
+    admin_member_id = _seed_member(
+        access_engine,
+        op_id,
+        role="administrator",
+        email="alex@example.invalid",
+        subject="alex-sub",
+        display_name="Alex Admin",
+        now=tick[0],
+    )
+    with immediate_transaction(sessions.engine) as conn:
+        conn.execute(
+            text(
+                "INSERT INTO main.workspace_member_routing ("
+                "routing_id, operator_id, invite_id, member_id, issuer, subject, "
+                "email_key, role, status, expires_at, reservation_expires_at, "
+                "claimed_at, updated_at, source_revision"
+                ") VALUES ("
+                ":rid, :op, NULL, :mid, :issuer, 'alex-sub', :ek, 'administrator', 'active', "
+                "NULL, NULL, :now, :now, 4)"
+            ),
+            {
+                "rid": str(uuid4()),
+                "op": op_id,
+                "mid": admin_member_id,
+                "issuer": ISSUER,
+                "ek": f"{ISSUER}:alex@example.invalid",
+                "now": tick[0],
+            },
+        )
+    primary_cookie = "P" * 43
+    _seed_session(
+        access_engine, member_id=op_id, subject="primary-sub", cookie=primary_cookie, now=tick[0]
+    )
+    reconcile_restored_member_profiles(
+        access_engine, ws_service.paths.database, clock=lambda: tick[0]
+    )
+    draft_id = str(uuid4())
+
+    op_key = Ed25519PrivateKey.generate()
+    central_key = Ed25519PrivateKey.generate()
+    sock_dir = Path(tempfile.mkdtemp(prefix="epm-s4-p04-"))
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(sock_dir / "op.sock"))
+
+    class _CentralStub:
+        def sync_member_routing(self, **fields):
+            from app.modules.hosted_access.application.handoff_channel import SyncMemberRouting
+
+            return routing.sync(SyncMemberRouting(binding=binding, **fields))
+
+    op_app = create_app(
+        cfg_path,
+        operator_identity_inputs=OperatorIdentityInputs(
+            engine=access_engine,
+            binding=lambda: binding,
+            signer=IdentitySigner("op-k1", op_key),
+            central_key=lambda *_a: central_key.public_key(),
+            central=_CentralStub(),
+            clock=lambda: tick[0],
+            listener=listener,
+            relay_uid=0,
+            source_origin=ORIGIN,
+            central_origin=CENTRAL_ORIGIN,
+            support_contact="support@epmdemo.xyz",
+            business=ManagedBusinessInputs(readiness=lambda: True, storage=MagicMock()),
+        ),
+    )
+    _control.source_command_executor = lambda cmd: op_app.state.hosted_source_lifecycle.execute(
+        _admin_service_actor(binding), cmd
+    )
+    admin_cookie, admin_csrf = _sign_in_admin(sessions, sessions.provider, tick, token)
+
+    try:
+        with (
+            TestClient(op_app, base_url=ORIGIN) as op_client,
+            TestClient(admin_app, base_url=ADMIN_ORIGIN) as admin_client,
+        ):
+            # Create a real Tier-2 active recovery draft owned by old Primary
+            lease_tok = "L" * 43
+            assert (
+                op_client.post(
+                    f"/api/hosted/drafts/{draft_id}/lease",
+                    headers=_op_headers(primary_cookie, write=True),
+                    json={"token": lease_tok, "expectedRevision": 0},
+                ).status_code
+                == 200
+            )
+            assert (
+                op_client.put(
+                    f"/api/operator/recovery/{draft_id}",
+                    headers={
+                        **_op_headers(primary_cookie, write=True),
+                        "X-EPM-Draft-Lease": lease_tok,
+                    },
+                    json={
+                        "formKey": "task.create",
+                        "schemaVersion": 1,
+                        "payload": {"title": "Old Primary Draft", "notes": "discard me"},
+                        "expectedRevision": 0,
+                        "idempotencyKey": str(uuid4()),
+                    },
+                ).status_code
+                == 200
+            )
+
+            st = admin_client.post(
+                f"/api/admin/operators/{op_id}/break-glass/stage",
+                headers=_admin_headers(admin_cookie, admin_csrf, write=True),
+                json={
+                    "targetKind": "promote_admin",
+                    "targetMemberId": admin_member_id,
+                    "reasonRef": "h06-d10-s4-04",
+                    "emergencyOverride": True,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert st.status_code == 201
+            bg_id = st.json()["breakGlassId"]
+
+            ex = admin_client.post(
+                f"/api/admin/operators/{op_id}/break-glass/{bg_id}/execute",
+                headers=_admin_headers(admin_cookie, admin_csrf, write=True),
+                json={"idempotencyKey": str(uuid4())},
+            )
+            assert ex.status_code == 200
+            assert ex.json()["state"] == "completed"
+
+        with closing(sqlite3.connect(ws_service.paths.database)) as bconn:
+            old_prof = bconn.execute(
+                "SELECT status_label, archived_at FROM workspace_member_profiles WHERE member_id=?",
+                (op_id,),
+            ).fetchone()
+            assert old_prof is not None
+            assert old_prof[0] == "former"
+            assert old_prof[1] is not None
+            draft_status = bconn.execute(
+                "SELECT status FROM operator_recovery_records WHERE id=?",
+                (draft_id,),
+            ).fetchone()
+            assert draft_status is not None and draft_status[0] == "discarded"
+
+        with sessions.engine.connect() as conn:
+            live_old = conn.scalar(
+                text(
+                    "SELECT count(*) FROM main.managed_identity_sessions "
+                    "WHERE operator_id=:op AND subject='primary-sub' AND revoked_at IS NULL"
+                ),
+                {"op": op_id},
+            )
+            assert live_old == 0
+            validate_schema(conn, HostedStore.ADMIN, application_directory=APP_DIR)
+
+        checks = audit_hosted_assignment(
+            ws_root,
+            access_db=tmp_path / "access.sqlite",
+            admin_db=Path(sessions.engine.url.database),
+            application_directory=APP_DIR,
+        )
+        failed = [c for c in checks if c.status == "failed"]
+        assert not failed, f"Unexpected audit failures: {failed}"
+    finally:
+        listener.close()
+        shutil.rmtree(sock_dir, ignore_errors=True)
         access_engine.dispose()

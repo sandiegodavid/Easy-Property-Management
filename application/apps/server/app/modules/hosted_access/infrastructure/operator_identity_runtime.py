@@ -677,6 +677,7 @@ def _build_team_service(ctx: _TeamComposition) -> TeamService:
         ctx.owner.on_member_claimed = lambda member_id, display_name: bridge.sync_profile(
             member_id, member_id, display_name, "active"
         )
+    ctx.lifecycle.on_break_glass_committed = lambda _kind: team_service.reconcile_workspace_team()
     if operator is not None and not ctx.inputs.recovery_mode:
         operator.removed_draft_sweeper = team_service.sweep_removed_member_drafts
     return team_service
@@ -1371,7 +1372,9 @@ def _build_export_runner(inputs: OperatorIdentityInputs, app):
         return None
 
     def _run_export(passphrase: str, output_path: Path):
-        return backups.create_backup(passphrase, package_type="export", output_path=output_path)
+        return backups.create_backup(
+            passphrase, package_type="export", output_path=output_path
+        ).archive_path
 
     return _run_export
 
@@ -1388,6 +1391,9 @@ def _register_operator_tools(
             if inputs.r2_evidence_config is not None
             else None
         )
+        maintenance_active = (
+            inputs.business.maintenance_active if inputs.business is not None else None
+        )
         auth.include_router(
             operator_settings_router(
                 sessions,
@@ -1402,6 +1408,7 @@ def _register_operator_tools(
                     evidence_verifier=evidence_verifier,
                     export_runner=export_runner,
                     export_staging_dir=staging_dir,
+                    maintenance_active=maintenance_active,
                 ),
                 central=inputs.central,
             )

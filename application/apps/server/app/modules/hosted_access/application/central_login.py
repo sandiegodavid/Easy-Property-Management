@@ -47,6 +47,7 @@ class ClaimSourceReceipt(Contract):
     operator_id: CanonicalId
     access_epoch: Revision
     receipt_ref: Reference
+    member_id: CanonicalId | None = None
 
 
 class UnavailableSourceClaim:
