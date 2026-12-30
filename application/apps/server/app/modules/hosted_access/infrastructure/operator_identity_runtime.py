@@ -258,8 +258,13 @@ class DestinationHTTP:
             in AUTH_PATHS | SECURITY_ROUTES | {SETTINGS_ROUTE, VERIFY_EVIDENCE_ROUTE, EXPORT_ROUTE}
             or scope["path"].startswith(RECOVERY_ROUTE_PREFIX)
             or scope["path"].startswith(TEAM_ROUTE_PREFIX)
-            or scope["path"] == EXPORTS_ROUTE_PREFIX
-            or scope["path"].startswith(f"{EXPORTS_ROUTE_PREFIX}/")
+            or (
+                not self.recovery_mode
+                and (
+                    scope["path"] == EXPORTS_ROUTE_PREFIX
+                    or scope["path"].startswith(f"{EXPORTS_ROUTE_PREFIX}/")
+                )
+            )
         ):
             await self.destination(scope, receive, send)
         elif self.recovery_mode and scope["type"] == "http" and scope["path"].startswith("/api/"):
@@ -804,10 +809,17 @@ def _with_exports_shutdown(app, scheduled):
     @asynccontextmanager
     async def lifespan():
         async with scheduled():
+            exports_rt = getattr(app.state, "hosted_exports_runtime", None)
+            if exports_rt is not None:
+                try:
+                    await asyncio.to_thread(exports_rt.reconcile_if_existing)
+                except Exception:
+                    logging.getLogger(__name__).warning(
+                        "Startup CSV exports reconciliation deferred."
+                    )
             try:
                 yield
             finally:
-                exports_rt = getattr(app.state, "hosted_exports_runtime", None)
                 if exports_rt is not None:
                     exports_rt.shutdown()
 
@@ -1466,6 +1478,7 @@ def _register_operator_tools(
                     Path(ctx.database).parent.parent.name or "Workspace"
                 ),
                 hosted_sessions=sessions,
+                now_ms=inputs.clock,
             )
         )
         if getattr(ctx.app, "state", None) is not None:

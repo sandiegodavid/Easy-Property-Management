@@ -1,0 +1,53 @@
+DATA-004 Slice A11 Review Response
+Original Review: docs/pending_code_review_comments/DATA_004_SLICE_A11_f06dbdde_REVIEW_COMMENTS.txt
+Branch: CSV-export
+Date: 2026-12-30
+
+Summary of changes addressing all 7 findings (A11-01 through A11-07):
+
+1. [A11-01] [P0] Provider opt-in datasets & disclosure coupling
+   - File: application/apps/web/src/app/csv-export.tsx (PROVIDER_OPT_IN_KEYS, CategorySelectionBlock, applyCatalogPayload, effectiveDisclosures, toggleCategory, toggleDataset, handleToggleProviderOptIn)
+   - Gated the provider opt-in toggle (`#csv-opt-provider-refs`) directly inside the People category only when `people/providers` is selected.
+   - Enabling the opt-in expands People, unlocks `people/provider_references` and `people/provider_reputation_links` as individually toggleable checkboxes, and defaults both available opt-in files checked.
+   - Clearing the opt-in (or unchecking `people/providers`, clearing People, or reusing last selection) clears both opt-in keys from `selectedKeys` and resets `includeProviderReferences: false`.
+   - `effectiveDisclosures.includeProviderReferences` is set to `true` only when `people/providers` is selected, the opt-in is enabled, and at least one opt-in file is checked — preventing 422 `inapplicable_disclosure`.
+   - Preserved selected provider opt-in keys across draft restoration in `applyCatalogPayload` when the opt-in is active and `people/providers` is selected.
+
+2. [A11-02] [P0] Hosted step-up completion on same-tab redirect, reload, and fallback opener link
+   - File: application/apps/web/src/app/csv-export.tsx (readInitialStepUpReturn, applyCatalogPayload, pendingResume effect, csv-step-up-panel)
+   - Distinguished popup return (`window.opener && !window.opener.closed`) from same-tab redirect return: popup uses `takePendingStepUpPopup()` + `deliverStepUpGrantToOpener`, while same-tab return captures `sameTabGrant` from `readStepUpHash()`, strips the URL fragment, and clears the pending flag without stranding the page on `popupBanner`.
+   - Restored review/verification continuation state (`pendingResume`) from the short-lived `sessionStorage` draft (`selectedKeys`, `disclosures`, `sensitiveAcknowledged`, `requestKey`, `challenge`, `expectedSelectionDigest`), re-fetching `/preview`, verifying digest match, and either completing `admitCsvExport` automatically with `sameTabGrant` or re-activating `awaitingStepUp` + BroadcastChannel/postMessage listeners on reload.
+   - Replaced the `rel="noopener noreferrer"` fallback link with a popup button (`window.open(...)` preserving `window.opener`) plus a clean same-tab verification link (`<a href={verificationUrl}>Continue verification in this tab</a>`).
+
+3. [A11-03] [P0] Authenticate caller before planning, digest checks, and worker startup
+   - File: application/apps/server/app/modules/exports/application/service.py (begin_generate_challenge, admit_export)
+   - Invoked `self._auth.authenticate_primary(credentials, require_csrf=True, now_ms=now_ms)` first in both `begin_generate_challenge` and `admit_export`, before `_plan()`, digest/acknowledgement validation, or `ensure_started()`.
+   - Moved `self.ensure_started()` in `admit_export` to run only after `admit_verified_export` succeeds.
+   - Added regression assertions in `test_real_hosted_destination_wiring_auth_first_step_up_and_shutdown` proving unauthenticated (401) and non-Primary (403) callers probing stale `formatVersion`, mismatched digests, or unacknowledged sensitive flags cannot bypass auth or start the worker.
+
+4. [A11-04] [P1] Startup reconciliation before reads, status, cancel, download, or delete
+   - Files: application/apps/server/app/modules/exports/infrastructure/runtime_factory.py (_reconcile_startup_state, LazyWorkspaceExportsRuntime.reconcile_if_existing, get_service), application/apps/server/app/bootstrap/api.py (_reconcile_standalone_exports), application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py (_with_exports_shutdown)
+   - Added `_reconcile_startup_state` running `store.reconcile_on_startup(...)`, orphan spool artifact cleanup, and stale reservation release once inside `LazyWorkspaceExportsRuntime.get_service()` before serving any request, plus eager `reconcile_if_existing()` on app lifespan boot when `exports.sqlite` already exists.
+   - Added regression test `test_startup_reconciliation_runs_before_reads_and_cleans_orphans`.
+
+5. [A11-05] [P1] Dynamic read-only warning and workspace display name per export execution
+   - Files: application/apps/server/app/modules/exports/application/package_executor.py (PackageExecutorConfig, _render_package_docs), application/apps/server/app/modules/exports/infrastructure/runtime_factory.py (get_service)
+   - Added optional `workspace_display_name_reader` and `source_read_only_warning_reader` callables to `PackageExecutorConfig`, evaluated dynamically in `_render_package_docs`, and wired live callables from `LazyWorkspaceExportsRuntime.get_service()`.
+   - Added regression test `test_package_executor_reads_live_read_only_and_display_name_state`.
+
+6. [A11-06] [P2] Hosted recovery_mode returns 503 recovery_mode_active with security headers
+   - File: application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py (DestinationHTTP.__call__)
+   - Gated the `EXPORTS_ROUTE_PREFIX` match in `DestinationHTTP` on `not self.recovery_mode`, so requests during recovery mode fall into the `503 recovery_mode_active` branch with `API_SECURITY_HEADERS`.
+   - Added regression test `test_hosted_recovery_mode_returns_503_with_security_headers`.
+
+7. [A11-07] [P1] Real hosted destination integration test (plus authoritative hosted clock wiring)
+   - Files: application/apps/server/app/modules/exports/tests/test_a11_api_and_contracts.py (test_real_hosted_destination_wiring_auth_first_step_up_and_shutdown, test_hosted_recovery_mode_returns_503_with_security_headers), application/apps/server/app/modules/exports/infrastructure/runtime_factory.py (`ExportsRuntimeConfig.now_ms`), application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py (`now_ms=inputs.clock`)
+   - Replaced the monkeypatched standalone stub test with real `compose_operator_identity` + `DestinationHTTP` + `LazyWorkspaceExportsRuntime(mode="hosted")` + `HostedExportAuthAdapter` + real `access.sqlite` + Ed25519 `RecentAuthGrant` testing Primary end-to-end flow, non-Primary 403, unauthenticated 401, bad Origin/CSRF 403, recovery-mode 503, and shutdown.
+   - Wired `inputs.clock` into `ExportsRuntimeConfig.now_ms` so hosted exports share the exact authoritative clock with `DestinationIdentity` and `SourceSessions`.
+
+Validation Results:
+- `.venv/bin/ruff format --check` & `.venv/bin/ruff check` on all changed Python files: passed (0 errors)
+- `.venv/bin/python scripts/check_module_complexity.py`: passed (`Module findings {}`)
+- `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q`: `94 passed in 15.86s`
+- `PYTHONPATH=. .venv/bin/pytest apps/server/app/modules/hosted_access/tests/test_sec_002_slice1.py apps/server/app/modules/hosted_access/tests/test_sec_002_slice2.py -q`: `18 passed in 12.41s`
+- `npm run contracts:check && npm run lint && npm run format:check && npm run typecheck && npm run build`: passed (300 source files, 0 errors, 0 warnings)

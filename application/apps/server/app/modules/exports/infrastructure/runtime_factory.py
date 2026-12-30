@@ -118,6 +118,7 @@ class ExportsRuntimeConfig:
     hosted_sessions: object | None = None
     hosted_policy: HostedExportAuthPolicy | None = None
     application_directory: Path | None = None
+    now_ms: Callable[[], int] = lambda: int(datetime.now(UTC).timestamp() * 1000)
 
 
 class SQLiteExportCountEstimator:
@@ -222,6 +223,56 @@ def _build_auth_port(cfg: ExportsRuntimeConfig, workspace_id: str):
     )
 
 
+def _current_workspace_generation(cfg: ExportsRuntimeConfig) -> int:
+    if cfg.mode == "hosted" and cfg.hosted_sessions is not None:
+        destination = getattr(cfg.hosted_sessions, "destination", None)
+        binding_fn = getattr(destination, "binding", None)
+        if callable(binding_fn):
+            try:
+                binding = binding_fn()
+                return int(getattr(binding, "resource_generation", 1))
+            except Exception:
+                return 1
+    return 1
+
+
+def _reconcile_startup_state(
+    store: ExportsStore,
+    spool: EncryptedExportSpool,
+    capacity: FileHostCapacityManager,
+    *,
+    cfg: ExportsRuntimeConfig,
+    workspace_id: str,
+) -> None:
+    now_ms = cfg.now_ms()
+    report = store.reconcile_on_startup(
+        workspace_id,
+        current_generation=_current_workspace_generation(cfg),
+        existing_handles=spool.list_artifact_handles(),
+        now_ms=now_ms,
+    )
+    for orphan_handle in report.orphan_artifact_handles:
+        spool.cleanup_artifact(orphan_handle)
+    for op_id in (
+        *report.interrupted_operation_ids,
+        *report.invalidated_operation_ids,
+        *report.expired_operation_ids,
+        *report.unavailable_operation_ids,
+    ):
+        op = store.get_operation(workspace_id, op_id, now_ms=now_ms)
+        if op is not None and op.artifact_handle is not None:
+            if spool.cleanup_artifact(op.artifact_handle):
+                store.mark_artifact_cleaned(workspace_id, op_id, now_ms=now_ms)
+        capacity.release_reservation(op_id)
+    for reserved_op_id in capacity.list_reservation_operation_ids():
+        op = store.get_operation(workspace_id, reserved_op_id, now_ms=now_ms)
+        if op is None or (
+            op.lifecycle_state.value not in {"queued", "generating", "validating", "canceling"}
+            and op.artifact_state.value != "available"
+        ):
+            capacity.release_reservation(reserved_op_id)
+
+
 class LazyWorkspaceExportsRuntime:
     """Lazily initializes exports.sqlite, encrypted spool & worker outside OpenAPI generation."""
 
@@ -230,6 +281,13 @@ class LazyWorkspaceExportsRuntime:
         self._lock = threading.Lock()
         self._service: WorkspaceExportsService | None = None
         self._store: ExportsStore | None = None
+
+    def reconcile_if_existing(self) -> None:
+        """Run startup reconciliation eagerly on lifespan boot when exports.sqlite already exists."""
+        if (self._cfg.exports_root / "exports.sqlite").is_file() and (
+            self._cfg.business_database_path.is_file()
+        ):
+            self.get_service()
 
     def get_service(self) -> WorkspaceExportsService:
         with self._lock:
@@ -242,12 +300,13 @@ class LazyWorkspaceExportsRuntime:
             spool_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             os.chmod(spool_dir, 0o700)
 
+            now_ms = cfg.now_ms()
             workspace_id = _read_workspace_id(cfg.business_database_path)
             store = ExportsStore(
                 cfg.exports_root / "exports.sqlite",
                 application_directory=(cfg.application_directory or application_root()).resolve(),
             )
-            store.ensure_binding(workspace_id, now_ms=int(datetime.now(UTC).timestamp() * 1000))
+            store.ensure_binding(workspace_id, now_ms=now_ms)
             master_key = _load_or_create_spool_key(cfg.exports_root / "spool.key")
             spool = EncryptedExportSpool(
                 EncryptedSpoolConfig(
@@ -257,6 +316,13 @@ class LazyWorkspaceExportsRuntime:
                 )
             )
             capacity = FileHostCapacityManager(HostCapacityConfig(spool_dir=spool_dir))
+            _reconcile_startup_state(
+                store,
+                spool,
+                capacity,
+                cfg=cfg,
+                workspace_id=workspace_id,
+            )
             registry, money_summary_builder = build_release_a_registry()
 
             def _read_blocked() -> frozenset[str]:
@@ -271,6 +337,8 @@ class LazyWorkspaceExportsRuntime:
                 PackageExecutorConfig(
                     workspace_display_name=cfg.workspace_display_name_reader(),
                     source_read_only_warning=_read_only(),
+                    workspace_display_name_reader=cfg.workspace_display_name_reader,
+                    source_read_only_warning_reader=_read_only,
                     read_blocked_modules_reader=_read_blocked,
                 ),
                 money_summary_builder=money_summary_builder,
@@ -279,12 +347,13 @@ class LazyWorkspaceExportsRuntime:
                 SQLiteSnapshotConfig(database_path=cfg.business_database_path)
             )
             worker = SupervisedExportWorker(
-                ExportWorkerConfig(workspace_id=workspace_id),
+                ExportWorkerConfig(workspace_id=workspace_id, wall_clock_ms=cfg.now_ms),
                 ExportWorkerDeps(
                     store=store,
                     snapshot_port=snapshot_port,
                     capacity=capacity,
                     executor=executor,
+                    generation_reader=lambda: _current_workspace_generation(cfg),
                 ),
             )
             delivery = ExportDeliveryService(store=store, spool=spool)
@@ -295,6 +364,7 @@ class LazyWorkspaceExportsRuntime:
                     mode=cfg.mode,
                     read_blocked_modules_reader=_read_blocked,
                     source_read_only_reader=_read_only,
+                    now_ms=cfg.now_ms,
                     reauth_path_builder=_hosted_reauth_url if cfg.mode == "hosted" else None,
                 ),
                 WorkspaceExportsDeps(

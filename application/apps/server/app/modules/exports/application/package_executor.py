@@ -79,6 +79,8 @@ class PackageExecutorConfig:
     max_zip_bytes: int = MAX_ZIP_PACKAGE_BYTES
     max_csv_rows_including_header: int = MAX_CSV_ROWS_INCLUDING_HEADER
     source_read_only_warning: bool = False
+    workspace_display_name_reader: Callable[[], str] | None = None
+    source_read_only_warning_reader: Callable[[], bool] | None = None
     read_blocked_modules: frozenset[str] = frozenset()
     read_blocked_modules_reader: Callable[[], frozenset[str]] | None = None
     utc_now_fn: Callable[[], datetime] = lambda: datetime.now(UTC)
@@ -597,10 +599,20 @@ class ExportPackageExecutor:
                 byte_budget=state.byte_budget,
             )
             inventory_bytes = inv_buf.getvalue()
+            display_name = (
+                self._config.workspace_display_name_reader()
+                if self._config.workspace_display_name_reader is not None
+                else self._config.workspace_display_name
+            )
+            ro_warning = (
+                bool(self._config.source_read_only_warning_reader())
+                if self._config.source_read_only_warning_reader is not None
+                else self._config.source_read_only_warning
+            )
             readme_bytes = render_readme_txt(
                 ReadmeBuildInput(
                     is_partial=staged.is_partial,
-                    workspace_display_name=self._config.workspace_display_name,
+                    workspace_display_name=display_name,
                     snapshot_at_utc=state.snapshot_at_utc,
                     completed_at_utc=completed_utc,
                     coverage_scope=coverage_scope,
@@ -613,7 +625,7 @@ class ExportPackageExecutor:
                         catalog_view.outstanding_milestone_b_categories
                     ),
                     financial_summary=state.financial_summary,
-                    source_read_only_warning=self._config.source_read_only_warning,
+                    source_read_only_warning=ro_warning,
                 )
             )
             state.byte_budget.consume(len(readme_bytes))

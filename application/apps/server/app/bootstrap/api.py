@@ -264,6 +264,16 @@ def _ai_governance_capability(request: Request) -> None:
     assert_actor_capability("settings.ai_config.write")
 
 
+def _reconcile_standalone_exports(app: FastAPI) -> None:
+    standalone_exports = getattr(app.state, "standalone_exports_runtime", None)
+    if standalone_exports is None:
+        return
+    try:
+        standalone_exports.reconcile_if_existing()
+    except Exception:
+        logger.warning("Startup CSV exports reconciliation deferred.")
+
+
 def _include_guarded_router(
     app: FastAPI,
     router,
@@ -626,6 +636,8 @@ def create_app(  # noqa: C901, PLR0915
                         logger.exception(
                             "Operator identity runtime startup failed; continuing in degraded mode."
                         )
+                elif runtime.ready:
+                    _reconcile_standalone_exports(app)
                 yield
         finally:
             try:

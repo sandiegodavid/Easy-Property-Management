@@ -24,8 +24,14 @@ import {
   readStepUpHash,
   stepUpChannelName,
   takePendingStepUpPopup,
+  type StepUpGrantPayload,
 } from "./hosted-step-up";
 import { useWorkspace } from "./workspace-gate";
+
+const PROVIDER_OPT_IN_KEYS = [
+  "people/provider_references",
+  "people/provider_reputation_links",
+] as const;
 
 type StepUpDraftState = {
   selectedKeys: string[];
@@ -35,6 +41,16 @@ type StepUpDraftState = {
   challenge: ExportChallengeResponse | null;
   expectedSelectionDigest: string | null;
   savedAt: number;
+};
+
+type PendingResumeState = {
+  formatVersion: string;
+  selectedKeys: string[];
+  disclosures: ExportDisclosureOptionsBody;
+  sensitiveAcknowledged: boolean;
+  requestKey: string;
+  challenge: ExportChallengeResponse;
+  expectedSelectionDigest: string;
 };
 
 const DRAFT_TTL_MS = 15 * 60_000;
@@ -48,6 +64,10 @@ function createExportRequestKey(): string {
     return `csv-${crypto.randomUUID()}`;
   }
   return `csv-${Date.now()}-${Math.random().toString(16).slice(2, 14)}`;
+}
+
+function isProviderOptInKey(key: string): boolean {
+  return (PROVIDER_OPT_IN_KEYS as readonly string[]).includes(key);
 }
 
 function loadSessionDraft(workspaceId: string): StepUpDraftState | null {
@@ -97,6 +117,26 @@ function clearSessionDraft(workspaceId: string): void {
   } catch {
     // Ignore storage errors.
   }
+}
+
+function readInitialStepUpReturn(): {
+  popupPayload: StepUpGrantPayload | null;
+  sameTabGrant: StepUpGrantPayload | null;
+} {
+  if (typeof window === "undefined") {
+    return { popupPayload: null, sameTabGrant: null };
+  }
+  const hasOpener = Boolean(window.opener && !(window.opener as Window).closed);
+  if (hasOpener) {
+    return { popupPayload: takePendingStepUpPopup(), sameTabGrant: null };
+  }
+  const hash = readStepUpHash();
+  if (!hash) {
+    return { popupPayload: null, sameTabGrant: null };
+  }
+  clearStepUpPending();
+  window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+  return { popupPayload: null, sameTabGrant: hash };
 }
 
 function stageLabel(state: string, stage: string | null | undefined): string {
@@ -163,25 +203,38 @@ function CategorySelectionBlock({
   datasets,
   selectedSet,
   expanded,
+  providerOptInAvailable,
+  providerOptInEnabled,
   onToggleCategory,
   onToggleDataset,
   onToggleExpanded,
+  onToggleProviderOptIn,
 }: {
   category: ExportCategoryContract;
   datasets: ExportDatasetContract[];
   selectedSet: ReadonlySet<string>;
   expanded: boolean;
+  providerOptInAvailable: boolean;
+  providerOptInEnabled: boolean;
   onToggleCategory: (keys: string[], selectAll: boolean) => void;
   onToggleDataset: (key: string) => void;
   onToggleExpanded: (categoryKey: string) => void;
+  onToggleProviderOptIn?: (enabled: boolean) => void;
 }) {
-  const selectable = datasets.filter((d) => d.selectable && d.available && !d.requiredDisclosure);
-  const selectableKeys = selectable.map((d) => d.key);
-  const checkedCount = selectableKeys.filter((k) => selectedSet.has(k)).length;
-  const allChecked = selectableKeys.length > 0 && checkedCount === selectableKeys.length;
-  const someChecked = checkedCount > 0 && checkedCount < selectableKeys.length;
+  const ordinarySelectable = datasets.filter(
+    (d) => d.selectable && d.available && !d.requiredDisclosure,
+  );
+  const ordinaryKeys = ordinarySelectable.map((d) => d.key);
+  const checkedCount = ordinaryKeys.filter((k) => selectedSet.has(k)).length;
+  const allChecked = ordinaryKeys.length > 0 && checkedCount === ordinaryKeys.length;
+  const someChecked = checkedCount > 0 && checkedCount < ordinaryKeys.length;
   const checkboxId = `csv-cat-${category.key}`;
   const panelId = `csv-cat-panel-${category.key}`;
+  const showProviderOptIn =
+    category.key === "people" &&
+    selectedSet.has("people/providers") &&
+    providerOptInAvailable &&
+    Boolean(onToggleProviderOptIn);
 
   return (
     <fieldset className="settings-card csv-export-category" data-testid={`csv-cat-${category.key}`}>
@@ -193,11 +246,11 @@ function CategorySelectionBlock({
             name={`category:${category.key}`}
             checked={allChecked}
             indeterminate={someChecked}
-            disabled={selectableKeys.length === 0}
-            onChange={() => onToggleCategory(selectableKeys, !allChecked)}
+            disabled={ordinaryKeys.length === 0}
+            onChange={() => onToggleCategory(ordinaryKeys, !allChecked)}
           />
           <label htmlFor={checkboxId}>
-            {category.label} ({checkedCount} of {selectableKeys.length} selected)
+            {category.label} ({checkedCount} of {ordinaryKeys.length} selected)
           </label>
         </div>
         <button
@@ -211,12 +264,39 @@ function CategorySelectionBlock({
         </button>
       </div>
       <p className="ui-muted">{category.description}</p>
+      {showProviderOptIn && onToggleProviderOptIn && (
+        <div className="csv-export-provider-optin" data-testid="csv-provider-optin-block">
+          <div className="csv-export-checkbox-line">
+            <input
+              id="csv-opt-provider-refs"
+              name="includeProviderReferences"
+              type="checkbox"
+              checked={providerOptInEnabled}
+              onChange={(event) => onToggleProviderOptIn(event.target.checked)}
+            />
+            <label htmlFor="csv-opt-provider-refs">
+              Enable optional provider references &amp; reputation links (sensitive)
+            </label>
+          </div>
+          <p className="ui-muted csv-export-dataset-desc">
+            Off by default. Turning this on unlocks individual checkboxes below for Provider
+            references and Provider reputation links. Clearing it clears both files.
+          </p>
+        </div>
+      )}
       {expanded && (
         <div id={panelId} className="csv-export-dataset-group">
           {datasets.map((dataset) => {
             const dsId = `csv-ds-${dataset.key.replace("/", "-")}`;
-            const isDisclosureGated = Boolean(dataset.requiredDisclosure);
-            const isSelectable = dataset.selectable && dataset.available && !isDisclosureGated;
+            const isProviderOptIn =
+              dataset.requiredDisclosure === "include_provider_references" &&
+              isProviderOptInKey(dataset.key);
+            const isOtherDisclosureGated = Boolean(dataset.requiredDisclosure) && !isProviderOptIn;
+            const isSelectable =
+              dataset.selectable &&
+              dataset.available &&
+              !isOtherDisclosureGated &&
+              (!isProviderOptIn || (providerOptInEnabled && selectedSet.has("people/providers")));
             const descId = `${dsId}-desc`;
             return (
               <div key={dataset.key} className="csv-export-dataset-item">
@@ -234,7 +314,10 @@ function CategorySelectionBlock({
                   {!dataset.available && (
                     <span className="csv-export-badge">Unavailable right now</span>
                   )}
-                  {isDisclosureGated && (
+                  {isProviderOptIn && !providerOptInEnabled && (
+                    <span className="csv-export-badge">Enable under Providers</span>
+                  )}
+                  {isOtherDisclosureGated && (
                     <span className="csv-export-badge">Controlled by sensitive option</span>
                   )}
                 </div>
@@ -305,10 +388,15 @@ export function CsvExportSettings() {
   const errorAlertRef = useRef<HTMLDivElement>(null);
   const statusRegionRef = useRef<HTMLDivElement>(null);
 
-  const [initialPopupPayload] = useState(() => takePendingStepUpPopup());
+  const [initialStepUp] = useState(() => readInitialStepUpReturn());
   const [popupBanner, setPopupBanner] = useState<string | null>(() =>
-    initialPopupPayload ? "Returning your verification to the export window…" : null,
+    initialStepUp.popupPayload ? "Returning your verification to the export window…" : null,
   );
+  const [sameTabGrant, setSameTabGrant] = useState<StepUpGrantPayload | null>(
+    () => initialStepUp.sameTabGrant,
+  );
+  const [pendingResume, setPendingResume] = useState<PendingResumeState | null>(null);
+
   const [catalog, setCatalog] = useState<ExportCatalogResponse | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [loadingCatalog, setLoadingCatalog] = useState(
@@ -338,36 +426,69 @@ export function CsvExportSettings() {
     window.setTimeout(() => errorAlertRef.current?.focus(), 0);
   }, []);
 
-  // Handle popup step-up completion redirect returning to /settings/data/export#recent_auth_grant=...
+  // Deliver popup step-up grant back to opener window when opened as a popup.
   useEffect(() => {
-    if (!initialPopupPayload) return;
-    return deliverStepUpGrantToOpener(initialPopupPayload, (delivered) => {
+    if (!initialStepUp.popupPayload) return;
+    return deliverStepUpGrantToOpener(initialStepUp.popupPayload, (delivered) => {
       if (!delivered) {
         setPopupBanner(
-          "Verification completed. If the original tab did not continue automatically, return to it or paste the grant.",
+          "Verification completed. Return to your original export tab to finish preparing the export.",
         );
       }
     });
-  }, [initialPopupPayload]);
+  }, [initialStepUp.popupPayload]);
 
   const applyCatalogPayload = useCallback(
     (data: ExportCatalogResponse) => {
       setCatalog(data);
       const saved = loadSessionDraft(workspaceId);
-      const availableSelectable = new Set(
+      const ordinaryAvailable = new Set(
         data.datasets
           .filter((d) => d.selectable && d.available && !d.requiredDisclosure)
           .map((d) => d.key),
       );
+      const providerOptInAvailableSet = new Set(
+        data.datasets
+          .filter((d) => d.selectable && d.available && isProviderOptInKey(d.key))
+          .map((d) => d.key),
+      );
       if (saved && saved.selectedKeys.length > 0) {
-        const validSaved = saved.selectedKeys.filter((k) => availableSelectable.has(k));
-        setSelectedKeys(validSaved.length > 0 ? validSaved : Array.from(availableSelectable));
-        setDisclosures(saved.disclosures);
+        const providersSelected =
+          saved.selectedKeys.includes("people/providers") &&
+          ordinaryAvailable.has("people/providers");
+        const allowProviderOptIn = providersSelected && saved.disclosures.includeProviderReferences;
+        const validSaved = saved.selectedKeys.filter(
+          (k) =>
+            ordinaryAvailable.has(k) || (allowProviderOptIn && providerOptInAvailableSet.has(k)),
+        );
+        const restoredKeys = validSaved.length > 0 ? validSaved : Array.from(ordinaryAvailable);
+        const hasAnyProviderOptIn =
+          allowProviderOptIn && restoredKeys.some((k) => isProviderOptInKey(k));
+        const restoredDisclosures: ExportDisclosureOptionsBody = {
+          ...saved.disclosures,
+          includeProviderReferences: hasAnyProviderOptIn,
+        };
+        setSelectedKeys(restoredKeys);
+        setDisclosures(restoredDisclosures);
         setSensitiveAcknowledged(saved.sensitiveAcknowledged);
         setRequestKey(saved.requestKey);
         setChallenge(saved.challenge);
+        if (hasAnyProviderOptIn) {
+          setExpandedCategories((prev) => ({ ...prev, people: true }));
+        }
+        if (saved.challenge && saved.requestKey && saved.expectedSelectionDigest) {
+          setPendingResume({
+            formatVersion: data.formatVersion,
+            selectedKeys: restoredKeys,
+            disclosures: restoredDisclosures,
+            sensitiveAcknowledged: saved.sensitiveAcknowledged,
+            requestKey: saved.requestKey,
+            challenge: saved.challenge,
+            expectedSelectionDigest: saved.expectedSelectionDigest,
+          });
+        }
       } else {
-        setSelectedKeys(Array.from(availableSelectable));
+        setSelectedKeys(Array.from(ordinaryAvailable));
         setDisclosures(DEFAULT_DISCLOSURES);
         setSensitiveAcknowledged(false);
       }
@@ -419,6 +540,8 @@ export function CsvExportSettings() {
     setChallenge(null);
     setRequestKey(null);
     setAwaitingStepUp(false);
+    setPendingResume(null);
+    setSameTabGrant(null);
     setManualGrant("");
     setSensitiveAcknowledged(false);
     setLocalConfirmed(false);
@@ -452,6 +575,13 @@ export function CsvExportSettings() {
       .map((d) => d.key);
   }, [catalog]);
 
+  const availableProviderOptInKeys = useMemo(() => {
+    if (!catalog) return [];
+    return catalog.datasets
+      .filter((d) => d.selectable && d.available && isProviderOptInKey(d.key))
+      .map((d) => d.key);
+  }, [catalog]);
+
   const applicableLocalSwitches = useMemo(() => {
     if (!catalog) {
       return {
@@ -464,8 +594,7 @@ export function CsvExportSettings() {
     const chosen = catalog.datasets.filter((d) => selectedSet.has(d.key));
     const hasPrivate = chosen.some((d) => d.hasPrivateFields);
     const hasProviderRefTarget =
-      chosen.some((d) => d.key.startsWith("people/provider")) &&
-      catalog.datasets.some((d) => d.key === "people/provider_references" && d.available);
+      selectedSet.has("people/providers") && availableProviderOptInKeys.length > 0;
     const hasComm = chosen.some((d) => d.category === "communications");
     return {
       privateNotes: hasPrivate,
@@ -473,18 +602,25 @@ export function CsvExportSettings() {
       communicationContent: hasComm,
       unsentDrafts: hasComm,
     };
-  }, [catalog, selectedSet]);
+  }, [availableProviderOptInKeys.length, catalog, selectedSet]);
+
+  const hasSelectedProviderOptInDataset = useMemo(
+    () => PROVIDER_OPT_IN_KEYS.some((key) => selectedSet.has(key)),
+    [selectedSet],
+  );
 
   const effectiveDisclosures: ExportDisclosureOptionsBody = useMemo(
     () => ({
       includePrivateNotes: applicableLocalSwitches.privateNotes && disclosures.includePrivateNotes,
       includeProviderReferences:
-        applicableLocalSwitches.providerReferences && disclosures.includeProviderReferences,
+        applicableLocalSwitches.providerReferences &&
+        disclosures.includeProviderReferences &&
+        hasSelectedProviderOptInDataset,
       includeCommunicationContent:
         applicableLocalSwitches.communicationContent && disclosures.includeCommunicationContent,
       includeUnsentDrafts: applicableLocalSwitches.unsentDrafts && disclosures.includeUnsentDrafts,
     }),
-    [applicableLocalSwitches, disclosures],
+    [applicableLocalSwitches, disclosures, hasSelectedProviderOptInDataset],
   );
 
   const anySensitiveSelected =
@@ -501,8 +637,14 @@ export function CsvExportSettings() {
           if (selectAll) next.add(k);
           else next.delete(k);
         }
+        if (!selectAll && keys.includes("people/providers")) {
+          for (const optKey of PROVIDER_OPT_IN_KEYS) next.delete(optKey);
+        }
         return Array.from(next);
       });
+      if (!selectAll && keys.includes("people/providers")) {
+        setDisclosures((prev) => ({ ...prev, includeProviderReferences: false }));
+      }
       invalidateReviewAndVerification("Selection changed; review again before preparing.");
     },
     [invalidateReviewAndVerification],
@@ -510,12 +652,43 @@ export function CsvExportSettings() {
 
   const toggleDataset = useCallback(
     (key: string) => {
-      setSelectedKeys((prev) =>
-        prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
-      );
+      setSelectedKeys((prev) => {
+        const removing = prev.includes(key);
+        const next = removing ? prev.filter((item) => item !== key) : [...prev, key];
+        if (removing && key === "people/providers") {
+          return next.filter((item) => !isProviderOptInKey(item));
+        }
+        return next;
+      });
+      if (key === "people/providers" && selectedSet.has("people/providers")) {
+        setDisclosures((prev) => ({ ...prev, includeProviderReferences: false }));
+      }
       invalidateReviewAndVerification("Selection changed; review again before preparing.");
     },
-    [invalidateReviewAndVerification],
+    [invalidateReviewAndVerification, selectedSet],
+  );
+
+  const handleToggleProviderOptIn = useCallback(
+    (enabled: boolean) => {
+      setDisclosures((prev) => ({ ...prev, includeProviderReferences: enabled }));
+      if (enabled) {
+        setExpandedCategories((prev) => ({ ...prev, people: true }));
+        setSelectedKeys((prev) => {
+          const next = new Set(prev);
+          for (const k of availableProviderOptInKeys) next.add(k);
+          return Array.from(next);
+        });
+        invalidateReviewAndVerification(
+          "Enabled optional provider reference files. Uncheck either file individually if not needed, then review again.",
+        );
+      } else {
+        setSelectedKeys((prev) => prev.filter((item) => !isProviderOptInKey(item)));
+        invalidateReviewAndVerification(
+          "Cleared optional provider reference and reputation link selections.",
+        );
+      }
+    },
+    [availableProviderOptInKeys, invalidateReviewAndVerification],
   );
 
   const handleReuseLastSelection = useCallback(() => {
@@ -580,6 +753,9 @@ export function CsvExportSettings() {
     async (params: {
       activeRequestKey: string;
       activePreview: ExportPreviewResponse;
+      datasetsOverride?: string[];
+      disclosuresOverride?: ExportDisclosureOptionsBody;
+      sensitiveAckOverride?: boolean;
       recentAuthGrant?: string;
       confirmLocal?: boolean;
     }) => {
@@ -590,9 +766,9 @@ export function CsvExportSettings() {
         const op = await admitCsvExport({
           requestKey: params.activeRequestKey,
           formatVersion: params.activePreview.formatVersion,
-          datasets: selectedKeys,
-          disclosures: effectiveDisclosures,
-          sensitiveAcknowledged,
+          datasets: params.datasetsOverride ?? selectedKeys,
+          disclosures: params.disclosuresOverride ?? effectiveDisclosures,
+          sensitiveAcknowledged: params.sensitiveAckOverride ?? sensitiveAcknowledged,
           expectedSelectionDigest: params.activePreview.selectionDigest,
           recentAuthGrant: params.recentAuthGrant,
           localConfirmed: Boolean(params.confirmLocal),
@@ -602,6 +778,8 @@ export function CsvExportSettings() {
         setAdmittedOp(op);
         setAwaitingStepUp(false);
         setChallenge(null);
+        setSameTabGrant(null);
+        setPendingResume(null);
         setManualGrant("");
         setStatusMessage(`Export queued (${stageLabel(op.lifecycleState, op.stage)}).`);
         window.setTimeout(() => statusRegionRef.current?.focus(), 0);
@@ -626,7 +804,67 @@ export function CsvExportSettings() {
     ],
   );
 
-  // Listen for hosted step-up grant via BroadcastChannel, window.postMessage, or same-tab hash.
+  // Restore review/verification state after a same-tab redirect or page reload.
+  useEffect(() => {
+    if (!pendingResume || !catalog) return;
+    let active = true;
+    requestExportPreview({
+      formatVersion: pendingResume.formatVersion,
+      datasets: pendingResume.selectedKeys,
+      disclosures: pendingResume.disclosures,
+    })
+      .then((refreshed) => {
+        if (!active) return;
+        setPreview(refreshed);
+        setPendingResume(null);
+        if (refreshed.selectionDigest !== pendingResume.expectedSelectionDigest) {
+          setChallenge(null);
+          setRequestKey(null);
+          setAwaitingStepUp(false);
+          setSameTabGrant(null);
+          setStatusMessage(
+            "Workspace export availability changed since verification started. Review and verify again.",
+          );
+          return;
+        }
+        if (
+          sameTabGrant &&
+          (!sameTabGrant.challengeId ||
+            sameTabGrant.challengeId === pendingResume.challenge.challengeId)
+        ) {
+          const grantToUse = sameTabGrant.grant;
+          setSameTabGrant(null);
+          setAwaitingStepUp(true);
+          void submitAdmitWithProof({
+            activeRequestKey: pendingResume.requestKey,
+            activePreview: refreshed,
+            datasetsOverride: pendingResume.selectedKeys,
+            disclosuresOverride: pendingResume.disclosures,
+            sensitiveAckOverride: pendingResume.sensitiveAcknowledged,
+            recentAuthGrant: grantToUse,
+          });
+        } else {
+          setAwaitingStepUp(true);
+          setStatusMessage(
+            "Restored your pending verification request. Complete sign-in or paste the verification grant below.",
+          );
+        }
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setPendingResume(null);
+        focusError(
+          err instanceof Error
+            ? err.message
+            : "Could not restore your export preview after verification.",
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [catalog, focusError, pendingResume, sameTabGrant, submitAdmitWithProof]);
+
+  // Listen for hosted step-up grant via BroadcastChannel or window.postMessage.
   useEffect(() => {
     if (!awaitingStepUp || !challenge || !preview || !requestKey) return;
 
@@ -640,13 +878,6 @@ export function CsvExportSettings() {
         recentAuthGrant: trimmed,
       });
     };
-
-    const sameTabHash = readStepUpHash();
-    if (sameTabHash) {
-      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
-      handleGrant(sameTabHash.grant, sameTabHash.challengeId);
-      return;
-    }
 
     const onWindowMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
@@ -738,7 +969,7 @@ export function CsvExportSettings() {
         const popup = window.open(targetUrl, "epm-export-verify", "width=560,height=720");
         if (!popup) {
           setStatusMessage(
-            "Popup blocked. Use the verification link below or paste the verification grant after signing in.",
+            "Popup blocked. Use the verification link below to continue in this tab or paste the verification grant after signing in.",
           );
         } else {
           setStatusMessage(
@@ -809,6 +1040,11 @@ export function CsvExportSettings() {
       </div>
     );
   }
+
+  const verificationUrl = challenge
+    ? (challenge.reauthUrl ??
+      `/auth/start?recent_challenge=${encodeURIComponent(challenge.challengeId)}&return_to=${encodeURIComponent("/settings/data/export")}`)
+    : null;
 
   return (
     <div className="settings-page">
@@ -904,6 +1140,7 @@ export function CsvExportSettings() {
                   type="button"
                   onClick={() => {
                     setSelectedKeys(allAvailableKeys);
+                    setDisclosures(DEFAULT_DISCLOSURES);
                     invalidateReviewAndVerification("Selected all available record types.");
                   }}
                 >
@@ -913,6 +1150,7 @@ export function CsvExportSettings() {
                   type="button"
                   onClick={() => {
                     setSelectedKeys([]);
+                    setDisclosures(DEFAULT_DISCLOSURES);
                     invalidateReviewAndVerification("Cleared record selection.");
                   }}
                 >
@@ -936,16 +1174,20 @@ export function CsvExportSettings() {
                   datasets={datasetsByCategory.get(category.key) ?? []}
                   selectedSet={selectedSet}
                   expanded={Boolean(expandedCategories[category.key])}
+                  providerOptInAvailable={availableProviderOptInKeys.length > 0}
+                  providerOptInEnabled={disclosures.includeProviderReferences}
                   onToggleCategory={toggleCategory}
                   onToggleDataset={toggleDataset}
                   onToggleExpanded={(key) =>
                     setExpandedCategories((prev) => ({ ...prev, [key]: !prev[key] }))
                   }
+                  onToggleProviderOptIn={
+                    category.key === "people" ? handleToggleProviderOptIn : undefined
+                  }
                 />
               ))}
 
               {(applicableLocalSwitches.privateNotes ||
-                applicableLocalSwitches.providerReferences ||
                 applicableLocalSwitches.communicationContent ||
                 applicableLocalSwitches.unsentDrafts) && (
                 <fieldset className="settings-card" data-testid="csv-sensitive-options">
@@ -972,28 +1214,6 @@ export function CsvExportSettings() {
                         }}
                       />
                       <label htmlFor="csv-opt-private-notes">Include private internal notes</label>
-                    </div>
-                  )}
-                  {applicableLocalSwitches.providerReferences && (
-                    <div className="csv-export-checkbox-line">
-                      <input
-                        id="csv-opt-provider-refs"
-                        name="includeProviderReferences"
-                        type="checkbox"
-                        checked={disclosures.includeProviderReferences}
-                        onChange={(event) => {
-                          setDisclosures((prev) => ({
-                            ...prev,
-                            includeProviderReferences: event.target.checked,
-                          }));
-                          invalidateReviewAndVerification(
-                            "Sensitive options changed; review again before preparing.",
-                          );
-                        }}
-                      />
-                      <label htmlFor="csv-opt-provider-refs">
-                        Include provider personal reference contacts
-                      </label>
                     </div>
                   )}
                   {applicableLocalSwitches.communicationContent && (
@@ -1165,22 +1385,27 @@ export function CsvExportSettings() {
                   </button>
                 </div>
 
-                {awaitingStepUp && challenge && (
+                {awaitingStepUp && challenge && verificationUrl && (
                   <div className="settings-card" data-testid="csv-step-up-panel">
                     <h4>Fresh verification required</h4>
-                    <p>
-                      Complete fresh sign-in verification for this exact export request.{" "}
-                      <a
-                        href={
-                          challenge.reauthUrl ??
-                          `/auth/start?recent_challenge=${encodeURIComponent(challenge.challengeId)}&return_to=${encodeURIComponent("/settings/data/export")}`
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
+                    <p>Complete fresh sign-in verification for this exact export request.</p>
+                    <div className="settings-card-actions">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          markStepUpPending(challenge.challengeId);
+                          window.open(verificationUrl, "epm-export-verify", "width=560,height=720");
+                        }}
                       >
                         Open verification window
+                      </button>
+                      <a
+                        href={verificationUrl}
+                        onClick={() => markStepUpPending(challenge.challengeId)}
+                      >
+                        Continue verification in this tab
                       </a>
-                    </p>
+                    </div>
                     <div className="settings-field-row">
                       <label htmlFor="csv-manual-grant">Verification grant (manual fallback)</label>
                       <input

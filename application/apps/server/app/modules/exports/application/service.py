@@ -379,6 +379,7 @@ class WorkspaceExportsService:
         credentials: ExportRequestCredentials,
     ) -> tuple[ExportChallengeResult, str | None, str]:
         now_ms = self._config.now_ms()
+        self._auth.authenticate_primary(credentials, require_csrf=True, now_ms=now_ms)
         plan = self._plan(request.selected_datasets, request.disclosures, request.format_version)
         if request.disclosures.any_enabled() and not request.sensitive_acknowledged:
             raise ExportPlanError(
@@ -407,8 +408,8 @@ class WorkspaceExportsService:
         request: AdmitExportInput,
         credentials: ExportRequestCredentials,
     ) -> ExportOperationRecord:
-        self.ensure_started()
         now_ms = self._config.now_ms()
+        self._auth.authenticate_primary(credentials, require_csrf=True, now_ms=now_ms)
         plan = self._plan(request.selected_datasets, request.disclosures, request.format_version)
         if (
             request.expected_selection_digest is not None
@@ -434,6 +435,7 @@ class WorkspaceExportsService:
             ),
             now_ms=now_ms,
         )
+        self.ensure_started()
         if not admitted.replayed:
             self._worker.enqueue(admitted.operation.operation_id)
         return admitted.operation

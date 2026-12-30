@@ -1,44 +1,61 @@
-"""Slice A11 tests: DATA-004 HTTP API (standalone & hosted), permission states & OpenAPI."""
+"""Slice A11 tests: DATA-004 HTTP API (standalone & real hosted destination), auth-first, reconciliation, dynamic README & OpenAPI."""
 
 from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
+import shutil
+import socket
+import tempfile
 import time
 import zipfile
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
 from app.bootstrap.api import create_app
-from app.modules.exports.api.router import EXPORTS_ROUTE_PREFIX, build_exports_router
-from app.modules.exports.application.authorization import (
-    ExportAuthError,
-    ExportAuthorizationService,
-    ExportChallengeResult,
-    ExportChallengeSpec,
-    ExportRequestCredentials,
+from app.modules.exports.api.router import EXPORTS_ROUTE_PREFIX
+from app.modules.exports.application.authorization import ExportRequestCredentials
+from app.modules.exports.application.service import AdmitExportInput
+from app.modules.exports.application.store_ports import AdmitOperationRequest
+from app.modules.exports.domain.lifecycle import ExportActorKind, ExportJobState
+from app.modules.exports.domain.models import DisclosureOptions
+from app.modules.exports.infrastructure.host_capacity import (
+    FileHostCapacityManager,
+    HostCapacityConfig,
 )
-from app.modules.exports.infrastructure.hosted_auth import HostedExportAuthAdapter
 from app.modules.exports.infrastructure.runtime_factory import (
     ExportsRuntimeConfig,
     LazyWorkspaceExportsRuntime,
+    build_release_a_registry,
 )
+from app.modules.exports.infrastructure.store import ExportsStore
+from app.modules.exports.tests.test_a3_authorization import _HostedFixture
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
-from app.modules.hosted_access.domain.capabilities import Capability
-from app.modules.hosted_access.infrastructure.source_sessions import InsufficientRoleError
+from app.modules.hosted_access.infrastructure.handoff_signing import IdentitySigner
+from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
+    OperatorIdentityInputs,
+    compose_operator_identity,
+)
 from app.modules.workspace.application.service import WorkspaceService
+from app.platform.config import application_root
+
+CENTRAL_ORIGIN = "https://login.epmdemo.xyz"
+COOKIE_NAME = IdentityCookiePolicy().operator
 
 
-def _init_standalone_workspace(tmp_path: Path) -> tuple[Path, Path]:
+def _init_standalone_workspace(tmp_path: Path, *, assigned_id=None) -> tuple[Path, Path, str]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     ws_dir = tmp_path / "workspace"
     cfg_path = tmp_path / "local-config.json"
     cfg_path.write_text(json.dumps({"localWorkspacePath": str(ws_dir)}), encoding="utf-8")
     svc = WorkspaceService.from_local_config(cfg_path)
-    svc.initialize()
-    return cfg_path, svc.paths.database
+    manifest = svc.initialize(assigned_id=assigned_id)
+    return cfg_path, svc.paths.database, manifest.workspace_id
 
 
 def _seed_property(db_path: Path) -> None:
@@ -73,11 +90,17 @@ def _seed_property(db_path: Path) -> None:
         eng.dispose()
 
 
-def _wait_for_terminal(client: TestClient, op_id: str, timeout_s: float = 10.0) -> dict:
+def _wait_for_terminal(
+    client: TestClient,
+    op_id: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout_s: float = 10.0,
+) -> dict:
     deadline = time.monotonic() + timeout_s
     last: dict = {}
     while time.monotonic() < deadline:
-        resp = client.get(f"{EXPORTS_ROUTE_PREFIX}/{op_id}")
+        resp = client.get(f"{EXPORTS_ROUTE_PREFIX}/{op_id}", headers=headers)
         assert resp.status_code == 200, resp.text
         last = resp.json()
         if last["lifecycleState"] in {"complete", "partial", "failed", "canceled", "interrupted"}:
@@ -111,7 +134,7 @@ def test_openapi_includes_all_export_routes_without_touching_workspace(tmp_path:
 
 
 def test_standalone_full_slice_a11_lifecycle_preview_admit_download_delete(tmp_path: Path) -> None:
-    cfg_path, db_path = _init_standalone_workspace(tmp_path)
+    cfg_path, db_path, _ws_id = _init_standalone_workspace(tmp_path)
     _seed_property(db_path)
 
     app = create_app(cfg_path)
@@ -152,6 +175,18 @@ def test_standalone_full_slice_a11_lifecycle_preview_admit_download_delete(tmp_p
         assert "portfolio/spaces" in req_keys
         assert prev["requiresSensitiveAcknowledgement"] is False
         assert len(prev["disclaimers"]) >= 2
+
+        # Provider opt-in works individually when provider_references is selected with flag ON.
+        prov_prev = client.post(
+            f"{EXPORTS_ROUTE_PREFIX}/preview",
+            json={
+                "formatVersion": "1.0",
+                "datasets": ["people/providers", "people/provider_references"],
+                "disclosures": {"includeProviderReferences": True},
+            },
+        )
+        assert prov_prev.status_code == 200, prov_prev.text
+        assert prov_prev.json()["requiresSensitiveAcknowledgement"] is True
 
         # Stale format version returns 409.
         stale_resp = client.post(
@@ -314,231 +349,375 @@ def test_standalone_full_slice_a11_lifecycle_preview_admit_download_delete(tmp_p
         assert after_del.status_code == 410
 
 
-class _StubHostedSessions:
-    """Minimal hosted session stub exercising origin/CSRF/role/step-up routing on hosted mode."""
-
-    def __init__(self, workspace_id: str) -> None:
-        self.workspace_id = workspace_id
-        self.role_by_cookie = {
-            "primary-tok": ("primary", "00000000-0000-4000-8000-000000000011"),
-            "admin-tok": ("administrator", "00000000-0000-4000-8000-000000000012"),
-            "editor-tok": ("editor", "00000000-0000-4000-8000-000000000013"),
-            "reader-tok": ("reader", "00000000-0000-4000-8000-000000000014"),
-        }
-
-    def authorize_member(self, cookie: str, *, csrf: str | None = None, required_capability=None):
-        entry = self.role_by_cookie.get(cookie)
-        if entry is None:
-            raise ExportAuthError("session_expired", 401, "Session expired.")
-        role, member_id = entry
-        if csrf is not None and csrf != "valid-csrf":
-            raise ExportAuthError("csrf_invalid", 403, "Invalid CSRF token.")
-        if required_capability == Capability.WORKSPACE_EXPORT_CSV and role != "primary":
-            raise InsufficientRoleError()
-        return role, member_id
-
-
-class _HostedStubAuthPort:
-    def __init__(self, sessions: _StubHostedSessions) -> None:
-        self._sessions = sessions
-        self._challenges: dict[str, ExportChallengeSpec] = {}
-        self._receipts: dict[str, object] = {}
-
-    def authenticate_primary(
-        self,
-        credentials: ExportRequestCredentials,
-        *,
-        require_csrf: bool,
-        now_ms: int,
-    ):
-        from app.modules.exports.application.authorization import ExportAuthPrincipal
-        from app.modules.exports.domain.lifecycle import ExportActorKind
-
-        if not credentials.cookie:
-            raise ExportAuthError("session_expired", 401, "Authentication required.")
-        try:
-            role, member_id = self._sessions.authorize_member(
-                credentials.cookie,
-                csrf=credentials.csrf if require_csrf else None,
-                required_capability=Capability.WORKSPACE_EXPORT_CSV,
-            )
-        except InsufficientRoleError as exc:
-            raise ExportAuthError("insufficient_role", 403, str(exc)) from exc
-        return ExportAuthPrincipal(
-            mode="hosted",
-            workspace_id=self._sessions.workspace_id,
-            workspace_generation=1,
-            member_id=member_id,
-            role=role,
-            authority_revision=1,
-            actor_kind=ExportActorKind.PRIMARY,
-            session_id="sess-1",
-            access_epoch=1,
-            session_generation=1,
-            member_session_generation=1,
-        )
-
-    def begin_challenge(
-        self,
-        credentials: ExportRequestCredentials,
-        spec: ExportChallengeSpec,
-        *,
-        now_ms: int,
-    ) -> ExportChallengeResult:
-        cid = "chg-hosted-a11-0001"
-        self._challenges[cid] = spec
-        return ExportChallengeResult(
-            challenge_id=cid,
-            request_hash="a" * 64,
-            expires_at=now_ms + 300_000,
-        )
-
-    def find_admission_receipt(self, principal, key_fp: str, *, now_ms: int):
-        return self._receipts.get(key_fp)
-
-    def verify_and_record_admission(self, principal, request, key_fp: str, *, now_ms: int):
-        from app.modules.exports.application.authorization import AdmissionReceiptRecord
-
-        if request.credentials.signed_grant != "signed-grant-token-valid-123456":
-            raise ExportAuthError("verification_required", 403, "Fresh verification required.")
-        rec = AdmissionReceiptRecord(
-            receipt_id="rcpt-1",
-            workspace_generation=principal.workspace_generation,
-            member_id=principal.member_id,
-            session_id=principal.session_id,
-            request_key_fingerprint=key_fp,
-            selection_digest=request.plan.selection_digest,
-            accepted_version=request.plan.format_version,
-            verified_at=now_ms,
-            expires_at=now_ms + 300_000,
-            revoked_at=None,
-        )
-        self._receipts[key_fp] = rec
-        return rec
-
-    def bind_receipt_operation(self, receipt_id: str, operation_id: str) -> None:
-        return None
-
-    def check_download_grant(self, principal, operation, credentials, *, now_ms: int):
-        return "grant-1", now_ms + 300_000
-
-    def verify_download_step_up(self, principal, operation, credentials, *, now_ms: int):
-        return "grant-2", now_ms + 300_000
-
-
-def test_hosted_router_enforces_origin_csrf_roles_and_step_up(tmp_path: Path) -> None:
-    _cfg_path, db_path = _init_standalone_workspace(tmp_path)
+def test_startup_reconciliation_runs_before_reads_and_cleans_orphans(tmp_path: Path) -> None:
+    """A11-04 regression: reads after restart observe reconciled abandoned jobs & orphan cleanup."""
+    _cfg_path, db_path, ws_id = _init_standalone_workspace(tmp_path)
     _seed_property(db_path)
+    exports_root = tmp_path / "exports-reconcile"
+    exports_root.mkdir(mode=0o700)
+    spool_dir = exports_root / "spool"
+    spool_dir.mkdir(mode=0o700)
 
-    eng = create_engine(f"sqlite:///{db_path}")
-    with eng.connect() as conn:
-        ws_id = str(
-            conn.execute(
-                text("SELECT workspace_id FROM workspace_metadata WHERE singleton = 1")
-            ).scalar_one()
-        )
-    eng.dispose()
+    now_ms = int(time.time() * 1000)
+    store = ExportsStore(exports_root / "exports.sqlite", application_directory=application_root())
+    store.ensure_binding(ws_id, now_ms=now_ms)
+    reg, _ = build_release_a_registry()
+    plan = reg.plan_selection(["portfolio/properties"], disclosures=DisclosureOptions())
+    admitted = store.admit_operation(
+        AdmitOperationRequest(
+            workspace_id=ws_id,
+            workspace_generation=1,
+            initiating_member_id="00000000-0000-4000-8000-000000000001",
+            authority_revision=1,
+            raw_request_key="abandoned-job-key-00001",
+            plan=plan,
+            reserved_bytes=4 * 1024 * 1024,
+            actor_kind=ExportActorKind.STANDALONE_OWNER,
+        ),
+        now_ms=now_ms,
+    )
+    store.mark_started(
+        ws_id,
+        admitted.operation.operation_id,
+        snapshot_at_utc="2026-01-01T00:00:00Z",
+        now_ms=now_ms + 10,
+    )
+    cap = FileHostCapacityManager(HostCapacityConfig(spool_dir=spool_dir))
+    cap.reserve_bytes(admitted.operation.operation_id, 4 * 1024 * 1024)
+    artifacts_dir = spool_dir / "artifacts"
+    artifacts_dir.mkdir(mode=0o700)
+    orphan_file = artifacts_dir / "art-00000000000000000000000000000001.enc"
+    orphan_file.write_bytes(b"orphaned-ciphertext")
+    store.close()
 
-    sessions = _StubHostedSessions(ws_id)
+    # Simulate process restart: first call is read-only list_recent (NO new admission).
     rt = LazyWorkspaceExportsRuntime(
         ExportsRuntimeConfig(
             mode="standalone",
             business_database_path=db_path,
-            exports_root=tmp_path / "hosted-exports",
+            exports_root=exports_root,
             runtime=type("Rt", (), {"ready": True, "can_write": True, "degraded_modules": {}})(),
-            workspace_display_name_reader=lambda: "Hosted Workspace",
+            workspace_display_name_reader=lambda: "Restarted Portfolio",
         )
     )
-    svc = rt.get_service()
-    # Swap in hosted mode config & hosted auth stub to test hosted HTTP boundary directly.
-    svc._auth = ExportAuthorizationService(_HostedStubAuthPort(sessions), svc._store)  # noqa: SLF001
-    svc._config = type(svc._config)(  # noqa: SLF001
-        mode="hosted",
-        reauth_path_builder=lambda cid: (
-            f"/auth/start?recent_challenge={cid}&return_to=%2Fsettings%2Fdata%2Fexport"
-        ),
-    )
-
-    origin = "https://alpha.example.test"
-    hosted_app = FastAPI()
-    hosted_app.include_router(build_exports_router(lambda: svc, mode="hosted", origin=origin))
     try:
-        with TestClient(hosted_app, base_url=origin) as client:
-            # Missing session cookie -> 401.
-            assert client.get(f"{EXPORTS_ROUTE_PREFIX}/catalog").status_code == 401
+        svc = rt.get_service()
+        recent = svc.list_recent(ExportRequestCredentials())
+        assert len(recent) == 1
+        assert recent[0].operation_id == admitted.operation.operation_id
+        assert recent[0].lifecycle_state == ExportJobState.INTERRUPTED
+        assert not orphan_file.exists()
+        assert admitted.operation.operation_id not in cap.list_reservation_operation_ids()
+    finally:
+        rt.shutdown()
 
-            cookie_name = IdentityCookiePolicy().operator
-            # Administrator, Editor, and Reader are denied (403).
-            for bad_cookie in ("admin-tok", "editor-tok", "reader-tok"):
-                r = client.get(
-                    f"{EXPORTS_ROUTE_PREFIX}/catalog",
-                    headers={"Cookie": f"{cookie_name}={bad_cookie}"},
+
+def test_package_executor_reads_live_read_only_and_display_name_state(tmp_path: Path) -> None:
+    """A11-05 regression: README reflects runtime state at execution time, not lazy init time."""
+    _cfg_path, db_path, _ws_id = _init_standalone_workspace(tmp_path)
+    _seed_property(db_path)
+
+    class _DynamicRuntime:
+        ready = True
+        can_write = True
+        degraded_modules: dict = {}
+
+    dyn_rt = _DynamicRuntime()
+    name_box = ["Initial Portfolio Name"]
+    rt = LazyWorkspaceExportsRuntime(
+        ExportsRuntimeConfig(
+            mode="standalone",
+            business_database_path=db_path,
+            exports_root=tmp_path / "exports-dynamic",
+            runtime=dyn_rt,
+            workspace_display_name_reader=lambda: name_box[0],
+        )
+    )
+    try:
+        svc = rt.get_service()
+        # Mutate runtime AFTER lazy initialization!
+        dyn_rt.can_write = False
+        name_box[0] = "Updated Read-Only Portfolio"
+
+        op = svc.admit_export(
+            AdmitExportInput(
+                raw_request_key="dynamic-readme-key-00001",
+                selected_datasets=["portfolio/properties"],
+                disclosures=DisclosureOptions(),
+                sensitive_acknowledged=False,
+            ),
+            ExportRequestCredentials(local_confirmed=True),
+        )
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            detail = svc.get_operation(op.operation_id, ExportRequestCredentials())
+            if detail.operation.lifecycle_state == ExportJobState.COMPLETE:
+                break
+            time.sleep(0.05)
+        stream = svc.prepare_download(
+            op.operation_id, ExportRequestCredentials(local_confirmed=True)
+        )
+        zip_bytes = b"".join(stream.chunks)
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            readme = zf.read("README.txt").decode("utf-8")
+        assert "Updated Read-Only Portfolio" in readme
+        assert "read-only" in readme.lower()
+    finally:
+        rt.shutdown()
+
+
+class _CentralStub:
+    def request_unit_refresh(self) -> None:
+        return None
+
+
+def _build_hosted_test_app(
+    tmp_path: Path,
+    *,
+    recovery_mode: bool = False,
+) -> tuple[FastAPI, _HostedFixture, socket.socket, Path, object]:
+    fixture = _HostedFixture(tmp_path)
+    _cfg, db_path, _ws_id = _init_standalone_workspace(tmp_path / "biz", assigned_id=fixture.ws_id)
+    _seed_property(db_path)
+
+    sock_dir = Path(tempfile.mkdtemp(prefix="epm-a11-", dir="/tmp"))
+    sock_path = sock_dir / "id.sock"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(sock_path))
+
+    class _FakeRuntime:
+        ready = True
+        can_write = True
+        workspace_id = fixture.ws_id
+        degraded_modules: dict = {}
+
+        def is_module_degraded(self, _m: str) -> bool:
+            return False
+
+    fake_runtime = _FakeRuntime()
+    app = FastAPI()
+    app.state.workspace_runtime = fake_runtime
+    inputs = OperatorIdentityInputs(
+        engine=fixture.access_engine,
+        binding=lambda: fixture.binding,
+        signer=IdentitySigner("dest-k1", Ed25519PrivateKey.generate()),
+        central_key=lambda _b, _svc, kid: (
+            fixture.signer.key.public_key() if kid == fixture.signer.key_id else None
+        ),
+        central=_CentralStub(),  # type: ignore[arg-type]
+        clock=lambda: fixture.now[0],
+        listener=listener,
+        relay_uid=os.getuid(),
+        source_origin=fixture.binding.target_origin,
+        central_origin=CENTRAL_ORIGIN,
+        recovery_mode=recovery_mode,
+    )
+    serve_identity = compose_operator_identity(app, fake_runtime, inputs, database=db_path)
+    return app, fixture, listener, sock_dir, serve_identity
+
+
+def test_real_hosted_destination_wiring_auth_first_step_up_and_shutdown(tmp_path: Path) -> None:
+    """A11-03 & A11-07: Real operator_identity_runtime + DestinationHTTP + HostedExportAuthAdapter."""
+    app, fixture, listener, sock_dir, _serve = _build_hosted_test_app(tmp_path, recovery_mode=False)
+    origin = fixture.binding.target_origin
+    admin_mid = fixture.seed_member("administrator", "sub-admin", "admin@example.test", "Admin")
+    editor_mid = fixture.seed_member("editor", "sub-editor", "editor@example.test", "Editor")
+    reader_mid = fixture.seed_member("reader", "sub-reader", "reader@example.test", "Reader")
+    primary_sid, primary_tok, primary_csrf = fixture.seed_session(
+        fixture.primary_member_id, "sub-primary"
+    )
+    _, admin_tok, admin_csrf = fixture.seed_session(admin_mid, "sub-admin")
+    _, editor_tok, editor_csrf = fixture.seed_session(editor_mid, "sub-editor")
+    _, reader_tok, reader_csrf = fixture.seed_session(reader_mid, "sub-reader")
+
+    try:
+        with TestClient(app, base_url=origin) as client:
+            exports_rt = app.state.hosted_exports_runtime
+            assert exports_rt is not None
+
+            # A11-03: Unauthenticated caller with stale formatVersion gets 401 (never 409) & worker stays stopped.
+            unauth_ch = client.post(
+                f"{EXPORTS_ROUTE_PREFIX}/challenges/generate",
+                headers={"Origin": origin},
+                json={
+                    "requestKey": "unauth-probe-key-000001",
+                    "formatVersion": "0.9",
+                    "datasets": ["portfolio/properties"],
+                },
+            )
+            assert unauth_ch.status_code == 401
+            unauth_admit = client.post(
+                EXPORTS_ROUTE_PREFIX,
+                headers={"Origin": origin},
+                json={
+                    "requestKey": "unauth-probe-key-000001",
+                    "formatVersion": "0.9",
+                    "datasets": ["portfolio/properties"],
+                    "expectedSelectionDigest": "0" * 64,
+                },
+            )
+            assert unauth_admit.status_code == 401
+            assert exports_rt.get_service()._started is False  # noqa: SLF001
+
+            # A11-03 & A11-07: Non-Primary roles get 403 even with stale version / unacked sensitive flags.
+            for tok, csrf in (
+                (admin_tok, admin_csrf),
+                (editor_tok, editor_csrf),
+                (reader_tok, reader_csrf),
+            ):
+                role_headers = {
+                    "Origin": origin,
+                    "Cookie": f"{COOKIE_NAME}={tok}",
+                    "X-EPM-CSRF": csrf,
+                }
+                assert (
+                    client.get(f"{EXPORTS_ROUTE_PREFIX}/catalog", headers=role_headers).status_code
+                    == 403
                 )
-                assert r.status_code == 403
-                assert r.json()["code"] == "insufficient_role"
+                r_ch = client.post(
+                    f"{EXPORTS_ROUTE_PREFIX}/challenges/generate",
+                    headers=role_headers,
+                    json={
+                        "requestKey": "non-primary-probe-00001",
+                        "formatVersion": "0.9",
+                        "datasets": ["portfolio/properties"],
+                        "disclosures": {"includePrivateNotes": True},
+                        "sensitiveAcknowledged": False,
+                    },
+                )
+                assert r_ch.status_code == 403
+                r_admit = client.post(
+                    EXPORTS_ROUTE_PREFIX,
+                    headers=role_headers,
+                    json={
+                        "requestKey": "non-primary-probe-00001",
+                        "formatVersion": "0.9",
+                        "datasets": ["portfolio/properties"],
+                        "expectedSelectionDigest": "0" * 64,
+                    },
+                )
+                assert r_admit.status_code == 403
+            assert exports_rt.get_service()._started is False  # noqa: SLF001
 
-            # Cross-origin mutation rejected with 403 before JSON parsing.
+            # Wrong origin & missing CSRF -> 403.
             bad_origin = client.post(
                 f"{EXPORTS_ROUTE_PREFIX}/preview",
                 headers={
                     "Origin": "https://evil.example.test",
-                    "Cookie": f"{cookie_name}=primary-tok",
-                    "X-EPM-CSRF": "valid-csrf",
+                    "Cookie": f"{COOKIE_NAME}={primary_tok}",
+                    "X-EPM-CSRF": primary_csrf,
                 },
                 json={"datasets": ["portfolio/properties"]},
             )
             assert bad_origin.status_code == 403
-            assert bad_origin.json()["code"] == "origin_denied"
+            missing_csrf = client.post(
+                f"{EXPORTS_ROUTE_PREFIX}/preview",
+                headers={"Origin": origin, "Cookie": f"{COOKIE_NAME}={primary_tok}"},
+                json={"datasets": ["portfolio/properties"]},
+            )
+            assert missing_csrf.status_code == 403
 
-            # Primary with valid origin/cookie/CSRF succeeds on catalog, preview & challenge.
-            auth_headers = {
+            # Primary succeeds end-to-end with real DestinationIdentity + HostedExportAuthAdapter.
+            primary_headers = {
                 "Origin": origin,
-                "Cookie": f"{cookie_name}=primary-tok",
-                "X-EPM-CSRF": "valid-csrf",
+                "Cookie": f"{COOKIE_NAME}={primary_tok}",
+                "X-EPM-CSRF": primary_csrf,
             }
-            cat = client.get(f"{EXPORTS_ROUTE_PREFIX}/catalog", headers=auth_headers)
-            assert cat.status_code == 200
+            cat = client.get(f"{EXPORTS_ROUTE_PREFIX}/catalog", headers=primary_headers)
+            assert cat.status_code == 200, cat.text
             assert cat.json()["accessMode"] == "hosted"
 
+            prev = client.post(
+                f"{EXPORTS_ROUTE_PREFIX}/preview",
+                headers=primary_headers,
+                json={"formatVersion": "1.0", "datasets": ["portfolio/properties"]},
+            )
+            assert prev.status_code == 200, prev.text
+            digest = prev.json()["selectionDigest"]
+
+            req_key = "real-hosted-a11-key-0001"
             ch = client.post(
                 f"{EXPORTS_ROUTE_PREFIX}/challenges/generate",
-                headers=auth_headers,
+                headers=primary_headers,
                 json={
-                    "requestKey": "hosted-a11-key-00000001",
+                    "requestKey": req_key,
                     "formatVersion": "1.0",
                     "datasets": ["portfolio/properties"],
                 },
             )
             assert ch.status_code == 200, ch.text
             ch_body = ch.json()
-            assert ch_body["challengeId"] == "chg-hosted-a11-0001"
-            assert "/auth/start?recent_challenge=chg-hosted-a11-0001" in ch_body["reauthUrl"]
+            assert "/auth/start?recent_challenge=" in ch_body["reauthUrl"]
 
-            # Admit without step-up grant -> 403 verification_required.
+            # Admit without grant -> 403 verification_required.
             no_grant = client.post(
                 EXPORTS_ROUTE_PREFIX,
-                headers=auth_headers,
+                headers=primary_headers,
                 json={
-                    "requestKey": "hosted-a11-key-00000001",
+                    "requestKey": req_key,
                     "formatVersion": "1.0",
                     "datasets": ["portfolio/properties"],
+                    "expectedSelectionDigest": digest,
                 },
             )
             assert no_grant.status_code == 403
-            assert no_grant.json()["code"] == "verification_required"
 
-            # Admit with valid signed step-up grant -> 202 Accepted.
-            ok = client.post(
+            # Sign a real Ed25519 RecentAuthGrant for this exact challenge & session.
+            signed_grant = fixture.sign_recent_grant(
+                challenge_id=ch_body["challengeId"],
+                session_id=primary_sid,
+                request_hash=ch_body["requestHash"],
+            )
+            admit = client.post(
                 EXPORTS_ROUTE_PREFIX,
-                headers=auth_headers,
+                headers=primary_headers,
                 json={
-                    "requestKey": "hosted-a11-key-00000001",
+                    "requestKey": req_key,
                     "formatVersion": "1.0",
                     "datasets": ["portfolio/properties"],
-                    "recentAuthGrant": "signed-grant-token-valid-123456",
+                    "expectedSelectionDigest": digest,
+                    "recentAuthGrant": signed_grant.get_secret_value(),
                 },
             )
-            assert ok.status_code == 202, ok.text
+            assert admit.status_code == 202, admit.text
+            op_id = admit.json()["operationId"]
+
+            done = _wait_for_terminal(client, op_id, headers=primary_headers)
+            assert done["lifecycleState"] == "complete"
+            assert done["artifactState"] == "available"
+
+            dl = client.post(
+                f"{EXPORTS_ROUTE_PREFIX}/{op_id}/download",
+                headers=primary_headers,
+                json={},
+            )
+            assert dl.status_code == 200, dl.text
+            assert dl.headers["content-type"] == "application/zip"
+            assert "no-store" in dl.headers["cache-control"]
+            with zipfile.ZipFile(io.BytesIO(dl.content)) as zf:
+                assert "Oakwood Apartments" in zf.read("portfolio/properties.csv").decode("utf-8")
+
+            # Explicit shutdown cleans up worker & store handles cleanly.
+            exports_rt.shutdown()
+            assert exports_rt._service is None  # noqa: SLF001
     finally:
-        rt.shutdown()
-        assert HostedExportAuthAdapter is not None
+        listener.close()
+        shutil.rmtree(sock_dir, ignore_errors=True)
+        fixture.close()
+
+
+def test_hosted_recovery_mode_returns_503_with_security_headers(tmp_path: Path) -> None:
+    """A11-06 regression: recovery_mode returns 503 recovery_mode_active with security headers."""
+    app, fixture, listener, sock_dir, _serve = _build_hosted_test_app(tmp_path, recovery_mode=True)
+    origin = fixture.binding.target_origin
+    try:
+        with TestClient(app, base_url=origin) as client:
+            resp = client.get(f"{EXPORTS_ROUTE_PREFIX}/catalog")
+            assert resp.status_code == 503
+            assert resp.json()["code"] == "recovery_mode_active"
+            assert resp.headers["x-content-type-options"] == "nosniff"
+            assert "no-store" in resp.headers["cache-control"]
+    finally:
+        listener.close()
+        shutil.rmtree(sock_dir, ignore_errors=True)
+        fixture.close()

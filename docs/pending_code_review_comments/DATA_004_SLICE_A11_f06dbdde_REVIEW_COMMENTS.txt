@@ -1,0 +1,191 @@
+DATA-004 Slice A11 Code Review
+Commit: f06dbdde (branch CSV-export, parent 399eea51)
+Reviewed: 2026-12-30
+Reviewer: Independent Review Subagent
+Verdict: CHANGES REQUESTED (7 open: 3 P0, 3 P1, 1 P2; 0 regressed)
+
+Scope reviewed:
+- DATA-004 Slice A11 ("Settings selection, preview, acknowledgements, fresh verification,
+  permission states, and generated API integration" across hosted destination and standalone
+  runtimes) against docs/active/DATA-004_DESIGN.md (Sections 2, 3, 5, 8),
+  docs/active/DATA-004_CSV_CONTRACT.md, docs/ARCHITECTURE.md, and AGENTS.md.
+
+================================================================================
+1. Frontend — Selection, Disclosures & Hosted Step-Up (apps/web/src/app/csv-export.tsx)
+================================================================================
+
+[A11-01] [P0] Provider opt-in datasets are permanently disabled and toggling the provider
+references switch causes a guaranteed 422 preview error
+- Files:
+  - application/apps/web/src/app/csv-export.tsx:194-243 (CategorySelectionBlock)
+  - application/apps/web/src/app/csv-export.tsx:385-391 (applyCatalogPayload)
+  - application/apps/web/src/app/csv-export.tsx:468-470, 480-489 (applicableLocalSwitches, effectiveDisclosures)
+  - application/apps/web/src/app/csv-export.tsx:995-1014 (#csv-opt-provider-refs)
+- Details:
+  1. CategorySelectionBlock disables every dataset with requiredDisclosure
+     (`isSelectable = dataset.selectable && dataset.available && !isDisclosureGated`), so
+     `people/provider_references` and `people/provider_reputation_links` can never be checked
+     in the UI. applyCatalogPayload (lines 385-391) also strips them from restored drafts.
+  2. At the same time, `applicableLocalSwitches.providerReferences` evaluates true whenever
+     any `people/provider*` dataset (including default-selected `people/providers`) is checked,
+     and enabling `#csv-opt-provider-refs` sets `effectiveDisclosures.includeProviderReferences`
+     to `true` while leaving both opt-in datasets unselected.
+  3. Clicking "Review export" sends `POST /api/hosted/exports/preview` with
+     `includeProviderReferences: true` and neither opt-in key in `datasets`. The backend
+     selection planner (exports/domain/selection.py:98-100, 163-168) rejects that payload
+     with HTTP 422 `inapplicable_disclosure`.
+- Contract: DATA-004_CSV_CONTRACT.md Section 2 ("Show the provider opt-in only under Providers
+  and enable its files individually. Clearing it clears both selections.").
+- Required fix:
+  - Gate the provider opt-in on Providers (`people/providers`) being selected; when enabled,
+    make `people/provider_references` and `people/provider_reputation_links` individually
+    selectable checkboxes under People; when cleared, remove both keys from `selectedKeys`.
+  - Allow those keys to survive draft restoration when the opt-in is active, and only send
+    `includeProviderReferences: true` in `effectiveDisclosures` when at least one of the two
+    opt-in datasets is selected.
+
+[A11-02] [P0] Hosted step-up completion breaks on same-tab redirect, rel="noopener" fallback
+link, and post-redirect reload
+- Files:
+  - application/apps/web/src/app/csv-export.tsx:332-335, 365-374, 774-780 (initialPopupPayload / popupBanner)
+  - application/apps/web/src/app/csv-export.tsx:384-403 (applyCatalogPayload)
+  - application/apps/web/src/app/csv-export.tsx:613-628 (step-up listener useEffect)
+  - application/apps/web/src/app/csv-export.tsx:722-732, 1174-1182 (saveSessionDraft, fallback link)
+- Details:
+  1. When verification returns to `/settings/data/export#recent_auth_grant=...&challenge_id=...`
+     in the same tab (e.g., popup blocked or operator followed the link in-tab),
+     `useState(() => takePendingStepUpPopup())` (line 332) unconditionally consumes and strips
+     the hash and pending flag, then renders `popupBanner` (lines 774-780). Because no opener
+     exists, `deliverStepUpGrantToOpener` returns `delivered = false`, stranding the page on
+     "Verification completed. If the original tab did not continue automatically, return to it
+     or paste the grant." with the grant already stripped from the URL and no UI to proceed.
+  2. Even when the page reloads normally with a saved session draft, `applyCatalogPayload`
+     (lines 384-403) restores `selectedKeys`, `disclosures`, `sensitiveAcknowledged`,
+     `requestKey`, and `challenge`, but never restores `preview` or `awaitingStepUp` (and
+     `expectedSelectionDigest` persisted at line 728 is never read). Consequently, the grant
+     listener at line 614 (`if (!awaitingStepUp || !challenge || !preview || !requestKey) return`)
+     never activates after a redirect or reload.
+  3. The fallback verification anchor at line 1179 sets `rel="noopener noreferrer"`, severing
+     `window.opener` and breaking the `window.opener.postMessage` delivery fallback in
+     `deliverStepUpGrantToOpener`.
+- Contract: DATA-004_DESIGN.md Section 2 ("Preserve in-page choices on errors and across a
+  verification redirect using a short-lived session-bound selection reference.").
+- Required fix:
+  - Distinguish popup delivery (an opener/BroadcastChannel listener acknowledges the grant)
+    from same-tab redirect return; when no opener acknowledges and this tab holds a matching
+    draft (`requestKey`, `challenge`, `expectedSelectionDigest`, `selectedKeys`, `disclosures`,
+    `sensitiveAcknowledged`), resume admission in-tab using the returned grant (or re-render
+    the review step with the grant pre-populated) instead of stranding the view on `popupBanner`.
+  - Restore the verification/review continuation state from the short-lived session draft
+    (using `expectedSelectionDigest` + `challenge` + `requestKey`, or re-fetching preview and
+    verifying digest match) when returning from a redirect.
+
+================================================================================
+2. Backend Application Service & Security (modules/exports/application/service.py)
+================================================================================
+
+[A11-03] [P0] begin_generate_challenge and admit_export run planning, digest checks, and
+worker startup before authenticating the caller
+- Files:
+  - application/apps/server/app/modules/exports/application/service.py:381-405 (begin_generate_challenge)
+  - application/apps/server/app/modules/exports/application/service.py:412-442 (admit_export)
+- Details:
+  1. `begin_generate_challenge` runs `self._plan(...)` (line 384) and the
+     `sensitive_acknowledged` check (line 385) before `self._auth.begin_generation_challenge`
+     authenticates the session and enforces `Capability.WORKSPACE_EXPORT_CSV`.
+  2. `admit_export` calls `self.ensure_started()` (line 412), `self._plan(...)` (line 414),
+     `expected_selection_digest` comparison (lines 415-422), and `sensitive_acknowledged`
+     validation (line 423) before `self._auth.admit_verified_export` authenticates the caller.
+  3. An unauthenticated request or a non-Primary member (Workspace Administrator, Editor,
+     Reader) can therefore:
+     - start the background worker thread (`ensure_started()`) without authorization; and
+     - receive 409 (`stale_format_version`, `preview_changed`) or 422 responses instead of
+       401/403, leaking live `read_blocked_modules` state (for example, `inapplicable_disclosure`
+       when probing a single dataset with `includePrivateNotes=true`).
+- Contract: DATA-004_DESIGN.md Section 3 ("Check authority for every API call... Workspace
+  Administrator: No estimates, history, files or operation detail. Editor, Reader...: deny
+  server access.").
+- Required fix:
+  - Call `self._auth.authenticate_primary(credentials, require_csrf=True, now_ms=now_ms)` first
+    in both `begin_generate_challenge` and `admit_export`, before `ensure_started()`, `_plan()`,
+    digest validation, or acknowledgement checks.
+  - Add regression tests verifying unauthenticated and non-Primary callers with stale/invalid
+    payloads still receive 401/403 and never start the worker.
+
+================================================================================
+3. Runtime Composition & Hosted Lifecycle (runtime_factory.py, operator_identity_runtime.py)
+================================================================================
+
+[A11-04] [P1] Startup reconciliation does not run before read, status, cancel, download, or
+delete requests after restart
+- Files:
+  - application/apps/server/app/modules/exports/application/service.py:250-255, 412 (ensure_started)
+  - application/apps/server/app/modules/exports/infrastructure/runtime_factory.py:242-315 (LazyWorkspaceExportsRuntime.get_service)
+- Details:
+  `ensure_started()` (which runs `SupervisedExportWorker.start()` -> `reconcile_on_startup()`)
+  is invoked only inside `admit_export` (line 412). After a restart or crash, `GET /catalog`,
+  `GET /`, `GET /{id}`, `GET /by-key/{key}`, `POST /{id}/cancel`, `POST /{id}/download`, and
+  `DELETE /{id}/artifact` never trigger startup reconciliation—leaving abandoned active jobs
+  in `queued`/`generating`/`validating`, mismatched-generation artifacts un-invalidated, and
+  orphaned spool files unreclaimed until a new `POST /api/hosted/exports` occurs.
+- Contract: DATA-004_DESIGN.md Section 5 ("On startup reconcile leases and files, interrupt
+  abandoned work, invalidate mismatched generations and revalidate any surviving result before
+  serving.").
+- Required fix:
+  - Run startup reconciliation once when `LazyWorkspaceExportsRuntime.get_service()` initializes
+    the service (or eagerly during app lifespan startup when `exports.sqlite` already exists),
+    before serving any status, download, cancel, delete, or admission request.
+
+[A11-05] [P1] ExportPackageExecutor freezes source_read_only_warning and workspace_display_name
+at lazy initialization instead of reading live state
+- Files:
+  - application/apps/server/app/modules/exports/infrastructure/runtime_factory.py:268-277
+- Details:
+  `PackageExecutorConfig` receives `workspace_display_name=cfg.workspace_display_name_reader()`
+  and `source_read_only_warning=_read_only()` evaluated once during `get_service()`, whereas
+  `WorkspaceExportsConfig` passes `source_read_only_reader=_read_only` dynamically (line 295).
+  If the workspace enters validated read-only mode after the exports service has initialized,
+  `/catalog` and `/preview` display the read-only warning while generated ZIP `README.txt`
+  files omit it.
+- Required fix:
+  - Pass dynamic reader callables (or resolve `source_read_only_warning` and
+    `workspace_display_name` per execution in `ExportPackageExecutor`) so packaged documentation
+    reflects the live workspace state at snapshot capture time.
+
+[A11-06] [P2] Hosted recovery_mode returns bare 404 without security headers for
+/api/hosted/exports/* instead of 503 recovery_mode_active
+- Files:
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:254-269 (DestinationHTTP.__call__)
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_identity_runtime.py:1451-1479 (_register_operator_tools)
+- Details:
+  `_register_operator_tools` skips mounting the exports router when `inputs.recovery_mode` is
+  `True` (line 1451), but `DestinationHTTP.__call__` still routes `/api/hosted/exports` and
+  `/api/hosted/exports/*` to `self.destination` (lines 259-260) ahead of the
+  `elif self.recovery_mode and scope["path"].startswith("/api/")` branch (line 262). Requests
+  during recovery mode therefore hit FastAPI's default 404 handler (`{"detail": "Not Found"}`)
+  without `API_SECURITY_HEADERS` instead of returning `503 recovery_mode_active` with
+  `API_SECURITY_HEADERS`.
+- Required fix:
+  - Gate the `EXPORTS_ROUTE_PREFIX` match in `DestinationHTTP.__call__` on
+    `not self.recovery_mode` so recovery mode returns `503 recovery_mode_active` with
+    `API_SECURITY_HEADERS`.
+
+================================================================================
+4. Test Coverage — Real Hosted Destination Wiring (test_a11_api_and_contracts.py)
+================================================================================
+
+[A11-07] [P1] No integration test exercises the real hosted destination wiring
+- Files:
+  - application/apps/server/app/modules/exports/tests/test_a11_api_and_contracts.py:445-544
+- Details:
+  `test_hosted_router_enforces_origin_csrf_roles_step_up_and_no_store` instantiates
+  `LazyWorkspaceExportsRuntime(mode="standalone")` and monkeypatches `svc._auth` with an
+  in-test `_HostedStubAuthPort` (lines 456-463). Neither `LazyWorkspaceExportsRuntime(mode="hosted")`,
+  `HostedExportAuthAdapter`, nor `operator_identity_runtime.py`'s `DestinationHTTP` /
+  `_register_operator_tools` / `_with_exports_shutdown` composition is tested end-to-end.
+- Required fix:
+  - Add a focused integration test exercising the real hosted runtime composition
+    (`operator_identity_runtime` + `DestinationHTTP` + `LazyWorkspaceExportsRuntime(mode="hosted")`
+    + `HostedExportAuthAdapter` against `access.sqlite`), covering Primary catalog/preview/
+    challenge/admission, non-Primary 403, unauthenticated 401, wrong-Origin/missing-CSRF 403,
+    recovery-mode 503, and lifespan shutdown.

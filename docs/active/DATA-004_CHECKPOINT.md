@@ -194,5 +194,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 - **Validation:**
   - `.venv/bin/ruff check` & `ruff format --check` on all changed Python files — passed (`0` errors)
   - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
-  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q` — passed (`91 passed`)
+  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -q` — passed (`94 passed`)
+  - `PYTHONPATH=. .venv/bin/pytest apps/server/app/modules/hosted_access/tests/test_sec_002_slice1.py apps/server/app/modules/hosted_access/tests/test_sec_002_slice2.py -q` — passed (`18 passed`)
   - `npm run contracts:check && npm run lint && npm run format:check && npm run typecheck && npm run build` — passed (`300 source files`, `0` warnings)
+- **Review trail:** [DATA_004_SLICE_A11_f06dbdde_REVIEW_COMMENTS.txt](../pending_code_review_comments/DATA_004_SLICE_A11_f06dbdde_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/DATA_004_SLICE_A11_f06dbdde_REVIEW_RESPONSE.txt)
