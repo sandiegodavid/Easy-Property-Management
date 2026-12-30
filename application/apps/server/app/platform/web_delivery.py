@@ -27,6 +27,7 @@ ROOT_ROUTES = {
     "/home",
     "/home/inventory",
     "/properties",
+    "/properties/new",
     "/owners",
     "/leases",
     "/leasing",
@@ -81,6 +82,7 @@ SETTINGS_SECTIONS = {
     "ai",
     "recovery",
     "provider-categories",
+    "team",
 }
 ISSUE_SECTIONS = {
     "overview",

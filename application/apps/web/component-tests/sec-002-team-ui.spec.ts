@@ -23,9 +23,10 @@ const PRIMARY_CAPS = [
   "recovery.self.write",
   "recovery.orphaned.reconcile",
   "settings.provider_categories.write",
-  "team.read.summary",
-  "team.manage.standard",
-  "team.manage.admins",
+  "team.read_summary",
+  "team.read_details",
+  "team.manage_standard",
+  "team.manage_admin",
   "workspace.primary.transfer",
   "workspace.primary.accept",
   "workspace.export.full",
@@ -42,7 +43,7 @@ const EDITOR_CAPS = [
   "search.read",
   "preferences.self.write",
   "recovery.self.write",
-  "team.read.summary",
+  "team.read_summary",
   "workspace.primary.accept",
 ];
 
@@ -53,7 +54,7 @@ const READER_CAPS = [
   "audit.read",
   "search.read",
   "preferences.self.write",
-  "team.read.summary",
+  "team.read_summary",
   "workspace.primary.accept",
 ];
 
@@ -69,8 +70,9 @@ const ADMIN_CAPS = [
   "recovery.self.write",
   "recovery.orphaned.reconcile",
   "settings.provider_categories.write",
-  "team.read.summary",
-  "team.manage.standard",
+  "team.read_summary",
+  "team.read_details",
+  "team.manage_standard",
   "workspace.primary.accept",
 ];
 

@@ -448,7 +448,7 @@ function OrphanedReconciliationsSection({
 export function HostedTeamSettings() {
   const { scope, refetchBootstrap } = useWorkspace();
   const currentMember = useCurrentMember();
-  const canManage = useCapability("team.manage.standard");
+  const canManage = useCapability("team.manage_standard");
   const isPrimary = currentMember?.role === "primary";
   const [stepUpPopup] = useState(takePendingStepUpPopup);
   const [stepUpDelivered, setStepUpDelivered] = useState<boolean | null>(null);

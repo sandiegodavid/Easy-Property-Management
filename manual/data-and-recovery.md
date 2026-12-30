@@ -101,6 +101,8 @@ python -m app export /absolute/path/to/portable-export
 
 Export is also passphrase-encrypted. It does not mean an unencrypted spreadsheet/report or automatic cloud migration. Inspect the command's reported result/path and keep the necessary passphrase.
 
+In **hosted workspaces**, the **Primary** owner can also download a passphrase-encrypted portable export (`.epmb`) directly from **Settings → Portable workspace export** (**Administrator**, **Editor**, and **Reader** members cannot run full workspace exports). Hosted portable exports include `workspace_member_profiles` (sanitized display names and active/former/legacy status labels so record **History** remains readable after offline restore) while excluding all hosted auth/control stores, emails, subjects, sessions, and invitations.
+
 ## Optional automatic daily backups
 
 ```bash
@@ -136,6 +138,8 @@ python -m app restore /absolute/path/to/archive.epm-backup /absolute/path/to/res
 8. Retain the old workspace until you have verified the restored copy and its backup path.
 
 Restore is into a new/empty destination; never delete live records to make room for it.
+
+In **hosted multi-user workspaces**, self-service restore (**Settings → Data and backup**, **Primary** only) restores only business data while keeping the live access control store authoritative: all active sessions across **all** team members are revoked (requiring fresh sign-in into the new access epoch), any open normal Primary transfer request is cancelled, removed members are never revived even when restoring to an earlier point in time, and `workspace_member_profiles` is reconciled automatically after restore so record **History** displays accurate active/former names.
 
 ## Move or switch a workspace
 
