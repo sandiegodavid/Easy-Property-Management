@@ -1,184 +1,80 @@
 DATA-004 Slice A6 Code Review Comments
 ======================================
-Commit reviewed: dd480af6 (branch: CSV-export)
-Review date: 2026-12-29
-Verdict: CHANGES REQUESTED (6 open: 2 P0, 3 P1, 1 P2; 0 regressed)
+Initial commit reviewed: dd480af6 (branch: CSV-export)
+Re-review commit: 1dce06a7 (branch: CSV-export)
+Re-review date: 2026-12-29
+Verdict: APPROVED (0 open, 0 regressed; 6 resolved)
 
-Verified passing areas (no action needed):
-- Chunked AES-256-GCM encryption on disk (`0o600`, opaque handles, zero
-  plaintext or ZIP headers on disk, AAD-bound chunk index/finality/total size,
-  O(1)-memory seekable reader, AEAD-encrypted transient summary).
-- Safe download filename (`Stedana-Export-[PARTIAL-]YYYY-MM-DD-HHMMSS-UTC.zip`
-  with zero workspace name/ID), strict no-store/nosniff/no-referrer attachment
-  headers, 5-minute active stream grace across natural expiry, instant
-  mid-stream revocation override, and `STREAM_UNKNOWN_DELIVERY` on disconnect.
-- `README.txt` required/personal-data/Money disclaimers, `COMPLETE`/`PARTIAL`
-  header, reconciled financial summary exclusion on Money failure, and
-  `export_summary.csv` inventory structure.
-- Ruff, format, complexity, and module boundary checks pass with zero issues.
+Open Findings
+-------------
+(none)
 
+Resolved Findings (remove after 30 days)
+----------------------------------------
 
 Boundary 1: Package Executor, Dependency Closure & Byte Budget
 (application/package_executor.py)
---------------------------------------------------------------
 
-[A6-01] [P0] dependency_reason_code="missing_<dataset_key>" contains '/',
-violating exports.sqlite CODE CHECK constraint and crashing partial exports
-File: application/apps/server/app/modules/exports/application/package_executor.py:271
-Problem:
-When a required parent dataset fails, `_resolve_dependencies_and_prune()` sets
-`dependency_reason_code=f"missing_{failed_dep}"` (e.g.,
-`"missing_portfolio/properties"`). In `exports_0001_initial.py:209`,
-`dependency_reason_code` is a `CODE` column enforcing
-`NOT GLOB '*[^a-z0-9_]*'`. Confirmed reproduction: selecting
-`["portfolio/spaces", "people/parties"]` when `portfolio/properties` fails
-causes `ExportsStore.publish_result()` to abort with `sqlite3.IntegrityError:
-CHECK constraint failed: ck_dependency_reason_code`, turning a valid `PARTIAL`
-export into `FAILED` (`unexpected_worker_error`)!
-Action:
-- Emit a valid `CODE` token (e.g., `f"missing_{failed_dep.replace('/', '_')}"`,
-  validated `<= 80` chars) for `dependency_reason_code`.
-- Add a regression test exercising required-parent failure with a surviving
-  independent selected dataset (`people/parties`) and verifying `PARTIAL`
-  publication succeeds end to end.
+[A6-01] [P0] [resolved - 2026-12-29] dependency_reason_code="missing_<dataset_key>"
+contains '/', violating exports.sqlite CODE CHECK constraint and crashing partial exports
+File: application/apps/server/app/modules/exports/application/package_executor.py:121-125, 341
+Resolution verified on commit 1dce06a7: `_safe_dependency_reason_code()` emits a
+valid `CODE` token (`[a-z0-9_]`, `<= 80` chars); regression test confirms parent
+failure + surviving sibling publishes cleanly as `PARTIAL`.
 
-[A6-04] [P1] Missing required-parent reference check, single-pass orphan
-pruning, discarded-dataset budget/warning leaks, unbounded summary warnings,
-missing read_blocked_modules propagation & unclassified seal size error
-File: application/apps/server/app/modules/exports/application/package_executor.py:160-297, 320-425, 487-585
-Problem:
-1. Missing reference completeness check: when a child emits `referenced_keys`
-   for a parent dataset, `_stage_single_dataset()` never verifies that the
-   parent's `seen_keys` actually contain every referenced key demanded by the
-   child (DATA-004_CSV_CONTRACT.md Section 2: "A missing required row fails the
-   dependent dataset").
-2. Single-pass orphan pruning: `_resolve_dependencies_and_prune()` (lines
-   276-291) prunes unused `SelectionOrigin.REQUIRED` parents only once. In a
-   multi-level chain (e.g. `A` depends on required `B` and `C`, `B` depends on
-   required `D`, and `C` fails -> `A` skips), `B` is pruned but `D` remains
-   because `B` was still in `included_stats` when `needed_parents` was built.
-3. Discarded-dataset warnings & byte budget leak + unbounded summary blob:
-   - Warnings and uncompressed bytes recorded for a dataset that later fails
-     (e.g., Money failing `_money_summary_builder`) or is pruned remain in
-     `state.warnings` and `state.byte_budget.used_bytes`.
-   - `state.warnings` is appended without deduplication or cap, so thousands of
-     per-row/validator warnings can push `encrypted_summary_blob` past the
-     65,536-byte `ck_transient_summary_aead` DB CHECK constraint.
-4. `stage_snapshot()` (lines 324-331) creates `SnapshotContext` with default
-   empty `read_blocked_modules=frozenset()`, never propagating Tier 2 blocked
-   modules so readers can skip optional label enrichment on blocked modules.
-5. `seal_and_verify()` (lines 498-527) lets `ExportSerializationError`
-   (`uncompressed_size_limit_exceeded`) escape directly from
-   `serialize_inventory_csv()` or `state.byte_budget.consume()`, which
-   `SupervisedExportWorker` maps to `"unexpected_worker_error"` instead of
-   `"uncompressed_size_limit_exceeded"`.
-Action:
-- Track per-child referenced parent keys and fail/skip dependent datasets whose
-  required parent keys were not found in the parent's `seen_keys`.
-- Wrap unused `REQUIRED` parent pruning in a `while pruned:` fixed-point loop.
-- Track warnings per dataset (retaining only surviving included datasets'
-  warnings, deduplicated/capped so `encrypted_summary_blob` stays well below
-  65,536 bytes) and refund discarded/pruned dataset bytes from `byte_budget`.
-- Accept `read_blocked_modules` (or reader callback) in `PackageExecutorConfig`
-  and pass it into `SnapshotContext`.
-- Wrap `ExportSerializationError` in `seal_and_verify()` into
-  `ExportExecutionError(exc.code, exc.message)`.
-- Add focused regression tests for multi-level orphan pruning, missing required
-  parent key detection, and `README`/`inventory` uncompressed-size limit error.
-
+[A6-04] [P1] [resolved - 2026-12-29] Missing required-parent reference check,
+single-pass orphan pruning, discarded-dataset budget/warning leaks, unbounded
+summary warnings, missing read_blocked_modules propagation & unclassified seal size error
+Files:
+- application/apps/server/app/modules/exports/domain/csv_serializer.py:52-55
+- application/apps/server/app/modules/exports/application/package_executor.py:63, 82-84, 143-200, 250-366, 390-405, 590-635
+Resolution verified on commit 1dce06a7: verifies child `referenced_keys_by_dataset`
+against parent `seen_keys_by_dataset` (`missing_required_reference`), runs
+fixed-point `while pruned:` for multi-level `REQUIRED` chains, refunds discarded
+bytes via `PackageByteBudget.release()`, tracks/deduplicates/caps surviving
+warnings (`MAX_SUMMARY_WARNINGS = 64`), propagates `read_blocked_modules` into
+`SnapshotContext`, and translates `ExportSerializationError` in
+`_render_package_docs()` to `ExportExecutionError`; regression tests pass.
 
 Boundary 2: Authorized Streaming Delivery & Cleanup Retry Scheduler
 (application/delivery.py)
--------------------------------------------------------------------
 
-[A6-02] [P0] Unstarted PreparedDownloadStream leaks workspace download slots
-permanently, and open_download_stream ignores _revoked_operations
-File: application/apps/server/app/modules/exports/application/delivery.py:257-298, 338-399
-Problem:
-1. Confirmed reproduction: `open_download_stream()` calls
-   `_acquire_download_slot()` eagerly, then returns a Python generator from
-   `_make_chunk_iterator()`. Because a generator's `try ... finally` block does
-   not execute until the first `next()` call, closing or dropping `stream.chunks`
-   before the first iteration (`s1.chunks.close()`) NEVER runs
-   `_release_download_slot()`, permanently leaking one of the 2 workspace
-   download slots until process restart.
-2. `_validate_artifact_ready()` never checks `op.operation_id in
-   self._revoked_operations`, so a revoked operation can still open a stream
-   with HTTP 200 attachment headers before aborting on the first chunk.
-Action:
-- Check `self._revoked_operations` in `_validate_artifact_ready()` (failing
-  with `ExportDeliveryError("artifact_unavailable", 410, ...)`).
-- Wrap the chunk stream in a closeable iterator object whose `close()` (and
-  `__del__` fallback) idempotently releases the acquired download slot even if
-  zero chunks were iterated.
-- Add regression tests verifying closing an unstarted stream releases the slot
-  and opening a stream after `signal_operation_revoked()` immediately fails 410.
+[A6-02] [P0] [resolved - 2026-12-29] Unstarted PreparedDownloadStream leaks
+workspace download slots permanently, and open_download_stream ignores _revoked_operations
+File: application/apps/server/app/modules/exports/application/delivery.py:48-105, 288-296, 424-431
+Resolution verified on commit 1dce06a7: `ManagedDownloadIterator` idempotently
+releases the acquired download slot in `close()` / `__del__` even when zero
+chunks are iterated, and `_validate_artifact_ready()` rejects revoked operations
+with 410 `artifact_unavailable` before acquiring a slot; regression tests pass.
 
-[A6-05] [P1] CleanupRetryScheduler never audits CLEANUP_FAILED, resets backoff
-on duplicate schedule(), and does not guard against cleaning live AVAILABLE files
-File: application/apps/server/app/modules/exports/application/delivery.py:424-474
-Problem:
-1. When cleanup fails (`not (stg_ok and art_ok)`), `run_due()` increments
-   `attempts` and schedules backoff without emitting
-   `ExportEventType.CLEANUP_FAILED` to `export_events`.
-2. Calling `schedule()` for an `operation_id` already in `self._pending`
-   overwrites `_PendingCleanupItem` with `attempts=0`, clearing
-   `has_cleanup_alert` and resetting exponential backoff.
-3. `run_due()` unlinks `item.artifact_handle` without checking that the
-   operation in `exports.sqlite` is neither pending nor `ArtifactState.AVAILABLE`.
-Action:
-- Record `ExportEventType.CLEANUP_FAILED` on failed cleanup attempts.
-- Preserve existing `attempts`/`next_retry_ms` (merging non-null handles/tokens)
-  when `schedule()` is called for an already-queued `operation_id`.
-- Check `store.get_operation()` before unlinking `artifact_handle` so a still-
-  `AVAILABLE` artifact is never deleted prematurely.
-- Add focused tests covering `CLEANUP_FAILED` audit emission and duplicate
-  `schedule()` backoff preservation.
-
+[A6-05] [P1] [resolved - 2026-12-29] CleanupRetryScheduler never audits
+CLEANUP_FAILED, resets backoff on duplicate schedule(), and does not guard
+against cleaning live AVAILABLE files
+File: application/apps/server/app/modules/exports/application/delivery.py:490-573
+Resolution verified on commit 1dce06a7: emits `ExportEventType.CLEANUP_FAILED`
+on failed cleanup, preserves existing `attempts`/`next_retry_ms` (merging
+handles/tokens) on duplicate `schedule()`, and checks `_can_remove_artifact()`
+before unlinking; regression tests pass.
 
 Boundary 3: Encrypted Spool Post-Seal ZIP Verification
 (infrastructure/encrypted_spool.py)
-------------------------------------------------------
 
-[A6-03] [P1] _verify_sealed_zip crashes on valid >128 KiB cells due to Python's
-default csv.field_size_limit()
-File: application/apps/server/app/modules/exports/infrastructure/encrypted_spool.py:345-382
-Problem:
-Confirmed reproduction: a valid 150 KiB safe text cell (allowed with
-`oversized_cell` warning under DATA-004_CSV_CONTRACT.md Section 7: "retain
-complete safe fields for a standards-compliant reader. Never silently truncate
-or split records") is written cleanly by `StreamingCsvDatasetWriter`, then
-causes `_verify_sealed_zip()` to crash with `_csv.Error: field larger than
-field limit (131072)` -> `unexpected_worker_error`!
-Action:
-- Replace `csv.reader` in `_verify_sealed_zip()` with a streaming RFC 4180
-  header + row-count verifier that has no 128 KiB per-field cap (still O(1)
-  memory per record / bounded by the package limit), or explicitly catch
-  `csv.Error` as `ExportExecutionError("zip_integrity_failed", ...)`.
-- Add a regression test verifying a 150 KiB safe cell seals, passes
-  `_verify_sealed_zip()`, and round-trips cleanly.
-
+[A6-03] [P1] [resolved - 2026-12-29] _verify_sealed_zip crashes on valid >128 KiB
+cells due to Python's default csv.field_size_limit()
+File: application/apps/server/app/modules/exports/infrastructure/encrypted_spool.py:322-458
+Resolution verified on commit 1dce06a7: replaced `csv.reader` with O(1)-memory
+streaming `_CsvHeaderRowCounter` verifying BOM, frozen header, quote balance,
+CRLF endings, and exact data row count with zero per-field byte cap; 157 KiB
+oversized-cell regression test passes.
 
 Boundary 4: README Reason Explanations & Zero-Row Presentation
 (domain/package_docs.py)
---------------------------------------------------------------
 
-[A6-06] [P2] _SAFE_REASON_EXPLANATIONS codes diverge from selection.py and
-dependency_unneeded is listed under "Omitted / failed datasets" on COMPLETE runs
-File: application/apps/server/app/modules/exports/domain/package_docs.py:25-44, 175-189
-Problem:
-1. `_SAFE_REASON_EXPLANATIONS` uses keys `"source_read_blocked"` and
-   `"dependency_blocked"`, whereas `domain/selection.py` emits
-   `"source_module_read_blocked"` and `"required_dependency_blocked"`, and
-   `package_executor.py` emits `"dependency_unneeded"` and
-   `"uncompressed_size_limit_exceeded"`.
-2. On a `COMPLETE` export where a selected child has 0 rows, `README.txt`
-   currently renders its unused required parent under `"Omitted / failed
-   datasets:"` with the fallback `"Dataset could not be included in this
-   snapshot."`.
-Action:
-- Add exact mappings for `"source_module_read_blocked"`,
-  `"required_dependency_blocked"`, `"dependency_unneeded"`, and
-  `"uncompressed_size_limit_exceeded"` in `_SAFE_REASON_EXPLANATIONS`.
-- Separate `dependency_unneeded` (not needed because no referencing child rows
-  existed) from error omissions in `_build_inventory_and_dictionary_lines()`.
+[A6-06] [P2] [resolved - 2026-12-29] _SAFE_REASON_EXPLANATIONS codes diverge
+from selection.py and dependency_unneeded is listed under "Omitted / failed datasets"
+on COMPLETE runs
+File: application/apps/server/app/modules/exports/domain/package_docs.py:25-48, 190-216
+Resolution verified on commit 1dce06a7: aligned `_SAFE_REASON_EXPLANATIONS` with
+`source_module_read_blocked`, `required_dependency_blocked`, `dependency_unneeded`,
+and `uncompressed_size_limit_exceeded`, and separated `dependency_unneeded` under
+`"Unneeded required parent datasets (no referencing rows)"`.
