@@ -273,6 +273,63 @@ export interface IssuedInvitationResponse {
   expiresAt: number | null;
 }
 
+export interface AdminTeamRoutingRow {
+  routingId: string;
+  memberId: string | null;
+  inviteId: string | null;
+  emailKey: string;
+  role: "primary" | "administrator" | "editor" | "reader";
+  status: "active" | "invited" | "removed";
+  claimedAt: number | null;
+  expiresAt: number | null;
+  updatedAt: number;
+  sourceRevision: number;
+}
+
+export interface AdminBreakGlassTransfer {
+  breakGlassId: string;
+  operatorId: string;
+  operationId: string;
+  targetKind: "promote_admin" | "rebind_email";
+  targetMemberId: string | null;
+  targetEmailKey: string | null;
+  reasonRef: string;
+  emergencyOverride: boolean;
+  initiatedByAdminId: string;
+  cooldownEndsAt: number;
+  state: "cooldown_pending" | "vetoed" | "pending_claim" | "completed" | "cancelled";
+  createdAt: number;
+  resolvedAt: number | null;
+  revision: number;
+}
+
+export interface AdminOperatorTeamResponse {
+  operatorId: string;
+  workspaceId: string;
+  primary: {
+    displayName: string;
+    email: string;
+    emailKey: string;
+    subjectPresent: boolean;
+    setupState: string;
+    accessEpoch: number;
+  };
+  seats: {
+    activeCount: number;
+    pendingInviteCount: number;
+    maxMembers: number;
+  };
+  routingRoster: AdminTeamRoutingRow[];
+  breakGlassTransfers: AdminBreakGlassTransfer[];
+}
+
+export interface AdminBreakGlassActionResponse extends AdminBreakGlassTransfer {
+  replayed?: boolean;
+  invitationId?: string | null;
+  token?: string | null;
+  expiresAt?: number | null;
+}
+
 export class AdminApiError extends Error {
   code: string;
   status: number;

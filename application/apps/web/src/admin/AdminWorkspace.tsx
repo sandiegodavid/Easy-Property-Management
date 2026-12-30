@@ -1,4 +1,5 @@
 import { ProvisionProgress } from "./ProvisionProgress";
+import { AdminTeamBreakGlass } from "./AdminTeamBreakGlass";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReviewedOperator, pendingAdmission, admissionKey } from "./ReviewedOperator";
 import { AdminRecovery } from "./AdminRecovery";
@@ -1415,6 +1416,15 @@ export function AdminWorkspace({
                 </div>
               )}
             </article>
+
+            <AdminTeamBreakGlass
+              key={op.operator_id}
+              operatorId={op.operator_id}
+              slug={op.slug}
+              publicBaseDomain={bootstrap?.publicBaseDomain}
+              csrf={session.csrfToken}
+              onMutated={() => void record.refresh()}
+            />
           </div>
         )}
       </div>

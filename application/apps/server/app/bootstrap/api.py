@@ -5,7 +5,7 @@ import logging
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 
 from app.bootstrap.subscription import inventory_admission
 from app.bootstrap.communication_context import SQLiteCommunicationContextOperations
@@ -248,7 +248,7 @@ from app.platform.web_delivery import PACKAGED_WEB_ROOT, PackagedWebMiddleware
 logger = logging.getLogger(__name__)
 
 
-def _ai_governance_capability(request) -> None:
+def _ai_governance_capability(request: Request) -> None:
     if request.method.upper() in SAFE_HTTP_METHODS:
         assert_actor_capability("audit.read")
         return

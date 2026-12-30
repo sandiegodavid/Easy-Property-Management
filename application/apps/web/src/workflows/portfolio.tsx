@@ -9,6 +9,7 @@ import { api } from "@epm/contracts";
 import { workflows } from "@epm/contracts/workflows";
 import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "../app/workspace-gate";
+import { useCapability } from "../app/capabilities";
 import { CommandLinks, CommandLoader, workflowUrl } from "./command";
 import { useSaveCompletion } from "./saved-command";
 import { useEffect, useState } from "react";
@@ -27,8 +28,10 @@ type Space = components["schemas"]["SpaceStatusResponse"];
 export function PropertyCreateButton() {
   const navigationState = useSourceNavigationState();
   const { scope } = useWorkspace();
+  const canCreateProperty = useCapability("portfolio.write");
   const navigate = useNavigate();
   const location = useLocation();
+  if (!canCreateProperty) return null;
   return (
     <button
       type="button"

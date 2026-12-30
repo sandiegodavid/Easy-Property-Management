@@ -3110,6 +3110,16 @@
             "title": "Contractversion",
             "type": "integer"
           },
+          "currentMember": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrentMemberSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "degradedModules": {
             "items": {
               "$ref": "#/components/schemas/DegradedModuleNotice"
@@ -11643,6 +11653,65 @@
           "expectationIds"
         ],
         "title": "CreditSourceResponse",
+        "type": "object"
+      },
+      "CurrentMemberSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "displayName": {
+            "title": "Displayname",
+            "type": "string"
+          },
+          "memberId": {
+            "format": "uuid",
+            "title": "Memberid",
+            "type": "string"
+          },
+          "pendingBreakGlass": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PendingBreakGlassSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pendingPrimaryTransfer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PendingPrimaryTransferSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "role": {
+            "enum": [
+              "primary",
+              "administrator",
+              "editor",
+              "reader"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "memberId",
+          "displayName",
+          "role",
+          "capabilities"
+        ],
+        "title": "CurrentMemberSummary",
         "type": "object"
       },
       "CurrentSourceResponse": {
@@ -34733,6 +34802,71 @@
           "otherPaymentMethodNote"
         ],
         "title": "PaymentMethodSuggestionResponse",
+        "type": "object"
+      },
+      "PendingBreakGlassSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "breakGlassId": {
+            "format": "uuid",
+            "title": "Breakglassid",
+            "type": "string"
+          },
+          "cooldownEndsAt": {
+            "format": "date-time",
+            "title": "Cooldownendsat",
+            "type": "string"
+          },
+          "targetKind": {
+            "enum": [
+              "promote_admin",
+              "rebind_email"
+            ],
+            "title": "Targetkind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "breakGlassId",
+          "targetKind",
+          "cooldownEndsAt"
+        ],
+        "title": "PendingBreakGlassSummary",
+        "type": "object"
+      },
+      "PendingPrimaryTransferSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "counterpartyName": {
+            "title": "Counterpartyname",
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "incoming",
+              "outgoing"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "transferId": {
+            "format": "uuid",
+            "title": "Transferid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transferId",
+          "direction",
+          "counterpartyName",
+          "expiresAt"
+        ],
+        "title": "PendingPrimaryTransferSummary",
         "type": "object"
       },
       "PortfolioStatusSummaryResponse": {
@@ -78615,6 +78749,16 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "orphaned",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Orphaned",
+              "type": "boolean"
             }
           }
         ],

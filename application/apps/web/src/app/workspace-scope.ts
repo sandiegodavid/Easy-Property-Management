@@ -37,11 +37,21 @@ export class WorkspaceScope {
     void this.client.cancelQueries();
     this.previews.clear();
   };
+  readonly workspaceCanWrite: boolean;
+  canWrite: boolean;
   constructor(
     readonly workspaceId: string,
     readonly runtimeEpoch: string,
-    readonly canWrite: boolean,
-  ) {}
+    workspaceCanWrite: boolean,
+    memberCanWrite = true,
+  ) {
+    this.workspaceCanWrite = workspaceCanWrite;
+    this.canWrite = workspaceCanWrite && memberCanWrite;
+  }
+
+  syncMemberPermissions(memberCanWrite: boolean) {
+    this.canWrite = this.workspaceCanWrite && memberCanWrite;
+  }
 
   key(...parts: readonly unknown[]) {
     return [this.workspaceId, this.runtimeEpoch, ...parts] as const;
@@ -56,6 +66,11 @@ export class WorkspaceScope {
 
   requireWrite() {
     if (!this.active || !this.canWrite || !hostedWritesAllowed())
+      throw new Error("Workspace writes are unavailable.");
+  }
+
+  requirePreferenceWrite() {
+    if (!this.active || !this.workspaceCanWrite || !hostedWritesAllowed())
       throw new Error("Workspace writes are unavailable.");
   }
 

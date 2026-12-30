@@ -7105,6 +7105,7 @@ export interface components {
             capabilityVersion: number;
             /** Contractversion */
             contractVersion: number;
+            currentMember?: components["schemas"]["CurrentMemberSummary"] | null;
             /** Degradedmodules */
             degradedModules?: components["schemas"]["DegradedModuleNotice"][];
             preferences: components["schemas"]["PreferenceResponse"] | null;
@@ -10089,6 +10090,25 @@ export interface components {
              * Format: date
              */
             receivedOn: string;
+        };
+        /** CurrentMemberSummary */
+        CurrentMemberSummary: {
+            /** Capabilities */
+            capabilities: string[];
+            /** Displayname */
+            displayName: string;
+            /**
+             * Memberid
+             * Format: uuid
+             */
+            memberId: string;
+            pendingBreakGlass?: components["schemas"]["PendingBreakGlassSummary"] | null;
+            pendingPrimaryTransfer?: components["schemas"]["PendingPrimaryTransferSummary"] | null;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "primary" | "administrator" | "editor" | "reader";
         };
         /** CurrentSourceResponse */
         CurrentSourceResponse: {
@@ -18228,6 +18248,44 @@ export interface components {
             paymentMethodKind: "automatic_bank_payment" | "bank_transfer" | "check" | "cash" | "online_payment" | "other";
             /** Paymentmethodlabel */
             paymentMethodLabel: string | null;
+        };
+        /** PendingBreakGlassSummary */
+        PendingBreakGlassSummary: {
+            /**
+             * Breakglassid
+             * Format: uuid
+             */
+            breakGlassId: string;
+            /**
+             * Cooldownendsat
+             * Format: date-time
+             */
+            cooldownEndsAt: string;
+            /**
+             * Targetkind
+             * @enum {string}
+             */
+            targetKind: "promote_admin" | "rebind_email";
+        };
+        /** PendingPrimaryTransferSummary */
+        PendingPrimaryTransferSummary: {
+            /** Counterpartyname */
+            counterpartyName: string;
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "incoming" | "outgoing";
+            /**
+             * Expiresat
+             * Format: date-time
+             */
+            expiresAt: string;
+            /**
+             * Transferid
+             * Format: uuid
+             */
+            transferId: string;
         };
         /** PortfolioStatusSummaryResponse */
         PortfolioStatusSummaryResponse: {
@@ -37625,6 +37683,7 @@ export interface operations {
             query?: {
                 limit?: number;
                 cursor?: string | null;
+                orphaned?: boolean;
             };
             header?: never;
             path?: never;

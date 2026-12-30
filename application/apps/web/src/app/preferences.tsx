@@ -12,6 +12,7 @@ import { api } from "@epm/contracts";
 import { Link } from "react-router-dom";
 import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "./workspace-gate";
+import { hasMemberCapability } from "./capabilities";
 import { hostedMode, managedHostedMode } from "./hosted-session-state";
 import { HostedSettings } from "./hosted-settings";
 import { LocalWorkspaceIntegrity } from "./local-integrity";
@@ -77,10 +78,11 @@ function usePreferenceState() {
     );
   }
   const writable =
-    scope.canWrite &&
+    scope.workspaceCanWrite &&
     bootstrap.preferencesState === "available" &&
     saved !== null &&
-    bootstrap.capabilities.includes("operator.preferences");
+    bootstrap.capabilities.includes("operator.preferences") &&
+    hasMemberCapability(bootstrap, "preferences.self.write");
   useLayoutEffect(() => {
     const updateTheme = () => applyAppearance(appearance);
     updateTheme();
@@ -105,7 +107,7 @@ function usePreferenceState() {
 
   async function save() {
     if (!writable || pending || conflict) return;
-    scope.requireWrite();
+    scope.requirePreferenceWrite();
     const command = attempt ?? {
       appearance: appearance === "system" ? draft.appearance : appearance,
       destinationOrder: draft.destinationOrder,
@@ -118,7 +120,7 @@ function usePreferenceState() {
     setMessage("");
     try {
       const result = await mutation(() => api.PUT("/api/operator/preferences", { body: command }));
-      scope.requireWrite();
+      scope.requirePreferenceWrite();
       setSaved(result);
       setDraft(result);
       setAttempt(null);
@@ -242,6 +244,11 @@ export function PreferenceSettings() {
         <h2>Appearance and navigation</h2>
         <nav className="settings-links" aria-label="Settings sections">
           <ul>
+            {(managedHostedMode() || Boolean(bootstrap.currentMember)) && (
+              <li>
+                <Link to="/settings/team">Team</Link>
+              </li>
+            )}
             <li>
               <Link to="/settings/provider-categories">Provider categories</Link>
             </li>
