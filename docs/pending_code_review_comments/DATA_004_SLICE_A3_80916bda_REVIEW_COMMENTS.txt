@@ -1,276 +1,113 @@
 DATA-004 Slice A3 Code Review Comments
 ======================================
-Commit reviewed: 80916bda (branch: CSV-export)
-Review date: 2026-12-29
-Verdict: CHANGES REQUESTED (7 open: 2 P0, 4 P1, 1 P2; 0 regressed)
+Initial commit reviewed: 80916bda (branch: CSV-export)
+Re-review commit: 952d5147 (branch: CSV-export)
+Re-review date: 2026-12-29
+Verdict: APPROVED (0 open, 0 regressed; 7 resolved)
 
-Verified passing areas (no action needed):
-- `workspace.export.csv` capability is Primary-only in hosted roles, distinct
-  from `workspace.export.full`, granted to `StandaloneFullCapabilityActor`, and
-  synchronized with `application/apps/web/src/app/capabilities.ts`.
-- `StandaloneExportAuthAdapter` rejects mounting on hosted destinations
-  (`hosted_destination_active=True`) and requires explicit local confirmation.
-- `portable_export.py` excludes all `exports.sqlite` and `access.sqlite` export
-  verification tables/files, and `identity_cleanup.py` enforces proper FK
-  deletion order across grants, receipts, challenges, and sessions.
-- Lint, format, complexity, and frontend typecheck pass with zero suppressions.
+Open Findings
+-------------
+(none)
 
+Resolved Findings (remove after 30 days)
+----------------------------------------
 
 Boundary 1: Cross-Store Admission Receipt & Session Binding
 (application/authorization.py, infrastructure/hosted_auth.py,
  database/hosted-access-migrations/versions/access_0001_initial.py)
------------------------------------------------------------------------
 
-[A3-01] [P0] Cross-session receipt resume bypasses session binding and
-signed-out session revocation
+[A3-01] [P0] [resolved - 2026-12-29] Cross-session receipt resume bypasses
+session binding and signed-out session revocation
 Files:
-- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:216-254
-- application/apps/server/app/modules/exports/application/authorization.py:216-234, 338-341
-Problem:
-`HostedExportAuthAdapter.find_admission_receipt()` looks up
-`export_admission_receipts` by `(operator_id, workspace_generation, member_id,
-request_key_fingerprint)` without checking `row["session_id"] == principal.session_id`
-and without joining `access_sessions` to verify the receipt's session has not
-been signed out (`revoked_at IS NULL`) or expired. `_check_existing_receipt()`
-likewise never checks `receipt.session_id == principal.session_id`.
-Confirmed reproduction:
-1. Primary Session 1 completes step-up verification (creating an unadmitted
-   receipt in `access.sqlite`) and then signs out (`access_sessions.revoked_at`
-   set via standard logout).
-2. Primary Session 2 (different device/session) calls `admit_verified_export()`
-   with the same `raw_request_key` and NO `signed_grant`.
-3. Session 2 successfully resumes Session 1's receipt and admits the export
-   without any step-up verification.
-This violates DATA-004_DESIGN.md Section 3 ("Bind a one-use challenge to
-workspace generation, Primary member, session, security revision, purpose,
-request key..." and "Ordinary sign-out or session expiry terminates that
-session's access and transfers").
-Action:
-- Join `access_sessions` in `find_admission_receipt()` so receipts whose
-  originating session is revoked or expired are treated as revoked, and require
-  `receipt.session_id == principal.session_id` before allowing receipt resume
-  (a different session must complete fresh verification, while still returning
-  409 `request_key_conflict` if inputs differ).
-- Add regression tests verifying a signed-out session's unadmitted receipt
-  cannot be resumed and a second session cannot resume Session 1's receipt
-  without fresh verification.
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:293-348
+- application/apps/server/app/modules/exports/application/authorization.py:224-252
+Resolution verified on commit 952d5147: `find_admission_receipt()` joins
+`access_sessions` and treats revoked/expired sessions or superseded security
+revisions as revoked; `_can_resume_existing_receipt()` requires
+`receipt.session_id == principal.session_id` and active validity; regression
+test proves Session 2 cannot resume a signed-out Session 1 receipt.
 
-[A3-02] [P1] Expired or revoked unadmitted receipt permanently blocks fresh
-verification on the same request key
+[A3-02] [P1] [resolved - 2026-12-29] Expired or revoked unadmitted receipt
+permanently blocks fresh verification on the same request key
 Files:
-- application/apps/server/app/modules/exports/application/authorization.py:338-370
-- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:328-358
-- application/database/hosted-access-migrations/versions/access_0001_initial.py:493-499
-Problem:
-In `admit_verified_export()`, Step 2 calls `_check_existing_receipt()` whenever
-`find_admission_receipt()` returns a row, before checking whether the caller
-provided a fresh `credentials.signed_grant`. Confirmed reproduction:
-1. An unadmitted receipt expires (> 5 minutes).
-2. The Primary completes a brand-new `begin_generation_challenge()` + Google/MFA
-   step-up and calls `admit_verified_export()` with the new `signed_grant`.
-3. `admit_verified_export()` still rejects with `403 verification_required`
-   ("Previous verification receipt expired; complete fresh verification.").
-Moreover, even if control fell through to `verify_and_record_admission()`,
-`uq_export_admission_receipt_key` on `(operator_id, workspace_generation,
-member_id, request_key_fingerprint)` prevents inserting a replacement receipt
-for 24 hours until `cleanup_identity()` deletes the expired row.
-This violates DATA-004_DESIGN.md Section 3 ("Require fresh verification for an
-expired unadmitted receipt").
-Action:
-- If an unadmitted receipt exists with conflicting `selection_digest` or
-  `accepted_version`, keep raising `409 request_key_conflict`.
-- If an unadmitted receipt exists with matching inputs but is expired, revoked,
-  or bound to a different session:
-  - without a fresh `signed_grant` (or `local_confirmed` in standalone), raise
-    `403 verification_required`;
-  - with a fresh step-up proof, consume the fresh challenge and record a new
-    active receipt (e.g., enforce uniqueness only on active unrevoked receipts
-    or revoke/retire the superseded expired row and use a partial unique index
-    on `WHERE revoked_at IS NULL`, ensuring `find_admission_receipt()` returns
-    the latest receipt for conflict/resume checks).
-- Add a cross-store regression test proving an expired unadmitted receipt can
-  be recovered via fresh step-up verification.
+- application/database/hosted-access-migrations/versions/access_0001_initial.py:486-511
+- application/apps/server/app/modules/exports/application/authorization.py:224-252, 336-375
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:350-387, 451-457
+Resolution verified on commit 952d5147: replaced table-level unique constraint
+with partial unique index `export_admission_receipts_active_key`
+(`WHERE revoked_at IS NULL`), updated `docs/database/operator-access.md`,
+allowed `_can_resume_existing_receipt()` to fall through to fresh verification
+when a fresh proof is provided (while preserving 409 on input conflict), and
+added `_retire_prior_active_receipts()`; regression test passes.
 
-[A3-05] [P1] Cross-store crash between admit_operation and bind_receipt_operation
-orphans the 5-minute same-session download grant on GET /by-key recovery
+[A3-05] [P1] [resolved - 2026-12-29] Cross-store crash between admit_operation
+and bind_receipt_operation orphans the 5-minute same-session download grant on
+GET /by-key recovery
 Files:
-- application/apps/server/app/modules/exports/application/authorization.py:383, 412-430
-- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:397-405, 495-539
-Problem:
-`verify_and_record_admission()` inserts `export_download_grants` with
-`operation_id=NULL, receipt_id=:rid`. After `self._store.admit_operation()`
-commits in `exports.sqlite`, `admit_verified_export()` updates `operation_id`
-in a second transaction (`bind_receipt_operation()`). If a crash or transient
-`access.sqlite` error happens between those two commits and the client recovers
-via `GET /by-key/{key}` (`get_by_request_key()`) instead of re-POSTing
-`admit_verified_export()`, `export_download_grants.operation_id` stays `NULL`.
-When the Primary then calls `authorize_download()` within 5 minutes in the same
-session, `check_download_grant()` queries only `WHERE operation_id=:op_id`,
-misses the unbound grant, and forces an unnecessary second step-up.
-Action:
-- Reconcile any unbound receipt-linked grant lazily either in
-  `get_by_request_key()` (via `find_admission_receipt` + `bind_receipt_operation`)
-  and/or inside `check_download_grant()` by also matching an active grant whose
-  linked unrevoked receipt matches `operation.request_key_fingerprint` for the
-  same `(operator_id, workspace_generation, member_id, session_id)` and binding
-  `operation_id`.
-- Add a cross-store crash test proving the 5-minute same-session download grant
-  still works after a simulated failure between `admit_operation` and
-  `bind_receipt_operation` followed by `get_by_request_key()`.
-
+- application/apps/server/app/modules/exports/application/authorization.py:446-467
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:604-712
+Resolution verified on commit 952d5147: `get_by_request_key()` lazily binds any
+matching receipt to `op.operation_id`, and `check_download_grant()` reconciles
+unbound receipt-linked grants matching `operation.request_key_fingerprint` for
+the same session/member/generation; cross-store crash simulation test passes.
 
 Boundary 2: Hosted Subscription Window & Commercial Expiry Policy
 (infrastructure/hosted_auth.py)
------------------------------------------------------------------
 
-[A3-03] [P0] _check_subscription_window denies Days 1-30 commercial expiry and
-allows active/trial/grace indefinitely past subscription_expires_at
-File: application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:48-61, 145-153
-Problem:
-`_check_subscription_window()` checks only `lifecycle in {"active", "trial",
-"grace"}` and ignores `subscription_effective_at` and `subscription_expires_at`.
-Confirmed reproductions:
-1. A workspace with `subscription_lifecycle='expired'` and
-   `subscription_expires_at = now - 5 days` (inside Days 1-30 post-expiry) is
-   DENIED with `403 subscription_export_denied`. Per DATA-004_DESIGN.md Section
-   3 ("Days 1–30 allow self-service read/export under the hosted policy. Days
-   31–90 require SUB-006's verified, time-limited export-only reactivation for
-   the Primary. Cap download access at the reactivation deadline even when the
-   artifact has time left. After day 90 follow retention and holds") and
-   `docs/hosting/design/mvp/workspace-subscriptions.md`, Days 1-30 must allow
-   self-service Primary CSV export.
-2. A workspace with `subscription_lifecycle='trial'` (or `'active'`/`'grace'`)
-   whose `subscription_expires_at` passed 100 days ago (past Day 90) is ALLOWED
-   with `reactivation_deadline_ms=None`.
-3. After Day 90 (`now_ms >= subscription_expires_at + 90 * DAY`), reactivation
-   is not bounded by the 90-day retention window, and `subscription_effective_at
-   > now_ms` is not rejected.
-Action:
-- Evaluate `subscription_lifecycle`, `subscription_effective_at`, and
-  `subscription_expires_at` against `now_ms` using the exact policy windows:
-  - Active/trial/grace within `[subscription_effective_at, subscription_expires_at)`
-    (or open-ended `subscription_expires_at IS NULL`): permitted (`deadline_cap=None`,
-    or capped at `subscription_expires_at + 30 * DAY` if finite).
-  - Days 1-30 post-expiry (`0 <= elapsed < 30 * DAY`, whether lifecycle already
-    flipped to `expired` or `active`/`trial`/`grace` passed `subscription_expires_at`):
-    allow self-service export, capping download/grant deadline at
-    `subscription_expires_at + 30 * DAY`.
-  - Days 31-90 post-expiry (`30 * DAY <= elapsed < 90 * DAY`) or `expired` with
-    null expiry: require `reactivation_deadline_ms is not None and now_ms <
-    reactivation_deadline_ms`, capping at `min(reactivation_deadline_ms,
-    subscription_expires_at + 90 * DAY)` when `subscription_expires_at` is set.
-  - Past Day 90 (`elapsed >= 90 * DAY`), `cancelled`, or not yet effective
-    (`now_ms < subscription_effective_at`): deny with `403 subscription_export_denied`.
-- Add focused tests for active, expired trial past Day 90, Days 1-30 self-service
-  (including Day-30 cap), Days 31-90 with/without reactivation cap, and Day 91+.
-
+[A3-03] [P0] [resolved - 2026-12-29] _check_subscription_window denies Days 1-30
+commercial expiry and allows active/trial/grace indefinitely past
+subscription_expires_at
+File: application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:49-103
+Resolution verified on commit 952d5147: evaluates `subscription_effective_at`,
+`subscription_expires_at`, and `subscription_lifecycle` across active/open-ended,
+Days 1-30 self-service (capped at Day 30), Days 31-90 reactivation-gated (capped
+at `min(reactivation_deadline_ms, Day 90)`), and Day 91+ / cancelled / pre-effective
+denials; verified by dedicated window tests.
 
 Boundary 3: Security Audit Completeness & Download Challenge Guard
 (application/authorization.py, infrastructure/hosted_auth.py)
-------------------------------------------------------------------
 
-[A3-04] [P1] Mandatory ACCESS_DENIED audit events are never emitted for role,
-subscription, or foreign-owner denials, and begin_download_challenge skips
-workspace_generation check
+[A3-04] [P1] [resolved - 2026-12-29] Mandatory ACCESS_DENIED audit events are
+never emitted for role, subscription, or foreign-owner denials, and
+begin_download_challenge skips workspace_generation check
 Files:
-- application/apps/server/app/modules/exports/application/authorization.py:242-270, 396-564
-- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:124-160
-Problem:
-1. `ExportEventType.ACCESS_DENIED` is never emitted anywhere in the codebase.
-   When an authenticated non-Primary member (`administrator`, `editor`, `reader`)
-   is rejected with `403 insufficient_role`, or a Primary is denied by
-   `subscription_export_denied` or `csrf_failed`, or a new Primary requests an
-   operation owned by a previous Primary (`_require_owned_operation` -> 404),
-   zero `ACCESS_DENIED` (or `DOWNLOAD_DENIED`) events are recorded in
-   `exports.sqlite`. This violates DATA-004_DESIGN.md Section 7 ("Record
-   verification successes, failures and denials... Admin sees... denial spikes
-   and safe codes").
-2. When `verify_download_step_up()` succeeds in `authorize_download()`, no
-   `VERIFICATION_SUCCEEDED` event is recorded alongside `DOWNLOAD_AUTHORIZED`
-   (and on download step-up failure only `DOWNLOAD_DENIED` is recorded).
-3. `begin_download_challenge()` (lines 463-468) checks `op.artifact_state !=
-   ArtifactState.AVAILABLE` but does not check `op.workspace_generation !=
-   principal.workspace_generation`, unlike `authorize_download()` (line 490).
-Action:
-- Attach optional non-PII `audit_context` (`workspace_id`,
-  `workspace_generation`, `actor_kind`, `actor_id`, `session_id`) to
-  `ExportAuthError` for authenticated denials (`insufficient_role`,
-  `subscription_export_denied`, `csrf_failed`) and record `ACCESS_DENIED` in
-  `ExportAuthorizationService` before re-raising.
-- In `_require_owned_operation()`, when `op is not None` and
-  `op.initiating_member_id != principal.member_id`, record `ACCESS_DENIED`
-  with `reason_code="foreign_operation"` while still returning `404
-  operation_not_found`.
-- Record `VERIFICATION_SUCCEEDED` on successful `verify_download_step_up()` and
-  enforce `op.workspace_generation != principal.workspace_generation` in
-  `begin_download_challenge()`.
-- Add tests asserting `ACCESS_DENIED` events for role denials, subscription
-  denials, and foreign-Primary access attempts.
-
+- application/apps/server/app/modules/exports/application/authorization.py:33-57, 255-316, 415-434, 488-568
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:124-243
+Resolution verified on commit 952d5147: `AuditDenialContext` +
+`_authenticate_primary_or_audit()` emit `ACCESS_DENIED` on authenticated role,
+CSRF, and subscription denials; `_require_owned_operation()` emits
+`ACCESS_DENIED` (`foreign_operation`) while returning 404; download step-up
+emits `VERIFICATION_SUCCEEDED`/`VERIFICATION_FAILED`; `begin_download_challenge()`
+enforces `op.workspace_generation != principal.workspace_generation` (410).
 
 Boundary 4: Hosted Access DDL & Shared Schema Validation
 (database/hosted-access-migrations/versions/access_0001_initial.py,
  modules/hosted_access/infrastructure/schema_validation.py,
  docs/database/operator-access.md)
-------------------------------------------------------------------
 
-[A3-06] [P1] export_download_grants.challenge_id lacks UNIQUE constraint and
-_source_relationships misses receipt-to-grant and generation/expiry invariants
+[A3-06] [P1] [resolved - 2026-12-29] export_download_grants.challenge_id lacks
+UNIQUE constraint and _source_relationships misses receipt-to-grant and
+generation/expiry invariants
 Files:
-- application/database/hosted-access-migrations/versions/access_0001_initial.py:520-552
-- application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:229-248
-- docs/database/operator-access.md:501-525
-Problem:
-1. `export_download_grants.challenge_id` is not declared `unique=True` (unlike
-   `export_admission_receipts.challenge_id`). Each consumed step-up challenge
-   mints at most one `export_download_grants` row (either the initial grant
-   paired with an admission receipt or a standalone download step-up grant);
-   without `UNIQUE(challenge_id)`, the schema does not prevent minting multiple
-   download grants from one consumed challenge.
-2. `_source_relationships()` in `hosted_access/infrastructure/schema_validation.py`
-   omits:
-   - cross-table consistency when `eg.receipt_id IS NOT NULL` (verifying `eg`
-     matches its linked `export_admission_receipts` row on `operator_id`,
-     `workspace_generation`, `member_id`, `session_id`, `challenge_id`,
-     `access_epoch`, `session_generation`, `member_session_generation`);
-   - generation/epoch upper bounds (`workspace_generation <= m.restore_generation`,
-     `access_epoch <= m.access_epoch`, `session_generation <= m.session_generation`,
-     `member_session_generation <= wm.session_generation`) for both tables;
-   - session expiry upper bound (`expires_at <= s.expires_at`) for both tables.
-Action:
-- Add `unique=True` to `export_download_grants.challenge_id` in
-  `access_0001_initial.py` and update `docs/database/operator-access.md`.
-- Extend `_source_relationships()` in `schema_validation.py` with the checks
-  above and add negative tests in `test_a3_authorization.py` confirming
-  `validate_schema(HostedStore.HOSTED_ACCESS)` rejects inconsistent rows.
-
+- application/database/hosted-access-migrations/versions/access_0001_initial.py:527
+- application/apps/server/app/modules/hosted_access/infrastructure/schema_validation.py:229-275
+- docs/database/operator-access.md:515
+Resolution verified on commit 952d5147: added `unique=True` on
+`export_download_grants.challenge_id`, updated `docs/database/operator-access.md`,
+and extended `_source_relationships()` with generation/epoch/session-expiry
+upper bounds and full receipt-to-grant cross-table consistency; verified with
+negative DB and `validate_schema` tests.
 
 Boundary 5: Challenge/Revocation Clock & Precondition Hygiene
 (application/authorization.py, infrastructure/hosted_auth.py)
-------------------------------------------------------------------
 
-[A3-07] [P2] Uncapped challenge deadline, clock-jitter revocation failure risk,
-and unrunnable-plan step-up burn
+[A3-07] [P2] [resolved - 2026-12-29] Uncapped challenge deadline, clock-jitter
+revocation failure risk, and unrunnable-plan step-up burn
 Files:
-- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:194-214, 541-593
-- application/apps/server/app/modules/exports/application/authorization.py:272-310
-Problem:
-1. `HostedExportAuthAdapter.begin_challenge()` returns `deadline` from
-   `SourceSessions.begin_recent()` without capping at
-   `principal.reactivation_deadline_ms`.
-2. `revoke_session_grants()`, `revoke_member_all()`, and `revoke_workspace_all()`
-   set `revoked_at=:now` directly; if `now_ms < verified_at` due to slight clock
-   skew, SQLite aborts the emergency revocation with `CHECK constraint failed:
-   ck_export_receipt_revoked` / `ck_export_grant_revoked`.
-3. `begin_generation_challenge()` and `admit_verified_export()` do not reject
-   `not request.plan.has_runnable_selection` up front, allowing a Primary to
-   complete and burn a one-use Google+MFA challenge before `ExportsStore` fails
-   with `no_runnable_selected_datasets`.
-Action:
-- Cap the challenge `expires_at` returned by `begin_challenge()` at
-  `principal.reactivation_deadline_ms` when present (and fail closed if
-  `expires_at <= now_ms`).
-- Use `SET revoked_at=MAX(:now, verified_at)` in all three revocation methods.
-- Reject `not request.plan.has_runnable_selection` with `422
-  no_runnable_selected_datasets` before issuing a challenge or consuming
-  verification in `ExportAuthorizationService`.
+- application/apps/server/app/modules/exports/infrastructure/hosted_auth.py:268-291, 714-765
+- application/apps/server/app/modules/exports/application/authorization.py:201-215
+Resolution verified on commit 952d5147: `begin_challenge()` caps returned
+`expires_at` at `principal.reactivation_deadline_ms` and fails closed when
+`<= now_ms`; all three revocation methods use `MAX(:now, verified_at)`;
+`_require_runnable_and_acknowledged()` rejects `not plan.has_runnable_selection`
+with `422 no_runnable_selected_datasets` before issuing or consuming challenges.
