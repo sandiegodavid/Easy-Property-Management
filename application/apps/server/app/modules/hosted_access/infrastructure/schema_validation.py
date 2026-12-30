@@ -78,6 +78,11 @@ def validate_identity_records(connection, store):
     if store == HostedStore.ADMIN_RECOVERY:
         _admin_recovery_records(connection)
         return
+    if store == HostedStore.EXPORTS:
+        from app.modules.exports.infrastructure.schema_validation import validate_exports_records
+
+        validate_exports_records(connection)
+        return
     if store not in {HostedStore.ADMIN, HostedStore.HOSTED_ACCESS}:
         return
     models = ADMIN_MODELS if store == HostedStore.ADMIN else SOURCE_MODELS

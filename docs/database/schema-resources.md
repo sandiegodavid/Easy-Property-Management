@@ -23,6 +23,7 @@ not executable resources and must not be used as fallbacks.
 | [host-inventory-migrations/alembic.ini](../../application/database/host-inventory-migrations/alembic.ini) | `host_inventory_` | H02 restricted host agent only |
 | [hosted-access-migrations/alembic.ini](../../application/database/hosted-access-migrations/alembic.ini) | `access_` | H03 owning operator source; H04 policy/accounting contributions |
 | [recovery-migrations/alembic.ini](../../application/database/recovery-migrations/alembic.ini) | `recovery_` | H05 owning operator recovery engine, also local recovery composition |
+| [exports-migrations/alembic.ini](../../application/database/exports-migrations/alembic.ini) | `exports_` | `DATA-004` Slice A2 per-Operator CSV export operational store (`exports.sqlite`), excluded from backups/recovery |
 
 Each store has its own version namespace and private connection. `alembic_version`
 is local to that file, not a shared registry. There is no cross-store foreign key,
@@ -32,7 +33,7 @@ or open a damaged business/main-Admin DB merely to initialize its recovery store
 ## Discovery and runner handoff
 
 `app.platform.schema_resources.resource_config(HostedStore, application_directory=...)`
-loads all five implemented hosted store sets (`ADMIN`, `ADMIN_RECOVERY`, `HOST_INVENTORY`,
+loads all six implemented hosted store sets (`ADMIN`, `ADMIN_RECOVERY`, `EXPORTS`, `HOST_INVENTORY`,
 `HOSTED_ACCESS`, `RECOVERY`); `scaffold_config` remains available only for unimplemented
 scaffolds (currently none). Both load exactly one configuration from a trusted installed application root, independent
 of the current working directory. It returns configuration **only**; it does not

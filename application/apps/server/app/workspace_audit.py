@@ -503,27 +503,76 @@ def _audit_hosted_admin_store(
         engine.dispose()
 
 
+def _audit_exports_store(
+    exports_db: Path,
+    *,
+    business_workspace_id: str,
+    application_directory: Path,
+) -> Check:
+    try:
+        snapshot = _snapshot_file(exports_db)
+    except ValueError as exc:
+        return Check("exports_store", "error", str(exc))
+    engine = create_sqlite_engine(snapshot, snapshot=True)
+    try:
+        with engine.begin() as connection:
+            validate_schema(
+                connection,
+                HostedStore.EXPORTS,
+                application_directory=application_directory,
+            )
+            meta = (
+                connection.exec_driver_sql("SELECT workspace_id FROM main.export_meta WHERE id=1")
+                .mappings()
+                .one_or_none()
+            )
+            if meta is not None and meta["workspace_id"] != business_workspace_id:
+                return Check("exports_store", "failed", "workspace_id_mismatch")
+            return Check("exports_store", "passed")
+    except HostedSchemaError, SchemaResourcesUnavailable:
+        return Check("exports_store", "failed", "incompatible_schema_or_records")
+    except OSError, SQLAlchemyError, sqlite3.Error:
+        return Check("exports_store", "error", "unreadable_or_invalid")
+    finally:
+        engine.dispose()
+
+
+def _append_skipped_hosted_checks(
+    checks: list[Check],
+    reason: str,
+    *,
+    include_exports: bool,
+) -> list[Check]:
+    checks.append(Check("hosted_access_store", "skipped", reason))
+    checks.append(Check("hosted_admin_store", "skipped", reason))
+    if include_exports:
+        checks.append(Check("exports_store", "skipped", reason))
+    return checks
+
+
 def audit_hosted_assignment(
     path: Path,
     *,
     access_db: Path | None = None,
     admin_db: Path | None = None,
+    exports_db: Path | None = None,
     application_directory: Path | None = None,
 ) -> list[Check]:
-    """Audit a business workspace plus optional hosted access/admin snapshots read-only."""
+    """Audit a business workspace plus optional hosted access/admin/exports snapshots read-only."""
     checks = audit(path)
+    include_exports = exports_db is not None
     if not any(
         check.name == "schema_and_foreign_keys" and check.status == "passed" for check in checks
     ):
-        checks.append(Check("hosted_access_store", "skipped", "foundation_unverified"))
-        checks.append(Check("hosted_admin_store", "skipped", "foundation_unverified"))
-        return checks
+        return _append_skipped_hosted_checks(
+            checks, "foundation_unverified", include_exports=include_exports
+        )
     app_dir = application_directory or Path(__file__).resolve().parents[3]
     workspace_id = _read_business_workspace_id(path)
     if workspace_id is None:
-        checks.append(Check("hosted_access_store", "skipped", "invalid_metadata"))
-        checks.append(Check("hosted_admin_store", "skipped", "invalid_metadata"))
-        return checks
+        return _append_skipped_hosted_checks(
+            checks, "invalid_metadata", include_exports=include_exports
+        )
 
     access_meta: dict | None = None
     if access_db is None:
@@ -552,6 +601,14 @@ def audit_hosted_assignment(
                 application_directory=app_dir,
             )
         )
+    if exports_db is not None:
+        checks.append(
+            _audit_exports_store(
+                exports_db,
+                business_workspace_id=workspace_id,
+                application_directory=app_dir,
+            )
+        )
     return checks
 
 
@@ -564,14 +621,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--admin-db", type=Path, default=None, help="Optional hosted Admin SQLite snapshot"
     )
+    parser.add_argument(
+        "--exports-db", type=Path, default=None, help="Optional DATA-004 exports SQLite snapshot"
+    )
     parser.add_argument("--json", action="store_true", help="Print a JSON report")
     args = parser.parse_args(argv)
     try:
-        if args.access_db is not None or args.admin_db is not None:
+        if args.access_db is not None or args.admin_db is not None or args.exports_db is not None:
             checks = audit_hosted_assignment(
                 args.snapshot,
                 access_db=args.access_db,
                 admin_db=args.admin_db,
+                exports_db=args.exports_db,
             )
         else:
             checks = audit(args.snapshot)

@@ -9,7 +9,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 | Slice | Scope | Commit(s) | Review verdict | Notes |
 | --- | --- | --- | --- | --- |
 | A1 | Registry, selection graph, frozen v1 contract, exclusions, privacy fixtures and module ownership | `d6a2b1dd` → `27c578ca` | **APPROVED** (`8/8` resolved, `0` open, `0` regressed) | Frozen v1.0 contract (50 datasets), 118-table live schema coverage, live-SQLite nullability alignment, build-time `ExportRegistry`, selection/dependency/Tier 2 withholding, deterministic privacy policy; 14 tests green. |
-| A2 | Operational store, state transitions, audit, retention, lifecycle fences and startup reconciliation | — | pending | — |
+| A2 | Operational store, state transitions, audit, retention, lifecycle fences and startup reconciliation | pending commit | pending review | `exports.sqlite` (`HostedStore.EXPORTS`, `exports_0001_initial`), 5 tables + immutability/lifecycle/delete triggers, `ExportsStore`, lifecycle fences, startup reconciliation, 30d/12m retention + legal hold, shared `validate_exports_records` + `workspace_audit` coverage, schema docs updated; 55 tests green. |
 | A3 | Role, verification and admission receipt integration, standalone isolation, status and download authorization | — | pending | — |
 | A4 | Worker, snapshot and deadline ports, host reservations, cancellation, shutdown and query budgets | — | pending | — |
 | A5 | Streaming serializer, field policies, malicious cell fixtures and independent parser round trips | — | pending | — |
@@ -44,3 +44,18 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
   - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
   - `.venv/bin/pytest apps/server/app/modules/exports/tests/ -v` — passed (`14 passed`)
 - **Review trail:** [DATA_004_SLICE_A1_d6a2b1dd_REVIEW_COMMENTS.txt](../pending_code_review_comments/DATA_004_SLICE_A1_d6a2b1dd_REVIEW_COMMENTS.txt) · [Response](../pending_code_review_comments/DATA_004_SLICE_A1_d6a2b1dd_REVIEW_RESPONSE.txt)
+
+## Slice A2 details
+
+- **Deliverables:**
+  - `application/database/exports-migrations/` (`alembic.ini`, `env.py`, `versions/exports_0001_initial.py`) and `HostedStore.EXPORTS` in `application/apps/server/app/platform/schema_resources.py`: 5-table private operational store (`export_meta`, `export_operations`, `export_datasets`, `export_events`, `export_transient_results`) with scoped idempotency, single-active-per-workspace partial unique index, terminal/artifact/expiry/delete/append-only triggers.
+  - `application/apps/server/app/modules/exports/domain/lifecycle.py`: lifecycle enums, retention/quota constants, non-reversible scoped request-key fingerprinting, and forbidden-metadata-key guard.
+  - `application/apps/server/app/modules/exports/infrastructure/schema_validation.py` + `hosted_access/infrastructure/schema_validation.py` + `app/workspace_audit.py`: shared read-only `validate_exports_records` validator wired into both runtime `validate_schema` and `python -m app.workspace_audit --exports-db`.
+  - `application/apps/server/app/modules/exports/infrastructure/store_models.py`, `store_sql.py`, `store_maintenance.py`, `store.py`: `ExportsStore` transactional admission/replay/conflict, quotas, atomic publication, cancellation, deletion, member/generation fences, emergency suspension, startup reconciliation, 30-day compaction, and 12-month retention purge respecting `legal_hold`.
+  - Database documentation: `docs/database/operator-exports.md`, `docs/database/overview.md`, `docs/database/schema-resources.md`.
+  - Tests: `application/apps/server/app/modules/exports/tests/test_a2_operational_store.py`.
+- **Workspace audit impact:** Added `HostedStore.EXPORTS` to the shared validator registry (`validate_identity_records` → `validate_exports_records`) and added read-only `--exports-db` / `exports_db` support to `workspace_audit.py`; tested both valid and tampered/forbidden-metadata `exports.sqlite` snapshots.
+- **Validation:**
+  - `.venv/bin/ruff check` + `ruff format --check` on all changed Python files — passed (`31 files already formatted`)
+  - `.venv/bin/python scripts/check_module_complexity.py` — passed (`Module findings {}`)
+  - `.venv/bin/pytest apps/server/app/modules/exports/tests/ apps/server/app/platform/tests/test_schema_resources.py apps/server/app/platform/tests/test_workspace_audit.py -v` — passed (`55 passed, 13 skipped`)
