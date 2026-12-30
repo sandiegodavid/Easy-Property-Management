@@ -1,9 +1,17 @@
 DATA-004 B4 independent review — CSV-export at d9ec10b5 — 2026-12-30
-CHANGES REQUESTED (4 open, 0 regressed)
+Focused re-review of 79337583 on 2026-12-30
+APPROVED (0 open, 0 regressed)
+Independent validation — all 22 B4 qualification tests passed.
 Test paths relative to application/apps/server/app/modules/exports/tests/.
 
+Resolved findings
+
 Disclosure privacy
-[B4-01] [P1] The 16 combinations can pass with message bodies exposed
+[B4-01] [P1] resolved — 2026-12-30
+b4_fixtures.py:16-60 and test_b4_release_qualification.py:228-256
+Distinct markers verify recorded and draft subjects and bodies, hidden labels,
+provider fields and private notes across the 16 disclosure combinations.
+Original finding — The 16 combinations can pass with message bodies exposed
 test_b4_release_qualification.py:22-27,72-79 and test_b2_operations.py:23-32
 The draft subject and task label share SECRET. The body contains Body, which
 is never checked. Exporting the body with drafts on and content off would pass.
@@ -14,7 +22,11 @@ cells and absence of withheld markers across ZIP entries for every combination
 (§9 Privacy and CSV contract §2).
 
 Mixed package completeness
-[B4-02] [P1] The inventory cannot detect silently dropped operational rows
+[B4-02] [P1] resolved — 2026-12-30
+b4_fixtures.py:61-137 and test_b4_release_qualification.py:24-89
+All seven previously empty operational datasets now have populated fixtures
+and independent SQLite checks for eligible IDs and parent relationships.
+Original finding — The inventory cannot detect silently dropped operational rows
 test_b4_release_qualification.py:22-27,58-71,80-82
 Both parsers read the same ZIP and the inventory counts the same output.
 With every switch on I confirmed header-only templates, template items,
@@ -24,7 +36,11 @@ relationships against independent source expectations. Include excluded rows
 so a filter that drops everything or retains everything fails (§9 Happy paths).
 
 Recovery
-[B4-03] [P2] Fresh retry evidence exercises an unchanged full rerun
+[B4-03] [P2] resolved — 2026-12-30
+test_b4_release_qualification.py:92-154
+The same store records a Money-only retry with disclosures cleared and a
+new receipt. The original partial inventory remains unchanged.
+Original finding — Fresh retry evidence exercises an unchanged full rerun
 test_b4_release_qualification.py:85-108 and docs/active/DATA-004_CHECKPOINT.md:308
 Both calls submit identical keys against unchanged data. The helper creates
 a separate store each time (test_b1_maintenance_projections.py:374-383).
@@ -34,7 +50,12 @@ workspace. Verify the retry contains fresh Money and excludes prior successes,
 and the original partial inventory stays unchanged (§9 Money and design line 34).
 
 Concurrency and performance
-[B4-04] [P2] Mixed qualification lacks concurrent workload measurements
+[B4-04] [P2] resolved — 2026-12-30
+test_b4_release_qualification.py:259-390
+Two pinned exports share host capacity during a concurrent write. Both ZIPs
+retain snapshot values. docs/active/DATA-004_CHECKPOINT.md records writer
+latency, WAL growth and busy outcomes for the local run.
+Original finding — Mixed qualification lacks concurrent workload measurements
 test_b4_release_qualification.py:111-160 and docs/active/DATA-004_CHECKPOINT.md:309-310
 The scale test times one generator with no concurrent writer. A14's snapshot
 and slot tests do not measure writer latency or WAL growth under two active

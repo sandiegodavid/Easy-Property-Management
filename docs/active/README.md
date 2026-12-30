@@ -19,7 +19,7 @@ Start with the [accepted AI architecture](ai/README.md), [phased delivery gates]
 
 ## Active operator & reporting proposals
 
-- [DATA-004 workspace CSV export](DATA-004_DESIGN.md) and [CSV contract](DATA-004_CSV_CONTRACT.md) — Full records implemented. See the [qualification checkpoint](DATA-004_CHECKPOINT.md) for review results and rollout checks.
+- [DATA-004 workspace CSV export](DATA-004_DESIGN.md) and [CSV contract](DATA-004_CSV_CONTRACT.md) — Full records implemented and independently approved through B4. See the [qualification checkpoint](DATA-004_CHECKPOINT.md) for review results and rollout checks.
 
 Each functional backlog includes its own UI and browser acceptance. Completed mobile/tablet UI work (`UI-MOBILE-001`–`UI-MOBILE-003`) is documented directly in [operator-experience.md](../ui/operator-experience.md) and [frontend-architecture.md](../ui/frontend-architecture.md); product feedback & invite forms are documented in [google-forms-setup.md](../hosting/operations/google-forms-setup.md).
 

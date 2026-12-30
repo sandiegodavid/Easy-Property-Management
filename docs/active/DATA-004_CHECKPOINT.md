@@ -25,7 +25,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 | B1 | Maintenance projections & Settings coverage | 96f67b71, 690ef475 | APPROVED (0 open, 0 regressed) | `maintenance/infrastructure/export_readers.py` (all 7 Maintenance readers: `issues`, `cost_contexts`, `quotes`, `assignments`, `appointments`, `work_journal`, `issue_expenses`), incremental `active_categories` support in `selection.py`/`registry.py`, live Settings wiring in `runtime_factory.py` + `csv-export.tsx` (fixing `owners`/`reviews` labels & operational coverage heading), and `test_b1_maintenance_projections.py` + Playwright Settings picker test; 113 export tests + 7 Playwright tests green. |
 | B2 | Inspections, tasks, communications, concerns & information reviews | a0644ef4, a12d212d | APPROVED (0 open, 0 regressed) | 14 operational datasets and Settings privacy choices |
 | B3 | Document metadata & links | 43bdb208, b89d628c | APPROVED (0 open, 0 regressed) | Logical metadata, link policies and parent closure |
-| B4 | Release B qualification | implementation | awaiting review | Mixed Release B matrix, Core regression, manual and support |
+| B4 | Release B qualification | d9ec10b5, 79337583 | APPROVED (0 open, 0 regressed) | Mixed Release B matrix, Core regression, manual and support |
 
 ## Slice A1 details
 
@@ -276,7 +276,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 
 [Response](../pending_code_review_comments/DATA_004_SLICE_B1_96f67b71_REVIEW_RESPONSE.txt) covers orphan references, quote time zone warnings and package coverage. All 113 export tests passed including six B1 tests. Ruff lint, format and module complexity passed.
 
-Independent GPT-6.3 Astra Medium re-review of 690ef475 — APPROVED (0 open, 0 regressed). [Review](../pending_code_review_comments/DATA_004_SLICE_B1_96f67b71_REVIEW_COMMENTS.txt). Next slice is B2.
+Independent GPT-6.3 Astra Medium re-review of 690ef475 — APPROVED (0 open, 0 regressed). [Review](../pending_code_review_comments/DATA_004_SLICE_B1_96f67b71_REVIEW_COMMENTS.txt).
 
 ## B2 — operational records
 
@@ -318,3 +318,5 @@ Validation — 142 export tests and nine Settings Playwright tests passed. Ruff 
 [B4 review fixes](../pending_code_review_comments/DATA_004_SLICE_B4_d9ec10b5_REVIEW_RESPONSE.txt) add populated privacy fixtures, independent SQL relationship checks and a two-workspace test on one host budget. Both slots were held during a property rename, lease edit and new receipt. Writer latency was 0.23 ms with 41,232 bytes of WAL growth and zero busy errors. Both archives retained the original labels, lease ends and USD 7,500.00 rent total. This is one local run.
 
 After review fixes, all 143 export tests passed. Ruff lint, format and module complexity passed.
+
+Independent GPT-6.3 Astra Medium [B4 re-review](../pending_code_review_comments/DATA_004_SLICE_B4_d9ec10b5_REVIEW_COMMENTS.txt) approved 79337583 with zero open and zero regressed findings. The reviewer also ran all 22 B4 tests successfully. Implementation review is complete. Manual client acceptance remains open before rollout.
