@@ -22,6 +22,9 @@ class ConditionObservationFileLinkValidator:
     requires_archive_handler = True
     _purposes = frozenset({"condition_photo", "supporting_document"})
 
+    def allowed_purposes(self, entity_type: str) -> frozenset[str]:
+        return self._purposes
+
     def validate_create(self, connection, link: FileLink) -> None:
         self._validate_draft(connection, link)
 

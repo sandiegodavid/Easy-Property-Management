@@ -1014,3 +1014,44 @@ test("Operational messages require separate draft and content choices", async ({
   await expect(content).toHaveCount(0);
   await expect(drafts).toHaveCount(0);
 });
+
+test("Full coverage identifies original filenames as private", async ({ page }) => {
+  await mockBootstrap(page, { role: "primary", capabilities: ["workspace.export.csv"] });
+  const catalog = {
+    ...CATALOG,
+    coverageScope: "full_records",
+    outstandingMilestoneBCategories: [],
+    categories: [
+      ...CATALOG.categories,
+      {
+        key: "documents",
+        label: "Document metadata",
+        description: "Metadata only",
+        milestone: "B",
+        available: true,
+      },
+    ],
+    datasets: [
+      ...CATALOG.datasets,
+      {
+        ...CATALOG.datasets[0],
+        key: "documents/files",
+        category: "documents",
+        label: "Document metadata",
+        milestone: "B",
+        dependencies: [],
+        hasPrivateFields: true,
+      },
+    ],
+  };
+  await page.route("**/api/hosted/exports/catalog", (route) => route.fulfill({ json: catalog }));
+  await page.route("**/api/hosted/exports", (route) => route.fulfill({ json: { items: [] } }));
+  await page.goto(FIXTURE);
+  await expect(page.getByTestId("csv-export-coverage-banner")).toContainText("Full records");
+  await expect(page.getByTestId("csv-export-milestone-b-list")).toHaveCount(0);
+  await expect(
+    page.getByLabel("Include private internal notes and original filenames"),
+  ).not.toBeChecked();
+  await page.locator("#csv-cat-documents").uncheck();
+  await expect(page.getByText(/original filenames/)).toHaveCount(0);
+});

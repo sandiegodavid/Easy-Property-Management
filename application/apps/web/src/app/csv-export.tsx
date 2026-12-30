@@ -1747,7 +1747,10 @@ export function CsvExportSettings() {
                           );
                         }}
                       />
-                      <label htmlFor="csv-opt-private-notes">Include private internal notes</label>
+                      <label htmlFor="csv-opt-private-notes">
+                        Include private internal notes
+                        {selectedSet.has("documents/files") ? " and original filenames" : ""}
+                      </label>
                     </div>
                   )}
                   {applicableLocalSwitches.communicationContent && (

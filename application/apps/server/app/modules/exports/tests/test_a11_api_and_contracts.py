@@ -148,9 +148,9 @@ def test_standalone_full_slice_a11_lifecycle_preview_admit_download_delete(tmp_p
         assert cat_resp.status_code == 200, cat_resp.text
         cat = cat_resp.json()
         assert cat["formatVersion"] == "1.0"
-        assert cat["coverageScope"] == "core_records"
+        assert cat["coverageScope"] == "full_records"
         assert cat["accessMode"] == "standalone"
-        assert cat["outstandingMilestoneBCategories"] == ["documents"]
+        assert cat["outstandingMilestoneBCategories"] == []
         assert cat["reusableSelection"] is None
         avail_cats = [c["key"] for c in cat["categories"] if c["available"]]
         assert avail_cats == [
@@ -164,6 +164,7 @@ def test_standalone_full_slice_a11_lifecycle_preview_admit_download_delete(tmp_p
             "communications",
             "owners",
             "reviews",
+            "documents",
         ]
 
         # Preview with Portfolio + Leases verifies count estimates & dependency expansion.

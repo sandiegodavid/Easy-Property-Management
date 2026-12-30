@@ -701,7 +701,7 @@ def test_b1_settings_http_catalog_preview_estimates_and_end_to_end_zip(tmp_path:
         cat_resp = client.get(f"{EXPORTS_ROUTE_PREFIX}/catalog")
         assert cat_resp.status_code == 200, cat_resp.text
         cat = cat_resp.json()
-        assert cat["coverageScope"] == "core_records"
+        assert cat["coverageScope"] == "full_records"
         assert [c["key"] for c in cat["categories"] if c["available"]] == [
             "portfolio",
             "people",
@@ -713,10 +713,9 @@ def test_b1_settings_http_catalog_preview_estimates_and_end_to_end_zip(tmp_path:
             "communications",
             "owners",
             "reviews",
-        ]
-        assert cat["outstandingMilestoneBCategories"] == [
             "documents",
         ]
+        assert cat["outstandingMilestoneBCategories"] == []
 
         maint_keys = [d["key"] for d in cat["datasets"] if d["category"] == "maintenance"]
         assert len(maint_keys) == 7
@@ -774,8 +773,7 @@ def test_b1_settings_http_catalog_preview_estimates_and_end_to_end_zip(tmp_path:
             for key in maint_keys:
                 assert f"{key}.csv" in names
             readme = zf.read("README.txt").decode("utf-8")
-            assert "Coverage scope: Core records + available operational records" in readme
-            assert "documents" in readme
+            assert "Coverage scope: Full records (Release B)" in readme
 
 
 def test_b1_orphan_quote_and_expense_link_validation_and_quote_tz_fallback_warning(

@@ -68,6 +68,8 @@ from app.modules.communications.infrastructure.export_readers import (
 )
 from app.modules.tasks.infrastructure.export_readers import build_task_export_readers
 from app.modules.operator.infrastructure.review_export_reader import ReviewReader
+from app.bootstrap.file_link_policies import build_file_link_policy_registry
+from app.modules.files.infrastructure.export_readers import build_document_export_readers
 from app.bootstrap.operator_coverage import compose_coverage_sources
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
@@ -177,6 +179,7 @@ def _operational_readers():
         "reviews/information_reviews": ReviewReader(compose_coverage_sources()),
         **build_concern_export_readers(),
         **build_inspection_export_readers(),
+        **build_document_export_readers(build_file_link_policy_registry()),
     }
 
 
@@ -272,7 +275,15 @@ def build_runtime_registry() -> tuple[ExportRegistry, Callable]:
     registry = ExportRegistry(
         ExportRegistryConfig(
             active_categories=frozenset(
-                {"maintenance", "inspections", "tasks", "communications", "owners", "reviews"}
+                {
+                    "maintenance",
+                    "inspections",
+                    "tasks",
+                    "communications",
+                    "owners",
+                    "reviews",
+                    "documents",
+                }
             ),
             readers=readers,
             validators=fin_validators,

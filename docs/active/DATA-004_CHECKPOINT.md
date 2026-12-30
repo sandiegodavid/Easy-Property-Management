@@ -24,7 +24,7 @@ Tracks per-slice delivery, validation evidence, and persistent independent `Revi
 | A14 | **Release A** qualification gate (core matrix, spreadsheet, performance, manual & browser/a11y evidence) | `cf8d12b4` → `00e7276f` | **APPROVED** (`3/3` resolved, `0` open, `0` regressed) | `test_a14_release_a_qualification.py` (empty/single/custom/all-Core, invalid matrix, raw-ZIP/history privacy canary scan, mid-export concurrent WAL snapshot isolation, 10/50/100-unit scale `0.21s`/`0.26s`/`0.29s` with flat `73` SQL queries & zero N+1, Unicode/formula/DST/leading-zero/exclusive-end round-trips, 2-slot host cap), `csv-export.spec.ts` (Core banner, Count unavailable, reuse sensitive reset, desktop + 320px mobile, light/dark themes, 0 `axe-core` critical/serious violations), and `manual/` operator documentation (`data-and-recovery.md`, `settings-and-ai.md`, `README.md`). |
 | B1 | Maintenance projections & Settings coverage | 96f67b71, 690ef475 | APPROVED (0 open, 0 regressed) | `maintenance/infrastructure/export_readers.py` (all 7 Maintenance readers: `issues`, `cost_contexts`, `quotes`, `assignments`, `appointments`, `work_journal`, `issue_expenses`), incremental `active_categories` support in `selection.py`/`registry.py`, live Settings wiring in `runtime_factory.py` + `csv-export.tsx` (fixing `owners`/`reviews` labels & operational coverage heading), and `test_b1_maintenance_projections.py` + Playwright Settings picker test; 113 export tests + 7 Playwright tests green. |
 | B2 | Inspections, tasks, communications, concerns & information reviews | a0644ef4, a12d212d | APPROVED (0 open, 0 regressed) | 14 operational datasets and Settings privacy choices |
-| B3 | Document metadata & links | — | pending | — |
+| B3 | Document metadata & links | implementation | awaiting review | Logical metadata, link policies and parent closure |
 | B4 | Release B qualification | — | pending | — |
 
 ## Slice A1 details
@@ -287,3 +287,11 @@ Tests exercise real SQLite snapshots, ZIP output, local all-day dates, hidden dr
 Validation passed — 115 export tests, Ruff lint and formatting, module complexity, frontend lint, format, typecheck, build and eight CSV Playwright tests. Vite warned about the 582.84 kB index chunk.
 
 [B2 fixes](../pending_code_review_comments/DATA_004_SLICE_B2_a0644ef4_REVIEW_RESPONSE.txt) — current coverage evidence and dates, prepaid checks and participant validation. 117 export tests passed.
+
+## B3 — document metadata and references
+
+Settings exposes logical documents and permitted links. Selecting links alone supplies only the referenced file parents. Original filenames require explicit document selection and private notes. Unlinked logical records remain eligible. Files linked only to excluded targets are withheld. The projection applies owner-defined purposes and version predicates, retains permitted archived links and uses last recorded storage state or unknown. It has no evidence-store dependency.
+
+The SQLite authorizer test prohibits hash, locator and blocked target reads. Shared digest fixtures retain separate logical records. Attribution remains limited to directly resolved lease note authors (A9 regression), with no inferred review member or member roster. No schema or stored validation changes. Release B qualification remains a separate gate.
+
+Validation passed — 119 export tests, two focused Files tests, nine CSV Playwright tests, Ruff lint and formatting, module complexity, frontend lint, formatting, typecheck and build. Vite reported the 582.89 kB index warning.

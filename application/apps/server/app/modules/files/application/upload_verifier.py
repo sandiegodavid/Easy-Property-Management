@@ -335,3 +335,9 @@ def _verify_ooxml_zip(source: Path, ext: str) -> str:
     ):
         raise FileError("OOXML archive failed zip-bomb safety check.", "file_type_mismatch")
     return CATEGORY_DOCUMENT
+
+
+def recorded_media_category(media_type: str, name: str) -> str:
+    """Classify stored metadata without invoking content verification."""
+    mime = media_type.partition(";")[0].strip().lower()
+    return _MIME_TO_CATEGORY.get(mime) or _EXT_TO_CATEGORY.get(Path(name).suffix.lower(), "unknown")
