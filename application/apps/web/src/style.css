@@ -8437,3 +8437,94 @@ details.issue-detail-section > summary {
     grid-column: 1 / -1;
   }
 }
+
+.csv-export-entry {
+  margin-block-end: 1.25rem;
+  padding-block-end: 1rem;
+  border-block-end: 1px solid var(--border);
+}
+.csv-export-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block-end: 1rem;
+}
+.csv-export-category {
+  margin-block-end: 1rem;
+}
+.csv-export-category-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+.csv-export-checkbox-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  min-block-size: 2.75rem;
+  padding-block: 0.35rem;
+}
+.csv-export-checkbox-line input[type="checkbox"] {
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  margin-block-start: 0.15rem;
+  flex: 0 0 auto;
+}
+.csv-export-checkbox-line label {
+  cursor: pointer;
+  line-height: 1.4;
+}
+.csv-export-dataset-group {
+  margin-block-start: 0.75rem;
+  padding-inline-start: 1rem;
+  border-inline-start: 2px solid var(--border);
+}
+.csv-export-dataset-item {
+  margin-block-end: 0.75rem;
+}
+.csv-export-dataset-desc {
+  margin-block: 0 0.25rem;
+  margin-inline-start: 1.75rem;
+  font-size: var(--type-small);
+}
+.csv-export-badge {
+  display: inline-block;
+  padding: 0.1rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: var(--type-small);
+}
+.csv-export-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  margin-block: 0.5rem 1rem;
+}
+.csv-export-table caption {
+  text-align: start;
+  font-weight: 600;
+  margin-block-end: 0.25rem;
+}
+.csv-export-table th,
+.csv-export-table td {
+  text-align: start;
+  padding: 0.5rem 0.65rem;
+  border-block-end: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.csv-export-error {
+  border-inline-start: 0.25rem solid currentColor;
+}
+.csv-export-status-note {
+  margin-block: 0.5rem;
+}
+@media (max-width: 600px) {
+  .csv-export-category-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .csv-export-expand-btn {
+    min-block-size: 3rem;
+  }
+}

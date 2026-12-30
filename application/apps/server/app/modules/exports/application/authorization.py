@@ -351,6 +351,21 @@ class ExportAuthorizationService:
                 )
             raise
 
+    def authenticate_primary(
+        self,
+        credentials: ExportRequestCredentials,
+        *,
+        require_csrf: bool,
+        now_ms: int,
+        operation_id: str | None = None,
+    ) -> ExportAuthPrincipal:
+        return self._authenticate_primary_or_audit(
+            credentials,
+            require_csrf=require_csrf,
+            now_ms=now_ms,
+            operation_id=operation_id,
+        )
+
     def begin_generation_challenge(
         self,
         request: VerifyAndAdmitRequest,

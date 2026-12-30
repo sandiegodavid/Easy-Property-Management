@@ -1051,6 +1051,177 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/hosted/exports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Recent */
+        get: operations["exports_list_recent"];
+        put?: never;
+        /** Admit Export */
+        post: operations["exports_admit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hosted/exports/by-key/{request_key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get By Request Key */
+        get: operations["exports_get_by_key"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hosted/exports/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Catalog */
+        get: operations["exports_catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hosted/exports/challenges/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Begin Generate Challenge */
+        post: operations["exports_begin_generate_challenge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hosted/exports/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Export */
+        post: operations["exports_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hosted/exports/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Operation */
+        get: operations["exports_get_operation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hosted/exports/{operation_id}/artifact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Artifact */
+        delete: operations["exports_delete_artifact"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hosted/exports/{operation_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Operation */
+        post: operations["exports_cancel_operation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hosted/exports/{operation_id}/challenges/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Begin Download Challenge */
+        post: operations["exports_begin_download_challenge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hosted/exports/{operation_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Download Artifact */
+        post: operations["exports_download_artifact"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/hosted/session": {
         parameters: {
             query?: never;
@@ -12891,6 +13062,373 @@ export interface components {
             idempotencyKey: string;
             /** Reason */
             reason: string;
+        };
+        /** ExportBlockedItem */
+        ExportBlockedItem: {
+            /** Category */
+            category: string;
+            /** Datasetkey */
+            datasetKey: string;
+            /** Label */
+            label: string;
+            /** Reasoncode */
+            reasonCode: string;
+        };
+        /** ExportCatalogResponse */
+        ExportCatalogResponse: {
+            /**
+             * Accessmode
+             * @enum {string}
+             */
+            accessMode: "hosted" | "standalone";
+            /** Categories */
+            categories: components["schemas"]["ExportCategoryContract"][];
+            /**
+             * Coveragescope
+             * @enum {string}
+             */
+            coverageScope: "core_records" | "full_records";
+            /** Datasets */
+            datasets: components["schemas"]["ExportDatasetContract"][];
+            /** Formatversion */
+            formatVersion: string;
+            limits: components["schemas"]["ExportLimitsContract"];
+            /** Outstandingmilestonebcategories */
+            outstandingMilestoneBCategories: string[];
+            /** Readblockedmodules */
+            readBlockedModules: string[];
+            /** Reusableselection */
+            reusableSelection?: string[] | null;
+            /** Sourcereadonlywarning */
+            sourceReadOnlyWarning: boolean;
+        };
+        /** ExportCategoryContract */
+        ExportCategoryContract: {
+            /** Available */
+            available: boolean;
+            /** Description */
+            description: string;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Milestone */
+            milestone: string;
+        };
+        /** ExportChallengeResponse */
+        ExportChallengeResponse: {
+            /** Challengeid */
+            challengeId: string;
+            /** Expiresat */
+            expiresAt: number;
+            /** Reauthurl */
+            reauthUrl?: string | null;
+            /** Requesthash */
+            requestHash: string;
+            /** Selectiondigest */
+            selectionDigest?: string | null;
+        };
+        /** ExportCreateRequest */
+        ExportCreateRequest: {
+            /** Datasets */
+            datasets: string[];
+            disclosures?: components["schemas"]["ExportDisclosureOptionsBody"];
+            /** Expectedselectiondigest */
+            expectedSelectionDigest?: string | null;
+            /** Formatversion */
+            formatVersion?: string | null;
+            /**
+             * Localconfirmed
+             * @default false
+             */
+            localConfirmed: boolean;
+            /** Recentauthgrant */
+            recentAuthGrant?: string | null;
+            /** Requestkey */
+            requestKey: string;
+            /**
+             * Sensitiveacknowledged
+             * @default false
+             */
+            sensitiveAcknowledged: boolean;
+        };
+        /** ExportDatasetContract */
+        ExportDatasetContract: {
+            /** Available */
+            available: boolean;
+            /** Category */
+            category: string;
+            /** Dependencies */
+            dependencies: string[];
+            /** Description */
+            description: string;
+            /** Hasprivatefields */
+            hasPrivateFields: boolean;
+            /** Isfinancial */
+            isFinancial: boolean;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Milestone */
+            milestone: string;
+            /** Requireddisclosure */
+            requiredDisclosure?: string | null;
+            /** Selectable */
+            selectable: boolean;
+            /** Unavailablereason */
+            unavailableReason?: string | null;
+        };
+        /** ExportDatasetOutcomeContract */
+        ExportDatasetOutcomeContract: {
+            /** Datasetkey */
+            datasetKey: string;
+            /** Dependencyreasoncode */
+            dependencyReasonCode?: string | null;
+            /** Outcomestatus */
+            outcomeStatus: string;
+            /** Reasoncode */
+            reasonCode?: string | null;
+            /** Rowcount */
+            rowCount?: number | null;
+            /**
+             * Selectionorigin
+             * @enum {string}
+             */
+            selectionOrigin: "selected" | "required" | "excluded";
+            /** Warningcount */
+            warningCount: number;
+        };
+        /** ExportDisclosureOptionsBody */
+        ExportDisclosureOptionsBody: {
+            /**
+             * Includecommunicationcontent
+             * @default false
+             */
+            includeCommunicationContent: boolean;
+            /**
+             * Includeprivatenotes
+             * @default false
+             */
+            includePrivateNotes: boolean;
+            /**
+             * Includeproviderreferences
+             * @default false
+             */
+            includeProviderReferences: boolean;
+            /**
+             * Includeunsentdrafts
+             * @default false
+             */
+            includeUnsentDrafts: boolean;
+        };
+        /** ExportDownloadRequest */
+        ExportDownloadRequest: {
+            /**
+             * Localconfirmed
+             * @default false
+             */
+            localConfirmed: boolean;
+            /** Recentauthgrant */
+            recentAuthGrant?: string | null;
+        };
+        /** ExportFinancialSummaryContract */
+        ExportFinancialSummaryContract: {
+            /** Asofutc */
+            asOfUtc: string;
+            /** Caveats */
+            caveats: string[];
+            /** Datecoverageend */
+            dateCoverageEnd?: string | null;
+            /** Datecoveragestart */
+            dateCoverageStart?: string | null;
+            /** Metrics */
+            metrics: {
+                [key: string]: string;
+            };
+        };
+        /** ExportGenerateChallengeRequest */
+        ExportGenerateChallengeRequest: {
+            /** Datasets */
+            datasets: string[];
+            disclosures?: components["schemas"]["ExportDisclosureOptionsBody"];
+            /** Formatversion */
+            formatVersion?: string | null;
+            /** Requestkey */
+            requestKey: string;
+            /**
+             * Sensitiveacknowledged
+             * @default false
+             */
+            sensitiveAcknowledged: boolean;
+        };
+        /** ExportLimitsContract */
+        ExportLimitsContract: {
+            /** Artifactlifetimeminutes */
+            artifactLifetimeMinutes: number;
+            /** Maxactivegenerations */
+            maxActiveGenerations: number;
+            /** Maxavailablearchives */
+            maxAvailableArchives: number;
+            /** Maxconcurrentdownloads */
+            maxConcurrentDownloads: number;
+            /** Maxcsvrows */
+            maxCsvRows: number;
+            /** Maxrollingdaygenerations */
+            maxRollingDayGenerations: number;
+            /** Maxrollinghourgenerations */
+            maxRollingHourGenerations: number;
+            /** Maxuncompressedmib */
+            maxUncompressedMiB: number;
+            /** Maxzipmib */
+            maxZipMiB: number;
+        };
+        /** ExportOperationListResponse */
+        ExportOperationListResponse: {
+            /** Items */
+            items: components["schemas"]["ExportOperationResponse"][];
+        };
+        /** ExportOperationResponse */
+        ExportOperationResponse: {
+            /** Acceptedversion */
+            acceptedVersion: string;
+            /** Artifactstate */
+            artifactState: string;
+            /** Completedat */
+            completedAt?: number | null;
+            /**
+             * Coveragescope
+             * @enum {string}
+             */
+            coverageScope: "core_records" | "full_records";
+            /** Createdat */
+            createdAt: number;
+            /** Datasets */
+            datasets: components["schemas"]["ExportDatasetOutcomeContract"][];
+            disclosures: components["schemas"]["ExportDisclosureOptionsBody"];
+            /** Expiresat */
+            expiresAt?: number | null;
+            /** Faileddatasetcount */
+            failedDatasetCount: number;
+            /** Includeddatasetcount */
+            includedDatasetCount: number;
+            /** Lifecyclestate */
+            lifecycleState: string;
+            /** Operationid */
+            operationId: string;
+            /** Packagebytes */
+            packageBytes?: number | null;
+            protectedSummary?: components["schemas"]["ExportProtectedSummaryContract"] | null;
+            /** Reasoncode */
+            reasonCode?: string | null;
+            /** Selecteddatasetcount */
+            selectedDatasetCount: number;
+            /** Selectiondigest */
+            selectionDigest: string;
+            /** Snapshotatutc */
+            snapshotAtUtc?: string | null;
+            /** Stage */
+            stage?: string | null;
+            /** Startedat */
+            startedAt?: number | null;
+            /** Statusurl */
+            statusUrl: string;
+            /** Supportreference */
+            supportReference: string;
+            /** Totalrowcount */
+            totalRowCount?: number | null;
+        };
+        /** ExportPreviewItem */
+        ExportPreviewItem: {
+            /** Category */
+            category: string;
+            /** Datasetkey */
+            datasetKey: string;
+            /** Dependencies */
+            dependencies: string[];
+            /** Estimatedrows */
+            estimatedRows?: number | null;
+            /** Label */
+            label: string;
+            /**
+             * Selectionorigin
+             * @enum {string}
+             */
+            selectionOrigin: "selected" | "required";
+        };
+        /** ExportPreviewRequest */
+        ExportPreviewRequest: {
+            /** Datasets */
+            datasets: string[];
+            disclosures?: components["schemas"]["ExportDisclosureOptionsBody"];
+            /** Formatversion */
+            formatVersion?: string | null;
+        };
+        /** ExportPreviewResponse */
+        ExportPreviewResponse: {
+            /** Blockeddatasets */
+            blockedDatasets: components["schemas"]["ExportBlockedItem"][];
+            /**
+             * Coveragescope
+             * @enum {string}
+             */
+            coverageScope: "core_records" | "full_records";
+            /** Disclaimers */
+            disclaimers: string[];
+            /** Estimatedatutc */
+            estimatedAtUtc?: string | null;
+            /** Estimatesavailable */
+            estimatesAvailable: boolean;
+            /** Formatversion */
+            formatVersion: string;
+            /** Requireddependencies */
+            requiredDependencies: components["schemas"]["ExportPreviewItem"][];
+            /** Requiressensitiveacknowledgement */
+            requiresSensitiveAcknowledgement: boolean;
+            /** Selecteddatasets */
+            selectedDatasets: components["schemas"]["ExportPreviewItem"][];
+            /** Selectiondigest */
+            selectionDigest: string;
+            /** Showcommunicationcontent */
+            showCommunicationContent: boolean;
+            /** Showprivatenotes */
+            showPrivateNotes: boolean;
+            /** Showproviderreferences */
+            showProviderReferences: boolean;
+            /** Showunsentdrafts */
+            showUnsentDrafts: boolean;
+            /** Sourcereadonlywarning */
+            sourceReadOnlyWarning: boolean;
+            verificationBinding: components["schemas"]["ExportVerificationBinding"];
+            /** Warnings */
+            warnings: string[];
+        };
+        /** ExportProtectedSummaryContract */
+        ExportProtectedSummaryContract: {
+            /** Completedatutc */
+            completedAtUtc: string;
+            /** Coveragescope */
+            coverageScope: string;
+            /** Extranotes */
+            extraNotes?: string[];
+            financialSummary?: components["schemas"]["ExportFinancialSummaryContract"] | null;
+            /** Formatversion */
+            formatVersion: string;
+            /** Ispartial */
+            isPartial: boolean;
+            /** Snapshotatutc */
+            snapshotAtUtc: string;
+            /** Warnings */
+            warnings: string[];
+        };
+        /** ExportVerificationBinding */
+        ExportVerificationBinding: {
+            /** Formatversion */
+            formatVersion: string;
+            /** Requiressensitiveacknowledgement */
+            requiresSensitiveAcknowledgement: boolean;
+            /** Selectiondigest */
+            selectionDigest: string;
         };
         /** ExternalAbandonedResult */
         ExternalAbandonedResult: {
@@ -30882,6 +31420,434 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DraftLeaseResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exports_list_recent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportOperationListResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+        };
+    };
+    exports_admit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportOperationResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exports_get_by_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportOperationResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exports_catalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportCatalogResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+        };
+    };
+    exports_begin_generate_challenge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportGenerateChallengeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportChallengeResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exports_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportPreviewResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exports_get_operation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportOperationResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exports_delete_artifact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportOperationResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exports_cancel_operation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportOperationResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exports_begin_download_challenge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportChallengeResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exports_download_artifact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ExportDownloadRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Local transport rejected. */

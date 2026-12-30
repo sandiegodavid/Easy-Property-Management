@@ -249,6 +249,13 @@ export function PreferenceSettings() {
                 <Link to="/settings/team">Team</Link>
               </li>
             )}
+            {(!hostedMode() ||
+              hasMemberCapability(bootstrap, "workspace.export.csv") ||
+              bootstrap.currentMember?.role === "administrator") && (
+              <li>
+                <Link to="/settings/data/export">Export CSV</Link>
+              </li>
+            )}
             <li>
               <Link to="/settings/provider-categories">Provider categories</Link>
             </li>

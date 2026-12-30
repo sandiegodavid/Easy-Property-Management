@@ -22,6 +22,11 @@ from pydantic import TypeAdapter
 from sqlalchemy import Engine, text
 from starlette.responses import JSONResponse
 
+from app.modules.exports.api.router import EXPORTS_ROUTE_PREFIX, build_exports_router
+from app.modules.exports.infrastructure.runtime_factory import (
+    ExportsRuntimeConfig,
+    LazyWorkspaceExportsRuntime,
+)
 from app.modules.finance.application.late_fee_ports import NightlyAssessmentAttempt
 from app.modules.host_agent.infrastructure.identity_relay import SourceIdentityDispatch
 from app.modules.hosted_access.api.destination_identity import destination_router
@@ -253,6 +258,8 @@ class DestinationHTTP:
             in AUTH_PATHS | SECURITY_ROUTES | {SETTINGS_ROUTE, VERIFY_EVIDENCE_ROUTE, EXPORT_ROUTE}
             or scope["path"].startswith(RECOVERY_ROUTE_PREFIX)
             or scope["path"].startswith(TEAM_ROUTE_PREFIX)
+            or scope["path"] == EXPORTS_ROUTE_PREFIX
+            or scope["path"].startswith(f"{EXPORTS_ROUTE_PREFIX}/")
         ):
             await self.destination(scope, receive, send)
         elif self.recovery_mode and scope["type"] == "http" and scope["path"].startswith("/api/"):
@@ -566,6 +573,7 @@ def compose_operator_identity(
     scheduled = _with_scheduler(app, inputs, runtime, business, identity_cm)
     scheduled = _with_unit_notifications(inputs, business, scheduled)
     scheduled = _with_team_reconciliation(team_service, inputs.recovery_mode, scheduled)
+    scheduled = _with_exports_shutdown(app, scheduled)
     return _with_restore_retries(inputs.recovery_service, scheduled)
 
 
@@ -790,6 +798,20 @@ async def _wait_for_stop(stop, seconds):
         await asyncio.wait_for(stop.wait(), timeout=seconds)
     except TimeoutError:
         pass
+
+
+def _with_exports_shutdown(app, scheduled):
+    @asynccontextmanager
+    async def lifespan():
+        async with scheduled():
+            try:
+                yield
+            finally:
+                exports_rt = getattr(app.state, "hosted_exports_runtime", None)
+                if exports_rt is not None:
+                    exports_rt.shutdown()
+
+    return lifespan
 
 
 def _with_restore_retries(recovery, scheduled):
@@ -1424,6 +1446,35 @@ def _register_operator_tools(
                     recovery=inputs.recovery_service,
                     recovery_mode=inputs.recovery_mode,
                 ),
+            )
+        )
+    if ctx.database is not None and not inputs.recovery_mode:
+        access_db_raw = str(inputs.engine.url.database or "")
+        exports_root = (
+            Path(access_db_raw).parent / "exports"
+            if access_db_raw and access_db_raw != ":memory:"
+            else Path(ctx.database).parent / ".epm-exports"
+        )
+        runtime_obj = getattr(getattr(ctx.app, "state", None), "workspace_runtime", None)
+        exports_runtime = LazyWorkspaceExportsRuntime(
+            ExportsRuntimeConfig(
+                mode="hosted",
+                business_database_path=Path(ctx.database),
+                exports_root=exports_root,
+                runtime=runtime_obj,
+                workspace_display_name_reader=lambda: (
+                    Path(ctx.database).parent.parent.name or "Workspace"
+                ),
+                hosted_sessions=sessions,
+            )
+        )
+        if getattr(ctx.app, "state", None) is not None:
+            ctx.app.state.hosted_exports_runtime = exports_runtime
+        auth.include_router(
+            build_exports_router(
+                exports_runtime.get_service,
+                mode="hosted",
+                origin=source_origin,
             )
         )
 

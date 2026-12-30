@@ -1,1 +1,1 @@
-"""HTTP API adapters for DATA-004 (populated in Slices A3, A11)."""
+"""HTTP API package for DATA-004 Workspace CSV Export."""

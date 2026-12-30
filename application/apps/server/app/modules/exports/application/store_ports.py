@@ -147,6 +147,22 @@ class ExportsStorePort(Protocol):
         limit: int = RECENT_OPERATIONS_LIMIT,
     ) -> tuple[ExportOperationRecord, ...]: ...
 
+    def get_latest_reusable_selection(
+        self,
+        workspace_id: str,
+        initiating_member_id: str,
+        *,
+        now_ms: int,
+    ) -> tuple[str, ...] | None: ...
+
+    def get_transient_result(
+        self,
+        workspace_id: str,
+        operation_id: str,
+        *,
+        now_ms: int,
+    ) -> tuple[str, str, bytes | None, bytes | None] | None: ...
+
     def request_cancel(
         self,
         workspace_id: str,

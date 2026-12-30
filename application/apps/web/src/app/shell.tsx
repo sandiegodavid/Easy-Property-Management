@@ -70,6 +70,7 @@ import { readResult } from "../workflows/reads";
 import { ContactList } from "../workflows/identity-detail";
 import { HostedMaintenanceBanner } from "./hosted-settings";
 import { HostedTeamSettings } from "./hosted-team";
+import { CsvExportSettings } from "./csv-export";
 import { hostedMode, supportContact } from "./hosted-session-state";
 import { useFeedbackAvailability } from "./product-feedback";
 import { useCapability, useCurrentMember, useIsReader } from "./capabilities";
@@ -907,6 +908,7 @@ export function ApplicationShell() {
                     <Route index element={<PreferenceSettings />} />
                     <Route path="team" element={<HostedTeamSettings />} />
                     <Route path="recovery" element={<GuardedRecoveryPage />} />
+                    <Route path="data/export" element={<CsvExportSettings />} />
                     {["appearance", "navigation"].map((section) => (
                       <Route key={section} path={section} element={<PreferenceSettings />} />
                     ))}

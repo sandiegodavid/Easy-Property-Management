@@ -1,0 +1,322 @@
+"""Lazy composition of DATA-004 Release A readers, SQLite estimator, worker & auth."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import threading
+from typing import Literal
+from urllib.parse import urlencode
+
+from app.modules.exports.application.authorization import ExportAuthorizationService
+from app.modules.exports.application.delivery import (
+    CleanupRetryScheduler,
+    ExportDeliveryService,
+)
+from app.modules.exports.application.package_executor import (
+    ExportPackageExecutor,
+    PackageExecutorConfig,
+)
+from app.modules.exports.application.registry import ExportRegistry, ExportRegistryConfig
+from app.modules.exports.application.service import (
+    DatasetCountEstimate,
+    WorkspaceExportsConfig,
+    WorkspaceExportsDeps,
+    WorkspaceExportsService,
+)
+from app.modules.exports.application.worker import (
+    ExportWorkerConfig,
+    ExportWorkerDeps,
+    SupervisedExportWorker,
+)
+from app.modules.exports.domain.models import ExportDatasetDescriptor
+from app.modules.exports.infrastructure.encrypted_spool import (
+    EncryptedExportSpool,
+    EncryptedSpoolConfig,
+)
+from app.modules.exports.infrastructure.host_capacity import (
+    FileHostCapacityManager,
+    HostCapacityConfig,
+)
+from app.modules.exports.infrastructure.hosted_auth import (
+    HostedExportAuthAdapter,
+    HostedExportAuthPolicy,
+)
+from app.modules.exports.infrastructure.snapshot_runner import (
+    SQLiteSnapshotConfig,
+    SQLiteSnapshotPort,
+)
+from app.modules.exports.infrastructure.standalone_auth import StandaloneExportAuthAdapter
+from app.modules.exports.infrastructure.store import ExportsStore
+from app.modules.finance.infrastructure.export_readers import build_finance_export_components
+from app.modules.leases.infrastructure.export_readers import build_leases_export_readers
+from app.modules.operator.infrastructure.export_readers import build_operator_export_readers
+from app.modules.parties.infrastructure.export_readers import build_parties_export_readers
+from app.modules.portfolio.infrastructure.export_readers import build_portfolio_export_readers
+from app.modules.tenants.infrastructure.export_readers import build_tenants_export_readers
+from app.modules.vendors.infrastructure.export_readers import build_vendors_export_readers
+from app.platform.config import application_root
+
+_COUNT_SQL_BY_DATASET: dict[str, str] = {
+    "portfolio/properties": "SELECT COUNT(*) FROM properties",
+    "portfolio/spaces": "SELECT COUNT(*) FROM spaces",
+    "portfolio/property_ownerships": "SELECT COUNT(*) FROM property_ownerships",
+    "portfolio/space_occupancy": "SELECT COUNT(*) FROM space_occupancy_periods WHERE record_state = 'valid'",
+    "portfolio/space_availability": "SELECT COUNT(*) FROM space_availability",
+    "people/parties": "SELECT COUNT(*) FROM parties",
+    "people/party_contacts": "SELECT COUNT(*) FROM party_contact_methods",
+    "people/owners": "SELECT COUNT(DISTINCT party_id) FROM property_ownerships WHERE owner_kind = 'client_owner' AND party_id IS NOT NULL",
+    "people/tenants": "SELECT COUNT(*) FROM tenant_profiles",
+    "people/providers": "SELECT COUNT(*) FROM provider_profiles",
+    "people/provider_categories": "SELECT COUNT(*) FROM provider_categories",
+    "people/provider_category_assignments": "SELECT COUNT(*) FROM provider_category_assignments",
+    "people/provider_services": "SELECT COUNT(*) FROM provider_services",
+    "people/provider_service_areas": "SELECT COUNT(*) FROM provider_service_areas",
+    "people/provider_work_history": "SELECT COUNT(*) FROM provider_work_history",
+    "people/provider_references": "SELECT COUNT(*) FROM provider_references",
+    "people/provider_reputation_links": "SELECT COUNT(*) FROM provider_reputation_links",
+    "people/workspace_members": "SELECT COUNT(*) FROM workspace_member_profiles",
+    "leases/leases": "SELECT COUNT(*) FROM leases",
+    "leases/lease_terms": "SELECT COUNT(*) FROM lease_term_versions",
+    "leases/recurring_charges": "SELECT COUNT(*) FROM lease_term_recurring_charges",
+    "leases/lease_participants": "SELECT COUNT(*) FROM lease_participants",
+    "leases/lease_operating_notes": "SELECT COUNT(*) FROM lease_operating_notes n WHERE NOT EXISTS (SELECT 1 FROM lease_operating_notes newer WHERE newer.supersedes_id = n.id)",
+    "leases/renewal_options": "SELECT COUNT(*) FROM lease_renewal_options",
+    "leases/termination_cases": "SELECT COUNT(*) FROM lease_termination_cases",
+    "leases/termination_proposals": "SELECT COUNT(*) FROM lease_termination_proposals",
+    "money/financial_activity": (
+        "SELECT "
+        "(SELECT COUNT(*) FROM rent_expectations WHERE voided_at IS NULL) + "
+        "(SELECT COUNT(*) FROM late_fee_assessments WHERE voided_at IS NULL) + "
+        "(SELECT COUNT(*) FROM rent_receipts WHERE voided_at IS NULL) + "
+        "(SELECT COUNT(*) FROM late_fee_receipts WHERE voided_at IS NULL) + "
+        "(SELECT COUNT(*) FROM prepaid_checks WHERE status = 'scheduled') + "
+        "(SELECT COUNT(*) FROM expenses WHERE voided_at IS NULL) + "
+        "(SELECT COUNT(*) FROM expense_refunds f JOIN expenses e ON e.id = f.expense_id WHERE f.voided_at IS NULL AND e.voided_at IS NULL) + "
+        "(SELECT COUNT(*) FROM security_deposit_receipts WHERE voided_at IS NULL) + "
+        "(SELECT COUNT(*) FROM security_deposit_refunds WHERE voided_at IS NULL) + "
+        "(SELECT COUNT(*) FROM security_deposit_credits cr JOIN security_deposit_settlements st ON st.id = cr.settlement_id WHERE st.status IN ('approved', 'completed') AND st.approved_at IS NOT NULL) + "
+        "(SELECT COUNT(*) FROM security_deposit_deductions dd JOIN security_deposit_settlements st ON st.id = dd.settlement_id WHERE st.status IN ('approved', 'completed') AND st.approved_at IS NOT NULL) + "
+        "(SELECT COUNT(*) FROM security_deposit_transfers WHERE voided_at IS NULL)"
+    ),
+}
+
+
+@dataclass(frozen=True)
+class ExportsRuntimeConfig:
+    mode: Literal["hosted", "standalone"]
+    business_database_path: Path
+    exports_root: Path
+    runtime: object
+    workspace_display_name_reader: Callable[[], str]
+    hosted_sessions: object | None = None
+    hosted_policy: HostedExportAuthPolicy | None = None
+    application_directory: Path | None = None
+
+
+class SQLiteExportCountEstimator:
+    """Best-effort query-only row estimator that never opens read-blocked modules."""
+
+    def __init__(self, database_path: Path) -> None:
+        self._database_path = database_path
+
+    def estimate_counts(
+        self,
+        descriptors: Sequence[ExportDatasetDescriptor],
+        *,
+        read_blocked_modules: frozenset[str],
+    ) -> DatasetCountEstimate:
+        if not self._database_path.exists():
+            return DatasetCountEstimate({}, None, False)
+        uri = f"{self._database_path.resolve().as_uri()}?mode=ro"
+        counts: dict[str, int | None] = {}
+        try:
+            with closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as conn:
+                conn.execute("PRAGMA query_only = ON")
+                for desc in descriptors:
+                    if any(mod in read_blocked_modules for mod in desc.required_modules):
+                        counts[desc.key] = None
+                        continue
+                    sql = _COUNT_SQL_BY_DATASET.get(desc.key)
+                    if sql is None:
+                        counts[desc.key] = None
+                        continue
+                    counts[desc.key] = int(conn.execute(sql).fetchone()[0])
+        except sqlite3.Error:
+            return DatasetCountEstimate({}, None, False)
+        now_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return DatasetCountEstimate(counts, now_utc, True)
+
+
+def build_release_a_registry() -> tuple[ExportRegistry, Callable]:
+    """Build the Release A ExportRegistry wired with all 27 Core module readers + Money validator."""
+    fin_readers, fin_validators, money_summary_builder = build_finance_export_components()
+    readers = {
+        **build_portfolio_export_readers(),
+        **build_parties_export_readers(),
+        **build_tenants_export_readers(),
+        **build_vendors_export_readers(),
+        **build_operator_export_readers(),
+        **build_leases_export_readers(),
+        **fin_readers,
+    }
+    registry = ExportRegistry(ExportRegistryConfig(readers=readers, validators=fin_validators))
+    return registry, money_summary_builder
+
+
+def _load_or_create_spool_key(key_path: Path) -> bytes:
+    if key_path.exists():
+        raw = key_path.read_bytes()
+        if len(raw) == 32:
+            return raw
+    key = secrets.token_bytes(32)
+    fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, key)
+    finally:
+        os.close(fd)
+    return key
+
+
+def _read_workspace_id(business_db: Path) -> str:
+    uri = f"{business_db.resolve().as_uri()}?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as conn:
+        row = conn.execute(
+            "SELECT workspace_id FROM workspace_metadata WHERE singleton = 1"
+        ).fetchone()
+    if row is None or not row[0]:
+        raise RuntimeError("Workspace metadata is unavailable for CSV export.")
+    return str(row[0])
+
+
+def _read_blocked_from_runtime(runtime: object) -> frozenset[str]:
+    degraded = getattr(runtime, "degraded_modules", {}) or {}
+    return frozenset(
+        mod for mod, report in degraded.items() if getattr(report, "access_mode", None) == "blocked"
+    )
+
+
+def _hosted_reauth_url(challenge_id: str) -> str:
+    params = urlencode({"recent_challenge": challenge_id, "return_to": "/settings/data/export"})
+    return f"/auth/start?{params}"
+
+
+def _build_auth_port(cfg: ExportsRuntimeConfig, workspace_id: str):
+    if cfg.mode == "hosted":
+        if cfg.hosted_sessions is None:
+            raise RuntimeError("Hosted export runtime requires hosted destination sessions.")
+        policy = cfg.hosted_policy or HostedExportAuthPolicy(
+            tier1_healthy_reader=lambda: bool(getattr(cfg.runtime, "ready", False))
+        )
+        return HostedExportAuthAdapter(cfg.hosted_sessions, policy=policy)
+    return StandaloneExportAuthAdapter(
+        workspace_id=workspace_id,
+        workspace_generation=1,
+        hosted_destination_active=False,
+    )
+
+
+class LazyWorkspaceExportsRuntime:
+    """Lazily initializes exports.sqlite, encrypted spool & worker outside OpenAPI generation."""
+
+    def __init__(self, config: ExportsRuntimeConfig) -> None:
+        self._cfg = config
+        self._lock = threading.Lock()
+        self._service: WorkspaceExportsService | None = None
+        self._store: ExportsStore | None = None
+
+    def get_service(self) -> WorkspaceExportsService:
+        with self._lock:
+            if self._service is not None:
+                return self._service
+            cfg = self._cfg
+            cfg.exports_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(cfg.exports_root, 0o700)
+            spool_dir = cfg.exports_root / "spool"
+            spool_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(spool_dir, 0o700)
+
+            workspace_id = _read_workspace_id(cfg.business_database_path)
+            store = ExportsStore(
+                cfg.exports_root / "exports.sqlite",
+                application_directory=(cfg.application_directory or application_root()).resolve(),
+            )
+            store.ensure_binding(workspace_id, now_ms=int(datetime.now(UTC).timestamp() * 1000))
+            master_key = _load_or_create_spool_key(cfg.exports_root / "spool.key")
+            spool = EncryptedExportSpool(
+                EncryptedSpoolConfig(
+                    spool_dir=spool_dir,
+                    workspace_id=workspace_id,
+                    master_key=master_key,
+                )
+            )
+            capacity = FileHostCapacityManager(HostCapacityConfig(spool_dir=spool_dir))
+            registry, money_summary_builder = build_release_a_registry()
+
+            def _read_blocked() -> frozenset[str]:
+                return _read_blocked_from_runtime(cfg.runtime)
+
+            def _read_only() -> bool:
+                return not bool(getattr(cfg.runtime, "can_write", True))
+
+            executor = ExportPackageExecutor(
+                registry,
+                spool,
+                PackageExecutorConfig(
+                    workspace_display_name=cfg.workspace_display_name_reader(),
+                    source_read_only_warning=_read_only(),
+                    read_blocked_modules_reader=_read_blocked,
+                ),
+                money_summary_builder=money_summary_builder,
+            )
+            snapshot_port = SQLiteSnapshotPort(
+                SQLiteSnapshotConfig(database_path=cfg.business_database_path)
+            )
+            worker = SupervisedExportWorker(
+                ExportWorkerConfig(workspace_id=workspace_id),
+                ExportWorkerDeps(
+                    store=store,
+                    snapshot_port=snapshot_port,
+                    capacity=capacity,
+                    executor=executor,
+                ),
+            )
+            delivery = ExportDeliveryService(store=store, spool=spool)
+            cleanup = CleanupRetryScheduler(store=store, spool=spool, capacity=capacity)
+            auth_service = ExportAuthorizationService(_build_auth_port(cfg, workspace_id), store)
+            svc = WorkspaceExportsService(
+                WorkspaceExportsConfig(
+                    mode=cfg.mode,
+                    read_blocked_modules_reader=_read_blocked,
+                    source_read_only_reader=_read_only,
+                    reauth_path_builder=_hosted_reauth_url if cfg.mode == "hosted" else None,
+                ),
+                WorkspaceExportsDeps(
+                    registry=registry,
+                    store=store,
+                    auth=auth_service,
+                    worker=worker,
+                    delivery=delivery,
+                    spool=spool,
+                    cleanup=cleanup,
+                    estimator=SQLiteExportCountEstimator(cfg.business_database_path),
+                ),
+            )
+            self._store = store
+            self._service = svc
+            return svc
+
+    def shutdown(self) -> None:
+        with self._lock:
+            if self._service is not None:
+                self._service.shutdown()
+                self._service = None
+            if self._store is not None:
+                self._store.close()
+                self._store = None

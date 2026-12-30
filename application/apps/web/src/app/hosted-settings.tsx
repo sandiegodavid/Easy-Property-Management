@@ -2,7 +2,7 @@ import { Link, useLocation } from "react-router-dom";
 import type { components } from "@epm/contracts/hosted-usage";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { HostedRecovery } from "./hosted-recovery";
-import { useCapability } from "./capabilities";
+import { useCapability, useCurrentMember } from "./capabilities";
 import { checkHostedResponse, hostedCsrfToken, managedHostedMode } from "./hosted-session-state";
 
 type SectionFreshness = {
@@ -299,6 +299,9 @@ export function HostedSettings() {
   const hosted = managedHostedMode();
   const canRestore = useCapability("workspace.recovery.restore");
   const canExport = useCapability("workspace.export.full");
+  const canExportCsv = useCapability("workspace.export.csv");
+  const currentMember = useCurrentMember();
+  const canSeeCsvEntry = canExportCsv || currentMember?.role === "administrator";
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [refreshing, setRefreshing] = useState(false);
   const [verifyingEvidence, setVerifyingEvidence] = useState(false);
@@ -622,49 +625,75 @@ export function HostedSettings() {
           </div>
         )}
       </section>
-      {state.status === "ready" && state.payload.canExportWorkspace && canExport && (
-        <section
-          className="settings-card"
-          aria-labelledby="hosted-export-heading"
-          data-testid="hosted-export-section"
-        >
-          <h3 id="hosted-export-heading">Portable workspace export</h3>
-          <details>
-            <summary>Export encrypted workspace archive</summary>
-            <p className="ui-muted">
-              Primary owners can download an encrypted portable archive (.epmb) containing business
-              records and non-secret member display names. Authentication credentials, emails, and
-              sessions are never included.
-            </p>
-            <form onSubmit={(event) => void handleExportWorkspace(event)}>
-              <div className="settings-field-row">
-                <label htmlFor="hosted-export-passphrase">Export passphrase</label>
-                <input
-                  id="hosted-export-passphrase"
-                  type="password"
-                  autoComplete="new-password"
-                  minLength={12}
-                  required
-                  value={exportPassphrase}
-                  onChange={(event) => setExportPassphrase(event.target.value)}
-                  placeholder="At least 12 characters"
-                />
+      {state.status === "ready" &&
+        (canSeeCsvEntry || (state.payload.canExportWorkspace && canExport)) && (
+          <section
+            className="settings-card"
+            aria-labelledby="hosted-export-heading"
+            data-testid="hosted-export-section"
+          >
+            <h3 id="hosted-export-heading">Data &amp; Backup</h3>
+            {canSeeCsvEntry && (
+              <div className="csv-export-entry" data-testid="hosted-csv-export-entry">
+                <h4>Export CSV</h4>
+                {canExportCsv ? (
+                  <>
+                    <p className="ui-muted">
+                      Download a spreadsheet-readable CSV ZIP of selected business records for
+                      analysis, accountant handoff, or migration. CSV exports cannot be used to
+                      restore a workspace.
+                    </p>
+                    <div className="settings-card-actions">
+                      <Link to="/settings/data/export" className="primary-action">
+                        Export CSV
+                      </Link>
+                    </div>
+                  </>
+                ) : (
+                  <p className="ui-muted" data-testid="hosted-csv-admin-only-note">
+                    Only the workspace Primary can export workspace records to CSV.
+                  </p>
+                )}
               </div>
-              <div className="settings-card-actions">
-                <button
-                  type="submit"
-                  className="primary-action"
-                  disabled={exporting || exportPassphrase.length < 12}
-                >
-                  {exporting ? "Preparing export…" : "Download encrypted export"}
-                </button>
-              </div>
-            </form>
-            {exportStatus && <p role="status">{exportStatus}</p>}
-            {exportError && <p role="alert">{exportError}</p>}
-          </details>
-        </section>
-      )}
+            )}
+            {state.payload.canExportWorkspace && canExport && (
+              <details>
+                <summary>Export encrypted workspace archive</summary>
+                <p className="ui-muted">
+                  Primary owners can download an encrypted portable archive (.epmb) for backup and
+                  workspace restore, containing business records and non-secret member display
+                  names. Authentication credentials, emails, and sessions are never included.
+                </p>
+                <form onSubmit={(event) => void handleExportWorkspace(event)}>
+                  <div className="settings-field-row">
+                    <label htmlFor="hosted-export-passphrase">Export passphrase</label>
+                    <input
+                      id="hosted-export-passphrase"
+                      type="password"
+                      autoComplete="new-password"
+                      minLength={12}
+                      required
+                      value={exportPassphrase}
+                      onChange={(event) => setExportPassphrase(event.target.value)}
+                      placeholder="At least 12 characters"
+                    />
+                  </div>
+                  <div className="settings-card-actions">
+                    <button
+                      type="submit"
+                      className="primary-action"
+                      disabled={exporting || exportPassphrase.length < 12}
+                    >
+                      {exporting ? "Preparing export…" : "Download encrypted export"}
+                    </button>
+                  </div>
+                </form>
+                {exportStatus && <p role="status">{exportStatus}</p>}
+                {exportError && <p role="alert">{exportError}</p>}
+              </details>
+            )}
+          </section>
+        )}
       {canRestore && <HostedRecovery embedded />}
     </>
   );

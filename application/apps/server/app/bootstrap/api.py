@@ -48,6 +48,11 @@ from app.modules.communications.application.service import CommunicationService
 from app.modules.communications.domain.audit_policy import COMMUNICATION_ACTIVITY_POLICY
 from app.modules.communications.infrastructure.link_reader import SQLiteCommunicationLinkReader
 from app.modules.communications.infrastructure.unit_of_work import SQLiteCommunicationUnitOfWork
+from app.modules.exports.api.router import build_exports_router
+from app.modules.exports.infrastructure.runtime_factory import (
+    ExportsRuntimeConfig,
+    LazyWorkspaceExportsRuntime,
+)
 from app.modules.files.api.router import build_router as build_files_router
 from app.modules.files.application.service import FileService
 from app.modules.files.application.verification import FileStorageVerificationService
@@ -635,6 +640,9 @@ def create_app(  # noqa: C901, PLR0915
                             "Automatic backup scheduler stopped unexpectedly during shutdown."
                         )
             finally:
+                standalone_exports = getattr(app.state, "standalone_exports_runtime", None)
+                if standalone_exports is not None:
+                    standalone_exports.shutdown()
                 runtime.stop()
                 if hosted is not None:
                     hosted_store.engine.dispose()
@@ -1127,6 +1135,18 @@ def create_app(  # noqa: C901, PLR0915
         )
         app.include_router(build_session_router())
         app.include_router(build_draft_lease_router())
+        standalone_exports = LazyWorkspaceExportsRuntime(
+            ExportsRuntimeConfig(
+                mode="standalone",
+                business_database_path=service.paths.database,
+                exports_root=service.paths.root / ".csv-exports",
+                runtime=runtime,
+                workspace_display_name_reader=lambda: service.paths.root.name or "Workspace",
+                application_directory=service.application_directory,
+            )
+        )
+        app.state.standalone_exports_runtime = standalone_exports
+        app.include_router(build_exports_router(standalone_exports.get_service, mode="standalone"))
     if operator_identity_inputs is not None:
         if hosted is not None or transport_policy is not None:
             raise HostedConfigurationError("Managed and legacy hosted identity cannot be combined.")
