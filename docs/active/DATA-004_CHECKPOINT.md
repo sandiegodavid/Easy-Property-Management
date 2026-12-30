@@ -295,3 +295,5 @@ Settings exposes logical documents and permitted links. Selecting links alone su
 The SQLite authorizer test prohibits hash, locator and blocked target reads. Shared digest fixtures retain separate logical records. Attribution remains limited to directly resolved lease note authors (A9 regression), with no inferred review member or member roster. No schema or stored validation changes. Release B qualification remains a separate gate.
 
 Validation passed — 119 export tests, two focused Files tests, nine CSV Playwright tests, Ruff lint and formatting, module complexity, frontend lint, formatting, typecheck and build. Vite reported the 582.89 kB index warning.
+
+[B3 fixes](../pending_code_review_comments/DATA_004_SLICE_B3_43bdb208_REVIEW_RESPONSE.txt) — MIME parameter removal, financial target eligibility and a single link scan. 121 export tests passed.

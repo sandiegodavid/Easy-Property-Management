@@ -1,0 +1,35 @@
+DATA-004 B3 independent review — CSV-export at 43bdb208 — 2026-12-30
+CHANGES REQUESTED (3 open, 0 regressed)
+Paths relative to application/apps/server/app/modules/.
+
+Document privacy
+[B3-01] [P1] MIME parameters bypass filename consent
+files/infrastructure/export_readers.py:85-100
+Files accepts application/pdf;name=confidential.pdf (files/application/errors.py:68-74).
+I reproduced complete ZIPs for both files-only and links-only selections with
+private notes off. original_filename was blank but media_type contained the
+filename. Export only the base media type, stripping parameters before projection
+for selected and required rows. Test both paths and keep filenames confined to
+the opted-in field (CSV contract §§2, 6).
+
+Financial document links
+[B3-02] [P1] Excluded financial records make files eligible
+files/infrastructure/export_readers.py:17-25,60-64,96-104
+A draft settlement has no void timestamp, so it and its deductions pass.
+An unreplaced pending owner rent report also passes. Both expose excluded
+target IDs and admit files linked solely to these records (CSV contract §§4, 6).
+Require approved or completed settlements for both branches and verified
+owner reports tied to effective receipts. Respect Finance read blocks. Test
+preview and ZIP output for excluded-only and mixed links, including transition
+to approval or verification.
+
+Preview and generation
+[B3-03] [P2] Metadata selection repeatedly scans every file link
+files/infrastructure/export_readers.py:98-100
+EXPLAIN QUERY PLAN on the latest schema showed two correlated SCAN l steps
+under SCAN f. The file_id-leading index covers only active links
+(files/infrastructure/sqlalchemy_models.py:38-47). With archived links included,
+work grows as files times links, including for the synchronous count estimate.
+Aggregate allowed and total links once per file_id and left join that result,
+or provide an equivalent indexed lookup covering archived links. Check the
+query plan at scale and retain unlinked, archived-only and mixed-link semantics.

@@ -1,0 +1,7 @@
+DATA-004 B3 — 2026-12-30. Paths relative to application/apps/server/app/modules.
+
+B3-01 — files/infrastructure/export_readers.py:88-95 strips MIME parameters on every file row. Original names remain private, including on required parents.
+B3-02 — files/infrastructure/export_readers.py:20-25,64-74 restricts settlements and deductions to approved/completed settlements, and owner reports to verified current reports with nonvoid receipts. Finance blocks disable both.
+B3-03 — files/infrastructure/export_readers.py:98-106 groups archived and current associations once per file. Unlinked records and mixed associations keep their original visibility rules.
+Tests at exports/tests/test_b3_documents.py:52,122,175 cover both filename paths, preview and ZIP lifecycle changes, and a single link scan with 1,000 additional linked files. No stored validation or schema changes.
+Validation passed — 121 export tests, Ruff lint and format on two files, zero module complexity findings.
