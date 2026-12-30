@@ -1,6 +1,6 @@
 # DATA-004 — Workspace CSV export
 
-**Accepted design • in progress (Slices A1–A6 approved; Slice A7 in progress) • format 1.0**
+**Accepted design • in progress (Slices A1–A7 approved; Slice A8 in progress) • format 1.0**
 
 [Backlog 34](../FEATURE_BACKLOG.md#mvp--core-single-operator-workflows) · [CSV contract](DATA-004_CSV_CONTRACT.md) · [Checkpoint](DATA-004_CHECKPOINT.md) · [Architecture](../ARCHITECTURE.md) · [Roles](SEC-002_DESIGN.md) · [Hosted recovery](../hosting/design/mvp/recovery.md) · [Subscription lifecycle](../hosting/design/mvp/workspace-subscriptions.md)
 
