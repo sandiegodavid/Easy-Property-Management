@@ -111,7 +111,7 @@ This catalog describes business areas, not a claim that every workflow is delive
 2. **Properties** — owned versus managed relationship, property type, spaces, occupancy, and history.
 3. **Tenants, leases, and condition reports** — contacts, terms, agreed deposits, dates, document storage, effective-dated changes, and evidence-backed pre-move-in/post-move-out walkthroughs.
 4. **Payments, deposits, and expenses** — expected, received, partial, late, and outstanding rent; payment methods and prepaid-check deposit reminders; security-deposit receipt and operator-approved settlement; owner-reported rent receipts; expenses, vendors, categories, and receipts.
-5. **Owner management** — owner balances, funds due, manual disbursement approval and recording, and client-owner-raised general rental, lease, tenant, and vacancy concerns.
+5. **Owner management** — [planned owner accounting](active/owner-accounting/README.md) separates economic entitlement, custody and available funds. Review agreements, management fees, reserves and manual disbursements. Explain each amount in a finalized owner statement with selected evidence. Owner-reported rent and general concerns remain distinct.
 6. **Listings, leads, and applicants** — manual listing creation, lead pipeline, showing schedule, offers and counteroffers, applications, lawful applicant qualification records, supporting financial evidence, and human approval decisions.
 7. **Communications and reminders** — a manual local owner/tenant interaction ledger, typed property/lease/rent context, and task-based rent or renewal follow-up. It records completed or received contacts; it does not send or ingest messages in this slice.
 8. **Maintenance intake** — start with manual evidence, then one qualified Gmail route with explicit coverage and recovery. Each message has one identity and independently reviewed problem items. Dedupe each effect. No automatic dismissal.
@@ -140,7 +140,7 @@ These boundaries apply to the initial hosted MVP (Pilot 0 and core operator work
 - AI-assisted showing coordination, negotiation drafting, rent or renewal recommendations, and vacancy or delinquency risk scoring. AI-assisted documents and listing drafts are included with operator approval.
 - Live reputation aggregation from Google, Yelp, Angi, or other third parties.
 - Multi-unit apartment-building operations.
-- Trust accounting, automated bank movement for owner disbursements, full bookkeeping, or commercial CAM reconciliation. The MVP calculates, approves, and records disbursements but does not initiate the transfer.
+- Trust accounting, automated bank movement for owner disbursements, full bookkeeping, or commercial CAM reconciliation. OWNER-002 supports operator approval and records external disbursements. Only a separately qualified PAY-002 route can initiate a processor transfer with explicit authorization.
 
 ## Core data-model decisions
 

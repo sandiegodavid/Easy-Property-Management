@@ -118,6 +118,19 @@ One row per `(record_type,record_id,activity_type)`. Order by business date with
 
 Preserve verified owner-report context on the resulting receipt only. Exclude pending reports, unposted approvals, voids, NSF reversals, replaced predecessors, draft settlements and internal calculations. Use current validity even when a correction restates a prior period. Map actual payment method and validated masked reference only when recorded. Do not infer a third-party payer, owner distribution, receipt recipient or payment method. Keep known gaps in coverage visible in `coverage_status` and README. Do not create records to fill them. Include recurring add-ons and adjustments through Finance's authoritative balances.
 
+### Planned owner accounting coverage
+
+[Owner accounting A–D](owner-accounting/README.md) must qualify versioned columns, stable relationships, exclusions and controls before enabling each source. These are future additions to the allowlist. Keep one consolidated Money file. Never reinterpret tenant late-fee rows as management charges.
+
+| Source | Current snapshot coverage |
+|---|---|
+| OWNER-007 | Confirmed current structured terms, owner/property account, component responsibility and coverage. Preserve IDs and dates. Omit private agreements, internal posting chains and unresolved preparation. |
+| OWNER-005 | Effective fee obligations, credits, applied and remaining amounts, direct and withheld collections and refunds. Keep collection and service dates distinct. Withholding is internal. |
+| OWNER-002 | Contributions, advances, restrictions, effective payments and current disbursement status. Distinguish noncash openings and internal transfers. Exclude unposted approval detail. A register is separate from workspace portability. |
+| OWNER-001 | Current finalized statement metadata and owner/property references only. Exclude superseded versions, PDFs, recipient packages and draft or private narrative. |
+
+Prevent cash duplication across headers, allocations and source receipts. Retain privacy controls and masked references. Preserve the DATA-004 partial-file policy. Historical adjustments and allocation detail remain DATA-005.
+
 ## 5. Financial controls
 
 Independently compare exported contributions in exact cents with Finance's same-snapshot totals. Use the full retained activity range and all relevant properties including archived ones. Partition `MoneySummaryService` comparisons into disjoint inclusive local-date windows of at most 3,660 days and batches of at most 100 explicit property IDs. Use caller-owned snapshot readers. Never sum point-in-time balances across windows. Reconcile them once per relevant account or source obligation including cases with no dated activity.

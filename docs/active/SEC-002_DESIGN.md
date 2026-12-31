@@ -441,6 +441,10 @@ Extend the shared validator registry (`app/workspace_audit`) with read-only chec
 
 ---
 
+### Planned owner financial capabilities
+
+[Owner accounting authority](owner-accounting/FINANCIAL_INVARIANTS.md#4-authority-and-execution) adds explicit capabilities beyond ordinary Finance writes. Ordinary Editor may prepare, Administrator and Primary may confirm ordinary financial decisions and control statement disclosure. Primary alone handles exceptional reserve releases, excess-payment exceptions and restore clearance. Apply the onboarding restriction across all alternate routes. Recheck actor, capability, session, restore generation and reviewed selection for each financial commit. Bind recent authentication to one action or frozen batch. Require a qualified method and preserve drafts where step-up is unavailable. Generic file access cannot grant owner statement download.
+
 ## 7. End-to-End UI & Acceptance Specification
 
 Completion of `SEC-002` requires the full usable Operator UI, Admin UI updates, and Playwright browser acceptance (per `AGENTS.md`). All screens reuse existing `packages/ui` tokens, `.page-tabs`, disclosure bars, confirmation dialogs, Light/Dark themes, and WCAG 2.2 AA focus/keyboard contracts.

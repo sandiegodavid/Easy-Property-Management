@@ -80,3 +80,7 @@ Use the [shared validation matrix](../platform/persistence.md#validation-matrix)
 ## Owner transfers and period reads
 
 The ownership editor requests the opt-in `includeOwnershipTimeline` Property read and builds its proposal against the entered property-local effective date. Scheduled reschedule and cancel use the existing revisioned ownership command with an explicit original date, action and confirmation. They preserve other scheduled changes and record superseded versions in audit. Former membership counts only periods that covered an effective day.
+
+## Planned owner financial use
+
+[OWNER-007](../active/owner-accounting/OWNER-007_DESIGN.md) reads dated owner relationships as context. Current Portfolio shares may suggest an allocation. Only a confirmed financial agreement establishes it. Preserve former obligations and explicit activity intervals through archive or ownership change.

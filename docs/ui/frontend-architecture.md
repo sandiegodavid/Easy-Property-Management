@@ -83,3 +83,7 @@ Local Host/Origin policy also guards multipart uploads (rejecting `Origin: null`
 Preloaded record pickers must respect backend query page-size caps (exceeding them returns HTTP 422): `/api/operator/tenants` and `/api/operator/search` cap `limit` at **50** (`ge=1, le=50`), while `/api/operator/properties`, `/api/operator/owners`, `/api/properties`, and `/api/providers` cap `limit`/`pageSize` at **100**. When a preloaded list returns `nextCursor`, pickers fall back to `/api/operator/search`.
 
 Search opens with focus in its labeled query field. Ctrl+K and ⌘+K refocus that field when Search is already open, preserving the query and filters.
+
+## Planned Money integration
+
+[Owner money](../active/owner-accounting/README.md#operator-workflow) preserves existing tab keys and filter/return links while grouping under five visible Money destinations. Keep batch selection outside the full-bar disclosure. Persist personal drafts separately from business proposals and original-key lookups. Financial writes require live authenticated chunks. Show server amounts, as-of coverage and stale results. Background statement preparation cannot approve a document.

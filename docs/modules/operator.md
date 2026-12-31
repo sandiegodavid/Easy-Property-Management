@@ -66,12 +66,13 @@ Search groups retain independent continuations and full counts. Restarting a sta
 
 ### Home work-queue coverage and remaining candidates
 
-The `Needs action`, `Waiting`, and `Upcoming` queues (`SOURCE_REGISTRY` in `home_registry.py`) currently project **9 source kinds**: `task`, `rent`, `late_fee`, `deposit`, `issue`, `report` (owner statements pending verification), `concern`, `lease`, and `inspection` (pre-move-in, post-move-out, and comparison work).
+The `Needs action`, `Waiting`, and `Upcoming` queues (`SOURCE_REGISTRY` in `home_registry.py`) currently project **9 source kinds**: `task`, `rent`, `late_fee`, `deposit`, `issue`, `report` (owner-reported rent awaiting verification), `concern`, `lease`, and `inspection` (pre-move-in, post-move-out, and comparison work).
+
+[Planned owner accounting](../active/owner-accounting/README.md) adds grouped owner exceptions, fees, payment attention and statement readiness through source-owned reads. The existing report queue never authorizes a payout.
 
 Remaining data that can be added to the queues falls into two groups:
 
 1. **Existing domain data not yet projected to the queues**
-   - **Owner disbursements & payouts (`owner_accounting`):** Verified owner statements awaiting payout/disbursement recording, plus planned `OWNER-005` management-fee collection.
    - **Vendor quotes & payable expenses (`vendors`, `finance`):** Pending vendor quotes awaiting operator approval and unpaid vendor bills/expenses with due dates.
    - **Unresolved form/operation recovery (`operator`):** `outcome_unknown` recovery records awaiting reconciliation (currently only in the recovery directory).
    - **Intake & AI review (`intake`, `ai_governance`):** Unprocessed intake sources, uncertain entity matches, and AI drafts awaiting review (scoped under `DASH-003` / `INGEST-002` / `AI-DRAFT-001`).

@@ -53,7 +53,11 @@ Money → Reports defaults to month-to-date Income & expenses and also offers
 Security deposits and Outstanding balances. Property and date filters carry into
 record drill-downs. Current deposit obligations and outstanding balances each
 show their capture time. For detailed workflow and acceptance, see
-[Money reports](../active/OWNER-005_AND_MONEY_REPORTS_DESIGN.md#money--reports).
+[Finance reporting](../modules/finance.md#reporting-semantics) and [completed acceptance](../archive/designs/OWNER-005_AND_MONEY_REPORTS_DESIGN.md#implementation-checkpoint).
+
+## Planned owner money
+
+[Owner accounting](../active/owner-accounting/README.md#operator-workflow) adds Money → Owner money with scoped owner/property entry, grouped Home exceptions, monthly review and a distinct owner activity view. Keep the three Home figures. Retain whole-property activity separately from confirmed entitlement. Rent includes Owner-reported rent. Owner statements belong to the new workspace. Reports remains analytical. Manual approval never sends funds.
 
 ## Planned portfolio setup
 

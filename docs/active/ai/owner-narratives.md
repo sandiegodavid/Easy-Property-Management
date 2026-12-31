@@ -1,6 +1,6 @@
 # Workflow C · Monthly owner update
 
-**Conditional sketch · 8–15 focused sessions after reporting prerequisites.** [Owner-reported rent](../../modules/owner-accounting.md) is implemented. OWNER-002 disbursements and OWNER-001 statements must establish the authoritative reporting basis first. Include OWNER-005 only for supported fees and RPT-002 for source drill-down. The optional narrative never gates a statement or its basic deterministic summary.
+**Conditional sketch · 8–15 focused sessions after reporting prerequisites.** [Owner-reported rent](../../modules/owner-accounting.md) is implemented. [Owner accounting A–D](../owner-accounting/README.md) provides the authoritative frozen owner statement including eligible OWNER-005 fees and OWNER-002 settlements. RPT-002 remains an additional narrative prerequisite. OWNER-001 supplies its own deterministic summaries and source references. The optional narrative never gates a statement or its basic deterministic summary.
 
 ```mermaid
 flowchart LR

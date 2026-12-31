@@ -33,11 +33,15 @@ Preserve separate gross positions. No automatic offset of arrears against credit
 - Enforce remaining amount and allocation ceilings transactionally for both source and target. A real payment contributes cash once regardless of allocation. Opening credits reduce outstanding charges without creating income. Correct via audited void/replacement. Require dependent allocations or settlements to be explicitly reconciled before reversal. Invalidate affected readiness and stale previews.
 - Before releasing each monetary type, extend Finance or Owner Accounting source reads, dashboards, reports, shared validators and dictionary. Define current-snapshot coverage in DATA-004 including stable relationships and noncash semantics, or document an explicit exclusion. Reject presentation as a cash transaction. No historical correction export through DATA-004.
 
+## Financial authority for owner cutover
+
+[OWNER-007](../owner-accounting/OWNER-007_DESIGN.md) owns account activation, confirmed zero opening and owner position primitives. Finance retains tenant and deposit authority. [OWNER-005](../owner-accounting/OWNER-005_DESIGN.md) supplies outstanding charges and credits. [OWNER-002](../owner-accounting/OWNER-002_DESIGN.md) integrates reserves, commitments and advances. S12C coordinates those operations and evidence for existing customers. Do not double-count a historical receipt, include an opening as new income or create a second balance. Block affected cutover payouts until S12C passes. New accounts with verified zero openings can qualify independently.
+
 ## Owner statement gate
 
 For each owner, property and period, check effective relationships throughout the scope, included leases, income coverage, expenses reviewed, opening positions resolved or explicitly outside the stated scope, disbursements reconciled and current source revisions. Identify exclusions in the preview. Never let an exclusion conceal a material missing amount. A partial period can support a clearly scoped activity review. An unknown material balance blocks finalization.
 
-OWNER-001 owns statement generation and final approval. OWNER-002 owns disbursements. Use their authoritative checks again when approving. Preserve traceability from every reported component to a source. Changes after review require a new preview. Only promise a verified first statement after these dependencies and S12D pass. No autonomous distribution or payment.
+[OWNER-001](../owner-accounting/OWNER-001_DESIGN.md) owns statement generation and final approval. OWNER-002 owns disbursements. Use their authoritative checks again when approving. Preserve traceability from every reported component to a source. Changes after review require a new preview. A confirmed pending payment can be shown separately. Material unknown outcomes block approval. Only promise a verified first statement after these dependencies and S12D pass. No autonomous distribution or payment.
 
 ## Implementation and acceptance
 
@@ -45,7 +49,7 @@ OWNER-001 owns statement generation and final approval. OWNER-002 owns disbursem
 |---|---|---:|
 | S11A Tenant positions | After 002, FIN-001, FIN-003 and FIN-011. Coverage states, arrears and credit entry, allocation, correction, cash separation and Money/lease summaries. | 7–12 |
 | S11B Deposit custody | After S11A and FIN-008. Opening holdings, obligations, custody review, settlement and reconciliation without false receipts. | 5–8 |
-| S12C Owner positions | After S11B and OWNER-002. Effective owner and property context, held/payable/reserve review, correction and payout impact. | 4–8 |
+| S12C Owner positions | After S11B and OWNER-007 → OWNER-005 → OWNER-002. Effective owner and property context, held/payable/reserve review, correction and payout impact. | 4–8 |
 | S12D Statement readiness | After S12C and OWNER-001. Source checklist, qualified preview, stale-state blocking and first approved statement. | 4–8 |
 
 S11 can ship before owner accounting. These estimates assume the owning accounting foundation is available. Confirm exact posting, reversal and reporting contracts with each owning module before its schema work.

@@ -6,7 +6,7 @@ Start with a customer who has 15 street addresses and ten minutes. They paste th
 
 ## What we promise
 
-Offer ten pilot customers complimentary personal setup, optionally including a 20–30 minute walkthrough arranged manually. Ask for the smallest useful list. Help with the first rent cycle using recorded activity. Offer a verified owner statement only after the owner accounting and coverage gates pass. Self-service is available across hosted tiers when released. Assistance depends on staffing, consent and a regular seat. Revisit commercial pricing after measuring actual staff effort. Local environments support development, tests and synthetic demos only.
+Offer ten pilot customers complimentary personal setup, optionally including a 20–30 minute walkthrough arranged manually. Ask for the smallest useful list. Help with the first rent cycle using recorded activity. Offer a finalized first owner statement only after [owner accounting](../owner-accounting/README.md) and S12D coverage gates pass. Self-service is available across hosted tiers when released. Assistance depends on staffing, consent and a regular seat. Revisit commercial pricing after measuring actual staff effort. Local environments support development, tests and synthetic demos only.
 
 | Milestone | Customer can now | What still needs confirmation |
 |---|---|---|

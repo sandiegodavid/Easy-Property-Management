@@ -59,3 +59,7 @@ Use the [shared validation matrix](../platform/persistence.md#validation-matrix)
 ## Planned owner submission
 
 [PORTAL-002](../active/PORTALS_IMPLEMENTATION_PLAN.md#portal-002--owner-slices) adds owner-granted concern submission, tracking and published responses with matching operator handling. Reuse this module's source lifecycle and reporter validation; portal access does not permit editing lease/money facts or reading internal notes. Owner rent, payment and reports compose their owning sources, rather than becoming concern records. This is planned follow-up after hosting, not Pilot 0 functionality.
+
+## Planned statement concerns
+
+[OWNER-001](../active/owner-accounting/OWNER-001_DESIGN.md) can supply a recipient-authorized reference to an exact statement version, property, item or shared document. Use OWNER-004 and later PORTAL-002 to track the question and response. A concern never edits an amount, grants disclosure or reopens a completed payout.

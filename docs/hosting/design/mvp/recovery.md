@@ -310,3 +310,7 @@ Retained disabled data still consumes monitored capacity.
 Keep workers, mail delivery and claim processing paused during the switch. Session invalidation also records a unique `provisioning_restore_hold` audit event, closes uncommitted reviews, advances incomplete job fences and revokes outstanding automated invitations. An interrupted claim requires reconciliation. Completed assignments and capacity commitments remain recorded.
 
 Require fresh authentication. Compare the restored inventory with actual resources, source binding and activation receipts, access epochs, recovery points, commitments and the independent provider journal. Account for effects after the selected point. Only after approval bind fresh protected qualification to the latest hold audit ID in `reviewed_restore_id`. This permits new reviews only. Held work still requires separate resolution. Never clear a hold by editing SQLite or replaying an old send. See the [qualification checkpoint](h07-8-checkpoint.md).
+
+## Planned owner payment review after restore
+
+[OWNER-002 recovery](../../../active/owner-accounting/OWNER-002_DESIGN.md#recovery-after-restore) compares the live restore generation to audited Primary clearance. Fence ordinary affected execution even if payment records are absent. Permit scoped recovery and require external reconciliation before reopening. Never replay an external transfer or revive statement publication rights from a backup.

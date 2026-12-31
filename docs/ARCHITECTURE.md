@@ -80,6 +80,10 @@ Store monetary values as integer USD cents and exact formatted decimal strings. 
 
 One server process per workspace owns the writer lock. SQLite in WAL mode suits the per-workspace hosted container workload; network shares/cloud-synchronized live database access are unsupported operating assumptions. Backups use validated consistent snapshots rather than copying live journal files independently. No distributed queue or background job framework is assumed; hosted containers run internal jittered backup/watchdog loops and local dev uses an explicit optional backup scheduler.
 
+## Planned owner accounting
+
+[Owner accounting](active/owner-accounting/README.md) extends the existing module with effective financial agreements, an owner-property subledger, fee and payout obligations and immutable statements. Finance passes classified source components to an application port inside the original write transaction. Post exact allocations or durable exceptions once, including OWNER-003 adoption and corrections. No recursive financial command. Approvals use live authenticated requests, scoped revisions and original-result recovery. Background preparation cannot approve or move funds. FILE publication uses recoverable staging outside the writer. PAY-002 and PORTAL-002 consume qualified results later.
+
 ## Planned hosted portfolio setup
 
 [ONBOARD-001–003](active/onboarding/README.md) coordinate source-owned commands inside each hosted workspace. Access controls the temporary Editor and live revocation. Platform Admin receives operational metadata only. Encrypted temporary sources and unapproved preparation survive restarts outside FILE and business backups. Committed operations, provenance and receipts share business recovery. A bounded workspace job applies Primary-approved groups. Restore fences jobs and revokes assistance. Lease and Finance own agreement origin, coverage and opening positions.

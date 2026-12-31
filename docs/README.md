@@ -1,5 +1,7 @@
 # Developer documentation
 
+**Planned owner accounting** · [Owner balances, fees, disbursements and statements](active/owner-accounting/README.md) with ordered delivery and cross-module qualification.
+
 **Planned customer setup** · [Hosted onboarding, design and release gates](active/onboarding/README.md) covers personal assistance, portfolio intake, existing tenancies and financial cutover.
 
 Operators should start with the separate [operator manual](../manual/README.md), which covers installation/setup and task-based use. This directory is the developer reference.

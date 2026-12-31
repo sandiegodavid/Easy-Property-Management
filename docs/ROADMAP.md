@@ -10,6 +10,8 @@ Use observed repeat use, support time, and before-credit spend to gate remaining
 
 PORTAL-001 and PORTAL-002 follow HOSTED-001 in priority. [Their plan](active/PORTALS_IMPLEMENTATION_PLAN.md) includes rent, late-fee calculations/explanations, published lease terms and payments across operator/tenant/owner workflows, tenant issue reporting, and owner concerns/reports. Reuse [GA Finance late-fee assessment](modules/late-fees.md) and qualify PAY-001/002 payment execution before portal acceptance. Portals are hosted paid features after qualification, not Pilot 0 work. Owner-tier inclusion remains provisional until commercial confirmation.
 
+[Owner accounting](active/owner-accounting/README.md) supplies the owner portal prerequisites. Deliver accounts, management fees, manual settlements and statements independently first. Qualify financial onboarding separately for existing positions. Owner-facing payments and portal publication follow their own release checks.
+
 ## Core product scope and other functional work
 
 Stedana is **hosted-first**: production customers run in isolated hosted workspaces. Local use is limited to development, tests and synthetic demos. [Independent read-only recovery](active/SUB-011_DESIGN.md) is planned separately. Current module/UI guides describe delivered operator workflows. The following product areas retain the status and phase recorded in the backlog; this list is not a claim that they are all implemented or immediate prerequisites to hosting.
@@ -25,7 +27,7 @@ Deliver complete, understandable workflows for:
 - Single-family homes, condos, townhomes, and offices.
 - Tenants, leases, pre-move-in/post-move-out condition reports, rent tracking, security-deposit settlement, recorded payment methods, prepaid-check deposit reminders, expenses, and a manual owner/tenant communication ledger with task follow-up.
 - Jurisdiction-sourced notice-deadline alerts and effective-dated rent adjustments with operator confirmation.
-- Owner-reported rent receipts, client-owner concern tracking, owner balances, and manual owner-disbursement tracking.
+- Owner-reported rent verification and client-owner concerns, followed by [owner financial accounts, management fees, manual disbursements and statements](active/owner-accounting/README.md).
 - Operator-recorded owner/tenant reports with clear attribution for rental and property issues.
 - Manual message review first. Qualify one scoped Gmail connection or a forwarding alternative. Other channels are deferred.
 - [Managed AI program](active/ai/delivery-plan.md) — synthetic evaluation, contextual drafting, manual triage, one qualified mail transport, lifecycle assistance and cited lease intelligence. Owner narratives, photos and external MCP depend on measured demand and safety.
@@ -43,7 +45,6 @@ Success means a small operator can complete monthly rent, vacancy-to-lease, and 
 
 - Online payments, autopay, bank feeds, and recurring expenses.
 - Connected-account email/SMS reminders and two-way communication, plus calendar connections. The manual COM-001 ledger remains MVP scope.
-- Owner statements and management fees.
 - Listing syndication, third-party tenant-screening integrations, and e-signatures.
 - AI-assisted showing coordination and negotiation drafting with user approval.
 - AI recommendations for rent adjustments, renewals, vacancy risk, and delinquency risk.

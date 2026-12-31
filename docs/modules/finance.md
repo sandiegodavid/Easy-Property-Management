@@ -126,6 +126,14 @@ These figures describe recorded activity, not bank balance, profit or owner enti
 
 Current recorded deposit obligation is all active receipts + current approved credits − current approved deductions − actual refunds, across all recorded dates. It is current at `asOf`, not a historical balance at the period end. Preserve negative reconciliation values and expose positive/negative components independently. Zero obligation does not complete a settlement automatically.
 
+### Delivered Money navigation
+
+Home opens period receipt and net expense detail with property scope. Current signed deposit obligations carry a separate as-of. Reports opens month-to-date Income & expenses with period presets, custom dates and retained property scope. Preserve both Rent less net expenses and Operating receipts less net expenses. Security deposits separates period activity from current obligations. Outstanding balances links due rent and unpaid assessed fees to their records. See [acceptance evidence](../archive/designs/OWNER-005_AND_MONEY_REPORTS_DESIGN.md#implementation-checkpoint).
+
+### Planned owner accounting integration
+
+[OWNER-007 slices 03–04](../active/owner-accounting/OWNER-007_DESIGN.md) extend FIN-002 funding and refund recipient entry and FIN-011 component-level applications, including reversals and historical coverage. Canonical source writes coordinate owner effects or exceptions on the same connection. Do not infer past balances from current FIN-003 totals. Ordinary property results exclude owner transfers and management-business receipts. Only a separately labeled view deducts posted management costs. These changes require Finance validation, owner integration, UI, export and recovery tests.
+
 ## Summary reads and query boundaries
 
 `MoneySummaryService` provides portfolio/property totals, bounded property pages and source drill-down. Require explicit dates, maximum 3,660 days, and at most 100 explicit Property IDs. Default reporting includes retained archived Properties. No ownership-share or local-operator cash inference is made.

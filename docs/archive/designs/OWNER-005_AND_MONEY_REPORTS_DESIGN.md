@@ -1,8 +1,10 @@
 # Management fee collections and Money reports
 
-**Status:** Money snapshot and core Reports implemented. Owner money awaits OWNER-005 and its source workflows. See the [implementation checkpoint](#implementation-checkpoint).
+> **Historical record.** Keep the delivered report checkpoints below. [Owner accounting](../../active/owner-accounting/README.md) supersedes the remaining fee design, navigation and delivery sequence.
 
-References: [Backlog](../FEATURE_BACKLOG.md), [Finance reporting](../modules/finance.md#reporting-semantics), [Owner accounting](../modules/owner-accounting.md), [Operator experience](../ui/operator-experience.md).
+**Original status:** Money snapshot and core Reports implemented. Owner money awaits OWNER-005 and its source workflows. See the [implementation checkpoint](#implementation-checkpoint).
+
+References: [Backlog](../../FEATURE_BACKLOG.md), [Finance reporting](../../modules/finance.md#reporting-semantics), [Owner accounting](../../modules/owner-accounting.md), [Operator experience](../../ui/operator-experience.md).
 
 ## Home · Money snapshot
 
@@ -127,4 +129,4 @@ compared the Finance endpoint, filters, and total for both entry points on
 all three tiles, and verified that period changes retain the selection.
 Frontend lint, formatting, and type checks passed. Subsequent report
 refinements consolidated the filter panel, summary cards, property comparison,
-deposit account views, and current balance totals (see [Finance guide](../modules/finance.md#summary-reads-and-query-boundaries)).
+deposit account views, and current balance totals (see [Finance guide](../../modules/finance.md#summary-reads-and-query-boundaries)).

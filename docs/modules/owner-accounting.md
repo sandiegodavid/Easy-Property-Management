@@ -1,6 +1,6 @@
 # Owner-reported rent
 
-**Planned [ONBOARD-003](../active/onboarding/ONBOARD-003_DESIGN.md).** Owner opening balances and first statement readiness depend on OWNER-002 and OWNER-001 respectively. A review of recorded activity is the interim offering.
+**Current scope** is OWNER-003. [Planned owner accounting](../active/owner-accounting/README.md) adds OWNER-007 accounts, OWNER-005 fees, OWNER-002 funding and disbursements and OWNER-001 statements. The Finance receipt is the sole posting source whether adopted or created. A verified owner-direct amount adds no manager-held money. [Cutover](../active/onboarding/ONBOARD-003_DESIGN.md) S12C reconciles existing positions and S12D qualifies the first statement. A review of recorded activity remains the interim offering.
 
 ## Responsibility and money boundary
 

@@ -55,3 +55,7 @@ The following executable specifications are the starting point for focused valid
 - [test_pr2_review_fixes.py](../../application/apps/server/app/modules/files/tests/test_pr2_review_fixes.py).
 
 Use the [shared validation matrix](../platform/persistence.md#validation-matrix) when changing this boundary. Core browser acceptance is recorded in [browser validation](../ui/validation.md); later capability acceptance remains in [active work](../active/README.md).
+
+## Planned statement artifact policy
+
+[OWNER-001](../active/owner-accounting/OWNER-001_DESIGN.md) requires purpose-restricted managed PDFs with recoverable publication. Ordinary individual evidence permission cannot unlock an issued statement through generic file, range, preview, search or linked endpoints. Authorize by logical artifact and recipient even when physical bytes are shared. Keep candidate PDFs and delivery ZIPs temporary. Original evidence keeps its source permissions.
